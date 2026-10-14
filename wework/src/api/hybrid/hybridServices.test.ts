@@ -1,8 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
 import { ApiError } from '@/api/http'
 import { WORKBENCH_AUTOMATIONS_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
 import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
 import { createHybridWorkbenchServices } from './hybridServices'
+
+const extensionCommandRouting = vi.hoisted(() =>
+  vi.fn((commandKey: string) => commandKey === 'extension_command')
+)
+vi.mock('@extensions/device-command-routing', () => ({
+  shouldUseCloudDeviceCommand: extensionCommandRouting,
+}))
 
 const mocks = vi.hoisted(() => {
   const localCreateRuntimeTask = vi.fn()
@@ -64,8 +73,27 @@ const mocks = vi.hoisted(() => {
     startDeviceCodeServer: vi.fn(),
     createRemoteTerminalClient: vi.fn(),
   }
+  const localProjectChatClient = {
+    reconcileExecutionSnapshot: vi.fn().mockResolvedValue([]),
+  }
+  const localProjectSpaceDetailServices = {
+    deliveryApi: { source: 'local' },
+    projectChatClient: localProjectChatClient,
+    projectChatAgentApi: { source: 'local' },
+    loopItemExecutionApi: { source: 'local' },
+    deviceApi: { source: 'local' },
+    modelApi: { source: 'local' },
+    teamApi: { source: 'local' },
+  }
+
+  const localDecisionRouterApi = {
+    resolveLaunch: vi.fn(),
+    unregister: vi.fn(),
+  }
 
   const localServices = {
+    replyPredictionApi: { predict: vi.fn().mockResolvedValue({ suggestion: '继续' }) },
+    composerCatalogApi: { readCatalog: vi.fn() },
     teamApi: {
       listTeams: vi.fn().mockResolvedValue([]),
     },
@@ -88,11 +116,13 @@ const mocks = vi.hoisted(() => {
       readWorkspaceTextFile: vi.fn(),
     },
     runtimeWorkApi: {
+      getRuntimeTranscript: vi.fn(),
       materializeRuntimeTask: vi.fn(),
       prepareRuntimeModel: vi.fn().mockResolvedValue(true),
       listRuntimeWork: localListRuntimeWork,
       createRuntimeTask: localCreateRuntimeTask,
       rollbackRuntimeTask: vi.fn(),
+      cleanRuntimeBackgroundTerminals: vi.fn(),
       compactRuntimeTask: vi.fn(),
       searchRuntimeWork: localSearchRuntimeWork,
       getWorktreeCapabilities: localGetWorktreeCapabilities,
@@ -103,6 +133,7 @@ const mocks = vi.hoisted(() => {
       archiveProjectConversations: localArchiveProjectConversations,
     },
     automationApi: localAutomationApi,
+    localDecisionRouterApi,
     userApi: { updateCurrentUser: localUpdateCurrentUser },
     attachmentApi: {
       uploadAttachment: localUploadAttachment,
@@ -110,6 +141,19 @@ const mocks = vi.hoisted(() => {
     },
     chatStream: { subscribe: localChatStreamSubscribe },
     recoverRuntimeConnections: localRecoverRuntimeConnections,
+  }
+
+  const localOnlyServices = {
+    ...localServices,
+    projectSpaceDetailServices: {
+      local: localProjectSpaceDetailServices,
+    },
+    runtimeWorkApi: {
+      ...localServices.runtimeWorkApi,
+      createRuntimeTask: vi.fn().mockResolvedValue({ taskId: 'local-project-task' }),
+      sendRuntimeMessage: vi.fn().mockResolvedValue({ accepted: true }),
+      interruptAndSendRuntimeMessage: vi.fn().mockResolvedValue({ accepted: true }),
+    },
   }
 
   const cloudDeviceApi = {
@@ -126,6 +170,8 @@ const mocks = vi.hoisted(() => {
     createDockerRemoteDeviceCommand: cloudCreateDockerRemoteDeviceCommand,
   }
   const cloudServices = {
+    projectChatClient: { reconcileExecutionSnapshot: vi.fn().mockResolvedValue([]) },
+    composerCatalogApi: { readCatalog: vi.fn() },
     teamApi: {
       listTeams: cloudListTeams,
     },
@@ -136,6 +182,7 @@ const mocks = vi.hoisted(() => {
     deviceApi: cloudDeviceApi,
     runtimeWorkApi: {
       materializeRuntimeTask: cloudMaterializeRuntimeTask,
+      getRuntimeTranscript: vi.fn(),
       prepareRuntimeModel: vi.fn().mockResolvedValue(true),
       listRuntimeWork: cloudListRuntimeWork,
       createRuntimeTask: cloudCreateRuntimeTask,
@@ -200,6 +247,7 @@ const mocks = vi.hoisted(() => {
     localDeleteAttachment,
     cloudUploadAttachment,
     localAutomationApi,
+    localDecisionRouterApi,
     captureLocalAppOptions,
     captureRuntimeIpcOptions,
     captureAutomationIpcOptions,
@@ -211,15 +259,18 @@ const mocks = vi.hoisted(() => {
     localArchiveProjectConversations,
     cloudArchiveProjectConversations,
     cloudWorkspaceSessionApi,
+    localProjectChatClient,
+    localProjectSpaceDetailServices,
     localServices,
+    localOnlyServices,
     cloudServices,
   }
 })
 
 vi.mock('@/api/local/localServices', () => ({
-  createLocalAppServices: (options: unknown) => {
+  createLocalAppServices: (options: { materializeRuntimeTask?: unknown } | undefined) => {
     mocks.captureLocalAppOptions(options)
-    return mocks.localServices
+    return options?.materializeRuntimeTask ? mocks.localServices : mocks.localOnlyServices
   },
   createAutomationApiFromIpc: (
     request: (
@@ -408,7 +459,193 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+describe('local project execution ownership', () => {
+  it('uses a backend-free service for creation and continuation after reopening', async () => {
+    const services = createServices()
+    mocks.cloudCreateRuntimeTask.mockClear()
+    mocks.cloudMaterializeRuntimeTask.mockClear()
+    mocks.localCreateRuntimeTask.mockClear()
+    const origin = {
+      type: 'project_automation' as const,
+      projectStore: 'local' as const,
+      cloudProjectId: 'project',
+      loopItemId: 'issue',
+    }
+    await services.runtimeWorkApi!.createRuntimeTask({
+      deviceId: 'local-device',
+      taskId: 'local-project-task',
+      runtime: 'codex',
+      message: 'start',
+      origin,
+    })
+    const followup = {
+      address: {
+        deviceId: 'local-device',
+        taskId: 'local-project-task',
+        runtimeHandle: { origin },
+      },
+      message: 'continue',
+    }
+    await services.runtimeWorkApi!.sendRuntimeMessage(followup)
+    await services.runtimeWorkApi!.interruptAndSendRuntimeMessage(followup)
+    expect(mocks.localOnlyServices.runtimeWorkApi.createRuntimeTask).toHaveBeenCalled()
+    expect(mocks.localOnlyServices.runtimeWorkApi.sendRuntimeMessage).toHaveBeenCalledWith(followup)
+    expect(
+      mocks.localOnlyServices.runtimeWorkApi.interruptAndSendRuntimeMessage
+    ).toHaveBeenCalledWith(followup)
+    expect(mocks.localCreateRuntimeTask).not.toHaveBeenCalled()
+    expect(mocks.cloudCreateRuntimeTask).not.toHaveBeenCalled()
+    expect(mocks.cloudMaterializeRuntimeTask).not.toHaveBeenCalled()
+  })
+})
+
+describe('execution status write-back on history reads', () => {
+  const address = { deviceId: 'local-device', taskId: 'runtime-1' }
+  const response = {
+    taskId: 'runtime-1',
+    workspacePath: '/workspace',
+    runtime: 'claude_code',
+    running: false,
+    messages: [],
+    rangeStart: 0,
+    turns: [{ id: 'turn-1', status: 'done', items: [], completedAt: 1789572084984 }],
+  }
+
+  it('does not send locally owned execution state to the backend', async () => {
+    const sync = mocks.cloudServices.projectChatClient.reconcileExecutionSnapshot
+    sync.mockClear()
+    mocks.localServices.runtimeWorkApi.getRuntimeTranscript.mockResolvedValue({
+      ...response,
+      origin: { projectStore: 'local' },
+    })
+    await createServices().runtimeWorkApi!.getRuntimeTranscript(address)
+    expect(sync).not.toHaveBeenCalled()
+  })
+
+  it('routes a bound project transcript through project authorization even for a local device alias', async () => {
+    const request = { ...address, projectSession: { projectId: 'project-1', issueId: 'issue-1' } }
+    mocks.cloudServices.runtimeWorkApi.getRuntimeTranscript.mockResolvedValue(response)
+    mocks.localServices.runtimeWorkApi.getRuntimeTranscript.mockClear()
+    await createServices().runtimeWorkApi!.getRuntimeTranscript(request)
+    expect(mocks.cloudServices.runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledWith(request)
+    expect(mocks.localServices.runtimeWorkApi.getRuntimeTranscript).not.toHaveBeenCalled()
+  })
+
+  it('keeps local Issue execution context on the local runtime route', async () => {
+    const request = {
+      ...address,
+      issueExecution: { projectId: 'local-project', issueId: 'issue-1' },
+    }
+    mocks.localServices.runtimeWorkApi.getRuntimeTranscript.mockResolvedValue({
+      ...response,
+      origin: { projectStore: 'local' },
+    })
+    mocks.cloudServices.runtimeWorkApi.getRuntimeTranscript.mockClear()
+    await createServices().runtimeWorkApi!.getRuntimeTranscript(request)
+    expect(mocks.localServices.runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalledWith(request)
+    expect(mocks.cloudServices.runtimeWorkApi.getRuntimeTranscript).not.toHaveBeenCalled()
+  })
+
+  it('reports a completed local turn to durable cloud storage after reading history', async () => {
+    mocks.localServices.runtimeWorkApi.getRuntimeTranscript.mockResolvedValue(response)
+    mocks.cloudServices.projectChatClient.reconcileExecutionSnapshot.mockResolvedValue([])
+    const services = createServices()
+    expect(await services.runtimeWorkApi!.getRuntimeTranscript(address)).toEqual(response)
+    expect(mocks.cloudServices.projectChatClient.reconcileExecutionSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...address,
+        completeHistory: true,
+        turns: [expect.objectContaining({ id: 'turn-1', status: 'done' })],
+      })
+    )
+  })
+
+  it('keeps local history readable when cloud write-back fails, and retries on the next read', async () => {
+    mocks.localServices.runtimeWorkApi.getRuntimeTranscript.mockResolvedValue(response)
+    const sync = mocks.cloudServices.projectChatClient.reconcileExecutionSnapshot
+    sync.mockClear()
+    sync.mockRejectedValueOnce(new Error('offline')).mockResolvedValue([])
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const services = createServices()
+      expect(await services.runtimeWorkApi!.getRuntimeTranscript(address)).toEqual(response)
+      expect(log).toHaveBeenCalledWith(
+        '[Wework] Failed to persist runtime execution status',
+        expect.anything()
+      )
+      expect(await services.runtimeWorkApi!.getRuntimeTranscript(address)).toEqual(response)
+      expect(sync).toHaveBeenCalledTimes(2)
+    } finally {
+      log.mockRestore()
+    }
+  })
+})
+
 describe('createHybridWorkbenchServices', () => {
+  it('routes predictions and cancellation to the session device', async () => {
+    const services = createServices()
+    const local = { address: { deviceId: 'local-device', taskId: 'local-task' } }
+    await services.replyPredictionApi!.predict(local)
+    expect(mocks.localServices.replyPredictionApi.predict).toHaveBeenCalledWith(local)
+    expect(mocks.cloudRuntimeIpcRequest).not.toHaveBeenCalled()
+
+    const controller = new AbortController()
+    mocks.cloudRuntimeIpcRequest.mockImplementation(async method =>
+      method === 'runtime.text.predict_reply' ? new Promise(() => {}) : { cancelled: true }
+    )
+    const pending = services.replyPredictionApi!.predict({
+      address: { deviceId: 'cloud-device', taskId: 'cloud-task' },
+      latestTurnId: 'turn-1',
+      signal: controller.signal,
+    })
+    const rejection = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() =>
+      expect(mocks.cloudRuntimeIpcRequest).toHaveBeenCalledWith(
+        'runtime.text.predict_reply',
+        expect.objectContaining({ taskId: 'cloud-task', latestTurnId: 'turn-1' }),
+        'cloud-device'
+      )
+    )
+    const start = mocks.cloudRuntimeIpcRequest.mock.calls.find(
+      ([method]) => method === 'runtime.text.predict_reply'
+    )!
+    controller.abort()
+    await rejection
+    expect(mocks.cloudRuntimeIpcRequest).toHaveBeenCalledWith(
+      'runtime.text.cancel',
+      { deviceId: 'cloud-device', taskId: start[1].requestId },
+      'cloud-device'
+    )
+  })
+  test('routes side composer catalogs to their device and rejects another APP registration', async () => {
+    const services = createServices()
+    mocks.localServices.composerCatalogApi.readCatalog.mockResolvedValue({ taskId: 'local-side' })
+    mocks.cloudServices.composerCatalogApi.readCatalog.mockResolvedValue({ taskId: 'cloud-side' })
+    const local = { deviceId: 'local-device', taskId: 'local-side' }
+    const remote = { deviceId: 'cloud-device', taskId: 'cloud-side' }
+    await expect(services.composerCatalogApi!.readCatalog(local, true)).resolves.toEqual({
+      taskId: 'local-side',
+    })
+    await expect(services.composerCatalogApi!.readCatalog(remote, true)).resolves.toEqual({
+      taskId: 'cloud-side',
+    })
+    expect(mocks.localServices.composerCatalogApi.readCatalog).toHaveBeenCalledWith(local, true)
+    expect(mocks.cloudServices.composerCatalogApi.readCatalog).toHaveBeenCalledWith(remote, true)
+    mocks.cloudListDevices.mockResolvedValue([
+      {
+        id: 9,
+        device_id: 'other-app',
+        name: 'Other PC',
+        status: 'online',
+        device_type: 'app',
+        bind_shell: 'claudecode',
+      },
+    ])
+    await expect(
+      services.composerCatalogApi!.readCatalog({ deviceId: 'other-app', taskId: 'other-side' })
+    ).rejects.toThrow('executor-not-found:other-app')
+    expect(mocks.cloudServices.composerCatalogApi.readCatalog).toHaveBeenCalledTimes(1)
+  })
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.localListRuntimeWork.mockResolvedValue({ projects: [], chats: [], totalTasks: 0 })
@@ -682,6 +919,48 @@ describe('createHybridWorkbenchServices', () => {
     info.mockRestore()
   })
 
+  it('loads the cloud catalog even when the local catalog fails', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    mocks.localListModels.mockRejectedValue(new Error('Local catalog unavailable'))
+    const services = createServices()
+
+    const initial = await services.modelApi.listModels()
+    expect(initial.data).toEqual([])
+
+    await vi.waitFor(async () => {
+      const refreshed = await services.modelApi.listModels()
+      expect(refreshed.data.map(model => model.name)).toEqual(['codex-gpt-5.5'])
+    })
+
+    expect(warning).toHaveBeenCalledWith('[Wework] Failed to list local models', expect.any(Error))
+    warning.mockRestore()
+  })
+
+  it('waits for an explicit refresh after a cloud model request fails', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let rejectInitial!: (error: Error) => void
+    mocks.cloudListModels.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectInitial = reject
+        })
+    )
+    const services = createServices()
+    await services.modelApi.listModels()
+    await services.modelApi.listModels()
+    expect(mocks.cloudListModels).toHaveBeenCalledTimes(1)
+    rejectInitial(new Error('Cloud temporarily unavailable'))
+    await vi.waitFor(() =>
+      expect(warning).toHaveBeenCalledWith(
+        '[Wework] Failed to refresh cloud models',
+        expect.any(Error)
+      )
+    )
+    services.modelApi.refresh?.()
+    await vi.waitFor(() => expect(mocks.cloudListModels).toHaveBeenCalledTimes(2))
+    warning.mockRestore()
+  })
+
   it('displays cloud models that support Responses, Chat Completions, or Anthropic Messages protocols', async () => {
     mocks.localListModels.mockResolvedValue({ data: [chatCompletionsModel] })
     mocks.cloudListModels.mockResolvedValue({
@@ -773,6 +1052,39 @@ describe('createHybridWorkbenchServices', () => {
     expect(mocks.cloudListModels).toHaveBeenCalledTimes(1)
   })
 
+  it('refreshes the composer cloud catalog on demand without changing its selected model', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    mocks.cloudListModels
+      .mockRejectedValueOnce(new Error('temporary network failure'))
+      .mockResolvedValue({ data: [responsesModel] })
+    const services = createServices()
+    const view = renderHook(() => useWorkbenchModels({ api: services.modelApi, locked: false }))
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      expect(view.result.current.models.map(model => model.name)).toEqual(['gpt-5.5'])
+      act(() => view.result.current.setSelectedModel(view.result.current.models[0]))
+      const selectedName = view.result.current.selectedModel?.name
+
+      await act(() => vi.advanceTimersByTimeAsync(600_000))
+      expect(mocks.cloudListModels).toHaveBeenCalledOnce()
+      act(() => view.result.current.refreshModels())
+      await act(() => vi.advanceTimersByTimeAsync(0))
+
+      expect(view.result.current.models.map(model => model.name)).toEqual([
+        'gpt-5.5',
+        'responses-model',
+      ])
+      expect(view.result.current.selectedModel?.name).toBe(selectedName)
+      expect(view.result.current.error).toBeNull()
+      expect(mocks.cloudListModels).toHaveBeenCalledTimes(2)
+    } finally {
+      view.unmount()
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('lists persisted Wegent teams only for explicit Wegent execution', async () => {
     const services = createServices()
 
@@ -837,6 +1149,22 @@ describe('createHybridWorkbenchServices', () => {
 
     expect(devices?.map(device => device.device_id)).toEqual(['local-device', 'cloud-device'])
     expect(mocks.cloudListDevices).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps local project activity on the Executor-owned project stream', () => {
+    const services = createServices()
+    const localDetailServices = services.projectSpaceDetailServices?.local
+
+    expect(localDetailServices?.projectChatClient).toBe(
+      mocks.localProjectSpaceDetailServices.projectChatClient
+    )
+    expect(localDetailServices?.deliveryApi).toBe(mocks.localProjectSpaceDetailServices.deliveryApi)
+    expect(localDetailServices?.projectChatAgentApi).toBe(
+      mocks.localProjectSpaceDetailServices.projectChatAgentApi
+    )
+    expect(localDetailServices?.loopItemExecutionApi).toBe(
+      mocks.localProjectSpaceDetailServices.loopItemExecutionApi
+    )
   })
 
   it('keeps local project execution available when cloud device discovery fails', async () => {
@@ -1109,6 +1437,25 @@ describe('createHybridWorkbenchServices', () => {
     expect(mocks.cloudServices.deviceApi.executeCommand).not.toHaveBeenCalled()
   })
 
+  it('routes extension commands through the Backend command API', async () => {
+    mocks.cloudServices.deviceApi.executeCommand.mockResolvedValueOnce({
+      success: true,
+      exit_code: 0,
+      stdout: '',
+      stderr: '',
+    })
+    const services = createServices()
+
+    await services.deviceApi.executeCommand('cloud-device', {
+      command_key: 'extension_command',
+    })
+
+    expect(mocks.cloudServices.deviceApi.executeCommand).toHaveBeenCalledWith('cloud-device', {
+      command_key: 'extension_command',
+    })
+    expect(mocks.cloudRuntimeIpcRequest).not.toHaveBeenCalled()
+  })
+
   it('resolves an uncached cloud executor before running workspace commands', async () => {
     mocks.cloudListDevices.mockResolvedValue([
       {
@@ -1378,6 +1725,140 @@ describe('createHybridWorkbenchServices', () => {
     expect(runtimeWork?.totalTasks).toBe(1)
   })
 
+  it.each([
+    ['online', 'runtime-other'],
+    ['offline', 'runtime-other'],
+    ['online', undefined],
+    ['offline', undefined],
+  ] as const)(
+    'starts local tasks when a %s app registration shares the address with runtime %s',
+    async (status, runtimeInstanceId) => {
+      const local = {
+        id: 0,
+        device_id: 'electron-current',
+        name: 'Local Executor',
+        status: 'online' as const,
+        is_default: true,
+        device_type: 'local' as const,
+        runtime_instance_id: 'runtime-current',
+      }
+      mocks.localListDevices.mockResolvedValue([local])
+      mocks.cloudListDevices.mockResolvedValue([
+        {
+          ...local,
+          id: 1,
+          device_type: 'app',
+          app_device_id: local.device_id,
+          socket_device_id: 'app-record-1',
+          runtime_instance_id: runtimeInstanceId,
+          status,
+        },
+        {
+          ...local,
+          id: 2,
+          device_type: 'app',
+          app_device_id: local.device_id,
+          socket_device_id: 'app-record-2',
+        },
+      ])
+      const services = createServices()
+      await services.deviceApi.listDevices()
+      await services.cloudBackgroundApi!.listDevices!()
+      const devices = await services.deviceApi.listDevices()
+      expect(devices).toHaveLength(1)
+      expect(devices[0].runtime_routes).toEqual(
+        expect.arrayContaining([expect.objectContaining({ runtime_device_id: 'app-record-2' })])
+      )
+      expect(devices[0].runtime_routes).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ runtime_device_id: 'app-record-1' })])
+      )
+      mocks.localCreateRuntimeTask.mockResolvedValue({ accepted: true, taskId: 'local-task' })
+      for (const deviceId of [local.device_id, 'app-record-2']) {
+        const request = { deviceId, runtime: 'codex' as const, message: 'run' }
+        await expect(services.runtimeWorkApi!.createRuntimeTask(request)).resolves.toMatchObject({
+          accepted: true,
+          taskId: 'local-task',
+        })
+      }
+      expect(mocks.localCreateRuntimeTask).toHaveBeenCalledTimes(2)
+      await expect(
+        services.runtimeWorkApi!.createRuntimeTask({
+          deviceId: 'app-record-1',
+          runtime: 'codex',
+          message: 'run',
+        })
+      ).rejects.toThrow('executor-not-found:app-record-1')
+      expect(mocks.localCreateRuntimeTask).toHaveBeenCalledTimes(2)
+      expect(mocks.cloudCreateRuntimeTask).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps APP-alias recovery on the validated local runtime while it is offline', async () => {
+    const local = {
+      id: 0,
+      device_id: 'electron-current',
+      name: 'Local Executor',
+      status: 'online' as const,
+      is_default: true,
+      device_type: 'local' as const,
+      runtime_instance_id: 'runtime-current',
+    }
+    mocks.localListDevices.mockResolvedValue([local])
+    mocks.cloudListDevices.mockResolvedValue([
+      { ...local, id: 2, device_type: 'app', socket_device_id: 'app-record-2' },
+    ])
+    const services = createServices()
+    await services.deviceApi.listDevices()
+    await services.cloudBackgroundApi!.listDevices!()
+    mocks.localListDevices.mockResolvedValue([{ ...local, status: 'offline' }])
+    const [device] = await services.deviceApi.listDevices()
+    expect(device.status).toBe('offline')
+    const address = { deviceId: 'app-record-2', taskId: 'task-1' }
+    const rollback = { address, message: '' }
+    mocks.localServices.runtimeWorkApi.rollbackRuntimeTask.mockRejectedValueOnce(
+      new Error('Local IPC offline')
+    )
+    mocks.localServices.runtimeWorkApi.cleanRuntimeBackgroundTerminals.mockRejectedValueOnce(
+      new Error('Local IPC offline')
+    )
+
+    await expect(
+      services.runtimeWorkApi!.createRuntimeTask({
+        deviceId: address.deviceId,
+        runtime: 'codex',
+        message: 'run',
+      })
+    ).rejects.toThrow('executor-offline')
+    await expect(services.runtimeWorkApi!.rollbackRuntimeTask(rollback)).rejects.toThrow(
+      'Local IPC offline'
+    )
+    await expect(
+      services.runtimeWorkApi!.cleanRuntimeBackgroundTerminals!(address)
+    ).rejects.toThrow('Local IPC offline')
+    expect(mocks.localServices.runtimeWorkApi.rollbackRuntimeTask).toHaveBeenCalledWith(rollback)
+    expect(mocks.localServices.runtimeWorkApi.cleanRuntimeBackgroundTerminals).toHaveBeenCalledWith(
+      address
+    )
+    expect(mocks.cloudRuntimeIpcRequest).not.toHaveBeenCalled()
+    expect(mocks.localCreateRuntimeTask).not.toHaveBeenCalled()
+  })
+
+  it('forwards the delivery fence to the selected runtime adapter', async () => {
+    const services = createServices()
+    await services.deviceApi.listDevices()
+    const beforeDispatch = vi.fn(async () => undefined)
+    mocks.localCreateRuntimeTask.mockResolvedValue({ accepted: true, taskId: 'local-task' })
+    mocks.cloudCreateRuntimeTask.mockResolvedValue({ accepted: true, taskId: 'cloud-task' })
+    for (const deviceId of ['local-device', 'cloud-device']) {
+      const request = { deviceId, wegentTeamId: 1, runtime: 'codex' as const, message: 'run' }
+      await services.runtimeWorkApi!.createRuntimeTask(request, beforeDispatch)
+      const create =
+        deviceId === 'local-device' ? mocks.localCreateRuntimeTask : mocks.cloudCreateRuntimeTask
+      expect(create).toHaveBeenCalledWith(expect.objectContaining(request), beforeDispatch)
+    }
+    expect(beforeDispatch).not.toHaveBeenCalled()
+  })
+
   it('routes runtime task creation by device source', async () => {
     const services = createServices()
     await services.deviceApi.listDevices()
@@ -1425,6 +1906,56 @@ describe('createHybridWorkbenchServices', () => {
         wegentTeamId: 1,
       })
     )
+  })
+
+  it('routes the current app record execution target through the local runtime', async () => {
+    mocks.localListDevices.mockResolvedValue([
+      {
+        id: 0,
+        device_id: 'electron-current-app',
+        name: 'Current App',
+        status: 'online',
+        is_default: true,
+        device_type: 'local',
+        bind_shell: 'claudecode',
+      },
+    ])
+    mocks.cloudListDevices.mockResolvedValue([
+      {
+        id: 1839,
+        device_id: 'logical-current-app',
+        socket_device_id: 'app-record-1839',
+        app_device_id: 'electron-current-app',
+        name: 'Current App Registration',
+        status: 'online',
+        is_default: false,
+        device_type: 'app',
+        bind_shell: 'claudecode',
+      },
+    ])
+    mocks.localCreateRuntimeTask.mockResolvedValue({
+      accepted: true,
+      deviceId: 'electron-current-app',
+      taskId: 'local-task',
+      workspacePath: '/tmp/prepared-environment',
+    })
+    const services = createServices()
+
+    await services.runtimeWorkApi?.createRuntimeTask({
+      deviceId: 'app-record-1839',
+      workspacePath: '/tmp/prepared-environment',
+      runtime: 'codex',
+      message: 'handle assigned issue',
+    })
+
+    expect(mocks.localCreateRuntimeTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deviceId: 'app-record-1839',
+        executionDeviceId: 'app-record-1839',
+        workspacePath: '/tmp/prepared-environment',
+      })
+    )
+    expect(mocks.cloudRuntimeIpcRequest).not.toHaveBeenCalled()
   })
 
   it('routes remote task creation through the logical remote device id', async () => {
@@ -2149,5 +2680,19 @@ describe('createHybridWorkbenchServices', () => {
         syncConfiguredModelCatalog: true,
       })
     )
+  })
+
+  test('routes decision router registration through the local Executor only', async () => {
+    const services = createServices()
+
+    expect(services.localDecisionRouterApi).toBe(mocks.localServices.localDecisionRouterApi)
+    expect(services.localDecisionRouterApi).toBeDefined()
+
+    const launch = { token: 't', baseUrl: 'http://127.0.0.1:1/v1/decision-router/t' }
+    mocks.localDecisionRouterApi.resolveLaunch.mockResolvedValue(launch)
+    await expect(services.localDecisionRouterApi!.resolveLaunch('smart-app:42')).resolves.toBe(
+      launch
+    )
+    expect(mocks.localDecisionRouterApi.resolveLaunch).toHaveBeenCalledWith('smart-app:42')
   })
 })

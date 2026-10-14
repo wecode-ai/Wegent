@@ -137,6 +137,22 @@ WebView or executor rebuild. A thread ID change must clear both the completed
 message cache and transcript snapshot so messages cannot cross thread
 boundaries.
 
+History snapshots must retain the Provider's before and after cursors. Default
+reads during execution may reuse a snapshot, but explicit pagination must use
+native history. A tail snapshot is not complete history. Merge live assistant
+blocks and runtime items by item ID so new items cannot replace loaded history.
+Adding live items must not upgrade a summary turn's `itemsView` to full.
+
+Automatic Goal continuation owns a new turn. It must neither carry the previous
+turn's client user message association nor rewrite its subtask-to-turn mapping.
+The starting-next-turn label ends when that turn produces visible text or tools;
+history reconciliation remains active until continuation settles.
+
+The capability publication lock covers session preparation and runtime
+initialization only. Codex and Claude Code release the read lease before model
+execution. Capability synchronization publishes under the write lease, so a
+long model run cannot block other tasks from starting.
+
 When the first message carries a pending Goal seed, both the send entry point
 and pane initialization must write the seed status into
 `RuntimeTaskLifecycleStore` immediately. An asynchronous `runtime.goal.get`
@@ -224,6 +240,14 @@ These rules apply only to local Codex projects. Remote and cloud tasks retain
 their existing single-workspace selection semantics; local multi-root support
 must not implicitly broaden a remote execution scope.
 
+### Context Compaction Results
+
+The executor live-item cache must retain compaction start/completion status. Persisting an interrupted turn must preserve the incomplete result of an unfinished compaction.
+
+Only a compaction completion event can mark `context_compaction` successful. When a turn ends or the user stops it, an unfinished compaction displays “Context compaction did not complete”; ordinary block settlement must not mark it `done`. A completed compaction stays successful even if its containing turn is subsequently stopped.
+
+Interrupted compaction has not reduced the context, so the next turn may compact again. History refresh must not turn an interrupted attempt into a success; Codex history may omit unfinished attempts. The desktop `context-compaction` checkpoint covers successful compaction, interruption, history refresh, and subsequent compaction recovery.
+
 ### Web Search Tool Blocks
 
 A Codex web search may not include its query action in `item/started`; the final `action` can arrive only in `item/completed`. The executor must update the same block id, settle its status as `done`, and write the final `action` into `tool_input`. Otherwise Wework keeps showing a running web search whose expanded details are empty. Live events and historical transcripts must produce the same `web_search` tool block shape.
@@ -241,6 +265,19 @@ Pane caches and React components only restore and present those timing fields. A
 The collapsed tool activity preview shows at most three rows and follows the latest activity while no tool detail is expanded. Auto-scroll must react both to changes in the tool row count and to the bottom “Thinking” row appearing or disappearing. When a tool completes without changing the row count, the thinking row must remain inside the inner scroll area's visible range. Expanding a detail removes the preview height limit, so forced scrolling must not override the user's reading position in that state.
 
 ## Goal and Task Execution State
+
+Full goal updates must go through `syncRuntimeGoal`. This
+entry point reconciles the runtime goal with the conversation cache and projects
+the accepted status into the lifecycle, keeping the goal bar and sidebar on the
+same goal version. Do not write the cache and raw event status separately: when
+the cache rejects an older update, the lifecycle must retain the accepted state
+too. Valid updates with equal timestamps are accepted in arrival order, including
+pause, block, resume, objective, and usage changes. Snapshot request versions
+continue to isolate late asynchronous responses.
+
+The center dot in the sidebar running indicator represents only an `active`
+goal. Paused and blocked goals still exist but do not show this dot; its absence
+does not mean that no goal exists.
 
 The goal bar's running presentation must be constrained by the current runtime task execution snapshot. When App Server explicitly reports `running: false` for the current task, an otherwise `active` goal must be derived as `paused` in the UI and its displayed elapsed time must stop. This prevents an interrupted task from showing an active, ticking goal when it is reopened.
 
@@ -404,6 +441,7 @@ The right workspace **Temporary chat** feature starts a short side conversation 
 - Creating a new runtime task from either the project-space board task modal or the project-space task tab must call `useProjectRuntimeTaskComposer` and then follow the same `createProjectRuntimeTask` path. `TemporaryChatPanel` constructs one optimistic user message with a stable id and passes that same message object into the creation path. `sendPreparedRuntimeMessage` owns forwarding the id to the executor and writing the message to `runtimeConversationCache`. Entry components must not append the first message independently, or the live UI can retain both the local message and the transcript message until refresh.
 - Each temporary chat tab has an independent `chat:<id>` instance id, so the right workspace can hold multiple temporary chats at the same time.
 - Before a runtime thread exists, `TemporaryChatPanel` uses the instance id as its `conversationKey`. After creation, pane workspace state retains the tab's runtime address and `runtimeConversationCache` restores its live message projection. Temporary threads do not support `thread/turns/list`, so a main-conversation switch that unmounts and remounts the panel cannot depend on transcript loading to recover content.
+- `TemporaryChatPanel` defaults to the same DOM bottom-origin scrolling model as the main conversation. When existing messages first appear or a conversation is reopened, the virtualizer must restore the bottom or the saved reading position within the layout commit instead of painting a top position and visibly correcting downward. Only callers with an explicit top-origin requirement may override this default.
 - Attachment selection, upload progress, and errors are also isolated per temporary-chat instance and must not reuse the main composer attachment state. The first message passes that instance's attachments explicitly to `createTemporaryRuntimeTask`.
 - Every successfully sent or optimistically displayed user message must retain its persisted attachment references, including the first message, regular follow-ups, and queued sends. Clearing composer attachments only resets the current input state and must not remove sent attachments from the message list; local `blob:` preview URLs must be converted to recoverable local paths.
 - When a temporary chat is the only open right-workspace tab, the panel defaults to a compact `420px` width. Opening another workspace tab restores the general split default, while a user-resized width remains authoritative.
@@ -417,7 +455,7 @@ The right workspace **Temporary chat** feature starts a short side conversation 
 
 Maintenance rule: do not add UI fallbacks that insert temporary chats into the left task list, and do not fabricate rollout records for temporary threads in the executor. The primary path is `ephemeral + sideSource + direct_thread_id`.
 
-After changing this path, run `pnpm --filter wework e2e:desktop --segment temporary-chat`. The independent real Electron scenario holds an assistant response open, asserts that a regular follow-up stays above the Thinking indicator, switches the main conversation, and verifies that both temporary-chat user messages are restored after switching back. It writes screenshots for each critical stage to `wework/test-results/desktop-e2e/<run-id>/`.
+After changing this path, run `pnpm --filter wework e2e:desktop --segment temporary-chat`. The independent real Electron scenario holds an assistant response open, asserts that a regular follow-up stays above the Thinking indicator, verifies bottom-origin and bottom anchoring when messages first appear and after reopening the conversation, and confirms that both temporary-chat user messages are restored after switching back. It writes screenshots for each critical stage to `wework/test-results/desktop-e2e/<run-id>/`.
 
 ## Top-Level Page Transitions
 

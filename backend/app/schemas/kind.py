@@ -8,11 +8,12 @@ Kubernetes-style API schemas for cloud-native agent management
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Mapping, Optional
 
 from pydantic import (
     AliasChoices,
     BaseModel,
+    ConfigDict,
     Field,
     field_serializer,
     field_validator,
@@ -22,6 +23,7 @@ from pydantic import (
 from app.schemas.external_knowledge import ExternalKnowledgeRef
 from app.schemas.quick_launch import QuickPhraseMixin
 from app.utils.workspace_archive_time import normalize_workspace_archive_datetime
+from shared.utils.model_category import resolve_model_category
 
 
 # API Format Enum for OpenAI-compatible models
@@ -64,6 +66,8 @@ class ModelCategoryType(str, Enum):
 class TTSConfig(BaseModel):
     """TTS-specific configuration"""
 
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
+
     voice: Optional[str] = Field(
         None, description="Voice ID (e.g., 'alloy', 'echo' for OpenAI)"
     )
@@ -73,8 +77,13 @@ class TTSConfig(BaseModel):
     output_format: Optional[str] = Field("mp3", description="Output format (mp3, wav)")
 
 
+from app.schemas.runner_routing import ExecutionPolicy, ModelPolicy, RunnerSelection
+
+
 class STTConfig(BaseModel):
     """STT-specific configuration"""
+
+    model_config = ConfigDict(extra="allow")
 
     language: Optional[str] = Field(
         None, description="Language code (e.g., 'en', 'zh')"
@@ -86,6 +95,8 @@ class STTConfig(BaseModel):
 
 class EmbeddingConfig(BaseModel):
     """Embedding-specific configuration"""
+
+    model_config = ConfigDict(extra="allow")
 
     dimensions: Optional[int] = Field(
         None, description="Output dimensions (e.g., 1536)"
@@ -103,6 +114,8 @@ class EmbeddingConfig(BaseModel):
 class RerankConfig(BaseModel):
     """Rerank-specific configuration"""
 
+    model_config = ConfigDict(extra="allow")
+
     top_n: Optional[int] = Field(None, description="Number of top results to return")
     return_documents: Optional[bool] = Field(
         True, description="Whether to return document texts"
@@ -118,6 +131,8 @@ class ModelCapabilities(BaseModel):
     covering image analysis (no separate ``supportsImage`` toggle on such
     models).
     """
+
+    model_config = ConfigDict(extra="allow")
 
     supportsImage: Optional[bool] = Field(
         None,
@@ -175,12 +190,22 @@ class KnowledgeBaseDefaultRef(BaseModel):
     name: str
 
 
+class BaseGhostRef(BaseModel):
+    """Reference to a system Ghost used as the capability baseline."""
+
+    name: str
+    namespace: str = "default"
+    user_id: int = 0
+
+
 # Ghost CRD schemas
 class GhostSpec(BaseModel):
     """Ghost specification"""
 
     systemPrompt: str
+    baseGhostRef: Optional[BaseGhostRef] = None
     mcpServers: Optional[Dict[str, Any]] = None
+    plugins: Optional[List[Dict[str, Any]]] = None
     defaultKnowledgeBaseRefs: Optional[List[KnowledgeBaseDefaultRef]] = None
     skills: Optional[List[str]] = None  # Skill names list
     preload_skills: Optional[List[str]] = Field(
@@ -229,8 +254,41 @@ class GhostList(BaseModel):
 
 
 # Model CRD schemas
+_UNSAFE_MODEL_SPEC_KEYS = frozenset({"__proto__", "constructor", "prototype"})
+
+
+def _unsafe_model_spec_paths(value: Any, path: str = "spec") -> List[str]:
+    """Return unsafe key paths without exposing configuration values."""
+    if isinstance(value, dict):
+        paths: List[str] = []
+        for key, nested_value in value.items():
+            key_path = f"{path}.{key}"
+            if key in _UNSAFE_MODEL_SPEC_KEYS:
+                paths.append(key_path)
+            paths.extend(_unsafe_model_spec_paths(nested_value, key_path))
+        return paths
+    if isinstance(value, list):
+        paths = []
+        for index, nested_value in enumerate(value):
+            paths.extend(_unsafe_model_spec_paths(nested_value, f"{path}[{index}]"))
+        return paths
+    return []
+
+
 class ModelSpec(BaseModel):
     """Model specification"""
+
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_unsafe_keys(cls, value: Any) -> Any:
+        unsafe_paths = _unsafe_model_spec_paths(value)
+        if unsafe_paths:
+            raise ValueError(
+                "Model spec contains unsafe key names: " + ", ".join(unsafe_paths)
+            )
+        return value
 
     modelConfig: Dict[str, Any]
     isCustomConfig: Optional[bool] = (
@@ -254,6 +312,11 @@ class ModelSpec(BaseModel):
         coerce_numbers_to_str=True,
         description="Relative model usage cost. A value of 1 represents the baseline cost.",
     )
+    capability: Optional[str | Dict[str, Any]] = Field(
+        None,
+        description="Human-readable model summary, or publication metadata with "
+        "the summary in its description field.",
+    )
 
     # Legacy top-level token limits. New configurations should use the
     # snake_case fields in modelConfig.
@@ -265,6 +328,25 @@ class ModelSpec(BaseModel):
         None,
         description="Legacy maximum output tokens per response.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _adopt_legacy_model_type(cls, data: Any) -> Any:
+        """Adopt a nested ``modelConfig.modelType`` when the field is absent.
+
+        Legacy payloads put the category inside ``modelConfig``. Without this,
+        the ``llm`` default hides the nested category from every consumer that
+        reads the parsed resource.
+        """
+        if not isinstance(data, Mapping) or data.get("modelType") is not None:
+            return data
+        model_config = data.get("modelConfig") or {}
+        if (
+            isinstance(model_config, Mapping)
+            and model_config.get("modelType") is not None
+        ):
+            return {**data, "modelType": model_config["modelType"]}
+        return data
 
     @staticmethod
     def _model_config_token_limit(value: Any) -> Optional[int]:
@@ -300,7 +382,9 @@ class ModelSpec(BaseModel):
     # New fields for multi-type model support
     modelType: Optional[ModelCategoryType] = Field(
         ModelCategoryType.LLM,
-        description="Model category type (llm, tts, stt, embedding, rerank). Defaults to 'llm' for backward compatibility.",
+        description="Model category type (llm, tts, stt, embedding, rerank). "
+        "Defaults to 'llm' for backward compatibility, unless the payload nests "
+        "the category in modelConfig.modelType.",
     )
     modelGroup: Optional[str] = Field(
         None,
@@ -343,6 +427,19 @@ class ModelSpec(BaseModel):
         description="Whether this public model is visible in user model selectors. "
         "Hidden models remain available to existing bindings.",
     )
+    allowedUsers: Optional[List[str]] = Field(
+        None,
+        description="User-name whitelist for a public model. Only enforced when "
+        "allowedUsersEnabled is True. The list is preserved even when the switch "
+        "is off, but then does not restrict access.",
+    )
+    allowedUsersEnabled: Optional[bool] = Field(
+        None,
+        description="Explicit switch for whitelist-only mode. When True, only "
+        "users listed in allowedUsers can see and use the model, and an empty "
+        "allowedUsers list denies everyone. When absent/False, the model is a "
+        "normal public model available to everyone and allowedUsers is ignored.",
+    )
     modelCapabilities: Optional[ModelCapabilities] = Field(
         None,
         description="Declared multimodal capabilities (supportsImage / supportsVideo). "
@@ -359,6 +456,8 @@ class ModelStatus(Status):
 
 class Model(BaseModel):
     """Model CRD"""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     apiVersion: str = "agent.wecode.io/v1"
     kind: str = "Model"
@@ -388,7 +487,7 @@ class ShellSpec(BaseModel):
 
     shellType: str = Field(
         ..., validation_alias=AliasChoices("shellType", "runtime")
-    )  # Agent type: 'ClaudeCode', 'Agno', 'Dify', etc. Accepts 'runtime' for backward compatibility
+    )  # Agent type: 'Codex', 'ClaudeCode', 'Agno', 'Dify', etc.
     supportModel: Optional[List[str]] = None
     baseImage: Optional[str] = None  # Custom base image address for user-defined shells
     baseShellRef: Optional[str] = (
@@ -396,7 +495,7 @@ class ShellSpec(BaseModel):
     )
     requiresWorkspace: Optional[bool] = Field(
         default=None,
-        description="Whether this shell requires a workspace/repository. Defaults to True for local_engine types (ClaudeCode, Agno), False for external_api types (Dify, Chat).",
+        description="Whether this shell requires a workspace/repository. Defaults to True for local_engine types (Codex, ClaudeCode, Agno), False for external_api types (Dify, Chat).",
     )
 
 
@@ -462,6 +561,11 @@ class BotSpec(BaseModel):
     ghostRef: GhostRef
     shellRef: ShellRef
     modelRef: Optional[ModelRef] = None
+    # Legacy Bots without this field keep their configured Ghost capabilities.
+    capability_mode: str = "manual"
+    routing_configuration_required: bool = False
+    execution_policy: ExecutionPolicy | None = None
+    model_policy: ModelPolicy | None = None
     secondaryModelRef: Optional[ModelRef] = Field(
         None,
         description="Secondary LLM model for auxiliary tasks. "
@@ -913,7 +1017,7 @@ class SkillSpec(BaseModel):
     bindShells: Optional[List[str]] = Field(
         None,
         description="List of shell types this skill is compatible with. "
-        "Valid values: 'ClaudeCode', 'Agno', 'Dify', 'Chat'. "
+        "Valid values: 'Codex', 'ClaudeCode', 'Agno', 'Dify', 'Chat'. "
         "REQUIRED: Skills must explicitly specify bindShells to be available. "
         "If not specified or empty, the skill will NOT be available for any shell type.",
     )
@@ -1130,6 +1234,7 @@ class KnowledgeBaseSpec(BaseModel):
     retrievalConfig: Optional[RetrievalConfig] = Field(
         None, description="Retrieval configuration"
     )
+    dingtalkAutoSyncEnabled: bool = Field(default=False)
     summaryEnabled: bool = Field(
         default=False,
         description="Enable automatic summary generation for documents",

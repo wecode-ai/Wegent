@@ -5,15 +5,25 @@
 import type {
   WorkspaceDelivery,
   WorkspaceDeliveryAsset,
+  WorkspaceGitBranch,
+  WorkspaceGitRepository,
   WorkspaceIssueCollaborator,
   WorkspaceTaskBinding,
-  WorkspaceWorkflowPlan,
 } from "../ports/SharedWorkspaceApi";
-import type { CollaborationExecution } from "../types";
+import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
+import type {
+  CollaborationAssignment,
+  CollaborationExecution,
+  CollaborationExecutionEnvironment,
+  CollaborationOwnedAgent,
+  CollaborationPlatformResources,
+  CollaborationWorkspace,
+  CollaborationWorkspaceNavigationContext,
+} from "../types";
 
 type WorkspaceDto = object | Record<string, unknown>;
 
-function asRecord(input: WorkspaceDto): Record<string, unknown> {
+function asRecord(input: unknown): Record<string, unknown> {
   return input as Record<string, unknown>;
 }
 
@@ -23,6 +33,11 @@ function nullableString(value: unknown): string | null {
 
 function nullableNumber(value: unknown): number | null {
   return value == null ? null : Number(value);
+}
+
+function finiteNullableNumber(value: unknown): number | null {
+  const number = nullableNumber(value);
+  return number != null && Number.isFinite(number) ? number : null;
 }
 
 function camelOrSnake(
@@ -54,63 +69,26 @@ export function mapWorkspaceTaskBindingDto(
     taskId: String(row.task_id ?? row.taskId ?? ""),
     taskTitle: nullableString(row.task_title ?? row.taskTitle),
     backendTaskId: nullableNumber(row.backend_task_id ?? row.backendTaskId),
+    humanAssignmentId: nullableString(
+      row.human_assignment_id ?? row.humanAssignmentId,
+    ),
+    dispatchId: nullableString(row.dispatch_id ?? row.dispatchId),
+    dispatchRoundId: nullableString(
+      row.dispatch_round_id ?? row.dispatchRoundId,
+    ),
+    assignmentId: nullableString(row.assignment_id ?? row.assignmentId),
     modelSelection:
-      (row.modelSelection as Record<string, unknown> | null | undefined) ??
-      (row.model_selection as Record<string, unknown> | null | undefined) ??
+      (row.modelSelection as ModelSelectionConfig | null | undefined) ??
+      (row.model_selection as ModelSelectionConfig | null | undefined) ??
       null,
-    workflowNodeId: nullableString(row.workflow_node_id ?? row.workflowNodeId),
+    executionContext:
+      (row.executionContext as WorkspaceTaskBinding["executionContext"]) ??
+      (row.execution_context as WorkspaceTaskBinding["executionContext"]) ??
+      null,
     ...(bindingType === "system" || bindingType === "user"
       ? { bindingType }
       : {}),
     linkedAt: String(row.linked_at ?? row.linkedAt ?? ""),
-  };
-}
-
-export function mapWorkspaceWorkflowPlanDto(
-  input: WorkspaceDto,
-): WorkspaceWorkflowPlan {
-  const row = asRecord(input);
-  return {
-    runId: String(row.run_id ?? row.runId ?? ""),
-    issueId: String(row.issue_id ?? row.issueId ?? ""),
-    stageId: String(row.stage_id ?? row.stageId ?? ""),
-    planVersion: Number(row.plan_version ?? row.planVersion),
-    approvalPolicy:
-      (row.approval_policy ?? row.approvalPolicy) === "automatic"
-        ? "automatic"
-        : "required",
-    status: row.status as WorkspaceWorkflowPlan["status"],
-    summary: String(row.summary ?? ""),
-    items: Array.isArray(row.items)
-      ? row.items.map((item) => ({ ...(item as Record<string, unknown>) }))
-      : [],
-    managerRun:
-      ((row.manager_run ?? row.managerRun) as
-        | Record<string, unknown>
-        | null
-        | undefined) ?? null,
-  };
-}
-
-export function mapWorkspaceWorkflowStageContextDto(
-  input: WorkspaceDto,
-): Record<string, unknown> & { compiledTaskInstruction: string } {
-  const row = asRecord(input);
-  const {
-    compiled_task_instruction: compiledTaskInstructionSnake,
-    compiledTaskInstruction: compiledTaskInstructionCamel,
-    ...context
-  } = row;
-  const compiledTaskInstruction =
-    compiledTaskInstructionCamel ?? compiledTaskInstructionSnake;
-  if (typeof compiledTaskInstruction !== "string") {
-    throw new TypeError(
-      "Workspace workflow stage context is missing compiled_task_instruction",
-    );
-  }
-  return {
-    ...context,
-    compiledTaskInstruction,
   };
 }
 
@@ -191,6 +169,24 @@ export function mapCollaborationExecutionDto(
     ),
     agent_id: nullableString(camelOrSnake(row, "agentId", "agent_id")),
     team_id: nullableNumber(camelOrSnake(row, "teamId", "team_id")),
+    backend_task_id: nullableNumber(
+      camelOrSnake(row, "backendTaskId", "backend_task_id"),
+    ),
+    execution_environment: nullableString(
+      camelOrSnake(row, "executionEnvironment", "execution_environment"),
+    ),
+    execution_device_id: nullableString(
+      camelOrSnake(row, "executionDeviceId", "execution_device_id"),
+    ),
+    runtime_instance_id: nullableString(
+      camelOrSnake(row, "runtimeInstanceId", "runtime_instance_id"),
+    ),
+    runtime_device_id: nullableString(
+      camelOrSnake(row, "runtimeDeviceId", "runtime_device_id"),
+    ),
+    runtime_task_id: nullableString(
+      camelOrSnake(row, "runtimeTaskId", "runtime_task_id"),
+    ),
     assigner_user_id: Number(
       camelOrSnake(row, "assignerUserId", "assigner_user_id") ?? 0,
     ),
@@ -233,5 +229,251 @@ export function mapCollaborationExecutionDto(
     version: Number(row.version ?? 0),
     created_at: String(camelOrSnake(row, "createdAt", "created_at") ?? ""),
     updated_at: String(camelOrSnake(row, "updatedAt", "updated_at") ?? ""),
+  };
+}
+
+export function mapCollaborationWorkspaceDto(
+  input: WorkspaceDto,
+): CollaborationWorkspace {
+  const row = asRecord(input);
+  const executionEnvironment = asRecord(
+    row.execution_environment ?? row.executionEnvironment ?? {},
+  );
+  const repositories = executionEnvironment.repositories;
+  const setupSteps =
+    executionEnvironment.setup_steps ?? executionEnvironment.setupSteps;
+  return {
+    id: String(row.id),
+    location: "cloud",
+    name: String(row.name ?? ""),
+    description: String(row.description ?? ""),
+    namespace: String(row.namespace ?? "default"),
+    access_role: (row.access_role ??
+      row.accessRole ??
+      "Member") as CollaborationWorkspace["access_role"],
+    member_count: Number(row.member_count ?? row.memberCount ?? 0),
+    agent_count: Number(row.agent_count ?? row.agentCount ?? 0),
+    execution_environment_count: Number(
+      row.execution_environment_count ?? row.executionEnvironmentCount ?? 0,
+    ),
+    execution_environment: {
+      workspace_policy:
+        (executionEnvironment.workspace_policy ??
+          executionEnvironment.workspacePolicy) === "project"
+          ? "project"
+          : "git_worktree",
+      repositories: Array.isArray(repositories)
+        ? repositories.map((value) => {
+            const repository = asRecord(value);
+            return {
+              name: String(repository.name ?? ""),
+              url: String(repository.url ?? ""),
+              ref: String(repository.ref ?? ""),
+              path: String(repository.path ?? ""),
+              primary: Boolean(repository.primary),
+            };
+          })
+        : [],
+      setup_steps: Array.isArray(setupSteps)
+        ? setupSteps.map((value) => {
+            const step = asRecord(value);
+            return {
+              command: String(step.command ?? ""),
+              working_directory: String(
+                step.working_directory ?? step.workingDirectory ?? "",
+              ),
+            };
+          })
+        : [],
+      fingerprint: String(executionEnvironment.fingerprint ?? ""),
+      devices: Object.fromEntries(
+        Object.entries(asRecord(executionEnvironment.devices ?? {})).map(
+          ([deviceKey, value]) => {
+            const entry = asRecord(value);
+            return [
+              deviceKey,
+              {
+                status: entry.status as
+                  | "preparing"
+                  | "ready"
+                  | "error"
+                  | undefined,
+                workspace_path: String(
+                  entry.workspace_path ?? entry.workspacePath ?? "",
+                ),
+                prepared_at: nullableString(
+                  entry.prepared_at ?? entry.preparedAt ?? null,
+                ),
+                error: String(entry.error ?? ""),
+              },
+            ];
+          },
+        ),
+      ),
+    },
+    project_count: Number(row.project_count ?? row.projectCount ?? 0),
+    created_by_user_id: Number(
+      row.created_by_user_id ?? row.createdByUserId ?? 0,
+    ),
+    version: Number(row.version ?? 0),
+    created_at: String(row.created_at ?? row.createdAt ?? ""),
+    updated_at: String(row.updated_at ?? row.updatedAt ?? ""),
+  };
+}
+
+export function mapCollaborationWorkspaceNavigationContextDto(
+  input: WorkspaceDto,
+): CollaborationWorkspaceNavigationContext {
+  const row = asRecord(input);
+  return {
+    id: String(row.id),
+    public_id: String(row.public_id ?? row.publicId ?? ""),
+    location: "cloud",
+    name: String(row.name ?? ""),
+  };
+}
+
+export function mapCollaborationExecutionEnvironmentDto(
+  input: WorkspaceDto,
+): CollaborationExecutionEnvironment {
+  const row = asRecord(input);
+  const resourceId = nullableString(row.resource_id ?? row.resourceId);
+  const deviceId = finiteNullableNumber(
+    row.device_id ?? row.deviceId ?? row.resource_id ?? row.resourceId,
+  );
+  const deviceKey = nullableString(row.device_key ?? row.deviceKey);
+  const appDeviceId = nullableString(row.app_device_id ?? row.appDeviceId);
+  const ownerType =
+    (row.owner_type ?? row.ownerType) === "workspace" ? "workspace" : "user";
+  return {
+    id: String(resourceId ?? deviceId ?? deviceKey ?? row.id),
+    ...(deviceId == null ? {} : { device_id: deviceId }),
+    ...(deviceKey == null ? {} : { device_key: deviceKey }),
+    ...(appDeviceId == null ? {} : { app_device_id: appDeviceId }),
+    name: String(row.name ?? ""),
+    kind:
+      (row.kind ?? row.environment_type ?? row.environmentType) === "cloud_host"
+        ? "cloud_host"
+        : "local_device",
+    coding_tools: Array.isArray(row.coding_tools ?? row.codingTools)
+      ? ((row.coding_tools ?? row.codingTools) as unknown[]).map(String)
+      : [],
+    owner_type: ownerType,
+    owner_id: String(row.owner_id ?? row.ownerId ?? ""),
+    owner_name: String(row.owner_name ?? row.ownerName ?? ""),
+    status: (row.status ??
+      "offline") as CollaborationExecutionEnvironment["status"],
+    updated_at: String(row.updated_at ?? row.updatedAt ?? ""),
+  };
+}
+
+export function mapCollaborationOwnedAgentDto(
+  input: WorkspaceDto,
+): CollaborationOwnedAgent {
+  const row = asRecord(input);
+  const resourceId = nullableString(row.resource_id ?? row.resourceId);
+  const teamId = finiteNullableNumber(
+    row.team_id ?? row.teamId ?? row.resource_id ?? row.resourceId,
+  );
+  const ownerType =
+    (row.owner_type ?? row.ownerType) === "workspace" ? "workspace" : "user";
+  return {
+    id: String(resourceId ?? teamId ?? row.id),
+    name: String(row.name ?? ""),
+    ...((row.agent_id ?? row.agentId)
+      ? { agent_id: String(row.agent_id ?? row.agentId) }
+      : {}),
+    ...(teamId == null ? {} : { team_id: teamId }),
+    ...(Number.isFinite(Number(row.version))
+      ? { version: Number(row.version) }
+      : {}),
+    owner_type: ownerType,
+    owner_id: String(row.owner_id ?? row.ownerId ?? ""),
+    owner_name: String(row.owner_name ?? row.ownerName ?? ""),
+    status:
+      (row.status ?? "unavailable") === "available"
+        ? "available"
+        : "unavailable",
+    execution_environment_ids: Array.isArray(
+      row.execution_environment_ids ?? row.executionEnvironmentIds,
+    )
+      ? (
+          (row.execution_environment_ids ??
+            row.executionEnvironmentIds) as unknown[]
+        ).map(String)
+      : [],
+  };
+}
+
+export function mapCollaborationPlatformResourcesDto(
+  input: WorkspaceDto,
+): CollaborationPlatformResources {
+  const row = asRecord(input);
+  const agents = row.agents;
+  const environments = row.execution_environments ?? row.executionEnvironments;
+  return {
+    agents: Array.isArray(agents)
+      ? agents.map((agent) =>
+          mapCollaborationOwnedAgentDto(agent as WorkspaceDto),
+        )
+      : [],
+    execution_environments: Array.isArray(environments)
+      ? environments.map((environment) =>
+          mapCollaborationExecutionEnvironmentDto(environment as WorkspaceDto),
+        )
+      : [],
+  };
+}
+
+export function mapWorkspaceGitRepositoryDto(
+  input: WorkspaceDto,
+): WorkspaceGitRepository {
+  const row = asRecord(input);
+  return {
+    id: Number(camelOrSnake(row, "gitRepoId", "git_repo_id") ?? 0),
+    name: String(row.name ?? ""),
+    fullName: String(camelOrSnake(row, "gitRepo", "git_repo") ?? ""),
+    cloneUrl: String(camelOrSnake(row, "gitUrl", "git_url") ?? ""),
+    gitDomain: String(camelOrSnake(row, "gitDomain", "git_domain") ?? ""),
+    provider: String(row.type ?? ""),
+  };
+}
+
+export function mapWorkspaceGitBranchDto(
+  input: WorkspaceDto,
+): WorkspaceGitBranch {
+  const row = asRecord(input);
+  return {
+    name: String(row.name ?? ""),
+    default: row.default === true,
+  };
+}
+
+export function mapCollaborationAssignmentDto(
+  input: WorkspaceDto,
+): CollaborationAssignment {
+  const row = asRecord(input);
+  const rawType = row.target_type ?? row.targetType;
+  const createdAt = String(row.created_at ?? row.createdAt ?? "");
+  return {
+    id: String(row.id),
+    issue_id: String(row.issue_id ?? row.issueId ?? row.loop_item_id ?? ""),
+    target_type: rawType === "agent" ? "agent" : "human",
+    target_id: String(row.target_id ?? row.targetId ?? ""),
+    target_name: String(row.target_name ?? row.targetName ?? ""),
+    body: String(row.body ?? ""),
+    comment_id: nullableString(row.comment_id ?? row.commentId),
+    created_by_user_id: Number(
+      row.created_by_user_id ?? row.createdByUserId ?? 0,
+    ),
+    created_by_user_name: nullableString(
+      row.created_by_user_name ?? row.createdByUserName,
+    ),
+    status:
+      row.status === "completed" || row.status === "cancelled"
+        ? row.status
+        : "active",
+    created_at: createdAt,
+    updated_at: String(row.updated_at ?? row.updatedAt ?? createdAt),
   };
 }

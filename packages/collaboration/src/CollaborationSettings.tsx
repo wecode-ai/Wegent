@@ -9,6 +9,10 @@ import {
   ProjectManageView,
   type ProjectManageHost,
 } from "./project-manage";
+import {
+  ProjectAgentConfiguration,
+  type ProjectAgentConfigurationHost,
+} from "./project-agent-config";
 import type { SharedWorkspaceApi } from "./ports/SharedWorkspaceApi";
 import type { CollaborationProject } from "./types";
 import type { CollaborationTranslate } from "./i18n";
@@ -18,7 +22,20 @@ interface CollaborationSettingsProps {
   project: CollaborationProject;
   onChange(project: CollaborationProject): void;
   onError(): void;
+  onAgentsChange?(): void;
+  agentConfigurationHost?: ProjectAgentConfigurationHost;
+  agentResourceContext?: {
+    name: string;
+    namespace: string;
+  };
+  embedded?: boolean;
   translate: CollaborationTranslate;
+  section?: "overview" | "members" | "agents" | "board";
+  quickAddRequest?: {
+    id: number;
+    target: "members" | "agents";
+  };
+  onQuickAddRequestConsumed?(requestId: number): void;
 }
 
 function createManageIcon(
@@ -64,7 +81,14 @@ export function CollaborationSettings({
   project,
   onChange,
   onError,
+  onAgentsChange,
+  agentConfigurationHost,
+  agentResourceContext,
+  embedded = false,
   translate,
+  section = "overview",
+  quickAddRequest,
+  onQuickAddRequestConsumed,
 }: CollaborationSettingsProps) {
   const manageApi = useMemo(
     () => createSharedWorkspaceProjectManageApi(api),
@@ -117,9 +141,34 @@ export function CollaborationSettings({
   return (
     <ProjectManageView
       api={manageApi}
+      embedded={embedded}
       host={host}
       project={project}
+      section={section}
       onProjectUpdated={onChange}
+      openMembersRequestId={
+        section === "members" && quickAddRequest?.target === "members"
+          ? quickAddRequest.id
+          : undefined
+      }
+      onOpenMembersRequestConsumed={onQuickAddRequestConsumed}
+      renderProviderSettings={() => (
+        <ProjectAgentConfiguration
+          api={api}
+          host={agentConfigurationHost}
+          project={project}
+          resourceContext={agentResourceContext}
+          onError={onError}
+          onAgentsChange={onAgentsChange}
+          openComposerRequestId={
+            section === "agents" && quickAddRequest?.target === "agents"
+              ? quickAddRequest.id
+              : undefined
+          }
+          onOpenComposerRequestConsumed={onQuickAddRequestConsumed}
+          translate={translate}
+        />
+      )}
     />
   );
 }

@@ -4,12 +4,13 @@ import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, join } from 'node:path'
+import { ensureDirectory } from './ensure-directory.js'
 
 const MAX_LOG_BYTES = 200 * 1024 * 1024
 const MAX_ENTRY_PREVIEW_CHARS = 20_000
 const MAX_ATTACHMENT_COUNT = 20
 const MAX_ATTACHMENT_TOTAL_BYTES = 100 * 1024 * 1024
-const MAX_COMPOSER_DIAGNOSTICS_BYTES = 256 * 1024
+const MAX_WEBVIEW_DIAGNOSTICS_BYTES = 256 * 1024
 
 interface FeedbackAttachment {
   name: string
@@ -26,6 +27,7 @@ export interface FeedbackExportRequest {
   taskContext: unknown | null
   screenshotDataUrl: string | null
   composerDiagnostics: unknown | null
+  conversationDiagnostics?: unknown | null
   attachments: FeedbackAttachment[]
 }
 
@@ -101,7 +103,7 @@ export class FeedbackBundleManager {
   async confirm(stagingIdInput: string): Promise<{ reportId: string; path: string }> {
     const { stagingId, staged } = await this.resolveStaged(stagingIdInput)
     const downloadsDirectory = this.options.downloadsDirectory()
-    await mkdir(downloadsDirectory, { recursive: true })
+    await ensureDirectory(downloadsDirectory)
     const destination = join(downloadsDirectory, `wework-feedback-${staged.reportId}.zip`)
     try {
       await rename(staged.path, destination)
@@ -168,12 +170,16 @@ export class FeedbackBundleManager {
     if (request.includeRuntimeLogs) {
       const entryCount = entries.length
       await this.collectLogs(entries, logFiles, warnings)
-      if (request.composerDiagnostics != null) {
-        const content = JSON.stringify(redactJson(request.composerDiagnostics), null, 2)
-        if (Buffer.byteLength(content) <= MAX_COMPOSER_DIAGNOSTICS_BYTES) {
-          entries.push(textEntry('logs/webview/composer-diagnostics.json', content))
+      for (const [name, fileName, diagnostics] of [
+        ['Composer', 'composer-diagnostics.json', request.composerDiagnostics],
+        ['Conversation', 'conversation-diagnostics.json', request.conversationDiagnostics],
+      ] as const) {
+        if (diagnostics == null) continue
+        const content = JSON.stringify(redactJson(diagnostics), null, 2)
+        if (Buffer.byteLength(content) <= MAX_WEBVIEW_DIAGNOSTICS_BYTES) {
+          entries.push(textEntry(`logs/webview/${fileName}`, content))
         } else {
-          warnings.push('Composer diagnostics exceeded 256 KB and were skipped')
+          warnings.push(`${name} diagnostics exceeded 256 KB and were skipped`)
         }
       }
       if (entries.length === entryCount) skipped.push('runtimeLogs')
@@ -265,7 +271,7 @@ export class FeedbackBundleManager {
         return []
       })
       for (const entry of directoryEntries) {
-        if (!entry.isFile() || extname(entry.name) !== '.log') continue
+        if (!entry.isFile() || !isRuntimeLogFile(entry.name)) continue
         const path = join(directory, entry.name)
         if (seen.has(path)) continue
         seen.add(path)
@@ -290,6 +296,10 @@ export class FeedbackBundleManager {
       }
     }
   }
+}
+
+function isRuntimeLogFile(fileName: string): boolean {
+  return /\.log(?:\.\d+)?$/i.test(fileName)
 }
 
 async function writeBundleArchive(bundle: PendingBundle, destination: string): Promise<void> {

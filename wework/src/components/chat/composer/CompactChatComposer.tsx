@@ -9,12 +9,16 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  PencilLine,
   Square,
   ShieldCheck,
   Target,
   Zap,
 } from 'lucide-react'
 import { ActionMenu } from '@/components/common/ActionMenu'
+import { useComposerModelSelector } from './useComposerModelSelector'
+import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
+import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import {
   forwardRef,
   useCallback,
@@ -23,6 +27,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ReactNode,
 } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
 import type {
@@ -43,6 +48,7 @@ import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 import { useAutoResizeTextarea } from './useAutoResizeTextarea'
 import { debugComposerEvent, textMetrics } from './composerDebug'
 import { QuickPhraseMenu } from './QuickPhraseMenu'
+import { ModelSelector } from './ModelSelector'
 import type { QuickPhrase } from '@/desktop/appPreferences'
 import type { CloudProject } from '@/api/deliveries'
 import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
@@ -50,8 +56,13 @@ import type {
   ComposerCloudMentionCandidate,
   ComposerConversationMentionCandidate,
 } from './composerMentionCandidates'
+import {
+  primaryComposerSubmitOptions,
+  type ComposerFollowUpBehavior,
+} from './composerTextareaTypes'
 import { applyWorkspacePathTransfer } from './composerPathTransfer'
 import { PermissionModeSelector } from './PermissionModeSelector'
+import { useComposerDrawing } from './useComposerDrawing'
 import {
   RUNTIME_PERMISSION_MODE_OPTION,
   runtimePermissionMode,
@@ -100,10 +111,13 @@ interface CompactChatComposerProps {
   onSelectModel?: (model: UnifiedModel | null) => boolean | void
   onSelectModelOption?: (optionId: string, value: string) => void
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
+  modelSelectorOverride?: ReactNode
   isModelSelectionReady?: boolean
   isStreaming?: boolean
   onPause?: () => void
   projectPhrases?: QuickPhrase[]
+  sendKey?: 'enter' | 'cmd_enter'
+  followUpBehavior?: ComposerFollowUpBehavior
 }
 
 export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactChatComposerProps>(
@@ -151,17 +165,23 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       onSelectModel,
       onSelectModelOption,
       onBlockedModelSelect,
+      modelSelectorOverride,
       isModelSelectionReady = true,
       isStreaming = false,
       onPause,
       projectPhrases = [],
+      sendKey = 'enter',
+      followUpBehavior = 'queue',
     },
     ref
   ) {
     const { t } = useTranslation('common')
+    const { openDrawing, drawingDialog } = useComposerDrawing(onFileSelect, disabled)
     const imageInputRef = useRef<HTMLInputElement>(null)
     const cameraInputRef = useRef<HTMLInputElement>(null)
     const composerRef = useRef<ComposerTextareaHandle>(null)
+    const modelSelectorControl = useComposerModelSelector()
+    const fullscreenModelSelectorControl = useComposerModelSelector()
     const fullscreenComposerRef = useRef<ComposerTextareaHandle>(null)
     const textareaRef = useAutoResizeTextarea(value, 128)
     const fullscreenInputRef = useRef<HTMLElement>(null)
@@ -169,6 +189,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     const [fullscreenInputOpen, setFullscreenInputOpen] = useState(false)
     const [canExpandInput, setCanExpandInput] = useState(false)
     const [hasText, setHasText] = useState(value.trim().length > 0)
+    const [phraseError, setPhraseError] = useState<string | null>(null)
 
     useImperativeHandle(
       ref,
@@ -191,6 +212,12 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             : composerRef.current
           return activeHandle?.getValue() ?? value
         },
+        insertReference: reference => {
+          const activeHandle = fullscreenInputOpen
+            ? fullscreenComposerRef.current
+            : composerRef.current
+          activeHandle?.insertReference(reference)
+        },
         setValue: (nextValue, selectionOffset) => {
           const activeHandle = fullscreenInputOpen
             ? fullscreenComposerRef.current
@@ -209,9 +236,19 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     )
     const activeModelLabel = activeModel?.displayName || activeModel?.name
     const selectedModelLabel =
-      selectedModel?.displayName || selectedModel?.name || t('workbench.default_model', 'Default')
+      selectedModel?.displayName ||
+      selectedModel?.name ||
+      t('workbench.model_picker_title', '选择模型')
+    const primarySendShortcut = sendKey === 'enter' ? 'Enter' : 'Command+Enter'
+    const primaryBusyLabel =
+      followUpBehavior === 'guide'
+        ? t('workbench.guide_current_turn', '引导当前回复')
+        : t('workbench.send_after_turn', '当前回复结束后发送')
     const canSend =
-      (hasText || attachments.length > 0 || codeComments.length > 0) && !disabled && !submitDisabled
+      (hasText || attachments.length > 0 || codeComments.length > 0) &&
+      isModelSelectionReady &&
+      !disabled &&
+      !submitDisabled
     const explicitLineCount = value.split('\n').length
 
     useEffect(() => {
@@ -239,28 +276,27 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       window.requestAnimationFrame(() => textareaRef.current?.focus())
     }
     const handleQuickPhraseSelect = (phrase: QuickPhrase) => {
-      onClearPlanMode?.()
-      onCancelGoalDraft?.()
-      if (phrase.mode === 'plan') onSetPlanMode?.()
-      if (phrase.mode === 'goal') onSetGoal?.()
-      const currentValue = getLiveValue()
-      const phraseValue = currentValue ? `${currentValue}\n${phrase.content}` : phrase.content
       const activeComposer = fullscreenInputOpen
         ? fullscreenComposerRef.current
         : composerRef.current
-      activeComposer?.setValue(phraseValue, phraseValue.length)
+      if (!activeComposer) return
+      setPhraseError(null)
+      applyQuickPhrase(phrase, activeComposer, {
+        clearPlan: onClearPlanMode,
+        cancelGoal: onCancelGoalDraft,
+        setPlan: onSetPlanMode,
+        setGoal: onSetGoal,
+      })
       if (phrase.attachmentPaths?.length && onFileSelect) {
         void resolveStoredWorkspacePaths(
           phrase.attachmentPaths,
           workspaceTarget?.workspaceSource === 'remote'
-        ).then(transfer =>
-          applyWorkspacePathTransfer(phraseValue, transfer, handleComposerChange, onFileSelect)
         )
+          .then(transfer =>
+            applyWorkspacePathTransfer(getLiveValue(), transfer, handleComposerChange, onFileSelect)
+          )
+          .catch(cause => setPhraseError(cause instanceof Error ? cause.message : String(cause)))
       }
-      window.requestAnimationFrame(() => {
-        activeComposer?.setValue(phraseValue, phraseValue.length)
-        ;(fullscreenInputOpen ? fullscreenInputRef.current : textareaRef.current)?.focus()
-      })
     }
 
     const handleImageChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -292,9 +328,27 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       setCanExpandInput(explicitLineCount > 4 || textarea.scrollHeight > 124)
     }, [explicitLineCount, textareaRef, value])
 
+    const renderModelSelector = (control: ReturnType<typeof useComposerModelSelector>) => (
+      <ModelSelector
+        openSignal={control.openSignal}
+        onOpenChange={control.onOpenChange}
+        models={models}
+        selectedModel={selectedModel ?? null}
+        selectedModelOptions={selectedModelOptions}
+        disabled={disabled || !onSelectModel}
+        onSelectModel={onSelectModel ?? (() => {})}
+        onSelectModelOption={onSelectModelOption ?? (() => {})}
+        onBlockedModelSelect={onBlockedModelSelect}
+        nextTurn={isStreaming && modelChangePending}
+      />
+    )
+
     return (
       <div className="w-full">
+        {drawingDialog}
+        <ComposerErrorBanner error={phraseError} />
         <AttachmentBadges
+          workspacePath={workspaceTarget?.path}
           attachments={attachments}
           uploadingFiles={uploadingFiles}
           errors={attachmentErrors}
@@ -342,6 +396,14 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             title={t('workbench.collaboration_mode', '运行模式')}
           />
         ) : null}
+        {!fullscreenInputOpen &&
+          (modelSelectorOverride === undefined ? (
+            <div className="mb-2 flex min-w-0 justify-end">
+              {renderModelSelector(modelSelectorControl)}
+            </div>
+          ) : (
+            modelSelectorOverride
+          ))}
         <form
           className="flex w-full items-end gap-2"
           onSubmit={event => {
@@ -355,7 +417,14 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               codeCommentsCount: codeComments.length,
               disabled,
             })
-            if (canSend) onSubmit(submittedValue)
+            if (canSend) {
+              const options = primaryComposerSubmitOptions(isStreaming, followUpBehavior)
+              if (options) {
+                onSubmit(submittedValue, options)
+              } else {
+                onSubmit(submittedValue)
+              }
+            }
           }}
         >
           <button
@@ -385,6 +454,10 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
           >
             <ComposerTextarea
               ref={composerRef}
+              onOpenModelSelector={
+                modelSelectorOverride === undefined ? modelSelectorControl.requestOpen : undefined
+              }
+              modelSelectorOpen={modelSelectorControl.open}
               testId={inputTestId}
               textareaRef={textareaRef}
               value={value}
@@ -421,6 +494,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               onSelectModel={onSelectModel}
               onBlockedModelSelect={onBlockedModelSelect}
               isModelSelectionReady={isModelSelectionReady}
+              sendKey={sendKey}
+              followUpBehavior={followUpBehavior}
+              isStreaming={isStreaming}
             />
             {canExpandInput && (
               <button
@@ -449,7 +525,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                   type="submit"
                   data-testid={submitButtonTestId}
                   className="flex h-11 w-11 items-center justify-center rounded-l-[22px] hover:bg-text-primary/90"
-                  aria-label={t('workbench.send_after_turn', '当前回复结束后发送')}
+                  aria-label={primaryBusyLabel}
                 >
                   <ArrowUp className="h-5 w-5" />
                 </button>
@@ -464,7 +540,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                       icon: Clock3,
                       testId: 'send-after-turn-option',
                       onSelect: () => onSubmit(composerRef.current?.getValue() ?? value),
-                      shortcut: 'Enter',
+                      shortcut: followUpBehavior === 'queue' ? primarySendShortcut : undefined,
                     },
                     {
                       label:
@@ -479,7 +555,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                       testId: 'guide-current-turn-option',
                       onSelect: () =>
                         onSubmit(composerRef.current?.getValue() ?? value, { guideWhenBusy: true }),
-                      shortcut: 'Command+Enter',
+                      shortcut: followUpBehavior === 'guide' ? primarySendShortcut : undefined,
                     },
                     {
                       label:
@@ -544,6 +620,20 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 <Image className="h-6 w-6 shrink-0 text-text-secondary" />
                 <span>{t('workbench.upload_image', '上传文件')}</span>
               </button>
+              {openDrawing && (
+                <button
+                  type="button"
+                  data-testid="mobile-draw-attachment-button"
+                  onClick={() => {
+                    setContextSheetOpen(false)
+                    openDrawing()
+                  }}
+                  className="flex h-14 w-full items-center gap-4 rounded-2xl px-4 text-left text-base text-text-primary hover:bg-muted"
+                >
+                  <PencilLine className="h-6 w-6 shrink-0 text-text-secondary" />
+                  <span>{t('workbench.drawing.title')}</span>
+                </button>
+              )}
               {onSetPlanMode && !planModeActive && (
                 <button
                   type="button"
@@ -590,6 +680,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             data-testid="fullscreen-input-sheet"
             className="fixed inset-0 z-modal flex h-dvh flex-col bg-background px-5 pb-[max(18px,env(safe-area-inset-bottom))] pt-[max(18px,env(safe-area-inset-top))] text-text-primary"
           >
+            <div className="mb-2 flex min-w-0 justify-end">
+              {renderModelSelector(fullscreenModelSelectorControl)}
+            </div>
             <div className="relative min-h-0 flex-1">
               <button
                 type="button"
@@ -602,6 +695,8 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               </button>
               <ComposerTextarea
                 ref={fullscreenComposerRef}
+                onOpenModelSelector={fullscreenModelSelectorControl.requestOpen}
+                modelSelectorOpen={fullscreenModelSelectorControl.open}
                 testId="fullscreen-message-input"
                 textareaRef={fullscreenInputRef}
                 value={value}
@@ -635,6 +730,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 onSelectModel={onSelectModel}
                 onBlockedModelSelect={onBlockedModelSelect}
                 isModelSelectionReady={isModelSelectionReady}
+                sendKey={sendKey}
+                followUpBehavior={followUpBehavior}
+                isStreaming={isStreaming}
               />
             </div>
           </div>

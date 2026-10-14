@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useReducer, useRef } from "react";
 
+import { collectIssueSubtreeIds, removeIssueSubtree } from "../board";
 import type {
   SharedWorkspaceApi,
   WorkspaceBoardSnapshot,
@@ -15,9 +16,11 @@ import type {
   WorkspaceProjectUpdateInput,
 } from "../ports/SharedWorkspaceApi";
 import type {
+  CollaborationAssignment,
   CollaborationAttachment,
   CollaborationAgent,
   CollaborationComment,
+  CollaborationExecution,
   CollaborationIssue,
   CollaborationLocation,
   CollaborationMember,
@@ -44,6 +47,8 @@ export interface CollaborationWorkspaceControllerState {
   selectedIssue: CollaborationIssue | null;
   attachments: CollaborationAttachment[];
   comments: CollaborationComment[];
+  assignments: CollaborationAssignment[];
+  executions: CollaborationExecution[];
   loading: boolean;
   error: string | null;
   errorSource: "load" | "save" | "conflict" | null;
@@ -58,6 +63,8 @@ export interface CollaborationWorkspaceControllerMessages {
 export interface CollaborationWorkspaceControllerOptions {
   api: SharedWorkspaceApi | null | undefined;
   location: CollaborationLocation;
+  /** Seed a project already authorized and loaded by the parent navigation. */
+  initialProject?: CollaborationProject;
   messages: CollaborationWorkspaceControllerMessages;
   myWorkEnabled?: boolean;
   pollIntervalMs?: number;
@@ -75,13 +82,18 @@ export interface CollaborationWorkspaceControllerCommands {
   loadProjects(): Promise<void>;
   loadProjectCatalog(options?: { isCurrent?(): boolean }): Promise<void>;
   loadMyWork(): Promise<void>;
-  loadProject(projectId: string, showLoading?: boolean): Promise<void>;
+  loadProject(
+    projectId: string,
+    showLoading?: boolean,
+    options?: { isCurrent?(): boolean },
+  ): Promise<void>;
   loadProjectSnapshot(
     projectId: string,
   ): Promise<WorkspaceBoardSnapshot | null>;
   loadMoreExternalColumn(status: string): Promise<void>;
   getIssue(issueId: string): Promise<CollaborationIssue | null>;
   loadSelectedIssue(issueId: string): Promise<CollaborationIssue | null>;
+  markIssueRead(issue: CollaborationIssue): Promise<CollaborationIssue | null>;
   clearProject(): void;
   clearSelectedIssue(): void;
   createProject(
@@ -107,7 +119,10 @@ export interface CollaborationWorkspaceControllerCommands {
     issueId: string,
     input: WorkspaceIssueAssignmentInput,
   ): Promise<CollaborationIssue | null>;
-  archiveIssue(issueId: string): Promise<boolean>;
+  archiveIssue(
+    issueId: string,
+    options?: { throwOnError?: boolean },
+  ): Promise<boolean>;
   reorderIssue(input: {
     issue: CollaborationIssue;
     status: string;
@@ -120,11 +135,19 @@ export interface CollaborationWorkspaceControllerCommands {
     defaultStatuses: CollaborationStatus[];
   }): Promise<void>;
   refreshSelectedIssue(): Promise<void>;
+  refreshProjectAgents(projectId: string): Promise<void>;
   replaceProject(project: CollaborationProject): void;
   appendIssue(issue: CollaborationIssue): void;
   replaceIssue(issue: CollaborationIssue): void;
-  replaceAttachments(attachments: CollaborationAttachment[]): void;
-  replaceComments(comments: CollaborationComment[]): void;
+  replaceAttachments(
+    issueId: string,
+    attachments: CollaborationAttachment[],
+  ): void;
+  replaceComments(issueId: string, comments: CollaborationComment[]): void;
+  replaceAssignments(
+    issueId: string,
+    assignments: CollaborationAssignment[],
+  ): void;
   reportError(message: string): void;
 }
 
@@ -143,6 +166,7 @@ const unavailableCollaborationWorkspaceControllerCommands: CollaborationWorkspac
     loadMoreExternalColumn: async () => undefined,
     getIssue: async () => null,
     loadSelectedIssue: async () => null,
+    markIssueRead: async () => null,
     clearProject: () => undefined,
     clearSelectedIssue: () => undefined,
     createProject: async () => null,
@@ -155,11 +179,13 @@ const unavailableCollaborationWorkspaceControllerCommands: CollaborationWorkspac
     reorderIssue: async () => undefined,
     changeProjectGroup: async () => undefined,
     refreshSelectedIssue: async () => undefined,
+    refreshProjectAgents: async () => undefined,
     replaceProject: () => undefined,
     appendIssue: () => undefined,
     replaceIssue: () => undefined,
     replaceAttachments: () => undefined,
     replaceComments: () => undefined,
+    replaceAssignments: () => undefined,
     reportError: () => undefined,
   };
 
@@ -216,17 +242,33 @@ export type CollaborationWorkspaceControllerAction =
       issue: CollaborationIssue;
       attachments: CollaborationAttachment[];
       comments: CollaborationComment[];
+      assignments: CollaborationAssignment[];
+      executions: CollaborationExecution[];
+      preserveAttachments?: boolean;
+      preserveComments?: boolean;
+      preserveAssignments?: boolean;
     }
+  | { type: "issue-selected"; issue: CollaborationIssue }
   | { type: "clear-project" }
   | { type: "clear-selected-issue" }
   | { type: "replace-project"; project: CollaborationProject }
+  | {
+      type: "replace-project-agents";
+      projectId: string;
+      agents: CollaborationAgent[];
+    }
   | { type: "remove-project"; projectId: string }
   | { type: "replace-issues"; issues: CollaborationIssue[] }
+  | { type: "merge-reorder-issues"; issues: CollaborationIssue[] }
   | { type: "append-issue"; issue: CollaborationIssue }
   | { type: "replace-issue"; issue: CollaborationIssue }
   | { type: "remove-issue"; issueId: string }
   | { type: "replace-attachments"; attachments: CollaborationAttachment[] }
-  | { type: "replace-comments"; comments: CollaborationComment[] };
+  | { type: "replace-comments"; comments: CollaborationComment[] }
+  | {
+      type: "replace-assignments";
+      assignments: CollaborationAssignment[];
+    };
 
 export const initialCollaborationWorkspaceControllerState: CollaborationWorkspaceControllerState =
   {
@@ -248,10 +290,36 @@ export const initialCollaborationWorkspaceControllerState: CollaborationWorkspac
     selectedIssue: null,
     attachments: [],
     comments: [],
+    assignments: [],
+    executions: [],
     loading: true,
     error: null,
     errorSource: null,
   };
+
+function newestIssue(
+  current: CollaborationIssue | null | undefined,
+  incoming: CollaborationIssue,
+): CollaborationIssue {
+  return current?.id === incoming.id && current.version > incoming.version
+    ? current
+    : incoming;
+}
+
+function mergeReorderIssues(
+  current: CollaborationIssue[],
+  incoming: CollaborationIssue[],
+): CollaborationIssue[] {
+  const currentById = new Map(current.map((issue) => [issue.id, issue]));
+  const incomingIds = new Set(incoming.map((issue) => issue.id));
+  return [
+    ...incoming.map((issue) => {
+      const existing = currentById.get(issue.id);
+      return newestIssue(existing, issue);
+    }),
+    ...current.filter((issue) => !incomingIds.has(issue.id)),
+  ];
+}
 
 export function collaborationWorkspaceControllerReducer(
   state: CollaborationWorkspaceControllerState,
@@ -288,6 +356,12 @@ export function collaborationWorkspaceControllerReducer(
     case "project-snapshot-loaded":
       return {
         ...state,
+        selectedIssue:
+          state.selectedIssue && state.project?.id === action.projectId
+            ? (action.snapshot.items.find(
+                (item) => item.id === state.selectedIssue?.id,
+              ) ?? null)
+            : state.selectedIssue,
         issues:
           state.project?.id === action.projectId
             ? action.snapshot.items
@@ -356,6 +430,11 @@ export function collaborationWorkspaceControllerReducer(
         },
         project: action.project,
         issues: action.snapshot.items,
+        selectedIssue: state.selectedIssue
+          ? (action.snapshot.items.find(
+              (item) => item.id === state.selectedIssue?.id,
+            ) ?? null)
+          : null,
         members: action.snapshot.members,
         agents: action.snapshot.agents,
         taskBindings: action.snapshot.taskBindings,
@@ -365,6 +444,16 @@ export function collaborationWorkspaceControllerReducer(
         boardLoadRevision: state.boardLoadRevision + 1,
         error: null,
         errorSource: null,
+      };
+    case "replace-project-agents":
+      return {
+        ...state,
+        agents:
+          state.project?.id === action.projectId ? action.agents : state.agents,
+        projectAgents: {
+          ...state.projectAgents,
+          [action.projectId]: action.agents,
+        },
       };
     case "external-column-loading":
       return {
@@ -410,9 +499,31 @@ export function collaborationWorkspaceControllerReducer(
     case "issue-loaded":
       return {
         ...state,
+        selectedIssue: newestIssue(state.selectedIssue, action.issue),
+        attachments:
+          action.preserveAttachments &&
+          state.selectedIssue?.id === action.issue.id
+            ? state.attachments
+            : action.attachments,
+        comments:
+          action.preserveComments && state.selectedIssue?.id === action.issue.id
+            ? state.comments
+            : action.comments,
+        assignments:
+          action.preserveAssignments &&
+          state.selectedIssue?.id === action.issue.id
+            ? state.assignments
+            : action.assignments,
+        executions: action.executions,
+      };
+    case "issue-selected":
+      return {
+        ...state,
         selectedIssue: action.issue,
-        attachments: action.attachments,
-        comments: action.comments,
+        attachments: [],
+        comments: [],
+        assignments: [],
+        executions: [],
       };
     case "clear-project":
       return {
@@ -428,9 +539,18 @@ export function collaborationWorkspaceControllerReducer(
         selectedIssue: null,
         attachments: [],
         comments: [],
+        assignments: [],
+        executions: [],
       };
     case "clear-selected-issue":
-      return { ...state, selectedIssue: null, attachments: [], comments: [] };
+      return {
+        ...state,
+        selectedIssue: null,
+        attachments: [],
+        comments: [],
+        assignments: [],
+        executions: [],
+      };
     case "replace-project":
       return {
         ...state,
@@ -461,6 +581,16 @@ export function collaborationWorkspaceControllerReducer(
           ? { ...state.projectItems, [state.project.id]: action.issues }
           : state.projectItems,
       };
+    case "merge-reorder-issues": {
+      const issues = mergeReorderIssues(state.issues, action.issues);
+      return {
+        ...state,
+        issues,
+        projectItems: state.project
+          ? { ...state.projectItems, [state.project.id]: issues }
+          : state.projectItems,
+      };
+    }
     case "append-issue":
       return {
         ...state,
@@ -478,37 +608,47 @@ export function collaborationWorkspaceControllerReducer(
         ...state,
         selectedIssue:
           state.selectedIssue?.id === action.issue.id
-            ? action.issue
+            ? newestIssue(state.selectedIssue, action.issue)
             : state.selectedIssue,
         issues: state.issues.map((item) =>
-          item.id === action.issue.id ? action.issue : item,
+          item.id === action.issue.id ? newestIssue(item, action.issue) : item,
         ),
         projectItems: {
           ...state.projectItems,
           [action.issue.cloud_project_id]: (
             state.projectItems[action.issue.cloud_project_id] ?? []
-          ).map((item) => (item.id === action.issue.id ? action.issue : item)),
+          ).map((item) =>
+            item.id === action.issue.id
+              ? newestIssue(item, action.issue)
+              : item,
+          ),
         },
       };
-    case "remove-issue":
+    case "remove-issue": {
+      // The server soft deletes the whole subtree, so drop descendants too.
+      const removedIds = collectIssueSubtreeIds(state.issues, action.issueId);
       return {
         ...state,
         selectedIssue:
-          state.selectedIssue?.id === action.issueId
+          state.selectedIssue && removedIds.has(state.selectedIssue.id)
             ? null
             : state.selectedIssue,
-        issues: state.issues.filter((item) => item.id !== action.issueId),
+        issues: removeIssueSubtree(state.issues, action.issueId),
+        myWork: state.myWork.filter((item) => !removedIds.has(item.id)),
         projectItems: Object.fromEntries(
           Object.entries(state.projectItems).map(([projectId, items]) => [
             projectId,
-            items.filter((item) => item.id !== action.issueId),
+            removeIssueSubtree(items, action.issueId),
           ]),
         ),
       };
+    }
     case "replace-attachments":
       return { ...state, attachments: action.attachments };
     case "replace-comments":
       return { ...state, comments: action.comments };
+    case "replace-assignments":
+      return { ...state, assignments: action.assignments };
   }
 }
 
@@ -541,6 +681,12 @@ interface CommandEnvironment {
 function errorStatus(error: unknown): number | null {
   if (!error || typeof error !== "object" || !("status" in error)) return null;
   return typeof error.status === "number" ? error.status : null;
+}
+
+function isVersionConflict(error: unknown): boolean {
+  if (errorStatus(error) === 409) return true;
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  return error.code === "version_conflict";
 }
 
 const externalGitBoardStatuses = [
@@ -667,7 +813,11 @@ export function createCollaborationWorkspaceControllerCommands({
   let catalogProjects = getProjects();
   let projectLoadRevision = 0;
   let selectedIssueLoadRevision = 0;
+  const selectedIssueAttachmentsRevisions = new Map<string, number>();
+  const selectedIssueCommentsRevisions = new Map<string, number>();
+  const selectedIssueAssignmentsRevisions = new Map<string, number>();
   const projectMutationGenerations = new Map<string, number>();
+  const projectGroupChangeRevisions = new Map<string, number>();
   const externalColumnLoads = new Set<string>();
   const standardSnapshotLoads = new Map<
     string,
@@ -716,6 +866,16 @@ export function createCollaborationWorkspaceControllerCommands({
   };
   const projectMutationGeneration = (projectId: string) =>
     projectMutationGenerations.get(projectId) ?? 0;
+  const collectionRevision = (
+    revisions: ReadonlyMap<string, number>,
+    issueId: string,
+  ) => revisions.get(issueId) ?? 0;
+  const incrementCollectionRevision = (
+    revisions: Map<string, number>,
+    issueId: string,
+  ) => {
+    revisions.set(issueId, collectionRevision(revisions, issueId) + 1);
+  };
   const markProjectMutated = (projectId: string) => {
     projectMutationGenerations.set(
       projectId,
@@ -725,8 +885,63 @@ export function createCollaborationWorkspaceControllerCommands({
     homeSnapshotLoads.delete(projectId);
     homeSnapshotResults.delete(projectId);
   };
-  const loadProject = async (projectId: string, showLoading = true) => {
+  const pendingReadRequests = new Map<
+    string,
+    Promise<CollaborationIssue | null>
+  >();
+  const markIssueRead = (
+    issue: CollaborationIssue,
+  ): Promise<CollaborationIssue | null> => {
+    if (!issue.is_unread) return Promise.resolve(issue);
+    const pending = pendingReadRequests.get(issue.id);
+    if (pending) return pending;
+    const request = api.issues
+      .markRead(issue.id)
+      .then((updated) => {
+        const current = getExternalBoardState().issues.find(
+          (candidate) => candidate.id === issue.id,
+        );
+        const selected = getSelectedIssue();
+        const latest =
+          selected?.id === issue.id &&
+          (!current || selected.version >= current.version)
+            ? selected
+            : current;
+        const resolved =
+          latest &&
+          (latest.version > updated.version ||
+            (latest.content_revision ?? 0) > (updated.content_revision ?? 0))
+            ? {
+                ...latest,
+                is_unread:
+                  (latest.content_revision ?? 0) >
+                  (updated.content_revision ?? 0)
+                    ? latest.is_unread
+                    : updated.is_unread,
+              }
+            : updated;
+        markProjectMutated(issue.cloud_project_id);
+        dispatch({ type: "replace-issue", issue: resolved });
+        return resolved;
+      })
+      .catch(() => {
+        reportError(messages.saveFailed);
+        return null;
+      })
+      .finally(() => {
+        pendingReadRequests.delete(issue.id);
+      });
+    pendingReadRequests.set(issue.id, request);
+    return request;
+  };
+  const loadProject = async (
+    projectId: string,
+    showLoading = true,
+    options?: { isCurrent?(): boolean },
+  ) => {
     const revision = ++projectLoadRevision;
+    const isCurrent = () =>
+      revision === projectLoadRevision && (options?.isCurrent?.() ?? true);
     const mutationGeneration = projectMutationGeneration(projectId);
     if (showLoading) dispatch({ type: "loading", value: true });
     try {
@@ -734,7 +949,7 @@ export function createCollaborationWorkspaceControllerCommands({
         catalogProjects.find((item) => item.id === projectId) ??
         (await api.projects.get(projectId));
       if (
-        revision !== projectLoadRevision ||
+        !isCurrent() ||
         mutationGeneration !== projectMutationGeneration(projectId)
       )
         return;
@@ -761,7 +976,7 @@ export function createCollaborationWorkspaceControllerCommands({
         homeSnapshot ??
         (await loadStandardSnapshot(projectId));
       if (
-        revision !== projectLoadRevision ||
+        !isCurrent() ||
         mutationGeneration !== projectMutationGeneration(projectId)
       )
         return;
@@ -777,10 +992,10 @@ export function createCollaborationWorkspaceControllerCommands({
           : undefined,
       });
     } catch {
-      if (revision !== projectLoadRevision) return;
+      if (!isCurrent()) return;
       reportError(messages.loadFailed, "load");
     } finally {
-      if (showLoading && revision === projectLoadRevision) {
+      if (showLoading && isCurrent()) {
         dispatch({ type: "loading", value: false });
       }
     }
@@ -913,7 +1128,7 @@ export function createCollaborationWorkspaceControllerCommands({
                   getProjectSnapshot(projectId),
                 )
               ).snapshot
-            : await api.issues.getBoardSnapshot(projectId);
+            : await loadStandardSnapshot(projectId);
         if (mutationGeneration !== projectMutationGeneration(projectId))
           return null;
         dispatch({ type: "project-snapshot-loaded", projectId, snapshot });
@@ -980,17 +1195,70 @@ export function createCollaborationWorkspaceControllerCommands({
         return null;
       }
     },
+    markIssueRead,
     async loadSelectedIssue(issueId) {
       const revision = ++selectedIssueLoadRevision;
+      const attachmentsRevision = collectionRevision(
+        selectedIssueAttachmentsRevisions,
+        issueId,
+      );
+      const commentsRevision = collectionRevision(
+        selectedIssueCommentsRevisions,
+        issueId,
+      );
+      const assignmentsRevision = collectionRevision(
+        selectedIssueAssignmentsRevisions,
+        issueId,
+      );
+      const cachedIssue = getExternalBoardState().issues.find(
+        (issue) => issue.id === issueId,
+      );
+      if (cachedIssue) {
+        if (getSelectedIssue()?.id !== issueId) {
+          dispatch({ type: "issue-selected", issue: cachedIssue });
+        }
+      } else {
+        dispatch({ type: "clear-selected-issue" });
+      }
       try {
         const [issue, attachments, comments] = await Promise.all([
           api.issues.get(issueId),
           api.attachments.list(issueId),
           api.comments.list(issueId),
         ]);
+        const [loadedAssignments, executions] = await Promise.all([
+          api.assignments ? api.assignments.list(issueId) : Promise.resolve([]),
+          api.executions?.list
+            ? api.executions
+                .list(issue.cloud_project_id, { includeTerminal: true })
+                .then((items) =>
+                  items.filter(
+                    (execution) => execution.loop_item_id === issueId,
+                  ),
+                )
+            : Promise.resolve([]),
+        ]);
         if (revision !== selectedIssueLoadRevision) return null;
-        dispatch({ type: "issue-loaded", issue, attachments, comments });
-        return issue;
+        const currentIssue = getSelectedIssue();
+        const resolvedIssue = newestIssue(currentIssue, issue);
+        dispatch({
+          type: "issue-loaded",
+          issue: resolvedIssue,
+          attachments,
+          comments,
+          assignments: loadedAssignments,
+          executions,
+          preserveAttachments:
+            attachmentsRevision !==
+            collectionRevision(selectedIssueAttachmentsRevisions, issueId),
+          preserveComments:
+            commentsRevision !==
+            collectionRevision(selectedIssueCommentsRevisions, issueId),
+          preserveAssignments:
+            assignmentsRevision !==
+            collectionRevision(selectedIssueAssignmentsRevisions, issueId),
+        });
+        return resolvedIssue;
       } catch {
         if (revision !== selectedIssueLoadRevision) return null;
         reportError(messages.loadFailed, "load");
@@ -999,6 +1267,7 @@ export function createCollaborationWorkspaceControllerCommands({
     },
     clearProject: () => {
       projectLoadRevision += 1;
+      selectedIssueLoadRevision += 1;
       dispatch({ type: "clear-project" });
     },
     clearSelectedIssue: () => {
@@ -1079,7 +1348,7 @@ export function createCollaborationWorkspaceControllerCommands({
         return null;
       }
     },
-    async archiveIssue(issueId) {
+    async archiveIssue(issueId, options) {
       try {
         const archivedIssue = getExternalBoardState().issues.find(
           (candidate) => candidate.id === issueId,
@@ -1088,13 +1357,18 @@ export function createCollaborationWorkspaceControllerCommands({
         if (archivedIssue) markProjectMutated(archivedIssue.cloud_project_id);
         dispatch({ type: "remove-issue", issueId });
         return true;
-      } catch {
+      } catch (error) {
         reportError(messages.saveFailed);
+        if (options?.throwOnError) throw error;
         return false;
       }
     },
     async reorderIssue({ issue, status, laneIds, optimisticItems }) {
-      dispatch({ type: "replace-issues", issues: optimisticItems });
+      const mergedOptimisticItems = mergeReorderIssues(
+        getExternalBoardState().issues,
+        optimisticItems,
+      );
+      dispatch({ type: "replace-issues", issues: mergedOptimisticItems });
       try {
         if (issue.status !== status) {
           const movedIssue = await api.issues.update(issue.id, {
@@ -1114,16 +1388,17 @@ export function createCollaborationWorkspaceControllerCommands({
         });
         markProjectMutated(issue.cloud_project_id);
         const byId = new Map(updated.map((item) => [item.id, item]));
+        const reorderedItems = mergedOptimisticItems.map((item) => {
+          const reordered = byId.get(item.id);
+          if (!reordered) return item;
+          return reordered.version < item.version ? item : reordered;
+        });
         dispatch({
-          type: "replace-issues",
-          issues: optimisticItems.map((item) => {
-            const reordered = byId.get(item.id);
-            if (!reordered) return item;
-            return reordered.version < item.version ? item : reordered;
-          }),
+          type: "merge-reorder-issues",
+          issues: reorderedItems,
         });
       } catch (error) {
-        if (errorStatus(error) === 409) {
+        if (isVersionConflict(error)) {
           await loadProject(issue.cloud_project_id, false);
           reportError(messages.conflict, "conflict");
         } else {
@@ -1132,6 +1407,10 @@ export function createCollaborationWorkspaceControllerCommands({
       }
     },
     async changeProjectGroup({ project, groupBy, defaultStatuses }) {
+      const revision = (projectGroupChangeRevisions.get(project.id) ?? 0) + 1;
+      projectGroupChangeRevisions.set(project.id, revision);
+      const isCurrent = () =>
+        projectGroupChangeRevisions.get(project.id) === revision;
       const config = project.board_config ?? {
         group_by: "status" as const,
         processing_start_status_id: defaultStatuses[1]?.id ?? null,
@@ -1147,14 +1426,37 @@ export function createCollaborationWorkspaceControllerCommands({
           boardConfig: { ...config, group_by: groupBy },
         });
         markProjectMutated(project.id);
+        if (!isCurrent()) return;
         catalogProjects = catalogProjects.map((item) =>
           item.id === updated.id ? updated : item,
         );
         dispatch({ type: "replace-project", project: updated });
       } catch (error) {
-        if (errorStatus(error) === 409) await loadProject(project.id, false);
-        else dispatch({ type: "replace-project", project });
-        reportError(messages.saveFailed);
+        if (!isCurrent()) return;
+        if (!isVersionConflict(error)) {
+          dispatch({ type: "replace-project", project });
+          reportError(messages.saveFailed);
+          return;
+        }
+        try {
+          const latest = await api.projects.get(project.id);
+          if (!isCurrent()) return;
+          const latestConfig = latest.board_config ?? config;
+          const updated = await api.projects.update(project.id, {
+            version: latest.version,
+            boardConfig: { ...latestConfig, group_by: groupBy },
+          });
+          markProjectMutated(project.id);
+          if (!isCurrent()) return;
+          catalogProjects = catalogProjects.map((item) =>
+            item.id === updated.id ? updated : item,
+          );
+          dispatch({ type: "replace-project", project: updated });
+        } catch {
+          if (!isCurrent()) return;
+          await loadProject(project.id, false);
+          reportError(messages.conflict, "conflict");
+        }
       }
     },
     async refreshSelectedIssue() {
@@ -1166,6 +1468,17 @@ export function createCollaborationWorkspaceControllerCommands({
           issue: await api.issues.get(issue.id),
         });
         reportError(messages.conflict, "conflict");
+      } catch {
+        reportError(messages.loadFailed, "load");
+      }
+    },
+    async refreshProjectAgents(projectId) {
+      try {
+        dispatch({
+          type: "replace-project-agents",
+          projectId,
+          agents: await api.agents.list(projectId),
+        });
       } catch {
         reportError(messages.loadFailed, "load");
       }
@@ -1185,10 +1498,21 @@ export function createCollaborationWorkspaceControllerCommands({
       markProjectMutated(issue.cloud_project_id);
       dispatch({ type: "replace-issue", issue });
     },
-    replaceAttachments: (attachments) =>
-      dispatch({ type: "replace-attachments", attachments }),
-    replaceComments: (comments) =>
-      dispatch({ type: "replace-comments", comments }),
+    replaceAttachments: (issueId, attachments) => {
+      if (getSelectedIssue()?.id !== issueId) return;
+      incrementCollectionRevision(selectedIssueAttachmentsRevisions, issueId);
+      dispatch({ type: "replace-attachments", attachments });
+    },
+    replaceComments: (issueId, comments) => {
+      if (getSelectedIssue()?.id !== issueId) return;
+      incrementCollectionRevision(selectedIssueCommentsRevisions, issueId);
+      dispatch({ type: "replace-comments", comments });
+    },
+    replaceAssignments: (issueId, assignments) => {
+      if (getSelectedIssue()?.id !== issueId) return;
+      incrementCollectionRevision(selectedIssueAssignmentsRevisions, issueId);
+      dispatch({ type: "replace-assignments", assignments });
+    },
     reportError,
   };
 }
@@ -1196,6 +1520,7 @@ export function createCollaborationWorkspaceControllerCommands({
 export function useCollaborationWorkspaceController({
   api,
   location,
+  initialProject,
   messages,
   myWorkEnabled = api?.myWork !== undefined,
   pollIntervalMs = 15_000,
@@ -1210,7 +1535,12 @@ export function useCollaborationWorkspaceController({
 }: CollaborationWorkspaceControllerOptions): CollaborationWorkspaceController {
   const [state, dispatch] = useReducer(
     collaborationWorkspaceControllerReducer,
-    initialCollaborationWorkspaceControllerState,
+    initialProject
+      ? {
+          ...initialCollaborationWorkspaceControllerState,
+          projects: [initialProject],
+        }
+      : initialCollaborationWorkspaceControllerState,
   );
   const selectedIssueRef = useRef(state.selectedIssue);
   const projectsRef = useRef(state.projects);
@@ -1261,10 +1591,11 @@ export function useCollaborationWorkspaceController({
     const isCurrent = () => locationLoadRevisionRef.current === revision;
     if (location.projectId) {
       const projectId = location.projectId;
-      void commands.loadProjectCatalog({ isCurrent }).then(() => {
-        if (!isCurrent() || !loadProjectOnLocation) return;
-        return commands.loadProject(projectId);
-      });
+      if (loadProjectOnLocation) {
+        void commands.loadProject(projectId, true, { isCurrent });
+      } else {
+        void commands.loadProjectCatalog({ isCurrent });
+      }
       if (myWorkEnabled && location.rootView === "my-work")
         void commands.loadMyWork();
     } else if (myWorkEnabled && location.rootView === "my-work") {
@@ -1298,19 +1629,35 @@ export function useCollaborationWorkspaceController({
 
   useEffect(() => {
     if (!commands) return;
-    commands.clearSelectedIssue();
-    if (location.issueId) void commands.loadSelectedIssue(location.issueId);
+    if (location.issueId) {
+      void commands.loadSelectedIssue(location.issueId);
+    } else {
+      commands.clearSelectedIssue();
+    }
   }, [commands, location.issueId]);
 
-  const locationState =
+  const selectedIssue =
     state.selectedIssue?.id === location.issueId
-      ? state
-      : {
-          ...state,
-          selectedIssue: null,
-          attachments: [],
-          comments: [],
-        };
+      ? state.selectedIssue
+      : (state.issues.find((issue) => issue.id === location.issueId) ?? null);
+  const hasLoadedSelectedIssue = state.selectedIssue?.id === location.issueId;
+  const locationState = selectedIssue
+    ? {
+        ...state,
+        selectedIssue,
+        attachments: hasLoadedSelectedIssue ? state.attachments : [],
+        comments: hasLoadedSelectedIssue ? state.comments : [],
+        assignments: hasLoadedSelectedIssue ? state.assignments : [],
+        executions: hasLoadedSelectedIssue ? state.executions : [],
+      }
+    : {
+        ...state,
+        selectedIssue: null,
+        attachments: [],
+        comments: [],
+        assignments: [],
+        executions: [],
+      };
 
   return {
     state: locationState,

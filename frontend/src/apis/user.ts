@@ -68,6 +68,26 @@ export interface McpProviderServiceConfig {
   detail_url: string
   enabled: boolean
   url: string
+  auth_mode: 'url' | 'oauth'
+  oauth_supported: boolean
+  oauth_connected: boolean
+  oauth_expires_at: number | null
+  oauth_account: string | null
+}
+
+export interface McpProviderOAuthSession {
+  session_id: string
+  poll_token: string
+  authorize_url: string
+  expires_at: number
+  poll_interval_seconds: number
+}
+
+export interface McpProviderOAuthPoll {
+  status: 'pending' | 'success' | 'declined' | 'failed'
+  error?: string | null
+  account?: string | null
+  expires_at?: number | null
 }
 
 const TOKEN_KEY = 'auth_token'
@@ -112,6 +132,7 @@ function removeTokenCookie() {
 }
 
 export function setToken(token: string) {
+  clearQuickAccess()
   if (typeof window !== 'undefined') {
     localStorage.setItem(TOKEN_KEY, token)
     const exp = getJwtExp(token)
@@ -149,6 +170,7 @@ export function getTokenExpire(): number | null {
 }
 
 export function removeToken() {
+  clearQuickAccess()
   if (typeof window !== 'undefined') {
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(TOKEN_EXPIRE_KEY)
@@ -171,7 +193,16 @@ function isAuthenticated(): boolean {
 import { apiClient } from './client'
 import { paths } from '@/config/paths'
 
-let quickAccessRequest: Promise<QuickAccessResponse> | null = null
+// Share startup data across components that mount at different times.
+let quickAccessCache: {
+  token: string | null
+  request: Promise<QuickAccessResponse>
+  expiresAt: number
+} | null = null
+
+function clearQuickAccess() {
+  quickAccessCache = null
+}
 
 export const userApis = {
   async login(data: LoginRequest): Promise<User> {
@@ -211,7 +242,12 @@ export const userApis = {
   },
 
   async updateUser(data: UpdateUserRequest): Promise<User> {
-    return apiClient.put('/users/me', data)
+    clearQuickAccess()
+    try {
+      return await apiClient.put('/users/me', data)
+    } finally {
+      clearQuickAccess()
+    }
   },
 
   async deleteGitToken(gitDomain: string, gitInfoId?: string): Promise<User> {
@@ -224,16 +260,24 @@ export const userApis = {
   },
 
   async getQuickAccess(): Promise<QuickAccessResponse> {
-    if (quickAccessRequest) {
-      return quickAccessRequest
+    const token = getToken()
+    if (quickAccessCache?.token === token && quickAccessCache.expiresAt > Date.now()) {
+      return quickAccessCache.request
     }
 
-    const request = apiClient.get<QuickAccessResponse>('/users/quick-access').finally(() => {
-      if (quickAccessRequest === request) {
-        quickAccessRequest = null
+    const request = apiClient.get<QuickAccessResponse>('/users/quick-access').then(
+      response => {
+        if (quickAccessCache?.request === request) {
+          quickAccessCache.expiresAt = Date.now() + 30_000
+        }
+        return response
+      },
+      error => {
+        if (quickAccessCache?.request === request) clearQuickAccess()
+        throw error
       }
-    })
-    quickAccessRequest = request
+    )
+    quickAccessCache = { token, request, expiresAt: Infinity }
 
     return request
   },
@@ -286,11 +330,37 @@ export const userApis = {
   async updateMcpProviderService(
     providerId: string,
     serviceId: string,
-    data: Pick<McpProviderServiceConfig, 'enabled' | 'url'>
+    data: Pick<McpProviderServiceConfig, 'enabled' | 'url' | 'auth_mode'>
   ): Promise<McpProviderServiceConfig> {
     return apiClient.put(
       `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}`,
       data
+    )
+  },
+
+  async createMcpProviderOAuthSession(
+    providerId: string,
+    serviceId: string
+  ): Promise<McpProviderOAuthSession> {
+    return apiClient.post(
+      `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}/oauth/sessions`
+    )
+  },
+
+  async pollMcpProviderOAuthSession(
+    providerId: string,
+    serviceId: string,
+    session: Pick<McpProviderOAuthSession, 'session_id' | 'poll_token'>
+  ): Promise<McpProviderOAuthPoll> {
+    const params = new URLSearchParams({ poll_token: session.poll_token })
+    return apiClient.get(
+      `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}/oauth/sessions/${encodeURIComponent(session.session_id)}/poll?${params.toString()}`
+    )
+  },
+
+  async disconnectMcpProviderOAuth(providerId: string, serviceId: string): Promise<void> {
+    return apiClient.delete(
+      `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}/oauth/connection`
     )
   },
 

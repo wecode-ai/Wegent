@@ -6,6 +6,7 @@ import {
   ProviderNativeKnowledgeFixture,
 } from '../fixtures/provider-native-knowledge'
 import { ApiClient, createApiClient, createBackendRequestHeaders } from './api-client'
+import { modelToolDefinitions } from './model-tool-discovery'
 
 export const PROVIDER_NATIVE_API_URL = process.env.E2E_API_URL || 'http://localhost:8000'
 export const PROVIDER_NATIVE_MOCK_URL = process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999'
@@ -19,9 +20,17 @@ export interface ProviderNativeResources {
   prefix: string
   modelName: string
   botName: string
+  botId: number
   teamName: string
   teamId: number
   fixture: ProviderNativeKnowledgeFixture
+}
+
+export interface ProviderNativeSkillRef {
+  skill_id: number
+  namespace: string
+  is_public: boolean
+  content_hash?: string
 }
 
 export interface RecordedProviderCall {
@@ -42,6 +51,11 @@ export interface RecordedTaskToolCall {
 export interface ToolScenarioStep {
   toolCalls?: Array<{ toolName: string; arguments: Record<string, unknown> }>
   responseContent?: string
+  doneDelayMs?: number
+}
+
+export interface ToolScenarioOptions {
+  matchHeaders?: Record<string, string | null>
 }
 
 export async function createProviderNativeResources(
@@ -121,7 +135,16 @@ export async function createProviderNativeResources(
     expect(response.status(), await response.text()).toBe(200)
   }
   await resetMockMcp(request)
-  return { token, prefix, modelName, botName, teamName, teamId: teamId!, fixture }
+  return {
+    token,
+    prefix,
+    modelName,
+    botName,
+    botId: botId!,
+    teamName,
+    teamId: teamId!,
+    fixture,
+  }
 }
 
 export async function deleteProviderNativeResources(
@@ -230,10 +253,11 @@ export async function openProviderNativeChat(
 export async function configureToolScenario(
   request: APIRequestContext,
   matchText: string,
-  steps: ToolScenarioStep[]
+  steps: ToolScenarioStep[],
+  options: ToolScenarioOptions = {}
 ): Promise<void> {
   const response = await request.post(`${PROVIDER_NATIVE_MOCK_URL}/tool-scenarios`, {
-    data: { matchText, steps },
+    data: { matchText, matchHeaders: options.matchHeaders, steps },
   })
   expect(response.status(), await response.text()).toBe(200)
 }
@@ -250,6 +274,51 @@ export async function clearToolScenario(
 export async function resetMockMcp(request: APIRequestContext): Promise<void> {
   const response = await request.post(`${PROVIDER_NATIVE_MOCK_URL}/mcp-control/reset`)
   expect(response.status(), await response.text()).toBe(200)
+}
+
+export function providerNativeMcpServer(
+  service: 'docs' | 'wikispace' | 'ai_table' = 'docs'
+): Record<string, unknown> {
+  return {
+    type: 'streamable-http',
+    url: `${PROVIDER_NATIVE_MCP_URL}/mcp?service=${service}`,
+  }
+}
+
+export async function resolveProviderNativeSkillRef(
+  request: APIRequestContext,
+  token: string,
+  skillName: string
+): Promise<ProviderNativeSkillRef> {
+  const response = await request.get(
+    `${PROVIDER_NATIVE_API_URL}/api/v1/kinds/skills?name=${encodeURIComponent(
+      skillName
+    )}&namespace=default&exact_match=false`,
+    { headers: authHeaders(token) }
+  )
+  expect(response.status(), await response.text()).toBe(200)
+  const body = (await response.json()) as {
+    items?: Array<{
+      metadata?: {
+        namespace?: string
+        labels?: Record<string, string>
+      }
+      status?: {
+        fileHash?: string
+      }
+    }>
+  }
+  const skill =
+    body.items?.find(item => item.metadata?.labels?.name === skillName) ?? body.items?.[0]
+  const skillId = Number(skill?.metadata?.labels?.id)
+  expect(skillId, `Skill ${skillName} should expose metadata.labels.id`).toBeGreaterThan(0)
+  const fileHash = skill?.status?.fileHash
+  return {
+    skill_id: skillId,
+    namespace: skill?.metadata?.namespace || 'default',
+    is_public: skill?.metadata?.labels?.user_id === '0',
+    content_hash: fileHash ? `sha256:${fileHash}` : undefined,
+  }
 }
 
 export async function configureMockMcp(
@@ -376,21 +445,44 @@ export async function getScenarioModelBodies(
   return body.capturedRequests.filter(item => JSON.stringify(item).includes(prompt))
 }
 
+export async function getScenarioRequestHeaders(
+  request: APIRequestContext,
+  prompt: string
+): Promise<Array<Record<string, string | string[] | undefined>>> {
+  const response = await request.get(
+    `${PROVIDER_NATIVE_MOCK_URL}/tool-scenarios?matchText=${encodeURIComponent(prompt)}`
+  )
+  expect(response.status(), await response.text()).toBe(200)
+  const body = (await response.json()) as {
+    capturedHeaders?: Array<Record<string, string | string[] | undefined>>
+  }
+  return body.capturedHeaders ?? []
+}
+
+export async function getToolScenarioState(
+  request: APIRequestContext,
+  prompt: string
+): Promise<{ nextStep: number; capturedRequestCount: number }> {
+  const response = await request.get(
+    `${PROVIDER_NATIVE_MOCK_URL}/tool-scenarios?matchText=${encodeURIComponent(prompt)}`
+  )
+  expect(response.status(), await response.text()).toBe(200)
+  const body = (await response.json()) as {
+    nextStep?: number
+    capturedRequests?: unknown[]
+  }
+  return {
+    nextStep: body.nextStep ?? 0,
+    capturedRequestCount: body.capturedRequests?.length ?? 0,
+  }
+}
+
 export function modelRequestText(bodies: unknown[]): string {
   return JSON.stringify(bodies).replace(/\\\"/g, '"')
 }
 
 export function modelToolNames(bodies: Record<string, unknown>[]): string[] {
-  return bodies.flatMap(body => {
-    const tools = Array.isArray(body.tools) ? body.tools : []
-    return tools
-      .map(tool => {
-        if (!tool || typeof tool !== 'object') return ''
-        const value = tool as { name?: string; function?: { name?: string } }
-        return value.function?.name || value.name || ''
-      })
-      .filter(Boolean)
-  })
+  return bodies.flatMap(body => modelToolDefinitions(body).map(tool => tool.name))
 }
 
 export function authHeaders(token: string): Record<string, string> {

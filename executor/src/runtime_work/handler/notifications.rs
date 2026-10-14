@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-
 impl RuntimeWorkRpcHandler {
     pub(super) fn begin_active_codex_transcript(
         &self,
@@ -36,11 +35,10 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         status: &str,
     ) {
-        let active = self
-            .active_codex_transcript_items
-            .lock()
-            .ok()
-            .and_then(|mut items| items.remove(local_task_id));
+        let mut active_items = self.active_codex_transcript_items.lock().ok();
+        let active = active_items
+            .as_mut()
+            .and_then(|items| items.remove(local_task_id));
         let Some(active) = active.filter(|active| !active.items.is_empty()) else {
             return;
         };
@@ -77,6 +75,7 @@ impl RuntimeWorkRpcHandler {
             );
             link.updated_at = link.updated_at.max(completed_at);
         });
+        drop(active_items);
     }
 
     pub(super) fn persist_completed_codex_turn_from_notification(
@@ -88,7 +87,7 @@ impl RuntimeWorkRpcHandler {
         if notification.method != "turn/completed" {
             return;
         }
-        let Some(turn) = notification
+        let Some(mut turn) = notification
             .params
             .get("turn")
             .filter(|turn| turn.is_object())
@@ -99,6 +98,23 @@ impl RuntimeWorkRpcHandler {
         let Some(turn_id) = string_field(&turn, "id") else {
             return;
         };
+        // Completion notifications can omit items already delivered through the stream.
+        let mut active_items = self.active_codex_transcript_items.lock().ok();
+        let active = active_items.as_ref().and_then(|items| {
+            items
+                .get(local_task_id)
+                .filter(|active| active.turn_id == turn_id)
+                .cloned()
+        });
+        if let Some(active) = active.filter(|active| !active.items.is_empty()) {
+            let completed_items = turn
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            turn["items"] = Value::Array(active.items);
+            merge_codex_turn_items(&mut turn, completed_items);
+        }
         let thread_id = string_field(notification.params, "threadId")
             .or_else(|| {
                 self.local_task_link(local_task_id)
@@ -129,13 +145,14 @@ impl RuntimeWorkRpcHandler {
                 link.updated_at = link.updated_at.max(completed_at);
             });
         }
-        if let Ok(mut active_items) = self.active_codex_transcript_items.lock() {
+        if let Some(active_items) = active_items.as_mut() {
             if let Some(active) = active_items.get_mut(local_task_id) {
                 if active.turn_id == turn_id {
                     active.items.clear();
                 }
             }
         }
+        drop(active_items);
     }
 
     pub(super) fn record_active_codex_transcript_item(
@@ -145,15 +162,26 @@ impl RuntimeWorkRpcHandler {
         message: &Value,
     ) {
         let notification = codex_notification(message);
+        if notification.method == "item/plan/delta" {
+            self.record_active_codex_plan_delta(local_task_id, turn_id, notification.params);
+            return;
+        }
         if !matches!(
             notification.method.as_str(),
             "item/started" | "item/completed"
         ) {
             return;
         }
-        let item = notification_item(notification.params);
+        let mut item = notification_item(notification.params);
         if !item.is_object() {
             return;
+        }
+        if is_codex_context_compaction_item_type(&item_type(&item)) {
+            item["status"] = json!(if notification.method == "item/completed" {
+                "done"
+            } else {
+                "pending"
+            });
         }
         let Some(item_id) = string_field(&item, "id") else {
             return;
@@ -186,6 +214,67 @@ impl RuntimeWorkRpcHandler {
         } else {
             transcript.items.push(item);
         }
+        let progress = (notification.method == "item/completed").then(|| {
+            transcript
+                .items
+                .iter()
+                .filter_map(|item| {
+                    (string_field(item, "type").as_deref() == Some("agentMessage"))
+                        .then(|| string_field(item, "text"))
+                        .flatten()
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        });
+        drop(active_items);
+        if let Some(progress) = progress.filter(|text| !text.is_empty()) {
+            self.project_queue_progress(local_task_id, &progress);
+        }
+    }
+
+    fn record_active_codex_plan_delta(&self, local_task_id: &str, turn_id: &str, params: &Value) {
+        let Some(item_id) = string_field(params, "itemId")
+            .or_else(|| string_field(params, "item_id"))
+            .filter(|item_id| !item_id.is_empty())
+        else {
+            return;
+        };
+        let Some(delta) = raw_string_field(params, "delta").filter(|delta| !delta.is_empty())
+        else {
+            return;
+        };
+        let Ok(mut active_items) = self.active_codex_transcript_items.lock() else {
+            return;
+        };
+        let Some(transcript) = active_items.get_mut(local_task_id) else {
+            return;
+        };
+        if transcript.turn_id != turn_id {
+            transcript.turn_id = turn_id.to_owned();
+            transcript.items.clear();
+        }
+        if let Some(existing) = transcript
+            .items
+            .iter_mut()
+            .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
+        {
+            if string_field(existing, "type").as_deref() != Some("plan") {
+                return;
+            }
+            let text = raw_string_field(existing, "text").unwrap_or_default();
+            if let Some(object) = existing.as_object_mut() {
+                object.insert("text".to_owned(), Value::String(format!("{text}{delta}")));
+                object.insert("status".to_owned(), Value::String("inProgress".to_owned()));
+            }
+            return;
+        }
+        transcript.items.push(json!({
+            "id": item_id,
+            "type": "plan",
+            "text": delta,
+            "status": "inProgress",
+            "createdAt": now_ms(),
+        }));
     }
 
     pub(super) fn merge_active_codex_transcript(&self, local_task_id: &str, thread: &mut Value) {
@@ -204,6 +293,7 @@ impl RuntimeWorkRpcHandler {
             .iter_mut()
             .find(|turn| string_field(turn, "id").as_deref() == Some(active.turn_id.as_str()))
         {
+            turn["status"] = json!("inProgress");
             merge_codex_turn_items(turn, active.items);
             return;
         }
@@ -291,6 +381,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn route_codex_notification(&self, message: Value) {
+        self.route_codex_notification_inner(message, None);
+    }
+
+    fn route_codex_notification_inner(&self, message: Value, replaying_route: Option<(&str, u64)>) {
         let thread_id =
             codex_notification_thread_id(&message).or_else(|| self.unscoped_route_thread_id());
         let Some(thread_id) = thread_id else {
@@ -308,12 +402,52 @@ impl RuntimeWorkRpcHandler {
             self.promote_pending_thread_event_route(&thread_id);
         }
 
-        let mut routes = self
-            .thread_event_routes
+        let child_thread_ids = codex_spawned_child_thread_ids(&message);
+        let mut routing = self
+            .thread_event_routing
             .lock()
-            .expect("thread event route lock should not be poisoned");
-        let Some(route) = routes.get(&thread_id) else {
-            debug_unrouted_codex_notification(&message, "missing_route");
+            .expect("thread event routing lock should not be poisoned");
+        let route_generation = routing.routes.get(&thread_id).map(|route| route.generation);
+        let replay_generation = replaying_route
+            .filter(|(replaying_thread_id, _)| *replaying_thread_id == thread_id)
+            .map(|(_, generation)| generation);
+        if replay_generation.is_some() && replay_generation != route_generation {
+            debug_unrouted_codex_notification(&message, "replay_route_replaced");
+            return;
+        }
+        let route_replaying = routing
+            .replaying_route_generations
+            .get(&thread_id)
+            .is_some_and(|generation| Some(*generation) != replay_generation);
+        let Some(route) = routing.routes.get(&thread_id).filter(|_| !route_replaying) else {
+            debug_unrouted_codex_notification(
+                &message,
+                if route_replaying {
+                    "route_replaying"
+                } else {
+                    "route_pending"
+                },
+            );
+            let dropped = if routing.pending_notifications.len() >= MAX_PENDING_CODEX_NOTIFICATIONS
+            {
+                routing.pending_notifications.pop_front()
+            } else {
+                None
+            };
+            routing
+                .pending_notifications
+                .push_back(PendingCodexNotification { thread_id, message });
+            drop(routing);
+            if let Some(dropped) = dropped {
+                let notification = codex_notification(&dropped.message);
+                log_executor_event(
+                    "runtime work pending codex notification dropped",
+                    &[
+                        ("thread_id", dropped.thread_id),
+                        ("method", notification.method),
+                    ],
+                );
+            }
             return;
         };
         let local_task_id = route.local_task_id.clone();
@@ -343,61 +477,117 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
         }
-        for child_thread_id in codex_spawned_child_thread_ids(&message) {
-            routes
-                .entry(child_thread_id)
-                .or_insert_with(|| RuntimeThreadEventRoute {
-                    local_task_id: local_task_id.clone(),
-                    request: route_request.clone(),
-                    event_mapper: event_mapper.clone(),
-                    active: route_active,
-                    nested: true,
-                });
-        }
-        if self.is_active_local_task(&local_task_id) {
-            let Some(active_turn) = self.active_codex_turn(&local_task_id) else {
-                return;
-            };
-            let Some(notification_turn_id) = notification_turn_id.as_deref() else {
-                return;
-            };
-            if notification_turn_id == active_turn.turn_id {
-                return;
+        for child_thread_id in &child_thread_ids {
+            if !routing.routes.contains_key(child_thread_id) {
+                let generation = next_thread_event_route_generation(&mut routing);
+                routing.routes.insert(
+                    child_thread_id.clone(),
+                    RuntimeThreadEventRoute {
+                        local_task_id: local_task_id.clone(),
+                        request: route_request.clone(),
+                        event_mapper: event_mapper.clone(),
+                        active: route_active,
+                        nested: true,
+                        generation,
+                    },
+                );
             }
-            log_executor_event(
-                "runtime work routes non-active turn notification",
-                &[
-                    ("thread_id", thread_id.clone()),
-                    ("active_turn_id", active_turn.turn_id),
-                    ("notification_turn_id", notification_turn_id.to_owned()),
-                ],
-            );
         }
+        let pending_replays =
+            begin_pending_codex_notification_replays(&mut routing, &child_thread_ids);
+        let notification = codex_notification(&message);
+        let command_notification = notification.method.starts_with("item/commandExecution/")
+            || item_type(&notification_item(notification.params)) == "commandexecution";
+        let active_turn = self.active_codex_turn(&local_task_id);
+        // The turn callback finishes before its execution task settles. Completed
+        // commands belong to the global router during that handoff window.
+        let completed_command_turn = active_turn.is_none()
+            && command_notification
+            && notification_turn_id.as_deref().is_some_and(|turn_id| {
+                let streamed =
+                    self.active_codex_transcript_items
+                        .lock()
+                        .ok()
+                        .is_some_and(|items| {
+                            items.get(&local_task_id).is_some_and(|active| {
+                                active.turn_id == turn_id
+                                    && active
+                                        .items
+                                        .iter()
+                                        .any(|item| item_type(item) == "commandexecution")
+                            })
+                        });
+                streamed
+                    || self.local_task_link(&local_task_id).is_some_and(|link| {
+                        completed_transcript_messages(&link).iter().any(|message| {
+                            string_field(message, "subtaskId").as_deref() == Some(turn_id)
+                        })
+                    })
+            });
+        let skip_active_notification =
+            if self.is_active_local_task(&local_task_id) && !completed_command_turn {
+                let Some(active_turn) = active_turn else {
+                    drop(routing);
+                    self.replay_codex_notifications(pending_replays);
+                    return;
+                };
+                let Some(notification_turn_id) = notification_turn_id.as_deref() else {
+                    drop(routing);
+                    self.replay_codex_notifications(pending_replays);
+                    return;
+                };
+                if notification_turn_id == active_turn.turn_id {
+                    true
+                } else {
+                    if codex_stream_debug_enabled() {
+                        log_executor_event(
+                            "runtime work routes non-active turn notification",
+                            &[
+                                ("thread_id", thread_id.clone()),
+                                ("active_turn_id", active_turn.turn_id),
+                                ("notification_turn_id", notification_turn_id.to_owned()),
+                            ],
+                        );
+                    }
+                    false
+                }
+            } else {
+                false
+            };
         if let Some(started_thread_id) = codex_started_thread_id(&message) {
-            self.register_codex_thread_workspace_root(&started_thread_id, &route_request);
+            self.register_codex_thread_workspace_root(&started_thread_id, &route_request, false);
         }
-        drop(routes);
+        drop(routing);
 
-        let mut event_request = route_request;
-        if !route_nested && !is_context_compaction_request(&event_request) {
-            if let Some(turn_id) = notification_turn_id {
-                if event_request.subtask_id != turn_id {
-                    event_request.subtask_id = turn_id;
-                    event_request.extra.remove("client_user_message_id");
-                    event_request.extra.remove("clientUserMessageId");
+        if !skip_active_notification {
+            if !route_nested {
+                self.record_background_terminal_notification(&local_task_id, &message);
+            }
+            let mut event_request = route_request;
+            // A background command keeps its native turn even after a compaction route replaces it.
+            if !route_nested
+                && (!is_context_compaction_request(&event_request) || command_notification)
+            {
+                if let Some(turn_id) = notification_turn_id {
+                    if event_request.subtask_id != turn_id {
+                        event_request.subtask_id = turn_id;
+                        event_request.extra.remove("client_user_message_id");
+                        event_request.extra.remove("clientUserMessageId");
+                    }
                 }
             }
+            event_mapper
+                .lock()
+                .expect("thread event mapper lock should not be poisoned")
+                .map(
+                    &self.event_tx,
+                    &self.device_id,
+                    &local_task_id,
+                    &event_request,
+                    message,
+                );
         }
-        event_mapper
-            .lock()
-            .expect("thread event mapper lock should not be poisoned")
-            .map(
-                &self.event_tx,
-                &self.device_id,
-                &local_task_id,
-                &event_request,
-                message,
-            );
+        self.replay_codex_notifications(pending_replays);
     }
 
     pub(super) fn register_thread_event_route(
@@ -417,16 +607,25 @@ impl RuntimeWorkRpcHandler {
             clear_runtime_handle_messages(&mut link.runtime_handle);
         });
         let pending_id = pending_thread_event_route_id(&local_task_id);
-        let mut routes = self
-            .thread_event_routes
+        let mut routing = self
+            .thread_event_routing
             .lock()
-            .expect("thread event route lock should not be poisoned");
-        let existing = routes
+            .expect("thread event routing lock should not be poisoned");
+        let existing = routing
+            .routes
             .remove(thread_id)
-            .or_else(|| routes.remove(&pending_id));
+            .or_else(|| routing.routes.remove(&pending_id));
         let mut route = existing.unwrap_or_else(|| {
-            RuntimeThreadEventRoute::new(local_task_id.clone(), request.clone(), active)
+            let generation = next_thread_event_route_generation(&mut routing);
+            RuntimeThreadEventRoute::new(local_task_id.clone(), request.clone(), active, generation)
         });
+        if route.local_task_id != local_task_id {
+            route.generation = next_thread_event_route_generation(&mut routing);
+            routing.replaying_route_generations.remove(thread_id);
+            routing
+                .pending_notifications
+                .retain(|notification| notification.thread_id != thread_id);
+        }
         let preserve_active_turn_request = route.active
             && !active
             && !is_context_compaction_request(&route.request)
@@ -445,7 +644,11 @@ impl RuntimeWorkRpcHandler {
         }
         route.active = route.active || active;
         route.nested = false;
-        routes.insert(thread_id.to_owned(), route);
+        routing.routes.insert(thread_id.to_owned(), route);
+        let pending_replay =
+            begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
+        drop(routing);
+        self.replay_codex_notifications(pending_replay);
     }
 
     pub(super) fn repair_legacy_task_activity_time(&self, local_task_id: &str, thread: &Value) {
@@ -470,18 +673,19 @@ impl RuntimeWorkRpcHandler {
         request: ExecutionRequest,
     ) {
         let pending_id = pending_thread_event_route_id(&local_task_id);
-        let mut routes = self
-            .thread_event_routes
+        let mut routing = self
+            .thread_event_routing
             .lock()
-            .expect("thread event route lock should not be poisoned");
-        if let Some(route) = routes.get_mut(&pending_id) {
+            .expect("thread event routing lock should not be poisoned");
+        if let Some(route) = routing.routes.get_mut(&pending_id) {
             route.request = request;
             route.active = true;
             return;
         }
-        routes.insert(
+        let generation = next_thread_event_route_generation(&mut routing);
+        routing.routes.insert(
             pending_id,
-            RuntimeThreadEventRoute::new(local_task_id, request, true),
+            RuntimeThreadEventRoute::new(local_task_id, request, true, generation),
         );
     }
 
@@ -523,9 +727,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn thread_event_route_exists(&self, thread_id: &str) -> bool {
-        self.thread_event_routes
+        self.thread_event_routing
             .lock()
-            .expect("thread event route lock should not be poisoned")
+            .expect("thread event routing lock should not be poisoned")
+            .routes
             .contains_key(thread_id)
     }
 
@@ -534,14 +739,15 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
 
-        let mut routes = self
-            .thread_event_routes
+        let mut routing = self
+            .thread_event_routing
             .lock()
-            .expect("thread event route lock should not be poisoned");
-        if routes.contains_key(thread_id) {
+            .expect("thread event routing lock should not be poisoned");
+        if routing.routes.contains_key(thread_id) {
             return true;
         }
-        let mut pending_route_ids = routes
+        let mut pending_route_ids = routing
+            .routes
             .iter()
             .filter(|(route_id, route)| is_pending_thread_event_route_id(route_id) && route.active)
             .map(|(route_id, _)| route_id.clone());
@@ -551,7 +757,7 @@ impl RuntimeWorkRpcHandler {
         if pending_route_ids.next().is_some() {
             return false;
         }
-        let Some(mut route) = routes.remove(&pending_route_id) else {
+        let Some(mut route) = routing.routes.remove(&pending_route_id) else {
             return false;
         };
         route
@@ -561,23 +767,27 @@ impl RuntimeWorkRpcHandler {
             .observe_root_thread_id(thread_id);
         route.nested = false;
         let local_task_id = route.local_task_id.clone();
-        routes.insert(thread_id.to_owned(), route);
-        drop(routes);
+        routing.routes.insert(thread_id.to_owned(), route);
+        let pending_replay =
+            begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
+        drop(routing);
 
         self.store.update_task(&local_task_id, |link| {
             link.thread_id = Some(thread_id.to_owned());
             clear_runtime_handle_messages(&mut link.runtime_handle);
             link.updated_at = now_ms();
         });
+        self.replay_codex_notifications(pending_replay);
         true
     }
 
     pub(super) fn unscoped_route_thread_id(&self) -> Option<String> {
-        let routes = self
-            .thread_event_routes
+        let routing = self
+            .thread_event_routing
             .lock()
-            .expect("thread event route lock should not be poisoned");
-        let mut active_routes = routes
+            .expect("thread event routing lock should not be poisoned");
+        let mut active_routes = routing
+            .routes
             .iter()
             .filter(|(_, route)| route.active)
             .map(|(thread_id, _)| thread_id.clone());
@@ -588,7 +798,7 @@ impl RuntimeWorkRpcHandler {
             return Some(thread_id);
         }
 
-        let mut route_ids = routes.keys().cloned();
+        let mut route_ids = routing.routes.keys().cloned();
         let thread_id = route_ids.next()?;
         if route_ids.next().is_some() {
             None
@@ -599,9 +809,10 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn mark_thread_event_route_idle(&self, thread_id: &str) {
         if let Some(route) = self
-            .thread_event_routes
+            .thread_event_routing
             .lock()
-            .expect("thread event route lock should not be poisoned")
+            .expect("thread event routing lock should not be poisoned")
+            .routes
             .get_mut(thread_id)
         {
             route.active = false;
@@ -609,17 +820,23 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn remove_thread_event_route(&self, thread_id: &str) {
-        self.thread_event_routes
+        let mut routing = self
+            .thread_event_routing
             .lock()
-            .expect("thread event route lock should not be poisoned")
-            .remove(thread_id);
+            .expect("thread event routing lock should not be poisoned");
+        routing.routes.remove(thread_id);
+        routing.replaying_route_generations.remove(thread_id);
+        routing
+            .pending_notifications
+            .retain(|notification| notification.thread_id != thread_id);
     }
 
     pub(super) fn mark_thread_event_routes_idle_for_local_task(&self, local_task_id: &str) {
         for route in self
-            .thread_event_routes
+            .thread_event_routing
             .lock()
-            .expect("thread event route lock should not be poisoned")
+            .expect("thread event routing lock should not be poisoned")
+            .routes
             .values_mut()
         {
             if route.local_task_id == local_task_id {
@@ -627,11 +844,131 @@ impl RuntimeWorkRpcHandler {
             }
         }
     }
+
+    pub(super) fn replay_codex_notifications(
+        &self,
+        pending_replay: Option<PendingCodexNotificationReplay>,
+    ) {
+        let Some(PendingCodexNotificationReplay {
+            route_generations,
+            mut notifications,
+        }) = pending_replay
+        else {
+            return;
+        };
+        loop {
+            for notification in notifications {
+                let Some(generation) = route_generations.get(&notification.thread_id) else {
+                    continue;
+                };
+                self.route_codex_notification_inner(
+                    notification.message,
+                    Some((&notification.thread_id, *generation)),
+                );
+            }
+
+            let mut routing = self
+                .thread_event_routing
+                .lock()
+                .expect("thread event routing lock should not be poisoned");
+            let active_thread_ids = route_generations
+                .iter()
+                .filter(|(thread_id, generation)| {
+                    routing
+                        .routes
+                        .get(*thread_id)
+                        .is_some_and(|route| route.generation == **generation)
+                        && routing
+                            .replaying_route_generations
+                            .get(*thread_id)
+                            .is_some_and(|replaying| replaying == *generation)
+                })
+                .map(|(thread_id, _)| thread_id.clone())
+                .collect::<Vec<_>>();
+            notifications = take_pending_codex_notifications(&mut routing, &active_thread_ids);
+            if notifications.is_empty() {
+                for (thread_id, generation) in &route_generations {
+                    if routing
+                        .replaying_route_generations
+                        .get(thread_id)
+                        .is_some_and(|replaying| replaying == generation)
+                    {
+                        routing.replaying_route_generations.remove(thread_id);
+                    }
+                }
+                return;
+            }
+        }
+    }
+}
+
+fn begin_pending_codex_notification_replays(
+    routing: &mut RuntimeThreadEventRouting,
+    thread_ids: &[String],
+) -> Option<PendingCodexNotificationReplay> {
+    let route_generations = thread_ids
+        .iter()
+        .filter_map(|thread_id| {
+            let generation = routing.routes.get(thread_id)?.generation;
+            if routing.replaying_route_generations.contains_key(thread_id) {
+                return None;
+            }
+            routing
+                .replaying_route_generations
+                .insert(thread_id.clone(), generation);
+            Some((thread_id.clone(), generation))
+        })
+        .collect::<HashMap<_, _>>();
+    if route_generations.is_empty() {
+        return None;
+    }
+    let thread_ids = route_generations.keys().cloned().collect::<Vec<_>>();
+    let notifications = take_pending_codex_notifications(routing, &thread_ids);
+    Some(PendingCodexNotificationReplay {
+        route_generations,
+        notifications,
+    })
+}
+
+fn next_thread_event_route_generation(routing: &mut RuntimeThreadEventRouting) -> u64 {
+    routing.next_route_generation = routing.next_route_generation.wrapping_add(1).max(1);
+    routing.next_route_generation
+}
+
+fn take_pending_codex_notifications(
+    routing: &mut RuntimeThreadEventRouting,
+    thread_ids: &[String],
+) -> Vec<PendingCodexNotification> {
+    if thread_ids.is_empty() || routing.pending_notifications.is_empty() {
+        return Vec::new();
+    }
+    let thread_ids = thread_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let mut pending = Vec::new();
+    let mut remaining = VecDeque::new();
+    while let Some(notification) = routing.pending_notifications.pop_front() {
+        if thread_ids.contains(notification.thread_id.as_str()) {
+            pending.push(notification);
+        } else {
+            remaining.push_back(notification);
+        }
+    }
+    routing.pending_notifications = remaining;
+    pending
 }
 
 fn codex_spawned_child_thread_ids(message: &Value) -> Vec<String> {
     let params = message.get("params").unwrap_or(message);
     let item = params.get("item").unwrap_or(params);
+    if item_type(item) == "subagentactivity" {
+        return string_field(item, "agentThreadId")
+            .or_else(|| string_field(item, "agent_thread_id"))
+            .filter(|thread_id| !thread_id.trim().is_empty())
+            .into_iter()
+            .collect();
+    }
     if item_type(item) != "collabagenttoolcall"
         || string_field(item, "tool").as_deref() != Some("spawnAgent")
     {
@@ -669,7 +1006,7 @@ fn merge_codex_turn_items(turn: &mut Value, active_items: Vec<Value>) {
     let items = items
         .as_array_mut()
         .expect("turn items were normalized to an array");
-    for active_item in active_items {
+    for mut active_item in active_items {
         let Some(item_id) = string_field(&active_item, "id") else {
             continue;
         };
@@ -677,11 +1014,24 @@ fn merge_codex_turn_items(turn: &mut Value, active_items: Vec<Value>) {
             .iter_mut()
             .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
         {
+            if item_type(existing) == "commandexecution"
+                && item_type(&active_item) == "commandexecution"
+            {
+                if let Some(output) = raw_string_field(existing, "aggregatedOutput") {
+                    let incoming =
+                        raw_string_field(&active_item, "aggregatedOutput").unwrap_or_default();
+                    if output.starts_with(&incoming) {
+                        active_item["aggregatedOutput"] = Value::String(output);
+                    }
+                }
+            }
             *existing = active_item;
         } else {
             items.push(active_item);
         }
     }
-    turn_object.insert("itemsView".to_owned(), Value::String("full".to_owned()));
-    turn_object.insert("status".to_owned(), Value::String("inProgress".to_owned()));
+    // Live notifications do not fill gaps in a paginated historical turn.
+    turn_object
+        .entry("itemsView".to_owned())
+        .or_insert_with(|| Value::String("full".to_owned()));
 }

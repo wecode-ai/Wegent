@@ -11,6 +11,12 @@ export function humanizeMarketplacePluginError(
   operation: 'install' | 'uninstall' = 'install'
 ): string {
   const trimmed = stripExecutorPrefix(message.trim())
+  if (trimmed === 'PLUGIN_UNINSTALL_UNCONFIRMED') {
+    return t(
+      'workbench.plugins_uninstall_unconfirmed',
+      '暂时无法确认卸载结果，请检查网络并刷新插件列表后重试。'
+    )
+  }
   if (!trimmed) {
     return operation === 'uninstall'
       ? t('workbench.plugins_uninstall_failed', '卸载失败，请稍后重试')
@@ -41,7 +47,7 @@ export function humanizeMarketplacePluginError(
   if (/still installed after uninstall/i.test(trimmed)) {
     return t(
       'workbench.plugins_uninstall_still_installed',
-      '卸载未完成，插件仍显示为已安装。OpenAI 官方远程插件需要已登录的 ChatGPT / Codex 账号，并确认网络可访问。'
+      '卸载未完成，插件仍显示为已安装。请刷新插件列表后重试；如果问题持续，请提交反馈。'
     )
   }
   return trimmed

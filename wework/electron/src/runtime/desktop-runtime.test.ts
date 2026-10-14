@@ -1,8 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { HostCapabilityRouter } from '../host/capability-router.js'
 import { HostPipeServer } from '../host/host-pipe.js'
-import { DesktopRuntime, type CoreDshHandle } from './desktop-runtime.js'
+import {
+  DesktopRuntime,
+  type CoreDshHandle,
+  type DesktopRuntimeOptions,
+  type ManagedExecutorHandle,
+} from './desktop-runtime.js'
 import type { DshRuntimeOptions } from './dsh-runtime.js'
+import { assertExecutorWorkbenchCompatibility } from './workbench-executor-schema.js'
+import { resolveDesktopDeviceId } from './desktop-device-id.js'
+
+vi.mock('./workbench-executor-schema.js', () => ({
+  assertExecutorWorkbenchCompatibility: vi.fn(),
+}))
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -42,39 +53,97 @@ class FakeCoreDsh implements CoreDshHandle {
   }
 }
 
+class FakeExecutor implements ManagedExecutorHandle {
+  startCalls = 0
+  stopCalls = 0
+  startHang: Deferred<void> | null = null
+  requestHang: Deferred<unknown> | null = null
+  readonly requests: string[] = []
+
+  async start(): Promise<void> {
+    this.startCalls += 1
+    if (this.startHang) await this.startHang.promise
+  }
+
+  async stop(): Promise<void> {
+    this.stopCalls += 1
+  }
+
+  environment(): NodeJS.ProcessEnv {
+    return { WEGENT_APP_IPC_TOKEN: 'test-token' }
+  }
+
+  async request<Result>(method: string): Promise<Result> {
+    this.requests.push(method)
+    if (this.requestHang) return (await this.requestHang.promise) as Result
+    return undefined as Result
+  }
+
+  pid(): number | null {
+    return 2
+  }
+}
+
 const prepareState = vi.hoisted(() => ({
   prepareCalls: 0,
   resolveLaunch: null as ((value: unknown) => void) | null,
 }))
 
+const deviceIdentityState = vi.hoisted(() => ({
+  pending: false,
+  resolve: null as ((value: string) => void) | null,
+}))
+
 vi.mock('./core-dsh-runtime.js', () => ({
-  prepareCoreDshLaunch: vi.fn(() => {
+  prepareCoreDshRuntime: vi.fn(() => {
     prepareState.prepareCalls += 1
     return new Promise(resolve => {
       prepareState.resolveLaunch = resolve
     })
   }),
+  createCoreDshLaunch: vi.fn((runtime, port) => ({
+    ...runtime,
+    args: [...(runtime.args ?? []), '--port', String(port)],
+  })),
 }))
 
+vi.mock('./desktop-device-id.js', async importOriginal => {
+  const original = await importOriginal<typeof import('./desktop-device-id.js')>()
+  return {
+    ...original,
+    resolveDesktopDeviceId: vi.fn((options: { environment: NodeJS.ProcessEnv }) => {
+      if (!deviceIdentityState.pending) return original.resolveDesktopDeviceId(options)
+      return new Promise<string>(resolve => {
+        deviceIdentityState.resolve = resolve
+      })
+    }),
+  }
+})
+
 const created: FakeCoreDsh[] = []
+const createdOptions: DshRuntimeOptions[] = []
 const hostPipe = new HostPipeServer(new HostCapabilityRouter())
 let nextStartHang: Deferred<void> | null = null
 
 function createCoreDsh(options: DshRuntimeOptions): CoreDshHandle {
-  void options
+  createdOptions.push(options)
   const fake = new FakeCoreDsh()
   fake.startHang = nextStartHang
   created.push(fake)
   return fake
 }
 
-function createRuntime(environment: NodeJS.ProcessEnv): DesktopRuntime {
+function createRuntime(
+  environment: NodeJS.ProcessEnv,
+  overrides: Partial<DesktopRuntimeOptions> = {}
+): DesktopRuntime {
   return new DesktopRuntime({
     environment,
     dataDirectory: '/tmp/wework-desktop-runtime-test/data',
     logDirectory: '/tmp/wework-desktop-runtime-test/logs',
     hostPipe,
     createCoreDsh,
+    ...overrides,
   })
 }
 
@@ -86,14 +155,34 @@ async function flush(): Promise<void> {
 
 describe('DesktopRuntime lifecycle generation', () => {
   beforeEach(() => {
+    vi.mocked(assertExecutorWorkbenchCompatibility).mockReset().mockResolvedValue(undefined)
     created.length = 0
+    createdOptions.length = 0
     prepareState.prepareCalls = 0
     prepareState.resolveLaunch = null
+    deviceIdentityState.pending = false
+    deviceIdentityState.resolve = null
     nextStartHang = null
   })
 
   afterEach(async () => {
     prepareState.resolveLaunch = null
+  })
+
+  test('rejects an incompatible executor before constructing its managed Home writer', async () => {
+    vi.mocked(resolveDesktopDeviceId).mockClear()
+    const createExecutor = vi.fn()
+    const runtime = createRuntime(
+      { ...EXTERNAL_DSH, WEWORK_EXECUTOR_PATH: '/executor' },
+      { createExecutor }
+    )
+    vi.mocked(assertExecutorWorkbenchCompatibility).mockRejectedValue(
+      new Error('incompatible schema')
+    )
+    await expect(runtime.start()).rejects.toThrow('incompatible schema')
+    expect(createExecutor).not.toHaveBeenCalled()
+    expect(resolveDesktopDeviceId).not.toHaveBeenCalled()
+    await runtime.stop()
   })
 
   test('a restart continuation cannot publish a runtime after shutdown', async () => {
@@ -135,6 +224,18 @@ describe('DesktopRuntime lifecycle generation', () => {
 
     expect(created).toHaveLength(1)
     expect(runtime.state().ready).toBe(true)
+  })
+
+  test('passes the stable desktop device identity to Core DSH', async () => {
+    const runtime = createRuntime({
+      ...EXTERNAL_DSH,
+      WEGENT_APP_IPC_DEVICE_ID: 'stable-desktop-device',
+    })
+
+    await runtime.start()
+
+    expect(createdOptions).toHaveLength(1)
+    expect(createdOptions[0].env?.WEGENT_APP_IPC_DEVICE_ID).toBe('stable-desktop-device')
   })
 
   test('an old-generation start cannot clear a new-generation start', async () => {
@@ -238,6 +339,77 @@ describe('DesktopRuntime lifecycle generation', () => {
     expect(created).toHaveLength(0)
     expect(runtime.state().coreDshUrl).toBeNull()
     expect(runtime.state().ready).toBe(false)
+  })
+
+  test('prepares Core DSH in parallel but allocates its port after executor startup', async () => {
+    const executor = new FakeExecutor()
+    executor.startHang = deferred()
+    nextStartHang = deferred()
+    deviceIdentityState.pending = true
+    const startupSteps: string[] = []
+    const runtime = createRuntime(
+      {
+        DEVICE_NAME: 'test-device',
+        WEGENT_APP_IPC_DEVICE_ID: 'test-device-id',
+        WEWORK_EXECUTOR_PATH: '/executor',
+        WEWORK_HARNESS_RUNTIME_ROOT: '/tmp/wework-harness-root',
+      },
+      {
+        createExecutor: () => executor,
+        onStartupStep: (step, status) => startupSteps.push(`${step}:${status}`),
+      }
+    )
+
+    const start = runtime.start()
+    await flush()
+    expect(prepareState.prepareCalls).toBe(1)
+    expect(executor.startCalls).toBe(0)
+    expect(startupSteps).toContain('core-dsh-prepare:started')
+    expect(startupSteps).not.toContain('core-dsh-port-allocation:started')
+
+    deviceIdentityState.resolve?.('test-device-id')
+    await vi.waitFor(() => expect(executor.startCalls).toBe(1))
+    expect(created).toHaveLength(0)
+    expect(runtime.state().ready).toBe(false)
+    expect(startupSteps).not.toContain('core-dsh-port-allocation:started')
+    expect(startupSteps).not.toContain('core-dsh-process-start:started')
+
+    prepareState.resolveLaunch?.({
+      command: 'node',
+      entry: 'entry.js',
+      args: [],
+      cwd: '/tmp/wework-harness-root',
+      dshHome: '/tmp/wework-harness-root/home',
+      environment: {},
+      profile: 'test',
+      version: '0.0.0',
+      sourceFingerprint: 'test',
+    })
+    await flush()
+    expect(created).toHaveLength(0)
+    expect(startupSteps).not.toContain('core-dsh-port-allocation:started')
+
+    executor.startHang.resolve()
+    await vi.waitFor(() => expect(created).toHaveLength(1))
+    expect(created[0].startCalls).toBe(1)
+    expect(startupSteps.indexOf('core-dsh-prepare:started')).toBeLessThan(
+      startupSteps.indexOf('executor-start:completed')
+    )
+    expect(startupSteps.indexOf('executor-start:completed')).toBeLessThan(
+      startupSteps.indexOf('core-dsh-port-allocation:started')
+    )
+    expect(startupSteps.indexOf('core-dsh-port-allocation:completed')).toBeLessThan(
+      startupSteps.indexOf('core-dsh-process-start:started')
+    )
+    expect(startupSteps.indexOf('executor-start:completed')).toBeLessThan(
+      startupSteps.indexOf('core-dsh-process-start:started')
+    )
+    expect(executor.requests).toEqual([])
+
+    nextStartHang.resolve()
+    await start
+
+    expect(runtime.state().ready).toBe(true)
   })
 
   test('negative: normal start reaches ready and stop tears everything down', async () => {

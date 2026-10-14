@@ -1,32 +1,23 @@
-import type { RuntimeTaskSummary, RuntimeTranscriptResponse } from '@/types/api'
+import type { RuntimeTaskSummary } from '@/types/api'
 import type { RuntimePaneTranscript } from '@/types/workbench'
 import type { RuntimeTaskLifecycleSnapshot } from './types'
-import {
-  runtimeMessagesToWorkbenchMessages,
-  runtimeTranscriptTurnsToConversationTurns,
-} from '../runtimePaneMessages'
 
-export type RuntimeTaskBoardState = 'attention' | 'queued' | 'active' | 'completed'
-
-export function projectRuntimePaneTranscript(
-  transcript: RuntimeTranscriptResponse
-): RuntimePaneTranscript {
+export function summarizeRuntimeTaskExecution(task: RuntimeTaskSummary | null) {
+  if (!task) return null
   return {
-    running: transcript.running,
-    messages: runtimeMessagesToWorkbenchMessages(transcript.messages ?? []),
-    turns: runtimeTranscriptTurnsToConversationTurns(transcript.turns ?? []),
-    contextUsage: transcript.contextUsage ?? null,
-    turnNavigation: transcript.turnNavigation ?? [],
-    fullContent: transcript.fullContent === true,
-    rangeStart: transcript.rangeStart ?? null,
-    rangeEnd: transcript.rangeEnd ?? null,
-    hasMoreBefore: Boolean(transcript.hasMoreBefore),
-    beforeCursor: transcript.beforeCursor ?? null,
-    hasMoreAfter: Boolean(transcript.hasMoreAfter),
-    afterCursor: transcript.afterCursor ?? null,
+    taskId: task.taskId,
+    status: task.status ?? null,
+    running: task.running ?? null,
+    threadStatus: task.threadStatus ?? null,
+    turnStatus: task.turnStatus ?? null,
+    completedAt: task.completedAt ?? null,
+    updatedAt: task.updatedAt ?? null,
   }
 }
 
+export type RuntimeTaskBoardState = 'attention' | 'queued' | 'active' | 'completed'
+
+export { projectRuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
 export function isRuntimePaneTranscriptConfirmedIdle(transcript: RuntimePaneTranscript): boolean {
   if (transcript.running !== false) return false
   return !transcript.turns.some(turn => isRuntimeTurnRunningStatus(turn.status))
@@ -117,10 +108,18 @@ export function shouldReplaceRuntimeTaskProjection(
   const candidateCompleted = isRuntimeTaskAuthoritativeCompletion(candidate)
 
   if (currentCompleted !== candidateCompleted) {
-    if (candidateCompleted) return true
+    if (candidateCompleted) {
+      if (!isRuntimeTaskExecutionRunning(current)) return true
+      // Completion belongs to its turn, not to a later metadata refresh.
+      // Native completion timestamps may have only second precision.
+      const completedAt = runtimeTaskTimestamp(candidate.completedAt)
+      const currentTime = runtimeTaskProjectionTime(current)
+      return completedAt === 0 || Math.floor(completedAt / 1000) >= Math.floor(currentTime / 1000)
+    }
     if (!isRuntimeTaskConfirmedActive(candidate)) return false
     const candidateTime = runtimeTaskProjectionTime(candidate)
-    return candidateTime === 0 || candidateTime > runtimeTaskTimestamp(current.completedAt)
+    // Native completion can be second-precision while the accepted start is milliseconds.
+    return candidateTime === 0 || candidateTime > runtimeTaskProjectionTime(current)
   }
 
   if (current.optimistic === true && candidate.optimistic !== true) {
@@ -140,7 +139,7 @@ export function shouldReplaceRuntimeTaskProjection(
 }
 
 export function isRuntimeTaskAuthoritativeCompletion(task: RuntimeTaskSummary): boolean {
-  return task.running === false && task.completedAt != null
+  return task.running === false && task.completedAt != null && !isRuntimeGoalExecutionActive(task)
 }
 
 export type RuntimeTaskTrackingExecutionStatus =
@@ -161,10 +160,26 @@ export function runtimeTaskTrackingExecutionStatus(
 
   const task = lifecycle.task
   if (!task) return null
-  const status = task.status?.trim().toLowerCase()
-  const turnStatus = task.turnStatus?.trim().toLowerCase()
+  return runtimeTaskSummaryTrackingExecutionStatus(task)
+}
+
+export function runtimeTaskSummaryTrackingExecutionStatus(
+  task: RuntimeTaskSummary
+): RuntimeTaskTrackingExecutionStatus | null {
+  const normalizedTask = normalizeRuntimeTaskSummary(task)
+  const status = normalizedTask.status?.trim().toLowerCase()
+  const turnStatus = normalizedTask.turnStatus?.trim().toLowerCase()
+  const threadStatus = normalizedTask.threadStatus?.trim().toLowerCase()
   if (status === 'archived') return 'archived'
-  if (status === 'failed' || status === 'error' || turnStatus === 'failed') return 'failed'
+  if (
+    status === 'failed' ||
+    status === 'error' ||
+    turnStatus === 'failed' ||
+    threadStatus === 'systemerror' ||
+    Boolean(normalizedTask.error)
+  ) {
+    return 'failed'
+  }
   if (
     status === 'cancelled' ||
     status === 'canceled' ||
@@ -175,14 +190,22 @@ export function runtimeTaskTrackingExecutionStatus(
     return 'cancelled'
   }
   if (status === 'queued') return 'queued'
-  if (task.running === true) return 'running'
-  if (isRuntimeTaskAuthoritativeCompletion(task)) return 'succeeded'
+  if (isRuntimeTaskExecutionRunning(normalizedTask)) return 'running'
+  if (
+    isRuntimeTaskAuthoritativeCompletion(normalizedTask) ||
+    status === 'done' ||
+    status === 'completed' ||
+    status === 'succeeded'
+  ) {
+    return 'succeeded'
+  }
   return null
 }
 
 export function isRuntimeTaskConfirmedActive(task: RuntimeTaskSummary): boolean {
+  if (task.optimistic === true) return false
+  if (isRuntimeGoalExecutionActive(task)) return true
   return (
-    task.optimistic !== true &&
     task.running === true &&
     task.completedAt == null &&
     (isRuntimeTaskRunningStatus(task.threadStatus) || isRuntimeTaskRunningStatus(task.turnStatus))
@@ -191,11 +214,16 @@ export function isRuntimeTaskConfirmedActive(task: RuntimeTaskSummary): boolean 
 
 export function isRuntimeTaskExecutionRunning(task: RuntimeTaskSummary): boolean {
   const normalizedTask = normalizeRuntimeTaskSummary(task)
-  return (
-    normalizedTask.optimistic !== true &&
-    normalizedTask.running === true &&
-    normalizedTask.completedAt == null
-  )
+  if (normalizedTask.optimistic === true) return false
+  if (isRuntimeGoalExecutionActive(normalizedTask)) return true
+  return normalizedTask.running === true && normalizedTask.completedAt == null
+}
+
+export function isRuntimeGoalExecutionActive(task: RuntimeTaskSummary): boolean {
+  if (task.goalExecutionStatus === 'running' || task.goalExecutionStatus === 'recovering') {
+    return true
+  }
+  return task.goalStatus === 'active' && isRuntimeTaskQueued(task)
 }
 
 function isRuntimeTaskOptimisticallyActive(task: RuntimeTaskSummary): boolean {

@@ -8,6 +8,7 @@ import type {
 
 export class RuntimeTaskMachine {
   private state: RuntimeTaskLifecycleState
+  private revision = 0
 
   constructor(address: RuntimeTaskAddress, unread = false) {
     this.state = {
@@ -18,6 +19,8 @@ export class RuntimeTaskMachine {
       turnOutcome: null,
       activeTurnId: null,
       goalStatus: null,
+      interactionStatus: null,
+      hasAuthoritativeGoalStatus: false,
       continuable: false,
       unread,
       expectedExecutorRunning: null,
@@ -27,11 +30,17 @@ export class RuntimeTaskMachine {
   dispatch(event: RuntimeTaskLifecycleEvent): boolean {
     const previous = this.state
     this.state = reduceRuntimeTaskLifecycle(previous, event)
-    return this.state !== previous
+    const changed = this.state !== previous
+    if (changed) this.revision += 1
+    return changed
   }
 
   getState(): RuntimeTaskLifecycleState {
     return this.state
+  }
+
+  getRevision(): number {
+    return this.revision
   }
 
   getSnapshot(): RuntimeTaskLifecycleSnapshot {
@@ -42,6 +51,7 @@ export class RuntimeTaskMachine {
       turnPhase,
       turnOutcome,
       goalStatus,
+      interactionStatus,
       continuable,
       unread,
       workspaceCreationKind,
@@ -52,7 +62,9 @@ export class RuntimeTaskMachine {
       executionPhase === 'starting' || executionPhase === 'running' || executionPhase === 'stopping'
     const isTurnActive = turnPhase !== 'idle'
     const isThinking = turnPhase === 'submitting' || turnPhase === 'awaiting'
-    const isBusy = isQueued || isRunning || isTurnActive
+    const isWaitingForUserInput = interactionStatus === 'waitingForUserInput'
+    const hasPendingUserInput = isWaitingForUserInput || interactionStatus === 'awaitingUserReply'
+    const isBusy = isQueued || isRunning || isTurnActive || isWaitingForUserInput
 
     return {
       key: getRuntimeTaskLifecycleKey(address),
@@ -71,6 +83,7 @@ export class RuntimeTaskMachine {
         outcome: turnOutcome,
       },
       goalStatus,
+      interactionStatus,
       continuable,
       unread,
       derived: {
@@ -82,8 +95,9 @@ export class RuntimeTaskMachine {
         isBusy,
         canSend: continuable && !isBusy,
         canQueue: continuable && isBusy,
-        shouldShowSidebarRunning: isRunning,
-        shouldShowUnread: unread && !isRunning,
+        shouldShowSidebarRunning: isRunning && !hasPendingUserInput,
+        shouldShowSidebarWaiting: hasPendingUserInput,
+        shouldShowUnread: unread && !isRunning && !hasPendingUserInput,
       },
     }
   }

@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from pydantic import ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
@@ -73,6 +74,7 @@ from app.schemas.runtime_work import (
     RuntimeTaskIMNotificationSubscription,
     RuntimeTaskIMNotificationSubscriptionRequest,
     RuntimeTaskIMNotificationSubscriptionResponse,
+    RuntimeTaskMaterializeRequest,
     RuntimeTaskQueueReorderRequest,
     RuntimeTaskQueueReorderResponse,
     RuntimeTaskRenameRequest,
@@ -117,6 +119,7 @@ from app.stores.tasks.transient import (
     build_transient_task,
 )
 from shared.models.execution import ExecutionRequest
+from shared.telemetry.decorators import trace_async
 
 logger = logging.getLogger(__name__)
 
@@ -435,6 +438,7 @@ async def list_runtime_work(
     )
 
 
+@trace_async(span_name="runtime_work.transcript", tracer_name="backend.runtime_work")
 async def get_runtime_transcript(
     *,
     db: Session,
@@ -443,9 +447,14 @@ async def get_runtime_transcript(
 ) -> RuntimeTranscriptResponse:
     """Read a LocalTask transcript from the owning local executor."""
 
-    normalized_address = _normalized_address(address)
-    _ensure_owned_device(db, user_id, normalized_address.device_id)
-    _touch_workspace_mapping(db, user_id, normalized_address)
+    if getattr(address, "project_session", None) is not None:
+        from app.services.project_chat.session_access import resolve_project_transcript
+
+        user_id, normalized_address = resolve_project_transcript(db, user_id, address)
+    else:
+        normalized_address = _normalized_address(address)
+        _ensure_owned_device(db, user_id, normalized_address.device_id)
+        _touch_workspace_mapping(db, user_id, normalized_address)
     payload = _runtime_transcript_payload(address, normalized_address)
     started_at = time.perf_counter()
     logger.info(
@@ -465,6 +474,11 @@ async def get_runtime_transcript(
             method="runtime.tasks.transcript",
             payload=payload,
             timeout_seconds=RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS,
+            **(
+                {"allow_app_device_task_reading": True}
+                if getattr(address, "project_session", None) is not None
+                else {}
+            ),
         )
     except RuntimeRpcError as exc:
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
@@ -498,7 +512,22 @@ async def get_runtime_transcript(
         result.get("hasMoreBefore"),
         result.get("beforeCursor"),
     )
-    return RuntimeTranscriptResponse.model_validate(result)
+    if not isinstance(result.get("turns"), list):
+        raise HTTPException(
+            502, "Runtime transcript response is missing canonical turns"
+        )
+    try:
+        return RuntimeTranscriptResponse.model_validate(result)
+    except ValidationError as exc:
+        logger.error(
+            "[RuntimeWork] Invalid transcript response: device_id=%s task_id=%s fields=%s",
+            normalized_address.device_id,
+            normalized_address.local_task_id,
+            [error["loc"] for error in exc.errors()],
+        )
+        raise HTTPException(
+            502, "Runtime returned an invalid conversation response"
+        ) from exc
 
 
 async def search_runtime_work(
@@ -731,10 +760,9 @@ async def _dispatch_runtime_send(
     """Send a runtime task message with the required execution request.
 
     The executor requires ``executionRequest`` to spawn a new turn (it carries
-    model config, user info, skills, etc.). The Wework frontend builds this
-    client-side for direct local sends; the IM continuation path flows through
-    the backend RPC, so we rebuild it from the default task-mode team while
-    preserving the model selected for the bound runtime task.
+    model config, user info, skills, etc.). Backend clients use the same compiler
+    as Wework's Team materialization, preserving the original task binding and
+    selected model. Unbound tasks use the direct Wework execution builder.
     Request-user-input responses use a dedicated executor channel and do not
     spawn a new turn, so they intentionally omit ``executionRequest``.
     """
@@ -1354,7 +1382,6 @@ async def create_runtime_task(
     )
     return await _dispatch_compiled_runtime_task(
         user_id=user_id,
-        request=request,
         compiled=compiled,
     )
 
@@ -1362,7 +1389,6 @@ async def create_runtime_task(
 async def _dispatch_compiled_runtime_task(
     *,
     user_id: int,
-    request: RuntimeTaskCreateRequest,
     compiled: CompiledRuntimeTaskCreate,
 ) -> RuntimeTaskCreateResponse:
     """Dispatch one already compiled runtime task."""
@@ -1382,7 +1408,7 @@ async def _dispatch_compiled_runtime_task(
         ) from exc
     response = _runtime_create_response(
         result,
-        request.runtime,
+        compiled.payload["runtime"],
         compiled.target.device_id,
         compiled.target.workspace_path,
         compiled.target.workspace_source,
@@ -1400,6 +1426,7 @@ def compile_runtime_task_create(
     db: Session,
     user_id: int,
     request: RuntimeTaskCreateRequest,
+    execution_user_id: int | None = None,
 ) -> CompiledRuntimeTaskCreate:
     """Compile a create request for a Backend-owned Executor target."""
 
@@ -1407,7 +1434,7 @@ def compile_runtime_task_create(
     _ensure_owned_device(db, user_id, target.device_id)
     return _compile_runtime_task_create(
         db=db,
-        user_id=user_id,
+        user_id=execution_user_id if execution_user_id is not None else user_id,
         request=request,
         target=target,
     )
@@ -1472,8 +1499,15 @@ def _runtime_task_create_payload(
 ) -> dict[str, Any]:
     """Compile one validated create request into the Executor wire payload."""
 
+    runtime = request.runtime
+    bots = getattr(execution_request, "bot", [])
+    if request.wegent_team_id is not None and bots:
+        runtime = {
+            "Codex": "codex",
+            "ClaudeCode": "claude_code",
+        }.get(bots[0].get("shell_type"), runtime)
     payload: dict[str, Any] = {
-        "runtime": request.runtime,
+        "runtime": runtime,
         "message": request.message,
         "title": _runtime_task_title(request),
         "executionRequest": _runtime_execution_request_payload(execution_request),
@@ -1511,6 +1545,8 @@ def _runtime_task_create_payload(
         payload["runtimeWorkspaceRoots"] = request.runtime_workspace_roots
     if request.project_plugins:
         payload["projectPlugins"] = request.project_plugins
+    if request.additional_skills:
+        payload["additionalSkills"] = request.additional_skills
     if request.bot:
         payload["bot"] = request.bot
     compiled_attachments = list(getattr(execution_request, "attachments", []) or [])
@@ -1533,7 +1569,7 @@ def _runtime_task_create_payload(
         payload["initialSupervisor"] = _materialize_initial_supervisor(
             db=db,
             user_id=user_id,
-            runtime=request.runtime,
+            runtime=runtime,
             supervisor=request.initial_supervisor,
         )
     if request.side_source:
@@ -2485,7 +2521,12 @@ def _runtime_create_response(
         source_workspace_path=workspace_path,
         workspace_source=workspace_source,
     )
-    if workspace_source == "git_worktree" and response_workspace_path is None:
+    workspace_pending = result.get("workspacePending") is True
+    if (
+        workspace_source == "git_worktree"
+        and response_workspace_path is None
+        and not workspace_pending
+    ):
         error_code = _runtime_result_error_code(result) or "worktree_prepare_failed"
         return RuntimeTaskCreateResponse(
             accepted=False,
@@ -2500,7 +2541,9 @@ def _runtime_create_response(
             errorCode=error_code,
         )
 
-    resolved_workspace_path = response_workspace_path or workspace_path
+    resolved_workspace_path = (
+        "" if workspace_pending else response_workspace_path or workspace_path
+    )
     runtime_handle = result.get("runtimeHandle") or result.get("runtime_handle")
     if not isinstance(runtime_handle, dict):
         runtime_handle = None
@@ -2520,6 +2563,7 @@ def _runtime_create_response(
         deviceId=str(result.get("deviceId") or device_id),
         taskId=str(result.get("taskId") or ""),
         workspacePath=resolved_workspace_path,
+        workspacePending=workspace_pending,
         runtime=result.get("runtime") or runtime,
         runtimeHandle=runtime_handle,
         error=result.get("error"),
@@ -3810,10 +3854,12 @@ def _normalized_address(address: RuntimeTaskAddress) -> RuntimeTaskAddress:
         if address.workspace_path
         else None
     )
+    team_id = _runtime_address_team_id(address)
     return RuntimeTaskAddress(
         deviceId=address.device_id,
         workspacePath=workspace_path,
         localTaskId=address.local_task_id.strip(),
+        runtimeHandle={"wegentTeam": {"id": team_id}} if team_id is not None else None,
     )
 
 
@@ -3854,6 +3900,11 @@ def _runtime_transcript_payload(
     before_cursor = getattr(request, "before_cursor", None)
     after_cursor = getattr(request, "after_cursor", None)
     include_full_content = getattr(request, "include_full_content", False)
+    conversation_context_only = getattr(
+        request,
+        "conversation_context_only",
+        False,
+    )
     if limit is not None:
         payload["limit"] = limit
     if before_cursor:
@@ -3862,6 +3913,8 @@ def _runtime_transcript_payload(
         payload["afterCursor"] = after_cursor
     if include_full_content:
         payload["includeFullContent"] = True
+    if conversation_context_only:
+        payload["conversationContextOnly"] = True
     return payload
 
 
@@ -4037,6 +4090,7 @@ def _resolve_runtime_task_target(
         request.standalone_chat_workspace
         or request.workspace_source_task
         or request.runtime_project_key
+        or isinstance((request.execution or {}).get("environment"), dict)
     ):
         requested_workspace = _request_execution_workspace(request)
         return RuntimeTaskTarget(
@@ -4145,6 +4199,9 @@ def _build_team_runtime_execution_request(
         prompt=message,
         message_id=1,
     )
+    model_config, model_name, force_override = _runtime_model_override(
+        db, user_id, request
+    )
     execution_request = TaskRequestBuilder(db).build(
         subtask=subtask,
         task=task,
@@ -4154,6 +4211,9 @@ def _build_team_runtime_execution_request(
         new_session=getattr(request, "new_session", True),
         preload_skills=list(request.additional_skills),
         attachments=_runtime_create_attachment_payloads(db, user_id, request),
+        runtime_model_config=request.runtime_model_config or model_config,
+        override_model_name=model_name,
+        force_override=force_override,
     )
     _apply_runtime_task_target(execution_request, target)
     _apply_runtime_create_request(execution_request, request)
@@ -4220,10 +4280,11 @@ def _build_direct_wework_runtime_execution_request(
 ) -> ExecutionRequest:
     """Build a direct Wework execution without resolving a Wegent Team."""
 
-    from app.services.auth import create_task_token
+    from app.services.auth import create_skill_identity_token, create_task_token
 
     user = _get_user(db, user_id)
-    task_id = request.local_task_id or str(_runtime_execution_ids()[0])
+    generated_task_id, subtask_id = _runtime_execution_ids()
+    task_id = request.local_task_id or str(generated_task_id)
     title = _runtime_task_title(request)
     runtime_model_config, _, _ = _runtime_model_override(
         db,
@@ -4232,9 +4293,26 @@ def _build_direct_wework_runtime_execution_request(
     )
     model_config = dict(request.runtime_model_config or runtime_model_config or {})
     first_bot = request.bot[0] if request.bot else {}
+    origin = request.origin if isinstance(request.origin, dict) else {}
+    auth_token = create_task_token(
+        task_id=0,
+        subtask_id=0,
+        user_id=user.id,
+        user_name=user.user_name,
+        dispatch_id=str(origin.get("dispatchId") or origin.get("dispatch_id") or "")
+        or None,
+        dispatch_role=str(
+            origin.get("dispatchRole") or origin.get("dispatch_role") or ""
+        )
+        or None,
+        manager_agent_id=str(
+            origin.get("managerAgentId") or origin.get("manager_agent_id") or ""
+        )
+        or None,
+    )
     execution_request = ExecutionRequest(
         task_id=task_id,
-        subtask_id=f"{task_id}-assistant",
+        subtask_id=subtask_id,
         team_id=0,
         team_name="Wework",
         team_namespace="default",
@@ -4266,12 +4344,15 @@ def _build_direct_wework_runtime_execution_request(
         collaboration_model="single",
         mode="code",
         task_mode="code",
+        mcp_servers=[],
+        preload_skills=list(request.additional_skills),
         attachments=[],
-        auth_token=create_task_token(
-            task_id=0,
-            subtask_id=0,
+        auth_token=auth_token,
+        skill_identity_token=create_skill_identity_token(
             user_id=user.id,
             user_name=user.user_name,
+            runtime_type="executor",
+            runtime_name=f"wework-runtime-{task_id}",
         ),
         runtime_permission_profile=":danger-full-access",
     )
@@ -4300,7 +4381,6 @@ def _apply_runtime_create_request(
 
     if request.local_task_id:
         execution_request.task_id = request.local_task_id
-        execution_request.subtask_id = f"{request.local_task_id}-assistant"
     if request.bot:
         execution_request.bot = request.bot
         first_bot = request.bot[0] if request.bot else {}
@@ -4317,11 +4397,19 @@ def _apply_runtime_create_request(
     execution_request.runtime_project_key = request.runtime_project_key
     execution_request.runtime_project_name = request.runtime_project_name
     execution_request.runtime_workspace_roots = list(request.runtime_workspace_roots)
-    execution_request.project_plugin_ids = [
-        str(plugin["id"])
+    requested_plugin_ids = [
+        str(plugin["id"]).strip()
         for plugin in request.project_plugins
-        if plugin.get("id") is not None
+        if plugin.get("id") is not None and str(plugin["id"]).strip()
     ]
+    execution_request.project_plugin_ids = list(
+        dict.fromkeys(
+            [
+                *getattr(execution_request, "project_plugin_ids", []),
+                *requested_plugin_ids,
+            ]
+        )
+    )
     execution_request.runtime_executable_path = request.runtime_executable_path
     execution_request.claude_permission_mode = request.runtime_permission_mode
     execution_request.client_user_message_id = request.client_user_message_id
@@ -4443,10 +4531,17 @@ def _runtime_model_override_values(
 ) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
     """Resolve one model selection without coupling it to a request container."""
 
+    runner_provider = model_options.get("runnerModelProvider")
+    if runner_provider:
+        return (
+            {"model_id": model_id, "model_provider": str(runner_provider)},
+            None,
+            False,
+        )
     if not model_id:
         return None, None, False
     if runtime == "codex" and model_type == RUNTIME_MODEL_TYPE:
-        from app.services.chat.trigger.unified import (
+        from app.services.chat.trigger.request_preparation import (
             _build_codex_runtime_model_config,
         )
 
@@ -4457,8 +4552,8 @@ def _runtime_model_override_values(
             user_id=user_id,
         )
         return config, None, False
-    if runtime == "codex" and model_type in CLOUD_MODEL_TYPES:
-        from app.services.chat.trigger.unified import (
+    if runtime in {"codex", "claude_code"} and model_type in CLOUD_MODEL_TYPES:
+        from app.services.chat.trigger.request_preparation import (
             _build_cloud_gateway_model_config,
         )
 
@@ -4477,6 +4572,10 @@ def _runtime_model_override_values(
                 detail="Cloud model gateway is not configured",
             )
         _apply_runtime_cloud_model_options(config, model_options)
+        if runtime == "claude_code":
+            config["default_headers"][
+                "X-Wegent-Upstream-Header-wecode-executor"
+            ] = "claude"
         return config, None, False
     if runtime == "codex" and model_type is None:
         # Centralized V1 adapter for persisted robot records created before
@@ -4485,7 +4584,7 @@ def _runtime_model_override_values(
         from app.services.chat.config.model_resolver import (
             _find_model_with_namespace,
         )
-        from app.services.chat.trigger.unified import (
+        from app.services.chat.trigger.request_preparation import (
             build_wework_runtime_model_config,
         )
         from app.services.runtime_codex_model import (
@@ -4623,13 +4722,17 @@ def _apply_runtime_cloud_model_options(
     config["native_tool_search"] = _boolean_model_option(
         model_options,
         CLOUD_MODEL_NATIVE_TOOL_SEARCH_OPTION,
-        default=native_by_default,
+        default=config.get("native_tool_search", native_by_default),
     )
     config["native_namespace_tools"] = _boolean_model_option(
         model_options,
         CLOUD_MODEL_NATIVE_NAMESPACE_TOOLS_OPTION,
-        default=native_by_default,
+        default=config.get("native_namespace_tools", native_by_default),
     )
+    mode = config.get("codex_request_mode")
+    if mode in {"standard", "passthrough"}:
+        config["native_tool_search"] = mode == "passthrough"
+        config["native_namespace_tools"] = mode == "passthrough"
     context_window = _positive_int_model_option(
         model_options,
         CLOUD_MODEL_CONTEXT_WINDOW_OPTION,
@@ -4681,13 +4784,16 @@ def _apply_runtime_model_options(
     user: User,
     payload: SimpleNamespace,
 ) -> None:
-    from app.services.chat.trigger.unified import (
+    from app.services.chat.trigger.request_preparation import (
         _apply_user_runtime_config,
         _reasoning_from_model_options,
         _service_tier_from_model_options,
     )
+    from app.services.wework_model_config import merge_model_reasoning
 
-    reasoning_config = _reasoning_from_model_options(payload)
+    reasoning_config = merge_model_reasoning(
+        execution_request.model_config, _reasoning_from_model_options(payload)
+    )
     if reasoning_config:
         execution_request.model_config["reasoning"] = reasoning_config
     service_tier = _service_tier_from_model_options(payload)
@@ -4809,9 +4915,11 @@ def _build_runtime_send_execution_request(
         workspace_source="local_path",
     )
     team_id = _runtime_address_team_id(address)
-    request = RuntimeTaskCreateRequest(
+    request = RuntimeTaskMaterializeRequest(
         schemaVersion=3 if team_id is not None else 2,
         wegentTeamId=team_id,
+        newSession=False,
+        taskId=address.local_task_id,
         deviceId=address.device_id,
         workspacePath=address.workspace_path,
         runtime="codex",
@@ -4822,12 +4930,14 @@ def _build_runtime_send_execution_request(
         attachmentIds=attachment_ids,
         additionalContext=additional_context,
     )
-    return _build_runtime_execution_request(
+    execution_request = _build_runtime_execution_request(
         db=db,
         user_id=user_id,
         request=request,
         target=target,
     )
+    execution_request.new_session = False
+    return execution_request
 
 
 def _runtime_address_team_id(address: RuntimeTaskAddress) -> Optional[int]:

@@ -610,6 +610,14 @@ export async function createDesktopScenario({ captureScreenshot, resultDir, uiTi
       await control.command('fill', '[data-testid="smart-app-development-display-name"]', {
         value: '空白 E2E 工作台',
       })
+      await control.command(
+        'waitFor',
+        '[data-testid="smart-app-development-confirm"]:not([disabled])',
+        {
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('click', '[data-testid="smart-app-development-advanced-toggle"]')
       await control.command('fill', '[data-testid="smart-app-development-name"]', {
         value: CREATED_INSTALLATION_ID,
       })
@@ -1077,7 +1085,9 @@ export async function createDesktopScenario({ captureScreenshot, resultDir, uiTi
         text: '管理范围',
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('click', '[data-testid="smart-app-share-scope-public"]')
+      await control.command('clickWhenEnabled', '[data-testid="smart-app-share-scope-public"]', {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', '[data-testid="smart-app-share-dialog"]', {
         text: '本地后续修改不会自动同步',
         timeoutMs: uiTimeoutMs,
@@ -1111,7 +1121,9 @@ export async function createDesktopScenario({ captureScreenshot, resultDir, uiTi
       await control.command('waitFor', '[data-testid="smart-app-share-dialog"]', {
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('click', '[data-testid="smart-app-share-scope-private"]')
+      await control.command('clickWhenEnabled', '[data-testid="smart-app-share-scope-private"]', {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('clickWhenEnabled', '[data-testid="smart-app-share-save"]', {
         timeoutMs: uiTimeoutMs,
       })
@@ -1599,6 +1611,45 @@ export async function createDesktopScenario({ captureScreenshot, resultDir, uiTi
         'Removing an imported workbench left its card visible in My'
       )
       await captureScreenshot(control, 'harness-apps-15a-local-removal-semantics.png', 'body')
+      for (const eventName of [
+        'smart_app_start_succeeded',
+        'smart_app_stop_succeeded',
+        'smart_app_export_succeeded',
+        'smart_app_share_succeeded',
+        'smart_app_uninstall_succeeded',
+      ]) {
+        const request = await control.awaitTelemetryEvent(eventName)
+        const event = telemetryEvents(request.payload).find(item => item.event === eventName)
+        assert.equal(event?.properties.domain, 'smart_app')
+        if (eventName === 'smart_app_start_succeeded') {
+          assert.match(
+            event?.properties.startup_id ?? '',
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+            'Smart App startup success did not include a UUID correlation ID'
+          )
+          const attempted = control.telemetryRequests
+            .flatMap(candidate => telemetryEvents(candidate.payload))
+            .find(
+              candidate =>
+                candidate.event === 'smart_app_start_attempted' &&
+                candidate.properties?.startup_id === event.properties.startup_id
+            )
+          assert.ok(attempted, 'Smart App startup success had no correlated attempt event')
+        }
+        for (const privateKey of [
+          'smart_app_name',
+          'smart_app_id',
+          'file_path',
+          'email',
+          'error_message',
+        ]) {
+          assert.equal(
+            privateKey in event.properties,
+            false,
+            `Private property leaked: ${privateKey}`
+          )
+        }
+      }
 
       await verifySmartAppMarketplaceIdentity({
         control,

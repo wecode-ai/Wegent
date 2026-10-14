@@ -465,10 +465,15 @@ sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 **基本信息**:
 - **名称**: 给 Model 起一个描述性的名称 (如 `my-claude-sonnet`)
 - **显示名称**: 可选的在界面上显示的人类可读名称
+- **能力描述**: 可选，保存到 `spec.capability`，在模型名称下说明能力与适用场景。长描述会自动换行；留空时只显示名称。模型选择列表不再显示真实模型 ID，仍可通过详情入口查看。
 - **一级分组**: 可选，用于模型选择器的第一级分组
 - **二级分组**: 可选，用于一级分组下的第二级分组
 
 分组字段会保存到 Model 的 `spec.modelGroup` 和 `spec.modelSubGroup` 中。它们只影响模型列表和选择器的展示组织方式，搜索仍会匹配模型名称、显示名称和分组名称。留空时，模型会进入默认的未分组或未分类分组。
+
+部署时可在前端服务的环境变量（本地开发为 `frontend/.env.local`，Docker Compose 为根目录 `.env`）设置 `WEGENT_MODEL_SELECTION_GUIDE_URL`，在模型选择器底部显示“如何选择模型？”链接。英文界面显示“How to choose a model”。链接在新标签页打开；未设置或留空时不显示，无需重新构建前端。
+
+已发布到能力广场的模型会在 `spec.capability` 中保存发布信息，能力描述使用该对象的 `description` 字段。编辑或清空能力描述会保留发布状态、版本及安装权限；普通模型仍可直接使用文本形式的 `spec.capability`。
 
 **提供商配置**:
 - **提供商类型**: 选择 `OpenAI` 或 `Anthropic`
@@ -480,6 +485,13 @@ sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 - **API Key**: 输入您从提供商获取的 API 密钥
   - 使用可见性切换按钮 (👁️) 显示/隐藏密钥
 - **Base URL**: 可选的自定义 API 端点 (用于代理或自托管服务)
+
+**模型 Spec JSON 专家模式**:
+- 对话框默认使用 **可视化配置**；切换到 **JSON 配置** 后，可以编辑完整的 Model CRD `spec`，包括 `modelConfig`、能力、类型专属配置及表单尚未支持的未来字段。
+- 例如，不接受 `developer` 消息角色的 OpenAI 兼容模型，可以将 `spec.modelConfig.env.supports_developer_role` 设为 `false`。
+- JSON 模式是唯一数据源，保存时不会再被隐藏的表单字段覆盖；切回表单会解析并回填所有已支持字段，未知字段继续保留在原始快照中。
+- 缺少对象类型 `modelConfig.env` 等无法由表单安全表达的配置会停留在 JSON 模式。编辑器会校验 JSON 结构和递归不安全键，并且会**明文显示 `api_key` 等敏感信息**，请勿复制、分享或截取包含编辑器的画面。
+- 新增字段如需影响运行时行为，仍需对应的后端或执行器支持。
 
 选择的提供商会保存为 `spec.protocol`，对应的 API 格式（例如 OpenAI Chat Completions 保存为 `chat/completions`，OpenAI Responses 保存为 `responses`）会保存为 `spec.apiFormat`。如果界面提供 **Wework 可用** 开关，它会控制 `spec.isWeworkAvailable`，只有标记为可用的模型才会分发到 wework 桌面客户端。
 

@@ -11,6 +11,7 @@ export type AutomationRunStatus =
 
 export type AutomationEventType =
   | "task.created"
+  | "task.tag_added"
   | "task.status_changed"
   | "change_request.checks_failed"
   | "change_request.merge_conflict"
@@ -29,6 +30,7 @@ export type AutomationEventCollectionMode =
   | "internal"
   | "hybrid";
 export type WorkflowContextSource = "final_result" | "deliveries" | "activity";
+export type AutomationTargetKind = "human" | "agent" | "collaboration_group";
 
 export interface AutomationEventConfig extends Record<string, unknown> {
   collectionMode?: unknown;
@@ -50,19 +52,16 @@ export interface AutomationBackendRule {
   projectId: string;
   name: string;
   prompt: string;
-  triggerType: "schedule" | "event" | "workflow";
+  triggerType: "manual" | "schedule" | "event" | "workflow";
   eventType: AutomationEventType | null;
   eventConfig: AutomationEventConfig;
   cronExpression: string | null;
   timezone: string;
-  assignmentMode: "manual" | "ai_managed";
-  managerType: "custom" | "wegent" | null;
-  agentId: string | null;
-  wegentTeamId: number | null;
-  model: string | null;
-  agentName: string;
-  executionEnvironment: "local" | "cloud" | "managed";
+  runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
   executionDeviceId: string | null;
+  targetKind: AutomationTargetKind;
+  targetId: string;
+  targetName: string;
   enabled: boolean;
   nextRunAt: string | null;
   lastRunAt: string | null;
@@ -70,14 +69,6 @@ export interface AutomationBackendRule {
   version: number;
   createdAt: string;
   updatedAt: string;
-  roleSource?: "generic" | "agent";
-  runtimeSource?:
-    | "agent_default"
-    | "fixed_profile"
-    | "issue_creator"
-    | "runtime_user";
-  runtimeProfileId?: string | null;
-  runtimeUserId?: number | null;
 }
 
 export interface AutomationBackendRun {
@@ -98,6 +89,9 @@ export interface AutomationBackendRun {
   updatedAt: string;
   completedAt: string | null;
   retryable?: boolean;
+  triggerType?: "schedule" | "event" | "workflow" | null;
+  eventType?: AutomationEventType | null;
+  eventConfig?: AutomationEventConfig | null;
 }
 
 export interface WorkflowExecutionConfig {
@@ -141,6 +135,8 @@ export interface WorkflowProjectPluginRef {
   pluginName: string;
   marketplaceId: string;
   displayName: string;
+  description?: string;
+  catalogSource?: "cloud" | "local" | "local_cloud";
 }
 
 export interface WorkflowDeliverableRequirement {
@@ -200,6 +196,8 @@ export interface WorkflowNodeDefinition {
   required_deliverables?: WorkflowDeliverableRequirement[];
   workspace_policy: "none" | "composer" | "inherit";
   automation_rule_id?: string | null;
+  required_assignee_type?: "user" | "agent" | "team" | null;
+  required_assignee_id?: string | null;
   execution_config?: WorkflowExecutionConfig | null;
   execution_config_override?: boolean;
 }
@@ -229,27 +227,16 @@ export interface AutomationProject {
 export interface AutomationBackendInput {
   name: string;
   prompt: string;
-  triggerType: "schedule" | "event" | "workflow";
+  triggerType: "manual" | "schedule" | "event" | "workflow";
   eventType: AutomationEventType | null;
   eventConfig: Record<string, unknown>;
   cronExpression: string | null;
   timezone: string;
-  assignmentMode: "manual" | "ai_managed";
-  managerType: "custom" | "wegent" | null;
-  agentId: string | null;
-  wegentTeamId: number | null;
-  model: string | null;
-  executionEnvironment: "local" | "cloud" | null;
+  runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
   executionDeviceId: string | null;
+  targetKind: AutomationTargetKind;
+  targetId: string;
   enabled: boolean;
-  roleSource?: "generic" | "agent";
-  runtimeSource?:
-    | "agent_default"
-    | "fixed_profile"
-    | "issue_creator"
-    | "runtime_user";
-  runtimeProfileId?: string | null;
-  runtimeUserId?: number | null;
 }
 
 export interface AutomationEventSourceCatalogItem {

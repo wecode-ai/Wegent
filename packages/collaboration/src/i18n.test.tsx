@@ -10,6 +10,23 @@ import {
 } from "./i18n";
 
 describe("collaboration i18n", () => {
+  it("localizes execution duration units with interpolation", () => {
+    const english = createCollaborationTranslator("en");
+    const chinese = createCollaborationTranslator("zh-CN");
+    expect(english("todo.elapsed_minutes", undefined, { count: 7 })).toBe(
+      "7 min",
+    );
+    expect(chinese("todo.elapsed_minutes", undefined, { count: 7 })).toBe(
+      "7 分钟",
+    );
+    expect(english("todo.elapsed_hours", undefined, { count: 2 })).toBe("2 h");
+    expect(chinese("todo.elapsed_hours", undefined, { count: 2 })).toBe(
+      "2 小时",
+    );
+    expect(english("todo.elapsed_days", undefined, { count: 1 })).toBe("1 d");
+    expect(chinese("todo.elapsed_days", undefined, { count: 1 })).toBe("1 天");
+  });
+
   it("localizes only the complete standard status set by stable id", () => {
     const standard = [
       { id: "inbox", name: "收集箱" },
@@ -37,24 +54,36 @@ describe("collaboration i18n", () => {
 
   it("resolves core English and Chinese keys without leaking raw keys", () => {
     const keys = [
+      "conversation.thinking.completed",
       "todo.projects_home",
       "todo.files_title",
       "todo.manage_project",
+      "todo.project_member_capability",
+      "todo.project_member_role",
       "todo.issue_detail",
       "todo.attachment",
       "todo.collaborators",
       "todo.execution_history",
       "todo.deliveries",
-      "todo.workflow_stage_human_execution",
-      "todo.workflow_node_completed",
-      "todo.workflow_task_count",
     ];
     const english = keys.map((key) => createCollaborationTranslator("en")(key));
     const chinese = keys.map((key) =>
       createCollaborationTranslator("zh-CN")(key),
     );
 
+    expect(english[0]).toBe("Thought process");
+    expect(chinese[0]).toBe("思考过程");
     expect(english.join(" ")).not.toMatch(/\p{Script=Han}/u);
-    expect(chinese.join(" ")).not.toMatch(/\b(?:todo|common)\./);
+    expect(chinese.join(" ")).not.toMatch(/\b(?:conversation|todo|common)\./);
+  });
+
+  it("localizes the pending pasted-text attachment status", () => {
+    const key = "workbench.adding_pasted_text_attachment";
+    expect(createCollaborationTranslator("en")(key)).toBe(
+      "Adding pasted text…",
+    );
+    expect(createCollaborationTranslator("zh-CN")(key)).toBe(
+      "正在添加粘贴的文本…",
+    );
   });
 });

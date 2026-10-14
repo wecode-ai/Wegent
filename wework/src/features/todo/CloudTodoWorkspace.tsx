@@ -1,34 +1,34 @@
+import { issueDraftFromText, RuntimeConfigurationProvider } from '@wegent/collaboration'
 import { useAssignmentNotificationChoice } from '@/features/notifications/useAssignmentNotificationChoice'
+import { runtimeTaskBindingAddress } from './runtimeTaskBindingAddress'
+import { useIssueDispatchNotificationActionRegistration } from '@/features/notifications/useIssueDispatchNotificationActionRegistration'
+import { createWeworkProjectAgentConfigurationHost } from '@/features/collaboration/WeworkProjectAgentConfigurationHost'
 import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react'
-import { createPortal } from 'react-dom'
+import type { DragEndEvent, DragStartEvent } from '@dnd-kit/core'
 import {
-  DndContext,
-  DragOverlay,
-  PointerSensor,
-  pointerWithin,
-  useDroppable,
-  useSensor,
-  useSensors,
-  type CollisionDetection,
-  type DragEndEvent,
-  type DragStartEvent,
-} from '@dnd-kit/core'
+  projectBoardDnd,
+  projectBoardCollisionDetection,
+  projectBoardDrop,
+  useProjectBoardSensors,
+} from '@wegent/collaboration/project-board/projectBoardDnd'
+import { ProjectBoardDragOverlay } from '@wegent/collaboration/project-board/ProjectBoardDragOverlay'
 import {
   Archive,
   ArrowLeft,
   Bot,
   Check,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
-  CircleUserRound,
   Cloud,
   Copy,
   Ellipsis,
@@ -36,22 +36,18 @@ import {
   Grid3X3,
   HardDrive,
   ListTodo,
-  Maximize2,
+  LoaderCircle,
   MessageSquare,
-  Minimize2,
   Plus,
   Search,
-  Settings,
   X,
 } from 'lucide-react'
 import type {
   CloudLoopItem,
   CloudLoopItemAttachment,
-  CloudMyWorkItem,
   CloudProject,
   CloudProjectMember,
   PullRequestAutoRepairStatus,
-  WorkflowExecutionConfig,
 } from '@/api/deliveries'
 import type { TaskChangeRequestSnapshot } from '@/api/changeRequests'
 import { isDefaultWorkItemProject } from '@/api/deliveries'
@@ -59,22 +55,34 @@ import type { AITableField } from '@/api/aitable'
 import { ApiError } from '@/api/http'
 import type { ProjectChatAgent } from '@/api/projectChatAgents'
 import {
+  CollaborationSettings,
   CollaborationProjectViewShell,
+  createProjectAiTeamSections,
+  ProjectAutomaticProcessing,
+  ProjectBoardSettingsDialog,
+  ProjectCollaborationGroups,
+  ProjectExecutionEnvironments,
+  ProjectHumanProcessing,
+  ProjectIssueTable,
   ProjectCreateDialog,
   ProjectSpaceSidebar,
   projectCreateLabels,
   useCollaborationWorkspaceController,
+  useIssueAssignmentsByIssueId,
   type CollaborationIssue,
   type CollaborationProject,
   type ProjectCreateTarget,
+  type SharedIssueDetailTaskExecutionState,
   type SharedWorkspaceApi,
   type CollaborationProjectView,
   type WorkspaceTaskBinding,
 } from '@wegent/collaboration'
+import { ProjectSettingsShell } from '@wegent/collaboration/project-manage'
 import {
   createStandardCloudBoardColumns,
   executeStandardCloudBoardMutation,
   ProjectBoardBody,
+  ProjectBoardGroupPicker,
   useStandardCloudBoardController,
   type ProjectBoardColumn,
   type ProjectBoardGroupBy,
@@ -94,6 +102,10 @@ import type { ArchiveRuntimeConversationsResult } from '@/features/workbench/wor
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useDshSlotAvailable } from '@/features/dsh-runtime/useDshSlotAvailable'
+import {
+  issueDispatchPersonalTaskInput,
+  type IssueDispatchPersonalTaskAction,
+} from '@/features/notifications/NotificationTaskSourceContext'
 import type { DeliveryApi, WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -102,6 +114,7 @@ import { cn } from '@/lib/utils'
 import { track } from '@/telemetry/client'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
+import { getRuntimeWorkDeviceNamesById, resolveWorkbenchDeviceId } from '@/lib/workbench-device'
 import {
   reconcileRuntimeConversationSnapshot,
   replaceRuntimeConversationSnapshot,
@@ -128,20 +141,22 @@ import {
   runtimeTaskTrackingExecutionStatus,
 } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessage'
-import type { RuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
-import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle'
+import {
+  getRuntimeTaskLifecycleKey,
+  type RuntimeTaskLifecycleStoreSnapshot,
+} from '@/features/workbench/runtimeTaskLifecycle'
 import {
   findRuntimeTask,
   hydrateRuntimeTaskAddress,
 } from '@/features/workbench/workbenchRuntimeHelpers'
+import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
 import { AITableView } from '@/features/todo/AITableView'
 import {
   AutomationSelectionDialog,
   type AutomationSelectionCandidate,
 } from '@/features/todo/AutomationSelectionDialog'
 import type {
-  CloneGitRepositoryInput,
-  CreatedRuntimeProject,
+  DeviceInfo,
   ModelSelectionConfig,
   ProjectWithTasks,
   RuntimeProjectSpaceRef,
@@ -153,12 +168,6 @@ import type {
   User as UserProfile,
 } from '@/types/api'
 import { CloudTodoModal as Modal } from './CloudTodoModal'
-import { CloudMyWorkView } from './CloudMyWorkView'
-import { stopLocalRobotQueueExecution } from './localRobotQueueDispatcher'
-import {
-  effectiveWorkflowNodeExecutionConfig,
-  itemNeedsExecutionConfiguration,
-} from './workflowExecutionConfig'
 import {
   CloudTodoBoardCard,
   CloudTodoCardContent,
@@ -166,10 +175,9 @@ import {
   type BoardCardProgressDisplay,
   type CloudTodoBoardTaskBinding,
 } from './CloudTodoBoardCard'
-import { CloudProjectManageView, LocalProjectManageView } from './CloudProjectManageView'
+import { CloudProjectManageView } from './CloudProjectManageView'
 import { waitForDwsAuthentication } from './dwsAuth'
-import { ProjectAutomationView } from './ProjectAutomationView'
-import { ProjectSpaceSettings } from './ProjectSpaceSettings'
+import { runtimeTaskConversationStatusesByAddress } from './runtimeTaskConversationStatus'
 import {
   canEditProjectSpaceIssue,
   type LocatedProjectSpace,
@@ -181,46 +189,48 @@ import {
   subscribeProjectSpaceTaskBindingChanged,
   subscribeProjectSpaceTaskContextChanged,
 } from './projectSpaceSelection'
-import { CloudProjectsHome } from './CloudProjectsHome'
 import { CloudFilesView, LocalFilesView } from './CloudFilesView'
 import { ProjectSpaceChatSidebar } from './ProjectSpaceChatSidebar'
 import { GlobalTodoSearch } from './GlobalTodoSearch'
 import { BoardQuickCreate } from './BoardQuickCreate'
 import { BoardQuickStartGuide } from './BoardQuickStartGuide'
 import { parseDingTalkAITableLink } from './projectProviderConfig'
-import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration'
+import { createLocalWorkspaceApi } from './WeworkCollaborationPlatform'
 import { isLoopItemExecutionActive } from './cloudMyWorkModel'
-import { isRuntimeMyWorkItem, runtimeMyWorkItems } from './runtimeMyWork'
-import { rememberProjectTaskStore } from '@/features/workbench/projectTaskTracking'
+import {
+  rememberProjectTaskStore,
+  toWorkspaceRuntimeTaskAddress,
+} from '@/features/workbench/projectTaskTracking'
 import { TaskSearchPanel } from './TaskSearchPanel'
 import { TodoEditor } from './TodoEditor'
-import {
-  IssueExecutionConfigDialog,
-  type IssueExecutionConfigResult,
-} from './IssueExecutionConfigDialog'
 import { IssueComposer } from './IssueComposer'
-import { issueDraftFromText } from './issueComposerDraft'
-import { preferNewestLoopItemSnapshot } from '@/api/issueWorkflow'
 import { associateLoopItemTags, loopItemLocalProject } from '@/api/localProjectAssociation'
 import { emptyTaskSearchFilters, type TaskSearchFilters } from './taskSearch'
 import { boardStatusColorClasses, columnDotClasses, columns } from './todoShared'
 import { AiChatModal } from './AiChatModal'
 import { BackgroundTaskStarter } from './BackgroundTaskStarter'
+import { projectExecutionEnvironmentTaskRequest } from './projectExecutionEnvironmentTaskRequest'
+import {
+  loadProjectSpaceCodeWorkspacePreference,
+  saveProjectSpaceCodeWorkspacePreference,
+} from './projectSpaceCodeWorkspacePreference'
 import {
   shouldPrepareWorkItemTask,
-  shouldRevealWorkItemWorkflowActions,
+  workItemComposerReference,
+  workItemStartedUpdate,
   workItemTaskInput,
 } from './workItemTaskInput'
-type ProjectView = Extract<
-  CollaborationProjectView,
-  'board' | 'table' | 'files' | 'automation' | 'manage'
->
-type RootView = 'projects' | 'my-work' | 'settings'
+import {
+  isRuntimeMyWorkItem,
+  mergeRuntimeMyWorkItems,
+  runtimeMyWorkItems,
+  runtimeWorkItemReference,
+} from './runtimeMyWork'
+type ProjectView = Extract<CollaborationProjectView, 'board' | 'table' | 'files' | 'manage'>
 type WeworkStandardBoardUpdate = Omit<StandardCloudBoardMutationUpdate, 'priority'> & {
   priority?: CollaborationIssue['priority']
-} & Partial<IssueExecutionConfigResult> & {
-    automation_rule_id?: string
-  }
+  automation_rule_id?: string
+}
 
 function IssueResourceSection({
   icon,
@@ -257,21 +267,6 @@ function formatCompactFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 type NativeBoardGroupBy = ProjectBoardGroupBy
-type PendingExecutionConfiguration = {
-  item: LocatedLoopItem
-  continuation:
-    | {
-        type: 'move'
-        column: ProjectBoardColumn
-        beforeItemId: string | null
-        mutation: StandardCloudBoardMutation<LocatedLoopItem>
-      }
-    | {
-        type: 'save'
-        afterSave?: (item: LocatedLoopItem) => void
-      }
-}
-type ExecutionConfigurationRequestResult = 'not-needed' | 'opened' | 'unavailable'
 
 const nativeBoardGroupFields: AITableField[] = [
   { id: 'status', name: '状态', type: 'status', config: null, raw: {} },
@@ -279,35 +274,6 @@ const nativeBoardGroupFields: AITableField[] = [
   { id: 'assignee', name: '负责人', type: 'user', config: null, raw: {} },
   { id: 'tag', name: '标签', type: 'tag', config: null, raw: {} },
 ]
-
-function taskBindingWorkflowNodeId(
-  binding: WorkspaceTaskBinding | LoopItemTaskBinding
-): string | null | undefined {
-  const legacyBinding = binding as LoopItemTaskBinding
-  return legacyBinding.workflow_node_id ?? (binding as WorkspaceTaskBinding).workflowNodeId
-}
-
-function taskBindingAddress(
-  binding: WorkspaceTaskBinding | LoopItemTaskBinding
-): RuntimeTaskAddress {
-  return 'device_id' in binding
-    ? { deviceId: binding.device_id, taskId: binding.task_id }
-    : { deviceId: binding.deviceId, taskId: binding.taskId }
-}
-
-function workflowStageInstruction(
-  context:
-    | Awaited<ReturnType<SharedWorkspaceApi['workflowPlans']['getStageContext']>>
-    | Awaited<ReturnType<DeliveryApi['getWorkflowStageContext']>>
-    | null
-): string {
-  if (!context) return ''
-  const instruction =
-    'compiled_task_instruction' in context
-      ? context.compiled_task_instruction
-      : context.compiledTaskInstruction
-  return typeof instruction === 'string' ? instruction : ''
-}
 
 const nativeBoardStatusColors: Record<
   CloudLoopItem['status'],
@@ -341,146 +307,7 @@ function aitableCellLabels(value: unknown): string[] {
     .filter(Boolean)
 }
 
-function AITableGroupFieldPicker({
-  fields,
-  value,
-  onChange,
-  testIdPrefix = 'dingtalk-board-group',
-  searchPlaceholder = '搜索表格字段',
-}: {
-  fields: AITableField[]
-  value: string
-  onChange: (fieldId: string) => void
-  testIdPrefix?: string
-  searchPlaceholder?: string
-}) {
-  const rootRef = useRef<HTMLDivElement>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-  const [open, setOpen] = useState(false)
-  const [menuPosition, setMenuPosition] = useState({ left: 0, top: 0 })
-  const [query, setQuery] = useState('')
-  const selected = fields.find(field => field.id === value)
-  const visibleFields = fields
-    .filter(field => `${field.name} ${field.type}`.toLowerCase().includes(query.toLowerCase()))
-    .sort((left, right) => {
-      const recommended = (field: AITableField) =>
-        /状态|负责人|优先级|所属项目/.test(field.name) ? 0 : 1
-      return recommended(left) - recommended(right)
-    })
-
-  useEffect(() => {
-    if (!open) return
-    const close = (event: MouseEvent) => {
-      const target = event.target
-      if (
-        target instanceof Node &&
-        !rootRef.current?.contains(target) &&
-        !menuRef.current?.contains(target)
-      ) {
-        setOpen(false)
-      }
-    }
-    const closeOnScroll = (event: Event) => {
-      const target = event.target
-      if (target instanceof Node && menuRef.current?.contains(target)) return
-      setOpen(false)
-    }
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('mousedown', close)
-    document.addEventListener('scroll', closeOnScroll, true)
-    document.addEventListener('keydown', closeOnEscape)
-    return () => {
-      document.removeEventListener('mousedown', close)
-      document.removeEventListener('scroll', closeOnScroll, true)
-      document.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [open])
-
-  const openMenu = () => {
-    const trigger = triggerRef.current
-    if (!trigger) return
-    const rect = trigger.getBoundingClientRect()
-    const menuWidth = 256
-    const margin = 8
-    const estimatedHeight = 320
-    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - menuWidth - margin))
-    const below = Math.round(rect.bottom + 4)
-    const top =
-      below + estimatedHeight <= window.innerHeight - margin
-        ? below
-        : Math.max(margin, Math.round(rect.top - 4 - estimatedHeight))
-    setMenuPosition({ left: Math.round(left), top })
-    setOpen(true)
-    setQuery('')
-  }
-
-  return (
-    <div ref={rootRef} className="shrink-0">
-      <button
-        ref={triggerRef}
-        type="button"
-        data-testid={`${testIdPrefix}-by`}
-        onClick={openMenu}
-        className="flex h-8 min-w-32 items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 text-xs text-text-secondary hover:bg-muted"
-        aria-expanded={open}
-      >
-        <span className="max-w-32 truncate">{selected?.name ?? '选择分组字段'}</span>
-        <ChevronDown className="h-3 w-3 shrink-0" />
-      </button>
-      {open
-        ? createPortal(
-            <div
-              ref={menuRef}
-              data-testid={`${testIdPrefix}-menu`}
-              style={{ left: menuPosition.left, top: menuPosition.top }}
-              className="fixed z-system-popover w-64 overflow-hidden rounded-xl border border-border bg-background p-1.5 shadow-lg"
-            >
-              <label className="flex h-8 items-center gap-2 rounded-lg bg-muted px-2.5 text-text-muted">
-                <Search className="h-3.5 w-3.5" />
-                <input
-                  autoFocus
-                  data-testid={`${testIdPrefix}-search`}
-                  value={query}
-                  onChange={event => setQuery(event.target.value)}
-                  placeholder={searchPlaceholder}
-                  className="min-w-0 flex-1 bg-transparent text-xs text-text-primary outline-none"
-                />
-              </label>
-              <div className="mt-1 max-h-72 overflow-y-auto overscroll-contain">
-                {visibleFields.map(field => (
-                  <button
-                    key={field.id}
-                    type="button"
-                    data-testid={`${testIdPrefix}-option-${field.id}`}
-                    onClick={() => {
-                      onChange(field.id)
-                      setOpen(false)
-                      setQuery('')
-                    }}
-                    className={cn(
-                      'flex h-9 w-full items-center rounded-lg px-2.5 text-left text-sm hover:bg-muted',
-                      field.id === value && 'bg-muted font-medium'
-                    )}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{field.name}</span>
-                    <span className="ml-2 shrink-0 text-xs text-text-muted">{field.type}</span>
-                    {field.id === value ? <Check className="ml-2 h-3.5 w-3.5" /> : null}
-                  </button>
-                ))}
-                {visibleFields.length === 0 ? (
-                  <p className="px-3 py-6 text-center text-xs text-text-muted">没有匹配字段</p>
-                ) : null}
-              </div>
-            </div>,
-            document.body
-          )
-        : null}
-    </div>
-  )
-}
+const AITableGroupFieldPicker = ProjectBoardGroupPicker
 
 type LocatedCloudProject = LocatedProjectSpace
 type LocatedLoopItem = CloudLoopItem & {
@@ -506,7 +333,7 @@ function toWeworkTaskBinding(binding: WorkspaceTaskBinding): LoopItemTaskBinding
     task_title: binding.taskTitle,
     backend_task_id: binding.backendTaskId,
     modelSelection: binding.modelSelection as LoopItemTaskBinding['modelSelection'],
-    workflow_node_id: binding.workflowNodeId,
+    executionContext: binding.executionContext,
     binding_type: binding.bindingType,
     linked_at: binding.linkedAt,
   }
@@ -520,79 +347,27 @@ function toCloudLoopItem(issue: Awaited<ReturnType<SharedWorkspaceApi['issues'][
   return issue as CloudLoopItem
 }
 
-function projectActiveRuntimeTaskStatuses(
-  items: LocatedLoopItem[],
-  bindings: LoopItemTaskBinding[],
-  lifecycleSnapshot: RuntimeTaskLifecycleStoreSnapshot | undefined
-): LocatedLoopItem[] {
-  if (!lifecycleSnapshot) return items
-  const runningItemIds = new Set<string>()
-  for (const binding of bindings) {
-    if (!binding.loop_item_id) continue
-    const lifecycle = lifecycleSnapshot.tasks.get(
-      getRuntimeTaskLifecycleKey({
-        deviceId: binding.device_id,
-        taskId: binding.task_id,
-      })
-    )
-    if (lifecycle && runtimeTaskTrackingExecutionStatus(lifecycle) === 'running') {
-      runningItemIds.add(binding.loop_item_id)
-    }
-  }
-  if (runningItemIds.size === 0) return items
-  return items.map(item =>
-    runningItemIds.has(item.id) && item.status !== 'in_progress'
-      ? { ...item, status: 'in_progress' }
-      : item
-  )
-}
-
-function modelSelectionFromExecutionConfig(
-  config: WorkflowExecutionConfig | null | undefined
-): ModelSelectionConfig | null {
-  if (!config?.model) return null
-  return {
-    modelName: config.model,
-    modelType: config.model_type,
-    options: { ...config.model_options },
-  }
-}
-
 function boardTaskModelSelection(
-  item: CloudLoopItem,
   binding: CloudTodoBoardTaskBinding,
   runtimeWork: RuntimeWorkListResponse | null | undefined
 ): ModelSelectionConfig | null {
   if (binding.modelSelection) return binding.modelSelection
 
-  const runtimeSelection = findRuntimeTask(runtimeWork, {
-    deviceId: binding.device_id,
-    taskId: binding.task_id,
-  })?.modelSelection
-  if (runtimeSelection) return runtimeSelection
-
-  const workflowNode = item.workflow?.nodes.find(
-    node =>
-      node.id === binding.workflow_node_id ||
-      String(node.task_binding_id ?? '') === String(binding.id) ||
-      node.task_ids?.includes(binding.task_id)
+  return (
+    findRuntimeTask(runtimeWork, {
+      deviceId: binding.device_id,
+      taskId: binding.task_id,
+    })?.modelSelection ?? null
   )
-  if (item.workflow && workflowNode) {
-    return modelSelectionFromExecutionConfig(
-      effectiveWorkflowNodeExecutionConfig(item.workflow, workflowNode)
-    )
-  }
-  return modelSelectionFromExecutionConfig(item.execution_config)
 }
 
 function withBoardTaskModelSelection(
-  item: CloudLoopItem,
   binding: CloudTodoBoardTaskBinding,
   runtimeWork: RuntimeWorkListResponse | null | undefined
 ): CloudTodoBoardTaskBinding {
   return {
     ...binding,
-    modelSelection: boardTaskModelSelection(item, binding, runtimeWork),
+    modelSelection: boardTaskModelSelection(binding, runtimeWork),
   }
 }
 
@@ -638,39 +413,38 @@ function ProjectChangeRequestAutoRepairObserver({
 }
 type SelectedTaskBinding = Pick<
   LoopItemTaskBinding,
-  'id' | 'device_id' | 'task_id' | 'task_title'
+  'id' | 'device_id' | 'task_id' | 'task_title' | 'modelSelection' | 'executionContext'
 > & {
   work_item_id: string
+}
+type TaskBindingAddressInput = Pick<
+  LoopItemTaskBinding,
+  'device_id' | 'task_id' | 'modelSelection' | 'executionContext'
+>
+
+function selectedTaskBindingAddress(
+  binding: TaskBindingAddressInput,
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  devices: DeviceInfo[]
+): RuntimeTaskAddress {
+  return hydrateRuntimeTaskAddress(runtimeWork, {
+    ...runtimeTaskBindingAddress(binding),
+    deviceId: resolveWorkbenchDeviceId(devices, binding.device_id) ?? binding.device_id,
+  })
 }
 type TaskComposerRequest = {
   workItemId: string
   initialInput: string
   backgroundAfterSend: boolean
   taskRequest?: RuntimeTaskCreateRequest
-  workflowNodeId?: string
   inheritFromTask?: RuntimeTaskAddress | null
+  dispatch?: IssueDispatchPersonalTaskAction
 }
 
-function runtimeWorkItemReference(
-  task: RuntimeTaskSummary
-): { projectId: string; itemId: string } | null {
-  const handle = task.runtimeHandle
-  const origin =
-    handle?.origin && typeof handle.origin === 'object'
-      ? (handle.origin as Record<string, unknown>)
-      : null
-  const projectId =
-    handle?.cloudProjectId ??
-    handle?.cloud_project_id ??
-    origin?.cloudProjectId ??
-    origin?.cloud_project_id
-  const itemId =
-    handle?.loopItemId ?? handle?.loop_item_id ?? origin?.loopItemId ?? origin?.loop_item_id
-  return (typeof projectId === 'string' || typeof projectId === 'number') &&
-    typeof itemId === 'string' &&
-    itemId
-    ? { projectId: String(projectId), itemId }
-    : null
+type AssigneeQuickAddRequest = {
+  id: number
+  projectKey: string
+  target: 'members' | 'agents'
 }
 
 export interface CloudTodoWorkspaceProps {
@@ -680,32 +454,21 @@ export interface CloudTodoWorkspaceProps {
   runtimeTaskLifecycle?: RuntimeTaskLifecycleStoreSnapshot
   services: WorkbenchServices
   embedded?: boolean
+  embeddedTitle?: 'workspace' | 'project'
   startupActive?: boolean
+  workspaceActive?: boolean
   activeProjectRef?: RuntimeProjectSpaceRef | null
   defaultProjectRequested?: boolean
   focusedItemId?: string | null
   onFocusedItemHandled?: () => void
   onActiveProjectChange?: (project: LocatedCloudProject | null) => void
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
-  onCreateLocalCodeProject?: (data: {
-    deviceId: string
-    name: string
-    roots: string[]
-  }) => Promise<CreatedRuntimeProject>
-  onGetDeviceHomeDirectory?: (deviceId: string) => Promise<string>
-  onListDeviceDirectories?: (deviceId: string, path: string) => Promise<string[]>
-  onCreateDeviceDirectory?: (deviceId: string, path: string) => Promise<void>
-  onCloneGitRepository?: (deviceId: string, input: CloneGitRepositoryInput) => Promise<void>
+  onMarkRuntimeTaskRead?: (address: RuntimeTaskAddress) => void
   onArchiveRuntimeTasks?: (
     addresses: RuntimeTaskAddress[]
   ) => Promise<ArchiveRuntimeConversationsResult | void> | ArchiveRuntimeConversationsResult | void
   onOpenSettings?: (options?: DesktopSidebarAccountSettingsOptions) => void
   onLogout?: () => void
-}
-
-function boardStatusFromDropId(id: string | number | undefined): string | null {
-  if (typeof id !== 'string' || !id.startsWith('todo-column:')) return null
-  return id.slice('todo-column:'.length) || null
 }
 
 // Signature of the complete first-screen snapshot. Live events or fallback
@@ -722,20 +485,6 @@ function boardSnapshotKey(
   }
 ): string {
   return `${projectKey}\u0000${error ?? ''}\u0000${JSON.stringify([items, context ?? null])}`
-}
-
-function boardCardIdFromDropId(id: string | number | undefined): string | null {
-  if (typeof id !== 'string' || !id.startsWith('todo-card:')) return null
-  return id.slice('todo-card:'.length)
-}
-
-// Cards sit inside their lane dropzone, so both match under the pointer.
-// Prefer the card target: dropping on a card inserts before it, dropping on
-// the lane itself appends at the end.
-const boardCollisionDetection: CollisionDetection = args => {
-  const collisions = pointerWithin(args)
-  const cardCollision = collisions.find(collision => boardCardIdFromDropId(collision.id))
-  return cardCollision ? [cardCollision] : collisions.slice(0, 1)
 }
 
 // Placeholder shown while a project's items load. Renders the familiar board
@@ -774,6 +523,26 @@ function CloudTodoBoardSkeleton() {
           </div>
         </section>
       ))}
+    </div>
+  )
+}
+
+function CloudTodoStartupAnimation({ label }: { label: string }) {
+  return (
+    <div
+      data-testid="cloud-todo-startup-animation"
+      aria-busy="true"
+      aria-label={label}
+      className="flex h-full min-h-0 items-center justify-center"
+    >
+      <div className="flex flex-col items-center gap-3 text-text-secondary">
+        <div className="relative flex h-12 w-12 items-center justify-center">
+          <div className="absolute inset-0 rounded-full border border-border" />
+          <LoaderCircle className="h-12 w-12 animate-spin text-text-primary" strokeWidth={1.25} />
+          <Bot className="absolute h-5 w-5 text-text-primary" />
+        </div>
+        <span className="text-sm">{label}</span>
+      </div>
     </div>
   )
 }
@@ -839,25 +608,29 @@ export function CloudTodoWorkspace({
   runtimeTaskLifecycle,
   services,
   embedded = false,
+  embeddedTitle = 'workspace',
   startupActive = false,
+  workspaceActive = true,
   activeProjectRef,
   defaultProjectRequested = false,
   focusedItemId,
   onFocusedItemHandled,
   onActiveProjectChange,
   onOpenRuntimeTask,
-  onCreateLocalCodeProject,
-  onGetDeviceHomeDirectory,
-  onListDeviceDirectories,
-  onCreateDeviceDirectory,
-  onCloneGitRepository,
+  onMarkRuntimeTaskRead,
   onArchiveRuntimeTasks,
   onOpenSettings,
   onLogout,
 }: CloudTodoWorkspaceProps) {
   const notificationChoice = useAssignmentNotificationChoice()
+  const notificationActionRegistrationId = useId()
+  const acceptedDispatchTaskActions = useRef(new Set<string>())
   const { t, i18n } = useTranslation('common')
   const workbench = useContext(WorkbenchContext)
+  const workbenchDevices = useMemo(
+    () => workbench?.state?.devices ?? [],
+    [workbench?.state?.devices]
+  )
   const taskStatusExtensionsAvailable = useDshSlotAvailable(WEWORK_DSH_SLOTS.taskStatus)
   const preferences = useAppPreferencesState()
   const changeRequestStatusEnabled =
@@ -870,19 +643,44 @@ export function CloudTodoWorkspace({
     [changeRequestStatusEnabled, services.deviceApi]
   )
   const cloudWorkspaceApi = services.sharedWorkspaceApi
+  const deviceNamesById = useMemo(() => getRuntimeWorkDeviceNamesById(runtimeWork), [runtimeWork])
+  const runtimeTaskExecutionStatusByAddress = useMemo(
+    () => runtimeTaskConversationStatusesByAddress(runtimeWork, runtimeTaskLifecycle),
+    [runtimeTaskLifecycle, runtimeWork]
+  )
+  const projectAgentConfigurationHost = useMemo(
+    () =>
+      createWeworkProjectAgentConfigurationHost(
+        services.agentResourceApi,
+        services.localProjectChatAgentApi,
+        services.modelApi,
+        services.pluginApi,
+        services.deviceApi
+      ),
+    [
+      services.agentResourceApi,
+      services.deviceApi,
+      services.localProjectChatAgentApi,
+      services.modelApi,
+      services.pluginApi,
+    ]
+  )
   const [internalSelectedProjectRef, setSelectedProjectRef] =
     useState<RuntimeProjectSpaceRef | null>(null)
-  const selectedProjectRef =
+  const requestedProjectRef =
     activeProjectRef === undefined ? internalSelectedProjectRef : activeProjectRef
-  const selectedProjectId = selectedProjectRef?.projectId ?? null
   const activeProjectKey =
     activeProjectRef === undefined
       ? undefined
       : activeProjectRef
         ? projectSpaceKey(activeProjectRef)
         : null
-  const [rootView, setRootView] = useState<RootView>('projects')
   const [projectView, setProjectView] = useState<ProjectView>('board')
+  const [projectSettingsSectionId, setProjectSettingsSectionId] = useState('project')
+  const assigneeQuickAddRequestIdRef = useRef(0)
+  const [assigneeQuickAddRequest, setAssigneeQuickAddRequest] =
+    useState<AssigneeQuickAddRequest | null>(null)
+  const [boardSettingsOpen, setBoardSettingsOpen] = useState(false)
   const [selectedItem, setSelectedItem] = useState<LocatedLoopItem | null>(null)
   const [boardParentId, setBoardParentId] = useState<string | null>(null)
   const cloudWorkspaceMessages = useMemo(
@@ -897,24 +695,12 @@ export function CloudTodoWorkspace({
     api: cloudWorkspaceApi,
     location: {
       projectId:
-        selectedProjectRef?.projectStore === 'backend'
-          ? String(selectedProjectRef.projectId)
+        requestedProjectRef?.projectStore === 'backend'
+          ? String(requestedProjectRef.projectId)
           : null,
       issueId: selectedItem?.project_store === 'backend' ? selectedItem.id : null,
-      view:
-        projectView === 'files'
-          ? 'files'
-          : projectView === 'automation'
-            ? 'automation'
-            : projectView === 'manage'
-              ? 'manage'
-              : 'board',
-      rootView:
-        rootView === 'my-work' ||
-        (selectedProjectRef?.projectStore === 'backend' &&
-          String(selectedProjectRef.projectId) === 'default-work-items')
-          ? 'my-work'
-          : 'home',
+      view: projectView === 'files' ? 'files' : projectView === 'manage' ? 'manage' : 'board',
+      rootView: 'home',
     },
     messages: cloudWorkspaceMessages,
     loadProjectOnLocation: false,
@@ -930,13 +716,31 @@ export function CloudTodoWorkspace({
       defaultLocation: 'cloud' as const,
     }
   }, [services])
+  const localProjectManageApi = useMemo(
+    () =>
+      createLocalWorkspaceApi(
+        projectSpaceApis.local ?? services.projectSpaceDetailServices?.local?.deliveryApi,
+        Number(user.id),
+        user.user_name,
+        user.email ?? null,
+        services.projectSpaceDetailServices?.local,
+        i18n.language.startsWith('zh') ? 'zh-CN' : 'en'
+      ),
+    [
+      i18n.language,
+      projectSpaceApis.local,
+      services.projectSpaceDetailServices?.local,
+      user.email,
+      user.id,
+      user.user_name,
+    ]
+  )
   const availableProjectSpaceApis = useMemo(() => {
     const available: ProjectCreateTarget[] = []
-    if (projectSpaceApis.local) {
-      const localWorkspaceApi = createWeworkDeliverySharedWorkspaceApi(projectSpaceApis.local)
+    if (localProjectManageApi) {
       available.push({
         location: 'local',
-        create: localWorkspaceApi.projects.create,
+        create: localProjectManageApi.projects.create,
       })
     }
     if (cloudWorkspaceApi) {
@@ -954,7 +758,7 @@ export function CloudTodoWorkspace({
     cloudWorkspace.commands,
     cloudWorkspaceApi,
     cloudWorkspaceMessages.saveFailed,
-    projectSpaceApis.local,
+    localProjectManageApi,
   ])
   const [localProjectSpaces, setLocalProjectSpaces] = useState<LocatedCloudProject[]>([])
   const cloudProjectSpaces = useMemo(
@@ -984,6 +788,18 @@ export function CloudTodoWorkspace({
       return [defaultProject]
     })
   }, [cloudProjectSpaces, localProjectSpaces, projectSpaceApis.defaultLocation])
+  const defaultProject =
+    defaultProjectRequested && requestedProjectRef === null
+      ? (projects.find(isDefaultWorkItemProject) ?? null)
+      : null
+  const selectedProjectRef =
+    requestedProjectRef ?? (defaultProject ? projectSpaceRef(defaultProject) : null)
+  const selectedProjectId = selectedProjectRef?.projectId ?? null
+  useEffect(() => {
+    if (requestedProjectRef === null && defaultProject) {
+      onActiveProjectChange?.(defaultProject)
+    }
+  }, [defaultProject, onActiveProjectChange, requestedProjectRef])
   const replaceProject = useCallback(
     (currentProject: LocatedCloudProject, updated: CloudProject) => {
       if (currentProject.location === 'cloud') {
@@ -1094,30 +910,6 @@ export function CloudTodoWorkspace({
     }),
     [cloudWorkspace.state.projectItems, localProjectCounts]
   )
-  const runtimeMyWork = useMemo(
-    () => runtimeMyWorkItems(runtimeWork, runtimeTaskLifecycle),
-    [runtimeTaskLifecycle, runtimeWork]
-  )
-  const cloudMyWork = useMemo(
-    () =>
-      cloudWorkspace.state.myWork.map(
-        item =>
-          ({
-            ...item,
-            project_store: 'backend',
-          }) as unknown as CloudMyWorkItem
-      ),
-    [cloudWorkspace.state.myWork]
-  )
-  const myWork = useMemo(() => {
-    const cloudIssueIds = new Set(cloudMyWork.map(item => item.id))
-    return [
-      ...cloudMyWork,
-      ...runtimeMyWork.filter(
-        item => !item.cloud_issue_id || !cloudIssueIds.has(item.cloud_issue_id)
-      ),
-    ]
-  }, [cloudMyWork, runtimeMyWork])
   const [backgroundTaskItemId, setBackgroundTaskItemId] = useState<string | null>(null)
   // Items of the detail drawer's project when it differs from the board project,
   // so the drawer can stay open without switching the board view.
@@ -1171,23 +963,8 @@ export function CloudTodoWorkspace({
   const [aitableGroupFieldId, setAitableGroupFieldId] = useState('')
   const [localProjectFilter, setLocalProjectFilter] = useState('all')
   const [groupScopeBusy, setGroupScopeBusy] = useState(false)
-  const [pinnedBoardPreview, setPinnedBoardPreview] = useState<{
-    contextKey: string
-    itemId: string
-  } | null>(null)
-  const openBoardRuntimeTask = useCallback(
-    (address: RuntimeTaskAddress) => {
-      setPinnedBoardPreview(null)
-      return onOpenRuntimeTask?.(address)
-    },
-    [onOpenRuntimeTask]
-  )
-  const [pendingExecutionConfiguration, setPendingExecutionConfiguration] =
-    useState<PendingExecutionConfiguration | null>(null)
   const executionFailureByItemRef = useRef(new Map<string, boolean>())
-  const boardSensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
-  )
+  const boardSensors = useProjectBoardSensors()
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
   const [globalSearchQuery, setGlobalSearchQuery] = useState('')
   const [projectSearchOpen, setProjectSearchOpen] = useState(false)
@@ -1198,7 +975,6 @@ export function CloudTodoWorkspace({
   const focusedItemRequestRef = useRef<string | null>(null)
   const boardSnapshotSignatureRef = useRef<string | null>(null)
   const boardLiveSubscriptionActiveRef = useRef(false)
-  const markingReadItemKeysRef = useRef(new Set<string>())
   const resetProjectViewState = useCallback(() => {
     setProjectView('board')
     setBoardParentId(null)
@@ -1241,15 +1017,21 @@ export function CloudTodoWorkspace({
   const [archiveItem, setArchiveItem] = useState<CloudLoopItem | null>(null)
   const [archiveBusy, setArchiveBusy] = useState(false)
   const [archiveError, setArchiveError] = useState<string | null>(null)
+  const [batchConfirmBusy, setBatchConfirmBusy] = useState(false)
+  const [batchConfirmError, setBatchConfirmError] = useState<string | null>(null)
+  const [batchConfirmItems, setBatchConfirmItems] = useState<LocatedLoopItem[] | null>(null)
+  const [batchConfirmRetryItemKeys, setBatchConfirmRetryItemKeys] = useState<ReadonlySet<string>>(
+    () => new Set()
+  )
   const [runtimeBatchArchiveItems, setRuntimeBatchArchiveItems] = useState<
     LocatedLoopItem[] | null
   >(null)
   const [runtimeGoalsByAddress, setRuntimeGoalsByAddress] = useState<
     Record<string, RuntimeGoal | null>
   >({})
-  const runtimeConversationRequestsRef = useRef(new Set<string>())
-  const runtimeConversationLatestSignatureRef = useRef(new Map<string, string>())
-  const runtimeConversationLoadedSignatureRef = useRef(new Map<string, string>())
+  const runtimeConversationAttemptedSignaturesRef = useRef(new Map<string, string>())
+  const runtimeConversationRequestSequencesRef = useRef(new Map<string, number>())
+  const runtimeConversationAppliedSequencesRef = useRef(new Map<string, number>())
   const runtimeGoalRequestsRef = useRef(new Set<string>())
   // Applies a freshly fetched board snapshot. `boardError` distinguishes a
   // loaded-but-empty project (renders empty columns) from a failed fetch
@@ -1258,9 +1040,7 @@ export function CloudTodoWorkspace({
     (spaceKey: string, fetchedItems: LocatedLoopItem[], error: string | null) => {
       let newlyFailed: LocatedLoopItem | null = null
       for (const candidate of fetchedItems) {
-        const failed =
-          candidate.execution_state === 'failed' ||
-          Boolean(candidate.workflow?.nodes.some(node => node.status === 'failed'))
+        const failed = candidate.execution_state === 'failed'
         const previous = executionFailureByItemRef.current.get(candidate.id)
         if (previous === false && failed && candidate.can_view_detail !== false) {
           newlyFailed = candidate
@@ -1274,7 +1054,9 @@ export function CloudTodoWorkspace({
           return existing &&
             existing.cloud_project_id === incoming.cloud_project_id &&
             existing.project_store === incoming.project_store
-            ? preferNewestLoopItemSnapshot(existing, incoming)
+            ? existing.version > incoming.version
+              ? existing
+              : incoming
             : incoming
         })
       })
@@ -1308,7 +1090,7 @@ export function CloudTodoWorkspace({
       project =>
         project.id === selectedProjectRef?.projectId &&
         project.project_store === selectedProjectRef.projectStore
-    ) ?? (defaultProjectRequested ? (projects.find(isDefaultWorkItemProject) ?? null) : null)
+    ) ?? null
   const selectedProjectForViewAccess =
     selectedProject &&
     selectedProject.project_store === 'backend' &&
@@ -1318,10 +1100,6 @@ export function CloudTodoWorkspace({
       : selectedProject
   const selectedProjectForBoardLoadRef = useRef(selectedProject)
   selectedProjectForBoardLoadRef.current = selectedProject
-  useEffect(() => {
-    if (!defaultProjectRequested || selectedProjectRef || !selectedProject) return
-    onActiveProjectChange?.(selectedProject)
-  }, [defaultProjectRequested, onActiveProjectChange, selectedProject, selectedProjectRef])
   const localProjectOptions = useMemo(() => {
     const runtimeProjectOrder = new Map(
       (runtimeWork?.projects ?? []).flatMap((entry, index) =>
@@ -1457,9 +1235,21 @@ export function CloudTodoWorkspace({
     }
     return result
   }, [runtimeWork])
+  const selectedProjectKey = selectedProject
+    ? projectSpaceKey(projectSpaceRef(selectedProject))
+    : null
+  const activeAssigneeQuickAddRequest =
+    assigneeQuickAddRequest?.projectKey === selectedProjectKey ? assigneeQuickAddRequest : null
   const activeItemTaskBindings = useMemo(() => {
-    if (selectedProject?.location !== 'cloud') return localItemTaskBindings
-    const bindings = cloudWorkspace.state.taskBindings.map(toWeworkTaskBinding)
+    const refreshedBindings =
+      itemTaskBindingsProjectKey === selectedProjectKey
+        ? Object.values(localItemTaskBindings).flat()
+        : null
+    const bindings =
+      refreshedBindings ??
+      (selectedProject?.location === 'cloud'
+        ? cloudWorkspace.state.taskBindings.map(toWeworkTaskBinding)
+        : [])
     const visibleBindings = isMyTasksBoard
       ? bindings.filter(binding =>
           runtimeTaskKeys.has(
@@ -1478,11 +1268,23 @@ export function CloudTodoWorkspace({
     return byItem
   }, [
     cloudWorkspace.state.taskBindings,
+    itemTaskBindingsProjectKey,
     isMyTasksBoard,
     localItemTaskBindings,
     runtimeTaskKeys,
     selectedProject?.location,
+    selectedProjectKey,
   ])
+  const taskExecutionStatesByBindingId = useMemo(() => {
+    const states: Record<string, SharedIssueDetailTaskExecutionState> = {}
+    for (const binding of Object.values(activeItemTaskBindings).flat()) {
+      const status = runtimeTaskExecutionStatusByAddress.get(
+        runtimeConversationKey({ deviceId: binding.device_id, taskId: binding.task_id })
+      )
+      if (status) states[String(binding.id)] = { status }
+    }
+    return states
+  }, [activeItemTaskBindings, runtimeTaskExecutionStatusByAddress])
   const boardTaskBindings = useMemo<Record<string, CloudTodoBoardTaskBinding[]>>(
     () =>
       Object.fromEntries(
@@ -1504,7 +1306,6 @@ export function CloudTodoWorkspace({
               device_id: binding.device_id,
               task_id: binding.task_id,
               task_title: binding.task_title,
-              workflow_node_id: binding.workflow_node_id,
               modelSelection: binding.modelSelection,
               running: runtimeTaskRunningByAddress.get(addressKey) ?? false,
               changeRequestTarget: runtimeTask
@@ -1569,9 +1370,6 @@ export function CloudTodoWorkspace({
     },
     [activeItemTaskBindings, runtimeProjectIdByTask]
   )
-  const selectedProjectKey = selectedProject
-    ? projectSpaceKey(projectSpaceRef(selectedProject))
-    : null
   const personalGroupKey = selectedProject
     ? `wework-board-group:${user.id}:${selectedProject.id}`
     : null
@@ -1658,27 +1456,11 @@ export function CloudTodoWorkspace({
   const selectedProjectServices = selectedProject
     ? services.projectSpaceDetailServices?.[selectedProject.location]
     : undefined
-  const pendingExecutionProject = pendingExecutionConfiguration
-    ? projectForItem(pendingExecutionConfiguration.item)
-    : undefined
-  const pendingExecutionServices = pendingExecutionProject
-    ? services.projectSpaceDetailServices?.[pendingExecutionProject.location]
-    : undefined
-  function openExecutionConfiguration(
-    pending: PendingExecutionConfiguration
-  ): Exclude<ExecutionConfigurationRequestResult, 'not-needed'> {
-    const project = projectForItem(pending.item)
-    if (!project || !services.projectSpaceDetailServices?.[project.location]) {
-      setBoardError(t('todo.run_unavailable', '运行服务当前不可用'))
-      return 'unavailable'
-    }
-    setPendingExecutionConfiguration(pending)
-    return 'opened'
-  }
   const selectedProjectApi =
-    selectedProject?.task_provider === 'dingtalk_aitable'
+    selectedProject?.location === 'local'
       ? apiForProject(selectedProject)
       : selectedProjectServices?.deliveryApi
+
   const selectedProjectAgentApi = selectedProjectServices?.projectChatAgentApi
   const selectedProjectChatClient = selectedProjectServices?.projectChatClient
   const selectedProjectSelfManagedExecution = selectedProject?.location === 'local'
@@ -1706,6 +1488,26 @@ export function CloudTodoWorkspace({
     usesSharedCloudBoard,
   ])
   const selectedProjectBoardItems = usesSharedCloudBoard ? selectedCloudProjectItems : items
+  const { assignmentsByIssueId: loadedProjectAssignments } = useIssueAssignmentsByIssueId({
+    assignmentsApi: cloudWorkspaceApi?.assignments,
+    issues: selectedProjectBoardItems,
+    enabled: usesSharedCloudBoard && projectView === 'table',
+  })
+  const issueTableAssignmentsByIssue = useMemo(() => {
+    const assignmentsByIssue = { ...loadedProjectAssignments }
+    if (
+      cloudWorkspace.state.selectedIssue &&
+      cloudWorkspace.state.selectedIssue.cloud_project_id === selectedProjectId
+    ) {
+      assignmentsByIssue[cloudWorkspace.state.selectedIssue.id] = cloudWorkspace.state.assignments
+    }
+    return assignmentsByIssue
+  }, [
+    cloudWorkspace.state.assignments,
+    cloudWorkspace.state.selectedIssue,
+    loadedProjectAssignments,
+    selectedProjectId,
+  ])
   const activeExternalPageCursors =
     selectedProject?.location === 'cloud'
       ? cloudWorkspace.state.externalPageCursors
@@ -1714,33 +1516,6 @@ export function CloudTodoWorkspace({
     selectedProject?.location === 'cloud'
       ? cloudWorkspace.state.externalPageLoading
       : localExternalPageLoading
-  // Stable handle for the automation queue: the cloud executions API is
-  // wrapped once per selected project API instead of being recreated on every
-  // render, so unrelated workspace re-renders do not restart the queue load
-  // (which flashed the loading state).
-  const automationExecutionApi = useMemo(() => {
-    if (selectedProjectLocation === 'local') {
-      const local = selectedProjectServices?.loopItemExecutionApi
-      if (!local) return undefined
-      return {
-        ...local,
-        stop: (_projectId: string, executionId: number) =>
-          stopLocalRobotQueueExecution(local, services.runtimeWorkApi, executionId),
-      }
-    }
-    if (!cloudWorkspaceApi) return undefined
-    return {
-      list: (projectId: string, options: { agent_id?: string; status?: string }) =>
-        cloudWorkspaceApi.executions.list(projectId, options),
-      stop: (projectId: string, executionId: number) =>
-        cloudWorkspaceApi.executions.stop(projectId, executionId),
-    }
-  }, [
-    cloudWorkspaceApi,
-    selectedProjectLocation,
-    services.runtimeWorkApi,
-    selectedProjectServices?.loopItemExecutionApi,
-  ])
   const selectedProjectAgents = selectedProjectKey
     ? (collaborationProjectAgents[selectedProjectKey] ?? [])
     : []
@@ -1953,13 +1728,69 @@ export function CloudTodoWorkspace({
     const boundItemIds = new Set(
       bindings.flatMap(binding => (binding.loop_item_id ? [binding.loop_item_id] : []))
     )
-    return projectActiveRuntimeTaskStatuses(
-      selectedCloudProjectItems.filter(item => boundItemIds.has(item.id)),
-      bindings,
+    return selectedCloudProjectItems.filter(item => boundItemIds.has(item.id))
+  }, [activeItemTaskBindings, isMyTasksBoard, selectedCloudProjectItems])
+  const persistedBoardItems = selectedProject?.location === 'cloud' ? cloudBoardItems : items
+  const activeBoardSourceItems = useMemo(() => {
+    if (!isMyTasksBoard || !selectedProject) return persistedBoardItems
+    const bindings = Object.values(activeItemTaskBindings).flat()
+    const runtimeItems = runtimeMyWorkItems(
+      runtimeWork,
+      {
+        projectId: String(selectedProject.id),
+        projectStore: selectedProject.project_store,
+        createdByUserId: user.id,
+      },
       runtimeTaskLifecycle
     )
-  }, [activeItemTaskBindings, isMyTasksBoard, runtimeTaskLifecycle, selectedCloudProjectItems])
-  const activeBoardSourceItems = selectedProject?.location === 'cloud' ? cloudBoardItems : items
+    const mergedItems = mergeRuntimeMyWorkItems(
+      persistedBoardItems,
+      runtimeItems,
+      bindings,
+      selectedProjectBoardItems.map(item => item.id)
+    )
+    const runtimeStatusByItemId = new Map<
+      string,
+      Pick<CloudLoopItem, 'status' | 'execution_state'>
+    >()
+    for (const binding of bindings) {
+      if (!binding.loop_item_id) continue
+      const lifecycle = runtimeTaskLifecycle?.tasks.get(
+        getRuntimeTaskLifecycleKey({
+          deviceId: binding.device_id,
+          taskId: binding.task_id,
+        })
+      )
+      const runtimeStatus = lifecycle ? runtimeTaskTrackingExecutionStatus(lifecycle) : null
+      if (runtimeStatus === 'running') {
+        runtimeStatusByItemId.set(binding.loop_item_id, {
+          status: 'in_progress',
+          execution_state: 'running',
+        })
+      } else if (
+        runtimeStatus === 'queued' &&
+        runtimeStatusByItemId.get(binding.loop_item_id)?.status !== 'in_progress'
+      ) {
+        runtimeStatusByItemId.set(binding.loop_item_id, {
+          status: 'pending',
+          execution_state: null,
+        })
+      }
+    }
+    return mergedItems.map(item => {
+      const runtimeStatus = runtimeStatusByItemId.get(item.id)
+      return runtimeStatus ? { ...item, ...runtimeStatus } : item
+    })
+  }, [
+    activeItemTaskBindings,
+    isMyTasksBoard,
+    persistedBoardItems,
+    runtimeTaskLifecycle,
+    runtimeWork,
+    selectedProject,
+    selectedProjectBoardItems,
+    user.id,
+  ])
   // Only render board items that belong to the selected project. On a project
   // switch this flips to the skeleton in the same render, before the fetch.
   // `boardError` distinguishes a failed fetch (skeleton stays) from a
@@ -1991,74 +1822,58 @@ export function CloudTodoWorkspace({
     !boardItemsLoading &&
     startupFocusedItemReady
   useEffect(() => {
-    if (!startupBoardReady || !isElectronRuntime() || getDesktopWindowLabel() !== 'main') {
-      return
-    }
+    if (!startupBoardReady) return
+    if (!isElectronRuntime() || getDesktopWindowLabel() !== 'main') return
     void invokeDesktopHost<void>('renderer.startupReady').catch(error => {
       console.error('[Wework] Failed to reveal the ready project space', error)
     })
   }, [startupBoardReady])
   const selectedItemProject = selectedItem ? projectForItem(selectedItem) : undefined
   const selectedItemApi = apiForProject(selectedItemProject)
-  const selectedItemServices = selectedItemProject
-    ? services.projectSpaceDetailServices?.[selectedItemProject.location]
-    : undefined
-  const markItemRead = useCallback(
-    async (item: LocatedLoopItem) => {
-      if (!item.is_unread) return
-      const project = projectForItem(item)
-      const itemApi = apiForProject(project)
-      if (!project || (project.location === 'cloud' ? !cloudWorkspaceApi : !itemApi)) return
-      const projectKey = projectSpaceKey(projectSpaceRef(project))
-      const requestKey = `${projectKey}\0${item.id}`
-      if (markingReadItemKeysRef.current.has(requestKey)) return
-      markingReadItemKeysRef.current.add(requestKey)
-
-      try {
-        const updated = {
-          ...(project.location === 'cloud'
-            ? toCloudLoopItem(await cloudWorkspaceApi!.issues.markRead(item.id))
-            : await itemApi!.markLoopItemRead(item.id)),
-          project_store: item.project_store,
+  const runtimeAddressesForTaskBoardItem = useCallback(
+    (item: CloudLoopItem): RuntimeTaskAddress[] => {
+      if (isRuntimeMyWorkItem(item)) return [item.runtime_address]
+      const addresses = new Map<string, RuntimeTaskAddress>()
+      for (const binding of activeItemTaskBindings[item.id] ?? []) {
+        const address = { deviceId: binding.device_id, taskId: binding.task_id }
+        addresses.set(getRuntimeTaskLifecycleKey(address), address)
+      }
+      for (const address of runtimeAddressesByWorkItem.get(`${item.cloud_project_id}:${item.id}`) ??
+        []) {
+        addresses.set(getRuntimeTaskLifecycleKey(address), address)
+      }
+      return [...addresses.values()]
+    },
+    [activeItemTaskBindings, runtimeAddressesByWorkItem]
+  )
+  const isTaskBoardItemUnread = useCallback(
+    (item: CloudLoopItem): boolean =>
+      runtimeAddressesForTaskBoardItem(item).some(address =>
+        runtimeTaskLifecycle?.unreadTaskKeys.has(getRuntimeTaskLifecycleKey(address))
+      ),
+    [runtimeAddressesForTaskBoardItem, runtimeTaskLifecycle]
+  )
+  const markTaskBoardItemRead = useCallback(
+    (item: CloudLoopItem) => {
+      if (!onMarkRuntimeTaskRead) return
+      for (const address of runtimeAddressesForTaskBoardItem(item)) {
+        if (runtimeTaskLifecycle?.unreadTaskKeys.has(getRuntimeTaskLifecycleKey(address))) {
+          onMarkRuntimeTaskRead(address)
         }
-        const applyReadSnapshot = (current: LocatedLoopItem) => ({
-          ...preferNewestLoopItemSnapshot(current, updated),
-          is_unread: false,
-        })
-        if (project.location === 'cloud') {
-          cloudWorkspace.commands.replaceIssue(updated as CollaborationIssue)
-        }
-        setSelectedItem(current => (current?.id === item.id ? applyReadSnapshot(current) : current))
-        if (project.location === 'local') {
-          setDetailItems(current =>
-            current.map(candidate =>
-              candidate.id === item.id ? applyReadSnapshot(candidate) : candidate
-            )
-          )
-        }
-        if (project.location === 'local') {
-          setItems(current =>
-            current.map(candidate =>
-              candidate.id === item.id ? applyReadSnapshot(candidate) : candidate
-            )
-          )
-          setLocalProjectItems(current => ({
-            ...current,
-            [projectKey]: (current[projectKey] ?? []).map(candidate =>
-              candidate.id === item.id ? applyReadSnapshot(candidate) : candidate
-            ),
-          }))
-        }
-      } catch (error) {
-        console.warn('[Wework project board] mark Issue read failed', {
-          itemId: item.id,
-          error,
-        })
-      } finally {
-        markingReadItemKeysRef.current.delete(requestKey)
       }
     },
-    [apiForProject, cloudWorkspaceApi, projectForItem]
+    [onMarkRuntimeTaskRead, runtimeAddressesForTaskBoardItem, runtimeTaskLifecycle]
+  )
+  const openItemForProject = useCallback(
+    (project: LocatedCloudProject, item: LocatedLoopItem, openRuntimeItemInWorkbench = false) => {
+      if (isDefaultWorkItemProject(project)) markTaskBoardItemRead(item)
+      if (openRuntimeItemInWorkbench && isRuntimeMyWorkItem(item)) {
+        void onOpenRuntimeTask?.(item.runtime_address)
+        return
+      }
+      setSelectedItem(item)
+    },
+    [markTaskBoardItemRead, onOpenRuntimeTask]
   )
   useEffect(() => {
     if (
@@ -2101,12 +1916,6 @@ export function CloudTodoWorkspace({
       active = false
     }
   }, [cloudWorkspaceApi, selectedItem, selectedItemApi, selectedItemProject, t])
-  useEffect(() => {
-    if (!selectedItem?.is_unread || selectedItemProject?.task_provider !== 'local') {
-      return
-    }
-    window.queueMicrotask(() => void markItemRead(selectedItem))
-  }, [markItemRead, selectedItem, selectedItemProject])
   // Source for the detail drawer / creation dialog when the selected todo lives
   // in a project other than the one shown on the board.
   const detailAllItems =
@@ -2164,8 +1973,6 @@ export function CloudTodoWorkspace({
     state: boardState,
   } = standardBoardController
   const {
-    externalGroupFilter: aitableGroupFilter,
-    externalQuery: aitableBoardQuery,
     groupBy: nativeGroupBy,
     groupFilter: nativeGroupFilter,
     query: nativeBoardQuery,
@@ -2174,19 +1981,6 @@ export function CloudTodoWorkspace({
     setQuery: setNativeBoardQuery,
     setQuickCreateStatus,
   } = boardState
-  const boardPreviewContextKey = [
-    selectedProjectKey,
-    boardParentId,
-    rootView,
-    projectView,
-    localProjectFilter,
-    nativeGroupFilter,
-    nativeBoardQuery,
-    aitableBoardQuery,
-    aitableGroupFilter,
-  ].join(':')
-  const pinnedBoardPreviewItemId =
-    pinnedBoardPreview?.contextKey === boardPreviewContextKey ? pinnedBoardPreview.itemId : null
   const boardLayerCount = boardItems.filter(item => item.parent_id === boardParentId).length
   const rootBoardItems = boardItems.filter(item => item.parent_id === null)
   const firstRootBoardItem = rootBoardItems[0] ?? null
@@ -2291,8 +2085,30 @@ export function CloudTodoWorkspace({
     onActiveProjectChange?.(project)
   }
 
+  function openAssigneeQuickAdd(
+    project: LocatedCloudProject,
+    target: AssigneeQuickAddRequest['target']
+  ) {
+    assigneeQuickAddRequestIdRef.current += 1
+    setAssigneeQuickAddRequest({
+      id: assigneeQuickAddRequestIdRef.current,
+      projectKey: projectSpaceKey(projectSpaceRef(project)),
+      target,
+    })
+    setCreateTodoOpen(false)
+    setCreateTodoParent(null)
+    setCreateTodoInitialTitle(undefined)
+    selectProject(project)
+    setProjectSettingsSectionId(target)
+    setProjectView('manage')
+  }
+
+  const consumeAssigneeQuickAddRequest = useCallback((requestId: number) => {
+    setAssigneeQuickAddRequest(current => (current?.id === requestId ? null : current))
+  }, [])
+
   async function renameSelectedProject() {
-    if (!renameProject) return
+    if (!renameProject || !renameProjectName.trim() || renameBusy) return
     const api = apiForProject(renameProject)
     if (renameProject.location === 'cloud' ? !cloudWorkspaceApi : !api) {
       throw new Error('项目空间接口当前不可用')
@@ -2525,35 +2341,6 @@ export function CloudTodoWorkspace({
     setCreateTodoOpen(true)
   }
 
-  function openMyWorkItem(item: CloudMyWorkItem) {
-    if (isRuntimeMyWorkItem(item)) {
-      void onOpenRuntimeTask?.(item.runtime_address)
-      return
-    }
-    if (item.can_view_detail !== false) setSelectedItem(item)
-  }
-
-  async function approveMyWorkItem(item: CloudMyWorkItem) {
-    if (isRuntimeMyWorkItem(item) || !cloudWorkspaceApi) return
-    setBoardError(null)
-    try {
-      const updated = await cloudWorkspaceApi.issues.approveRun(
-        String(item.cloud_project_id),
-        item.id,
-        item.version
-      )
-      cloudWorkspace.commands.replaceIssue(updated)
-      setSelectedItem(current =>
-        current?.id === updated.id
-          ? ({ ...updated, project_store: 'backend' } as LocatedLoopItem)
-          : current
-      )
-      await cloudWorkspace.commands.loadMyWork()
-    } catch (cause) {
-      setBoardError(cause instanceof Error ? cause.message : cloudWorkspaceMessages.saveFailed)
-    }
-  }
-
   function addCreatedTodo(item: CloudLoopItem, project: LocatedCloudProject) {
     const locatedItem = {
       ...item,
@@ -2586,24 +2373,13 @@ export function CloudTodoWorkspace({
     return locatedItem
   }
 
-  function requestCreatedItemExecutionConfiguration(
-    item: LocatedLoopItem,
-    afterSave?: (item: LocatedLoopItem) => void
-  ): ExecutionConfigurationRequestResult {
-    if (!isProcessingStatus(item.status) || !itemNeedsExecutionConfiguration(item)) {
-      return 'not-needed'
-    }
-    return openExecutionConfiguration({
-      item,
-      continuation: { type: 'save', afterSave },
-    })
-  }
-
   function openCreatedItemRuntimeTask(
     item: LocatedLoopItem,
     project: LocatedCloudProject,
     taskRequest?: RuntimeTaskCreateRequest
   ) {
+    const resolvedTaskRequest =
+      taskRequest ?? projectExecutionEnvironmentTaskRequest(project as CollaborationProject)
     setSelectedTaskBinding(null)
     setSelectedItem(item)
     setBackgroundTaskItemId(item.id)
@@ -2611,9 +2387,9 @@ export function CloudTodoWorkspace({
       workItemId: item.id,
       initialInput: workItemTaskInput(item),
       backgroundAfterSend: true,
-      taskRequest: taskRequest
+      taskRequest: resolvedTaskRequest
         ? {
-            ...taskRequest,
+            ...resolvedTaskRequest,
             message: workItemTaskInput(item),
             title: item.title,
             cloudProjectId: String(project.id),
@@ -2627,6 +2403,84 @@ export function CloudTodoWorkspace({
         : undefined,
     })
   }
+
+  useIssueDispatchNotificationActionRegistration(
+    notificationActionRegistrationId,
+    workspaceActive,
+    async action => {
+      if (!cloudWorkspaceApi || !onOpenRuntimeTask) {
+        throw new Error('当前工作台无法打开个人任务')
+      }
+      const project = projects.find(
+        candidate =>
+          candidate.project_store === 'backend' && String(candidate.id) === String(action.projectId)
+      )
+      if (!project) {
+        throw new Error('未找到任务所属项目')
+      }
+
+      const existingBindings = await cloudWorkspaceApi.taskBindings.list(
+        action.itemId,
+        action.projectId
+      )
+      const existing = existingBindings.find(
+        binding => binding.humanAssignmentId === action.humanAssignmentId
+      )
+      if (existing) {
+        acceptedDispatchTaskActions.current.add(action.idempotencyKey)
+        await onOpenRuntimeTask({
+          deviceId: existing.deviceId,
+          taskId: existing.taskId,
+          ...(existing.modelSelection
+            ? { runtimeHandle: { modelSelection: existing.modelSelection } }
+            : {}),
+        })
+        return
+      }
+      if (acceptedDispatchTaskActions.current.has(action.idempotencyKey)) return
+
+      acceptedDispatchTaskActions.current.add(action.idempotencyKey)
+      try {
+        const issue = await cloudWorkspace.commands.getIssue(action.itemId)
+        if (!issue) throw new Error(cloudWorkspaceMessages.loadFailed)
+        const item = {
+          ...toCloudLoopItem(issue),
+          project_store: project.project_store,
+        }
+        const initialInput = issueDispatchPersonalTaskInput(action)
+        selectProject(project)
+        setProjectView('board')
+        setSelectedTaskBinding(null)
+        setSelectedItem(item)
+        setBackgroundTaskItemId(item.id)
+        openTaskComposer({
+          workItemId: item.id,
+          initialInput,
+          backgroundAfterSend: true,
+          dispatch: action,
+          taskRequest: {
+            runtime: 'codex',
+            message: initialInput,
+            title: action.taskTitle,
+            cloudProjectId: String(project.id),
+            origin: {
+              type: 'issue_dispatch',
+              cloudProjectId: String(project.id),
+              loopItemId: String(item.id),
+              projectStore: project.project_store,
+              dispatchId: action.dispatchId,
+              roundId: action.roundId,
+              assignmentId: action.assignmentId,
+              humanAssignmentId: action.humanAssignmentId,
+            },
+          },
+        })
+      } catch (cause) {
+        acceptedDispatchTaskActions.current.delete(action.idempotencyKey)
+        throw cause
+      }
+    }
+  )
 
   async function createTodoInBoardColumn(
     status: CloudLoopItem['status'],
@@ -2660,7 +2514,6 @@ export function CloudTodoWorkspace({
                   localProjectId: localProject?.id,
                   localProjectName: localProject?.name,
                   parentId: boardParent?.id,
-                  automationRuleId,
                 },
                 { throwOnError: true }
               )
@@ -2686,8 +2539,7 @@ export function CloudTodoWorkspace({
                 : {}),
               ...(automationRuleId ? { automation_rule_id: automationRuleId } : {}),
             })
-      const locatedItem = addCreatedTodo(created, selectedProject)
-      requestCreatedItemExecutionConfiguration(locatedItem)
+      addCreatedTodo(created, selectedProject)
       setQuickCreateStatus(null)
     } catch (cause) {
       const candidates = automationSelectionCandidates(cause)
@@ -2879,11 +2731,7 @@ export function CloudTodoWorkspace({
         const activeItems = selectedItems.filter(item => activeItemIds.has(item.id))
         return {
           ...boardResponse,
-          items: projectActiveRuntimeTaskStatuses(
-            activeItems,
-            activeBindings,
-            runtimeTaskLifecycle
-          ),
+          items: activeItems,
           task_bindings: activeBindings,
         }
       }
@@ -3102,7 +2950,8 @@ export function CloudTodoWorkspace({
   }
 
   useEffect(() => {
-    const refreshBoard = () => {
+    const refreshBoard = ({ project }: { project: RuntimeProjectSpaceRef }) => {
+      if (!sameProjectSpace(project, selectedProjectRef)) return
       setBoardRefreshNonce(value => value + 1)
     }
     const unsubscribeContextChanged = subscribeProjectSpaceTaskContextChanged(refreshBoard)
@@ -3111,7 +2960,7 @@ export function CloudTodoWorkspace({
       unsubscribeContextChanged()
       unsubscribeBindingChanged()
     }
-  }, [])
+  }, [selectedProjectRef])
   useEffect(() => {
     const subscribe = selectedProjectChatClient?.subscribeLoopItemChanges
     boardLiveSubscriptionActiveRef.current = false
@@ -3143,6 +2992,7 @@ export function CloudTodoWorkspace({
   useEffect(() => {
     const runtimeWorkApi = services.runtimeWorkApi
     if (
+      !workspaceActive ||
       !runtimeWorkApi?.getRuntimeTranscript ||
       !selectedProjectKey ||
       (selectedProject?.location === 'local' && itemTaskBindingsProjectKey !== selectedProjectKey)
@@ -3152,40 +3002,51 @@ export function CloudTodoWorkspace({
     for (const item of activeBoardSourceItems) {
       if (item.status !== 'in_review' && !isLoopItemExecutionActive(item)) continue
       for (const binding of activeItemTaskBindings[item.id] ?? []) {
-        const addressKey = runtimeConversationKey({
-          deviceId: binding.device_id,
-          taskId: binding.task_id,
-        })
+        const address = selectedTaskBindingAddress(binding, runtimeWork, workbenchDevices)
+        const addressKey = runtimeConversationKey(address)
         const task = runtimeTasksByKey.get(addressKey)
-        const signature = [
-          task?.updatedAt ?? '',
-          task?.completedAt ?? '',
-          task?.status ?? '',
-          task?.turnStatus ?? '',
-        ].join(':')
-        if (runtimeConversationLoadedSignatureRef.current.get(addressKey) === signature) continue
-        const requestKey = `${addressKey}:${signature}`
-        if (runtimeConversationRequestsRef.current.has(requestKey)) continue
-        runtimeConversationRequestsRef.current.add(requestKey)
-        runtimeConversationLatestSignatureRef.current.set(addressKey, signature)
+        const taskSignature = JSON.stringify([
+          item.status,
+          item.execution_id ?? null,
+          item.execution_state ?? null,
+          item.execution_last_event_seq ?? null,
+          task?.runtime ?? null,
+          task?.threadId ?? null,
+          task?.workspacePath ?? null,
+          task?.updatedAt ?? null,
+          task?.completedAt ?? null,
+          task?.status ?? null,
+          task?.turnStatus ?? null,
+          task?.runtimeHandle ?? null,
+        ])
+        if (runtimeConversationAttemptedSignaturesRef.current.get(addressKey) === taskSignature) {
+          continue
+        }
+        runtimeConversationAttemptedSignaturesRef.current.set(addressKey, taskSignature)
+        const requestSequence =
+          (runtimeConversationRequestSequencesRef.current.get(addressKey) ?? 0) + 1
+        runtimeConversationRequestSequencesRef.current.set(addressKey, requestSequence)
         void runtimeWorkApi
           .getRuntimeTranscript({
-            deviceId: binding.device_id,
-            taskId: binding.task_id,
+            ...address,
             runtime: task?.runtime,
             threadId: task?.threadId,
             workspacePath: task?.workspacePath,
             runtimeHandle: task?.runtimeHandle,
             limit: 20,
+            includeFullContent: item.status === 'in_review' || task?.running === false,
           })
           .then(transcript => {
-            if (runtimeConversationLatestSignatureRef.current.get(addressKey) !== signature) {
+            if (
+              requestSequence <
+              (runtimeConversationAppliedSequencesRef.current.get(addressKey) ?? 0)
+            ) {
               return
             }
+            runtimeConversationAppliedSequencesRef.current.set(addressKey, requestSequence)
             const projectedTranscript = projectRuntimePaneTranscript(transcript)
-            const address = {
-              deviceId: binding.device_id,
-              taskId: binding.task_id,
+            const transcriptAddress = {
+              ...address,
               runtime: task?.runtime,
               threadId: task?.threadId,
               workspacePath: task?.workspacePath,
@@ -3195,26 +3056,16 @@ export function CloudTodoWorkspace({
               projectedTranscript.fullContent === true &&
               isRuntimePaneTranscriptConfirmedIdle(projectedTranscript)
             ) {
-              replaceRuntimeConversationSnapshot(address, projectedTranscript.turns)
+              replaceRuntimeConversationSnapshot(transcriptAddress, projectedTranscript.turns)
             } else {
-              reconcileRuntimeConversationSnapshot(address, projectedTranscript.turns)
+              reconcileRuntimeConversationSnapshot(transcriptAddress, projectedTranscript.turns)
             }
-            runtimeConversationLoadedSignatureRef.current.set(addressKey, signature)
           })
           .catch(error => {
             console.warn('[Wework project board] failed to preload task conversation', {
-              address: {
-                deviceId: binding.device_id,
-                taskId: binding.task_id,
-              },
+              address,
               error,
             })
-            if (runtimeConversationLatestSignatureRef.current.get(addressKey) !== signature) {
-              return
-            }
-          })
-          .finally(() => {
-            runtimeConversationRequestsRef.current.delete(requestKey)
           })
       }
     }
@@ -3223,9 +3074,12 @@ export function CloudTodoWorkspace({
     activeBoardSourceItems,
     itemTaskBindingsProjectKey,
     runtimeTasksByKey,
+    runtimeWork,
     selectedProjectKey,
     selectedProject?.location,
     services.runtimeWorkApi,
+    workbenchDevices,
+    workspaceActive,
   ])
   useEffect(() => {
     if (
@@ -3259,6 +3113,7 @@ export function CloudTodoWorkspace({
       return
     }
     if (
+      !selectedProject ||
       !selectedProjectId ||
       !selectedProjectKey ||
       (selectedProject?.location === 'cloud'
@@ -3275,10 +3130,9 @@ export function CloudTodoWorkspace({
     queueMicrotask(() => {
       if (!active) return
       focusedItemRequestRef.current = requestKey
-      setRootView('projects')
       setProjectView('board')
       setBoardParentId(focusedItem.parent_id)
-      setSelectedItem(focusedItem)
+      openItemForProject(selectedProject, focusedItem)
       onFocusedItemHandled?.()
     })
     return () => {
@@ -3290,6 +3144,7 @@ export function CloudTodoWorkspace({
     cloudWorkspace.state.project?.id,
     itemsProjectKey,
     onFocusedItemHandled,
+    openItemForProject,
     selectedProjectId,
     selectedProjectKey,
     selectedProject,
@@ -3380,64 +3235,11 @@ export function CloudTodoWorkspace({
     selectedProjectRef,
   ])
 
-  async function saveExecutionConfiguration(
-    item: LocatedLoopItem,
-    result: IssueExecutionConfigResult
-  ): Promise<LocatedLoopItem> {
-    const project = projectForItem(item)
-    const itemApi = apiForProject(project)
-    if (!project || (project.location === 'cloud' ? !cloudWorkspaceApi : !itemApi)) {
-      throw new Error('项目空间当前不可用')
-    }
-
-    setBoardError(null)
-    const updated =
-      project.location === 'cloud'
-        ? await cloudWorkspace.commands
-            .updateIssue(item.id, {
-              version: item.version,
-              workflow: result.workflow as unknown as Record<string, unknown> | undefined,
-              executionConfig: result.execution_config as unknown as
-                | Record<string, unknown>
-                | undefined,
-            })
-            .then(updated => {
-              if (!updated) throw new Error(cloudWorkspaceMessages.saveFailed)
-              return toCloudLoopItem(updated)
-            })
-        : await itemApi!.updateLoopItem(item.id, {
-            version: item.version,
-            ...result,
-          })
-    const locatedUpdated = { ...updated, project_store: item.project_store }
-    const projectKey = projectSpaceKey(projectSpaceRef(project))
-
-    if (project.location === 'local') {
-      setItems(current =>
-        current.map(candidate => (candidate.id === updated.id ? locatedUpdated : candidate))
-      )
-      setLocalProjectItems(current => ({
-        ...current,
-        [projectKey]: (current[projectKey] ?? []).map(candidate =>
-          candidate.id === updated.id ? locatedUpdated : candidate
-        ),
-      }))
-    }
-    if (project.location === 'local') {
-      setDetailItems(current =>
-        current.map(candidate => (candidate.id === updated.id ? locatedUpdated : candidate))
-      )
-    }
-    setSelectedItem(current => (current?.id === updated.id ? locatedUpdated : current))
-    return locatedUpdated
-  }
-
   async function performStandardBoardMove(
     item: LocatedLoopItem,
     column: ProjectBoardColumn,
     beforeItemId: string | null,
     mutation: StandardCloudBoardMutation<LocatedLoopItem>,
-    executionResult?: IssueExecutionConfigResult,
     automationRuleId?: string
   ): Promise<boolean> {
     if (!canEditProjectSpaceIssue(item) || isAITableProject) return false
@@ -3445,40 +3247,6 @@ export function CloudTodoWorkspace({
     const forceStart =
       mutation.kind === 'status' && item.status === 'pending' && isProcessingStatus(mutation.status)
     const itemProject = projectForItem(item)
-    let executionItem = item
-    if (enteringExecution && !item.workflow && item.can_view_detail !== false) {
-      const itemApi = apiForProject(itemProject)
-      if (!itemProject || (itemProject.location === 'cloud' ? !cloudWorkspaceApi : !itemApi)) {
-        setBoardError('项目空间当前不可用')
-        return false
-      }
-      try {
-        const refreshed =
-          itemProject.location === 'cloud'
-            ? await cloudWorkspace.commands.getIssue(item.id).then(refreshed => {
-                if (!refreshed) throw new Error(cloudWorkspaceMessages.loadFailed)
-                return toCloudLoopItem(refreshed)
-              })
-            : await itemApi!.getLoopItem(item.id)
-        executionItem = { ...refreshed, project_store: item.project_store }
-        if (itemProject.location === 'local') {
-          setItems(current =>
-            current.map(candidate => (candidate.id === item.id ? executionItem : candidate))
-          )
-        }
-      } catch (cause) {
-        setBoardError(cause instanceof Error ? cause.message : '读取 Issue 配置失败')
-        return false
-      }
-    }
-    const needsExecutionConfig = enteringExecution && itemNeedsExecutionConfiguration(executionItem)
-    if (needsExecutionConfig && !executionResult) {
-      openExecutionConfiguration({
-        item: executionItem,
-        continuation: { type: 'move', column, beforeItemId, mutation },
-      })
-      return false
-    }
     const notifyAssignee =
       mutation.kind === 'assignee' &&
       mutation.assigneeType === 'user' &&
@@ -3501,40 +3269,6 @@ export function CloudTodoWorkspace({
       const itemApi = apiForProject(itemProject)
       if (!itemProject || (itemProject.location === 'cloud' ? !cloudWorkspaceApi : !itemApi)) {
         throw new Error('项目空间当前不可用')
-      }
-      const updateItem = async (
-        target: LocatedLoopItem,
-        update: WeworkStandardBoardUpdate
-      ): Promise<CloudLoopItem> => {
-        if (itemProject.location === 'local') {
-          return itemApi!.updateLoopItem(target.id, {
-            version: target.version,
-            ...update,
-          })
-        }
-        return cloudWorkspace.commands
-          .updateIssue(
-            target.id,
-            {
-              version: target.version,
-              status: update.status,
-              priority: update.priority as CollaborationIssue['priority'] | undefined,
-              assigneeUserId: update.assignee_user_id,
-              assigneeAgentId: update.assignee_agent_id,
-              assigneeTeamId: update.assignee_team_id,
-              tags: update.tags,
-              workflow: update.workflow as unknown as Record<string, unknown> | undefined,
-              executionConfig: update.execution_config as unknown as
-                | Record<string, unknown>
-                | undefined,
-              automationRuleId: update.automation_rule_id,
-            },
-            { throwOnError: true }
-          )
-          .then(updated => {
-            if (!updated) throw new Error(cloudWorkspaceMessages.saveFailed)
-            return toCloudLoopItem(updated)
-          })
       }
       const assignItem =
         itemProject.location === 'cloud' || typeof itemApi!.assignLoopItem === 'function'
@@ -3567,11 +3301,10 @@ export function CloudTodoWorkspace({
           : undefined
       const updated = await executeStandardCloudBoardMutation({
         additionalUpdate: {
-          ...executionResult,
           ...(automationRuleId ? { automation_rule_id: automationRuleId } : {}),
         },
         commands: {
-          update: updateItem,
+          update: updateStandardBoardItem,
           assign: assignItem,
           reorder: isMyTasksBoard
             ? undefined
@@ -3609,20 +3342,14 @@ export function CloudTodoWorkspace({
         )
       }
       setSelectedItem(current => (current?.id === updated.id ? locatedUpdated : current))
-      const automationAddedIncompleteWorkflow =
-        enteringExecution && !executionResult && itemNeedsExecutionConfiguration(locatedUpdated)
-      if (automationAddedIncompleteWorkflow) {
-        openExecutionConfiguration({
-          item: locatedUpdated,
-          continuation: { type: 'save' },
-        })
-        return false
-      }
       const shouldOpenTaskComposer =
         enteringExecution &&
         shouldPrepareWorkItemTask(locatedUpdated, item.status, taskBindingCount)
       if (shouldOpenTaskComposer) {
         const initialInput = workItemTaskInput(locatedUpdated)
+        const preparedEnvironmentTaskRequest = projectExecutionEnvironmentTaskRequest(
+          itemProject as CollaborationProject
+        )
         setSelectedTaskBinding(null)
         setSelectedItem(locatedUpdated)
         setBackgroundTaskItemId(
@@ -3632,13 +3359,15 @@ export function CloudTodoWorkspace({
           workItemId: locatedUpdated.id,
           initialInput,
           backgroundAfterSend: column.status === 'in_progress',
-          taskRequest: forceStart
-            ? {
-                runtime: 'codex',
-                message: initialInput,
-                forceStart: true,
-              }
-            : undefined,
+          taskRequest:
+            preparedEnvironmentTaskRequest || forceStart
+              ? {
+                  ...preparedEnvironmentTaskRequest,
+                  runtime: 'codex',
+                  message: initialInput,
+                  ...(forceStart ? { forceStart: true } : {}),
+                }
+              : undefined,
         })
       } else if (forceStart && workbench) {
         const addresses = new Map<string, RuntimeTaskAddress>()
@@ -3666,17 +3395,6 @@ export function CloudTodoWorkspace({
           })
           setBoardError(t('workbench.runtime_task_force_start_failed'))
         }
-      } else if (
-        enteringExecution &&
-        shouldRevealWorkItemWorkflowActions(
-          locatedUpdated,
-          item.status !== locatedUpdated.status
-        ) &&
-        locatedUpdated.can_view_detail !== false
-      ) {
-        setBackgroundTaskItemId(null)
-        setSelectedTaskBinding(null)
-        setSelectedItem(locatedUpdated)
       }
       track('board_item_moved', {
         group_by: nativeGroupBy,
@@ -3698,7 +3416,6 @@ export function CloudTodoWorkspace({
               column,
               beforeItemId,
               mutation,
-              executionResult,
               selectedAutomationId
             )
             if (!moved) {
@@ -3712,23 +3429,126 @@ export function CloudTodoWorkspace({
         return false
       }
       setBoardError(cause instanceof Error ? cause.message : '移动任务失败')
-      if (executionResult && item.can_view_detail !== false) {
-        setSelectedItem(item)
-      }
       track('operation_failed', { operation: 'board_item_move' })
-      if (executionResult) throw cause
       return false
+    }
+  }
+
+  async function updateStandardBoardItem(
+    target: LocatedLoopItem,
+    update: WeworkStandardBoardUpdate
+  ): Promise<CloudLoopItem> {
+    const project = projectForItem(target)
+    const itemApi = apiForProject(project)
+    if (!project || (project.location === 'cloud' ? !cloudWorkspaceApi : !itemApi)) {
+      throw new Error('项目空间当前不可用')
+    }
+    if (project.location === 'local') {
+      return itemApi!.updateLoopItem(target.id, {
+        version: target.version,
+        ...update,
+      })
+    }
+    return cloudWorkspace.commands
+      .updateIssue(
+        target.id,
+        {
+          version: target.version,
+          status: update.status,
+          priority: update.priority,
+          assigneeUserId: update.assignee_user_id,
+          assigneeAgentId: update.assignee_agent_id,
+          assigneeTeamId: update.assignee_team_id,
+          tags: update.tags,
+        },
+        { throwOnError: true }
+      )
+      .then(updated => {
+        if (!updated) throw new Error(cloudWorkspaceMessages.saveFailed)
+        return toCloudLoopItem(updated)
+      })
+  }
+
+  async function confirmReviewItems(reviewItems: LocatedLoopItem[]) {
+    if (batchConfirmBusy || reviewItems.length === 0) return
+    setBatchConfirmBusy(true)
+    setBatchConfirmError(null)
+    const failedItems: LocatedLoopItem[] = []
+    const updatedItems = new Map<string, LocatedLoopItem>()
+    try {
+      const results = await Promise.allSettled(
+        reviewItems.map(async item => {
+          const itemKey = `${item.project_store ?? 'backend'}:${item.id}`
+          const project = projectForItem(item)
+          const api = apiForProject(project)
+          const target =
+            batchConfirmRetryItemKeys.has(itemKey) && project?.location === 'local' && api
+              ? {
+                  ...(await api.getLoopItem(item.id)),
+                  project_store: item.project_store,
+                }
+              : item
+          return updateStandardBoardItem(target, { status: 'completed' }).then(updated => ({
+            ...updated,
+            project_store: item.project_store,
+          }))
+        })
+      )
+      results.forEach((result, index) => {
+        const source = reviewItems[index]
+        if (result.status === 'fulfilled') {
+          updatedItems.set(`${source.project_store ?? 'backend'}:${source.id}`, result.value)
+          return
+        }
+        failedItems.push(source)
+        console.error('[Wework project board] batch confirmation failed', {
+          itemId: source.id,
+          error: result.reason,
+        })
+      })
+      if (updatedItems.size > 0) {
+        setItems(current =>
+          current.map(candidate => {
+            const updated = updatedItems.get(
+              `${candidate.project_store ?? 'backend'}:${candidate.id}`
+            )
+            return updated ?? candidate
+          })
+        )
+        setSelectedItem(current => {
+          if (!current) return current
+          return updatedItems.get(`${current.project_store ?? 'backend'}:${current.id}`) ?? current
+        })
+        track('feature_action_completed', {
+          domain: 'board_item',
+          action: 'update',
+        })
+      }
+      setBatchConfirmItems(failedItems.length > 0 ? failedItems : null)
+      setBatchConfirmRetryItemKeys(
+        new Set(
+          failedItems.flatMap(item =>
+            projectForItem(item)?.location === 'local'
+              ? [`${item.project_store ?? 'backend'}:${item.id}`]
+              : []
+          )
+        )
+      )
+      if (failedItems.length > 0) {
+        setBatchConfirmError(
+          t('todo.batch_confirm_failed', '{{count}} 个事项确认失败，请稍后重试', {
+            count: failedItems.length,
+          })
+        )
+      }
+    } finally {
+      setBatchConfirmBusy(false)
     }
   }
 
   function finishBoardDrop(event: DragEndEvent) {
     setActiveDragItemId(null)
-    const beforeCardId = boardCardIdFromDropId(event.over?.id)
-    standardBoardController.moveDroppedItem({
-      activeItemId: String(event.active.id),
-      beforeItemId: beforeCardId,
-      columnDropKey: beforeCardId ? null : boardStatusFromDropId(event.over?.id),
-    })
+    standardBoardController.moveDroppedItem(projectBoardDrop(event))
   }
 
   async function saveGlobalGroupBy() {
@@ -3739,6 +3559,7 @@ export function CloudTodoWorkspace({
     setBoardError(null)
     try {
       const boardConfig = {
+        ...selectedProject.board_config,
         group_by: nativeGroupBy,
         processing_start_status_id: processingStartStatusId,
         statuses: nativeStatuses,
@@ -3770,6 +3591,27 @@ export function CloudTodoWorkspace({
   }
 
   const aiChatProject = selectedItemProject
+  const selectedProjectCodeWorkspacePreference = selectedItemProject
+    ? loadProjectSpaceCodeWorkspacePreference(user.id, projectSpaceRef(selectedItemProject))
+    : null
+  const selectedItemLocalProjectId = selectedItem ? localProjectIdForItem(selectedItem) : null
+  const selectedItemDefaultLocalProjectId =
+    selectedItemLocalProjectId ??
+    selectedProjectCodeWorkspacePreference?.localProjectId ??
+    (isMyTasksBoard ? selectedLocalProject?.id : null)
+  const selectedItemDefaultDeviceWorkspaceId =
+    selectedItemDefaultLocalProjectId === selectedProjectCodeWorkspacePreference?.localProjectId
+      ? (selectedProjectCodeWorkspacePreference?.deviceWorkspaceId ?? null)
+      : null
+  const selectedItemTaskRequestProjectId =
+    selectedItem && taskComposerRequest?.workItemId === selectedItem.id
+      ? runtimeTaskProjectUiId(runtimeWork, taskComposerRequest.taskRequest)
+      : null
+  const selectedItemTaskDeviceWorkspaceId =
+    selectedItemTaskRequestProjectId !== null &&
+    selectedItemTaskRequestProjectId !== selectedItemDefaultLocalProjectId
+      ? null
+      : selectedItemDefaultDeviceWorkspaceId
 
   function openIssueCreation(
     status: CloudLoopItem['status'] = 'inbox',
@@ -3789,7 +3631,6 @@ export function CloudTodoWorkspace({
     setIssueComposerPresentation(presentation)
     setIssueComposerError(null)
     setIssueComposerOpen(true)
-    setRootView('projects')
     setSelectedItem(null)
   }
 
@@ -3850,6 +3691,12 @@ export function CloudTodoWorkspace({
                   ...(input.priority ? { priority: input.priority } : {}),
                   ...(input.tags ? { tags: input.tags } : {}),
                   ...(input.automationRuleId ? { automationRuleId: input.automationRuleId } : {}),
+                  ...(input.assigneeUserId
+                    ? {
+                        assigneeUserId: input.assigneeUserId,
+                        notifyAssignee,
+                      }
+                    : {}),
                   parentId: null,
                   ...(issueLocalProjectInput
                     ? {
@@ -3914,20 +3761,8 @@ export function CloudTodoWorkspace({
                 })
         }
       }
-      if (input.assigneeUserId) {
-        if (targetProject.location === 'cloud') {
-          created = await cloudWorkspace.commands
-            .assignIssue(String(targetProject.id), created.id, {
-              version: created.version,
-              assigneeType: 'user',
-              assigneeId: String(input.assigneeUserId),
-              notifyAssignee,
-            })
-            .then(issue => {
-              if (!issue) throw new Error(cloudWorkspaceMessages.saveFailed)
-              return toCloudLoopItem(issue)
-            })
-        } else if (typeof targetApi!.assignLoopItem === 'function') {
+      if (input.assigneeUserId && targetProject.location === 'local') {
+        if (typeof targetApi!.assignLoopItem === 'function') {
           created = await targetApi!.assignLoopItem(targetProject.id, created.id, {
             version: created.version,
             assigneeType: 'user',
@@ -3963,7 +3798,6 @@ export function CloudTodoWorkspace({
         }
       }
       selectProject(targetProject)
-      setRootView('projects')
       setProjectView('board')
       setBoardParentId(null)
       if (input.continueCreating) {
@@ -3973,8 +3807,7 @@ export function CloudTodoWorkspace({
         setIssueComposerOpen(false)
         setSelectedItem(locatedItem)
       }
-      const executionConfigurationResult = requestCreatedItemExecutionConfiguration(locatedItem)
-      if (input.createTask && executionConfigurationResult === 'not-needed') {
+      if (input.createTask) {
         openCreatedItemRuntimeTask(locatedItem, targetProject, input.taskRequest)
       }
       track('board_item_created', {
@@ -4081,6 +3914,16 @@ export function CloudTodoWorkspace({
     closeTaskPanel()
   }, [closeTaskPanel])
 
+  const openBoardItem = useCallback(
+    (item: LocatedLoopItem) => {
+      if (item.can_view_detail === false || !selectedProject) return
+      setBackgroundTaskItemId(null)
+      closeTaskPanel()
+      openItemForProject(selectedProject, item, true)
+    },
+    [closeTaskPanel, openItemForProject, selectedProject]
+  )
+
   function closeTopPanel() {
     closeIssuePanelStack()
   }
@@ -4100,17 +3943,33 @@ export function CloudTodoWorkspace({
               return toCloudLoopItem(item)
             })
           : await localApi!.getLoopItem(selectedItem.id)
-      const workflowNodeId =
-        taskComposerRequest?.workItemId === selectedItem.id
-          ? taskComposerRequest.workflowNodeId
-          : undefined
-      await runtimeBindingApi.bindTask(latest.id, address, latest.title, workflowNodeId)
+      const dispatch = taskComposerRequest?.dispatch
+      if (selectedItemProject.location === 'cloud') {
+        await services.workspaceRuntimePort!.bindTask(
+          latest.id,
+          toWorkspaceRuntimeTaskAddress(address),
+          dispatch?.taskTitle ?? latest.title,
+          dispatch
+            ? {
+                humanAssignmentId: dispatch.humanAssignmentId,
+                dispatchId: dispatch.dispatchId,
+                dispatchRoundId: dispatch.roundId,
+                assignmentId: dispatch.assignmentId,
+              }
+            : latest.human_work?.can_submit
+              ? (latest.human_work.ai_task_binding ?? null)
+              : null
+        )
+      } else {
+        await localApi!.bindTask(latest.id, address, latest.title)
+      }
       rememberProjectTaskStore(address, selectedItem.project_store ?? 'backend')
-      publishProjectSpaceTaskBindingChanged(address)
+      const project = projectSpaceRef(selectedItemProject)
+      publishProjectSpaceTaskBindingChanged({ task: address, project, type: 'bound' })
       setBoardRefreshNonce(value => value + 1)
       return async () => {
         await runtimeBindingApi.unbindTask(latest.id, address)
-        publishProjectSpaceTaskBindingChanged(address)
+        publishProjectSpaceTaskBindingChanged({ task: address, project, type: 'unbound' })
         setBoardRefreshNonce(value => value + 1)
       }
     } catch (cause) {
@@ -4122,9 +3981,16 @@ export function CloudTodoWorkspace({
 
   async function handleSelectedItemTaskCreated(
     _address: RuntimeTaskAddress,
-    localProject: ProjectWithTasks | null
+    localProject: ProjectWithTasks | null,
+    deviceWorkspaceId: number | null
   ) {
     if (!selectedItem || !selectedItemProject) return
+    if (localProject) {
+      saveProjectSpaceCodeWorkspacePreference(user.id, projectSpaceRef(selectedItemProject), {
+        localProjectId: localProject.id,
+        deviceWorkspaceId,
+      })
+    }
     const localApi = apiForProject(selectedItemProject)
     if (selectedItemProject.location === 'cloud' ? !cloudWorkspaceApi : !localApi) return
     try {
@@ -4137,28 +4003,15 @@ export function CloudTodoWorkspace({
           : await localApi!.getLoopItem(selectedItem.id)
       const associatedTags =
         isMyTasksBoard && localProject ? associateLoopItemTags(latest, localProject) : latest.tags
-      const associationChanged =
-        associatedTags.length !== latest.tags.length ||
-        associatedTags.some((tag, index) => tag !== latest.tags[index])
-      const updated =
-        latest.status === 'inbox' || associationChanged
-          ? selectedItemProject.location === 'cloud'
-            ? await cloudWorkspace.commands
-                .updateIssue(latest.id, {
-                  version: latest.version,
-                  ...(latest.status === 'inbox' ? { status: 'pending' } : {}),
-                  ...(associationChanged ? { tags: associatedTags } : {}),
-                })
-                .then(updated => {
-                  if (!updated) throw new Error(cloudWorkspaceMessages.saveFailed)
-                  return toCloudLoopItem(updated)
-                })
-            : await localApi!.updateLoopItem(latest.id, {
-                version: latest.version,
-                ...(latest.status === 'inbox' ? { status: 'pending' } : {}),
-                ...(associationChanged ? { tags: associatedTags } : {}),
-              })
-          : latest
+      const startUpdate = workItemStartedUpdate(latest, associatedTags)
+      const updated = startUpdate
+        ? selectedItemProject.location === 'cloud'
+          ? await cloudWorkspace.commands.updateIssue(latest.id, startUpdate).then(updated => {
+              if (!updated) throw new Error(cloudWorkspaceMessages.saveFailed)
+              return toCloudLoopItem(updated)
+            })
+          : await localApi!.updateLoopItem(latest.id, startUpdate)
+        : latest
       const locatedUpdated = {
         ...updated,
         project_store: selectedItem.project_store,
@@ -4167,14 +4020,18 @@ export function CloudTodoWorkspace({
         setItems(current =>
           current.map(item =>
             item.id === locatedUpdated.id
-              ? preferNewestLoopItemSnapshot(item, locatedUpdated)
+              ? item.version > locatedUpdated.version
+                ? item
+                : locatedUpdated
               : item
           )
         )
       }
       setSelectedItem(current =>
         current?.id === locatedUpdated.id
-          ? preferNewestLoopItemSnapshot(current, locatedUpdated)
+          ? current.version > locatedUpdated.version
+            ? current
+            : locatedUpdated
           : current
       )
     } catch (cause) {
@@ -4186,1784 +4043,1917 @@ export function CloudTodoWorkspace({
   useEffect(() => {
     if (!selectedItem || backgroundTaskItemId === selectedItem.id) return
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
       event.preventDefault()
-      event.stopPropagation()
       closeIssuePanelStack()
     }
-    window.addEventListener('keydown', handleEscape, true)
-    return () => window.removeEventListener('keydown', handleEscape, true)
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
   }, [backgroundTaskItemId, closeIssuePanelStack, selectedItem])
 
   return (
-    <div
-      className={cn(
-        'z-content flex min-h-0 min-w-0 overflow-hidden bg-background text-text-primary',
-        embedded ? 'relative flex-1' : 'absolute inset-0 w-full'
-      )}
-      data-testid="cloud-todo-workspace"
-      data-embedded={embedded}
-      data-sidebar-collapsed={embedded || sidebarCollapsed}
+    <RuntimeConfigurationProvider
+      api={cloudWorkspaceApi}
+      project={
+        selectedProject?.location === 'cloud' ? (selectedProject as CollaborationProject) : null
+      }
+      locale={i18n.language}
     >
-      {notificationChoice.dialog}
-      {(selectedProject?.location === 'cloud'
-        ? cloudWorkspace.state.project?.id === String(selectedProject.id)
-        : selectedProjectKey === itemTaskBindingsProjectKey) &&
-      selectedProject?.pull_request_automation?.enabled &&
-      changeRequestMonitor
-        ? Object.entries(boardTaskBindings).map(([itemId, bindings]) => {
-            const binding = bindings.find(candidate => candidate.running) ?? bindings[0]
-            return binding?.changeRequestTarget ? (
-              <ProjectChangeRequestAutoRepairObserver
-                key={`${itemId}:${binding.device_id}:${binding.task_id}`}
-                itemId={itemId}
-                binding={binding}
-                monitor={changeRequestMonitor}
-                statuses={selectedProject.pull_request_automation!.statuses}
-                onRepair={continueChangeRequestRepair}
-              />
-            ) : null
-          })
-        : null}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {!embedded ? (
-          <aside
-            className={cn(
-              'relative shrink-0 overflow-hidden border-r border-black/[0.08] bg-[rgb(var(--color-sidebar))] transition-[width,background-color] duration-200',
-              sidebarCollapsed ? 'w-0 border-r-0' : 'w-[240px]'
-            )}
-          >
-            <ProjectSpaceSidebar
-              header={
-                <DesktopSidebarHeader
-                  actionsTestId="cloud-todo-sidebar-chrome-controls"
-                  actions={
-                    <>
-                      <DesktopWindowControls
-                        sidebarCollapsed={false}
-                        onToggleSidebar={() => setSidebarCollapsed(true)}
-                        className="gap-0"
-                        toggleTestId="cloud-todo-collapse-sidebar"
-                      />
-                      <Tooltip label={t('workbench.search')} side="bottom" align="end">
-                        <button
-                          type="button"
-                          data-testid="cloud-search-toggle"
-                          onClick={() => setGlobalSearchOpen(true)}
-                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
-                          aria-label={t('workbench.search')}
-                        >
-                          <Search className="h-4 w-4" />
-                        </button>
-                      </Tooltip>
-                    </>
-                  }
+      <div
+        className={cn(
+          'z-content flex min-h-0 min-w-0 overflow-hidden bg-background text-text-primary',
+          embedded ? 'relative flex-1' : 'absolute inset-0 w-full'
+        )}
+        data-testid="cloud-todo-workspace"
+        data-embedded={embedded}
+        data-sidebar-collapsed={embedded || sidebarCollapsed}
+      >
+        {notificationChoice.dialog}
+        {(selectedProject?.location === 'cloud'
+          ? cloudWorkspace.state.project?.id === String(selectedProject.id)
+          : selectedProjectKey === itemTaskBindingsProjectKey) &&
+        selectedProject?.pull_request_automation?.enabled &&
+        changeRequestMonitor
+          ? Object.entries(boardTaskBindings).map(([itemId, bindings]) => {
+              const binding = bindings.find(candidate => candidate.running) ?? bindings[0]
+              return binding?.changeRequestTarget ? (
+                <ProjectChangeRequestAutoRepairObserver
+                  key={`${itemId}:${binding.device_id}:${binding.task_id}`}
+                  itemId={itemId}
+                  binding={binding}
+                  monitor={changeRequestMonitor}
+                  statuses={selectedProject.pull_request_automation!.statuses}
+                  onRepair={continueChangeRequestRepair}
                 />
-              }
-              navItems={[
-                {
-                  icon: <Plus className="h-4 w-4 text-current" />,
-                  label: isMyTasksBoard
-                    ? t('todo.new_task', '新建任务')
-                    : t('todo.new_issue', '新建 Issue'),
-                  testId: 'cloud-create-issue',
-                  selected: issueComposerOpen || createTodoOpen,
-                  onClick: () => openIssueCreation(),
-                },
-                {
-                  icon: <CircleUserRound className="h-4 w-4 text-current" />,
-                  label: '我的工作',
-                  testId: 'cloud-my-work',
-                  selected: rootView === 'my-work',
-                  onClick: () => {
-                    setIssueComposerOpen(false)
-                    setCreateTodoOpen(false)
-                    setRootView('my-work')
-                    selectProject(null)
-                  },
-                },
-                {
-                  icon: <Settings className="h-4 w-4 text-current" />,
-                  label: t('workbench.project_settings_title'),
-                  testId: 'cloud-project-settings',
-                  selected: rootView === 'settings',
-                  onClick: () => {
-                    setIssueComposerOpen(false)
-                    setCreateTodoOpen(false)
-                    setRootView('settings')
-                    selectProject(null)
-                    setSelectedItem(null)
-                  },
-                },
-              ]}
-              sectionLabel={t('todo.boards', '看板')}
-              addLabel={t('todo.new_project_space', '新建项目空间')}
-              addIcon={<Plus className="mx-auto h-3.5 w-3.5" />}
-              onAdd={() => setCreateProjectOpen(true)}
-              onSelectProject={spaceKey => {
-                const project = projects.find(
-                  candidate => projectSpaceKey(projectSpaceRef(candidate)) === spaceKey
-                )
-                if (!project) return
-                setIssueComposerOpen(false)
-                setCreateTodoOpen(false)
-                selectProject(project)
-                setRootView('projects')
-                setProjectView('board')
-                setSelectedItem(null)
-              }}
-              labels={{
-                actions: t('todo.project_actions', '项目操作'),
-                archive: '归档项目',
-                copied: t('todo.project_id_copied', '项目 ID 已复制'),
-                copyId: t('todo.copy_project_id', '复制项目 ID'),
-                rename: '修改项目名称',
-              }}
-              moreIcon={<Ellipsis className="h-3.5 w-3.5" />}
-              checkIcon={<Check className="h-3.5 w-3.5 text-green-600" />}
-              copyIcon={<Copy className="h-3.5 w-3.5" />}
-              projects={projects.map(project => {
-                const ProjectLocationIcon = project.location === 'local' ? HardDrive : Cloud
-                const spaceKey = projectSpaceKey(projectSpaceRef(project))
-                return {
-                  canManage:
-                    project.created_by_user_id === user.id ||
-                    project.access_role === 'Owner' ||
-                    project.access_role === 'Maintainer',
-                  count: collaborationProjectCounts[spaceKey],
-                  icon: (
-                    <ProjectLocationIcon className="h-4 w-4 shrink-0 text-[rgb(var(--color-sidebar-text-muted))]" />
-                  ),
-                  id: String(project.id),
-                  key: spaceKey,
-                  name: project.name,
-                  selected:
-                    rootView === 'projects' &&
-                    sameProjectSpace(selectedProjectRef, projectSpaceRef(project)),
-                  onArchive: () => {
-                    setArchiveError(null)
-                    setArchiveProject(project)
-                  },
-                  onCopyId: () => copyTextToClipboard(String(project.id)),
-                  onRename: () => {
-                    setRenameProject(project)
-                    setRenameProjectName(project.name)
-                    setRenameError(null)
-                  },
-                }
-              })}
-              renderTooltip={({ align, children, className, label, side }) => (
-                <Tooltip label={label} side={side} align={align} className={className}>
-                  {children}
-                </Tooltip>
+              ) : null
+            })
+          : null}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {!embedded ? (
+            <aside
+              className={cn(
+                'relative shrink-0 overflow-hidden border-r border-black/[0.08] bg-[rgb(var(--color-sidebar))] transition-[width,background-color] duration-200',
+                sidebarCollapsed ? 'w-0 border-r-0' : 'w-[240px]'
               )}
-              account={
-                onOpenSettings && onLogout ? (
-                  <DesktopSidebarAccount
-                    user={user}
-                    onOpenSettings={onOpenSettings}
-                    onLogout={onLogout}
+            >
+              <ProjectSpaceSidebar
+                header={
+                  <DesktopSidebarHeader
+                    actionsTestId="cloud-todo-sidebar-chrome-controls"
+                    actions={
+                      <>
+                        <DesktopWindowControls
+                          sidebarCollapsed={false}
+                          onToggleSidebar={() => setSidebarCollapsed(true)}
+                          className="gap-0"
+                          toggleTestId="cloud-todo-collapse-sidebar"
+                        />
+                        <Tooltip label={t('workbench.search')} side="bottom" align="end">
+                          <button
+                            type="button"
+                            data-testid="cloud-search-toggle"
+                            onClick={() => setGlobalSearchOpen(true)}
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                            aria-label={t('workbench.search')}
+                          >
+                            <Search className="h-4 w-4" />
+                          </button>
+                        </Tooltip>
+                      </>
+                    }
                   />
-                ) : null
-              }
-            />
-          </aside>
-        ) : null}
-        <main className="relative flex min-w-0 flex-1 flex-col">
-          {!embedded && !selectedProject && (
-            <MacOSTitleBarDragRegion className="absolute inset-x-0 top-0 z-0 h-[38px]" />
-          )}
-          {!embedded && sidebarCollapsed && (
-            <div
-              data-testid="cloud-todo-collapsed-chrome-controls"
-              className="electron-titlebar-interactive-region pointer-events-auto absolute left-2 top-0 z-20 flex h-[38px] items-center gap-1"
-            >
-              <DesktopWindowControls
-                sidebarCollapsed
-                onToggleSidebar={() => setSidebarCollapsed(false)}
-                className="gap-1"
-                toggleTestId="cloud-todo-expand-sidebar"
-              />
-            </div>
-          )}
-          {!selectedProject && projects.length > 0 && localProjectsError ? (
-            <div
-              data-testid="local-project-spaces-error"
-              className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-destructive/5 px-4 py-2 text-sm text-destructive"
-            >
-              <span>本地项目空间加载失败：{localProjectsError}</span>
-              <button
-                type="button"
-                data-testid="local-project-spaces-retry"
-                onClick={retryLocalProjects}
-                className="h-7 shrink-0 rounded-md border border-destructive/30 px-2 text-xs font-medium hover:bg-destructive/10"
-              >
-                {t('common.retry', '重试')}
-              </button>
-            </div>
-          ) : null}
-          {issueComposerOpen ? (
-            <IssueComposer
-              key={`${issueComposerBoardKey}:${issueComposerStatus}:${issueComposerInitialContent}`}
-              projects={projects}
-              initialBoardKey={issueComposerBoardKey}
-              initialStartExecution={isProcessingStatus(issueComposerStatus)}
-              initialContent={issueComposerInitialContent}
-              localProjects={localProjectOptions}
-              projectMembers={collaborationProjectMembers}
-              initialLocalProjectId={selectedLocalProject?.id ?? null}
-              presentation={issueComposerPresentation}
-              busy={issueComposerBusy}
-              error={issueComposerError}
-              onCancel={() => setIssueComposerOpen(false)}
-              onCreate={createIssueFromComposer}
-            />
-          ) : rootView === 'settings' ? (
-            <ProjectSpaceSettings
-              deviceApi={services.deviceApi}
-              projects={projects}
-              projectServices={services.projectSpaceDetailServices}
-            />
-          ) : rootView === 'my-work' ? (
-            <CloudMyWorkView
-              items={myWork}
-              onSelectItem={openMyWorkItem}
-              onApproveItem={approveMyWorkItem}
-            />
-          ) : !selectedProject && projects.length === 0 && localProjectsError ? (
-            <div
-              data-testid="local-project-spaces-error"
-              className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-sm text-destructive"
-            >
-              <span>本地项目空间加载失败：{localProjectsError}</span>
-              <button
-                type="button"
-                data-testid="local-project-spaces-retry"
-                onClick={retryLocalProjects}
-                className="h-8 rounded-lg border border-destructive/30 px-3 text-sm font-medium hover:bg-destructive/10"
-              >
-                {t('common.retry', '重试')}
-              </button>
-            </div>
-          ) : (projectSpaceApis.local ? localProjectsLoading : cloudWorkspace.state.loading) ? (
-            <div className="flex flex-1 items-center justify-center text-sm text-text-muted">
-              正在加载项目空间…
-            </div>
-          ) : !selectedProject && projects.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center">
-              <Cloud className="h-8 w-8 text-text-muted" />
-              <h1 className="mt-4 text-heading-md font-semibold">创建第一个项目空间</h1>
-              <p className="mt-2 text-sm text-text-muted">
-                共享任务、文件与交付，让成员和 AI 在不同本地工作区协作。
-              </p>
-              <button
-                type="button"
-                onClick={() => setCreateProjectOpen(true)}
-                className="mt-5 h-8 rounded-lg bg-text-primary px-3 text-sm font-medium text-background"
-              >
-                新建项目空间
-              </button>
-            </div>
-          ) : !selectedProject ? (
-            <CloudProjectsHome
-              projects={projects}
-              projectCounts={collaborationProjectCounts}
-              projectMembers={collaborationProjectMembers}
-              projectItems={collaborationProjectItems}
-              myWork={myWork}
-              searchQuery=""
-              onCreateProject={() => setCreateProjectOpen(true)}
-              onSelectProject={selectProject}
-              onManageProject={project => {
-                selectProject(project)
-                setProjectView('manage')
-              }}
-              onSelectItem={item => {
-                if (item.can_view_detail !== false) setSelectedItem(item)
-              }}
-              onOpenMyWork={() => setRootView('my-work')}
-            />
-          ) : (
-            <CollaborationProjectViewShell
-              project={selectedProjectForViewAccess ?? selectedProject}
-              view={projectView}
-              labels={{
-                board: '看板',
-                files: '文件',
-                automation: '自动化',
-                manage: '管理',
-              }}
-              testIds={{
-                board: 'cloud-project-board-view',
-                files: 'cloud-project-files-view',
-                automation: 'cloud-project-automation-view',
-                manage: 'cloud-project-manage-view',
-              }}
-              automationSupported={selectedProjectAutomationSupported}
-              extensions={[
-                {
-                  id: 'table',
-                  label: '数据视图',
-                  testId: 'cloud-project-table-view',
-                  available: isAITableProject && Boolean(aitableApi),
-                  content:
-                    isAITableProject && aitableApi ? (
-                      <AITableView api={aitableApi} project={selectedProject} />
-                    ) : null,
-                },
-              ]}
-              compactSwitcherIcon={<ChevronDown className="h-3 w-3" />}
-              onViewChange={view => setProjectView(view as ProjectView)}
-              assistantAction={{
-                icon: <Bot className="h-3.5 w-3.5" />,
-                label: t('workbench.project_chat'),
-                onClick: openProjectAssistant,
-                renderTooltip: (children, label) => (
-                  <Tooltip label={label} side="bottom" align="end">
+                }
+                navItems={[
+                  {
+                    icon: <Plus className="h-4 w-4 text-current" />,
+                    label: isMyTasksBoard
+                      ? t('todo.new_task', '新建任务')
+                      : t('todo.new_issue', '新建 Issue'),
+                    testId: 'cloud-create-issue',
+                    selected: issueComposerOpen || createTodoOpen,
+                    onClick: () => openIssueCreation(),
+                  },
+                ]}
+                sectionLabel={t('todo.boards', '看板')}
+                addLabel={t('todo.new_project_space', '新建项目空间')}
+                addIcon={<Plus className="mx-auto h-3.5 w-3.5" />}
+                onAdd={() => setCreateProjectOpen(true)}
+                onSelectProject={spaceKey => {
+                  const project = projects.find(
+                    candidate => projectSpaceKey(projectSpaceRef(candidate)) === spaceKey
+                  )
+                  if (!project) return
+                  setIssueComposerOpen(false)
+                  setCreateTodoOpen(false)
+                  selectProject(project)
+                  setProjectView('board')
+                  setSelectedItem(null)
+                }}
+                labels={{
+                  actions: t('todo.project_actions', '项目操作'),
+                  archive: '归档项目',
+                  copied: t('todo.project_id_copied', '项目 ID 已复制'),
+                  copyId: t('todo.copy_project_id', '复制项目 ID'),
+                  rename: '修改项目名称',
+                }}
+                moreIcon={<Ellipsis className="h-3.5 w-3.5" />}
+                checkIcon={<Check className="h-3.5 w-3.5 text-green-600" />}
+                copyIcon={<Copy className="h-3.5 w-3.5" />}
+                projects={projects.map(project => {
+                  const ProjectLocationIcon = project.location === 'local' ? HardDrive : Cloud
+                  const spaceKey = projectSpaceKey(projectSpaceRef(project))
+                  return {
+                    actionsAvailable: !isDefaultWorkItemProject(project),
+                    canManage:
+                      !isDefaultWorkItemProject(project) &&
+                      (project.created_by_user_id === user.id ||
+                        project.access_role === 'Owner' ||
+                        project.access_role === 'Maintainer'),
+                    count: collaborationProjectCounts[spaceKey],
+                    icon: (
+                      <ProjectLocationIcon className="h-4 w-4 shrink-0 text-[rgb(var(--color-sidebar-text-muted))]" />
+                    ),
+                    id: String(project.id),
+                    key: spaceKey,
+                    name: project.name,
+                    selected: sameProjectSpace(selectedProjectRef, projectSpaceRef(project)),
+                    onArchive: () => {
+                      setArchiveError(null)
+                      setArchiveProject(project)
+                    },
+                    onCopyId: () => copyTextToClipboard(String(project.id)),
+                    onRename: () => {
+                      setRenameProject(project)
+                      setRenameProjectName(project.name)
+                      setRenameError(null)
+                    },
+                  }
+                })}
+                renderTooltip={({ align, children, className, label, side }) => (
+                  <Tooltip label={label} side={side} align={align} className={className}>
                     {children}
                   </Tooltip>
-                ),
-              }}
-              assistantOpen={projectAssistantOpen}
-              dragRegion={
-                !embedded ? (
-                  <MacOSTitleBarDragRegion
-                    className={cn(
-                      'absolute right-0 top-0 z-0 h-full',
-                      sidebarCollapsed ? 'left-12' : 'left-0'
-                    )}
-                  />
-                ) : null
-              }
-              embedded={embedded}
-              hasCreateAction={canCreateBoardTask}
-              renderRightActions={({ actionRefs, level, showLabels }) => (
-                <>
-                  {projectView === 'board' && level < 2 ? (
-                    <>
-                      <Tooltip
-                        label={
-                          boardParent || isMyTasksBoard
-                            ? t('todo.search_tasks', '搜索任务')
-                            : t('todo.search_issues', '搜索 Issue')
-                        }
-                        side="bottom"
-                        align="end"
-                      >
-                        <button
-                          ref={actionRefs.search}
-                          type="button"
-                          data-testid="cloud-project-task-search-toggle"
-                          aria-label={
-                            boardParent || isMyTasksBoard
-                              ? t('todo.search_tasks', '搜索任务')
-                              : t('todo.search_issues', '搜索 Issue')
-                          }
-                          onClick={() => setProjectSearchOpen(current => !current)}
-                          className="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-background px-2.5 text-xs text-text-secondary transition hover:bg-muted"
-                        >
-                          <Search className="h-3.5 w-3.5" />
-                          {showLabels
-                            ? boardParent || isMyTasksBoard
-                              ? t('todo.search_tasks', '搜索任务')
-                              : t('todo.search_issues', '搜索 Issue')
-                            : null}
-                        </button>
-                      </Tooltip>
-                      {canCreateBoardTask ? (
+                )}
+                account={
+                  onOpenSettings && onLogout ? (
+                    <DesktopSidebarAccount
+                      user={user}
+                      onOpenSettings={onOpenSettings}
+                      onLogout={onLogout}
+                    />
+                  ) : null
+                }
+              />
+            </aside>
+          ) : null}
+          <main
+            className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+            data-testid="cloud-todo-main"
+          >
+            {!embedded && !selectedProject && (
+              <MacOSTitleBarDragRegion className="absolute inset-x-0 top-0 z-0 h-[38px]" />
+            )}
+            {!embedded && sidebarCollapsed && (
+              <div
+                data-testid="cloud-todo-collapsed-chrome-controls"
+                className="electron-titlebar-interactive-region pointer-events-auto absolute left-2 top-0 z-20 flex h-[38px] items-center gap-1"
+              >
+                <DesktopWindowControls
+                  sidebarCollapsed
+                  onToggleSidebar={() => setSidebarCollapsed(false)}
+                  className="gap-1"
+                  toggleTestId="cloud-todo-expand-sidebar"
+                />
+              </div>
+            )}
+            {!selectedProject && projects.length > 0 && localProjectsError ? (
+              <div
+                data-testid="local-project-spaces-error"
+                className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-destructive/5 px-4 py-2 text-sm text-destructive"
+              >
+                <span>本地项目空间加载失败：{localProjectsError}</span>
+                <button
+                  type="button"
+                  data-testid="local-project-spaces-retry"
+                  onClick={retryLocalProjects}
+                  className="h-7 shrink-0 rounded-md border border-destructive/30 px-2 text-xs font-medium hover:bg-destructive/10"
+                >
+                  {t('common.retry', '重试')}
+                </button>
+              </div>
+            ) : null}
+            {issueComposerOpen ? (
+              <IssueComposer
+                key={`${issueComposerBoardKey}:${issueComposerStatus}:${issueComposerInitialContent}`}
+                projects={projects}
+                initialBoardKey={issueComposerBoardKey}
+                initialStartExecution={isProcessingStatus(issueComposerStatus)}
+                initialContent={issueComposerInitialContent}
+                localProjects={localProjectOptions}
+                projectMembers={collaborationProjectMembers}
+                initialLocalProjectId={selectedLocalProject?.id ?? null}
+                presentation={issueComposerPresentation}
+                busy={issueComposerBusy}
+                error={issueComposerError}
+                onCancel={() => setIssueComposerOpen(false)}
+                onCreate={createIssueFromComposer}
+              />
+            ) : !selectedProject && localProjectsError ? (
+              <div
+                data-testid="local-project-spaces-error"
+                className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-sm text-destructive"
+              >
+                <span>本地项目空间加载失败：{localProjectsError}</span>
+                <button
+                  type="button"
+                  data-testid="local-project-spaces-retry"
+                  onClick={retryLocalProjects}
+                  className="h-8 rounded-lg border border-destructive/30 px-3 text-sm font-medium hover:bg-destructive/10"
+                >
+                  {t('common.retry', '重试')}
+                </button>
+              </div>
+            ) : (projectSpaceApis.local ? localProjectsLoading : cloudWorkspace.state.loading) ? (
+              <div className="flex flex-1 items-center justify-center text-sm text-text-muted">
+                正在加载项目…
+              </div>
+            ) : !selectedProject ? (
+              <div
+                data-testid="cloud-project-unavailable"
+                className="flex flex-1 items-center justify-center text-sm text-text-muted"
+              >
+                未找到要打开的项目
+              </div>
+            ) : (
+              <CollaborationProjectViewShell
+                project={selectedProjectForViewAccess ?? selectedProject}
+                view={projectView}
+                labels={{
+                  board: t('todo.board_view', '看板'),
+                  table: t('todo.issue_table', '表格'),
+                  files: t('todo.files_title', '文件'),
+                  manage: t('todo.project_settings', '项目设置'),
+                }}
+                testIds={{
+                  board: 'cloud-project-board-view',
+                  table: 'cloud-project-table-view',
+                  files: 'cloud-project-files-view',
+                  manage: 'cloud-project-manage-view',
+                }}
+                enabledStandardViews={isMyTasksBoard ? ['board'] : undefined}
+                compactSwitcherIcon={<ChevronDown className="h-3 w-3" />}
+                onViewChange={view => setProjectView(view as ProjectView)}
+                assistantAction={{
+                  icon: <Bot className="h-3.5 w-3.5" />,
+                  label: t('workbench.project_chat'),
+                  onClick: openProjectAssistant,
+                  renderTooltip: (children, label) => (
+                    <Tooltip label={label} side="bottom" align="end">
+                      {children}
+                    </Tooltip>
+                  ),
+                }}
+                assistantOpen={projectAssistantOpen}
+                dragRegion={
+                  !embedded ? (
+                    <MacOSTitleBarDragRegion
+                      className={cn(
+                        'absolute right-0 top-0 z-0 h-full',
+                        sidebarCollapsed ? 'left-12' : 'left-0'
+                      )}
+                    />
+                  ) : null
+                }
+                embedded={embedded}
+                hasCreateAction={canCreateBoardTask}
+                renderRightActions={({ actionRefs, level, showLabels }) => (
+                  <>
+                    {projectView === 'board' && level < 2 ? (
+                      <>
                         <Tooltip
                           label={
                             boardParent || isMyTasksBoard
-                              ? t('todo.new_task', '新建任务')
-                              : t('todo.new_issue', '新建 Issue')
+                              ? t('todo.search_tasks', '搜索任务')
+                              : t('todo.search_issues', '搜索 Issue')
                           }
                           side="bottom"
                           align="end"
                         >
                           <button
-                            ref={actionRefs.add}
+                            ref={actionRefs.search}
                             type="button"
-                            data-testid="cloud-todo-add"
+                            data-testid="cloud-project-task-search-toggle"
                             aria-label={
+                              boardParent || isMyTasksBoard
+                                ? t('todo.search_tasks', '搜索任务')
+                                : t('todo.search_issues', '搜索 Issue')
+                            }
+                            onClick={() => setProjectSearchOpen(current => !current)}
+                            className="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-background px-2.5 text-xs text-text-secondary transition hover:bg-muted"
+                          >
+                            <Search className="h-3.5 w-3.5" />
+                            {showLabels
+                              ? boardParent || isMyTasksBoard
+                                ? t('todo.search_tasks', '搜索任务')
+                                : t('todo.search_issues', '搜索 Issue')
+                              : null}
+                          </button>
+                        </Tooltip>
+                        {canCreateBoardTask ? (
+                          <Tooltip
+                            label={
                               boardParent || isMyTasksBoard
                                 ? t('todo.new_task', '新建任务')
                                 : t('todo.new_issue', '新建 Issue')
                             }
-                            onClick={() =>
-                              boardParent ? openTodoCreation(boardParent) : openIssueCreation()
-                            }
-                            className="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-text-primary px-3 text-sm font-medium text-background transition hover:opacity-90"
+                            side="bottom"
+                            align="end"
                           >
-                            <Plus className="h-3.5 w-3.5" />
-                            {showLabels
-                              ? boardParent || isMyTasksBoard
-                                ? t('todo.new_task', '新建任务')
-                                : t('todo.new_issue', '新建 Issue')
-                              : null}
-                          </button>
-                        </Tooltip>
-                      ) : null}
-                    </>
-                  ) : null}
-                  {level >= 2 && (!projectAssistantOpen || projectView === 'board') ? (
-                    <ActionMenu
-                      ariaLabel={t('workbench.more', '更多')}
-                      testId="cloud-project-header-more"
-                      icon={Ellipsis}
-                      placement="bottom-end"
-                      triggerClassName="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-background text-text-secondary transition hover:bg-muted hover:text-text-primary"
-                      items={[
-                        ...(!projectAssistantOpen
+                            <button
+                              ref={actionRefs.add}
+                              type="button"
+                              data-testid="cloud-todo-add"
+                              aria-label={
+                                boardParent || isMyTasksBoard
+                                  ? t('todo.new_task', '新建任务')
+                                  : t('todo.new_issue', '新建 Issue')
+                              }
+                              onClick={() =>
+                                boardParent ? openTodoCreation(boardParent) : openIssueCreation()
+                              }
+                              className="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-text-primary px-3 text-sm font-medium text-background transition hover:opacity-90"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              {showLabels
+                                ? boardParent || isMyTasksBoard
+                                  ? t('todo.new_task', '新建任务')
+                                  : t('todo.new_issue', '新建 Issue')
+                                : null}
+                            </button>
+                          </Tooltip>
+                        ) : null}
+                      </>
+                    ) : null}
+                    {level >= 2 && (!projectAssistantOpen || projectView === 'board') ? (
+                      <ActionMenu
+                        ariaLabel={t('workbench.more', '更多')}
+                        testId="cloud-project-header-more"
+                        icon={Ellipsis}
+                        placement="bottom-end"
+                        triggerClassName="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-background text-text-secondary transition hover:bg-muted hover:text-text-primary"
+                        items={[
+                          ...(!projectAssistantOpen
+                            ? [
+                                {
+                                  label: t('workbench.project_chat'),
+                                  icon: Bot,
+                                  testId: 'cloud-project-header-more-ask-ai',
+                                  onSelect: openProjectAssistant,
+                                },
+                              ]
+                            : []),
+                          ...(projectView === 'board'
+                            ? [
+                                {
+                                  label:
+                                    boardParent || isMyTasksBoard
+                                      ? t('todo.search_tasks', '搜索任务')
+                                      : t('todo.search_issues', '搜索 Issue'),
+                                  icon: Search,
+                                  testId: 'cloud-project-header-more-search',
+                                  onSelect: () => setProjectSearchOpen(true),
+                                },
+                              ]
+                            : []),
+                        ]}
+                      />
+                    ) : null}
+                    {projectView === 'board' && level >= 2 && canCreateBoardTask ? (
+                      <Tooltip
+                        label={
+                          boardParent || isMyTasksBoard
+                            ? t('todo.new_task', '新建任务')
+                            : t('todo.new_issue', '新建 Issue')
+                        }
+                        side="bottom"
+                        align="end"
+                      >
+                        <button
+                          ref={actionRefs.add}
+                          type="button"
+                          data-testid="cloud-todo-add"
+                          aria-label={
+                            boardParent || isMyTasksBoard
+                              ? t('todo.new_task', '新建任务')
+                              : t('todo.new_issue', '新建 Issue')
+                          }
+                          onClick={() =>
+                            boardParent ? openTodoCreation(boardParent) : openIssueCreation()
+                          }
+                          className="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 w-8 items-center justify-center rounded-lg bg-text-primary text-background transition hover:opacity-90"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </Tooltip>
+                    ) : null}
+                  </>
+                )}
+                searchPanel={
+                  projectView === 'board' && projectSearchOpen ? (
+                    <TaskSearchPanel
+                      items={boardItems}
+                      members={
+                        selectedProjectKey
+                          ? (collaborationProjectMembers[selectedProjectKey] ?? [])
+                          : []
+                      }
+                      query={projectSearchQuery}
+                      filters={projectSearchFilters}
+                      tags={availableTags}
+                      onQueryChange={setProjectSearchQuery}
+                      onFiltersChange={setProjectSearchFilters}
+                      onSelect={item => {
+                        openBoardItem(item)
+                        setProjectSearchOpen(false)
+                      }}
+                    />
+                  ) : null
+                }
+                sidebarCollapsed={sidebarCollapsed}
+                title={
+                  embedded && embeddedTitle === 'workspace'
+                    ? t('workbench.workspace_tab_board', '协作 (Beta)')
+                    : selectedProject.name
+                }
+                titleIcon={
+                  embedded ? (
+                    <Grid3X3 className="h-4 w-4 shrink-0 text-text-muted" />
+                  ) : selectedProject.location === 'local' ? (
+                    <HardDrive className="h-4 w-4 shrink-0 text-text-muted" />
+                  ) : (
+                    <Cloud className="h-4 w-4 shrink-0 text-text-muted" />
+                  )
+                }
+                slots={{
+                  table:
+                    isAITableProject && aitableApi ? (
+                      <AITableView api={aitableApi} project={selectedProject} />
+                    ) : (
+                      <ProjectIssueTable
+                        issues={selectedProjectBoardItems}
+                        assignmentsByIssueId={issueTableAssignmentsByIssue}
+                        emptyLabel={t('todo.issue_table_empty', '暂无 Issue')}
+                        issueLabel={t('todo.issue_column', 'Issue')}
+                        statusLabel={t('todo.status', '状态')}
+                        assignmentsLabel={t('todo.assignments', '分配')}
+                        startAtLabel={t('todo.start_date', '开始时间')}
+                        dueAtLabel={t('todo.end_date', '结束时间')}
+                        executionLabel={t('todo.execution_status', '执行状态')}
+                        updatedLabel={t('todo.updated_at', '更新时间')}
+                        projectKey={selectedProject.project_key}
+                        searchPlaceholder={t('todo.search_issues', '搜索 Issue')}
+                        createLabel={t('todo.new_issue', '新建 Issue')}
+                        statusName={status =>
+                          nativeStatuses.find(candidate => candidate.id === status)?.name ?? status
+                        }
+                        onCreate={() => openTodoCreation(null, nativeStatuses[0]?.id ?? 'inbox')}
+                        onOpen={item => {
+                          if (item.can_view_detail !== false) {
+                            setSelectedItem(item as LocatedLoopItem)
+                          }
+                        }}
+                      />
+                    ),
+                  files: (
+                    selectedProject.location === 'cloud' ? cloudWorkspaceApi : selectedProjectApi
+                  ) ? (
+                    selectedProject.location === 'cloud' ? (
+                      <CloudFilesView api={cloudWorkspaceApi!} project={selectedProject} />
+                    ) : (
+                      <LocalFilesView api={selectedProjectApi!} project={selectedProject} />
+                    )
+                  ) : null,
+                  manage: (
+                    selectedProject.location === 'cloud' ? cloudWorkspaceApi : selectedProjectApi
+                  ) ? (
+                    <ProjectSettingsShell
+                      ariaLabel={t('todo.project_settings', '项目设置')}
+                      selectedSectionId={projectSettingsSectionId}
+                      onSectionChange={setProjectSettingsSectionId}
+                      sections={[
+                        {
+                          id: 'project',
+                          label: t('todo.basic_information', '基本信息'),
+                          testId: 'cloud-project-settings-project',
+                          content:
+                            selectedProject.location === 'cloud' ? (
+                              <CloudProjectManageView
+                                api={cloudWorkspaceApi!}
+                                aitableApi={aitableApi}
+                                dwsApi={services.dwsApi}
+                                project={selectedProject}
+                                boardCardDisplay={boardCardDisplay}
+                                section="overview"
+                                onProjectUpdated={updated =>
+                                  replaceProject(selectedProject, updated)
+                                }
+                              />
+                            ) : (
+                              <CloudProjectManageView
+                                api={localProjectManageApi!}
+                                aitableApi={aitableApi}
+                                dwsApi={services.dwsApi}
+                                project={selectedProject}
+                                boardCardDisplay={boardCardDisplay}
+                                section="overview"
+                                onProjectUpdated={updated =>
+                                  replaceProject(selectedProject, updated)
+                                }
+                              />
+                            ),
+                        },
+                        ...createProjectAiTeamSections({
+                          translate: (key, fallback, options) =>
+                            fallback === undefined ? t(key, options) : t(key, fallback, options),
+                          membersContent: (
+                            <CollaborationSettings
+                              api={
+                                selectedProject.location === 'cloud'
+                                  ? cloudWorkspaceApi!
+                                  : localProjectManageApi!
+                              }
+                              embedded
+                              project={selectedProject}
+                              quickAddRequest={activeAssigneeQuickAddRequest ?? undefined}
+                              onQuickAddRequestConsumed={consumeAssigneeQuickAddRequest}
+                              section="members"
+                              onChange={updated =>
+                                replaceProject(selectedProject, updated as CloudProject)
+                              }
+                              onError={() =>
+                                setBoardError(
+                                  t('todo.project_members_save_failed', '项目成员保存失败')
+                                )
+                              }
+                              translate={(key, fallback, options) =>
+                                fallback === undefined ? t(key, options) : t(key, fallback, options)
+                              }
+                            />
+                          ),
+                          agentsContent: (
+                            <CollaborationSettings
+                              agentConfigurationHost={projectAgentConfigurationHost}
+                              api={
+                                selectedProject.location === 'cloud'
+                                  ? cloudWorkspaceApi!
+                                  : localProjectManageApi!
+                              }
+                              embedded
+                              project={selectedProject}
+                              quickAddRequest={activeAssigneeQuickAddRequest ?? undefined}
+                              onQuickAddRequestConsumed={consumeAssigneeQuickAddRequest}
+                              section="agents"
+                              onChange={updated =>
+                                replaceProject(selectedProject, updated as CloudProject)
+                              }
+                              onError={() =>
+                                setBoardError(
+                                  t('todo.project_agents_save_failed', '项目智能体保存失败')
+                                )
+                              }
+                              onAgentsChange={() => {
+                                if (selectedProject.location === 'cloud') {
+                                  void cloudWorkspace.commands.refreshProjectAgents(
+                                    String(selectedProject.id)
+                                  )
+                                  return
+                                }
+                                setBoardRefreshNonce(value => value + 1)
+                              }}
+                              translate={(key, fallback, options) =>
+                                fallback === undefined ? t(key, options) : t(key, fallback, options)
+                              }
+                            />
+                          ),
+                          groupsContent: (
+                            selectedProject.location === 'cloud'
+                              ? cloudWorkspaceApi?.projects.listCollaborationGroups
+                              : localProjectManageApi?.projects.listCollaborationGroups
+                          ) ? (
+                            <ProjectCollaborationGroups
+                              key={selectedProject.id}
+                              api={
+                                selectedProject.location === 'cloud'
+                                  ? cloudWorkspaceApi!
+                                  : localProjectManageApi!
+                              }
+                              projectId={String(selectedProject.id)}
+                              workspaceId={
+                                selectedProject.workspace_id
+                                  ? String(selectedProject.workspace_id)
+                                  : null
+                              }
+                              locale={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
+                              currentUserId={Number(user.id)}
+                              members={collaborationProjectMembers[selectedProjectKey ?? ''] ?? []}
+                              agents={selectedProjectAgents.map(agent => ({
+                                id: String(agent.id),
+                                name: agent.name,
+                                agent_id: String(agent.id),
+                                ...(agent.wegentTeamId == null
+                                  ? {}
+                                  : { team_id: agent.wegentTeamId }),
+                              }))}
+                              canManage={['Owner', 'Maintainer'].includes(
+                                selectedProject.access_role ?? 'Owner'
+                              )}
+                              location={selectedProject.location}
+                              agentConfiguration={projectAgentConfigurationHost}
+                              agentResourceContext={{
+                                name: selectedProject.name,
+                                namespace: 'default',
+                              }}
+                            />
+                          ) : (
+                            <div
+                              className="rounded-xl border border-border bg-surface-subtle px-5 py-4 text-sm text-text-muted"
+                              data-testid="cloud-project-groups-unavailable"
+                            >
+                              {t(
+                                'todo.collaboration_groups_unavailable',
+                                '协作小组服务当前不可用。'
+                              )}
+                            </div>
+                          ),
+                          testIdPrefix: 'cloud-project-settings',
+                        }),
+                        {
+                          id: 'environments',
+                          label: t('todo.project_execution_environments', '执行环境'),
+                          testId: 'cloud-project-settings-environments',
+                          content: (
+                            <ProjectExecutionEnvironments
+                              api={
+                                selectedProject.location === 'cloud'
+                                  ? cloudWorkspaceApi!
+                                  : localProjectManageApi!
+                              }
+                              onProjectChange={updated =>
+                                replaceProject(selectedProject, updated as CloudProject)
+                              }
+                              project={selectedProject}
+                              translate={(key, fallback, options) =>
+                                fallback === undefined ? t(key, options) : t(key, fallback, options)
+                              }
+                            />
+                          ),
+                        },
+                        ...(selectedProject.location === 'cloud' &&
+                        selectedProject.task_provider === 'local'
                           ? [
                               {
-                                label: t('workbench.project_chat'),
-                                icon: Bot,
-                                testId: 'cloud-project-header-more-ask-ai',
-                                onSelect: openProjectAssistant,
+                                id: 'human-processing',
+                                label: t('todo.human_processing_settings'),
+                                testId: 'cloud-project-settings-human-processing',
+                                content: (
+                                  <ProjectHumanProcessing
+                                    translate={(key, fallback, options) =>
+                                      fallback === undefined
+                                        ? t(key, options)
+                                        : t(key, fallback, options)
+                                    }
+                                  />
+                                ),
                               },
                             ]
                           : []),
-                        ...(projectView === 'board'
+                        ...(selectedProjectAutomationSupported &&
+                        (selectedProject.location === 'cloud'
+                          ? Boolean(cloudWorkspaceApi?.automations)
+                          : Boolean(localProjectManageApi?.automations))
                           ? [
                               {
-                                label:
-                                  boardParent || isMyTasksBoard
-                                    ? t('todo.search_tasks', '搜索任务')
-                                    : t('todo.search_issues', '搜索 Issue'),
-                                icon: Search,
-                                testId: 'cloud-project-header-more-search',
-                                onSelect: () => setProjectSearchOpen(true),
+                                id: 'automatic-processing',
+                                label: t('todo.automatic_processing', '自动处理'),
+                                testId: 'cloud-project-settings-automatic-processing',
+                                content: (
+                                  <ProjectAutomaticProcessing
+                                    api={
+                                      selectedProject.location === 'cloud'
+                                        ? cloudWorkspaceApi!
+                                        : localProjectManageApi!
+                                    }
+                                    project={selectedProject}
+                                    members={
+                                      collaborationProjectMembers[selectedProjectKey ?? ''] ?? []
+                                    }
+                                    agents={selectedProjectAgents.map(agent => ({
+                                      id: String(agent.id),
+                                      name: agent.name,
+                                      agent_id: String(agent.id),
+                                      ...(agent.wegentTeamId == null
+                                        ? {}
+                                        : { team_id: agent.wegentTeamId }),
+                                    }))}
+                                    locale={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
+                                    translate={(key, fallback, options) =>
+                                      fallback === undefined
+                                        ? t(key, options)
+                                        : t(key, fallback, options)
+                                    }
+                                  />
+                                ),
                               },
                             ]
                           : []),
                       ]}
                     />
-                  ) : null}
-                  {projectView === 'board' && level >= 2 && canCreateBoardTask ? (
-                    <Tooltip
-                      label={
-                        boardParent || isMyTasksBoard
-                          ? t('todo.new_task', '新建任务')
-                          : t('todo.new_issue', '新建 Issue')
-                      }
-                      side="bottom"
-                      align="end"
-                    >
-                      <button
-                        ref={actionRefs.add}
-                        type="button"
-                        data-testid="cloud-todo-add"
-                        aria-label={
-                          boardParent || isMyTasksBoard
-                            ? t('todo.new_task', '新建任务')
-                            : t('todo.new_issue', '新建 Issue')
-                        }
-                        onClick={() =>
-                          boardParent ? openTodoCreation(boardParent) : openIssueCreation()
-                        }
-                        className="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 w-8 items-center justify-center rounded-lg bg-text-primary text-background transition hover:opacity-90"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                      </button>
-                    </Tooltip>
-                  ) : null}
-                </>
-              )}
-              searchPanel={
-                projectView === 'board' && projectSearchOpen ? (
-                  <TaskSearchPanel
-                    items={boardItems}
-                    members={
-                      selectedProjectKey
-                        ? (collaborationProjectMembers[selectedProjectKey] ?? [])
-                        : []
-                    }
-                    query={projectSearchQuery}
-                    filters={projectSearchFilters}
-                    tags={availableTags}
-                    onQueryChange={setProjectSearchQuery}
-                    onFiltersChange={setProjectSearchFilters}
-                    onSelect={item => {
-                      if (item.can_view_detail === false) return
-                      setSelectedItem(item)
-                      setProjectSearchOpen(false)
-                    }}
-                  />
-                ) : null
-              }
-              sidebarCollapsed={sidebarCollapsed}
-              title={embedded ? t('workbench.workspace_tab_board', '协作') : selectedProject.name}
-              titleIcon={
-                embedded ? (
-                  <Grid3X3 className="h-4 w-4 shrink-0 text-text-muted" />
-                ) : selectedProject.location === 'local' ? (
-                  <HardDrive className="h-4 w-4 shrink-0 text-text-muted" />
-                ) : (
-                  <Cloud className="h-4 w-4 shrink-0 text-text-muted" />
-                )
-              }
-              slots={{
-                files: (
-                  selectedProject.location === 'cloud' ? cloudWorkspaceApi : selectedProjectApi
-                ) ? (
-                  selectedProject.location === 'cloud' ? (
-                    <CloudFilesView api={cloudWorkspaceApi!} project={selectedProject} />
-                  ) : (
-                    <LocalFilesView api={selectedProjectApi!} project={selectedProject} />
-                  )
-                ) : null,
-                automation:
-                  selectedProjectAutomationSupported &&
-                  (selectedProject.location === 'cloud' ? cloudWorkspaceApi : selectedProjectApi) &&
-                  selectedProjectServices ? (
-                    <ProjectAutomationView
-                      key={selectedProject.id}
-                      api={selectedProject.location === 'local' ? selectedProjectApi : undefined}
-                      workspaceApi={
-                        selectedProject.location === 'cloud' ? cloudWorkspaceApi : undefined
-                      }
-                      projectChatAgentApi={selectedProjectAgentApi}
-                      projectAutomationApi={
-                        selectedProject.location === 'local'
-                          ? selectedProjectServices?.projectAutomationApi
-                          : undefined
-                      }
-                      projectIncomingHookApi={
-                        selectedProject.location === 'local'
-                          ? selectedProjectServices?.projectIncomingHookApi
-                          : undefined
-                      }
-                      runtimeProfileApi={selectedProjectServices?.runtimeProfileApi}
-                      executionApi={automationExecutionApi}
-                      deviceApi={selectedProjectServices.deviceApi}
-                      modelApi={services.modelApi}
-                      teamApi={selectedProjectServices?.teamApi}
-                      pluginApi={selectedProjectServices?.pluginApi}
-                      localProjects={localProjectOptions}
-                      runtimeWork={runtimeWork}
-                      onCreateLocalCodeProject={onCreateLocalCodeProject}
-                      onGetDeviceHomeDirectory={onGetDeviceHomeDirectory}
-                      onListDeviceDirectories={onListDeviceDirectories}
-                      onCreateDeviceDirectory={onCreateDeviceDirectory}
-                      onCloneGitRepository={onCloneGitRepository}
-                      project={selectedProject}
-                      currentUserId={selectedProject.current_user_id}
-                      projectMembers={
-                        selectedProjectKey
-                          ? (collaborationProjectMembers[selectedProjectKey] ?? [])
-                          : []
-                      }
-                      canManageAgents={['Owner', 'Maintainer'].includes(
-                        selectedProject.access_role ?? 'Owner'
-                      )}
-                      onOpenTask={item => {
-                        setDetailItems(current =>
-                          current.some(existing => existing.id === item.id)
-                            ? current
-                            : [...current, item]
-                        )
-                        setSelectedItem(item)
-                      }}
-                      onProjectUpdated={updated => replaceProject(selectedProject, updated)}
-                    />
                   ) : null,
-                manage: (
-                  selectedProject.location === 'cloud' ? cloudWorkspaceApi : selectedProjectApi
-                ) ? (
-                  selectedProject.location === 'cloud' ? (
-                    <CloudProjectManageView
-                      api={cloudWorkspaceApi!}
-                      aitableApi={aitableApi}
-                      dwsApi={services.dwsApi}
-                      project={selectedProject}
-                      boardCardDisplay={boardCardDisplay}
-                      onProjectUpdated={updated => replaceProject(selectedProject, updated)}
-                    />
-                  ) : (
-                    <LocalProjectManageView
-                      api={selectedProjectApi!}
-                      aitableApi={aitableApi}
-                      dwsApi={services.dwsApi}
-                      project={selectedProject}
-                      boardCardDisplay={boardCardDisplay}
-                      onProjectUpdated={updated => replaceProject(selectedProject, updated)}
-                    />
-                  )
-                ) : null,
-                board: (
-                  <ProjectBoardBody<LocatedLoopItem>
-                    state={boardState}
-                    activeDragItemId={activeDragItemId}
-                    boardError={boardError}
-                    boardItemsLoading={boardItemsLoading}
-                    breadcrumb={boardBreadcrumb}
-                    columns={boardColumns as ProjectBoardColumn[]}
-                    currentParent={boardParent}
-                    currentParentId={boardParentId}
-                    dnd={{ DndContext, DragOverlay, useDroppable }}
-                    dndContextProps={{
-                      sensors: boardSensors,
-                      collisionDetection: boardCollisionDetection,
-                      onDragStart: (event: DragStartEvent) => {
-                        setPinnedBoardPreview(null)
-                        setActiveDragItemId(String(event.active.id))
-                      },
-                      onDragCancel: () => setActiveDragItemId(null),
-                      onDragEnd: finishBoardDrop,
-                    }}
-                    externalGroupLabel={selectedGroupField?.name ?? '记录'}
-                    externalGroupValues={aitableGroupValues}
-                    externalManagedLabel="数据由钉钉托管 · AI 可直接管理"
-                    externalSearchPlaceholder="搜索记录"
-                    focusLabels={{
-                      enter: t('todo.focus_view_description', '展开进行中与待确认列'),
-                      exit: t('todo.exit_focus_view_description', '退出执行阶段专注视图'),
-                      title: t('todo.focus_view', '专注视图'),
-                    }}
-                    getColumnDragHint={column =>
-                      activeDragItemId && nativeGroupBy === 'status'
-                        ? columnDragHints[column.status as CloudLoopItem['status']]
-                        : undefined
-                    }
-                    getColumnEmptyState={column => {
-                      const status = column.status as CloudLoopItem['status']
-                      const hint = (
-                        boardParent || isMyTasksBoard ? taskColumnEmptyHints : issueColumnEmptyHints
-                      )[status]
-                      if (!hint) return undefined
-                      if (status !== 'inbox' && status !== 'pending') return { hint }
-                      const onClick = () => {
-                        if (!boardParent && status === 'pending')
-                          openIssueCreation('pending', '', 'popup')
-                        else setQuickCreateStatus(status)
-                      }
-                      return {
-                        hint,
-                        action: {
-                          label:
-                            status === 'inbox'
-                              ? t(
-                                  boardParent || isMyTasksBoard
-                                    ? 'todo.create_first_task'
-                                    : 'todo.create_first_issue',
-                                  boardParent || isMyTasksBoard
-                                    ? '创建第一个任务'
-                                    : '创建第一个 Issue'
-                                )
-                              : t(
-                                  boardParent || isMyTasksBoard
-                                    ? 'todo.create_task_in_pending'
-                                    : 'todo.create_issue_in_pending',
-                                  boardParent || isMyTasksBoard
-                                    ? '创建到待开始'
-                                    : '创建 Issue 到待开始'
-                                ),
-                          ariaLabel: t(
-                            boardParent || isMyTasksBoard
-                              ? 'todo.new_task_in_column'
-                              : 'todo.new_issue_in_column',
-                            { column: column.label }
-                          ),
-                          onClick,
+                  board: (
+                    <ProjectBoardBody<LocatedLoopItem>
+                      state={boardState}
+                      activeDragItemId={activeDragItemId}
+                      boardError={boardError}
+                      boardItemsLoading={boardItemsLoading}
+                      breadcrumb={boardBreadcrumb}
+                      columns={boardColumns as ProjectBoardColumn[]}
+                      currentParent={boardParent}
+                      currentParentId={boardParentId}
+                      dnd={projectBoardDnd}
+                      dndContextProps={{
+                        sensors: boardSensors,
+                        collisionDetection: projectBoardCollisionDetection,
+                        onDragStart: (event: DragStartEvent) => {
+                          setActiveDragItemId(String(event.active.id))
                         },
+                        onDragCancel: () => setActiveDragItemId(null),
+                        onDragEnd: finishBoardDrop,
+                      }}
+                      externalGroupLabel={selectedGroupField?.name ?? '记录'}
+                      externalGroupValues={aitableGroupValues}
+                      externalManagedLabel="数据由钉钉托管 · AI 可直接管理"
+                      externalSearchPlaceholder="搜索记录"
+                      focusLabels={{
+                        enter: t('todo.focus_view_description', '展开进行中与待确认列'),
+                        exit: t('todo.exit_focus_view_description', '退出执行阶段专注视图'),
+                        title: t('todo.focus_view', '专注视图'),
+                      }}
+                      getColumnDragHint={column =>
+                        activeDragItemId && nativeGroupBy === 'status'
+                          ? columnDragHints[column.status as CloudLoopItem['status']]
+                          : undefined
                       }
-                    }}
-                    getColumnItems={(column, state) => {
-                      const standardItems = isAITableProject
-                        ? boardItems
-                        : standardBoardController.getColumnItems(column, state)
-                      return standardItems.filter(
-                        item =>
-                          (isAITableProject
-                            ? item.parent_id === boardParentId &&
-                              (!column.groupValue ||
-                                (column.groupValue === '未设置'
-                                  ? !aitableCellLabels(item.source_cells?.[aitableGroupFieldId])
-                                      .length
-                                  : aitableCellLabels(
-                                      item.source_cells?.[aitableGroupFieldId]
-                                    ).includes(column.groupValue)))
-                            : true) &&
-                          (!isMyTasksBoard ||
-                            activeLocalProjectFilter === 'all' ||
-                            !selectedLocalProject ||
-                            localProjectIdForItem(item) === selectedLocalProject.id ||
-                            (item.status === 'inbox' && localProjectIdForItem(item) === null)) &&
-                          (!state.externalGroupFilter ||
-                            column.groupValue === state.externalGroupFilter) &&
-                          (!state.externalQuery.trim() ||
-                            `${item.title} ${item.description ?? ''}`
-                              .toLowerCase()
-                              .includes(state.externalQuery.trim().toLowerCase()))
-                      )
-                    }}
-                    getItemKey={item => item.id}
-                    groupFields={
-                      nativeBoardGroupFields as Array<{ id: ProjectBoardGroupBy; name: string }>
-                    }
-                    isExternalBoard={isAITableProject}
-                    isMyTasksBoard={isMyTasksBoard}
-                    layerCount={boardLayerCount}
-                    localProjectFilter={
-                      isMyTasksBoard
-                        ? {
-                            activeId: activeLocalProjectFilter,
-                            allLabel: t('todo.all_local_projects', '全部项目'),
-                            ariaLabel: t('todo.local_project_filter', '本地项目'),
-                            label: t('todo.project_with_name', '项目：{{project}}', {
-                              project: '{{project}}',
-                            }),
-                            options: localProjectOptions,
-                            selectedName:
-                              activeLocalProjectFilter === 'all'
-                                ? t('todo.all_local_projects', '全部项目')
-                                : (selectedLocalProject?.name ??
-                                  t('todo.select_local_project', '选择项目')),
-                            onChange: setLocalProjectFilter,
-                          }
-                        : undefined
-                    }
-                    onBreadcrumbSelect={setBoardParentId}
-                    onSaveGlobalGroupBy={saveGlobalGroupBy}
-                    renderAddIcon={() => <Plus className="h-5 w-5" />}
-                    renderChevronDown={className => <ChevronDown className={className} />}
-                    renderChevronRight={className => <ChevronRight className={className} />}
-                    renderColumnFooter={(column, _items, state) => {
-                      const status = column.status as CloudLoopItem['status']
-                      return canCreateBoardTask &&
-                        !isAITableProject &&
-                        state.groupBy === 'status' &&
-                        status === 'inbox' &&
-                        state.quickCreateStatus === status ? (
-                        <BoardQuickCreate
-                          key={`${selectedProjectKey}:${boardParentId ?? 'root'}:${column.key}`}
-                          columnKey={column.key}
-                          columnLabel={column.label}
-                          localProjects={isMyTasksBoard ? localProjectOptions : undefined}
-                          localProjectId={selectedLocalProject?.id}
-                          onLocalProjectChange={
-                            isMyTasksBoard ? id => setLocalProjectFilter(String(id)) : undefined
-                          }
-                          onCancel={() => setQuickCreateStatus(null)}
-                          onCreate={title => createTodoInBoardColumn(status, title)}
-                          onOpenFull={title =>
-                            boardParent
-                              ? openTodoCreation(boardParent, status, title)
-                              : openIssueCreation(status, title, 'popup')
-                          }
-                        />
-                      ) : null
-                    }}
-                    renderColumnHeaderActions={(column, columnItems, state) => {
-                      const status = column.status as CloudLoopItem['status']
-                      const open = () =>
-                        !boardParent && status === 'pending'
-                          ? openIssueCreation('pending', '', 'popup')
-                          : setQuickCreateStatus(status)
-                      return (
-                        <>
-                          {isMyTasksBoard &&
-                          state.groupBy === 'status' &&
-                          status === 'completed' &&
-                          columnItems.length > 0 &&
-                          onArchiveRuntimeTasks ? (
-                            <Tooltip
-                              label={t('todo.archive_completed_tasks', '批量归档已完成任务')}
-                              side="bottom"
-                              align="end"
-                            >
-                              <button
-                                type="button"
-                                data-testid="cloud-my-tasks-archive-completed"
-                                onClick={() => setRuntimeBatchArchiveItems([...columnItems])}
-                                className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 group-hover:opacity-100"
-                                aria-label={t('todo.archive_completed_tasks', '批量归档已完成任务')}
-                              >
-                                <Archive className="h-3.5 w-3.5" />
-                              </button>
-                            </Tooltip>
-                          ) : null}
-                          {canCreateBoardTask &&
+                      getColumnEmptyState={column => {
+                        const status = column.status as CloudLoopItem['status']
+                        const hint = (
+                          boardParent || isMyTasksBoard
+                            ? taskColumnEmptyHints
+                            : issueColumnEmptyHints
+                        )[status]
+                        if (!hint) return undefined
+                        const isTaskBoard = Boolean(boardParent) || isMyTasksBoard
+                        if (status !== 'inbox' && (status !== 'pending' || !isTaskBoard))
+                          return { hint }
+                        return {
+                          hint,
+                          action: {
+                            label:
+                              status === 'inbox'
+                                ? t(
+                                    isTaskBoard
+                                      ? 'todo.create_first_task'
+                                      : 'todo.create_first_issue',
+                                    isTaskBoard ? '创建第一个任务' : '创建第一个 Issue'
+                                  )
+                                : t('todo.create_task_in_pending', '创建到待开始'),
+                            ariaLabel: t(
+                              isTaskBoard ? 'todo.new_task_in_column' : 'todo.new_issue_in_column',
+                              { column: column.label }
+                            ),
+                            onClick: () => setQuickCreateStatus(status),
+                          },
+                        }
+                      }}
+                      getColumnItems={(column, state) => {
+                        const standardItems = isAITableProject
+                          ? boardItems
+                          : standardBoardController.getColumnItems(column, state)
+                        return standardItems.filter(
+                          item =>
+                            (isAITableProject
+                              ? item.parent_id === boardParentId &&
+                                (!column.groupValue ||
+                                  (column.groupValue === '未设置'
+                                    ? !aitableCellLabels(item.source_cells?.[aitableGroupFieldId])
+                                        .length
+                                    : aitableCellLabels(
+                                        item.source_cells?.[aitableGroupFieldId]
+                                      ).includes(column.groupValue)))
+                              : true) &&
+                            (!isMyTasksBoard ||
+                              activeLocalProjectFilter === 'all' ||
+                              !selectedLocalProject ||
+                              localProjectIdForItem(item) === selectedLocalProject.id ||
+                              (item.status === 'inbox' && localProjectIdForItem(item) === null)) &&
+                            (!state.externalGroupFilter ||
+                              column.groupValue === state.externalGroupFilter) &&
+                            (!state.externalQuery.trim() ||
+                              `${item.title} ${item.description ?? ''}`
+                                .toLowerCase()
+                                .includes(state.externalQuery.trim().toLowerCase()))
+                        )
+                      }}
+                      getItemKey={item => item.id}
+                      groupFields={
+                        nativeBoardGroupFields as Array<{ id: ProjectBoardGroupBy; name: string }>
+                      }
+                      isExternalBoard={isAITableProject}
+                      isMyTasksBoard={isMyTasksBoard}
+                      layerCount={boardLayerCount}
+                      localProjectFilter={
+                        isMyTasksBoard
+                          ? {
+                              activeId: activeLocalProjectFilter,
+                              allLabel: t('todo.all_local_projects', '全部项目'),
+                              ariaLabel: t('todo.local_project_filter', '本地项目'),
+                              label: t('todo.project_with_name', '项目：{{project}}', {
+                                project: '{{project}}',
+                              }),
+                              options: localProjectOptions,
+                              selectedName:
+                                activeLocalProjectFilter === 'all'
+                                  ? t('todo.all_local_projects', '全部项目')
+                                  : (selectedLocalProject?.name ??
+                                    t('todo.select_local_project', '选择项目')),
+                              onChange: setLocalProjectFilter,
+                            }
+                          : undefined
+                      }
+                      onBreadcrumbSelect={setBoardParentId}
+                      onSaveGlobalGroupBy={saveGlobalGroupBy}
+                      renderColumnFooter={(column, _items, state) => {
+                        const status = column.status as CloudLoopItem['status']
+                        return canCreateBoardTask &&
                           !isAITableProject &&
                           state.groupBy === 'status' &&
-                          (status === 'inbox' || status === 'pending') ? (
-                            <Tooltip
-                              label={t(
-                                boardParent || isMyTasksBoard
-                                  ? 'todo.new_task_in_column'
-                                  : 'todo.new_issue_in_column',
-                                boardParent || isMyTasksBoard
-                                  ? '在{{column}}中新建任务'
-                                  : '在{{column}}中新建 Issue',
-                                { column: column.label }
-                              )}
-                              side="bottom"
-                              align="end"
-                            >
-                              <button
-                                type="button"
-                                data-testid={`cloud-todo-column-add-${column.key}`}
-                                onClick={open}
-                                className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 group-hover:opacity-100"
-                                aria-label={t(
+                          status === 'inbox' &&
+                          state.quickCreateStatus === status ? (
+                          <BoardQuickCreate
+                            key={`${selectedProjectKey}:${boardParentId ?? 'root'}:${column.key}`}
+                            columnKey={column.key}
+                            columnLabel={column.label}
+                            localProjects={isMyTasksBoard ? localProjectOptions : undefined}
+                            localProjectId={selectedLocalProject?.id}
+                            onLocalProjectChange={
+                              isMyTasksBoard ? id => setLocalProjectFilter(String(id)) : undefined
+                            }
+                            onCancel={() => setQuickCreateStatus(null)}
+                            onCreate={title => createTodoInBoardColumn(status, title)}
+                            onOpenFull={title =>
+                              boardParent
+                                ? openTodoCreation(boardParent, status, title)
+                                : openIssueCreation(status, title, 'popup')
+                            }
+                          />
+                        ) : null
+                      }}
+                      renderColumnHeaderActions={(column, columnItems, state) => {
+                        const status = column.status as CloudLoopItem['status']
+                        const editableColumnItems = columnItems.filter(canEditProjectSpaceIssue)
+                        const open = () =>
+                          !boardParent && status === 'pending'
+                            ? openIssueCreation('pending', '', 'popup')
+                            : setQuickCreateStatus(status)
+                        return (
+                          <>
+                            {!isMyTasksBoard &&
+                            !isAITableProject &&
+                            state.groupBy === 'status' &&
+                            status === 'in_review' &&
+                            editableColumnItems.length > 0 ? (
+                              <Tooltip
+                                label={t(
+                                  'todo.batch_confirm_review_items',
+                                  '批量确认完成待确认事项'
+                                )}
+                                side="bottom"
+                                align="end"
+                              >
+                                <button
+                                  type="button"
+                                  data-testid="cloud-todo-batch-confirm-review"
+                                  disabled={batchConfirmBusy}
+                                  onClick={() => {
+                                    setBatchConfirmError(null)
+                                    setBatchConfirmRetryItemKeys(new Set())
+                                    setBatchConfirmItems([...editableColumnItems])
+                                  }}
+                                  className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 disabled:opacity-50 group-hover:opacity-100"
+                                  aria-label={t(
+                                    'todo.batch_confirm_review_items',
+                                    '批量确认完成待确认事项'
+                                  )}
+                                >
+                                  <CheckCheck className="h-3.5 w-3.5" />
+                                </button>
+                              </Tooltip>
+                            ) : null}
+                            {isMyTasksBoard &&
+                            state.groupBy === 'status' &&
+                            status === 'completed' &&
+                            columnItems.length > 0 &&
+                            onArchiveRuntimeTasks ? (
+                              <Tooltip
+                                label={t('todo.archive_completed_tasks', '批量归档已完成任务')}
+                                side="bottom"
+                                align="end"
+                              >
+                                <button
+                                  type="button"
+                                  data-testid="cloud-my-tasks-archive-completed"
+                                  onClick={() => setRuntimeBatchArchiveItems([...columnItems])}
+                                  className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 group-hover:opacity-100"
+                                  aria-label={t(
+                                    'todo.archive_completed_tasks',
+                                    '批量归档已完成任务'
+                                  )}
+                                >
+                                  <Archive className="h-3.5 w-3.5" />
+                                </button>
+                              </Tooltip>
+                            ) : null}
+                            {canCreateBoardTask &&
+                            !isAITableProject &&
+                            state.groupBy === 'status' &&
+                            (status === 'inbox' || status === 'pending') ? (
+                              <Tooltip
+                                label={t(
                                   boardParent || isMyTasksBoard
                                     ? 'todo.new_task_in_column'
                                     : 'todo.new_issue_in_column',
+                                  boardParent || isMyTasksBoard
+                                    ? '在{{column}}中新建任务'
+                                    : '在{{column}}中新建 Issue',
                                   { column: column.label }
                                 )}
+                                side="bottom"
+                                align="end"
                               >
-                                <Plus className="h-3.5 w-3.5" />
+                                <button
+                                  type="button"
+                                  data-testid={`cloud-todo-column-add-${column.key}`}
+                                  onClick={open}
+                                  className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 group-hover:opacity-100"
+                                  aria-label={t(
+                                    boardParent || isMyTasksBoard
+                                      ? 'todo.new_task_in_column'
+                                      : 'todo.new_issue_in_column',
+                                    { column: column.label }
+                                  )}
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                </button>
+                              </Tooltip>
+                            ) : null}
+                          </>
+                        )
+                      }}
+                      renderDragOverlay={() =>
+                        activeDragItemId ? (
+                          <ProjectBoardDragOverlay>
+                            <CloudTodoCardContent
+                              item={
+                                activeBoardSourceItems.find(item => item.id === activeDragItemId)!
+                              }
+                              display={boardCardDisplay}
+                              agentNames={agentNameById}
+                            />
+                          </ProjectBoardDragOverlay>
+                        ) : null
+                      }
+                      renderExternalGroupPicker={() => (
+                        <AITableGroupFieldPicker
+                          fields={aitableFields}
+                          value={aitableGroupFieldId}
+                          onChange={id => {
+                            setAitableGroupFieldId(id)
+                            setAitableGroupFilter('')
+                          }}
+                        />
+                      )}
+                      renderGroupPicker={(value, onChange) => (
+                        <AITableGroupFieldPicker
+                          fields={nativeBoardGroupFields}
+                          value={value}
+                          testIdPrefix="cloud-board-group"
+                          searchPlaceholder="搜索分组字段"
+                          onChange={id => onChange(id as NativeBoardGroupBy)}
+                        />
+                      )}
+                      renderBoardSettingsAction={
+                        isMyTasksBoard
+                          ? undefined
+                          : () => (
+                              <button
+                                type="button"
+                                className="h-8 shrink-0 rounded-lg border border-border bg-background px-3 text-xs font-medium text-text-secondary hover:bg-muted hover:text-text-primary"
+                                data-testid="cloud-board-settings"
+                                onClick={() => setBoardSettingsOpen(true)}
+                              >
+                                {t('todo.board_settings', '看板设置')}
                               </button>
-                            </Tooltip>
-                          ) : null}
-                        </>
-                      )
-                    }}
-                    renderDragOverlay={() =>
-                      activeDragItemId ? (
-                        <div className="w-[272px] rotate-1 rounded-xl border border-border bg-background p-3 text-left shadow-lg">
-                          <CloudTodoCardContent
-                            item={
-                              activeBoardSourceItems.find(item => item.id === activeDragItemId)!
+                            )
+                      }
+                      renderItem={(item, column, state) => {
+                        const progressDisplay: BoardCardProgressDisplay =
+                          state.focusExecutionColumns &&
+                          state.groupBy === 'status' &&
+                          (column.status === 'in_progress' || column.status === 'in_review')
+                            ? 'focused'
+                            : 'compact'
+                        return (
+                          <CloudTodoBoardCard
+                            item={item}
+                            unread={isMyTasksBoard && isTaskBoardItemUnread(item)}
+                            taskBindings={
+                              (
+                                selectedProject.location === 'cloud'
+                                  ? cloudWorkspace.state.project?.id === String(selectedProject.id)
+                                  : itemTaskBindingsProjectKey === selectedProjectKey
+                              )
+                                ? (boardTaskBindings[item.id] ?? []).map(binding =>
+                                    withBoardTaskModelSelection(binding, runtimeWork)
+                                  )
+                                : []
                             }
+                            onClick={() => {
+                              openBoardItem(item)
+                            }}
+                            onArchive={() => {
+                              setArchiveError(null)
+                              setArchiveItem(item)
+                            }}
+                            onMarkRead={isMyTasksBoard ? markTaskBoardItemRead : undefined}
+                            onLoadRuntimeGoal={loadBoardTaskRuntimeGoal}
+                            onOpenRuntimeTask={onOpenRuntimeTask}
                             display={boardCardDisplay}
-                            processingStatus={isProcessingStatus(
-                              activeBoardSourceItems.find(item => item.id === activeDragItemId)!
-                                .status
-                            )}
                             agentNames={agentNameById}
-                          />
-                        </div>
-                      ) : null
-                    }
-                    renderExternalGroupPicker={() => (
-                      <AITableGroupFieldPicker
-                        fields={aitableFields}
-                        value={aitableGroupFieldId}
-                        onChange={id => {
-                          setAitableGroupFieldId(id)
-                          setAitableGroupFilter('')
-                        }}
-                      />
-                    )}
-                    renderFocusIcon={focused =>
-                      focused ? (
-                        <Minimize2 className="h-3.5 w-3.5" />
-                      ) : (
-                        <Maximize2 className="h-3.5 w-3.5" />
-                      )
-                    }
-                    renderGroupPicker={(value, onChange) => (
-                      <AITableGroupFieldPicker
-                        fields={nativeBoardGroupFields}
-                        value={value}
-                        testIdPrefix="cloud-board-group"
-                        searchPlaceholder="搜索分组字段"
-                        onChange={id => onChange(id as NativeBoardGroupBy)}
-                      />
-                    )}
-                    renderItem={(item, column, state) => {
-                      const progressDisplay: BoardCardProgressDisplay =
-                        state.focusExecutionColumns &&
-                        state.groupBy === 'status' &&
-                        (column.status === 'in_progress' || column.status === 'in_review')
-                          ? 'focused'
-                          : 'compact'
-                      return (
-                        <CloudTodoBoardCard
-                          item={item}
-                          processingStatus={isProcessingStatus(item.status)}
-                          taskBindings={
-                            (
-                              selectedProject.location === 'cloud'
-                                ? cloudWorkspace.state.project?.id === String(selectedProject.id)
-                                : itemTaskBindingsProjectKey === selectedProjectKey
-                            )
-                              ? (boardTaskBindings[item.id] ?? []).map(binding =>
-                                  withBoardTaskModelSelection(item, binding, runtimeWork)
-                                )
-                              : []
-                          }
-                          onClick={() => {
-                            if (item.can_view_detail !== false) {
-                              setPinnedBoardPreview(null)
-                              setBackgroundTaskItemId(null)
-                              closeTaskPanel()
-                              setSelectedItem(item)
+                            dragDisabled={isAITableProject}
+                            issueDetailOnly={!isMyTasksBoard}
+                            archiveDisabled={isAITableProject}
+                            progressDisplay={progressDisplay}
+                            changeRequestMonitor={changeRequestMonitor}
+                            onContinueChangeRequestRepair={
+                              workbench ? continueChangeRequestRepair : undefined
                             }
-                          }}
-                          onConfigureExecution={() =>
-                            openExecutionConfiguration({ item, continuation: { type: 'save' } })
-                          }
-                          onArchive={() => {
-                            setArchiveError(null)
-                            setArchiveItem(item)
-                          }}
-                          previewPinned={pinnedBoardPreviewItemId === item.id}
-                          onPreviewPinnedChange={pinned =>
-                            setPinnedBoardPreview(
-                              pinned
-                                ? { contextKey: boardPreviewContextKey, itemId: item.id }
-                                : null
-                            )
-                          }
-                          onMarkRead={markItemRead}
-                          onLoadRuntimeGoal={loadBoardTaskRuntimeGoal}
-                          onOpenRuntimeTask={openBoardRuntimeTask}
-                          display={boardCardDisplay}
-                          agentNames={agentNameById}
-                          dragDisabled={isAITableProject}
-                          previewDisabled={
-                            selectedItem !== null ||
-                            activeDragItemId !== null ||
-                            (pinnedBoardPreviewItemId !== null &&
-                              pinnedBoardPreviewItemId !== item.id)
-                          }
-                          archiveDisabled={isAITableProject}
-                          progressDisplay={progressDisplay}
-                          changeRequestMonitor={changeRequestMonitor}
-                          onContinueChangeRequestRepair={
-                            workbench ? continueChangeRequestRepair : undefined
-                          }
-                        />
-                      )
-                    }}
-                    renderItemsFooter={column =>
-                      isExternalGitBoard &&
-                      activeExternalPageCursors[column.status as CloudLoopItem['status']] ? (
-                        <button
-                          type="button"
-                          data-testid={`cloud-todo-column-load-more-${column.key}`}
-                          disabled={
-                            activeExternalPageLoading[column.status as CloudLoopItem['status']]
-                          }
-                          onClick={() =>
-                            void loadMoreExternalColumn(column.status as CloudLoopItem['status'])
-                          }
-                          className="flex h-8 w-full items-center justify-center rounded-lg border border-border bg-background text-xs font-medium text-text-secondary transition hover:bg-muted hover:text-text-primary disabled:opacity-50"
-                        >
-                          {activeExternalPageLoading[column.status as CloudLoopItem['status']]
-                            ? t('todo.loading_more_issues')
-                            : t('todo.load_more_issues')}
-                        </button>
-                      ) : null
-                    }
-                    renderQuickStart={() =>
-                      quickStartStorageKey ? (
-                        <BoardQuickStartGuide
-                          key={quickStartStorageKey}
-                          storageKey={quickStartStorageKey}
-                          itemKind={isMyTasksBoard ? 'task' : 'issue'}
-                          hasCreatedItem={rootBoardItems.length > 0}
-                          hasAdvancedItem={rootBoardItems.some(item => item.status !== 'inbox')}
-                          detailOpened={quickStartDetailOpened}
-                          onCreateItem={() => openIssueCreation()}
-                          onOpenFirstItem={() => {
-                            if (firstRootBoardItem?.can_view_detail !== false)
-                              setSelectedItem(firstRootBoardItem)
-                          }}
-                        />
-                      ) : null
-                    }
-                    renderSearchIcon={() => <Search className="h-3.5 w-3.5" />}
-                    renderSkeleton={() => <CloudTodoBoardSkeleton />}
-                    renderStatus={() =>
-                      isAITableProject && dingtalkAuthPrompt ? (
-                        <div className="mx-6 mb-2 flex items-center gap-3 rounded-lg border border-border bg-muted px-3 py-2 text-xs text-text-secondary">
-                          <span className="flex-1">{t('todo.dingtalk_board_not_connected')}</span>
+                          />
+                        )
+                      }}
+                      renderItemsFooter={column =>
+                        isExternalGitBoard &&
+                        activeExternalPageCursors[column.status as CloudLoopItem['status']] ? (
                           <button
                             type="button"
-                            data-testid="aitable-board-dws-login"
-                            disabled={dingtalkAuthBusy}
-                            onClick={() => void connectDingTalkBoard()}
-                            className="h-7 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-text-primary transition hover:bg-muted disabled:opacity-50"
+                            data-testid={`cloud-todo-column-load-more-${column.key}`}
+                            disabled={
+                              activeExternalPageLoading[column.status as CloudLoopItem['status']]
+                            }
+                            onClick={() =>
+                              void loadMoreExternalColumn(column.status as CloudLoopItem['status'])
+                            }
+                            className="flex h-8 w-full items-center justify-center rounded-lg border border-border bg-background text-xs font-medium text-text-secondary transition hover:bg-muted hover:text-text-primary disabled:opacity-50"
                           >
-                            {dingtalkAuthBusy
-                              ? t('todo.dingtalk_board_connecting')
-                              : t('todo.dingtalk_board_connect')}
+                            {activeExternalPageLoading[column.status as CloudLoopItem['status']]
+                              ? t('todo.loading_more_issues')
+                              : t('todo.load_more_issues')}
                           </button>
-                        </div>
-                      ) : boardError ? (
-                        <p className="mx-6 mb-2 text-xs text-destructive" role="alert">
-                          {boardError}
-                        </p>
-                      ) : null
-                    }
-                    renderTooltip={(label, child) => <Tooltip label={label}>{child}</Tooltip>}
-                    rootLabel={isMyTasksBoard ? '任务' : isAITableProject ? '父任务' : 'Issue'}
-                    rootUnitLabel={
-                      isMyTasksBoard ? '个任务' : isAITableProject ? '条记录' : '个 Issue'
-                    }
-                    saveGlobalDisabled={
-                      groupScopeBusy ||
-                      !['Owner', 'Maintainer'].includes(selectedProject.access_role ?? 'Owner')
-                    }
-                    saveGlobalLabel="应用到全局"
-                    searchPlaceholder={
-                      boardParent
-                        ? t('todo.search_tasks', '搜索任务')
-                        : t('todo.search_issues', '搜索 Issue')
-                    }
-                    showQuickStart={Boolean(
-                      quickStartStorageKey &&
-                      !boardItemsLoading &&
-                      !isAITableProject &&
-                      !boardParent &&
-                      nativeGroupBy === 'status' &&
-                      !nativeGroupFilter &&
-                      !nativeBoardQuery.trim()
-                    )}
-                    showSaveGlobal={Boolean(
-                      personalGroupKey && localStorage.getItem(personalGroupKey)
-                    )}
-                  />
-                ),
-              }}
-            />
-          )}
-        </main>
-        {pendingAutomationSelection ? (
-          <AutomationSelectionDialog
-            candidates={pendingAutomationSelection.candidates}
-            onCancel={pendingAutomationSelection.onCancel}
-            onConfirm={pendingAutomationSelection.onConfirm}
-          />
-        ) : null}
-        {pendingExecutionConfiguration && pendingExecutionServices ? (
-          <IssueExecutionConfigDialog
-            item={pendingExecutionConfiguration.item}
-            projectChatAgentApi={
-              pendingExecutionServices?.projectChatAgentApi ?? services.projectChatAgentApi
-            }
-            runtimeProfileApi={
-              pendingExecutionServices?.runtimeProfileApi ?? services.runtimeProfileApi
-            }
-            modelApi={services.modelApi}
-            deviceApi={pendingExecutionServices.deviceApi}
-            localProjects={localProjects}
-            onClose={() => setPendingExecutionConfiguration(null)}
-            onConfirm={async result => {
-              const pending = pendingExecutionConfiguration
-              if (pending.continuation.type === 'move') {
-                await performStandardBoardMove(
-                  pending.item,
-                  pending.continuation.column,
-                  pending.continuation.beforeItemId,
-                  pending.continuation.mutation,
-                  result
-                )
-              } else {
-                const updated = await saveExecutionConfiguration(pending.item, result)
-                pending.continuation.afterSave?.(updated)
-              }
-              setPendingExecutionConfiguration(null)
-            }}
-          />
-        ) : null}
-        {selectedItem && backgroundTaskItemId !== selectedItem.id ? (
-          <button
-            type="button"
-            data-testid="cloud-todo-detail-dismiss-layer"
-            aria-label={taskPanelOpen ? '关闭任务对话' : '关闭 Issue 详情'}
-            onClick={closeTopPanel}
-            className="todo-panel-backdrop"
-          />
-        ) : null}
-        {selectedItem && !taskStartingInBackground ? (
-          <div
-            data-testid="cloud-todo-panel-stack"
-            data-conversation-open={taskPanelOpen ? 'true' : 'false'}
-            className={cn('todo-panel-stack', taskPanelOpen && 'has-conversation')}
-          >
-            {taskPanelOpen && backgroundTaskItemId !== selectedItem.id ? (
-              <aside
-                data-testid="cloud-todo-compact-issue"
-                className="task-conversation-issue-context flex min-h-0 flex-col bg-background"
-              >
-                <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
-                  <button
-                    type="button"
-                    data-testid="cloud-todo-compact-issue-back"
-                    onClick={closeTaskPanel}
-                    aria-label="返回 Issue 详情"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-secondary transition hover:bg-muted hover:text-text-primary"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                  </button>
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-secondary">
-                    {selectedItem.id} · Issue 附件
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="cloud-todo-panel-close"
-                    onClick={closeIssuePanelStack}
-                    aria-label="关闭"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-secondary transition hover:bg-muted hover:text-text-primary"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </header>
-                <div className="min-h-0 flex-1 overflow-y-auto py-2">
-                  <IssueResourceSection
-                    icon={<File className="h-3.5 w-3.5" />}
-                    title="文件附件"
-                    count={issueResourceAttachments.length}
-                    empty={issueResourceAttachmentsLoading ? '正在加载…' : '暂无文件附件'}
-                  >
-                    {issueResourceAttachments.map(attachment => (
-                      <button
-                        key={attachment.id}
-                        type="button"
-                        data-testid={`cloud-todo-resource-attachment-${attachment.id}`}
-                        onClick={() =>
-                          void selectedItemApi?.downloadLoopItemAttachment(
-                            attachment.id,
-                            attachment.display_name
-                          )
-                        }
-                        className="task-conversation-resource-row"
-                      >
-                        <File className="h-4 w-4 shrink-0 text-text-muted" />
-                        <span className="min-w-0 flex-1 truncate">{attachment.display_name}</span>
-                        <span className="shrink-0 text-xs text-text-muted">
-                          {formatCompactFileSize(attachment.size_bytes)}
-                        </span>
-                      </button>
-                    ))}
-                  </IssueResourceSection>
-
-                  <IssueResourceSection
-                    icon={<MessageSquare className="h-3.5 w-3.5" />}
-                    title="任务会话"
-                    count={(activeItemTaskBindings[selectedItem.id] ?? []).length}
-                    empty="暂无任务会话"
-                  >
-                    {(activeItemTaskBindings[selectedItem.id] ?? []).map(binding => {
-                      const selected = selectedTaskBinding?.id === binding.id
-                      return (
-                        <button
-                          key={binding.id}
-                          type="button"
-                          data-testid={`cloud-todo-resource-conversation-${binding.id}`}
-                          data-selected={selected ? 'true' : 'false'}
-                          onClick={() => {
-                            openTaskBinding({
-                              ...binding,
-                              work_item_id: selectedItem.id,
-                            })
-                          }}
-                          className={cn(
-                            'task-conversation-resource-row',
-                            selected && 'is-selected'
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              'h-2 w-2 shrink-0 rounded-full',
-                              selected ? 'bg-primary' : 'bg-text-muted/50'
-                            )}
+                        ) : null
+                      }
+                      renderQuickStart={() =>
+                        quickStartStorageKey ? (
+                          <BoardQuickStartGuide
+                            key={quickStartStorageKey}
+                            storageKey={quickStartStorageKey}
+                            itemKind={isMyTasksBoard ? 'task' : 'issue'}
+                            hasCreatedItem={rootBoardItems.length > 0}
+                            hasAdvancedItem={rootBoardItems.some(item => item.status !== 'inbox')}
+                            detailOpened={quickStartDetailOpened}
+                            onCreateItem={() => openIssueCreation()}
+                            onOpenFirstItem={() => {
+                              if (firstRootBoardItem) openBoardItem(firstRootBoardItem)
+                            }}
                           />
-                          <span className="min-w-0 flex-1 truncate">
-                            {binding.task_title || binding.task_id}
-                          </span>
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-muted" />
-                        </button>
-                      )
-                    })}
-                  </IssueResourceSection>
-
-                  <IssueResourceSection
-                    icon={<ListTodo className="h-3.5 w-3.5" />}
-                    title="子 Issue"
-                    count={
-                      detailAllItems.filter(candidate => candidate.parent_id === selectedItem.id)
-                        .length
-                    }
-                    empty="暂无子 Issue"
-                  >
-                    {detailAllItems
-                      .filter(candidate => candidate.parent_id === selectedItem.id)
-                      .map(child => (
+                        ) : null
+                      }
+                      renderSkeleton={() =>
+                        startupActive ? (
+                          <CloudTodoStartupAnimation
+                            label={t('todo.startup_loading', '正在准备项目空间…')}
+                          />
+                        ) : (
+                          <CloudTodoBoardSkeleton />
+                        )
+                      }
+                      renderStatus={() =>
+                        isAITableProject && dingtalkAuthPrompt ? (
+                          <div className="mx-6 mb-2 flex items-center gap-3 rounded-lg border border-border bg-muted px-3 py-2 text-xs text-text-secondary">
+                            <span className="flex-1">{t('todo.dingtalk_board_not_connected')}</span>
+                            <button
+                              type="button"
+                              data-testid="aitable-board-dws-login"
+                              disabled={dingtalkAuthBusy}
+                              onClick={() => void connectDingTalkBoard()}
+                              className="h-7 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-text-primary transition hover:bg-muted disabled:opacity-50"
+                            >
+                              {dingtalkAuthBusy
+                                ? t('todo.dingtalk_board_connecting')
+                                : t('todo.dingtalk_board_connect')}
+                            </button>
+                          </div>
+                        ) : boardError ? (
+                          <p className="mx-6 mb-2 text-xs text-destructive" role="alert">
+                            {boardError}
+                          </p>
+                        ) : null
+                      }
+                      rootLabel={isMyTasksBoard ? '任务' : isAITableProject ? '父任务' : 'Issue'}
+                      rootUnitLabel={
+                        isMyTasksBoard ? '个任务' : isAITableProject ? '条记录' : '个 Issue'
+                      }
+                      saveGlobalDisabled={
+                        groupScopeBusy ||
+                        !['Owner', 'Maintainer'].includes(selectedProject.access_role ?? 'Owner')
+                      }
+                      saveGlobalLabel="应用到全局"
+                      searchPlaceholder={
+                        boardParent
+                          ? t('todo.search_tasks', '搜索任务')
+                          : t('todo.search_issues', '搜索 Issue')
+                      }
+                      showQuickStart={Boolean(
+                        quickStartStorageKey &&
+                        !boardItemsLoading &&
+                        !isAITableProject &&
+                        !boardParent &&
+                        nativeGroupBy === 'status' &&
+                        !nativeGroupFilter &&
+                        !nativeBoardQuery.trim()
+                      )}
+                      showSaveGlobal={Boolean(
+                        personalGroupKey && localStorage.getItem(personalGroupKey)
+                      )}
+                    />
+                  ),
+                }}
+              />
+            )}
+          </main>
+          {pendingAutomationSelection ? (
+            <AutomationSelectionDialog
+              candidates={pendingAutomationSelection.candidates}
+              onCancel={pendingAutomationSelection.onCancel}
+              onConfirm={pendingAutomationSelection.onConfirm}
+            />
+          ) : null}
+          {boardSettingsOpen && selectedProject ? (
+            <ProjectBoardSettingsDialog
+              title={t('todo.board_settings', '看板设置')}
+              closeLabel={t('common.close', '关闭')}
+              onClose={() => setBoardSettingsOpen(false)}
+            >
+              <CloudProjectManageView
+                api={
+                  selectedProject.location === 'cloud' ? cloudWorkspaceApi! : localProjectManageApi!
+                }
+                aitableApi={aitableApi}
+                dwsApi={services.dwsApi}
+                embedded
+                project={selectedProject}
+                boardCardDisplay={boardCardDisplay}
+                section="board"
+                onProjectUpdated={updated => replaceProject(selectedProject, updated)}
+              />
+            </ProjectBoardSettingsDialog>
+          ) : null}
+          {selectedItem && backgroundTaskItemId !== selectedItem.id ? (
+            <button
+              type="button"
+              data-testid="cloud-todo-detail-dismiss-layer"
+              aria-label={taskPanelOpen ? '关闭任务对话' : '关闭 Issue 详情'}
+              onClick={closeTopPanel}
+              className="todo-panel-backdrop"
+            />
+          ) : null}
+          {selectedItem && !taskStartingInBackground ? (
+            <div
+              data-testid="cloud-todo-panel-stack"
+              data-conversation-open={taskPanelOpen ? 'true' : 'false'}
+              className={cn('todo-panel-stack', taskPanelOpen && 'has-conversation')}
+            >
+              {taskPanelOpen && backgroundTaskItemId !== selectedItem.id ? (
+                <aside
+                  data-testid="cloud-todo-compact-issue"
+                  className="task-conversation-issue-context flex min-h-0 flex-col bg-background"
+                >
+                  <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
+                    <button
+                      type="button"
+                      data-testid="cloud-todo-compact-issue-back"
+                      onClick={closeTaskPanel}
+                      aria-label="返回 Issue 详情"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-secondary transition hover:bg-muted hover:text-text-primary"
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                    </button>
+                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-secondary">
+                      {selectedItem.id} · Issue 附件
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="cloud-todo-panel-close"
+                      onClick={closeIssuePanelStack}
+                      aria-label="关闭"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-secondary transition hover:bg-muted hover:text-text-primary"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </header>
+                  <div className="min-h-0 flex-1 overflow-y-auto py-2">
+                    <IssueResourceSection
+                      icon={<File className="h-3.5 w-3.5" />}
+                      title="文件附件"
+                      count={issueResourceAttachments.length}
+                      empty={issueResourceAttachmentsLoading ? '正在加载…' : '暂无文件附件'}
+                    >
+                      {issueResourceAttachments.map(attachment => (
                         <button
-                          key={child.id}
+                          key={attachment.id}
                           type="button"
-                          data-testid={`cloud-todo-resource-child-${child.id}`}
-                          onClick={() => {
-                            closeTaskPanel()
-                            setSelectedItem(child)
-                          }}
+                          data-testid={`cloud-todo-resource-attachment-${attachment.id}`}
+                          onClick={() =>
+                            void selectedItemApi?.downloadLoopItemAttachment(
+                              attachment.id,
+                              attachment.display_name
+                            )
+                          }
                           className="task-conversation-resource-row"
                         >
-                          <span
-                            className={cn(
-                              'h-2 w-2 shrink-0 rounded-full',
-                              columnDotClasses[child.status]
-                            )}
-                          />
-                          <span className="min-w-0 flex-1 truncate">{child.title}</span>
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                          <File className="h-4 w-4 shrink-0 text-text-muted" />
+                          <span className="min-w-0 flex-1 truncate">{attachment.display_name}</span>
+                          <span className="shrink-0 text-xs text-text-muted">
+                            {formatCompactFileSize(attachment.size_bytes)}
+                          </span>
                         </button>
                       ))}
-                  </IssueResourceSection>
-                </div>
-              </aside>
-            ) : null}
-            {backgroundTaskItemId !== selectedItem.id &&
-            selectedItem.can_view_detail !== false &&
-            selectedItem.detail_loaded !== false &&
-            (selectedItemProject?.location === 'cloud' ? cloudWorkspaceApi : selectedItemApi) ? (
-              <TodoEditor
-                key={selectedItem.id}
-                mode="edit"
-                presentation="workspace-panel"
-                selectedTaskId={
-                  selectedTaskBinding?.work_item_id === selectedItem.id
-                    ? selectedTaskBinding.task_id
-                    : null
-                }
-                {...(selectedItemProject?.location === 'cloud'
-                  ? { sharedApi: cloudWorkspaceApi! }
-                  : { api: selectedItemApi! })}
-                projectChatAgentApi={selectedProjectAgentApi}
-                projectAutomationApi={
-                  selectedItemProject?.location === 'local'
-                    ? selectedItemServices?.projectAutomationApi
-                    : undefined
-                }
-                teamApi={services.teamApi}
-                projectChatClient={selectedProjectChatClient}
-                selfManagedExecution={selectedProjectSelfManagedExecution}
-                currentUserId={user.id}
-                localProjects={localProjects}
-                aitableApi={
-                  selectedItemProject?.task_provider === 'dingtalk_aitable'
-                    ? services.aitableApi
-                    : undefined
-                }
-                item={selectedItem}
-                project={selectedItemProject}
-                allItems={detailAllItems}
-                showChildren={false}
-                taskRefreshKey={boardRefreshNonce}
-                onWorkflowPlanChanged={() => {
-                  setBoardRefreshNonce(value => value + 1)
-                }}
-                onOpenChildTask={child => {
-                  const locatedChild = {
-                    ...child,
-                    project_store: selectedItem.project_store,
-                  }
-                  closeTaskPanel()
-                  setSelectedItem(locatedChild)
-                }}
-                onCreateTask={async workflowNodeId => {
-                  setSelectedTaskBinding(null)
-                  setBackgroundTaskItemId(null)
-                  if (!selectedItemProject) return
-                  const sharedApi =
-                    selectedItemProject.location === 'cloud' ? cloudWorkspaceApi : undefined
-                  let inheritFromTask: RuntimeTaskAddress | null = null
-                  const workflowNode = selectedItem.workflow?.nodes.find(
-                    node => node.id === workflowNodeId
-                  )
-                  const stageContext = workflowNode
-                    ? sharedApi
-                      ? await sharedApi.workflowPlans.getStageContext(
-                          selectedItem.id,
-                          workflowNode.id
+                    </IssueResourceSection>
+
+                    <IssueResourceSection
+                      icon={<MessageSquare className="h-3.5 w-3.5" />}
+                      title="任务会话"
+                      count={(activeItemTaskBindings[selectedItem.id] ?? []).length}
+                      empty="暂无任务会话"
+                    >
+                      {(activeItemTaskBindings[selectedItem.id] ?? []).map(binding => {
+                        const selected = selectedTaskBinding?.id === binding.id
+                        return (
+                          <button
+                            key={binding.id}
+                            type="button"
+                            data-testid={`cloud-todo-resource-conversation-${binding.id}`}
+                            data-selected={selected ? 'true' : 'false'}
+                            onClick={() => {
+                              openTaskBinding({
+                                ...binding,
+                                work_item_id: selectedItem.id,
+                              })
+                            }}
+                            className={cn(
+                              'task-conversation-resource-row',
+                              selected && 'is-selected'
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                'h-2 w-2 shrink-0 rounded-full',
+                                selected ? 'bg-primary' : 'bg-text-muted/50'
+                              )}
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              {binding.task_title || binding.task_id}
+                            </span>
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                          </button>
                         )
-                      : await selectedItemApi!.getWorkflowStageContext(
-                          selectedItem.id,
-                          workflowNode.id
-                        )
-                    : null
-                  if (
-                    workflowNode?.workspace_policy === 'inherit' &&
-                    workflowNode.depends_on.length > 0
-                  ) {
-                    const bindings = sharedApi
-                      ? await sharedApi.taskBindings.list(
-                          selectedItem.id,
-                          String(selectedItemProject.id)
-                        )
-                      : await selectedItemApi!.listTaskBindings(selectedItem.id)
-                    const predecessor = bindings.find(binding =>
-                      workflowNode.depends_on.includes(taskBindingWorkflowNodeId(binding) ?? '')
-                    )
-                    if (predecessor) {
-                      inheritFromTask = hydrateRuntimeTaskAddress(
-                        runtimeWork,
-                        taskBindingAddress(predecessor)
-                      )
-                    }
-                  }
-                  setBackgroundTaskItemId(null)
-                  openTaskComposer({
-                    workItemId: selectedItem.id,
-                    initialInput: workflowStageInstruction(stageContext),
-                    backgroundAfterSend: false,
-                    workflowNodeId,
-                    inheritFromTask,
-                  })
-                }}
-                onClose={closeIssuePanelStack}
-                onOpenTaskConversation={task => {
-                  openTaskBinding({
-                    ...task,
-                    work_item_id: selectedItem.id,
-                  })
-                }}
-                onUpdated={updated => {
-                  const locatedUpdated = {
-                    ...updated,
-                    project_store: selectedItem.project_store,
-                  }
-                  if (selectedItemProject?.location === 'cloud') {
-                    cloudWorkspace.commands.replaceIssue(updated as CollaborationIssue)
-                  } else if (selectedItemProject?.location === 'local') {
-                    setItems(current =>
-                      current.map(item => (item.id === updated.id ? locatedUpdated : item))
-                    )
-                  }
-                  if (selectedItemProject?.location === 'local') {
-                    setDetailItems(current =>
-                      current.map(item => (item.id === updated.id ? locatedUpdated : item))
-                    )
-                  }
-                  setSelectedItem(locatedUpdated)
-                  track('feature_action_completed', { domain: 'board_item', action: 'update' })
-                }}
-              />
-            ) : selectedItem.detail_loaded === false ? (
-              <div
-                data-testid="cloud-todo-detail-loading"
-                className="flex min-h-0 flex-1 items-center justify-center text-sm text-text-muted"
-              >
-                {t('todo.loading_work_item_detail')}
-              </div>
-            ) : null}
-            {taskPanelOpen && aiChatProject ? (
-              <AiChatModal
-                key={
-                  selectedTaskBinding?.work_item_id === selectedItem.id
-                    ? `ai-chat-${selectedItem.id}:${selectedTaskBinding.device_id}:${selectedTaskBinding.task_id}`
-                    : `ai-chat-new-${selectedItem.id}`
-                }
-                project={aiChatProject}
-                localProjects={localProjects}
-                task={selectedItem}
-                initialLocalProjectId={
-                  taskComposerRequest?.workItemId === selectedItem.id
-                    ? runtimeTaskProjectUiId(runtimeWork, taskComposerRequest.taskRequest)
-                    : (localProjectIdForItem(selectedItem) ??
-                      (isMyTasksBoard ? selectedLocalProject?.id : null))
-                }
-                initialTaskRequest={
-                  taskComposerRequest?.workItemId === selectedItem.id
-                    ? taskComposerRequest.taskRequest
-                    : undefined
-                }
-                inheritFromTask={
-                  taskComposerRequest?.workItemId === selectedItem.id
-                    ? taskComposerRequest.inheritFromTask
-                    : null
-                }
-                initialAddress={
-                  selectedTaskBinding?.work_item_id === selectedItem.id
-                    ? {
-                        deviceId: selectedTaskBinding.device_id,
-                        taskId: selectedTaskBinding.task_id,
+                      })}
+                    </IssueResourceSection>
+
+                    <IssueResourceSection
+                      icon={<ListTodo className="h-3.5 w-3.5" />}
+                      title="子 Issue"
+                      count={
+                        detailAllItems.filter(candidate => candidate.parent_id === selectedItem.id)
+                          .length
                       }
-                    : null
-                }
-                taskTitle={
-                  selectedTaskBinding?.work_item_id === selectedItem.id
-                    ? selectedTaskBinding.task_title
-                    : null
-                }
-                open={
-                  selectedTaskBinding?.work_item_id !== selectedItem.id ||
-                  backgroundTaskItemId !== selectedItem.id
-                }
-                embedded
-                initialTaskInput={
-                  taskComposerRequest?.workItemId === selectedItem.id
-                    ? taskComposerRequest.initialInput
-                    : ''
-                }
-                workflowNodeId={
-                  taskComposerRequest?.workItemId === selectedItem.id
-                    ? taskComposerRequest.workflowNodeId
-                    : undefined
-                }
-                onClose={closeIssuePanelStack}
-                onBack={closeTaskPanel}
-                onAddressChange={address => {
-                  if (taskPanelSessionId !== taskPanelSessionIdRef.current) return
-                  const activeTaskComposerRequest =
-                    taskComposerRequest?.workItemId === selectedItem.id ? taskComposerRequest : null
-                  if (!activeTaskComposerRequest) return
-                  advanceTaskPanelSession()
-                  if (activeTaskComposerRequest.backgroundAfterSend) {
-                    setBackgroundTaskItemId(null)
-                    setSelectedItem(null)
+                      empty="暂无子 Issue"
+                    >
+                      {detailAllItems
+                        .filter(candidate => candidate.parent_id === selectedItem.id)
+                        .map(child => (
+                          <button
+                            key={child.id}
+                            type="button"
+                            data-testid={`cloud-todo-resource-child-${child.id}`}
+                            onClick={() => {
+                              closeTaskPanel()
+                              setSelectedItem(child)
+                            }}
+                            className="task-conversation-resource-row"
+                          >
+                            <span
+                              className={cn(
+                                'h-2 w-2 shrink-0 rounded-full',
+                                columnDotClasses[child.status]
+                              )}
+                            />
+                            <span className="min-w-0 flex-1 truncate">{child.title}</span>
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                          </button>
+                        ))}
+                    </IssueResourceSection>
+                  </div>
+                </aside>
+              ) : null}
+              {backgroundTaskItemId !== selectedItem.id &&
+              selectedItem.can_view_detail !== false &&
+              selectedItem.detail_loaded !== false &&
+              (selectedItemProject?.location === 'cloud' ? cloudWorkspaceApi : selectedItemApi) ? (
+                <TodoEditor
+                  key={selectedItem.id}
+                  mode="edit"
+                  presentation="workspace-panel"
+                  readFirst
+                  selectedTaskId={
+                    selectedTaskBinding?.work_item_id === selectedItem.id
+                      ? selectedTaskBinding.task_id
+                      : null
+                  }
+                  {...(selectedItemProject?.location === 'cloud'
+                    ? { sharedApi: cloudWorkspaceApi! }
+                    : { api: selectedItemApi! })}
+                  projectChatAgentApi={selectedProjectAgentApi}
+                  teamApi={services.teamApi}
+                  projectChatClient={selectedProjectChatClient}
+                  selfManagedExecution={selectedProjectSelfManagedExecution}
+                  currentUserId={selectedItemProject?.current_user_id ?? user.id}
+                  localProjects={localProjects}
+                  aitableApi={
+                    selectedItemProject?.task_provider === 'dingtalk_aitable'
+                      ? services.aitableApi
+                      : undefined
+                  }
+                  item={selectedItem}
+                  humanWorkApi={services.deliveryApi}
+                  project={selectedItemProject}
+                  allItems={detailAllItems}
+                  showChildren={false}
+                  initialTaskBindings={activeItemTaskBindings[selectedItem.id]}
+                  taskExecutionStates={taskExecutionStatesByBindingId}
+                  deviceNamesById={deviceNamesById}
+                  taskRefreshKey={boardRefreshNonce}
+                  onOpenChildTask={child => {
+                    const locatedChild = {
+                      ...child,
+                      project_store: selectedItem.project_store,
+                    }
+                    closeTaskPanel()
+                    setSelectedItem(locatedChild)
+                  }}
+                  onCreateTask={() => {
                     setSelectedTaskBinding(null)
-                  } else {
-                    setSelectedTaskBinding({
-                      id: -Date.now(),
-                      device_id: address.deviceId,
-                      task_id: address.taskId,
-                      task_title: null,
+                    setBackgroundTaskItemId(null)
+                    if (!selectedItemProject) return
+                    openTaskComposer({
+                      workItemId: selectedItem.id,
+                      initialInput: selectedItem.human_work
+                        ? [
+                            workItemComposerReference(selectedItemProject, selectedItem),
+                            selectedItem.title,
+                            selectedItem.description,
+                            t('todo.human_work_ai_prompt'),
+                          ]
+                            .filter(Boolean)
+                            .join('\n\n')
+                        : workItemComposerReference(selectedItemProject, selectedItem),
+                      backgroundAfterSend: false,
+                    })
+                  }}
+                  onClose={closeIssuePanelStack}
+                  onOpenTaskConversation={task => {
+                    openTaskBinding({
+                      ...task,
                       work_item_id: selectedItem.id,
                     })
-                  }
-                  setTaskComposerRequest(null)
-                  setBoardRefreshNonce(value => value + 1)
-                }}
-                prepareTask={prepareSelectedItemTask}
-                onTaskCreated={handleSelectedItemTaskCreated}
-                onOpenRuntimeTask={onOpenRuntimeTask}
-              />
-            ) : null}
-          </div>
-        ) : null}
-        {selectedItem &&
-        aiChatProject &&
-        taskStartingInBackground &&
-        taskComposerRequest?.workItemId === selectedItem.id ? (
-          <BackgroundTaskStarter
-            project={aiChatProject}
-            localProjects={localProjects}
-            task={selectedItem}
-            input={taskComposerRequest.initialInput}
-            initialLocalProjectId={
-              localProjectIdForItem(selectedItem) ??
-              (isMyTasksBoard ? selectedLocalProject?.id : null)
-            }
-            taskRequest={taskComposerRequest.taskRequest}
-            inheritFromTask={taskComposerRequest.inheritFromTask}
-            workflowNodeId={taskComposerRequest.workflowNodeId}
-            onAddressChange={() => {
-              closeIssuePanelStack()
-              setBoardRefreshNonce(value => value + 1)
-            }}
-            prepareTask={prepareSelectedItemTask}
-            onTaskCreated={handleSelectedItemTaskCreated}
-            onError={setBoardError}
-          />
-        ) : null}
-        {selectedProject && projectAssistantOpen && !selectedItem ? (
-          <ProjectSpaceChatSidebar
-            key={`${selectedProject.id}:project`}
-            project={selectedProject}
-            localProjects={localProjects}
-            onClose={() => {
-              setProjectAssistantOpen(false)
-            }}
-          />
-        ) : null}
-      </div>
-
-      {globalSearchOpen && (
-        <GlobalTodoSearch
-          projects={projects}
-          projectItems={collaborationProjectItems}
-          projectMembers={collaborationProjectMembers}
-          query={globalSearchQuery}
-          onQueryChange={setGlobalSearchQuery}
-          onClose={() => setGlobalSearchOpen(false)}
-          onSelectProject={project => {
-            selectProject(project)
-            setRootView('projects')
-            setProjectView('board')
-            setSelectedItem(null)
-            setGlobalSearchOpen(false)
-          }}
-          onSelectItem={(project, item) => {
-            if (item.can_view_detail === false) return
-            selectProject(project)
-            setRootView('projects')
-            setProjectView('board')
-            setSelectedItem({ ...item, project_store: project.project_store })
-            setGlobalSearchOpen(false)
-          }}
-        />
-      )}
-      {createProjectOpen && (
-        <ProjectCreateDialog
-          targets={availableProjectSpaceApis}
-          defaultLocation={projectSpaceApis.defaultLocation}
-          allowDingTalkAITable
-          labels={projectCreateLabels[i18n.language.startsWith('zh') ? 'zh-CN' : 'en']}
-          host={{
-            renderModal: ({ title, children, onClose }) => (
-              <Modal title={title} width="wide" onClose={onClose}>
-                {children}
-              </Modal>
-            ),
-            parseDingTalkAITableLink,
-            formatError: cloudProjectRequestError,
-            track: event => {
-              if (event === 'created') {
-                track('feature_action_completed', {
-                  domain: 'project_space',
-                  action: 'create',
-                })
-              } else {
-                track('operation_failed', { operation: 'project_space_action' })
-              }
-            },
-          }}
-          onClose={() => setCreateProjectOpen(false)}
-          onCreated={(project, location) => {
-            const weworkProject = toWeworkCloudProject(project)
-            const locatedProject: LocatedCloudProject = {
-              ...weworkProject,
-              project_store: location === 'local' ? 'local' : 'backend',
-              location,
-            }
-            prependProject(locatedProject)
-            const membersRequest =
-              location === 'local'
-                ? projectSpaceApis.local?.listCloudProjectMembers(weworkProject.id)
-                : undefined
-            if (membersRequest) {
-              const spaceKey = projectSpaceKey(projectSpaceRef(locatedProject))
-              void membersRequest.then(members =>
-                setLocalProjectMembers(current => ({ ...current, [spaceKey]: members }))
-              )
-            }
-            applyProjectSelection(locatedProject)
-            onActiveProjectChange?.(locatedProject)
-            setCreateProjectOpen(false)
-          }}
-        />
-      )}
-      {createTodoOpen &&
-        createTodoProject &&
-        (createTodoProject.location === 'cloud' ? cloudWorkspaceApi : createTodoApi) && (
-          <TodoEditor
-            key={`${projectSpaceKey(projectSpaceRef(createTodoProject))}:${createTodoNonce}`}
-            mode="create"
-            {...(createTodoProject.location === 'cloud'
-              ? { sharedApi: cloudWorkspaceApi! }
-              : { api: createTodoApi! })}
-            projectChatAgentApi={selectedProjectAgentApi}
-            teamApi={services.teamApi}
-            project={createTodoProject}
-            initialParent={createTodoParent}
-            initialStatus={createTodoStatus}
-            initialTitle={createTodoInitialTitle}
-            allItems={createTodoParent ? detailAllItems : items}
-            createOptions={
-              createTodoProject.location === 'cloud' && !createTodoParent ? (
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-text-secondary">
-                  <label className="flex cursor-pointer items-center gap-2">
-                    <input
-                      type="checkbox"
-                      data-testid="cloud-todo-create-runtime-option"
-                      checked={createTodoStartRuntime}
-                      onChange={event => setCreateTodoStartRuntime(event.target.checked)}
-                    />
-                    {t('todo.create_runtime_task_after_issue', '创建后启动 Runtime 任务')}
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2">
-                    <input
-                      type="checkbox"
-                      data-testid="cloud-todo-continue-creating-option"
-                      checked={createTodoContinueCreating}
-                      onChange={event => setCreateTodoContinueCreating(event.target.checked)}
-                    />
-                    {t('todo.continue_creating', '继续创建')}
-                  </label>
+                  }}
+                  onUpdated={updated => {
+                    const locatedUpdated = {
+                      ...updated,
+                      project_store: selectedItem.project_store,
+                    }
+                    if (selectedItemProject?.location === 'cloud') {
+                      cloudWorkspace.commands.replaceIssue(updated as CollaborationIssue)
+                    } else if (selectedItemProject?.location === 'local') {
+                      setItems(current =>
+                        current.map(item => (item.id === updated.id ? locatedUpdated : item))
+                      )
+                    }
+                    if (selectedItemProject?.location === 'local') {
+                      setDetailItems(current =>
+                        current.map(item => (item.id === updated.id ? locatedUpdated : item))
+                      )
+                    }
+                    setSelectedItem(locatedUpdated)
+                    track('feature_action_completed', { domain: 'board_item', action: 'update' })
+                  }}
+                />
+              ) : selectedItem.detail_loaded === false ? (
+                <div
+                  data-testid="cloud-todo-detail-loading"
+                  className="flex min-h-0 flex-1 items-center justify-center text-sm text-text-muted"
+                >
+                  {t('todo.loading_work_item_detail')}
                 </div>
-              ) : undefined
-            }
-            onClose={() => {
-              setCreateTodoOpen(false)
-              setCreateTodoParent(null)
-              setCreateTodoInitialTitle(undefined)
+              ) : null}
+              {taskPanelOpen && aiChatProject ? (
+                <AiChatModal
+                  key={
+                    selectedTaskBinding?.work_item_id === selectedItem.id
+                      ? `ai-chat-${selectedItem.id}:${selectedTaskBinding.device_id}:${selectedTaskBinding.task_id}`
+                      : `ai-chat-new-${selectedItem.id}`
+                  }
+                  project={aiChatProject}
+                  localProjects={localProjects}
+                  task={selectedItem}
+                  initialLocalProjectId={
+                    taskComposerRequest?.workItemId === selectedItem.id
+                      ? (selectedItemTaskRequestProjectId ?? selectedItemDefaultLocalProjectId)
+                      : selectedItemDefaultLocalProjectId
+                  }
+                  initialDeviceWorkspaceId={selectedItemTaskDeviceWorkspaceId}
+                  initialTaskRequest={
+                    taskComposerRequest?.workItemId === selectedItem.id
+                      ? taskComposerRequest.taskRequest
+                      : undefined
+                  }
+                  inheritFromTask={
+                    taskComposerRequest?.workItemId === selectedItem.id
+                      ? taskComposerRequest.inheritFromTask
+                      : null
+                  }
+                  initialAddress={
+                    selectedTaskBinding?.work_item_id === selectedItem.id
+                      ? selectedTaskBindingAddress(
+                          selectedTaskBinding,
+                          runtimeWork,
+                          workbenchDevices
+                        )
+                      : null
+                  }
+                  taskTitle={
+                    selectedTaskBinding?.work_item_id === selectedItem.id
+                      ? selectedTaskBinding.task_title
+                      : taskComposerRequest?.workItemId === selectedItem.id
+                        ? taskComposerRequest.dispatch?.taskTitle
+                        : null
+                  }
+                  open={
+                    selectedTaskBinding?.work_item_id !== selectedItem.id ||
+                    backgroundTaskItemId !== selectedItem.id
+                  }
+                  embedded
+                  initialTaskInput={
+                    taskComposerRequest?.workItemId === selectedItem.id
+                      ? taskComposerRequest.initialInput
+                      : ''
+                  }
+                  onClose={closeIssuePanelStack}
+                  onBack={closeTaskPanel}
+                  onAddressChange={address => {
+                    if (taskPanelSessionId !== taskPanelSessionIdRef.current) return
+                    const activeTaskComposerRequest =
+                      taskComposerRequest?.workItemId === selectedItem.id
+                        ? taskComposerRequest
+                        : null
+                    if (!activeTaskComposerRequest) return
+                    advanceTaskPanelSession()
+                    if (activeTaskComposerRequest.backgroundAfterSend) {
+                      setBackgroundTaskItemId(null)
+                      setSelectedItem(null)
+                      setSelectedTaskBinding(null)
+                    } else {
+                      setSelectedTaskBinding({
+                        id: -Date.now(),
+                        device_id: address.deviceId,
+                        task_id: address.taskId,
+                        task_title: null,
+                        modelSelection: modelSelectionFromRuntimeHandle(address.runtimeHandle),
+                        work_item_id: selectedItem.id,
+                      })
+                    }
+                    setTaskComposerRequest(null)
+                    setBoardRefreshNonce(value => value + 1)
+                  }}
+                  prepareTask={prepareSelectedItemTask}
+                  onTaskCreated={handleSelectedItemTaskCreated}
+                  onOpenRuntimeTask={onOpenRuntimeTask}
+                />
+              ) : null}
+            </div>
+          ) : null}
+          {selectedItem &&
+          aiChatProject &&
+          taskStartingInBackground &&
+          taskComposerRequest?.workItemId === selectedItem.id ? (
+            <BackgroundTaskStarter
+              project={aiChatProject}
+              localProjects={localProjects}
+              task={selectedItem}
+              input={taskComposerRequest.initialInput}
+              initialLocalProjectId={selectedItemDefaultLocalProjectId}
+              initialDeviceWorkspaceId={selectedItemTaskDeviceWorkspaceId}
+              taskRequest={taskComposerRequest.taskRequest}
+              inheritFromTask={taskComposerRequest.inheritFromTask}
+              onAddressChange={() => {
+                closeIssuePanelStack()
+                setBoardRefreshNonce(value => value + 1)
+              }}
+              prepareTask={prepareSelectedItemTask}
+              onTaskCreated={handleSelectedItemTaskCreated}
+              onError={setBoardError}
+            />
+          ) : null}
+          {selectedProject && projectAssistantOpen && !selectedItem ? (
+            <ProjectSpaceChatSidebar
+              key={`${selectedProject.id}:project`}
+              project={selectedProject}
+              localProjects={localProjects}
+              onClose={() => {
+                setProjectAssistantOpen(false)
+              }}
+            />
+          ) : null}
+        </div>
+
+        {globalSearchOpen && (
+          <GlobalTodoSearch
+            projects={projects}
+            projectItems={collaborationProjectItems}
+            projectMembers={collaborationProjectMembers}
+            query={globalSearchQuery}
+            onQueryChange={setGlobalSearchQuery}
+            onClose={() => setGlobalSearchOpen(false)}
+            onSelectProject={project => {
+              selectProject(project)
+              setProjectView('board')
+              setSelectedItem(null)
+              setGlobalSearchOpen(false)
             }}
-            onCreateError={(cause, retry) => {
-              const candidates = automationSelectionCandidates(cause)
-              if (!candidates) return false
-              setPendingAutomationSelection({
-                candidates,
-                onCancel: () => setPendingAutomationSelection(null),
-                onConfirm: async automationId => {
-                  await retry({ automation_rule_id: automationId })
-                  setPendingAutomationSelection(null)
-                },
+            onSelectItem={(project, item) => {
+              if (item.can_view_detail === false) return
+              selectProject(project)
+              setProjectView('board')
+              openItemForProject(project, {
+                ...item,
+                project_store: project.project_store,
               })
-              return true
-            }}
-            onCreated={item => {
-              const locatedItem = addCreatedTodo(item, createTodoProject)
-              if (createTodoProject.location === 'cloud') {
-                cloudWorkspace.commands.appendIssue(item as CollaborationIssue)
-              }
-              const openRuntime = (configuredItem: LocatedLoopItem) =>
-                openCreatedItemRuntimeTask(configuredItem, createTodoProject)
-              const executionConfigurationResult = requestCreatedItemExecutionConfiguration(
-                locatedItem,
-                createTodoStartRuntime ? openRuntime : undefined
-              )
-              if (createTodoStartRuntime && executionConfigurationResult === 'not-needed') {
-                openRuntime(locatedItem)
-              } else if (!createTodoContinueCreating) {
-                setSelectedItem(locatedItem)
-              }
-              if (createTodoContinueCreating && !createTodoParent) {
-                setCreateTodoInitialTitle(undefined)
-                setCreateTodoNonce(current => current + 1)
-              } else {
-                setCreateTodoOpen(false)
-                setCreateTodoParent(null)
-                setCreateTodoInitialTitle(undefined)
-              }
+              setGlobalSearchOpen(false)
             }}
           />
         )}
-      {renameProject && (
-        <Modal title="修改项目名称" onClose={() => !renameBusy && setRenameProject(null)}>
-          <div className="px-5 pb-5 pt-4">
-            <label className="block text-sm font-medium text-text-secondary">
-              项目名称
-              <input
-                data-testid="cloud-project-rename-input"
-                value={renameProjectName}
-                autoFocus
-                onFocus={event => event.currentTarget.select()}
-                onChange={event => {
-                  setRenameProjectName(event.target.value)
-                  setRenameError(null)
-                }}
-                className="mt-2 h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-text-primary outline-none focus:border-focus focus:ring-2 focus:ring-focus/15"
-              />
-            </label>
-            <p className="mt-2 text-xs text-text-muted">新名称会显示在项目空间和看板侧栏中。</p>
-            {renameError ? <p className="mt-3 text-xs text-red-600">{renameError}</p> : null}
-            <div className="mt-6 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setRenameProject(null)}
-                disabled={renameBusy}
-                className="h-9 rounded-lg border border-border px-4 text-sm text-text-primary hover:bg-muted disabled:opacity-50"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                data-testid="cloud-project-rename-confirm"
-                disabled={!renameProjectName.trim() || renameBusy}
-                onClick={() => void renameSelectedProject()}
-                className="h-9 rounded-lg bg-text-primary px-4 text-sm font-medium text-background hover:bg-text-primary/90 disabled:opacity-50"
-              >
-                {renameBusy ? '保存中…' : '保存'}
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
-      {runtimeBatchArchiveItems && (
-        <Modal
-          title={t('todo.archive_completed_tasks_title', '归档已完成任务？')}
-          onClose={() => {
-            if (archiveBusy) return
-            setRuntimeBatchArchiveItems(null)
-            setArchiveError(null)
-          }}
-        >
-          <div className="px-5 pb-5 pt-4">
-            <p className="text-sm leading-5 text-text-secondary">
-              {t(
-                'todo.archive_completed_tasks_description',
-                '将从任务列表中归档 {{count}} 个已完成任务。归档后可在设置中恢复。',
-                { count: runtimeBatchArchiveItems.length }
-              )}
-            </p>
-            {archiveError ? (
-              <p className="mt-3 text-xs text-destructive" role="alert">
-                {archiveError}
-              </p>
-            ) : null}
-            <div className="mt-6 flex justify-end gap-2">
-              <button
-                type="button"
-                data-testid="cloud-my-tasks-archive-completed-cancel"
-                disabled={archiveBusy}
-                onClick={() => {
-                  setRuntimeBatchArchiveItems(null)
-                  setArchiveError(null)
-                }}
-                className="h-9 rounded-lg border border-border px-4 text-sm text-text-primary hover:bg-muted disabled:opacity-50"
-              >
-                {t('common.cancel', '取消')}
-              </button>
-              <button
-                type="button"
-                data-testid="cloud-my-tasks-archive-completed-confirm"
-                disabled={archiveBusy}
-                onClick={() => void archiveCompletedItems(runtimeBatchArchiveItems)}
-                className="h-9 rounded-lg bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
-              >
-                {archiveBusy
-                  ? t('todo.archiving', '归档中…')
-                  : t('todo.confirm_archive', '确认归档')}
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
-      {(archiveProject || archiveItem) && (
-        <Modal
-          title={archiveProject ? '归档项目？' : '归档任务？'}
-          onClose={() => {
-            if (archiveBusy) return
-            setArchiveProject(null)
-            setArchiveItem(null)
-            setArchiveError(null)
-          }}
-        >
-          <div className="px-5 pb-5 pt-4">
-            <p className="text-sm leading-5 text-text-secondary">
-              {archiveProject
-                ? `“${archiveProject.name}”及其中任务将从项目列表中隐藏。`
-                : `“${archiveItem?.title}”${items.some(item => item.parent_id === archiveItem?.id) ? '及其子任务' : ''}将从看板中隐藏。`}
-            </p>
-            <p className="mt-2 text-xs text-text-muted">归档数据会保留，不会立即永久删除。</p>
-            {archiveError ? <p className="mt-3 text-xs text-red-600">{archiveError}</p> : null}
-            <div className="mt-6 flex justify-end gap-2">
-              <button
-                type="button"
-                data-testid="cloud-archive-cancel"
-                disabled={archiveBusy}
-                onClick={() => {
-                  setArchiveProject(null)
-                  setArchiveItem(null)
-                  setArchiveError(null)
-                }}
-                className="h-9 rounded-lg border border-border px-4 text-sm text-text-primary hover:bg-muted disabled:opacity-50"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                data-testid={
-                  archiveProject ? 'cloud-project-archive-confirm' : 'cloud-todo-archive-confirm'
+        {createProjectOpen && (
+          <ProjectCreateDialog
+            targets={availableProjectSpaceApis}
+            defaultLocation={projectSpaceApis.defaultLocation}
+            allowDingTalkAITable
+            labels={projectCreateLabels[i18n.language.startsWith('zh') ? 'zh-CN' : 'en']}
+            host={{
+              renderModal: ({ title, children, onClose }) => (
+                <Modal title={title} width="wide" onClose={onClose}>
+                  {children}
+                </Modal>
+              ),
+              parseDingTalkAITableLink,
+              formatError: cloudProjectRequestError,
+              track: event => {
+                if (event === 'created') {
+                  track('feature_action_completed', {
+                    domain: 'project_space',
+                    action: 'create',
+                  })
+                } else {
+                  track('operation_failed', { operation: 'project_space_action' })
                 }
-                disabled={archiveBusy}
-                onClick={() => {
-                  void (archiveProject ? confirmArchiveProject() : confirmArchiveItem())
-                }}
-                className="h-9 rounded-lg bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
-              >
-                {archiveBusy ? '归档中…' : '确认归档'}
-              </button>
+              },
+            }}
+            onClose={() => setCreateProjectOpen(false)}
+            onCreated={(project, location) => {
+              const weworkProject = toWeworkCloudProject(project)
+              const locatedProject: LocatedCloudProject = {
+                ...weworkProject,
+                project_store: location === 'local' ? 'local' : 'backend',
+                location,
+              }
+              prependProject(locatedProject)
+              const membersRequest =
+                location === 'local'
+                  ? projectSpaceApis.local?.listCloudProjectMembers(weworkProject.id)
+                  : undefined
+              if (membersRequest) {
+                const spaceKey = projectSpaceKey(projectSpaceRef(locatedProject))
+                void membersRequest.then(members =>
+                  setLocalProjectMembers(current => ({ ...current, [spaceKey]: members }))
+                )
+              }
+              applyProjectSelection(locatedProject)
+              onActiveProjectChange?.(locatedProject)
+              setCreateProjectOpen(false)
+            }}
+          />
+        )}
+        {createTodoOpen &&
+          createTodoProject &&
+          (createTodoProject.location === 'cloud' ? cloudWorkspaceApi : createTodoApi) && (
+            <TodoEditor
+              key={`${projectSpaceKey(projectSpaceRef(createTodoProject))}:${createTodoNonce}`}
+              mode="create"
+              {...(createTodoProject.location === 'cloud'
+                ? { sharedApi: cloudWorkspaceApi! }
+                : { api: createTodoApi! })}
+              projectChatAgentApi={selectedProjectAgentApi}
+              teamApi={services.teamApi}
+              project={createTodoProject}
+              deviceNamesById={deviceNamesById}
+              onAddAssigneeMember={
+                createTodoProject.location === 'cloud' &&
+                !isDefaultWorkItemProject(createTodoProject)
+                  ? () => openAssigneeQuickAdd(createTodoProject, 'members')
+                  : undefined
+              }
+              onAddAssigneeAgent={
+                !isDefaultWorkItemProject(createTodoProject)
+                  ? () => openAssigneeQuickAdd(createTodoProject, 'agents')
+                  : undefined
+              }
+              initialParent={createTodoParent}
+              initialStatus={createTodoStatus}
+              initialTitle={createTodoInitialTitle}
+              allItems={createTodoParent ? detailAllItems : items}
+              createOptions={
+                createTodoProject.location === 'cloud' && !createTodoParent ? (
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-text-secondary">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        data-testid="cloud-todo-create-runtime-option"
+                        checked={createTodoStartRuntime}
+                        onChange={event => setCreateTodoStartRuntime(event.target.checked)}
+                      />
+                      {t('todo.create_runtime_task_after_issue', '创建后启动 Runtime 任务')}
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        data-testid="cloud-todo-continue-creating-option"
+                        checked={createTodoContinueCreating}
+                        onChange={event => setCreateTodoContinueCreating(event.target.checked)}
+                      />
+                      {t('todo.continue_creating', '继续创建')}
+                    </label>
+                  </div>
+                ) : undefined
+              }
+              onClose={() => {
+                setCreateTodoOpen(false)
+                setCreateTodoParent(null)
+                setCreateTodoInitialTitle(undefined)
+              }}
+              onCreated={item => {
+                const locatedItem = addCreatedTodo(item, createTodoProject)
+                if (createTodoProject.location === 'cloud') {
+                  cloudWorkspace.commands.appendIssue(item as CollaborationIssue)
+                }
+                if (createTodoStartRuntime) {
+                  openCreatedItemRuntimeTask(locatedItem, createTodoProject)
+                } else if (!createTodoContinueCreating) {
+                  setSelectedItem(locatedItem)
+                }
+                if (createTodoContinueCreating && !createTodoParent) {
+                  setCreateTodoInitialTitle(undefined)
+                  setCreateTodoNonce(current => current + 1)
+                } else {
+                  setCreateTodoOpen(false)
+                  setCreateTodoParent(null)
+                  setCreateTodoInitialTitle(undefined)
+                }
+              }}
+            />
+          )}
+        {renameProject && (
+          <Modal
+            title="修改项目名称"
+            onClose={() => setRenameProject(null)}
+            pending={renameBusy}
+            onSubmit={renameSelectedProject}
+          >
+            <div className="px-5 pb-5 pt-4">
+              <label className="block text-sm font-medium text-text-secondary">
+                项目名称
+                <input
+                  data-testid="cloud-project-rename-input"
+                  value={renameProjectName}
+                  autoFocus
+                  onFocus={event => event.currentTarget.select()}
+                  onChange={event => {
+                    setRenameProjectName(event.target.value)
+                    setRenameError(null)
+                  }}
+                  className="mt-2 h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-text-primary outline-none focus:border-focus focus:ring-2 focus:ring-focus/15"
+                />
+              </label>
+              <p className="mt-2 text-xs text-text-muted">新名称会显示在项目空间和看板侧栏中。</p>
+              {renameError ? <p className="mt-3 text-xs text-red-600">{renameError}</p> : null}
+              <div className="mt-6 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRenameProject(null)}
+                  disabled={renameBusy}
+                  className="h-9 rounded-lg border border-border px-4 text-sm text-text-primary hover:bg-muted disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  data-testid="cloud-project-rename-confirm"
+                  disabled={!renameProjectName.trim() || renameBusy}
+                  className="h-9 rounded-lg bg-text-primary px-4 text-sm font-medium text-background hover:bg-text-primary/90 disabled:opacity-50"
+                >
+                  {renameBusy ? '保存中…' : '保存'}
+                </button>
+              </div>
             </div>
-          </div>
-        </Modal>
-      )}
-    </div>
+          </Modal>
+        )}
+        {runtimeBatchArchiveItems && (
+          <Modal
+            title={t('todo.archive_completed_tasks_title', '归档已完成任务？')}
+            onClose={() => {
+              if (archiveBusy) return
+              setRuntimeBatchArchiveItems(null)
+              setArchiveError(null)
+            }}
+          >
+            <div className="px-5 pb-5 pt-4">
+              <p className="text-sm leading-5 text-text-secondary">
+                {t(
+                  'todo.archive_completed_tasks_description',
+                  '将从任务列表中归档 {{count}} 个已完成任务。归档后可在设置中恢复。',
+                  { count: runtimeBatchArchiveItems.length }
+                )}
+              </p>
+              {archiveError ? (
+                <p className="mt-3 text-xs text-destructive" role="alert">
+                  {archiveError}
+                </p>
+              ) : null}
+              <div className="mt-6 flex justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="cloud-my-tasks-archive-completed-cancel"
+                  disabled={archiveBusy}
+                  onClick={() => {
+                    setRuntimeBatchArchiveItems(null)
+                    setArchiveError(null)
+                  }}
+                  className="h-9 rounded-lg border border-border px-4 text-sm text-text-primary hover:bg-muted disabled:opacity-50"
+                >
+                  {t('common.cancel', '取消')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="cloud-my-tasks-archive-completed-confirm"
+                  disabled={archiveBusy}
+                  onClick={() => void archiveCompletedItems(runtimeBatchArchiveItems)}
+                  className="h-9 rounded-lg bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {archiveBusy
+                    ? t('todo.archiving', '归档中…')
+                    : t('todo.confirm_archive', '确认归档')}
+                </button>
+              </div>
+            </div>
+          </Modal>
+        )}
+        {batchConfirmItems && (
+          <Modal
+            title={t('todo.batch_confirm_review_title', '确认待确认事项？')}
+            onClose={() => {
+              if (batchConfirmBusy) return
+              setBatchConfirmItems(null)
+              setBatchConfirmError(null)
+              setBatchConfirmRetryItemKeys(new Set())
+            }}
+          >
+            <div className="px-5 pb-5 pt-4" data-testid="cloud-todo-batch-confirm-review-dialog">
+              <p className="text-sm leading-5 text-text-secondary">
+                {t(
+                  'todo.batch_confirm_review_description',
+                  '将当前列中的 {{count}} 个事项标记为已完成。',
+                  { count: batchConfirmItems.length }
+                )}
+              </p>
+              {batchConfirmError ? (
+                <p className="mt-3 text-xs text-destructive" role="alert">
+                  {batchConfirmError}
+                </p>
+              ) : null}
+              <div className="mt-6 flex justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="cloud-todo-batch-confirm-review-cancel"
+                  disabled={batchConfirmBusy}
+                  onClick={() => {
+                    setBatchConfirmItems(null)
+                    setBatchConfirmError(null)
+                    setBatchConfirmRetryItemKeys(new Set())
+                  }}
+                  className="h-9 rounded-lg border border-border px-4 text-sm text-text-primary hover:bg-muted disabled:opacity-50"
+                >
+                  {t('common.cancel', '取消')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="cloud-todo-batch-confirm-review-confirm"
+                  disabled={batchConfirmBusy}
+                  onClick={() => void confirmReviewItems(batchConfirmItems)}
+                  className="h-9 rounded-lg bg-text-primary px-4 text-sm font-medium text-background hover:bg-text-primary/90 disabled:opacity-50"
+                >
+                  {batchConfirmBusy
+                    ? t('todo.batch_confirming', '确认中…')
+                    : t('todo.confirm_complete', '确认完成')}
+                </button>
+              </div>
+            </div>
+          </Modal>
+        )}
+        {(archiveProject || archiveItem) && (
+          <Modal
+            title={archiveProject ? '归档项目？' : '归档任务？'}
+            onClose={() => {
+              if (archiveBusy) return
+              setArchiveProject(null)
+              setArchiveItem(null)
+              setArchiveError(null)
+            }}
+          >
+            <div className="px-5 pb-5 pt-4">
+              <p className="text-sm leading-5 text-text-secondary">
+                {archiveProject
+                  ? `“${archiveProject.name}”及其中任务将从项目列表中隐藏。`
+                  : `“${archiveItem?.title}”${items.some(item => item.parent_id === archiveItem?.id) ? '及其子任务' : ''}将从看板中隐藏。`}
+              </p>
+              <p className="mt-2 text-xs text-text-muted">归档数据会保留，不会立即永久删除。</p>
+              {archiveError ? <p className="mt-3 text-xs text-red-600">{archiveError}</p> : null}
+              <div className="mt-6 flex justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="cloud-archive-cancel"
+                  disabled={archiveBusy}
+                  onClick={() => {
+                    setArchiveProject(null)
+                    setArchiveItem(null)
+                    setArchiveError(null)
+                  }}
+                  className="h-9 rounded-lg border border-border px-4 text-sm text-text-primary hover:bg-muted disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-testid={
+                    archiveProject ? 'cloud-project-archive-confirm' : 'cloud-todo-archive-confirm'
+                  }
+                  disabled={archiveBusy}
+                  onClick={() => {
+                    void (archiveProject ? confirmArchiveProject() : confirmArchiveItem())
+                  }}
+                  className="h-9 rounded-lg bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {archiveBusy ? '归档中…' : '确认归档'}
+                </button>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </div>
+    </RuntimeConfigurationProvider>
   )
 }

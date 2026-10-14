@@ -2,15 +2,19 @@ import { useMemo, type ReactNode } from 'react'
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
 import { useWorkbenchPaneEnvironment } from '@/components/layout/useWorkbenchPaneEnvironment'
 import { useWorkbenchProjectWorkControls } from '@/components/layout/useWorkbenchProjectWorkControls'
+import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import type { ProjectExecutionMode, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 
 interface ConnectedIssueProjectWorkProps {
-  project: ProjectWithTasks
+  projects: ProjectWithTasks[]
+  project: ProjectWithTasks | null
   selectedDeviceWorkspaceId: number | null
   executionMode?: ProjectExecutionMode
+  executionModeLocked?: boolean
   worktreeBranch?: string | null
+  showProjectSelector?: boolean
   onSelectProject: (projectId: number | null) => void
   onSelectProjectWorkspace: (projectId: number, deviceWorkspaceId: number | null) => void
   onExecutionModeChange?: (mode: ProjectExecutionMode) => void
@@ -20,10 +24,13 @@ interface ConnectedIssueProjectWorkProps {
 }
 
 export function ConnectedIssueProjectWork({
+  projects,
   project,
   selectedDeviceWorkspaceId,
   executionMode,
+  executionModeLocked = false,
   worktreeBranch,
+  showProjectSelector = true,
   onSelectProject,
   onSelectProjectWorkspace,
   onExecutionModeChange,
@@ -32,7 +39,8 @@ export function ConnectedIssueProjectWork({
   children,
 }: ConnectedIssueProjectWorkProps) {
   const { state } = useWorkbenchPaneContext()
-  const resolvedProject = useMemo<ProjectWithTasks>(() => {
+  const resolvedProject = useMemo<ProjectWithTasks | null>(() => {
+    if (!project) return null
     const stateProject = state.projects.find(candidate => candidate.id === project.id) ?? project
     if (stateProject.config?.mode === 'workspace') return stateProject
     const runtimeProject = state.runtimeWork?.projects.find(
@@ -68,36 +76,60 @@ export function ConnectedIssueProjectWork({
     pane,
     enableShellProjectActions: true,
   })
-  const { projectWork } = useWorkbenchPaneEnvironment({
-    pane,
-    projectWork: baseProjectWork,
-  })
-  const connectedProjectWork = useMemo<ProjectWorkControls>(
+  const controlledProjectWork = useMemo<ProjectWorkControls>(
     () => ({
-      ...projectWork,
+      ...baseProjectWork,
+      projects,
       currentProject: resolvedProject,
-      currentProjectId: resolvedProject.id,
+      currentProjectId: resolvedProject?.id,
       selectedDeviceWorkspaceId,
       pendingProjectWorkspaceProjectId: null,
-      executionMode: executionMode ?? projectWork.executionMode,
-      worktreeBranch: worktreeBranch ?? projectWork.worktreeBranch,
-      showProjectClearButton: false,
+      executionMode: executionMode ?? baseProjectWork.executionMode,
+      executionModeLocked,
+      worktreeBranch:
+        worktreeBranch === undefined ? baseProjectWork.worktreeBranch : worktreeBranch,
       onSelectProject,
       onSelectProjectWorkspace,
-      onExecutionModeChange: onExecutionModeChange ?? projectWork.onExecutionModeChange,
-      onWorktreeBranchChange: onWorktreeBranchChange ?? projectWork.onWorktreeBranchChange,
+      onBindProjectWorkspace: projectId => {
+        onSelectProject(projectId)
+        baseProjectWork.onBindProjectWorkspace?.(projectId)
+      },
+      onCreateProjectMode: mode => {
+        requestProjectCreateMode(mode, {
+          preserveCurrentSurface: true,
+          onCreated: createdProject => {
+            onSelectProject(createdProject.id)
+          },
+        })
+      },
+      onExecutionModeChange: onExecutionModeChange ?? baseProjectWork.onExecutionModeChange,
+      onWorktreeBranchChange: onWorktreeBranchChange ?? baseProjectWork.onWorktreeBranchChange,
     }),
     [
+      baseProjectWork,
       executionMode,
+      executionModeLocked,
+      onExecutionModeChange,
       onSelectProject,
       onSelectProjectWorkspace,
-      onExecutionModeChange,
       onWorktreeBranchChange,
-      projectWork,
+      projects,
       resolvedProject,
       selectedDeviceWorkspaceId,
       worktreeBranch,
     ]
+  )
+  const { projectWork } = useWorkbenchPaneEnvironment({
+    pane,
+    projectWork: controlledProjectWork,
+  })
+  const connectedProjectWork = useMemo<ProjectWorkControls>(
+    () => ({
+      ...projectWork,
+      showProjectClearButton: false,
+      showProjectSelector,
+    }),
+    [projectWork, showProjectSelector]
   )
 
   return children(connectedProjectWork)

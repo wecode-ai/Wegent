@@ -4,17 +4,19 @@
 
 use std::{
     cmp::Reverse,
-    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
+
+mod workspaces;
+pub(crate) use workspaces::workspace_response;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use super::util::{
-    infer_workspace_kind, infer_worktree_id, normalize_workspace_path, now_ms, path_is_within,
-    string_field, timestamp_ms_field, workspace_group_path, workspace_label, workspace_task_path,
+    infer_workspace_kind, infer_worktree_id, now_ms, string_field, timestamp_ms_field,
+    workspace_group_path, workspace_label,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -65,11 +67,14 @@ pub(crate) struct RuntimeTaskLink {
     pub thread_status: String,
     pub turn_status: Option<String>,
     pub goal_status: Option<String>,
+    pub goal_execution_status: Option<String>,
+    pub interaction_status: Option<String>,
     pub supervisor: Option<RuntimeSupervisorState>,
     #[serde(skip)]
     pub git_info: Option<Value>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub recency_at: i64,
     pub completed_at: Option<i64>,
     pub runtime_handle: Value,
     pub parent: Option<Value>,
@@ -86,6 +91,8 @@ pub(crate) struct RuntimeTaskLink {
     pub group_workspace_path: Option<String>,
     #[serde(skip)]
     pub group_project_key: Option<String>,
+    #[serde(skip)]
+    pub preserve_execution_path: bool,
     #[serde(skip)]
     pub pinned: bool,
     #[serde(skip)]
@@ -104,6 +111,7 @@ impl RuntimeTaskLink {
         runtime: impl Into<String>,
     ) -> Self {
         let runtime = runtime.into();
+        let now = now_ms();
         Self {
             local_task_id,
             thread_id: None,
@@ -116,10 +124,13 @@ impl RuntimeTaskLink {
             thread_status: "notLoaded".to_owned(),
             turn_status: None,
             goal_status: None,
+            goal_execution_status: None,
+            interaction_status: None,
             supervisor: None,
             git_info: None,
-            created_at: now_ms(),
-            updated_at: now_ms(),
+            created_at: now,
+            updated_at: now,
+            recency_at: now,
             completed_at: None,
             runtime_handle: json!({ "runtime": runtime }),
             parent: None,
@@ -132,6 +143,7 @@ impl RuntimeTaskLink {
             sidebar_order: None,
             group_workspace_path: None,
             group_project_key: None,
+            preserve_execution_path: false,
             pinned: false,
             pinned_order: None,
         }
@@ -145,6 +157,7 @@ impl RuntimeTaskLink {
         runtime_handle: Value,
         parent: Value,
     ) -> Self {
+        let now = now_ms();
         Self {
             local_task_id,
             thread_id: None,
@@ -157,10 +170,13 @@ impl RuntimeTaskLink {
             thread_status: "notLoaded".to_owned(),
             turn_status: None,
             goal_status: None,
+            goal_execution_status: None,
+            interaction_status: None,
             supervisor: None,
             git_info: None,
-            created_at: now_ms(),
-            updated_at: now_ms(),
+            created_at: now,
+            updated_at: now,
+            recency_at: now,
             completed_at: None,
             runtime_handle,
             parent: Some(parent),
@@ -173,6 +189,7 @@ impl RuntimeTaskLink {
             sidebar_order: None,
             group_workspace_path: None,
             group_project_key: None,
+            preserve_execution_path: false,
             pinned: false,
             pinned_order: None,
         }
@@ -199,6 +216,11 @@ impl RuntimeTaskLink {
             .cloned()
             .or_else(|| local_link.as_ref().and_then(|link| link.git_info.clone()));
         let local_completed_at = local_link.as_ref().and_then(|link| link.completed_at);
+        let created_at = timestamp_ms_field(thread, "createdAt").unwrap_or_else(now_ms);
+        let recency_at = timestamp_ms_field(thread, "recencyAt")
+            .or_else(|| timestamp_ms_field(thread, "recency_at"))
+            .or_else(|| local_link.as_ref().map(|link| link.recency_at))
+            .unwrap_or(created_at);
         let local_settled_status = local_link.as_ref().and_then(local_settled_status);
         let provider_turn_running =
             codex_thread_has_in_progress_turn_after(thread, local_completed_at);
@@ -255,9 +277,15 @@ impl RuntimeTaskLink {
             thread_status,
             turn_status,
             goal_status,
+            goal_execution_status: local_link
+                .as_ref()
+                .and_then(|link| link.goal_execution_status.clone()),
+            interaction_status: local_link
+                .as_ref()
+                .and_then(|link| link.interaction_status.clone()),
             supervisor,
             git_info,
-            created_at: timestamp_ms_field(thread, "createdAt").unwrap_or_else(now_ms),
+            created_at,
             updated_at: if running {
                 timestamp_ms_field(thread, "updatedAt")
                     .unwrap_or_else(now_ms)
@@ -267,6 +295,7 @@ impl RuntimeTaskLink {
                     .or_else(|| timestamp_ms_field(thread, "updatedAt"))
                     .unwrap_or_else(now_ms)
             },
+            recency_at,
             completed_at: if running || local_settled_status.is_some() {
                 local_completed_at
             } else {
@@ -297,6 +326,7 @@ impl RuntimeTaskLink {
             sidebar_order: None,
             group_workspace_path: None,
             group_project_key: None,
+            preserve_execution_path: false,
             pinned: false,
             pinned_order: None,
         }
@@ -315,10 +345,13 @@ impl RuntimeTaskLink {
             thread_status: self.thread_status.clone(),
             turn_status: self.turn_status.clone(),
             goal_status: self.goal_status.clone(),
+            goal_execution_status: self.goal_execution_status.clone(),
+            interaction_status: self.interaction_status.clone(),
             supervisor: self.supervisor.clone(),
             git_info: self.git_info.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
+            recency_at: self.recency_at,
             completed_at: self.completed_at,
             runtime_handle: Value::Object(runtime_handle_list_summary_map(&self.runtime_handle)),
             parent: self.parent.clone(),
@@ -331,6 +364,7 @@ impl RuntimeTaskLink {
             sidebar_order: self.sidebar_order,
             group_workspace_path: self.group_workspace_path.clone(),
             group_project_key: self.group_project_key.clone(),
+            preserve_execution_path: self.preserve_execution_path,
             pinned: self.pinned,
             pinned_order: self.pinned_order,
         }
@@ -424,6 +458,7 @@ fn git_origin_url(config: &str) -> Option<String> {
 
 impl Default for RuntimeTaskLink {
     fn default() -> Self {
+        let now = now_ms();
         Self {
             local_task_id: String::new(),
             thread_id: None,
@@ -436,10 +471,13 @@ impl Default for RuntimeTaskLink {
             thread_status: "notLoaded".to_owned(),
             turn_status: None,
             goal_status: None,
+            goal_execution_status: None,
+            interaction_status: None,
             supervisor: None,
             git_info: None,
-            created_at: now_ms(),
-            updated_at: now_ms(),
+            created_at: now,
+            updated_at: now,
+            recency_at: now,
             completed_at: None,
             runtime_handle: json!({}),
             parent: None,
@@ -452,6 +490,7 @@ impl Default for RuntimeTaskLink {
             sidebar_order: None,
             group_workspace_path: None,
             group_project_key: None,
+            preserve_execution_path: false,
             pinned: false,
             pinned_order: None,
         }
@@ -506,140 +545,6 @@ impl Default for RuntimeWorkspaceLink {
     }
 }
 
-pub(crate) fn workspace_response(
-    links: Vec<RuntimeTaskLink>,
-    workspaces: Vec<RuntimeWorkspaceLink>,
-) -> Vec<Value> {
-    let mut groups: HashMap<String, (Option<RuntimeWorkspaceLink>, Vec<RuntimeTaskLink>)> =
-        HashMap::new();
-    let mut workspace_order = HashMap::<String, usize>::new();
-    for (index, mut workspace) in workspaces.into_iter().enumerate() {
-        let group_path = normalize_workspace_path(&workspace.workspace_path);
-        workspace_order
-            .entry(group_path.clone())
-            .and_modify(|order| *order = (*order).min(index))
-            .or_insert(index);
-        workspace.workspace_path = group_path.clone();
-        groups
-            .entry(group_path)
-            .and_modify(|(existing, _)| {
-                if let Some(existing) = existing {
-                    existing.updated_at = existing.updated_at.max(workspace.updated_at);
-                    if existing.title.is_empty() {
-                        existing.title = workspace.title.clone();
-                    }
-                }
-            })
-            .or_insert_with(|| (Some(workspace), Vec::new()));
-    }
-
-    let mut workspace_roots = groups.keys().cloned().collect::<Vec<_>>();
-    workspace_roots.sort_by_key(|root| Reverse(root.len()));
-    for mut link in links {
-        link.git_info = git_info_for_workspace(link.git_info.take(), &link.workspace_path);
-        let normalized_link_path = link
-            .group_workspace_path
-            .clone()
-            .unwrap_or_else(|| workspace_group_path(&link.workspace_path));
-        let group_path = workspace_roots
-            .iter()
-            .find(|root| path_is_within(root, &normalized_link_path))
-            .cloned()
-            .unwrap_or(normalized_link_path);
-        link.workspace_path = workspace_task_path(&link.workspace_path, &group_path);
-        groups
-            .entry(group_path)
-            .or_insert_with(|| (None, Vec::new()))
-            .1
-            .push(link);
-    }
-
-    let mut workspaces = groups
-        .into_iter()
-        .map(|(workspace_path, (workspace, mut tasks))| {
-            tasks.sort_by(compare_runtime_task_links);
-            let updated_at = tasks
-                .iter()
-                .map(|link| link.updated_at)
-                .max()
-                .or_else(|| workspace.as_ref().map(|workspace| workspace.updated_at))
-                .unwrap_or_else(now_ms);
-            let label = workspace
-                .as_ref()
-                .map(|workspace| workspace.title.clone())
-                .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| workspace_label(&workspace_path));
-            let workspace_source = workspace
-                .as_ref()
-                .map(|workspace| workspace.workspace_source.clone())
-                .filter(|source| !source.is_empty())
-                .unwrap_or_else(|| "local".to_owned());
-            let remote_host_id = workspace
-                .as_ref()
-                .and_then(|workspace| workspace.remote_host_id.clone());
-            let project_key = workspace
-                .as_ref()
-                .map(|workspace| workspace.project_key.clone())
-                .filter(|value| !value.is_empty());
-            let mut workspace_json = json!({
-                "workspacePath": workspace_path,
-                "workspaceKind": infer_workspace_kind(&workspace_path),
-                "label": label,
-                "workspaceSource": workspace_source,
-                "tasks": tasks
-                    .into_iter()
-                    .map(local_task_json)
-                    .collect::<Vec<_>>(),
-                "updatedAt": updated_at,
-            });
-            if let Some(workspace) = workspace.as_ref() {
-                if let Some(project_key) = project_key {
-                    workspace_json["projectKey"] = Value::String(project_key);
-                }
-                workspace_json["projectKind"] = Value::String(workspace.project_kind.clone());
-                workspace_json["projectSource"] = Value::String(workspace.project_source.clone());
-                workspace_json["projectRoots"] = json!(workspace.project_roots);
-                if let Some(order) = workspace.project_sidebar_order {
-                    workspace_json["projectSidebarOrder"] = json!(order);
-                }
-                workspace_json["projectPinned"] = Value::Bool(workspace.project_pinned);
-                if let Some(order) = workspace.project_pinned_order {
-                    workspace_json["projectPinnedOrder"] = json!(order);
-                }
-                workspace_json["projectActive"] = Value::Bool(workspace.project_active);
-                if let Some(appearance) = workspace.project_appearance.clone() {
-                    workspace_json["projectAppearance"] = appearance;
-                }
-                if let Some(default_project_space) = workspace.default_project_space.clone() {
-                    workspace_json["defaultProjectSpace"] = default_project_space;
-                }
-                if let Some(ai_settings) = workspace.project_ai_settings.clone() {
-                    workspace_json["projectAiSettings"] = ai_settings;
-                }
-            }
-            if let Some(remote_host_id) = remote_host_id {
-                workspace_json["remoteHostId"] = Value::String(remote_host_id);
-            }
-            (
-                workspace_json,
-                workspace_order.get(&workspace_path).copied(),
-                updated_at,
-                workspace_path,
-            )
-        })
-        .collect::<Vec<_>>();
-    workspaces.sort_by(|left, right| match (left.1, right.1) {
-        (Some(left_order), Some(right_order)) => left_order.cmp(&right_order),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => right.2.cmp(&left.2).then_with(|| left.3.cmp(&right.3)),
-    });
-    workspaces
-        .into_iter()
-        .map(|(workspace, _, _, _)| workspace)
-        .collect::<Vec<_>>()
-}
-
 fn compare_runtime_task_links(
     left: &RuntimeTaskLink,
     right: &RuntimeTaskLink,
@@ -658,7 +563,7 @@ fn compare_runtime_task_links(
 }
 
 fn runtime_task_sort_time(link: &RuntimeTaskLink) -> i64 {
-    link.completed_at.unwrap_or(link.created_at)
+    link.recency_at
 }
 
 pub(crate) fn archived_conversations_response(
@@ -737,7 +642,7 @@ pub(crate) fn search_result_item(
     })
 }
 
-fn local_task_json(link: RuntimeTaskLink) -> Value {
+pub(crate) fn local_task_json(link: RuntimeTaskLink) -> Value {
     let runtime_handle = runtime_handle_with_thread_id(&link);
     let mut task = Map::new();
     task.insert("taskId".to_owned(), Value::String(link.local_task_id));
@@ -774,6 +679,19 @@ fn local_task_json(link: RuntimeTaskLink) -> Value {
     if let Some(goal_status) = link.goal_status.clone() {
         task.insert("goalStatus".to_owned(), Value::String(goal_status));
     }
+    if let Some(goal_execution_status) = link.goal_execution_status.clone() {
+        task.insert(
+            "goalExecutionStatus".to_owned(),
+            Value::String(goal_execution_status),
+        );
+    }
+    task.insert(
+        "interactionStatus".to_owned(),
+        link.interaction_status
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    );
     if let Some(supervisor) = link.supervisor.clone() {
         if let Ok(supervisor) = serde_json::to_value(supervisor) {
             task.insert("supervisor".to_owned(), supervisor);
@@ -800,6 +718,10 @@ fn local_task_json(link: RuntimeTaskLink) -> Value {
     task.insert(
         "updatedAt".to_owned(),
         Value::Number(link.updated_at.into()),
+    );
+    task.insert(
+        "recencyAt".to_owned(),
+        Value::Number(link.recency_at.into()),
     );
     if let Some(completed_at) = link.completed_at {
         task.insert("completedAt".to_owned(), Value::Number(completed_at.into()));
@@ -929,6 +851,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
     matches!(
         key,
         "message"
+            | "collaborationMemberRuntimeProfiles"
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"
@@ -937,6 +860,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | "cached_messages"
             | "completedTranscriptMessages"
             | "transcriptSnapshotMessages"
+            | "transcriptSnapshotPagination"
     )
 }
 
@@ -1073,533 +997,4 @@ fn codex_thread_status_type(thread: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn runtime_task_link_does_not_persist_running_state() {
-        let link = RuntimeTaskLink::new_pending(
-            "task-1".to_owned(),
-            "/tmp/project".to_owned(),
-            "Task".to_owned(),
-        );
-
-        let serialized = serde_json::to_value(&link).expect("task link should serialize");
-        assert!(serialized.get("running").is_none());
-
-        let restored: RuntimeTaskLink = serde_json::from_value(json!({
-            "local_task_id": "task-1",
-            "running": true,
-        }))
-        .expect("task link should deserialize");
-        assert!(!restored.running);
-    }
-
-    #[test]
-    fn pending_runtime_task_link_preserves_selected_runtime() {
-        let link = RuntimeTaskLink::new_pending_with_runtime(
-            "task-claude".to_owned(),
-            "/tmp/project".to_owned(),
-            "Claude task".to_owned(),
-            "claude_code",
-        );
-
-        assert_eq!(link.runtime, "claude_code");
-        assert_eq!(link.runtime_handle["runtime"], "claude_code");
-    }
-
-    #[test]
-    fn workspace_response_omits_runtime_handle_messages_from_task_list() {
-        let task = RuntimeTaskLink {
-            local_task_id: "task-1".to_owned(),
-            thread_id: Some("thread-1".to_owned()),
-            workspace_path: "/tmp/project".to_owned(),
-            title: "Large output".to_owned(),
-            runtime_handle: json!({
-                "threadId": "stale-thread",
-                "modelSelection": {"model": "gpt-5.5"},
-                "messages": [
-                    {
-                        "role": "assistant",
-                        "blocks": [
-                            {
-                                "type": "tool_use",
-                                "tool_output": "x".repeat(1024),
-                            }
-                        ],
-                    }
-                ],
-                "userMessagePresentations": [{
-                    "clientUserMessageId": "runtime-local-pane-1",
-                    "references": [{
-                        "token": "$plugin:skill",
-                        "href": "/tmp/plugin/skill/SKILL.md"
-                    }]
-                }],
-            }),
-            ..RuntimeTaskLink::default()
-        };
-
-        let workspaces = workspace_response(vec![task], Vec::new());
-        let handle = &workspaces[0]["tasks"][0]["runtimeHandle"];
-
-        assert_eq!(handle["threadId"], "thread-1");
-        assert_eq!(handle["modelSelection"]["model"], "gpt-5.5");
-        assert!(handle.get("messages").is_none());
-        assert!(handle.get("userMessagePresentations").is_none());
-    }
-
-    #[test]
-    fn workspace_response_preserves_thread_git_info_for_hover_cards() {
-        let task = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "cwd": "/workspace/project",
-                "gitInfo": {
-                    "branch": "codex/hover-details",
-                    "originUrl": "git@github.com:wecode-ai/Wegent.git"
-                }
-            }),
-            None,
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        let workspaces = workspace_response(vec![task], Vec::new());
-
-        assert_eq!(
-            workspaces[0]["tasks"][0]["gitInfo"]["branch"],
-            "codex/hover-details"
-        );
-        assert_eq!(
-            workspaces[0]["tasks"][0]["gitInfo"]["originUrl"],
-            "git@github.com:wecode-ai/Wegent.git"
-        );
-        let persisted = serde_json::to_value(RuntimeTaskLink {
-            git_info: Some(json!({"branch": "codex/hover-details"})),
-            ..RuntimeTaskLink::default()
-        })
-        .expect("runtime task link serialization");
-        assert!(persisted.get("git_info").is_none());
-    }
-
-    #[test]
-    fn synthesizes_git_info_from_worktree_when_provider_metadata_is_missing() {
-        let root = std::env::temp_dir().join(format!(
-            "wegent-runtime-hover-branch-{}-{}",
-            std::process::id(),
-            now_ms()
-        ));
-        let workspace = root.join("workspace");
-        let git_dir = root.join("git-dir");
-        fs::create_dir_all(&workspace).expect("workspace directory");
-        fs::create_dir_all(&git_dir).expect("git directory");
-        fs::write(workspace.join(".git"), "gitdir: ../git-dir\n").expect("git pointer");
-        fs::write(
-            git_dir.join("HEAD"),
-            "ref: refs/heads/codex/hover-details\n",
-        )
-        .expect("git head");
-        fs::write(
-            git_dir.join("config"),
-            "[remote \"origin\"]\n\turl = git@github.com:wecode-ai/Wegent.git\n",
-        )
-        .expect("git config");
-
-        assert_eq!(
-            git_workspace_info(&workspace.display().to_string()),
-            (
-                Some("codex/hover-details".to_owned()),
-                Some("git@github.com:wecode-ai/Wegent.git".to_owned())
-            )
-        );
-        assert_eq!(
-            git_info_for_workspace(None, &workspace.display().to_string()),
-            Some(json!({
-                "currentBranch": "codex/hover-details",
-                "originUrl": "git@github.com:wecode-ai/Wegent.git",
-            }))
-        );
-
-        fs::remove_dir_all(root).expect("temporary git workspace cleanup");
-    }
-
-    #[test]
-    fn executor_execution_state_drives_task_running() {
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": {"type": "active", "activeFlags": []},
-                "cwd": "/workspace/project",
-            }),
-            None,
-            "/workspace/project".to_owned(),
-            true,
-        );
-
-        assert_eq!(link.status, "running");
-        assert!(link.running);
-    }
-
-    #[test]
-    fn provider_in_progress_turn_keeps_task_running_after_local_execution_settles() {
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": {"type": "active", "activeFlags": []},
-                "cwd": "/workspace/project",
-                "turns": [{"id": "turn-1", "status": "inProgress"}],
-            }),
-            None,
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        assert_eq!(link.status, "running");
-        assert!(link.running);
-        assert_eq!(link.thread_status, "active");
-        assert_eq!(link.turn_status.as_deref(), Some("inProgress"));
-    }
-
-    #[test]
-    fn active_thread_keeps_previous_completion_time_for_sorting() {
-        let local_link = RuntimeTaskLink {
-            completed_at: Some(1_780_000_000_000),
-            ..RuntimeTaskLink::default()
-        };
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": {"type": "active", "activeFlags": []},
-                "updatedAt": 1_780_000_100_000_i64,
-            }),
-            Some(local_link),
-            "/workspace/project".to_owned(),
-            true,
-        );
-
-        assert_eq!(link.completed_at, Some(1_780_000_000_000));
-    }
-
-    #[test]
-    fn completed_thread_uses_its_final_update_time_for_sorting() {
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": "idle",
-                "updatedAt": 1_780_000_100_000_i64,
-            }),
-            None,
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        assert_eq!(link.completed_at, Some(1_780_000_100_000));
-    }
-
-    #[test]
-    fn completed_wework_task_keeps_its_persisted_activity_time() {
-        let local_link = RuntimeTaskLink {
-            local_task_id: "task-1".to_owned(),
-            thread_id: Some("thread-1".to_owned()),
-            workspace_path: "/workspace/project".to_owned(),
-            status: "done".to_owned(),
-            completed_at: Some(1_780_000_100_000),
-            ..RuntimeTaskLink::default()
-        };
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": "idle",
-                "createdAt": 1_780_000_000,
-                "updatedAt": 1_780_086_400,
-            }),
-            Some(local_link),
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        assert_eq!(link.updated_at, 1_780_000_100_000);
-        assert_eq!(link.completed_at, Some(1_780_000_100_000));
-    }
-
-    #[test]
-    fn active_goal_does_not_keep_task_running_when_thread_list_is_idle() {
-        let local_link = RuntimeTaskLink {
-            local_task_id: "task-1".to_owned(),
-            thread_id: Some("thread-1".to_owned()),
-            workspace_path: "/workspace/project".to_owned(),
-            goal_status: Some("active".to_owned()),
-            ..RuntimeTaskLink::default()
-        };
-
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": "idle",
-                "cwd": "/workspace/project",
-            }),
-            Some(local_link),
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        assert_eq!(link.status, "active");
-        assert!(!link.running);
-        assert_eq!(link.goal_status.as_deref(), Some("active"));
-    }
-
-    #[test]
-    fn idle_thread_uses_provider_turn_status() {
-        for (provider_status, turn_status) in [
-            ("completed", "completed"),
-            ("interrupted", "interrupted"),
-            ("failed", "failed"),
-        ] {
-            let link = RuntimeTaskLink::from_thread_metadata(
-                &json!({
-                    "id": "thread-1",
-                    "status": "idle",
-                    "cwd": "/workspace/project",
-                    "turns": [{"status": provider_status}],
-                }),
-                None,
-                "/workspace/project".to_owned(),
-                false,
-            );
-
-            assert_eq!(link.status, "active");
-            assert!(!link.running);
-            assert!(link.continuable);
-            assert_eq!(link.thread_status, "idle");
-            assert_eq!(link.turn_status.as_deref(), Some(turn_status));
-        }
-    }
-
-    #[test]
-    fn current_turn_state_is_exposed_separately_from_conversation_lifecycle() {
-        let mut link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": {"type": "active", "activeFlags": []},
-                "cwd": "/workspace/project",
-                "turns": [{"status": "inProgress"}],
-            }),
-            None,
-            "/workspace/project".to_owned(),
-            true,
-        );
-        link.goal_status = Some("active".to_owned());
-        let payload = local_task_json(link);
-
-        assert_eq!(payload["status"], "running");
-        assert_eq!(payload["running"], true);
-        assert_eq!(payload["continuable"], true);
-        assert_eq!(payload["threadStatus"], "active");
-        assert_eq!(payload["turnStatus"], "inProgress");
-        assert_eq!(payload["goalStatus"], "active");
-    }
-
-    #[test]
-    fn stale_provider_turn_does_not_revive_a_completed_local_task() {
-        let local_link = RuntimeTaskLink {
-            local_task_id: "task-1".to_owned(),
-            thread_id: Some("thread-1".to_owned()),
-            workspace_path: "/workspace/project".to_owned(),
-            status: "done".to_owned(),
-            completed_at: Some(1_780_000_002_000),
-            ..RuntimeTaskLink::default()
-        };
-
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": {"type": "active"},
-                "cwd": "/workspace/project",
-                "updatedAt": 1_780_000_003,
-                "turns": [{
-                    "id": "turn-1",
-                    "status": "inProgress",
-                    "startedAt": 1_780_000_001,
-                }],
-            }),
-            Some(local_link),
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        assert!(!link.running);
-        assert_eq!(link.status, "done");
-        assert_eq!(link.thread_status, "idle");
-        assert_eq!(link.turn_status.as_deref(), Some("completed"));
-    }
-
-    #[test]
-    fn active_provider_thread_does_not_erase_a_completed_local_task() {
-        let local_link = RuntimeTaskLink {
-            local_task_id: "task-1".to_owned(),
-            thread_id: Some("thread-1".to_owned()),
-            workspace_path: "/workspace/project".to_owned(),
-            status: "done".to_owned(),
-            completed_at: Some(1_780_000_002_000),
-            ..RuntimeTaskLink::default()
-        };
-
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": {"type": "active"},
-                "cwd": "/workspace/project",
-                "updatedAt": 1_780_000_003,
-                "turns": [],
-            }),
-            Some(local_link),
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        assert!(!link.running);
-        assert_eq!(link.status, "done");
-        assert_eq!(link.thread_status, "idle");
-        assert_eq!(link.completed_at, Some(1_780_000_002_000));
-    }
-
-    #[test]
-    fn newer_provider_turn_can_restart_a_completed_local_task() {
-        let local_link = RuntimeTaskLink {
-            local_task_id: "task-1".to_owned(),
-            thread_id: Some("thread-1".to_owned()),
-            workspace_path: "/workspace/project".to_owned(),
-            status: "done".to_owned(),
-            completed_at: Some(1_780_000_002_000),
-            ..RuntimeTaskLink::default()
-        };
-
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": {"type": "active"},
-                "cwd": "/workspace/project",
-                "turns": [{
-                    "id": "turn-2",
-                    "status": "inProgress",
-                    "startedAt": 1_780_000_003,
-                }],
-            }),
-            Some(local_link),
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        assert!(link.running);
-        assert_eq!(link.status, "running");
-        assert_eq!(link.thread_status, "active");
-        assert_eq!(link.turn_status.as_deref(), Some("inProgress"));
-    }
-
-    #[test]
-    fn stale_provider_metadata_does_not_revive_a_failed_local_task() {
-        let local_link = RuntimeTaskLink {
-            local_task_id: "task-1".to_owned(),
-            thread_id: Some("thread-1".to_owned()),
-            workspace_path: "/workspace/project".to_owned(),
-            status: "failed".to_owned(),
-            completed_at: Some(1_780_000_002_000),
-            runtime_handle: json!({
-                "lastError": "Executor restarted while the Worktree task was active",
-            }),
-            ..RuntimeTaskLink::default()
-        };
-
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": {"type": "active"},
-                "cwd": "/workspace/project",
-                "updatedAt": 1_780_000_003,
-                "turns": [{
-                    "id": "turn-1",
-                    "status": "inProgress",
-                    "startedAt": 1_780_000_001,
-                }],
-            }),
-            Some(local_link),
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        assert!(!link.running);
-        assert_eq!(link.status, "failed");
-        assert_eq!(link.thread_status, "failed");
-        assert_eq!(link.turn_status.as_deref(), Some("failed"));
-        assert_eq!(link.completed_at, Some(1_780_000_002_000));
-        assert_eq!(
-            link.runtime_handle["lastError"],
-            "Executor restarted while the Worktree task was active"
-        );
-    }
-
-    #[test]
-    fn local_cancellation_uses_runtime_summary_status_vocabulary() {
-        let local_link = RuntimeTaskLink {
-            local_task_id: "task-1".to_owned(),
-            thread_id: Some("thread-1".to_owned()),
-            workspace_path: "/workspace/project".to_owned(),
-            status: "cancelled".to_owned(),
-            completed_at: Some(1_780_000_002_000),
-            ..RuntimeTaskLink::default()
-        };
-
-        let link = RuntimeTaskLink::from_thread_metadata(
-            &json!({
-                "id": "thread-1",
-                "status": {"type": "active"},
-                "cwd": "/workspace/project",
-                "turns": [{"status": "inProgress", "startedAt": 1_780_000_001}],
-            }),
-            Some(local_link),
-            "/workspace/project".to_owned(),
-            false,
-        );
-
-        assert!(!link.running);
-        assert_eq!(link.status, "cancelled");
-        assert_eq!(link.thread_status, "idle");
-        assert_eq!(link.turn_status.as_deref(), Some("interrupted"));
-    }
-
-    #[test]
-    fn search_result_address_omits_runtime_handle_messages() {
-        let task = RuntimeTaskLink {
-            local_task_id: "task-1".to_owned(),
-            thread_id: Some("thread-1".to_owned()),
-            workspace_path: "/tmp/project".to_owned(),
-            title: "Large output".to_owned(),
-            runtime_handle: json!({
-                "messages": [{"content": "large cached transcript"}],
-                "executorSession": {"agent": "Codex"},
-            }),
-            ..RuntimeTaskLink::default()
-        };
-
-        let item = search_result_item(
-            &task,
-            "device-1",
-            SearchResultMatch {
-                snippet: "Large".to_owned(),
-                match_start: 0,
-                match_end: 5,
-                message_id: String::new(),
-                message_role: "title".to_owned(),
-                message_created_at: Value::Null,
-            },
-        );
-        let handle = &item["address"]["runtimeHandle"];
-
-        assert_eq!(handle["threadId"], "thread-1");
-        assert_eq!(handle["executorSession"]["agent"], "Codex");
-        assert!(handle.get("messages").is_none());
-    }
-}
+mod tests;

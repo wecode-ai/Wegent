@@ -3,23 +3,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  createSharedWorkspaceHttpApi,
+  createAutomationExecutionCatalogApi,
+  mapCollaborationExecutionEnvironmentDto,
   mapCollaborationExecutionDto,
   mapWorkspaceDeliveryAssetDto,
   mapWorkspaceDeliveryDto,
   mapWorkspaceIssueCollaboratorDto,
   mapWorkspaceTaskBindingDto,
-  mapWorkspaceWorkflowPlanDto,
-  mapWorkspaceWorkflowStageContextDto,
 } from '@wegent/collaboration'
 import type {
   CollaborationAgent,
   CollaborationAttachment,
-  CollaborationComment,
   CollaborationIssue,
   CollaborationMember,
   CollaborationProject,
   CollaborationUser,
-  SharedWorkspaceAutomationApi,
   SharedWorkspaceApi,
   WeworkWorkspaceRuntimePort,
   WorkspaceBoardSnapshot,
@@ -27,7 +26,6 @@ import type {
   WorkspaceAutomationRule,
   WorkspaceAutomationRun,
   WorkspaceIncomingHook,
-  WorkspaceProjectAgent,
   WorkspaceRuntimeProfile,
   WorkspaceRuntimeTaskAddress,
   WorkspaceMyWorkItem,
@@ -41,7 +39,6 @@ import type {
 } from '@/api/deliveries'
 import type { HttpClient } from '@/api/http'
 import type { createProjectAutomationApi } from '@/api/projectAutomations'
-import type { createProjectChatAgentApi } from '@/api/projectChatAgents'
 import type { createProjectIncomingHookApi } from '@/api/projectIncomingHooks'
 import type { createRuntimeProfileApi } from '@/api/runtimeProfiles'
 import type { Attachment } from '@/types/api'
@@ -49,13 +46,22 @@ import type { RuntimeTaskAddress } from '@/types/api'
 
 type DeliveryApi = ReturnType<typeof createDeliveryApi>
 type ProjectAutomationApi = ReturnType<typeof createProjectAutomationApi>
-type ProjectChatAgentApi = ReturnType<typeof createProjectChatAgentApi>
 type ProjectIncomingHookApi = ReturnType<typeof createProjectIncomingHookApi>
 type RuntimeProfileApi = ReturnType<typeof createRuntimeProfileApi>
 
-type ProjectMethod = 'list' | 'create' | 'update' | 'archive'
+type ProjectMethod = 'list' | 'get' | 'create' | 'update' | 'archive'
 
-export type WeworkAutomationSharedWorkspaceApi = SharedWorkspaceAutomationApi
+export interface WeworkAutomationSharedWorkspaceApi {
+  projects: Pick<SharedWorkspaceApi['projects'], 'update'>
+  automations?: Pick<
+    NonNullable<SharedWorkspaceApi['automations']>,
+    'list' | 'create' | 'migrateWorkflow' | 'update' | 'remove' | 'runNow' | 'listRuns'
+  >
+  incomingHooks?: Pick<
+    NonNullable<SharedWorkspaceApi['incomingHooks']>,
+    'catalog' | 'list' | 'create' | 'update' | 'rotate' | 'remove'
+  >
+}
 
 export interface WeworkDeliverySharedWorkspaceApi {
   projects: Pick<SharedWorkspaceApi['projects'], ProjectMethod>
@@ -64,7 +70,6 @@ export interface WeworkDeliverySharedWorkspaceApi {
   attachments: SharedWorkspaceApi['attachments']
   collaborators: SharedWorkspaceApi['collaborators']
   taskBindings: SharedWorkspaceApi['taskBindings']
-  workflowPlans: SharedWorkspaceApi['workflowPlans']
   members: SharedWorkspaceApi['members']
   files: SharedWorkspaceApi['files']
   deliveries: SharedWorkspaceApi['deliveries']
@@ -72,7 +77,7 @@ export interface WeworkDeliverySharedWorkspaceApi {
 }
 
 export const WEWORK_DELIVERY_SHARED_WORKSPACE_METHODS = {
-  projects: ['list', 'create', 'update', 'archive'],
+  projects: ['list', 'get', 'create', 'update', 'archive'],
   myWork: ['list'],
   issues: [
     'list',
@@ -85,6 +90,8 @@ export const WEWORK_DELIVERY_SHARED_WORKSPACE_METHODS = {
     'approveRun',
     'rejectRun',
     'archive',
+    'listArchived',
+    'restore',
     'reorder',
     'markRead',
   ],
@@ -99,17 +106,7 @@ export const WEWORK_DELIVERY_SHARED_WORKSPACE_METHODS = {
     'remove',
   ],
   collaborators: ['list', 'add', 'remove'],
-  taskBindings: ['list'],
-  workflowPlans: [
-    'get',
-    'approve',
-    'approveReview',
-    'pause',
-    'resume',
-    'replan',
-    'decideNode',
-    'getStageContext',
-  ],
+  taskBindings: ['list', 'bindTask', 'unbindTask'],
   members: ['list', 'searchUsers', 'add', 'update', 'remove'],
   files: [
     'list',
@@ -130,7 +127,7 @@ export const WEWORK_DELIVERY_SHARED_WORKSPACE_METHODS = {
 }
 
 export const WEWORK_DELIVERY_SHARED_WORKSPACE_MISSING_METHODS = {
-  projects: ['get', 'importMessages'],
+  projects: ['importMessages'],
   comments: ['list', 'create'],
   automations: [
     'list',
@@ -139,7 +136,6 @@ export const WEWORK_DELIVERY_SHARED_WORKSPACE_MISSING_METHODS = {
     'update',
     'remove',
     'runNow',
-    'runWorkflowNode',
     'listRuns',
     'cancelRun',
     'retryRun',
@@ -158,8 +154,8 @@ export const WEWORK_DELIVERY_SHARED_WORKSPACE_MISSING_METHODS = {
 } as const satisfies {
   projects: readonly (keyof SharedWorkspaceApi['projects'])[]
   comments: readonly (keyof SharedWorkspaceApi['comments'])[]
-  automations: readonly (keyof SharedWorkspaceApi['automations'])[]
-  incomingHooks: readonly (keyof SharedWorkspaceApi['incomingHooks'])[]
+  automations: readonly (keyof NonNullable<SharedWorkspaceApi['automations']>)[]
+  incomingHooks: readonly (keyof NonNullable<SharedWorkspaceApi['incomingHooks']>)[]
   runtimeProfiles: readonly (keyof SharedWorkspaceApi['runtimeProfiles'])[]
   agents: readonly (keyof SharedWorkspaceApi['agents'])[]
 }
@@ -172,7 +168,6 @@ export interface WeworkSharedWorkspaceApiDependencies {
   projectAutomationApi: ProjectAutomationApi
   projectIncomingHookApi: ProjectIncomingHookApi
   runtimeProfileApi: RuntimeProfileApi
-  projectChatAgentApi: ProjectChatAgentApi
 }
 
 function toProject(project: CloudProject): CollaborationProject {
@@ -190,14 +185,19 @@ function toIssue(issue: CloudLoopItem): CollaborationIssue {
   }
 }
 
-function toRuntimeTaskAddress(task: WorkspaceRuntimeTaskAddress): RuntimeTaskAddress {
+export function toRuntimeTaskAddress(task: WorkspaceRuntimeTaskAddress): RuntimeTaskAddress {
   return {
     deviceId: task.deviceId,
     taskId: task.taskId,
     ...(task.backendTaskId == null ? {} : { backendTaskId: task.backendTaskId }),
-    ...(task.modelSelection == null
+    ...(task.modelSelection == null && task.wegentTeamId == null
       ? {}
-      : { runtimeHandle: { modelSelection: task.modelSelection } }),
+      : {
+          runtimeHandle: {
+            ...(task.modelSelection == null ? {} : { modelSelection: task.modelSelection }),
+            ...(task.wegentTeamId == null ? {} : { wegentTeam: { id: task.wegentTeamId } }),
+          },
+        }),
   } as RuntimeTaskAddress
 }
 
@@ -245,6 +245,7 @@ function toAgent(agent: ProjectBoardSnapshot['agents'][number]): CollaborationAg
   return {
     ...agent,
     id: String(agent.id),
+    ...(agent.wegentTeamId == null ? {} : { team_id: agent.wegentTeamId }),
   }
 }
 
@@ -271,7 +272,7 @@ function toBoardSnapshot(
 function toAutomationRule(
   rule: Awaited<ReturnType<ProjectAutomationApi['create']>>
 ): WorkspaceAutomationRule {
-  return { ...rule }
+  return { ...rule, runnerSelection: rule.runnerSelection ?? undefined }
 }
 
 function toAutomationRun(
@@ -288,18 +289,13 @@ function toIncomingHook(
 
 function createWeworkAutomationsApi(
   projectAutomationApi: ProjectAutomationApi
-): NonNullable<SharedWorkspaceAutomationApi['automations']> {
+): NonNullable<WeworkAutomationSharedWorkspaceApi['automations']> {
   return {
     async list(projectId) {
       return (await projectAutomationApi.list(projectId)).map(toAutomationRule)
     },
     async create(projectId, input) {
-      return toAutomationRule(
-        await projectAutomationApi.create(
-          projectId,
-          input as unknown as Parameters<ProjectAutomationApi['create']>[1]
-        )
-      )
+      return toAutomationRule(await projectAutomationApi.create(projectId, input))
     },
     async migrateWorkflow(projectId, input) {
       const result = await projectAutomationApi.migrateWorkflow(
@@ -312,13 +308,7 @@ function createWeworkAutomationsApi(
       }
     },
     async update(projectId, automationId, input) {
-      return toAutomationRule(
-        await projectAutomationApi.update(
-          projectId,
-          automationId,
-          input as unknown as Parameters<ProjectAutomationApi['update']>[2]
-        )
-      )
+      return toAutomationRule(await projectAutomationApi.update(projectId, automationId, input))
     },
     remove: projectAutomationApi.delete,
     async runNow(projectId, automationId) {
@@ -332,7 +322,7 @@ function createWeworkAutomationsApi(
 
 function createWeworkIncomingHooksApi(
   projectIncomingHookApi: ProjectIncomingHookApi
-): NonNullable<SharedWorkspaceAutomationApi['incomingHooks']> {
+): NonNullable<WeworkAutomationSharedWorkspaceApi['incomingHooks']> {
   return {
     async catalog() {
       return (await projectIncomingHookApi.catalog()).map(item => ({ ...item }))
@@ -370,12 +360,6 @@ function toRuntimeProfile(
   return { ...profile }
 }
 
-function toProjectAgent(
-  agent: Awaited<ReturnType<ProjectChatAgentApi['create']>>
-): WorkspaceProjectAgent {
-  return { ...agent }
-}
-
 function toDeliveryFile(file: ProjectDeliveryFile): WorkspaceDeliveryFile {
   return {
     assetId: file.asset_id,
@@ -406,6 +390,13 @@ export function createWeworkDeliverySharedWorkspaceApi(
       async list() {
         return (await deliveryApi.listCloudProjects()).items.map(toProject)
       },
+      async get(projectId) {
+        const project = (await deliveryApi.listCloudProjects()).items.find(
+          candidate => String(candidate.id) === String(projectId)
+        )
+        if (!project) throw new Error(`Project ${projectId} was not found`)
+        return toProject(project)
+      },
       create(input) {
         return deliveryApi
           .createCloudProject(
@@ -415,6 +406,8 @@ export function createWeworkDeliverySharedWorkspaceApi(
               description: input.description,
               task_provider: input.taskProvider,
               visibility: input.visibility,
+              public_access: input.publicAccess,
+              default_issue_security: input.defaultIssueSecurity,
               provider_config: input.providerConfig as Parameters<
                 DeliveryApi['createCloudProject']
               >[0]['provider_config'],
@@ -432,6 +425,8 @@ export function createWeworkDeliverySharedWorkspaceApi(
               description: input.description,
               tags: input.tags,
               visibility: input.visibility,
+              public_access: input.publicAccess,
+              default_issue_security: input.defaultIssueSecurity,
               provider_config: input.providerConfig as Parameters<
                 DeliveryApi['updateCloudProject']
               >[1]['provider_config'],
@@ -443,6 +438,22 @@ export function createWeworkDeliverySharedWorkspaceApi(
               workflow_definition: input.workflowDefinition as Parameters<
                 DeliveryApi['updateCloudProject']
               >[1]['workflow_definition'],
+              collaboration_groups: input.collaborationGroups as Parameters<
+                DeliveryApi['updateCloudProject']
+              >[1]['collaboration_groups'],
+              automatic_processing_rules: input.automaticProcessingRules as Parameters<
+                DeliveryApi['updateCloudProject']
+              >[1]['automatic_processing_rules'],
+              execution_environment: input.executionEnvironment
+                ? {
+                    repositories: input.executionEnvironment.repositories,
+                    workspace_policy: input.executionEnvironment.workspacePolicy ?? 'git_worktree',
+                    setup_steps: input.executionEnvironment.setupSteps.map(step => ({
+                      command: step.command,
+                      working_directory: step.workingDirectory,
+                    })),
+                  }
+                : undefined,
             }) as Parameters<DeliveryApi['updateCloudProject']>[1]
           )
           .then(toProject)
@@ -490,16 +501,16 @@ export function createWeworkDeliverySharedWorkspaceApi(
               description: input.description,
               status: input.status,
               priority: input.priority,
+              start_at: input.startAt,
               due_at: input.dueAt,
               parent_id: input.parentId,
               tags: input.tags,
               local_project_id: input.localProjectId,
               local_project_name: input.localProjectName,
-              workflow: input.workflow as Parameters<DeliveryApi['createLoopItem']>[1]['workflow'],
-              execution_config: input.executionConfig as Parameters<
-                DeliveryApi['createLoopItem']
-              >[1]['execution_config'],
-              automation_rule_id: input.automationRuleId,
+              assignee_user_id: input.assigneeUserId,
+              assignee_group_id: input.assigneeGroupId,
+              assignee_agent_id: input.assigneeAgentId,
+              notify_assignee: input.notifyAssignee,
             }) as Parameters<DeliveryApi['createLoopItem']>[1]
           )
           .then(toIssue)
@@ -516,15 +527,13 @@ export function createWeworkDeliverySharedWorkspaceApi(
               priority: input.priority,
               parent_id: input.parentId,
               assignee_user_id: input.assigneeUserId,
+              assignee_group_id: input.assigneeGroupId,
               assignee_agent_id: input.assigneeAgentId,
               assignee_team_id: input.assigneeTeamId,
+              start_at: input.startAt,
               due_at: input.dueAt,
               tags: input.tags,
-              workflow: input.workflow as Parameters<DeliveryApi['updateLoopItem']>[1]['workflow'],
-              execution_config: input.executionConfig as Parameters<
-                DeliveryApi['updateLoopItem']
-              >[1]['execution_config'],
-              automation_rule_id: input.automationRuleId,
+              security_level: input.securityLevel,
             }) as Parameters<DeliveryApi['updateLoopItem']>[1]
           )
           .then(toIssue)
@@ -541,6 +550,16 @@ export function createWeworkDeliverySharedWorkspaceApi(
       archive(issueId) {
         return deliveryApi.archiveLoopItem(issueId)
       },
+      async listArchived(projectId, input) {
+        const page = await deliveryApi.listArchivedLoopItems(projectId, input)
+        return {
+          items: page.items.map(toIssue),
+          nextCursor: page.next_cursor,
+        }
+      },
+      async restore(issueId) {
+        return (await deliveryApi.restoreLoopItem(issueId)).items.map(toIssue)
+      },
       async reorder(projectId, input) {
         return (
           await deliveryApi.reorderLoopItems(projectId, {
@@ -550,8 +569,8 @@ export function createWeworkDeliverySharedWorkspaceApi(
           })
         ).items.map(toIssue)
       },
-      markRead(issueId) {
-        return deliveryApi.markLoopItemRead(issueId).then(toIssue)
+      markRead(issueId, activitySequence) {
+        return deliveryApi.markLoopItemRead(issueId, activitySequence).then(toIssue)
       },
     },
     attachments: {
@@ -598,51 +617,12 @@ export function createWeworkDeliverySharedWorkspaceApi(
       },
     },
     taskBindings: {
+      bindTask: deliveryApi.bindTask,
+      unbindTask: deliveryApi.unbindTask,
       async list(issueId, projectId) {
         return (await deliveryApi.listTaskBindings(issueId)).map(binding =>
           mapWorkspaceTaskBindingDto(binding, projectId)
         )
-      },
-    },
-    workflowPlans: {
-      get get() {
-        if (typeof deliveryApi.getWorkflowPlan !== 'function') return undefined
-        return async (issueId: string) => {
-          const plan = await deliveryApi.getWorkflowPlan(issueId)
-          return plan ? mapWorkspaceWorkflowPlanDto(plan) : null
-        }
-      },
-      get approve() {
-        if (typeof deliveryApi.approveWorkflowPlan !== 'function') return undefined
-        return async (issueId: string) =>
-          mapWorkspaceWorkflowPlanDto(await deliveryApi.approveWorkflowPlan(issueId))
-      },
-      get approveReview() {
-        if (typeof deliveryApi.approveWorkflowReview !== 'function') return undefined
-        return async (issueId: string) =>
-          mapWorkspaceWorkflowPlanDto(await deliveryApi.approveWorkflowReview(issueId))
-      },
-      get pause() {
-        if (typeof deliveryApi.pauseWorkflowPlan !== 'function') return undefined
-        return async (issueId: string) =>
-          mapWorkspaceWorkflowPlanDto(await deliveryApi.pauseWorkflowPlan(issueId))
-      },
-      get resume() {
-        if (typeof deliveryApi.resumeWorkflowPlan !== 'function') return undefined
-        return async (issueId: string) =>
-          mapWorkspaceWorkflowPlanDto(await deliveryApi.resumeWorkflowPlan(issueId))
-      },
-      get replan() {
-        if (typeof deliveryApi.replanWorkflowPlan !== 'function') return undefined
-        return async (issueId: string) =>
-          mapWorkspaceWorkflowPlanDto(await deliveryApi.replanWorkflowPlan(issueId))
-      },
-      decideNode(issueId, workflowNodeId, action, reason) {
-        return deliveryApi.decideWorkflowNode(issueId, workflowNodeId, action, reason)
-      },
-      async getStageContext(issueId, workflowNodeId) {
-        const context = await deliveryApi.getWorkflowStageContext(issueId, workflowNodeId)
-        return mapWorkspaceWorkflowStageContextDto(context)
       },
     },
     members: {
@@ -750,6 +730,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
           await deliveryApi.listLoopItemExecutions(projectId, {
             agent_id: filters?.agentId,
             status: filters?.status,
+            include_terminal: filters?.includeTerminal,
           })
         ).items.map(mapCollaborationExecutionDto)
       },
@@ -771,7 +752,9 @@ export function createWeworkAutomationSharedWorkspaceApi(
       update: delivery.projects.update,
     },
     ...(projectAutomationApi
-      ? { automations: createWeworkAutomationsApi(projectAutomationApi) }
+      ? {
+          automations: createWeworkAutomationsApi(projectAutomationApi),
+        }
       : {}),
     ...(projectIncomingHookApi
       ? { incomingHooks: createWeworkIncomingHooksApi(projectIncomingHookApi) }
@@ -792,11 +775,10 @@ export function createWeworkWorkspaceRuntimePort(
       return {
         project: toProject(context.project),
         issueId: context.loop_item_id,
-        workflowNodeId: context.workflow_node_id,
       }
     },
-    bindTask(issueId, task, taskTitle, workflowNodeId) {
-      return deliveryApi.bindTask(issueId, toRuntimeTaskAddress(task), taskTitle, workflowNodeId)
+    bindTask(issueId, task, taskTitle, dispatch) {
+      return deliveryApi.bindTask(issueId, toRuntimeTaskAddress(task), taskTitle, null, dispatch)
     },
     unbindTask(issueId, task) {
       return deliveryApi.unbindTask(issueId, toRuntimeTaskAddress(task))
@@ -813,23 +795,9 @@ export function createWeworkWorkspaceRuntimePort(
       )
       return { issue: toIssue(result.item) }
     },
-    async updateTrackedTaskStatus(task, executionStatus) {
-      const issue = await deliveryApi.updateTaskTrackingStatus(
-        toRuntimeTaskAddress(task),
-        executionStatus
-      )
-      return issue ? toIssue(issue) : null
-    },
     async updateTrackedTaskTitle(task, title) {
       const issue = await deliveryApi.updateTaskTrackingTitle(toRuntimeTaskAddress(task), title)
       return issue ? toIssue(issue) : null
-    },
-    async claimNextExecution(input) {
-      const execution = await projectAutomationApi.claimNext({
-        execution_device_id: input.executionDeviceId,
-        lease_seconds: input.leaseSeconds,
-      })
-      return execution ? mapCollaborationExecutionDto(execution) : null
     },
     async reportExecutionLifecycle(projectId, executionId, event) {
       const execution = { id: executionId, cloud_project_id: projectId }
@@ -867,22 +835,84 @@ export function createWeworkWorkspaceRuntimePort(
   }
 }
 
-export function createWeworkSharedWorkspaceApi({
+export function createWeworkSharedWorkspaceApi<
+  Dependencies extends WeworkSharedWorkspaceApiDependencies,
+>({
   client,
   deliveryApi,
   projectAutomationApi,
   projectIncomingHookApi,
   runtimeProfileApi,
-  projectChatAgentApi,
-}: WeworkSharedWorkspaceApiDependencies): SharedWorkspaceApi {
+}: Dependencies): SharedWorkspaceApi {
   const delivery = createWeworkDeliverySharedWorkspaceApi(deliveryApi)
+  const sharedHttpApi = createSharedWorkspaceHttpApi(client)
 
   return {
     ...delivery,
+    workspaces: sharedHttpApi.workspaces,
+    resources: sharedHttpApi.resources,
+    gitRepositories: sharedHttpApi.gitRepositories,
     projects: {
       ...delivery.projects,
+      ...sharedHttpApi.projects,
+      async list(workspaceId) {
+        if (!workspaceId) return delivery.projects.list()
+        const response = await client.get<{ items: CloudProject[] }>(
+          `/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`
+        )
+        return response.items.map(toProject)
+      },
+      async create(input) {
+        if (!input.workspaceId) return delivery.projects.create(input)
+        const { workspaceId, ...projectInput } = input
+        return toProject(
+          await client.post<CloudProject>(
+            `/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`,
+            withoutUndefined({
+              project_key: projectInput.projectKey,
+              name: projectInput.name,
+              description: projectInput.description,
+              task_provider: projectInput.taskProvider,
+              visibility: projectInput.visibility,
+              public_access: projectInput.publicAccess,
+              default_issue_security: projectInput.defaultIssueSecurity,
+              provider_config: projectInput.providerConfig,
+            })
+          )
+        )
+      },
       get(projectId) {
         return client.get<CloudProject>(`/v1/cloud-projects/${encodeURIComponent(projectId)}`)
+      },
+      async listExecutionEnvironments(projectId) {
+        const response = await client.get<{ items: Array<Record<string, unknown>> }>(
+          `/v1/cloud-projects/${encodeURIComponent(projectId)}/execution-environments`
+        )
+        return response.items.map(mapCollaborationExecutionEnvironmentDto)
+      },
+      async addExecutionEnvironment(projectId, deviceId) {
+        return mapCollaborationExecutionEnvironmentDto(
+          await client.post<Record<string, unknown>>(
+            `/v1/cloud-projects/${encodeURIComponent(projectId)}/execution-environments`,
+            { device_id: deviceId }
+          )
+        )
+      },
+      removeExecutionEnvironment(projectId, deviceId) {
+        return client.delete(
+          `/v1/cloud-projects/${encodeURIComponent(projectId)}/execution-environments/${encodeURIComponent(deviceId)}`
+        )
+      },
+      async initializeExecutionEnvironment(projectId, input) {
+        return toProject(
+          await client.post<CloudProject>(
+            `/v1/cloud-projects/${encodeURIComponent(projectId)}/execution-environment/initialize`,
+            {
+              device_id: input.deviceId,
+              version: input.version,
+            }
+          )
+        )
       },
       importMessages(projectId, input) {
         return client.post<{ issue: CloudLoopItem }>(
@@ -899,31 +929,10 @@ export function createWeworkSharedWorkspaceApi({
         )
       },
     },
-    comments: {
-      list(issueId) {
-        return client.get<CollaborationComment[]>(
-          `/v1/loop-items/${encodeURIComponent(issueId)}/comments`
-        )
-      },
-      create(issueId, body) {
-        return client.post<CollaborationComment>(
-          `/v1/loop-items/${encodeURIComponent(issueId)}/comments`,
-          { body }
-        )
-      },
-    },
+    comments: sharedHttpApi.comments,
+    assignments: sharedHttpApi.assignments,
     automations: {
       ...createWeworkAutomationsApi(projectAutomationApi),
-      async runWorkflowNode(projectId, issueId, workflowNodeId, automationId) {
-        return toAutomationRun(
-          await projectAutomationApi.runWorkflowNode(
-            projectId,
-            issueId,
-            workflowNodeId,
-            automationId
-          )
-        )
-      },
       async cancelRun(projectId, runId) {
         return toAutomationRun(await projectAutomationApi.cancelRun(projectId, runId))
       },
@@ -939,6 +948,7 @@ export function createWeworkSharedWorkspaceApi({
         }))
       },
     },
+    automationExecutionCatalog: createAutomationExecutionCatalogApi(client),
     runtimeProfiles: {
       async list() {
         return (await runtimeProfileApi.list()).map(toRuntimeProfile)
@@ -967,27 +977,6 @@ export function createWeworkSharedWorkspaceApi({
         )
       },
     },
-    agents: {
-      async list(projectId) {
-        return (await projectChatAgentApi.list(projectId)).map(toProjectAgent)
-      },
-      async create(projectId, input) {
-        return toProjectAgent(
-          await projectChatAgentApi.create(
-            projectId,
-            input as unknown as Parameters<ProjectChatAgentApi['create']>[1]
-          )
-        )
-      },
-      async update(projectId, agentId, input) {
-        return toProjectAgent(
-          await projectChatAgentApi.update(
-            projectId,
-            agentId,
-            input as unknown as Parameters<ProjectChatAgentApi['update']>[2]
-          )
-        )
-      },
-    },
+    agents: sharedHttpApi.agents,
   }
 }

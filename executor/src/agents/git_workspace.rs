@@ -25,8 +25,10 @@ use crate::{
         configure_repo_proxy, request_git_domain, task_git_auth_environment, user_git_email,
         user_git_login, uses_device_local_git_credentials,
     },
+    local::native_git::clear_local_git_env,
     logging::{log_executor_event, task_fields},
     protocol::ExecutionRequest,
+    workspace_paths::workspace_root,
 };
 
 const DEFAULT_GIT_CLONE_TIMEOUT_SECONDS: u64 = 600;
@@ -36,9 +38,61 @@ const MAX_GIT_HTTP_LOW_SPEED_LIMIT: u64 = 10 * 1_024 * 1_024;
 const DEFAULT_GIT_HTTP_LOW_SPEED_TIME_SECONDS: u64 = 60;
 const MAX_GIT_HTTP_LOW_SPEED_TIME_SECONDS: u64 = 3_600;
 const GIT_REPOSITORY_VALIDATION_TIMEOUT_SECONDS: u64 = 10;
+#[cfg(unix)]
 const GIT_CLONE_TERMINATION_GRACE_SECONDS: u64 = 1;
 
-pub async fn prepare_git_workspace(
+mod managed;
+pub(crate) use managed::{acquire_archive_lease, acquire_execution_lease};
+
+pub async fn prepare_git_workspace(request: ExecutionRequest) -> Result<ExecutionRequest, String> {
+    let repositories = execution_repositories(&request)?;
+    if repositories.is_empty() {
+        return prepare_single_git_workspace(request).await;
+    }
+    let environment_root = resolve_environment_root(&request, &repositories);
+    let mut primary_path = None;
+    for repository in &repositories {
+        let repository_path = environment_root.join(&repository.path);
+        let mut repository_request = request.clone();
+        repository_request.project_workspace_path = Some(repository_path.display().to_string());
+        repository_request.extra.insert(
+            "git_url".to_owned(),
+            Value::String(repository.git_url.clone()),
+        );
+        if repository.branch_name.is_empty() {
+            repository_request.extra.remove("git_branch");
+        } else {
+            repository_request.extra.insert(
+                "git_branch".to_owned(),
+                Value::String(repository.branch_name.clone()),
+            );
+        }
+        prepare_single_git_workspace(repository_request).await?;
+        if repository.primary {
+            primary_path = Some(repository_path.clone());
+        }
+    }
+    let primary_path =
+        primary_path.ok_or_else(|| "Execution environment has no primary repository".to_owned())?;
+    let mut prepared = request;
+    prepared.project_workspace_path = Some(primary_path.display().to_string());
+    prepared.runtime_workspace_roots = repositories
+        .iter()
+        .map(|repository| {
+            environment_root
+                .join(&repository.path)
+                .display()
+                .to_string()
+        })
+        .collect();
+    prepared.extra.insert(
+        "environment_root".to_owned(),
+        Value::String(environment_root.display().to_string()),
+    );
+    Ok(prepared)
+}
+
+async fn prepare_single_git_workspace(
     mut request: ExecutionRequest,
 ) -> Result<ExecutionRequest, String> {
     let Some(git_url) = request.git_url() else {
@@ -50,6 +104,15 @@ pub async fn prepare_git_workspace(
     };
 
     let repo_name = repo_name_from_url(&git_url);
+    if (!request.skip_git_clone
+        || crate::workspace_paths::task_repository::read(&request.task_id)?.is_some())
+        && request
+            .project_workspace_path
+            .as_deref()
+            .map_or(true, |path| path.trim().is_empty())
+    {
+        return managed::prepare(request, &git_url, &repo_name).await;
+    }
     let project_path = resolve_git_project_path(&request, &repo_name);
     request.project_workspace_path = Some(project_path.display().to_string());
 
@@ -65,7 +128,19 @@ pub async fn prepare_git_workspace(
 
     match classify_project_path(&project_path) {
         ProjectPathState::GitRepository => {
-            validate_existing_git_repository(&project_path).await?;
+            if let Err(validation_error) = validate_existing_git_repository(&project_path).await {
+                // A `.git` directory without a valid HEAD commit is provably an
+                // interrupted clone (real user data never carries a `.git`), so
+                // heal the workspace by recloning instead of failing forever.
+                fields.push(("validation_error", validation_error));
+                log_executor_event("git workspace invalid repository", &fields);
+                cleanup_incomplete_clone(&project_path)?;
+                clone_repo(&request, &git_url, &project_path).await?;
+                setup_git_config(&request, &project_path).await;
+                fields.push(("status", "recloned".to_owned()));
+                log_executor_event("git workspace prepared", &fields);
+                return Ok(request);
+            }
             fields.push(("reason", "existing_git_repository".to_owned()));
             log_executor_event("git workspace clone skipped", &fields);
             setup_git_config(&request, &project_path).await;
@@ -87,6 +162,130 @@ pub async fn prepare_git_workspace(
             project_path.display()
         )),
     }
+}
+
+struct ExecutionRepository {
+    git_url: String,
+    branch_name: String,
+    path: PathBuf,
+    primary: bool,
+}
+
+fn execution_repositories(request: &ExecutionRequest) -> Result<Vec<ExecutionRepository>, String> {
+    let Some(values) = request
+        .extra
+        .get("execution")
+        .and_then(|execution| execution.get("workspace"))
+        .and_then(|workspace| workspace.get("repositories"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut repositories = Vec::with_capacity(values.len());
+    for value in values {
+        let git_url = value
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "Execution repository URL is required".to_owned())?;
+        let path = value
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "Execution repository path is required".to_owned())?;
+        let path = safe_relative_path(path)?;
+        repositories.push(ExecutionRepository {
+            git_url: git_url.to_owned(),
+            branch_name: value
+                .get("ref")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned(),
+            path,
+            primary: value
+                .get("primary")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
+    }
+    if !repositories.is_empty()
+        && repositories
+            .iter()
+            .filter(|repository| repository.primary)
+            .count()
+            != 1
+    {
+        return Err("Execution environment must have exactly one primary repository".to_owned());
+    }
+    for (index, left) in repositories.iter().enumerate() {
+        for right in repositories.iter().skip(index + 1) {
+            if left.path.starts_with(&right.path) || right.path.starts_with(&left.path) {
+                return Err(format!(
+                    "Execution repository paths must not overlap: {} and {}",
+                    left.path.display(),
+                    right.path.display()
+                ));
+            }
+        }
+    }
+    Ok(repositories)
+}
+
+fn safe_relative_path(value: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(value);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(format!(
+            "Execution repository path must be a normalized relative path: {value}"
+        ));
+    }
+    Ok(path)
+}
+
+fn resolve_environment_root(
+    request: &ExecutionRequest,
+    repositories: &[ExecutionRepository],
+) -> PathBuf {
+    if let Some(path) = request
+        .extra
+        .get("environment_root")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return resolve_workspace_path(path);
+    }
+    if let (Some(primary), Some(workspace_path)) = (
+        repositories.iter().find(|repository| repository.primary),
+        request
+            .project_workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty()),
+    ) {
+        let workspace_path = resolve_workspace_path(workspace_path);
+        if workspace_path.ends_with(&primary.path) {
+            let mut root = workspace_path;
+            for _ in primary.path.components() {
+                root.pop();
+            }
+            return root;
+        }
+    }
+    let project_id = crate::local::capabilities::get_project_id(request);
+    if !project_id.is_empty() {
+        return workspace_root()
+            .join("projects")
+            .join(project_id)
+            .join("environment");
+    }
+    workspace_root().join(&request.task_id).join("environment")
 }
 
 fn resolve_git_project_path(request: &ExecutionRequest, repo_name: &str) -> PathBuf {
@@ -119,11 +318,18 @@ fn resolve_workspace_path(path: &str) -> PathBuf {
     }
 }
 
-fn expand_tilde(path: &str) -> PathBuf {
+pub(super) fn expand_tilde(path: &str) -> PathBuf {
     if path == "~" {
         return home_dir().unwrap_or_else(|| PathBuf::from(path));
     }
-    if let Some(rest) = path.strip_prefix("~/") {
+    let rest = path.strip_prefix("~/").or_else(|| {
+        if cfg!(windows) {
+            path.strip_prefix("~\\")
+        } else {
+            None
+        }
+    });
+    if let Some(rest) = rest {
         if let Some(home) = home_dir() {
             return home.join(rest);
         }
@@ -142,7 +348,7 @@ fn repo_name_from_url(url: &str) -> String {
         .map(|(_, rest)| rest)
         .unwrap_or(without_fragment);
     let repo = path
-        .rsplit('/')
+        .rsplit(['/', '\\'])
         .next()
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -225,6 +431,7 @@ async fn clone_repo(
     }
 
     let mut command = Command::new("git");
+    clear_local_git_env(command.as_std_mut());
     crate::process::hide_windows_console(&mut command);
     command.arg("clone");
     let branch = branch_name(request);
@@ -316,11 +523,16 @@ async fn clone_repo(
 
 async fn validate_existing_git_repository(project_path: &Path) -> Result<(), String> {
     let mut command = Command::new("git");
+    clear_local_git_env(command.as_std_mut());
     crate::process::hide_windows_console(&mut command);
     command
         .arg("-C")
         .arg(project_path)
         .args(["rev-parse", "--verify", "HEAD^{commit}"])
+        // Validate the requested workspace, not a repository inherited from a hook.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -377,10 +589,10 @@ async fn collect_output(reader: Option<JoinHandle<Vec<u8>>>) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-async fn terminate_git_clone(child: &mut Child, process_group_id: Option<u32>) {
+async fn terminate_git_clone(child: &mut Child, _process_group_id: Option<u32>) {
     #[cfg(unix)]
     {
-        if let Some(process_group_id) = process_group_id {
+        if let Some(process_group_id) = _process_group_id {
             unsafe {
                 let _ = libc::kill(-(process_group_id as libc::pid_t), libc::SIGTERM);
             }
@@ -551,6 +763,7 @@ async fn setup_git_config(request: &ExecutionRequest, project_path: &Path) {
     };
     for (key, value) in [("user.name", git_login), ("user.email", git_email)] {
         let mut command = Command::new("git");
+        clear_local_git_env(command.as_std_mut());
         crate::process::hide_windows_console(&mut command);
         let _ = command
             .arg("-C")
@@ -653,127 +866,9 @@ fn truncate_summary(value: &str, max_chars: usize) -> String {
     }
 }
 
-fn workspace_root() -> PathBuf {
-    env::var_os("WORKSPACE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/workspace"))
-}
-
 fn home_dir() -> Option<PathBuf> {
-    dirs::home_dir()
+    crate::local::command::configured_home_dir()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn repo_name_supports_https_and_ssh_urls() {
-        assert_eq!(
-            repo_name_from_url("https://github.com/wecode-ai/wegent.git"),
-            "wegent"
-        );
-        assert_eq!(
-            repo_name_from_url("git@gitlab.com:group/project.git"),
-            "project"
-        );
-    }
-
-    #[test]
-    fn configured_https_repositories_require_credentials() {
-        let protected_domains = vec!["github.com".to_owned()];
-
-        assert!(requires_credentials_for_clone_with_domains(
-            "https://github.com/wecode-ai/wegent.git",
-            &protected_domains
-        ));
-        assert!(!requires_credentials_for_clone_with_domains(
-            "https://gitlab.com/wecode-ai/wegent.git",
-            &protected_domains
-        ));
-        assert!(!requires_credentials_for_clone_with_domains(
-            "git@github.com:wecode-ai/wegent.git",
-            &protected_domains
-        ));
-    }
-
-    #[test]
-    fn device_local_transport_allows_configured_git_credential_helper() {
-        let protected_domains = vec!["github.com".to_owned()];
-        let server_request = ExecutionRequest::default();
-        let device_request = ExecutionRequest {
-            extra: serde_json::Map::from_iter([(
-                "git_auth_transport".to_owned(),
-                json!("device_local"),
-            )]),
-            ..ExecutionRequest::default()
-        };
-        let git_url = "https://github.com/wecode-ai/wegent.git";
-
-        assert!(missing_required_task_git_credentials(
-            &server_request,
-            git_url,
-            false,
-            &protected_domains,
-        ));
-        assert!(!missing_required_task_git_credentials(
-            &device_request,
-            git_url,
-            false,
-            &protected_domains,
-        ));
-        assert!(!missing_required_task_git_credentials(
-            &server_request,
-            git_url,
-            true,
-            &protected_domains,
-        ));
-    }
-
-    #[test]
-    fn http_git_urls_reject_embedded_credentials_and_queries() {
-        assert!(git_url_contains_credentials(
-            "https://octocat:token@github.com/org/repo.git"
-        ));
-        assert!(git_url_contains_credentials(
-            "https://github.com/org/repo.git?token=secret"
-        ));
-        assert!(!git_url_contains_credentials(
-            "https://github.com/org/repo.git"
-        ));
-        assert!(!git_url_contains_credentials("git@github.com:org/repo.git"));
-    }
-
-    #[test]
-    fn resolves_project_workspace_path_first() {
-        let request = ExecutionRequest {
-            task_id: "10".to_owned(),
-            project_workspace_path: Some("projects/custom".to_owned()),
-            extra: serde_json::Map::from_iter([("project_id".to_owned(), json!(99))]),
-            ..ExecutionRequest::default()
-        };
-
-        assert!(resolve_git_project_path(&request, "repo").ends_with("projects/custom"));
-    }
-
-    #[test]
-    fn git_clone_failure_fields_include_diagnostics_without_credentials() {
-        let mut fields = vec![("task_id", "10".to_owned())];
-        push_git_clone_failure_fields(
-            &mut fields,
-            Some(128),
-            "trace token ghp_secret",
-            "fatal: Authentication failed for 'https://token:glpat-secret@gitlab.com/org/repo.git'",
-        );
-
-        assert!(fields.contains(&("exit_code", "128".to_owned())));
-        assert!(fields
-            .iter()
-            .any(|(key, value)| *key == "stderr" && value.contains("Authentication failed")));
-        assert!(!fields
-            .iter()
-            .any(|(_, value)| value.contains("glpat-secret")));
-        assert!(!fields.iter().any(|(_, value)| value.contains("ghp_secret")));
-    }
-}
+mod tests;

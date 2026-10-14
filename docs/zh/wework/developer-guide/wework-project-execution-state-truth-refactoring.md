@@ -108,6 +108,8 @@ flowchart LR
 
 连接方向仍然是单向的：Execution → Message/Automation/Workflow 投影。Message、`metadata.ai_state`、看板列和 UI 不能反向决定 Execution。
 
+Executor 拉取任务时，先用无锁查询寻找本 Runtime 未确认的 claim，再按已找到的主键加锁并重新校验。没有未确认 claim 时直接进入正常领取流程，不对队列范围加锁，避免与 Issue 优先的领取锁顺序形成死锁。
+
 设备并发 `D` 只有一个配置值。占用不是把两套计数相加，也不是取较大值，而是按 Runtime task identity 精确合并：`O = Runtime active + 持久化 capacity rows 中 runtime_task_id 不在 active_task_ids 的数量`。这样，已被 Runtime 看到的机器人任务不会重复计数，人工对话与尚未进入 Runtime 的 claim 也不会互相漏算。Runtime Scheduler 仍是所有普通对话、机器人和自动化共享的物理硬上限；没有物理槽位时，“立即运行”只能把任务移到队首，已接收的 Execution 显示 `waiting_runtime`，不能越过 `D` 或显示 `running`。
 
 设备容量是 Runtime 运行态，不写入 Device Kind/MySQL 冒充事实。Local 领取通过 IPC 直接读取 Runtime；Cloud 由 Runtime 心跳上报 `limit/active/active_task_ids/queued/runtimeInstanceId` 到已有 Redis 设备在线状态并受同一 TTL 约束。`active` 必须与唯一、非空的 `active_task_ids` 一一对应。容量观察缺失、过期、身份不完整或 Runtime 实例不匹配时停止 claim；Claim API 明确拒绝调用方自报 `deviceCapacity`，也不回退到固定常量。
@@ -220,6 +222,8 @@ RPC 传输异常与明确 `emitted=false` 被区分；前者在 Start 围栏之�
 
 ## 6. Local/App 正常启动时序
 
+执行器注册后立即发送在线心跳，异步读取真实容量；读取完成后立即补发携带容量的心跳，供云端项目的 App 领取接口使用，不能等待下一个 30 秒周期。慢速容量读取不阻塞在线心跳。
+
 ```mermaid
 sequenceDiagram
   participant APP as Wework Dispatcher
@@ -232,21 +236,31 @@ sequenceDiagram
   R-->>IPC: limit/active/active_task_ids/queued
   IPC->>SQL: 注入可信容量与 runtime_instance_id
   SQL->>SQL: 检查 O < D、agent < R、scope 空闲<br/>CAS queued → claimed
-  APP->>SQL: executions.start_requested
-  APP->>API: createRuntimeTask(taskId=codex-queue-{id})
-  alt 创建响应明确成功
-    API-->>APP: accepted
-    APP->>SQL: executions.runtime_start<br/>observed=accepted
-    R->>SQL: active turn callback<br/>status/observed=running
-  else Start 后结果不确定
-    API--xAPP: 响应丢失/异常
-    APP->>SQL: executions.dispatch_unknown
-    Note over SQL: 保持 claimed + stale + unknown
-  else Start 前配置校验失败
+  APP->>API: createRuntimeTask(taskId, beforeDispatch)
+  API->>API: 准备工作区、模型身份和执行参数
+  alt 准备失败
+    API--xAPP: 明确的配置错误
     APP->>SQL: executions.dispatch_failed
-    Note over SQL: 只有此处可安全 failed
+    Note over SQL: 尚未写 Start 围栏，可安全 failed
+  else 准备成功
+    API->>APP: await beforeDispatch()
+    APP->>SQL: executions.start_requested
+    SQL-->>APP: 确认围栏
+    APP-->>API: 允许发送
+    API->>R: runtime.tasks.create
+    alt 创建响应明确成功
+      API-->>APP: accepted
+      APP->>SQL: executions.runtime_start<br/>observed=accepted
+      R->>SQL: active turn callback<br/>status/observed=running
+    else Start 后结果不确定
+      API--xAPP: 响应丢失/异常
+      APP->>SQL: executions.dispatch_unknown
+      Note over SQL: 保持 claimed + stale + unknown
+    end
   end
 ```
+
+`beforeDispatch` 由最终发送请求的适配器在准备完成后调用，Hybrid 层透传回调。云端项目在本机执行时采用相同顺序，围栏和失败状态写入后端。云端模型必须携带目录返回的命名空间和资源所有者；缺失身份属于发送前失败，不能标记为结果未知。
 
 App IPC 不再提供 `executions.complete`/`executions.fail` 给调度器伪造终态。终态由 Local Executor 的 turn outcome 写回。
 

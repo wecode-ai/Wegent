@@ -1,5 +1,9 @@
 import { dequal } from 'dequal'
-import { isRuntimeTaskAuthoritativeCompletion, isRuntimeTaskConfirmedActive } from './projection'
+import {
+  isRuntimeGoalExecutionActive,
+  isRuntimeTaskAuthoritativeCompletion,
+  isRuntimeTaskConfirmedActive,
+} from './projection'
 import type { RuntimeTaskLifecycleEvent, RuntimeTaskLifecycleState } from './types'
 
 export function reduceRuntimeTaskLifecycle(
@@ -8,7 +12,13 @@ export function reduceRuntimeTaskLifecycle(
 ): RuntimeTaskLifecycleState {
   switch (event.type) {
     case 'executor_snapshot_received': {
-      const snapshotRunning = typeof event.task.running === 'boolean' ? event.task.running : null
+      const goalExecutionActive = isRuntimeGoalExecutionActive(event.task)
+      const snapshotRunning =
+        event.task.running === true || goalExecutionActive
+          ? true
+          : typeof event.task.running === 'boolean'
+            ? false
+            : null
       const expectedRunning = state.expectedExecutorRunning
       const hasIdentifiedActiveTurn = state.turnPhase === 'streaming' && state.activeTurnId !== null
       const terminalStatus = isTerminalTaskStatus(event.task.status)
@@ -16,8 +26,21 @@ export function reduceRuntimeTaskLifecycle(
       const completionAdvanced =
         isRuntimeTaskAuthoritativeCompletion(event.task) &&
         event.task.completedAt !== state.task?.completedAt
+      const terminalSnapshotAdvanced =
+        terminalStatus &&
+        (!isTerminalTaskStatus(state.task?.status) ||
+          event.task.status !== state.task?.status ||
+          completionAdvanced)
+      const awaitingContinuationAdmission =
+        state.executionPhase === 'starting' &&
+        state.task !== null &&
+        isRuntimeTaskAuthoritativeCompletion(state.task)
       const snapshotConfirmsSettlement =
-        terminalStatus && (!hasIdentifiedActiveTurn || completionAdvanced)
+        terminalStatus &&
+        // A terminal snapshot cannot settle an unresolved admission request.
+        !awaitingContinuationAdmission &&
+        (!hasIdentifiedActiveTurn || completionAdvanced) &&
+        (expectedRunning !== true || terminalSnapshotAdvanced)
       const transitionMismatch =
         snapshotRunning !== null && expectedRunning !== null && snapshotRunning !== expectedRunning
       const snapshotConfirmsAutonomousTurn = isRuntimeTaskConfirmedActive(event.task)
@@ -39,17 +62,27 @@ export function reduceRuntimeTaskLifecycle(
         return state
       }
 
-      const executionPhase = queuedStatus
-        ? 'queued'
-        : terminalStatus || snapshotRunning === false
-          ? 'idle'
-          : snapshotRunning === true
-            ? 'running'
-            : state.executionPhase
+      const executionPhase = goalExecutionActive
+        ? 'running'
+        : queuedStatus
+          ? 'queued'
+          : terminalStatus || snapshotRunning === false
+            ? 'idle'
+            : snapshotRunning === true
+              ? 'running'
+              : state.executionPhase
       const turnPhase =
         queuedStatus || terminalStatus || snapshotRunning === false ? 'idle' : state.turnPhase
       const activeTurnId =
         queuedStatus || terminalStatus || snapshotRunning === false ? null : state.activeTurnId
+      const hasInteractionStatus = Object.hasOwn(event.task, 'interactionStatus')
+      const snapshotInteractionStatus = hasInteractionStatus
+        ? (event.task.interactionStatus ?? null)
+        : state.interactionStatus
+      const interactionStatus =
+        terminalStatus && snapshotInteractionStatus !== 'awaitingUserReply'
+          ? null
+          : snapshotInteractionStatus
 
       const nextState: RuntimeTaskLifecycleState = {
         ...state,
@@ -58,7 +91,13 @@ export function reduceRuntimeTaskLifecycle(
         executionPhase,
         turnPhase,
         activeTurnId,
-        goalStatus: event.task.goalStatus === undefined ? state.goalStatus : event.task.goalStatus,
+        interactionStatus,
+        goalStatus:
+          event.task.goalStatus === undefined || state.hasAuthoritativeGoalStatus
+            ? state.goalStatus
+            : event.task.goalStatus,
+        hasAuthoritativeGoalStatus:
+          state.hasAuthoritativeGoalStatus || event.task.goalStatus === null,
         continuable: event.task.continuable !== false,
         expectedExecutorRunning:
           snapshotRunning !== null && event.task.optimistic !== true ? null : expectedRunning,
@@ -76,6 +115,8 @@ export function reduceRuntimeTaskLifecycle(
         turnPhase: 'submitting',
         turnOutcome: null,
         expectedExecutorRunning: true,
+        interactionStatus:
+          state.interactionStatus === 'awaitingUserReply' ? state.interactionStatus : null,
         unread: false,
       }
 
@@ -207,6 +248,31 @@ export function reduceRuntimeTaskLifecycle(
           }
         : state
 
+    case 'user_input_requested':
+      return {
+        ...state,
+        ...(event.delivery === 'async'
+          ? { interactionStatus: 'awaitingUserReply' as const }
+          : {
+              executionPhase: 'running' as const,
+              interactionStatus: 'waitingForUserInput' as const,
+              expectedExecutorRunning: true,
+            }),
+      }
+
+    case 'user_input_responded':
+      return state.interactionStatus === null
+        ? state
+        : state.interactionStatus === 'awaitingUserReply'
+          ? { ...state, interactionStatus: null }
+          : {
+              ...state,
+              interactionStatus: null,
+              executionPhase: 'running',
+              turnPhase: state.turnPhase === 'idle' ? 'awaiting' : state.turnPhase,
+              expectedExecutorRunning: true,
+            }
+
     case 'goal_status_received': {
       const goalJustSettled =
         state.goalStatus === 'active' &&
@@ -219,12 +285,16 @@ export function reduceRuntimeTaskLifecycle(
             executionPhase: 'idle',
             turnPhase: 'idle',
             activeTurnId: null,
+            interactionStatus:
+              state.interactionStatus === 'awaitingUserReply' ? state.interactionStatus : null,
             goalStatus: event.goalStatus,
+            hasAuthoritativeGoalStatus: true,
             expectedExecutorRunning: false,
           }
         : {
             ...state,
             goalStatus: event.goalStatus,
+            hasAuthoritativeGoalStatus: true,
           }
     }
 

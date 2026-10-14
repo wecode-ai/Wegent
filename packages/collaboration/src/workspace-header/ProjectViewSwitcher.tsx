@@ -6,9 +6,10 @@ import type { ReactNode, Ref } from "react";
 
 export type CollaborationProjectView =
   | "board"
+  | "calendar"
+  | "gantt"
   | "table"
   | "files"
-  | "automation"
   | "manage";
 
 export interface CollaborationProjectViewOption<

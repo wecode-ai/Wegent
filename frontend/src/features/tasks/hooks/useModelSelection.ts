@@ -63,6 +63,7 @@ export interface Model {
   contextWindow?: number | null
   maxOutputTokens?: number | null
   costIndex?: string | null
+  capability?: string | null
   modelCapabilities?: ModelCapabilities | null
   config?: Record<string, unknown>
 }
@@ -94,6 +95,8 @@ export interface UseModelSelectionOptions {
   selectedTeam: TeamWithBotDetails | null
   /** Whether the selector is disabled (e.g., viewing existing task) */
   disabled?: boolean
+  /** Load models only when this category is needed; independent of read-only UI. */
+  enabled?: boolean
   /** Model category type to filter models (default: 'llm') */
   modelCategoryType?: ModelCategoryType
 }
@@ -151,6 +154,7 @@ export function unifiedToModel(unified: UnifiedModel): Model {
     contextWindow: unified.contextWindow,
     maxOutputTokens: unified.maxOutputTokens,
     costIndex: unified.costIndex,
+    capability: unified.capability,
     modelCapabilities: unified.modelCapabilities,
     config: unified.config,
   }
@@ -216,6 +220,7 @@ export function useModelSelection({
   taskId,
   taskModelId,
   selectedTeam,
+  enabled = true,
   modelCategoryType = 'llm',
 }: UseModelSelectionOptions): UseModelSelectionReturn {
   const { t } = useTranslation()
@@ -367,6 +372,7 @@ export function useModelSelection({
   // Model Fetching
   // -------------------------------------------------------------------------
   const fetchModels = useCallback(async () => {
+    if (!enabled) return
     setIsLoading(true)
     setError(null)
     try {
@@ -389,7 +395,7 @@ export function useModelSelection({
     } finally {
       setIsLoading(false)
     }
-  }, [t, modelCategoryType])
+  }, [t, modelCategoryType, enabled])
 
   // Load models on mount
   useEffect(() => {

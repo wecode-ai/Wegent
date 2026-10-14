@@ -5,8 +5,89 @@ sidebar_position: 25
 # Collaboration shared UI cross-host E2E and acceptance plan
 
 Audit date: 2026-09-10
+Implementation update: 2026-09-13
+
+## Implemented host boundary
+
+- Wegent Web and Wework both mount the shared `CollaborationPlatformApp` / `CollaborationApp`
+  component tree from `@wegent/collaboration` directly.
+- Wework's fixed Collaboration tab no longer opens Wegent Web through an iframe and no longer
+  registers `/collaboration` as a cloud-web app. Desktop E2E drives the native shared component.
+- The Wework host adapter combines local and cloud spaces. Local spaces use device-owned project,
+  Issue, comment, agent, and execution-environment services; cloud spaces use the shared cloud API.
+- Wegent Web injects cloud APIs only, so Web neither displays nor creates local spaces or projects.
+- The shared package renders spaces, projects, boards, Issues, members, agents, execution
+  environments, project settings, and dispatch policies. Hosts only adapt APIs, routing, account
+  chrome, and desktop execution capabilities.
+
+This is a hard boundary for future work: Collaboration must not regain an iframe integration, and
+neither host may duplicate shared business views.
 
 ## Objective
+
+### Execution activity ordering regression
+
+Run `collaboration-local-agent-dispatch` and `collaboration-remote-agent-dispatch`
+in isolated Electron sessions with independent project and Issue fixtures. Mock
+only model responses; storage, scheduling, and executors remain real.
+
+1. Assign an Issue to one Agent and hold its model response. The in-progress
+   status event must precede the execution card.
+2. Release the response and wait for review. The completion status event must
+   precede the execution details, which must contain the actual result.
+3. For comment-triggered execution, retain the discussion at creation time and
+   place the execution card separately after its status event. Follow-up replies
+   retain their original discussion and session without duplicate execution.
+4. Persistence tests compare status events with activity timestamps, including
+   different subsecond precision within one second. Cover success, failure,
+   cancellation, and reconnect reconciliation; user discussions keep creation time.
+
+Execution cards use UTC `metadata.activity_at` recorded after the status change.
+Historical executions without this field use their stored update time at its
+original precision. Display and sorting use the same shared function. Stop the
+isolated Electron session after verification and retain runner logs and screenshots
+in the test-results directory without committing temporary artifacts.
+
+### Asynchronous save regressions found in the merge queue
+
+- `task-model-deletion` deletes a model through the real settings UI. When a native
+  notification supersedes the refresh after saving, save must wait for the final
+  snapshot before closing the editor. Select a replacement in the original task
+  and continue its existing conversation.
+- Web `settings-bot.spec.ts` must not submit creation before the real execution
+  engine catalog loads. Save shared base capabilities after loading, inspect Bot
+  and Team requests and persistence, and clean up the created resources.
+- Focused unit tests delay native refresh and execution engine responses to cover
+  these waits. Existing E2E assertions remain unchanged.
+
+### Execution duration timezone regression
+
+`collaboration-shared-core` runs the real Backend and isolated Electron with
+`TZ=Asia/Shanghai`. After the existing comment execution flow creates task bindings,
+return to Issue details and compare `issue-execution-duration` with the earliest valid
+binding time from the real `/loop-items/{id}/tasks` response, allowing one minute for rounding.
+A fresh execution must show minutes, without adding eight hours by interpreting a
+timezone-less UTC timestamp as local time. Unit tests cover explicit offsets, mixed
+timestamp ordering and invalid values; no duration is shown when all values are invalid.
+The existing cleanup archives the fixture project without touching user projects.
+
+Run: `pnpm --filter wework e2e:desktop --segment collaboration-shared-core`.
+
+Linux and macOS desktop build fingerprints must include `packages/collaboration`
+so shared UI changes cannot reuse stale artifacts. Cache script tests cover both
+adding and modifying shared-package files.
+
+Run the accompanying state regression with `e2e:desktop:cloud --segment model-routing`:
+after a real remote executor completes the text turn, the tool turn must execute and
+write its artifact instead of remaining queued behind a stale running snapshot. State
+tests replay a millisecond-precision start and a same-second, second-precision completion;
+the old snapshot must not revive the task, while a newer execution remains accepted.
+`e2e:desktop:cloud --segment goal-lifecycle` covers reading the mounted remote directory
+control and the complete Goal lifecycle. Mounting and value checks share the original
+step timeout; isolated devices and databases are cleaned up after each scenario.
+Executor task lists must preserve `goalExecutionStatus` so a restarted UI can recognize
+running or recovering Goals between turns. Response serialization tests cover running,
+recovering, needs-attention, and ordinary tasks without this field.
 
 This plan must prove more than “both hosts appear to work”:
 
@@ -21,20 +102,23 @@ This plan must prove more than “both hosts appear to work”:
 5. My Work and its default board must remain available through the same shared implementation on
    both hosts.
 
-This document plans additive tests and merge gates only. Existing E2E coverage must not be edited,
-weakened, or replaced.
+This document records tests and merge gates. When an architecture migration makes an existing E2E
+assert the removed iframe, update it from concrete mount evidence to assert the native shared
+component. Do not weaken its business steps or replace real backend requests with mocks.
 
 ## Current-state audit
 
 ### Mount structure
 
-The current code does not prove shared UI:
+The current code establishes the shared UI boundary:
 
-- `frontend/src/features/collaboration/CollaborationPage.tsx` mounts `CollaborationApp` from
-  `@wegent/collaboration`.
-- `wework/src/features/todo/CollaborationWorkspace.tsx` mounts the local `CloudTodoWorkspace`.
-- The hosts therefore use different UI roots. Sharing a backend does not satisfy the shared UI
-  requirement.
+- `frontend/src/features/collaboration/CollaborationPage.tsx` mounts the shared
+  `CollaborationPlatformApp` from `@wegent/collaboration`.
+- Wework's fixed Collaboration tab mounts `WeworkCollaborationPlatform`, which adapts local and
+  cloud APIs and renders that same shared `CollaborationPlatformApp`.
+- `CloudTodoWorkspace` remains only in the separate legacy `defaultWorkItemsOpen` path. It is not
+  the UI root of the fixed Collaboration tab and must not be used as the shared-mount acceptance
+  target.
 
 ### Web Playwright
 
@@ -58,8 +142,9 @@ Missing coverage:
 
 ### Wework desktop checkpoints
 
-Existing Wework scenarios provide broad desktop regression coverage, but primarily bind to private
-`cloud-*`, `cloud-todo-*`, and other desktop-specific test IDs:
+Wework scenarios now enter the native shared module through `wework-collaboration-platform` and
+`collaboration-platform-root`. Feature-specific selectors remain where a shared Issue editor or
+desktop runtime capability owns them:
 
 | Existing checkpoint or flow        | Existing evidence                                                                                                    | What it does not prove                                      |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
@@ -67,12 +152,12 @@ Existing Wework scenarios provide broad desktop regression coverage, but primari
 | My Work flow in `task-status-sync` | Completed task appears in My Work; stale runtime state does not revive it                                            | Web My Work or complete view/filter parity                  |
 | `offline-local-project-space`      | Local project creation, empty-board guide, Issue create/update/drag, and entry points for files, members, automation | Cloud parity or CRUD in those secondary views               |
 | `board-focus-view`                 | Running state, grouping, focus view, column width, and state restoration                                             | Web parity or shared DOM structure                          |
-| `project-automation`               | Extensive real-backend automation, workflow, execution, agent, settings, and conflict desktop flows                  | Web using the same automation UI or full base-module parity |
+| `project-automation`               | Native shared mount plus project-settings dispatch-policy creation and persistence through the real backend          | Every runtime execution branch or complete Web parity       |
 | `task-attachments`                 | Cloud delivery file tree, breadcrumbs, and preview                                                                   | Cross-host shared-file upload, rename, delete, and download |
 | `project-assignment-notification`  | Assignment notifications and user isolation                                                                          | Role visibility and action permissions inside Collaboration |
 
-These scenarios remain valuable, but they cannot prove cross-host shared UI because Web does not run
-them and their selectors belong to the Wework implementation.
+These scenarios provide real desktop evidence. Cross-host parity still also requires the Web
+Playwright suite because Web does not run desktop checkpoints.
 
 ### First executable shared checkpoint
 
@@ -135,6 +220,17 @@ assertions. A host driver may only:
 
 Project creation, project home, Issue drag, member management, files, automation, settings, and My
 Work steps must not be copied into two business-flow implementations.
+
+### Navigation ownership
+
+- Top-level module switching, such as Tasks, Collaboration, and Agents, belongs to the host shell.
+- After entering Collaboration, contextual navigation for workspace home, projects, members,
+  agents, execution environments, and settings belongs to the shared collaboration platform. Web
+  must not mount the task or conversation sidebar beside it and create two parallel primary
+  navigations.
+- Desktop uses the shared collaboration sidebar. Mobile presents the same shared navigation items
+  in a horizontally scrollable layout with controls at least `44px` high; it must not fall back to
+  the Tasks sidebar.
 
 ### Self-contained setup and cleanup
 
@@ -210,8 +306,9 @@ Add a standalone Wework checkpoint named `collaboration-cloud-parity` and regist
 - desktop E2E CI classification and sharding;
 - classification-script tests.
 
-Do not modify existing `workspace-tabs`, `offline-local-project-space`, `board-focus-view`,
-`project-automation`, or any other existing E2E.
+When the shared architecture removes a private Wework surface or selector, update the affected
+existing E2E to enter the native shared module and preserve its still-valid business assertions.
+Do not retain canvas-only or iframe-only assertions for product surfaces that no longer exist.
 
 ### Layer 4: cross-host consistency and concurrency
 
@@ -344,18 +441,19 @@ This suite covers cloud shared files. Wework reveal/local-path actions remain se
 The current shared `CollaborationApp` automation page is a capability placeholder. That is a P0
 capability gap and cannot pass because an entry point exists.
 
-1. Open the automation list and create a rule.
-2. Configure trigger, conditions, execution nodes, agent/team, model, and workspace binding.
+1. Open Project settings and select Assignment and dispatch.
+2. Create a dispatch policy with its trigger, schedule, timezone, assignment mode, and manager
+   instructions.
 3. Save and assert the real backend definition.
-4. Edit, enable, disable, and archive the rule.
+4. Select another policy, create an additional policy, edit, enable, disable, and delete.
 5. Run now and assert the resulting run and related Issue/Task.
-6. Open run detail and verify state, start/end time, and errors.
-7. Reload and open the same rule and run from the other host.
+6. Open run history and verify state, start/end time, and errors.
+7. Reload and open the same policy and run from the other host.
 8. Unsaved draft, leave confirmation, and version-conflict behavior are identical.
-9. Non-managers see only permitted read-only information.
+9. Non-managers see only permitted read-only information or a clear administrator-contact state.
 
-Existing `project-automation` coverage can continue to own complex editor details, but the shared
-parity suite must cover the complete primary lifecycle.
+The project-level graph canvas is intentionally not part of this lifecycle. The shared parity suite
+owns the complete dispatch-policy primary flow.
 
 ### 8. Project settings
 

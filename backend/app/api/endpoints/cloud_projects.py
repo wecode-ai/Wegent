@@ -62,12 +62,22 @@ from app.schemas.project_chat import (
     ProjectChatAgentView,
 )
 from app.schemas.work_queue import MessageContentSnapshot
+from app.schemas.workspace import (
+    ExecutionEnvironmentInitialize,
+    WorkspaceExecutionEnvironmentCreate,
+    WorkspaceExecutionEnvironmentListResponse,
+    WorkspaceExecutionEnvironmentResponse,
+)
 from app.services.cloud_files import cloud_file_service
 from app.services.cloud_projects import cloud_project_service
+from app.services.cloud_projects.responses import (
+    list_project_responses,
+)
+from app.services.cloud_projects.responses import project_response as _project_response
 from app.services.loop_item_events import publish_loop_item_changed
-from app.services.loop_items import loop_item_service
 from app.services.loop_items.external_provider import external_loop_item_provider
 from app.services.loop_items.provider_router import loop_item_provider_router
+from app.services.loop_items.service import loop_item_service
 from app.services.message_forwarding_service import message_forwarding_service
 from app.services.project_board_snapshot import project_board_snapshot_service
 from app.services.project_chat.service import project_chat_service
@@ -186,20 +196,6 @@ def import_chat_messages(
     )
 
 
-def _project_response(
-    db: Session, project: object, current_user: User
-) -> CloudProjectResponse:
-    access = cloud_project_service.access(db, int(project.id), current_user.id)
-    return CloudProjectResponse.model_validate(
-        {
-            **project.__dict__,
-            "current_user_id": current_user.id,
-            "current_user_name": current_user.user_name,
-            "access_role": access.role,
-        }
-    )
-
-
 @router.post(
     "", response_model=CloudProjectResponse, status_code=status.HTTP_201_CREATED
 )
@@ -216,12 +212,12 @@ def create_cloud_project(
 
 @router.get("", response_model=CloudProjectListResponse)
 def list_cloud_projects(
+    workspace_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
 ) -> CloudProjectListResponse:
-    projects = cloud_project_service.list_accessible(db, current_user.id)
     return CloudProjectListResponse(
-        items=[_project_response(db, project, current_user) for project in projects]
+        items=list_project_responses(db, current_user, workspace_id)
     )
 
 
@@ -243,6 +239,78 @@ def update_cloud_project(
     current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
 ) -> CloudProjectResponse:
     project = cloud_project_service.update(db, project_id, current_user.id, values)
+    return _project_response(db, project, current_user)
+
+
+@router.get(
+    "/{project_id}/execution-environments",
+    response_model=WorkspaceExecutionEnvironmentListResponse,
+)
+async def list_project_execution_environments(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> WorkspaceExecutionEnvironmentListResponse:
+    return WorkspaceExecutionEnvironmentListResponse(
+        items=[
+            WorkspaceExecutionEnvironmentResponse.model_validate(item)
+            for item in await cloud_project_service.list_execution_environments(
+                db, project_id, current_user.id
+            )
+        ]
+    )
+
+
+@router.post(
+    "/{project_id}/execution-environments",
+    response_model=WorkspaceExecutionEnvironmentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_project_execution_environment(
+    project_id: int,
+    values: WorkspaceExecutionEnvironmentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> WorkspaceExecutionEnvironmentResponse:
+    return WorkspaceExecutionEnvironmentResponse.model_validate(
+        await cloud_project_service.add_execution_environment(
+            db, project_id, values.device_id, current_user.id
+        )
+    )
+
+
+@router.delete(
+    "/{project_id}/execution-environments/{device_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def remove_project_execution_environment(
+    project_id: int,
+    device_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> None:
+    cloud_project_service.remove_execution_environment(
+        db, project_id, device_id, current_user.id
+    )
+
+
+@router.post(
+    "/{project_id}/execution-environment/initialize",
+    response_model=CloudProjectResponse,
+)
+async def initialize_project_execution_environment(
+    project_id: int,
+    values: ExecutionEnvironmentInitialize,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> CloudProjectResponse:
+    project = await cloud_project_service.initialize_execution_environment(
+        db,
+        project_id,
+        values.device_id,
+        current_user.id,
+        values.version,
+    )
     return _project_response(db, project, current_user)
 
 
@@ -326,16 +394,6 @@ async def assign_loop_item(
         response = external_loop_item_provider.assign(
             db, item_id, current_user.id, values
         )
-        if values.assignee_type == "agent":
-            from app.services.board_team_execution import (
-                dispatch_board_team_assignment,
-            )
-
-            item = db.get(LoopItem, item_id)
-            if item is None:
-                raise RuntimeError("External Team assignment index is unavailable")
-            await dispatch_board_team_assignment(db, item=item, user=current_user)
-            response = external_loop_item_provider.get(db, item_id, current_user.id)
         from app.tasks.robot_queue_tasks import consume_queues_background
 
         background_tasks.add_task(consume_queues_background)
@@ -347,11 +405,6 @@ async def assign_loop_item(
         user_id=current_user.id,
         values=values,
     )
-    if values.assignee_type == "agent":
-        from app.services.board_team_execution import dispatch_board_team_assignment
-
-        await dispatch_board_team_assignment(db, item=item, user=current_user)
-        db.refresh(item)
     from app.tasks.robot_queue_tasks import consume_queues_background
 
     background_tasks.add_task(consume_queues_background)

@@ -36,6 +36,11 @@ from app.services.execution.skill_generation import (
     apply_skill_generation_to_skills,
 )
 from app.services.execution.skill_mcp import extract_skill_mcp_servers
+from app.services.ghost_capabilities import (
+    MergedGhostCapabilities,
+    load_ghost_chain,
+    merge_ghost_capabilities,
+)
 from app.services.mcp_provider_registry import (
     get_mcp_service_by_skill_name,
     list_mcp_providers,
@@ -50,7 +55,8 @@ from app.services.skill_resolution import (
     find_skill_by_name,
     find_skill_by_ref,
 )
-from app.services.user_mcp_service import user_mcp_service
+from app.services.user_mcp_oauth import is_secure_mcp_url, user_mcp_oauth_service
+from app.services.user_mcp_service import MCP_AUTH_MODE_OAUTH, user_mcp_service
 from app.stores.tasks import subtask_store, task_store
 from shared.models import ExecutionRequest
 from shared.models.db import Kind, User
@@ -62,8 +68,6 @@ WEB_RUNTIME_GUIDANCE_CLOSE = "</wegent_runtime_guidance>"
 SYSTEM_RESOURCE_USER_ID = 0
 BOARD_WEGENT_TASK_SOURCES = {
     "project_automation",
-    "board_team_assignment",
-    "board_team_continuation",
 }
 BOARD_MCP_GUIDANCE = """
 <wegent_board_runtime>
@@ -133,6 +137,57 @@ class TaskRequestBuilder:
         # Cache shell info by (user_id, namespace, shell_name)
         # to avoid repeated database queries while keeping per-shell isolation.
         self._cached_shell_info: dict[tuple[int, str, str], dict] = {}
+        self._cached_ghost_chains: dict[
+            tuple[int, str, str], list[tuple[Kind, Ghost]]
+        ] = {}
+        self._cached_ghost_capabilities: dict[
+            tuple[int, str, str], MergedGhostCapabilities
+        ] = {}
+
+    def _get_bot_ghost_chain(
+        self,
+        bot: Kind,
+        team: Kind,
+    ) -> list[tuple[Kind, Ghost]]:
+        """Return base Ghost first and the bot's own Ghost last."""
+        bot_crd = Bot.model_validate(bot.json)
+        ghost_ref = bot_crd.spec.ghostRef
+        cache_key = (team.user_id, ghost_ref.namespace, ghost_ref.name)
+        ghost_cache = getattr(self, "_cached_ghost_chains", None)
+        if ghost_cache is None:
+            ghost_cache = {}
+            self._cached_ghost_chains = ghost_cache
+        cached = ghost_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        chain = load_ghost_chain(
+            self.db,
+            owner_user_id=team.user_id,
+            ghost_ref=ghost_ref,
+        )
+        ghost_cache[cache_key] = chain
+        return chain
+
+    def _get_bot_ghost_capabilities(
+        self,
+        bot: Kind,
+        team: Kind,
+    ) -> MergedGhostCapabilities:
+        bot_crd = Bot.model_validate(bot.json)
+        ghost_ref = bot_crd.spec.ghostRef
+        cache_key = (team.user_id, ghost_ref.namespace, ghost_ref.name)
+        capability_cache = getattr(self, "_cached_ghost_capabilities", None)
+        if capability_cache is None:
+            capability_cache = {}
+            self._cached_ghost_capabilities = capability_cache
+        cached = capability_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        merged = merge_ghost_capabilities(self._get_bot_ghost_chain(bot, team))
+        capability_cache[cache_key] = merged
+        return merged
 
     def build(
         self,
@@ -358,6 +413,8 @@ class TaskRequestBuilder:
             team_crd,
             bot,
             user_id=user.id,
+            user_name=user.user_name,
+            task_id=task.id,
             override_model_name=override_model_name,
             force_override=force_override,
             runtime_model_config=(
@@ -404,10 +461,10 @@ class TaskRequestBuilder:
                     if server.get("name") not in managed_names
                 ] + managed_bot_servers
 
-        # For ClaudeCode executor: merge skill MCP, normalize types, filter unreachable
+        # Coding executors share resolved Skills and coordinate member capabilities.
         if bot_config:
             shell_type = bot_config[0].get("shell_type", "")
-            if shell_type == "ClaudeCode":
+            if shell_type in {"ClaudeCode", "Codex"}:
                 if collaboration_model == "coordinate":
                     self._extend_resolved_skills_from_bot_configs(
                         bot_configs=bot_config,
@@ -417,7 +474,8 @@ class TaskRequestBuilder:
                         user=user,
                     )
                     self._merge_coordinate_capabilities_into_leader(bot_config)
-                self._prepare_mcp_for_claude_code(bot_config[0], resolved_skills)
+                    self._sync_skill_refs_to_bot_configs(bot_config, skill_refs)
+                self._prepare_mcp_for_coding_executor(bot_config[0], resolved_skills)
 
         # Build MCP servers configuration (with auto-injection for subscription tasks)
         mcp_servers = self._build_mcp_servers(
@@ -489,18 +547,13 @@ class TaskRequestBuilder:
         resolved_bot_namespace = getattr(bot, "namespace", None) or "default"
         fork_runtime = self._extract_task_fork_runtime(task)
         fork_sessions = self._extract_inherited_sessions(fork_runtime)
-        persisted_sessions: list[dict[str, Any]] = []
-        if getattr(subtask, "executor_deleted_at", False):
-            persisted_sessions = self._extract_persisted_sessions(
-                subtask_store.list_assistant_by_task(
-                    self.db,
-                    task_id=task.id,
-                    owner_user_id=user.id,
-                )
-            )
-        inherited_sessions = self._merge_inherited_sessions(
-            fork_sessions,
-            persisted_sessions,
+        inherited_sessions, legacy_session_bindings = self._build_session_context(
+            task=task,
+            user=user,
+            bot_configs=bot_config,
+            fork_sessions=fork_sessions,
+            executor_deleted=getattr(subtask, "executor_deleted_at", False),
+            new_session=new_session,
         )
 
         execution_request = ExecutionRequest(
@@ -541,6 +594,7 @@ class TaskRequestBuilder:
             workspace_source=project_workspace.get("workspace_source"),
             project_workspace_path=project_workspace.get("project_workspace_path"),
             execution_target_type=project_workspace.get("execution_target_type"),
+            project_plugin_ids=self._project_plugin_ids(bot_config),
             # Git fields extracted from workspace for executor compatibility
             git_url=git_url,
             git_domain=git_domain,
@@ -555,6 +609,7 @@ class TaskRequestBuilder:
             new_session=new_session,
             fork_runtime=fork_runtime,
             inherited_sessions=inherited_sessions,
+            legacy_session_bindings=legacy_session_bindings,
             collaboration_model=collaboration_model,
             mode=collaboration_model,
             task_mode=self._derive_task_mode(task),
@@ -582,6 +637,21 @@ class TaskRequestBuilder:
             bool(execution_request.backend_url),
         )
         return execution_request
+
+    @staticmethod
+    def _project_plugin_ids(bot_configs: list[dict]) -> list[str]:
+        plugin_ids: set[str] = set()
+        for bot_config in bot_configs:
+            plugins = bot_config.get("plugins")
+            if not isinstance(plugins, list):
+                continue
+            for plugin in plugins:
+                if not isinstance(plugin, dict):
+                    continue
+                plugin_id = plugin.get("id")
+                if isinstance(plugin_id, str) and plugin_id.strip():
+                    plugin_ids.add(plugin_id.strip())
+        return sorted(plugin_ids)
 
     @staticmethod
     def _is_board_wegent_task(task: TaskResource) -> bool:
@@ -616,6 +686,82 @@ class TaskRequestBuilder:
         if not isinstance(sessions, list):
             return []
         return [session for session in sessions if isinstance(session, dict)]
+
+    def _build_session_context(
+        self,
+        *,
+        task: TaskResource,
+        user: User,
+        bot_configs: list[dict[str, Any]],
+        fork_sessions: list[dict[str, Any]],
+        executor_deleted: bool,
+        new_session: bool,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        needs_bindings = (
+            not new_session
+            and task.user_id == user.id
+            and any(
+                config.get("shell_type") in {"Codex", "ClaudeCode"}
+                for config in bot_configs
+            )
+        )
+        persisted = []
+        if executor_deleted or needs_bindings:
+            persisted = self._extract_persisted_sessions(
+                subtask_store.list_assistant_by_task(
+                    self.db, task_id=task.id, owner_user_id=user.id
+                )
+            )
+        inherited = self._merge_inherited_sessions(
+            fork_sessions, persisted if executor_deleted else []
+        )
+        bindings = (
+            self._build_legacy_session_bindings(task, user, bot_configs, persisted)
+            if needs_bindings
+            else []
+        )
+        return inherited, bindings
+
+    @staticmethod
+    def _build_legacy_session_bindings(
+        task: TaskResource,
+        user: User,
+        bot_configs: list[dict[str, Any]],
+        persisted_sessions: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if task.user_id != user.id:
+            return []
+        engines = {
+            "Codex": ("codex", "threadId"),
+            "ClaudeCode": ("claudecode", "sessionId"),
+        }
+        allowed = {
+            (str(config.get("id")), engines[config["shell_type"]][0]): engines[
+                config["shell_type"]
+            ][1]
+            for config in bot_configs
+            if config.get("shell_type") in engines
+            and str(config.get("id", "")).isascii()
+            and str(config.get("id", "")).isdigit()
+            and int(config["id"]) > 0
+        }
+        bindings = []
+        # Owner filtering cannot authenticate historical writes retroactively.
+        for session in persisted_sessions:
+            engine = str(session.get("agent", "")).replace(" ", "").lower()
+            key = allowed.get((str(session.get("botId")), engine))
+            session_id = session.get(key) if key else None
+            if (
+                not isinstance(session_id, str)
+                or not session_id
+                or not all(
+                    char.isascii() and (char.isalnum() or char in "-_")
+                    for char in session_id
+                )
+            ):
+                continue
+            bindings.append({**session, "task_id": task.id, "user_id": user.id})
+        return bindings
 
     @staticmethod
     def _extract_persisted_sessions(subtasks: list[Any]) -> list[dict[str, Any]]:
@@ -686,7 +832,7 @@ class TaskRequestBuilder:
 
         This is used when downstream context processing adds preload skills after the
         initial build phase, such as selected knowledge bases that must turn into a
-        concrete public skill with ClaudeCode MCP wiring.
+        concrete public skill with coding-executor MCP wiring.
         """
         requested_skill_names = []
         for skill_name in [
@@ -723,6 +869,8 @@ class TaskRequestBuilder:
                 "namespace": skill_ref.get("namespace", "default"),
                 "is_public": skill_ref.get("is_public", False),
             }
+            if skill_ref.get("skill_id") is not None:
+                explicit_ref["skill_id"] = skill_ref["skill_id"]
 
             if get_mcp_service_by_skill_name(skill_name):
                 explicit_ref["namespace"] = "default"
@@ -746,6 +894,19 @@ class TaskRequestBuilder:
             user_id=user.id,
             user_preload_skills=user_preload_skills,
         )
+
+        if (
+            request.bot
+            and request.bot[0].get("shell_type") in {"ClaudeCode", "Codex"}
+            and request.collaboration_model == "coordinate"
+        ):
+            self._extend_resolved_skills_from_bot_configs(
+                bot_configs=request.bot,
+                resolved_skills=resolved_skills,
+                skill_refs=skill_refs,
+                team=team,
+                user=user,
+            )
 
         preload_skill_refs = {
             name: skill_refs[name]
@@ -771,14 +932,14 @@ class TaskRequestBuilder:
                 existing_bot_skills.add(skill_name)
         self._sync_skill_refs_to_bot_configs(request.bot, skill_refs)
 
-        if bot_config.get("shell_type") == "ClaudeCode":
+        if bot_config.get("shell_type") in {"ClaudeCode", "Codex"}:
             new_skill_configs = [
                 skill_config
                 for skill_config in resolved_skills
                 if skill_config.get("name") in missing_skill_names
             ]
             if new_skill_configs:
-                self._prepare_mcp_for_claude_code(bot_config, new_skill_configs)
+                self._prepare_mcp_for_coding_executor(bot_config, new_skill_configs)
 
         logger.info(
             "[TaskRequestBuilder] Resolved request preload skills: added=%s, total_skills=%s",
@@ -1068,6 +1229,19 @@ class TaskRequestBuilder:
         if runtime_model_config:
             return dict(runtime_model_config)
 
+        policy = (bot.json or {}).get("spec", {}).get("model_policy")
+        if policy is not None:
+            from app.schemas.runner_routing import ModelPolicy
+            from app.services.runner_cloud_models import fixed_model_config
+            from app.services.runner_routing import routing_error
+
+            selected = ModelPolicy.model_validate(policy)
+            if selected.mode != "fixed":
+                raise routing_error(
+                    "RUNNER_MODEL_REQUIRED", "Choose a model before running this agent"
+                )
+            return fixed_model_config(self.db, user_id, selected.model)
+
         from app.services.chat.config.model_resolver import (
             _process_model_config_placeholders,
             get_model_config_for_bot,
@@ -1179,6 +1353,7 @@ class TaskRequestBuilder:
             Secondary model configuration dictionary or None if not configured
         """
         from app.services.chat.config.model_resolver import (
+            PublicModelAccessDeniedError,
             _extract_model_config,
             _find_model_with_namespace,
             _process_model_config_placeholders,
@@ -1197,9 +1372,21 @@ class TaskRequestBuilder:
         model_name = secondary_model_ref.name
 
         # Find the secondary model
-        model_kind, model_spec = _find_model_with_namespace(
-            self.db, model_name, user_id
-        )
+        try:
+            model_kind, model_spec = _find_model_with_namespace(
+                self.db, model_name, user_id
+            )
+        except PublicModelAccessDeniedError:
+            # The bot's secondary model became whitelist-restricted after it was
+            # configured. For this user it is unusable, so report it exactly like
+            # a model that no longer exists and skip the auxiliary config.
+            logger.warning(
+                "[TaskRequestBuilder] Secondary model '%s' is restricted to "
+                "whitelisted users for user_id=%s; treating it as not found",
+                model_name,
+                user_id,
+            )
+            return None
 
         if not model_spec:
             logger.warning(
@@ -1264,8 +1451,6 @@ class TaskRequestBuilder:
         Returns:
             Base system prompt (Ghost prompt + team member prompt)
         """
-        from app.services.chat.config.model_resolver import get_bot_system_prompt
-
         if team_member_prompt is None:
             team_member = self._find_team_member_for_bot(team_crd, bot)
             if team_member:
@@ -1282,7 +1467,13 @@ class TaskRequestBuilder:
                     team.name,
                 )
 
-        return get_bot_system_prompt(self.db, bot, team.user_id, team_member_prompt)
+        ghost_chain = self._get_bot_ghost_chain(bot, team)
+        own_prompt = ghost_chain[-1][1].spec.systemPrompt.strip() if ghost_chain else ""
+        prompts = [own_prompt] if own_prompt else []
+        if team_member_prompt:
+            prompts.append(team_member_prompt)
+        combined = "\n\n".join(prompts)
+        return f"<base_prompt>\n{combined}\n</base_prompt>" if combined else ""
 
     @staticmethod
     def _team_member_matches_bot(member: TeamMember, bot: Kind) -> bool:
@@ -1452,16 +1643,8 @@ class TaskRequestBuilder:
             )
             return [], [], [], {}
 
-        # Query Ghost
-        ghost = kindReader.get_by_name_and_namespace(
-            self.db,
-            team.user_id,
-            KindType.GHOST,
-            bot_crd.spec.ghostRef.namespace,
-            bot_crd.spec.ghostRef.name,
-        )
-
-        if not ghost or not ghost.json:
+        ghost_chain = self._get_bot_ghost_chain(bot, team)
+        if not ghost_chain:
             logger.warning(
                 "[_get_bot_skills] Ghost not found: name=%s, namespace=%s",
                 bot_crd.spec.ghostRef.name,
@@ -1469,12 +1652,12 @@ class TaskRequestBuilder:
             )
             return [], [], [], {}
 
-        ghost_crd = Ghost.model_validate(ghost.json)
-        logger.info(
-            "[_get_bot_skills] Ghost: name=%s, skills=%s, preload_skills=%s",
-            ghost.name,
-            ghost_crd.spec.skills,
-            ghost_crd.spec.preload_skills,
+        include_ghost_capabilities = bot_crd.spec.capability_mode != "follow_device"
+        merged = self._get_bot_ghost_capabilities(bot, team)
+        logger.debug(
+            "[_get_bot_skills] Merged Ghost capabilities: skills=%s, preload_skills=%s",
+            merged.skills,
+            merged.preload_skills,
         )
 
         # Initialize result containers
@@ -1485,13 +1668,15 @@ class TaskRequestBuilder:
         skill_refs: dict[str, dict] = {}
 
         # Build preload set from Ghost CRD
-        ghost_preload_set = set(ghost_crd.spec.preload_skills or [])
+        ghost_preload_set = (
+            set(merged.preload_skills) if include_ghost_capabilities else set()
+        )
 
         # Process Ghost skills
-        ghost_skill_refs = ghost_crd.spec.skill_refs or {}
-        ghost_preload_skill_refs = ghost_crd.spec.preload_skill_refs or {}
-        if ghost_crd.spec.skills:
-            for skill_name in ghost_crd.spec.skills:
+        ghost_skill_refs = merged.skill_refs
+        ghost_preload_skill_refs = merged.preload_skill_refs
+        if include_ghost_capabilities and merged.skills:
+            for skill_name in merged.skills:
                 ghost_skill_ref = ghost_skill_refs.get(skill_name)
                 if ghost_skill_ref:
                     skill = self._find_attached_skill_by_ref(
@@ -1505,15 +1690,8 @@ class TaskRequestBuilder:
                     skills.append(skill_data)
                     existing_skill_names.add(skill_name)
 
-                    # Build skill_refs entry (prefer Ghost stored refs for precision)
-                    if ghost_skill_ref:
-                        ref_meta = ghost_skill_ref.model_dump()
-                        ref_meta["content_hash"] = ref_meta.get("content_hash") or (
-                            build_skill_ref_meta(skill).get("content_hash")
-                        )
-                        skill_refs[skill_name] = ref_meta
-                    else:
-                        skill_refs[skill_name] = build_skill_ref_meta(skill)
+                    # The Ghost selects identity; the current Skill supplies its version.
+                    skill_refs[skill_name] = build_skill_ref_meta(skill)
 
                     # Add to preload and user_selected if configured in Ghost
                     # All preloaded skills are treated as user-selected so the model
@@ -1523,12 +1701,18 @@ class TaskRequestBuilder:
                         user_selected_skills.append(skill_name)
                         ghost_preload_ref = ghost_preload_skill_refs.get(skill_name)
                         if ghost_preload_ref:
-                            # Preload explicit reference overrides same-name skill ref
-                            ref_meta = ghost_preload_ref.model_dump()
-                            ref_meta["content_hash"] = ref_meta.get("content_hash") or (
-                                build_skill_ref_meta(skill).get("content_hash")
+                            preload_skill = (
+                                skill
+                                if ghost_preload_ref.skill_id == skill.id
+                                else self._find_attached_skill_by_ref(
+                                    skill_name, skill_id=ghost_preload_ref.skill_id
+                                )
                             )
-                            skill_refs[skill_name] = ref_meta
+                            if preload_skill is None:
+                                raise ValueError(
+                                    f"Preloaded Skill not found: {skill_name}"
+                                )
+                            skill_refs[skill_name] = build_skill_ref_meta(preload_skill)
                         logger.info(
                             "[_get_bot_skills] Skill '%s' added to preload and user_selected (from Ghost)",
                             skill_name,
@@ -1839,6 +2023,13 @@ class TaskRequestBuilder:
                             service=service,
                         )
                     )
+                elif user:
+                    self._apply_user_mcp_oauth_header(
+                        skill_data,
+                        user=user,
+                        provider_id=provider["provider_id"],
+                        service=service,
+                    )
 
         if skill_crd.spec.tools:
             skill_data["tools"] = [
@@ -1859,6 +2050,67 @@ class TaskRequestBuilder:
                 )
 
         return skill_data
+
+    def _apply_user_mcp_oauth_header(
+        self,
+        skill_data: dict[str, Any],
+        *,
+        user: User,
+        provider_id: str,
+        service: dict[str, Any],
+    ) -> None:
+        """Attach an OAuth bearer header to an OAuth-authorized provider MCP.
+
+        Personal StreamableHttp URLs carry their own credential, so only the
+        OAuth mode needs an injected Authorization header.
+        """
+        servers = skill_data.get("mcpServers")
+        if not isinstance(servers, dict):
+            return
+        server_name = service.get("server_name")
+        server = servers.get(server_name)
+        if not isinstance(server, dict):
+            return
+
+        service_id = str(service.get("service_id") or "")
+        if (
+            user_mcp_service.get_service_auth_mode(
+                getattr(user, "preferences", None), provider_id, service_id
+            )
+            != MCP_AUTH_MODE_OAUTH
+        ):
+            return
+
+        config = user_mcp_service.get_provider_service_config(
+            getattr(user, "preferences", None), provider_id, service_id
+        )
+        if not is_secure_mcp_url(str(config.get("url") or "")):
+            logger.warning(
+                "[MCP-OAUTH] Refusing to attach an OAuth bearer header over an "
+                "insecure transport for %s/%s",
+                provider_id,
+                service_id,
+            )
+            return
+
+        access_token = user_mcp_oauth_service.ensure_access_token_sync(
+            self.db,
+            user=user,
+            provider_id=provider_id,
+            service_id=service_id,
+        )
+        if not access_token:
+            logger.warning(
+                "[MCP-OAUTH] No usable access token for %s/%s; "
+                "the provider skill will start unauthenticated",
+                provider_id,
+                service_id,
+            )
+            return
+
+        headers = dict(server.get("headers") or {})
+        headers["Authorization"] = f"Bearer {access_token}"
+        server["headers"] = headers
 
     @staticmethod
     def _build_unconfigured_provider_skill_prompt(
@@ -1911,6 +2163,8 @@ Response template:
         override_model_name: str | None = None,
         force_override: bool = False,
         runtime_model_config: dict[str, Any] | None = None,
+        user_name: str = "",
+        task_id: int | None = None,
     ) -> list[dict]:
         """Build bot configuration list.
 
@@ -1922,16 +2176,22 @@ Response template:
             override_model_name: Optional model name override from task
             force_override: Whether override takes priority
             runtime_model_config: Optional already-resolved runtime model config
+            user_name: Current user name for member model placeholders
+            task_id: Current task ID for member model placeholders
 
         Returns:
             List of bot configuration dictionaries
         """
         from app.services.chat.config.model_resolver import (
             build_agent_config_for_bot,
+            extract_and_process_model_config,
         )
 
         members = team_crd.spec.members or []
         collaboration_model = team_crd.spec.collaborationModel or "solo"
+        codex_coordinate = collaboration_model == "coordinate" and (
+            self._resolve_shell_info(first_bot, team.user_id)["shell_type"] == "Codex"
+        )
 
         bot_members: list[tuple[Kind, TeamMember | None]] = []
         if collaboration_model == "pipeline":
@@ -1973,28 +2233,24 @@ Response template:
             ghost_mcp_servers = []
             ghost_skills = []
             ghost_skill_refs = {}
+            ghost_plugins = []
 
-            if bot_spec and bot_spec.ghostRef:
-                ghost = kindReader.get_by_name_and_namespace(
-                    self.db,
-                    team.user_id,
-                    KindType.GHOST,
-                    bot_spec.ghostRef.namespace,
-                    bot_spec.ghostRef.name,
-                )
-                if ghost and ghost.json:
-                    ghost_crd = Ghost.model_validate(ghost.json)
-                    # Convert dict format to list format with name field
-                    mcp_servers_dict = ghost_crd.spec.mcpServers or {}
-                    ghost_mcp_servers = [
-                        {"name": name, **config}
-                        for name, config in mcp_servers_dict.items()
-                    ]
-                    ghost_skills = ghost_crd.spec.skills or []
-                    ghost_skill_refs = {
-                        name: ref.model_dump()
-                        for name, ref in (ghost_crd.spec.skill_refs or {}).items()
-                    }
+            if (
+                bot_spec
+                and bot_spec.ghostRef
+                and bot_spec.capability_mode != "follow_device"
+            ):
+                merged = self._get_bot_ghost_capabilities(bot, team)
+                ghost_skill_refs = {
+                    name: ref.model_dump() for name, ref in merged.skill_refs.items()
+                }
+
+                ghost_mcp_servers = [
+                    {"name": name, **config}
+                    for name, config in merged.mcp_servers.items()
+                ]
+                ghost_skills = list(merged.skills)
+                ghost_plugins = list(merged.plugins)
 
             # Resolve agent_config from model binding
             if runtime_model_config:
@@ -2007,6 +2263,27 @@ Response template:
                     override_model_name=override_model_name,
                     force_override=force_override,
                 )
+                if (
+                    codex_coordinate
+                    and bot.id != first_bot.id
+                    and agent_config.get("env")
+                ):
+                    member_model_config = extract_and_process_model_config(
+                        model_spec={"modelConfig": agent_config},
+                        user_id=user_id,
+                        user_name=user_name,
+                        agent_config=bot_spec_json.get("agent_config", {}),
+                        task_data=ExecutionRequest(
+                            task_id=task_id,
+                            team_id=team.id,
+                            team_name=team.name,
+                            team_namespace=team.namespace,
+                            user={"id": user_id, "name": user_name},
+                        ),
+                    )
+                    agent_config = self._build_runtime_agent_config(
+                        {**agent_config["env"], **member_model_config}
+                    )
 
             bot_config = {
                 "id": bot.id,
@@ -2019,8 +2296,10 @@ Response template:
                     member.prompt if member else None,
                 ),
                 "mcp_servers": ghost_mcp_servers,
+                "plugins": ghost_plugins,
                 "skills": ghost_skills,
                 "skill_refs": ghost_skill_refs,
+                "capability_mode": bot_spec.capability_mode,
                 "role": member.role if member and member.role else "worker",
                 "base_image": base_image,
             }
@@ -2036,6 +2315,7 @@ Response template:
                     "agent_config": {},
                     "system_prompt": "",
                     "mcp_servers": [],
+                    "plugins": [],
                     "skills": [],
                     "skill_refs": {},
                     "role": "worker",
@@ -2202,48 +2482,39 @@ Response template:
         bot_mcp_servers = []
         bot_crd = Bot.model_validate(bot.json)
 
-        if bot_crd.spec and bot_crd.spec.ghostRef:
-            ghost = kindReader.get_by_name_and_namespace(
-                self.db,
-                team.user_id,
-                KindType.GHOST,
-                bot_crd.spec.ghostRef.namespace,
-                bot_crd.spec.ghostRef.name,
-            )
+        if (
+            bot_crd.spec
+            and bot_crd.spec.ghostRef
+            and bot_crd.spec.capability_mode != "follow_device"
+        ):
+            merged_mcp_servers = self._get_bot_ghost_capabilities(bot, team).mcp_servers
 
-            if ghost and ghost.json:
-                ghost_crd = Ghost.model_validate(ghost.json)
-                mcp_servers_dict = ghost_crd.spec.mcpServers
-
-                if mcp_servers_dict:
-                    # Convert dict format to list format for chat_shell compatibility
-                    for server_name, server_config in mcp_servers_dict.items():
-                        if isinstance(server_config, dict):
-                            server_entry = {
-                                "name": server_name,
-                                "url": server_config.get("url", ""),
-                                "type": server_config.get("type", "streamable-http"),
-                            }
-                            # Convert "headers" to "auth" for chat_shell compatibility
-                            if "headers" in server_config:
-                                server_entry["auth"] = server_config["headers"]
-                            # Include stdio-specific fields (command, args, env)
-                            if "command" in server_config:
-                                server_entry["command"] = server_config["command"]
-                            if "args" in server_config:
-                                server_entry["args"] = server_config["args"]
-                            if "env" in server_config:
-                                server_entry["env"] = server_config["env"]
-                            for timeout_key in (
-                                "timeout",
-                                "timeoutSeconds",
-                                "timeout_seconds",
-                            ):
-                                if timeout_key in server_config:
-                                    server_entry[timeout_key] = server_config[
-                                        timeout_key
-                                    ]
-                            bot_mcp_servers.append(server_entry)
+            # Convert dict format to list format for chat_shell compatibility
+            for server_name, server_config in merged_mcp_servers.items():
+                if isinstance(server_config, dict):
+                    server_entry = {
+                        "name": server_name,
+                        "url": server_config.get("url", ""),
+                        "type": server_config.get("type", "streamable-http"),
+                    }
+                    # Convert "headers" to "auth" for chat_shell compatibility
+                    if "headers" in server_config:
+                        server_entry["auth"] = server_config["headers"]
+                    # Include stdio-specific fields (command, args, env)
+                    if "command" in server_config:
+                        server_entry["command"] = server_config["command"]
+                    if "args" in server_config:
+                        server_entry["args"] = server_config["args"]
+                    if "env" in server_config:
+                        server_entry["env"] = server_config["env"]
+                    for timeout_key in (
+                        "timeout",
+                        "timeoutSeconds",
+                        "timeout_seconds",
+                    ):
+                        if timeout_key in server_config:
+                            server_entry[timeout_key] = server_config[timeout_key]
+                    bot_mcp_servers.append(server_entry)
 
         # Merge system and bot MCP servers (bot takes precedence)
         # Build a dict to deduplicate by server name
@@ -2424,50 +2695,41 @@ Response template:
         return merged_preload_skills
 
     # =========================================================================
-    # Claude Code MCP Processing
+    # Coding Executor MCP Processing
     # =========================================================================
 
-    def _prepare_mcp_for_claude_code(
+    def _prepare_mcp_for_coding_executor(
         self, bot_config: dict, skill_configs: list
     ) -> None:
-        """Prepare MCP servers for Claude Code executor.
+        """Merge Skill MCP servers, then apply shell-specific configuration in-place.
 
-        For ClaudeCode shell type, this method:
-        1. Extracts skill MCP servers and merges into bot mcp_servers
-        2. Normalizes types (streamable-http -> http) for Claude Code SDK
-        3. Filters out unreachable servers to prevent SDK initialization timeout
-
-        Modifies bot_config in-place.
-
-        Args:
-            bot_config: Single bot configuration dict (modified in-place)
-            skill_configs: List of resolved skill config dicts
+        Codex handles transport configuration in its runtime adapter. Only Claude
+        Code needs SDK type normalization and its existing configuration filter.
         """
-        # Step 1: Extract skill MCP servers and merge
         skill_mcp = self._extract_skill_mcp_to_list(skill_configs)
         if skill_mcp:
             bot_config.setdefault("mcp_servers", []).extend(skill_mcp)
             logger.info(
-                "[MCP-CLAUDE] Merged %d skill MCP server(s): %s",
+                "[SKILL-MCP] Merged %d skill MCP server(s): %s",
                 len(skill_mcp),
                 [s.get("name", "?") for s in skill_mcp],
             )
 
         mcp_list = bot_config.get("mcp_servers", [])
-        if not mcp_list:
+        if not mcp_list or bot_config.get("shell_type") != "ClaudeCode":
             return
 
-        # Step 2: Normalize types (streamable-http -> http)
+        # Claude Code SDK requires http for streamable HTTP transports.
         self._normalize_mcp_types_for_claude_code(mcp_list)
 
-        # Step 3: Filter out unreachable servers
+        # Keep the existing Claude configuration validation.
         bot_config["mcp_servers"] = self._filter_reachable_mcp_servers(mcp_list)
         if not bot_config["mcp_servers"]:
             logger.warning("[MCP-CLAUDE] All MCP servers unreachable, removed")
 
     @staticmethod
     def _merge_coordinate_capabilities_into_leader(bot_configs: list[dict]) -> None:
-        """Merge member Bot capabilities into the Leader Claude Code config."""
+        """Merge member Bot capabilities into the coding executor's leader config."""
         if len(bot_configs) <= 1:
             return
 
@@ -2532,7 +2794,7 @@ Response template:
                     skill = self._find_skill(skill_name, team)
                 if not skill:
                     logger.warning(
-                        "[MCP-CLAUDE] Coordinate member skill not found: %s",
+                        "[SKILL-MCP] Coordinate member skill not found: %s",
                         skill_name,
                     )
                     continue
@@ -2548,7 +2810,9 @@ Response template:
         Each skill may declare mcpServers in dict format. This converts them
         to list format. When the skill name already matches the server name,
         keep the bare server name so tool calls can reference the natural MCP
-        server identifier without an extra prefix.
+        server identifier without an extra prefix. Otherwise keep readable
+        names when they fit, using a stable seven-character Skill code for
+        longer names. Server names are capped at 24 characters.
 
         Args:
             skill_configs: List of resolved skill config dicts
@@ -3015,11 +3279,18 @@ Response template:
         """
         from app.services.auth import create_task_token
 
+        task_json = task.json if isinstance(task.json, dict) else {}
+        metadata = task_json.get("metadata")
+        labels = metadata.get("labels") if isinstance(metadata, dict) else {}
+        labels = labels if isinstance(labels, dict) else {}
         return create_task_token(
             task_id=task.id,
             subtask_id=subtask.id,
             user_id=user.id,
             user_name=user.user_name,
+            dispatch_id=str(labels.get("dispatchId") or "") or None,
+            dispatch_role=str(labels.get("dispatchRole") or "") or None,
+            manager_agent_id=str(labels.get("managerAgentId") or "") or None,
         )
 
     def _generate_skill_identity_token(

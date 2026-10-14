@@ -1,3 +1,5 @@
+import { DefaultRunnerSetting } from './DefaultRunnerSetting'
+import { ReplyPredictionSettings } from './ReplyPredictionSettings'
 import { useContext, useEffect, useState } from 'react'
 import {
   Activity,
@@ -36,6 +38,10 @@ import {
   type FixedWorkspaceTabPreference,
   type WorkbenchMode,
 } from '@/desktop/appPreferences'
+import {
+  fixedWorkspaceTabsPatch,
+  saveFixedWorkspaceTabs as persistFixedWorkspaceTabs,
+} from '@/features/workspace-tabs/fixedWorkspaceTabs'
 import { keybindingFromKeyboardEvent, normalizeKeybinding } from '@/lib/keybindings'
 import { getWegentUsageDisplay } from '@/api/wegentUsage'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
@@ -45,6 +51,7 @@ import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelS
 import { harnessAppsApi, type HarnessAppInstallation } from '@/api/local/harnessApps'
 import { changeWorkbenchMode } from '@/features/workbench-mode/workbenchMode'
 import { getTelemetryConfig } from '@/telemetry/config'
+import { getPlatform } from '@/lib/platform'
 
 type BooleanPreferenceKey = {
   [Key in keyof AppPreferencesPatch]-?: AppPreferencesPatch[Key] extends boolean | undefined
@@ -105,6 +112,15 @@ export function GeneralSettingsPage() {
   const [recordingPopoutShortcut, setRecordingPopoutShortcut] = useState(false)
   const [maxConcurrentTasks, setMaxConcurrentTasks] = useState(DEFAULT_MAX_CONCURRENT_TASKS)
   const [installedSmartApps, setInstalledSmartApps] = useState<HarnessAppInstallation[]>([])
+  const [pendingSendKey, setPendingSendKey] = useState<'enter' | 'cmd_enter' | null>(null)
+  const [pendingFollowUpBehavior, setPendingFollowUpBehavior] = useState<'queue' | 'guide' | null>(
+    null
+  )
+  const persistedSendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
+  const sendKey = pendingSendKey ?? persistedSendKey
+  const persistedFollowUpBehavior =
+    workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue'
+  const followUpBehavior = pendingFollowUpBehavior ?? persistedFollowUpBehavior
 
   useEffect(() => {
     if (appPreferences && !appPreferences.loaded) return
@@ -282,13 +298,19 @@ export function GeneralSettingsPage() {
       description: t('workbench.general_settings_tray_running_description'),
       icon: Activity,
     },
-    {
-      preferenceKey: 'trayUsageEnabled',
-      testId: 'general-tray-usage-toggle',
-      label: t('workbench.general_settings_tray_usage'),
-      description: t('workbench.general_settings_tray_usage_description'),
-      icon: Gauge,
-    },
+    // The Codex quota is meaningless while the local Codex subscription is off:
+    // the tray has no rate limits to read, so the toggle is hidden entirely.
+    ...(preferences.localCodexSubscriptionEnabled
+      ? [
+          {
+            preferenceKey: 'trayUsageEnabled',
+            testId: 'general-tray-usage-toggle',
+            label: t('workbench.general_settings_tray_usage'),
+            description: t('workbench.general_settings_tray_usage_description'),
+            icon: Gauge,
+          } satisfies TrayDisplayOption,
+        ]
+      : []),
     {
       preferenceKey: 'trayWegentUsageEnabled',
       testId: 'general-tray-wegent-usage-toggle',
@@ -316,6 +338,44 @@ export function GeneralSettingsPage() {
       setPreferences(current => ({ ...current, language: previousLanguage }))
       setError(t('workbench.general_settings_save_failed'))
     } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleSendKeyChange = async (nextSendKey: 'enter' | 'cmd_enter') => {
+    if (nextSendKey === sendKey || !workbench?.updateUserPreferences) return
+
+    setPendingSendKey(nextSendKey)
+    setSaving(true)
+    setError(null)
+    try {
+      await workbench.updateUserPreferences({ send_key: nextSendKey })
+    } catch (saveError) {
+      console.error('[Wework] Failed to update message send shortcut', saveError)
+      setError(t('workbench.general_settings_send_key_save_failed'))
+    } finally {
+      setPendingSendKey(null)
+      setSaving(false)
+    }
+  }
+
+  const handleFollowUpBehaviorChange = async (nextFollowUpBehavior: 'queue' | 'guide') => {
+    if (nextFollowUpBehavior === followUpBehavior || !workbench?.updateUserPreferences) {
+      return
+    }
+
+    setPendingFollowUpBehavior(nextFollowUpBehavior)
+    setSaving(true)
+    setError(null)
+    try {
+      await workbench.updateUserPreferences({
+        follow_up_behavior: nextFollowUpBehavior,
+      })
+    } catch (saveError) {
+      console.error('[Wework] Failed to update follow-up behavior', saveError)
+      setError(t('workbench.general_settings_follow_up_behavior_save_failed'))
+    } finally {
+      setPendingFollowUpBehavior(null)
       setSaving(false)
     }
   }
@@ -356,24 +416,16 @@ export function GeneralSettingsPage() {
     startupWorkspaceTabId = preferences.startupWorkspaceTabId ??
       defaultAppPreferences.startupWorkspaceTabId
   ) => {
-    const nextStartupId = fixedWorkspaceTabs.some(tab => tab.id === startupWorkspaceTabId)
-      ? startupWorkspaceTabId
-      : (fixedWorkspaceTabs[0]?.id ?? '')
+    const patch = fixedWorkspaceTabsPatch(fixedWorkspaceTabs, startupWorkspaceTabId)
     const previousPreferences = preferences
     setPreferences(current => ({
       ...current,
-      fixedWorkspaceTabs,
-      startupWorkspaceTabId: nextStartupId,
+      ...patch,
     }))
     setSaving(true)
     setError(null)
     try {
-      setPreferences(
-        await updateAppPreferences({
-          fixedWorkspaceTabs,
-          startupWorkspaceTabId: nextStartupId,
-        })
-      )
+      setPreferences(await persistFixedWorkspaceTabs(fixedWorkspaceTabs, startupWorkspaceTabId))
     } catch (saveError) {
       console.error('[Wework] Failed to update fixed workspace tabs', saveError)
       setPreferences(previousPreferences)
@@ -472,6 +524,7 @@ export function GeneralSettingsPage() {
           {t('workbench.general_settings_title')}
         </div>
         <SettingsGroup className="rounded-xl !bg-background">
+          <DefaultRunnerSetting />
           <SettingsRow
             label={t('workbench.general_settings_mode')}
             description={t('workbench.general_settings_mode_description')}
@@ -541,6 +594,80 @@ export function GeneralSettingsPage() {
             }
           />
           <SettingsRow
+            label={t('workbench.general_settings_send_key')}
+            description={t('workbench.general_settings_send_key_description')}
+            className={GENERAL_ROW_CLASS_NAME}
+            labelClassName={GENERAL_ROW_LABEL_CLASS_NAME}
+            control={
+              <div className="grid h-8 w-full shrink-0 grid-cols-2 rounded-md border border-border bg-background p-0.5 md:w-[300px]">
+                {(['enter', 'cmd_enter'] as const).map(option => {
+                  const active = sendKey === option
+                  const label =
+                    option === 'enter'
+                      ? t('workbench.general_settings_send_key_enter')
+                      : t(
+                          'workbench.general_settings_send_key_command_enter',
+                          '{{modifier}} Enter 发送',
+                          {
+                            modifier: getPlatform() === 'mac' ? '⌘' : 'Ctrl',
+                          }
+                        )
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      data-testid={`general-send-key-${option}-button`}
+                      disabled={loading || saving || !workbench?.updateUserPreferences}
+                      aria-pressed={active}
+                      onClick={() => void handleSendKeyChange(option)}
+                      className={[
+                        'flex min-w-0 items-center justify-center rounded-[5px] px-2 text-sm font-medium leading-[18px] transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                        active
+                          ? 'bg-text-primary text-background shadow-sm'
+                          : 'text-text-secondary hover:bg-muted hover:text-text-primary',
+                      ].join(' ')}
+                    >
+                      <span className="truncate">{label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            }
+          />
+          <SettingsRow
+            label={t('workbench.general_settings_follow_up_behavior')}
+            description={t('workbench.general_settings_follow_up_behavior_description')}
+            className={GENERAL_ROW_CLASS_NAME}
+            labelClassName={GENERAL_ROW_LABEL_CLASS_NAME}
+            control={
+              <div className="grid h-8 w-full shrink-0 grid-cols-2 rounded-md border border-border bg-background p-0.5 md:w-[300px]">
+                {(['queue', 'guide'] as const).map(option => {
+                  const active = followUpBehavior === option
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      data-testid={`general-follow-up-${option}-button`}
+                      disabled={loading || saving || !workbench?.updateUserPreferences}
+                      aria-pressed={active}
+                      onClick={() => void handleFollowUpBehaviorChange(option)}
+                      className={[
+                        'flex min-w-0 items-center justify-center rounded-[5px] px-2 text-sm font-medium leading-[18px] transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                        active
+                          ? 'bg-text-primary text-background shadow-sm'
+                          : 'text-text-secondary hover:bg-muted hover:text-text-primary',
+                      ].join(' ')}
+                    >
+                      <span className="truncate">
+                        {t(`workbench.general_settings_follow_up_behavior_${option}`)}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            }
+          />
+          <SettingsRow
             label={t('workbench.general_settings_fixed_workspace_tabs', '固定标签页')}
             description={t(
               'workbench.general_settings_fixed_workspace_tabs_description',
@@ -554,7 +681,10 @@ export function GeneralSettingsPage() {
                   const label =
                     tab.kind === 'smart_app'
                       ? (tab.title ?? t('workbench.smart_apps_title', '智能工作台'))
-                      : t(`workbench.general_settings_default_workspace_tab_${tab.kind}`)
+                      : tab.kind === 'auxiliary'
+                        ? (tab.title ?? t('workbench.workspace_tab_auxiliary', '工作区'))
+                        : (tab.title ??
+                          t(`workbench.general_settings_default_workspace_tab_${tab.kind}`))
                   return (
                     <div
                       key={tab.id}
@@ -566,6 +696,10 @@ export function GeneralSettingsPage() {
                         data-testid={`general-fixed-tab-startup-${tab.id}`}
                         disabled={loading || saving}
                         aria-pressed={startupWorkspaceTabId === tab.id}
+                        aria-label={t(
+                          'workbench.general_settings_startup_workspace_tab',
+                          '设为启动标签页'
+                        )}
                         onClick={() => void saveFixedWorkspaceTabs(fixedWorkspaceTabs, tab.id)}
                         className="flex h-11 w-11 items-center justify-center rounded hover:bg-muted md:h-6 md:w-6"
                         title={t(
@@ -756,12 +890,67 @@ export function GeneralSettingsPage() {
               'workbench.general_settings_prevent_sleep_while_tasks_running_description'
             ),
           })}
-          {renderSwitchRow({
-            preferenceKey: 'taskCompletionNotificationsEnabled',
-            testId: 'general-task-completion-notifications-toggle',
-            label: t('workbench.general_settings_task_completion_notifications'),
-            description: t('workbench.general_settings_task_completion_notifications_description'),
-          })}
+          <SettingsRow
+            label={
+              <span className="flex items-center gap-2">
+                <Bell className="h-4 w-4 text-text-secondary" />
+                {t('workbench.general_settings_tray_display_content')}
+              </span>
+            }
+            description={t('workbench.general_settings_tray_display_content_description')}
+            className={GENERAL_ROW_CLASS_NAME}
+            labelClassName={GENERAL_ROW_LABEL_CLASS_NAME}
+            control={
+              <div className="grid w-[420px] max-w-full shrink-0 grid-cols-2 gap-2">
+                {trayDisplayOptions.map(option => {
+                  const Icon = option.icon
+                  const selected = Boolean(preferences[option.preferenceKey])
+                  return (
+                    <button
+                      key={option.preferenceKey}
+                      data-testid={option.testId}
+                      type="button"
+                      aria-pressed={selected}
+                      title={option.description}
+                      disabled={loading || saving}
+                      onClick={() => void handlePreferenceChange(option.preferenceKey, !selected)}
+                      className={`group flex h-9 items-center justify-between gap-2 rounded-md border px-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                        selected
+                          ? 'border-text-primary/50 bg-muted text-text-primary'
+                          : 'border-border bg-background text-text-secondary hover:border-text-muted/40 hover:bg-muted/40 hover:text-text-primary'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            selected ? 'text-text-primary' : 'text-text-secondary'
+                          }`}
+                        />
+                        <span className="truncate">{option.label}</span>
+                      </span>
+                      <span
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border transition ${
+                          selected
+                            ? 'border-text-primary bg-text-primary text-background'
+                            : 'border-border bg-surface group-hover:border-text-muted/40'
+                        }`}
+                      >
+                        {selected && <Check className="h-3 w-3" />}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            }
+          />
+        </SettingsGroup>
+      </section>
+
+      <section data-testid="general-settings-ai-section" className="mt-12">
+        <div className="mb-2 px-0.5 text-sm font-semibold text-text-primary">
+          {t('workbench.general_settings_ai_title')}
+        </div>
+        <SettingsGroup className="rounded-xl !bg-background">
           <SettingsRow
             label={t('workbench.friendly_task_titles_title', '使用友好标题')}
             description={t(
@@ -841,59 +1030,7 @@ export function GeneralSettingsPage() {
               </div>
             </div>
           )}
-          <SettingsRow
-            label={
-              <span className="flex items-center gap-2">
-                <Bell className="h-4 w-4 text-text-secondary" />
-                {t('workbench.general_settings_tray_display_content')}
-              </span>
-            }
-            description={t('workbench.general_settings_tray_display_content_description')}
-            className={GENERAL_ROW_CLASS_NAME}
-            labelClassName={GENERAL_ROW_LABEL_CLASS_NAME}
-            control={
-              <div className="grid w-[420px] max-w-full shrink-0 grid-cols-2 gap-2">
-                {trayDisplayOptions.map(option => {
-                  const Icon = option.icon
-                  const selected = Boolean(preferences[option.preferenceKey])
-                  return (
-                    <button
-                      key={option.preferenceKey}
-                      data-testid={option.testId}
-                      type="button"
-                      aria-pressed={selected}
-                      title={option.description}
-                      disabled={loading || saving}
-                      onClick={() => void handlePreferenceChange(option.preferenceKey, !selected)}
-                      className={`group flex h-9 items-center justify-between gap-2 rounded-md border px-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                        selected
-                          ? 'border-text-primary/50 bg-muted text-text-primary'
-                          : 'border-border bg-background text-text-secondary hover:border-text-muted/40 hover:bg-muted/40 hover:text-text-primary'
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Icon
-                          className={`h-4 w-4 shrink-0 ${
-                            selected ? 'text-text-primary' : 'text-text-secondary'
-                          }`}
-                        />
-                        <span className="truncate">{option.label}</span>
-                      </span>
-                      <span
-                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border transition ${
-                          selected
-                            ? 'border-text-primary bg-text-primary text-background'
-                            : 'border-border bg-surface group-hover:border-text-muted/40'
-                        }`}
-                      >
-                        {selected && <Check className="h-3 w-3" />}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            }
-          />
+          <ReplyPredictionSettings />
         </SettingsGroup>
       </section>
 

@@ -10,15 +10,29 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { join } from 'node:path'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import {
   CORE_DSH_VERSION,
   copyManagedPlugin,
-  prepareCoreDshLaunch,
+  createCoreDshLaunch,
+  prepareCoreDshRuntime,
+  resetCoreDshRuntime,
   selectBundledDshRuntimeMatching,
   selectCoreDshRuntime,
 } from './core-dsh-runtime.js'
 import { temporaryDirectory } from './test-helpers.js'
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...actual, chmod: vi.fn(actual.chmod) }
+})
+
+async function prepareCoreDshLaunch(
+  options: Parameters<typeof prepareCoreDshRuntime>[0] & { port: number }
+) {
+  const { port, ...runtimeOptions } = options
+  return createCoreDshLaunch(await prepareCoreDshRuntime(runtimeOptions), port)
+}
 
 describe('core DSH runtime', () => {
   test('preserves linked plugin directories as Windows junctions', async () => {
@@ -134,6 +148,15 @@ describe('core DSH runtime', () => {
       },
       port: 3080,
     })
+    const workspacePath = join(
+      dataDirectory,
+      'dsh-core',
+      'profiles',
+      'wework-core',
+      'pnpm-workspace.yaml'
+    )
+    const unchangedWorkspace = `${await readFile(workspacePath, 'utf8')}# keep-existing-workspace\n`
+    await writeFile(workspacePath, unchangedWorkspace)
     const second = await prepareCoreDshLaunch({
       runtimeRoot: runtime.root,
       dataDirectory,
@@ -157,6 +180,7 @@ describe('core DSH runtime', () => {
     expect(second.environment.WEWORK_APP_WEB_ROOT).toBe(
       join(runtime.pluginRoots['@wegent/dsh-app-wework'], 'web')
     )
+    await expect(readFile(workspacePath, 'utf8')).resolves.toBe(unchangedWorkspace)
     expect(
       JSON.parse(
         await readFile(
@@ -685,7 +709,7 @@ describe('core DSH runtime', () => {
         '',
       ].join('\n')
     )
-    await rm(join(profileRoot, '.wework-runtime.json'))
+    await resetCoreDshRuntime(dataDirectory)
 
     const nextRuntime = await writeRuntime(root.path, CORE_DSH_VERSION, 'b')
     await prepareCoreDshLaunch({
@@ -744,7 +768,9 @@ describe('core DSH runtime', () => {
       port: 3081,
     })
 
-    expect((await stat(helperPath)).mode & 0o777).toBe(0o755)
+    expect(chmod).toHaveBeenCalledWith(helperPath, 0o755)
+    if (process.platform !== 'win32') expect((await stat(helperPath)).mode & 0o777).toBe(0o755)
+    expect(await readFile(helperPath, 'utf8')).toBe('helper')
     await root.remove()
   })
 

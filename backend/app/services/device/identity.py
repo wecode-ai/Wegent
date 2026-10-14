@@ -54,6 +54,15 @@ def record_id_from_route(device_id: str) -> int | None:
     return None
 
 
+def device_connection_route_id(device: Kind) -> str:
+    """Return the transport identity used by the device's heartbeat connection."""
+    if device_kind_type(device) == DeviceType.CLOUD:
+        spec = device.json.get("spec", {})
+        cloud_config = spec.get("cloudConfig") or {}
+        return spec.get("deviceId") or cloud_config.get("deviceId") or device.name
+    return record_route_id(device)
+
+
 def device_identity_ids(device: Kind) -> list[str]:
     """Return every persisted identity that refers to one device record."""
 
@@ -153,16 +162,17 @@ def find_registration_device(
     app_device_id: str | None = None,
     device_type: str | None = None,
 ) -> Kind | None:
-    """Serialize first registration on the owner, then lock the scoped identity."""
+    """Read the scoped identity after serializing registration on its owner."""
 
     if device_id.startswith(RECORD_ROUTE_PREFIX):
         raise DeviceIdentityConflictError("Device ID uses a reserved routing prefix")
     lock_device_owner(db, user_id)
+    # The owner lock already serializes creation and removal. Locking an absent
+    # Kind range would also block inserts by unrelated owners through gap locks.
     devices = (
         db.query(Kind)
         .filter_by(user_id=user_id, kind="Device", namespace="default", name=device_id)
         .populate_existing()
-        .with_for_update()
         .order_by(Kind.id)
         .all()
     )

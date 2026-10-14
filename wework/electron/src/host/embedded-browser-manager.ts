@@ -60,6 +60,7 @@ interface BrowserEntry {
   navigationError: BrowserPageState['navigationError']
   historyId: string | null
   historyGeneration: number
+  initialNavigation: boolean
 }
 
 interface BrowserOpenInput {
@@ -144,6 +145,7 @@ export interface BrowserBackgroundPageState {
 }
 
 const AGENT_CURSOR_IDLE_HIDE_MS = 4_000
+const DETACHED_INSPECTOR_OPEN_TIMEOUT_MS = 15_000
 // Chromium's ERR_ABORTED: the load was superseded by a newer navigation, which
 // is a normal race, not a user-facing failure.
 const NAVIGATION_ABORTED_ERROR_CODE = -3
@@ -364,7 +366,10 @@ export class EmbeddedBrowserManager {
         this.entries.delete(entryLabel)
         removedLabels.add(entryLabel)
       }
-      for (const removedLabel of removedLabels) this.clearLabelScopedState(removedLabel)
+      for (const removedLabel of removedLabels) {
+        this.clearActiveTabReferences(removedLabel)
+        this.clearLabelScopedState(removedLabel)
+      }
     })
     this.resolveAttachmentWaiters(normalizedLabel, contents)
   }
@@ -409,6 +414,7 @@ export class EmbeddedBrowserManager {
       navigationError: null,
       historyId: null,
       historyGeneration: this.historyGeneration,
+      initialNavigation: true,
     }
     contents.on('before-input-event', (event, input) => {
       const isBareF12 =
@@ -455,6 +461,14 @@ export class EmbeddedBrowserManager {
       if (entry.historyId) void this.history.backfillTitle(entry.historyId, title)
     })
     contents.on('did-navigate', (_event, url) => {
+      if (entry.initialNavigation && url !== 'about:blank') {
+        entry.initialNavigation = false
+        const history = contents.navigationHistory
+        // The host's bootstrap page must not become a user-visible Back destination.
+        if (history.getActiveIndex() > 0 && history.getEntryAtIndex(0)?.url === 'about:blank') {
+          history.removeEntryAtIndex(0)
+        }
+      }
       // A committed main-frame navigation means a page is on screen again, so
       // any failure recorded by a superseded load is now stale.
       entry.navigationError = null
@@ -584,6 +598,36 @@ export class EmbeddedBrowserManager {
 
   async evaluate(label: string, expression: string): Promise<unknown> {
     return this.required(label).contents.executeJavaScript(expression, true)
+  }
+
+  async uploadFiles(
+    label: string,
+    selector: string | null,
+    files: string[]
+  ): Promise<{ selector: string }> {
+    const contents = this.required(label).contents
+    const target = contents.debugger
+    const ownsAttach = !target.isAttached()
+    if (ownsAttach) target.attach('1.3')
+    try {
+      const effectiveSelector = selector?.trim() || 'input[type="file"]'
+      const { root } = (await target.sendCommand('DOM.getDocument', { depth: 1 })) as {
+        root: { nodeId: number }
+      }
+      const { nodeId } = (await target.sendCommand('DOM.querySelector', {
+        nodeId: root.nodeId,
+        selector: effectiveSelector,
+      })) as { nodeId: number }
+      if (!nodeId) {
+        throw new Error(
+          `No file input element matches selector "${effectiveSelector}" in the embedded browser.`
+        )
+      }
+      await target.sendCommand('DOM.setFileInputFiles', { files, nodeId })
+      return { selector: effectiveSelector }
+    } finally {
+      if (ownsAttach && target.isAttached()) target.detach()
+    }
   }
 
   clickAt(label: string, x: number, y: number): void {
@@ -902,16 +946,16 @@ export class EmbeddedBrowserManager {
     this.emit('open-request', payload)
   }
 
-  requestClose(label: string): void {
+  async requestClose(label: string): Promise<void> {
     const normalizedLabel = requiredLabel(label)
     const entry = this.entries.get(normalizedLabel)
+    if (!entry) return
     this.close(normalizedLabel)
-    if (entry) {
-      this.emit('close-request', {
-        label: normalizedLabel,
-        nativeLabel: entry.nativeLabel,
-      })
-    }
+    this.emit('close-request', {
+      label: normalizedLabel,
+      nativeLabel: entry.nativeLabel,
+    })
+    await this.waitForAttachedContents(normalizedLabel)
   }
 
   close(label: string, expectedNativeLabel?: string | null): void {
@@ -919,8 +963,15 @@ export class EmbeddedBrowserManager {
     if (!entry) return
     if (expectedNativeLabel && entry.nativeLabel !== expectedNativeLabel) return
     this.entries.delete(label)
+    this.clearActiveTabReferences(label)
     this.clearLabelScopedState(label)
     if (!entry.contents.isDestroyed()) entry.contents.close()
+  }
+
+  private clearActiveTabReferences(label: string): void {
+    for (const [baseLabel, activeLabel] of this.activeTabs) {
+      if (baseLabel === label || activeLabel === label) this.activeTabs.delete(baseLabel)
+    }
   }
 
   private clearLabelScopedState(label: string): void {
@@ -1052,7 +1103,7 @@ export class EmbeddedBrowserManager {
     contents.openDevTools({ mode: 'detach', activate: true })
     await waitForState(
       () => contents.isDevToolsOpened() && contents.devToolsWebContents !== null,
-      5_000,
+      DETACHED_INSPECTOR_OPEN_TIMEOUT_MS,
       'Timed out waiting for detached embedded browser Inspector'
     )
     await waitForStableFrame(entry, beforeFrame, 5_000)

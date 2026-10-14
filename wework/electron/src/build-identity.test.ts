@@ -184,7 +184,23 @@ test.each(['', 'true'])(
   }
 )
 
-test('builds a slim Host update without managed components', () => {
+test('builds the macOS installer without unused DMG update metadata', () => {
+  const config = JSON.parse(
+    execFileSync(
+      process.execPath,
+      ['-e', 'process.stdout.write(JSON.stringify(require(process.argv[1])))', builderConfigPath],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, WEWORK_ONLINE_UPDATE_BUILD: '' },
+      }
+    )
+  )
+
+  expect(config.mac.target).toEqual(['dmg', 'zip'])
+  expect(config.dmg.writeUpdateInfo).toBe(false)
+})
+
+test('builds a compressed slim Host update without managed components', () => {
   const config = JSON.parse(
     execFileSync(
       process.execPath,
@@ -215,7 +231,7 @@ process.stdout.write(JSON.stringify({
   )
 
   expect(config.output).toBe('release-online-update')
-  expect(config.compression).toBe('store')
+  expect(config.compression).toBe('normal')
   expect(config.resources).toEqual([
     { from: 'resources/components.json', to: 'components.json' },
     { from: '../resources/licenses', to: 'licenses' },

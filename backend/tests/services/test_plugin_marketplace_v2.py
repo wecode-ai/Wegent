@@ -7,12 +7,13 @@ import io
 import json
 import stat
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -946,7 +947,7 @@ def _create_auto_update_install(
 
 @pytest.mark.parametrize(
     ("install_count", "expected_batches"),
-    [(0, 0), (1, 1), (5, 1), (6, 2), (12, 3)],
+    [(0, 0), (1, 1), (5, 5), (6, 6), (12, 12)],
 )
 def test_auto_update_batches_are_bounded_and_drain_all_candidates(
     test_db, test_user, install_count, expected_batches
@@ -972,7 +973,7 @@ def test_auto_update_batches_are_bounded_and_drain_all_candidates(
             break
 
     assert len(batch_sizes) == expected_batches
-    assert all(size <= 5 for size in batch_sizes)
+    assert all(size == 1 for size in batch_sizes)
     assert sum(batch_sizes) == install_count
     for installed, _, _, latest in installs:
         test_db.refresh(installed)
@@ -2012,6 +2013,91 @@ def test_device_sync_omitted_result_keeps_confirmed_install(test_db, test_user):
     assert row.desired_release_id == release.id
 
 
+def test_single_plugin_sync_result_does_not_change_other_plugin(test_db, test_user):
+    installed, release = _device_install(test_db, test_user.id)
+    other_installed = Kind(
+        user_id=test_user.id,
+        kind="InstalledPlugin",
+        namespace="default",
+        name="device-state-two",
+        json={
+            "spec": {
+                **installed.json["spec"],
+                "installState": "installed",
+            }
+        },
+        is_active=True,
+    )
+    test_db.add(other_installed)
+    test_db.flush()
+    test_db.add_all(
+        [
+            PluginDeviceInstallation(
+                installed_kind_id=installed.id,
+                user_id=test_user.id,
+                device_id="current-device",
+                desired_release_id=release.id,
+                actual_release_id=0,
+                state="pending",
+            ),
+            PluginDeviceInstallation(
+                installed_kind_id=other_installed.id,
+                user_id=test_user.id,
+                device_id="current-device",
+                desired_release_id=release.id,
+                actual_release_id=release.id,
+                state="installed",
+            ),
+        ]
+    )
+    test_db.commit()
+
+    PluginDeviceInstallationService().record_plugin_sync_response(
+        test_db,
+        user_id=test_user.id,
+        installed_kind_id=installed.id,
+        response=DeviceCapabilitySyncResponse(
+            success=False,
+            device_id="current-device",
+            plugins=[
+                DeviceCapabilityItemResult(
+                    id=installed.id,
+                    status="failed",
+                    stage="download",
+                    error_code="PLUGIN_DOWNLOAD_FAILED",
+                    error="download failed",
+                )
+            ],
+            results=[
+                DeviceCapabilitySyncResult(
+                    device_id="current-device",
+                    success=False,
+                    error="download failed",
+                    plugins=[
+                        DeviceCapabilityItemResult(
+                            id=installed.id,
+                            status="failed",
+                            stage="download",
+                            error_code="PLUGIN_DOWNLOAD_FAILED",
+                            error="download failed",
+                        )
+                    ],
+                )
+            ],
+        ),
+    )
+
+    rows = {
+        row.installed_kind_id: row
+        for row in test_db.query(PluginDeviceInstallation).all()
+    }
+    assert rows[installed.id].state == "failed"
+    assert rows[installed.id].error_code == "PLUGIN_DOWNLOAD_FAILED"
+    assert rows[other_installed.id].state == "installed"
+    assert rows[other_installed.id].actual_release_id == release.id
+    assert rows[other_installed.id].attempt_count == 0
+
+
 def test_ensure_pending_for_device_creates_and_resets_failed(test_db, test_user):
     installed, release = _device_install(test_db, test_user.id)
     service = PluginDeviceInstallationService()
@@ -2238,6 +2324,18 @@ async def test_sync_installed_plugins_to_device_materializes_account_install(
 ):
     from contextlib import contextmanager
 
+    class OneShotCurrentUser:
+        accesses = 0
+
+        @property
+        def id(self):
+            self.accesses += 1
+            if self.accesses > 1:
+                raise AssertionError(
+                    "current_user.id was read after the request session closed"
+                )
+            return test_user.id
+
     installed, release = _device_install(test_db, test_user.id)
     reconcile_calls: list[int] = []
 
@@ -2271,6 +2369,11 @@ async def test_sync_installed_plugins_to_device_materializes_account_install(
     # Nested test transactions are connection-bound; reuse the fixture session.
     monkeypatch.setattr(test_db, "close", lambda: None)
     monkeypatch.setattr(
+        device_capability_sync_service,
+        "_session_factory",
+        reuse_test_db,
+    )
+    monkeypatch.setattr(
         "app.api.endpoints.installed_plugins.get_db_session",
         reuse_test_db,
     )
@@ -2278,7 +2381,7 @@ async def test_sync_installed_plugins_to_device_materializes_account_install(
     response = await sync_installed_plugins_to_device(
         device_id="new-device",
         db=test_db,
-        current_user=test_user,
+        current_user=OneShotCurrentUser(),
     )
 
     assert reconcile_calls == [test_user.id]
@@ -2612,6 +2715,158 @@ async def test_plugin_mutation_requires_the_current_plugin_result(
 
 
 @pytest.mark.asyncio
+async def test_recipient_installs_shared_personal_plugin_through_endpoint(
+    test_db, test_user, monkeypatch
+):
+    owner = User(
+        user_name="plugin-owner",
+        password_hash=test_user.password_hash,
+        email="plugin-owner@example.com",
+        is_active=True,
+        git_info=None,
+    )
+    test_db.add(owner)
+    test_db.flush()
+    plugin = Plugin(
+        catalog_namespace=f"personal/{owner.id}",
+        slug="wework-video-studio",
+        name="wework-video-studio",
+        display_name="Wework Video Studio",
+        keywords_json=[],
+        interface_json={},
+        status="published",
+        visibility="personal",
+        owner_user_id=owner.id,
+    )
+    test_db.add(plugin)
+    test_db.flush()
+    release = PluginRelease(
+        plugin_id=plugin.id,
+        version="1.0.0",
+        manifest_json={"name": plugin.name, "version": "1.0.0"},
+        interface_json={},
+        storage_key=f"plugins/{plugin.id}/1/shared.zip",
+        sha256="e" * 64,
+        size_bytes=10,
+        status="ready",
+        scan_status="passed",
+        scan_report_json={"components": {"skills": [], "commands": []}},
+    )
+    test_db.add(release)
+    test_db.flush()
+    plugin.latest_release_id = release.id
+    test_db.add(
+        ResourceMember.create(
+            resource_type="Plugin",
+            resource_id=plugin.id,
+            entity_type="user",
+            entity_id=str(test_user.id),
+            status=MemberStatus.APPROVED.value,
+        )
+    )
+    test_db.commit()
+
+    async def ensure_pending(*_args, **_kwargs):
+        return None
+
+    async def sync_global(_db, *, user_id):
+        assert user_id == test_user.id
+        assert (
+            plugin_marketplace_service.reconcile_stale_installed_catalog_refs(
+                test_db,
+                user_id=user_id,
+            )
+            == 0
+        )
+        installed = (
+            test_db.query(Kind)
+            .filter(
+                Kind.user_id == user_id,
+                Kind.kind == "InstalledPlugin",
+                Kind.is_active.is_(True),
+            )
+            .one()
+        )
+        assert installed.json["spec"]["pluginId"] == plugin.id
+        return DeviceCapabilitySyncResponse(
+            synced=1,
+            results=[
+                DeviceCapabilitySyncResult(
+                    device_id="current-device",
+                    success=True,
+                    plugins=[],
+                )
+            ],
+        )
+
+    async def sync_plugin(
+        _db,
+        *,
+        user_id,
+        device_id,
+        installed_plugin_id,
+    ):
+        assert user_id == test_user.id
+        assert device_id == "current-device"
+        item = DeviceCapabilityItemResult(
+            id=installed_plugin_id,
+            status="synced",
+        )
+        result = DeviceCapabilitySyncResult(
+            device_id=device_id,
+            success=True,
+            plugins=[item],
+        )
+        return DeviceCapabilitySyncResponse(
+            success=True,
+            device_id=device_id,
+            mode="merge",
+            plugins=[item],
+            synced=1,
+            results=[result],
+        )
+
+    monkeypatch.setattr(
+        plugin_device_installation_service,
+        "ensure_pending_for_all_devices",
+        ensure_pending,
+    )
+    monkeypatch.setattr(
+        device_capability_sync_service,
+        "sync_user_global_capabilities",
+        sync_global,
+    )
+    monkeypatch.setattr(
+        device_capability_sync_service,
+        "sync_installed_plugin_to_device",
+        sync_plugin,
+    )
+
+    response = await install_marketplace_plugin(
+        marketplace_id=plugin.id,
+        release_id=None,
+        device_id="current-device",
+        db=test_db,
+        current_user=test_user,
+    )
+
+    installed_id = int(response.plugin.metadata["labels"]["id"])
+    installed = test_db.get(Kind, installed_id)
+    assert installed is not None
+    assert installed.user_id == test_user.id
+    assert installed.is_active is True
+    assert installed.json["spec"]["pluginId"] == plugin.id
+    assert installed.json["spec"]["releaseId"] == release.id
+    assert response.plugin.spec.installState == "installed"
+    device_row = test_db.query(PluginDeviceInstallation).one()
+    assert device_row.installed_kind_id == installed_id
+    assert device_row.user_id == test_user.id
+    assert device_row.device_id == "current-device"
+    assert device_row.state == "installed"
+    assert device_row.actual_release_id == release.id
+
+
+@pytest.mark.asyncio
 async def test_install_returns_plugin_when_device_sync_fails(
     test_db, test_user, monkeypatch
 ):
@@ -2702,7 +2957,7 @@ async def test_install_returns_plugin_when_device_sync_fails(
 
 
 @pytest.mark.asyncio
-async def test_uninstall_succeeds_when_device_sync_fails(
+async def test_uninstall_returns_before_device_sync_and_retains_failed_cleanup(
     test_db, test_user, monkeypatch
 ):
     installed, release = _device_install(test_db, test_user.id)
@@ -2718,27 +2973,31 @@ async def test_uninstall_succeeds_when_device_sync_fails(
     )
     test_db.commit()
 
-    async def sync(*_args, **_kwargs):
-        return DeviceCapabilitySyncResponse(
-            failed=1,
-            synced=0,
-            results=[
-                DeviceCapabilitySyncResult(
-                    device_id="current-device",
-                    success=False,
-                    error="device rejected sync",
-                )
-            ],
+    from unittest.mock import AsyncMock
+
+    from app.services.device import plugin_removal_sync
+
+    @contextmanager
+    def session():
+        yield test_db
+
+    monkeypatch.setattr(plugin_removal_sync, "get_db_session", session)
+    sync = AsyncMock(
+        return_value=DeviceCapabilitySyncResult(
+            device_id="current-device", success=False, error="device rejected sync"
         )
+    )
 
     monkeypatch.setattr(
         device_capability_sync_service,
-        "sync_user_global_capabilities",
+        "sync_current_device_capabilities",
         sync,
     )
 
+    tasks = BackgroundTasks()
     await uninstall_installed_plugin(
         installed_id=installed.id,
+        background_tasks=tasks,
         device_id="current-device",
         db=test_db,
         current_user=test_user,
@@ -2747,7 +3006,11 @@ async def test_uninstall_succeeds_when_device_sync_fails(
     test_db.refresh(installed)
     assert installed.is_active is False
     assert installed.json["spec"]["installState"] == "uninstalled"
-    assert test_db.query(PluginDeviceInstallation).count() == 0
+    sync.assert_not_awaited()
+    assert test_db.query(PluginDeviceInstallation).one().state == "uninstalling"
+    assert plugin_removal_sync.pending_removal_devices(test_user.id, None) == {
+        "current-device"
+    }
 
     item = (
         PluginMarketplaceService()
@@ -2760,6 +3023,36 @@ async def test_uninstall_succeeds_when_device_sync_fails(
     )
     assert item.installed is False
     assert item.installedPluginId is None
+    assert item.currentDeviceInstallation is None
+
+    await tasks()
+    sync.assert_awaited_once()
+    row = test_db.query(PluginDeviceInstallation).one()
+    assert row.state == "failed"
+    assert plugin_removal_sync.pending_removal_devices(test_user.id, None) == set()
+    # A later heartbeat retries the durable row, without any new DELETE request.
+    row.last_sync_at = datetime.now() - timedelta(seconds=61)
+    test_db.commit()
+    await plugin_removal_sync.sync_pending_plugin_removals(
+        test_user.id, "current-device"
+    )
+    test_db.refresh(row)
+    assert row.attempt_count == 2
+    row.last_sync_at = datetime.now() - timedelta(seconds=61)
+    test_db.commit()
+    await plugin_removal_sync.sync_pending_plugin_removals(
+        test_user.id, "current-device"
+    )
+    assert sync.await_count == 2
+    row.last_sync_at = datetime.now() - timedelta(seconds=121)
+    test_db.commit()
+    sync.return_value = DeviceCapabilitySyncResult(
+        device_id="current-device", success=True, acknowledged=True
+    )
+    await plugin_removal_sync.sync_pending_plugin_removals(
+        test_user.id, "current-device"
+    )
+    assert test_db.query(PluginDeviceInstallation).count() == 0
 
 
 @pytest.mark.asyncio
@@ -2783,6 +3076,7 @@ async def test_uninstall_is_idempotent_for_inactive_kind(
 
     await uninstall_installed_plugin(
         installed_id=installed.id,
+        background_tasks=BackgroundTasks(),
         device_id="current-device",
         db=test_db,
         current_user=test_user,
@@ -2816,6 +3110,78 @@ def test_reconnect_sync_clears_materialized_uninstall_state(test_db, test_user):
     )
 
     assert test_db.query(PluginDeviceInstallation).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_uninstall_creates_durable_cleanup_for_legacy_device_without_rows(
+    test_db, test_user, monkeypatch
+):
+    from app.services.device import plugin_removal_sync
+    from app.services.device_service import device_service
+
+    installed, _ = _device_install(test_db, test_user.id)
+    device = device_service.upsert_device_crd(
+        test_db,
+        test_user.id,
+        "legacy-device",
+        "Wework",
+        device_type="app",
+        runtime_instance_id="runtime",
+        app_device_id="electron-app",
+    )
+    route = f"app-record-{device.id}"
+    await uninstall_installed_plugin(
+        installed_id=installed.id,
+        background_tasks=BackgroundTasks(),
+        db=test_db,
+        current_user=test_user,
+    )
+    row = test_db.query(PluginDeviceInstallation).one()
+    assert row.device_id == route
+    assert row.state == "uninstalling"
+
+    @contextmanager
+    def session():
+        yield test_db
+
+    monkeypatch.setattr(plugin_removal_sync, "get_db_session", session)
+    assert plugin_removal_sync.pending_removal_devices(
+        test_user.id, "electron-app"
+    ) == {route}
+    assert (
+        plugin_removal_sync.pending_removal_devices(test_user.id, "other-device")
+        == set()
+    )
+    assert plugin_removal_sync.pending_removal_devices(test_user.id + 1, None) == set()
+
+    # Reinstall is authoritative even if the previous cleanup task has not run.
+    installed.is_active = True
+    test_db.commit()
+    assert plugin_removal_sync.pending_removal_devices(test_user.id, route) == set()
+
+
+def test_preparing_uninstall_does_not_commit_or_touch_another_users_plugin(
+    test_db, test_user
+):
+    from app.services.device.plugin_removal_sync import prepare_plugin_removal
+
+    installed, release = _device_install(test_db, test_user.id)
+    test_db.add(
+        PluginDeviceInstallation(
+            user_id=test_user.id,
+            installed_kind_id=installed.id,
+            device_id="device",
+            desired_release_id=release.id,
+            state="installed",
+        )
+    )
+    test_db.commit()
+    prepare_plugin_removal(test_db, test_user.id + 1, installed.id)
+    assert test_db.query(PluginDeviceInstallation).one().state == "installed"
+    prepare_plugin_removal(test_db, test_user.id, installed.id)
+    assert test_db.query(PluginDeviceInstallation).one().state == "uninstalling"
+    test_db.rollback()
+    assert test_db.query(PluginDeviceInstallation).one().state == "installed"
 
 
 def test_upstream_sync_is_incremental_and_records_failure(test_db, monkeypatch):
@@ -3773,6 +4139,9 @@ def test_reconcile_stale_installed_catalog_refs_after_reimport(test_db, test_use
     assert sum(1 for row in (stale, duplicate) if row.is_active) == 1
     assert orphan.json["spec"].get("pluginId") in (None, 0)
     assert orphan.json["spec"].get("releaseId") in (None, 0)
+    assert orphan.json["spec"]["enabled"] is False
+    assert orphan.json["spec"]["installState"] == "uninstalled"
+    assert orphan.is_active is False
 
     device_row = (
         test_db.query(PluginDeviceInstallation)
@@ -3849,3 +4218,104 @@ def test_reconcile_updates_visibility_only_marketplace_change(test_db, test_user
     assert changed == 1
     test_db.refresh(installed)
     assert installed.json["spec"]["source"]["marketplace"] == "wegent"
+
+
+def test_reconcile_preserves_accessible_shared_personal_plugin(test_db, test_user):
+    service = PluginMarketplaceService()
+    plugin = Plugin(
+        catalog_namespace="personal/999",
+        slug="shared-design",
+        name="shared-design",
+        display_name="Shared Design",
+        keywords_json=[],
+        interface_json={},
+        status="published",
+        visibility="personal",
+        owner_user_id=999,
+    )
+    test_db.add(plugin)
+    test_db.flush()
+    release = PluginRelease(
+        plugin_id=plugin.id,
+        version="1.0.0",
+        manifest_json={"name": plugin.name},
+        interface_json={},
+        storage_key=f"plugins/{plugin.id}/1/shared.zip",
+        sha256="b" * 64,
+        size_bytes=12,
+        status="ready",
+        scan_status="passed",
+        scan_report_json={},
+    )
+    test_db.add(release)
+    test_db.flush()
+    plugin.latest_release_id = release.id
+    test_db.add(
+        ResourceMember(
+            resource_type="Plugin",
+            resource_id=plugin.id,
+            entity_type="user",
+            entity_id=str(test_user.id),
+            user_id=test_user.id,
+            status=MemberStatus.APPROVED.value,
+        )
+    )
+    installed = Kind(
+        user_id=test_user.id,
+        kind="InstalledPlugin",
+        namespace="default",
+        name=service._kind_name(plugin.catalog_namespace, plugin.slug),
+        json=service._installed_payload(plugin, release),
+        is_active=True,
+    )
+    test_db.add(installed)
+    test_db.commit()
+
+    changed = service.reconcile_stale_installed_catalog_refs(
+        test_db, user_id=test_user.id
+    )
+
+    assert changed == 0
+    test_db.refresh(installed)
+    assert installed.is_active is True
+    assert installed.json["spec"]["pluginId"] == plugin.id
+    assert installed.json["spec"]["releaseId"] == release.id
+
+
+def test_reconcile_ignores_uploaded_plugin_with_stale_catalog_like_fields(
+    test_db, test_user
+):
+    service = PluginMarketplaceService()
+    installed = Kind(
+        user_id=test_user.id,
+        kind="InstalledPlugin",
+        namespace="default",
+        name="uploaded-design",
+        json={
+            "kind": "InstalledPlugin",
+            "metadata": {"name": "uploaded-design", "namespace": "default"},
+            "spec": {
+                "source": {
+                    "type": "upload",
+                    "providerKey": "codex-local",
+                    "pluginKey": "uploaded-design",
+                },
+                "pluginId": 999999,
+                "releaseId": 999999,
+                "enabled": True,
+                "installState": "installed",
+            },
+        },
+        is_active=True,
+    )
+    test_db.add(installed)
+    test_db.commit()
+
+    changed = service.reconcile_stale_installed_catalog_refs(
+        test_db, user_id=test_user.id
+    )
+
+    assert changed == 0
+    test_db.refresh(installed)
+    assert installed.is_active is True
+    assert installed.json["spec"]["pluginId"] == 999999

@@ -6,6 +6,7 @@ export const COMPOSER_APPS_REQUEST_SYNC_EVENT = 'wework:composer-apps-request-sy
 type ComposerAppsListener = () => void
 
 type ComposerAppsStore = {
+  source?: () => LocalDeviceApp[]
   memoryApps: LocalDeviceApp[]
   listeners: Set<ComposerAppsListener>
   suppressEmptySync: boolean
@@ -35,35 +36,33 @@ function getStore(): ComposerAppsStore {
   return window.__weworkComposerAppsStore
 }
 
-function isLocalDeviceApp(value: unknown): value is LocalDeviceApp {
-  if (!value || typeof value !== 'object') return false
-  const app = value as LocalDeviceApp
-  return typeof app.id === 'string' && typeof app.name === 'string'
-}
-
-function notifyComposerAppsListeners() {
+export function notifyComposerAppsListeners() {
   getStore().listeners.forEach(listener => listener())
 }
 
-/** Last successful composer plugin list for instant toolbar paint. */
-export function readComposerAppsSnapshot(): LocalDeviceApp[] {
-  try {
-    const raw = window.localStorage.getItem(COMPOSER_APPS_SNAPSHOT_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(isLocalDeviceApp)
-  } catch {
-    return []
+/** Desktop membership is a read-only projection, never a second writable inventory. */
+export function bindComposerAppsSource(source: () => LocalDeviceApp[]): () => void {
+  const store = getStore()
+  store.source = source
+  store.memoryApps = []
+  notifyComposerAppsListeners()
+  return () => {
+    if (store.source !== source) return
+    delete store.source
+    store.memoryApps = []
+    notifyComposerAppsListeners()
   }
 }
 
+/** Legacy durable snapshot. Composer membership now reloads from the shared inventory. */
+export function readComposerAppsSnapshot(): LocalDeviceApp[] {
+  clearComposerAppsSnapshot()
+  return []
+}
+
 export function writeComposerAppsSnapshot(apps: LocalDeviceApp[]): void {
-  try {
-    window.localStorage.setItem(COMPOSER_APPS_SNAPSHOT_KEY, JSON.stringify(apps))
-  } catch {
-    // Ignore quota / private-mode failures; live fetch still works.
-  }
+  void apps
+  clearComposerAppsSnapshot()
 }
 
 export function clearComposerAppsSnapshot(): void {
@@ -81,62 +80,33 @@ export function clearComposerAppsSnapshot(): void {
  */
 export function getComposerApps(): LocalDeviceApp[] {
   const store = getStore()
-  if (store.memoryApps.length > 0) return store.memoryApps
-  return readComposerAppsSnapshot()
+  return store.source ? store.source() : store.memoryApps
 }
 
-/** Publish a non-empty composer app list to memory + localStorage. */
+/** Publish a non-empty composer app list to shared renderer memory. */
 export function publishComposerApps(apps: LocalDeviceApp[]): void {
   if (apps.length === 0) return
   const store = getStore()
+  if (store.source) return
   store.memoryApps = apps
   store.suppressEmptySync = false
-  writeComposerAppsSnapshot(apps)
+  clearComposerAppsSnapshot()
   notifyComposerAppsListeners()
 }
 
 /** Replace the shared list, including clearing it after the last uninstall. */
 export function replaceComposerApps(apps: LocalDeviceApp[]): void {
   const store = getStore()
+  if (store.source) return
   store.memoryApps = apps
   store.suppressEmptySync = apps.length === 0
-  if (apps.length > 0) writeComposerAppsSnapshot(apps)
-  else clearComposerAppsSnapshot()
+  clearComposerAppsSnapshot()
   notifyComposerAppsListeners()
-}
-
-function normalizedComposerAppIdentities(app: LocalDeviceApp): Set<string> {
-  return new Set(
-    [
-      app.id,
-      app.id.replace(/^(plugin:|wegent:)/, ''),
-      app.pluginKey,
-      app.name,
-      ...(app.pluginDisplayNames ?? []),
-    ]
-      .map(value => value?.trim().toLowerCase() ?? '')
-      .filter(Boolean)
-  )
-}
-
-/** Remove successfully uninstalled plugins before the slower inventory refresh finishes. */
-export function removeComposerAppsByPluginIdentity(identities: readonly string[]): void {
-  const normalizedIdentities = new Set(
-    identities.map(value => value.trim().toLowerCase()).filter(Boolean)
-  )
-  if (normalizedIdentities.size === 0) return
-
-  const current = getComposerApps()
-  const next = current.filter(app => {
-    const appIdentities = normalizedComposerAppIdentities(app)
-    return ![...normalizedIdentities].some(identity => appIdentities.has(identity))
-  })
-  if (next.length === current.length) return
-  replaceComposerApps(next)
 }
 
 export function shouldSuppressComposerAppsSync(): boolean {
   const store = getStore()
+  if (store.source) return true
   return store.suppressEmptySync && store.memoryApps.length === 0
 }
 

@@ -51,6 +51,21 @@ POST /api/v1/responses
 | `previous_response_id` | string | 否 | 用于后续对话的前一个响应 ID |
 | `reasoning` | object | 否 | 模型推理配置，包含 `effort` 和可选的 `summary` |
 | `tools` | array | 否 | Wegent 自定义工具配置 |
+| `omit_mcp_binary_output` | boolean | 否 | 将 MCP 工具输出中的图片、音频、视频等媒体负载（base64）替换为摘要占位符（默认：`false`，即返回原始内容） |
+
+#### MCP 二进制输出
+
+MCP 工具（例如抓取图片的工具）会以 base64 返回媒体内容，直接返回会让响应体变得很大，并可能导致调用方解析失败。把 `omit_mcp_binary_output` 设为 `true` 后，`mcp_call` 条目中的媒体负载会被替换为摘要占位符，例如 `<image/jpeg payload omitted: 2048 bytes>`：
+
+```json
+{
+  "model": "default#my-assistant",
+  "input": "下载这张图片并给出结论",
+  "omit_mcp_binary_output": true
+}
+```
+
+文本输出始终原样返回；模型调用时仍会拿到完整的原始内容，因此不影响模型判断。
 
 #### Model 格式
 
@@ -222,17 +237,19 @@ POST /api/v1/responses
 
 | Shell 类型 | 流式支持 | 响应模式 |
 |------------|----------|----------|
-| Chat Shell | 是 | 同步或 SSE 流式 |
-| 其他（ClaudeCode、Agno、Dify） | 否 | 排队（轮询获取完成状态） |
+| Chat Shell | 是 | 同步或 SSE 流式；设备任务的非流式请求返回排队状态 |
+| 其他（ClaudeCode、Codex、Agno、Dify） | 是 | 非流式请求排队；流式请求返回 SSE |
 
 **Chat Shell（stream=false）：**
-- 阻塞直到 LLM 完成
-- 直接返回已完成的响应
+- 未绑定设备时，阻塞直到 LLM 完成并直接返回已完成的响应
+- 绑定设备时，立即返回状态为 `queued` 的响应
 
-**Chat Shell（stream=true）：**
+**stream=true（Chat Shell 和非 Chat Shell）：**
 - 返回与 OpenAI v1/responses 兼容的 SSE 事件流
+- 设备或执行器的单条、批量回调均可传递文本和终态事件
+- 视频模型不支持流式请求，返回 HTTP 400
 
-**非 Chat Shell：**
+**非 Chat Shell（stream=false）：**
 - 立即返回状态为 `queued` 的响应
 - 使用 `GET /api/v1/responses/{response_id}` 轮询获取完成状态
 
@@ -367,7 +384,7 @@ curl -X DELETE "https://your-domain/api/v1/responses/resp_123" \
 
 ## 流式事件
 
-当设置 `stream=true` 时（仅 Chat Shell 类型），API 返回 OpenAI v1/responses 格式的服务器推送事件（SSE）。
+当设置 `stream=true` 时，Chat Shell 和非 Chat Shell 均可返回 OpenAI v1/responses 格式的服务器推送事件（SSE）。视频模型不支持流式请求。
 
 ### 事件类型
 
@@ -483,6 +500,8 @@ data: {"type":"response.completed","response":{"id":"resp_123","status":"complet
 
 这会追加到同一个任务，保持对话上下文。
 
+如果该任务绑定了设备，后续请求会继续发送到该设备。设备离线时返回 HTTP 503。
+
 ---
 
 ## 注意事项
@@ -491,3 +510,4 @@ data: {"type":"response.completed","response":{"id":"resp_123","status":"complet
 - CRD 中配置的 Bot/Ghost MCP 工具始终可用
 - 使用 `wegent_chat_bot` 工具启用完整的服务端能力
 - 流式输出仅支持 Chat Shell 类型的 Team
+- 默认返回 `mcp_call` 的原始输出；将 `omit_mcp_binary_output` 设为 `true` 后，其中的图片、音频、视频等媒体负载（base64）会被替换为摘要占位符，例如 `<image/jpeg payload omitted: 2048 bytes>`，非媒体输出原样返回，模型调用时仍使用完整原始内容

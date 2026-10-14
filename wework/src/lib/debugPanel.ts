@@ -1,3 +1,4 @@
+import { getIdleTaskSchedulerDiagnostics } from '@/features/idle-tasks/idleTaskScheduler'
 import type { RuntimePaneStatus } from '@/features/workbench/runtimePaneStatus'
 import type {
   RuntimeDeviceWorkspace,
@@ -13,8 +14,14 @@ import type {
   WorkbenchMessage,
   WorkbenchState,
 } from '@/types/workbench'
-import type { RuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
-import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle'
+import type {
+  RuntimeTaskLifecycleSnapshot,
+  RuntimeTaskLifecycleStoreSnapshot,
+} from '@/features/workbench/runtimeTaskLifecycle'
+import {
+  getRuntimeTaskLifecycleKey,
+  summarizeRuntimeTaskExecution,
+} from '@/features/workbench/runtimeTaskLifecycle'
 import type { RuntimeTaskReminderState } from '@/features/workbench/runtimeTaskReminders'
 
 type ConsoleDebug = (...args: unknown[]) => void
@@ -26,6 +33,7 @@ export interface DebugLogEntry {
 }
 
 export interface WorkbenchDebugSnapshot {
+  idleTasks: ReturnType<typeof getIdleTaskSchedulerDiagnostics>
   updatedAt: string
   workbench: {
     isBootstrapping: boolean
@@ -33,6 +41,12 @@ export interface WorkbenchDebugSnapshot {
     currentProject: WorkbenchState['currentProject']
     currentRuntimeTask: RuntimeTaskAddressDebug | null
     lifecycleCurrentTaskRunning: boolean
+    activeLifecycle?: {
+      execution: RuntimeTaskLifecycleSnapshot['execution']
+      turn: RuntimeTaskLifecycleSnapshot['turn']
+      goalStatus: RuntimeTaskLifecycleSnapshot['goalStatus']
+      task: ReturnType<typeof summarizeRuntimeTaskExecution>
+    } | null
     runningState: RuntimeTaskRunningDebugState
     activeTask: RuntimeTaskSummaryDebug | null
     activeWorkspace: RuntimeDeviceWorkspaceDebug | null
@@ -55,7 +69,9 @@ export interface WorkbenchDebugSnapshot {
 export interface RuntimePaneDebugSnapshot {
   updatedAt: string
   currentRuntimeTask: RuntimeTaskAddressDebug | null
-  status: RuntimePaneStatus
+  status: Omit<RuntimePaneStatus, 'activeAssistantMessage'> & {
+    activeAssistantMessage: MessageSummaryItem | null
+  }
   messageSummary: MessageSummary
   messageStyleComparison: MessageStyleComparison
   memory: RuntimePaneMemoryDiagnostics
@@ -291,6 +307,14 @@ export function updateWorkbenchDebugSnapshot({
     currentProject: state.currentProject,
     currentRuntimeTask: sanitizeRuntimeTaskAddress(state.currentRuntimeTask),
     lifecycleCurrentTaskRunning,
+    activeLifecycle: activeLifecycle
+      ? {
+          execution: activeLifecycle.execution,
+          turn: activeLifecycle.turn,
+          goalStatus: activeLifecycle.goalStatus,
+          task: summarizeRuntimeTaskExecution(activeLifecycle.task),
+        }
+      : null,
     runningState: {
       hasCurrentRuntimeTask: Boolean(state.currentRuntimeTask),
       activeTaskKnown: activeLifecycle?.execution.known ?? false,
@@ -313,8 +337,9 @@ export function updateWorkbenchDebugSnapshot({
 }
 
 export function updateRuntimePaneDebugSnapshot(
-  snapshot: Omit<RuntimePaneDebugSnapshot, 'updatedAt' | 'currentRuntimeTask'> & {
+  snapshot: Omit<RuntimePaneDebugSnapshot, 'updatedAt' | 'currentRuntimeTask' | 'status'> & {
     currentRuntimeTask: RuntimeTaskAddress | null
+    status: RuntimePaneStatus
   },
   options?: { enabled?: boolean }
 ) {
@@ -322,6 +347,12 @@ export function updateRuntimePaneDebugSnapshot(
 
   paneSnapshot = {
     ...snapshot,
+    status: {
+      ...snapshot.status,
+      activeAssistantMessage: snapshot.status.activeAssistantMessage
+        ? createMessageSummaryItem(snapshot.status.activeAssistantMessage)
+        : null,
+    },
     currentRuntimeTask: sanitizeRuntimeTaskAddress(snapshot.currentRuntimeTask),
     updatedAt: new Date().toISOString(),
   }
@@ -333,6 +364,7 @@ export function clearWorkbenchDebugLogs() {
 
 export function getWorkbenchDebugSnapshot(): WorkbenchDebugSnapshot {
   return {
+    idleTasks: getIdleTaskSchedulerDiagnostics(),
     updatedAt: new Date().toISOString(),
     workbench: workbenchSnapshot,
     pane: paneSnapshot,

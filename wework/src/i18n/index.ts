@@ -1,3 +1,5 @@
+import enModelConnections from './locales/en/modelConnections.json'
+import zhModelConnections from './locales/zh-CN/modelConnections.json'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
@@ -31,6 +33,7 @@ i18n
         sites: enSites,
         hooks: enHooks,
         capabilities: enCapabilities,
+        modelConnections: enModelConnections,
         ...(extensionI18nResources.en ?? {}),
       },
       'zh-CN': {
@@ -40,6 +43,7 @@ i18n
         sites: zhSites,
         hooks: zhHooks,
         capabilities: zhCapabilities,
+        modelConnections: zhModelConnections,
         ...(extensionI18nResources['zh-CN'] ?? {}),
       },
     },
@@ -54,6 +58,7 @@ i18n
       'sites',
       'hooks',
       'capabilities',
+      'modelConnections',
       ...extensionNamespaces,
     ],
     interpolation: { escapeValue: false },

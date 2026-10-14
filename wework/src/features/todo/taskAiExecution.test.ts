@@ -152,6 +152,8 @@ async function runWith(
     selectedModel: input.selectedModel,
     selectedModelOptions: input.selectedModelOptions,
     replyTo: overrides.replyTo,
+    attachments: input.attachments,
+    trigger: input.trigger,
     threadRootId: overrides.threadRootId,
     onError: vi.fn(),
     onMessages: vi.fn(),
@@ -161,6 +163,138 @@ async function runWith(
 }
 
 describe('startTaskAiRun model resolution', () => {
+  it('queues manual reruns through the same runner resolver as comments', async () => {
+    const client = createClient()
+    const comment: ProjectChatMessage = {
+      ...agentMessage,
+      messageId: 'rerun-comment',
+      sender: { type: 'user', id: 'user-1', name: 'User' },
+      type: 'text',
+      content: 'Run the assigned Issue',
+      status: 'completed',
+    }
+    vi.mocked(client.send).mockResolvedValue(comment)
+    client.executeTaskComment = vi.fn(async () => [agentMessage])
+    const runtime = createRuntime()
+    const onMessages = vi.fn()
+    const onError = vi.fn()
+    const input = {
+      client,
+      runtime,
+      services: {},
+      project,
+      task,
+      agent: agent(null),
+      prompt: comment.content,
+      messages: [],
+      onMessages,
+      onError,
+      startFailedText: '启动失败',
+    }
+
+    await expect(startTaskAiRun(input)).resolves.toBe(true)
+
+    expect(client.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: task.id,
+        mentions: [{ type: 'agent', id: 'agent-1', label: 'Project AI' }],
+        replyToMessageId: null,
+        model: null,
+      })
+    )
+    expect(client.executeTaskComment).toHaveBeenCalledWith({
+      projectId: project.id,
+      taskId: task.id,
+      triggerMessageId: comment.messageId,
+      attachmentIds: [],
+    })
+    expect(runtime.createProjectRuntimeTask).not.toHaveBeenCalled()
+    expect(client.startAgentResponse).not.toHaveBeenCalled()
+    expect(onMessages).toHaveBeenLastCalledWith([agentMessage])
+    expect(onError).not.toHaveBeenCalled()
+
+    vi.mocked(client.executeTaskComment).mockRejectedValueOnce(new Error('Runner access revoked'))
+    await expect(startTaskAiRun({ ...input, trigger: comment })).resolves.toBe(false)
+    expect(client.send).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('Runner access revoked')
+    expect(runtime.createProjectRuntimeTask).not.toHaveBeenCalled()
+  })
+
+  it('materializes the assigned Team instead of dropping its model and shell defaults', async () => {
+    const { runtime } = await run({
+      agent: { ...agent(null), runtime: 'wegent', wegentTeamId: 1880 },
+      models: [],
+      selectedModel: null,
+      selectedModelOptions: {},
+    })
+
+    expect(runtime.createProjectRuntimeTask).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        wegentTeamId: 1880,
+        modelSelection: null,
+        origin: expect.objectContaining({ dispatchRole: 'executor' }),
+      })
+    )
+    expect(runtime.createProjectRuntimeTask.mock.calls[0]?.[1]).not.toHaveProperty('executionModel')
+  })
+
+  it('preserves an explicit per-run model override while materializing the assigned Team', async () => {
+    const { runtime } = await run({
+      agent: { ...agent(null), runtime: 'wegent', wegentTeamId: 1880 },
+      models: [kimiModel],
+      selectedModel: kimiModel,
+      selectedModelOptions: {},
+    })
+
+    expect(runtime.createProjectRuntimeTask).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        wegentTeamId: 1880,
+        modelSelection: expect.objectContaining({ modelName: kimiModel.name }),
+      })
+    )
+  })
+  it.each([false, true])(
+    'seeds the user comment before execution (continuation=%s)',
+    async continuation => {
+      const attachment = {
+        id: 7,
+        filename: 'spec.txt',
+        file_size: 12,
+        mime_type: 'text/plain',
+        status: 'ready' as const,
+        file_extension: 'txt',
+        created_at: '2026-09-16T00:00:00Z',
+      }
+      const { runtime } = await runWith(
+        {
+          agent: agent(null),
+          attachments: [attachment],
+          trigger: {
+            ...agentMessage,
+            messageId: 'trigger-1',
+            sender: { type: 'user', id: '1', name: 'User' },
+          },
+        },
+        {
+          replyTo: continuation
+            ? { runtimeDeviceId: 'device-1', runtimeTaskId: 'parent-session-1' }
+            : null,
+        }
+      )
+      const options = continuation
+        ? runtime.sendRuntimePaneMessage.mock.calls[0][1]
+        : runtime.createProjectRuntimeTask.mock.calls[0][1]
+      expect(options.optimisticUserMessage).toMatchObject({
+        id: continuation ? agentMessage.messageId : 'trigger-1',
+        role: 'user',
+        content: '请开始执行任务',
+        attachments: [expect.objectContaining({ id: 7, filename: 'spec.txt' })],
+      })
+    }
+  )
+
   it('passes the comment-selected model as full execution fields', async () => {
     const { runtime } = await run({
       agent: agent(null),
@@ -267,6 +401,7 @@ describe('startTaskAiRun model resolution', () => {
         cloudProjectId: '11',
         origin: {
           type: 'board_comment',
+          dispatchRole: 'executor',
           cloudProjectId: '11',
           loopItemId: 'WEG-1',
         },

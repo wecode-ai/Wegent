@@ -1,4 +1,5 @@
 import {
+  Bot,
   CheckCircle2,
   CircleAlert,
   File,
@@ -16,13 +17,23 @@ import {
   X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type { ComponentType, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import {
   FileChangesReviewPanel,
   type FileChangesReviewViewOption,
 } from '@/components/chat/FileChangesReviewPanel'
 import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
+import { unwrapShellCommand } from '@/components/chat/blocks/toolBlockActivity'
 import { CentralHarnessTerminal } from '@/components/layout/CentralHarnessTerminal'
 import type { LocalHarnessWorkbenchSession } from '@/components/layout/localHarnessWorkbench'
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
@@ -57,11 +68,24 @@ import type { DeviceInfo, ProjectWithTasks, RuntimeTaskAddress } from '@/types/a
 import type { GitPatchAction } from '@/api/environment'
 import type { DesktopReviewMode } from '../desktopWorkbenchPaneTypes'
 import { shouldIgnoreWorkbenchShortcut } from '@/lib/keybindings'
-import { FileWorkspacePanel, type FileWorkspacePanelSelection } from './FileWorkspacePanel'
+import {
+  FileWorkspacePanel,
+  type FileWorkspacePanelHandle,
+  type FileWorkspacePanelSelection,
+} from './FileWorkspacePanel'
+import {
+  isWorkspaceFileTab,
+  workspaceFileTabLabel,
+  type WorkspaceFileTabId,
+  type WorkspaceFileTabs,
+} from './workspaceFileTabs'
 import { WorkspaceAddMenu, type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
 import { WorkspaceBrowserPanel } from './WorkspaceBrowserPanelContainer'
 import { WorkspacePanelCards } from './WorkspacePanelCards'
+import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
+import { BackgroundTerminalPanel } from './BackgroundTerminalPanel'
+import type { BackgroundTerminal } from '../backgroundTerminals'
 import { DshSidebarExtensionPanel } from './DshSidebarExtensionPanel'
 import { BrowserAgentCursorIcon } from './BrowserAgentCursorIcon'
 import {
@@ -98,16 +122,20 @@ export type RightWorkspaceChatTab = `chat:${string}`
 export type RightWorkspaceBrowserTab = `browser:${string}`
 export type RightWorkspaceHarnessTab = `harness:${string}`
 export type RightWorkspaceTerminalTab = `terminal:${string}`
+export type RightWorkspaceBackgroundTerminalTab = `background-terminal:${string}`
 export type RightWorkspacePanelTab =
   | 'review'
   | 'files'
   | 'plan'
+  | 'subagents'
   | 'work-item'
   | RightWorkspaceChatTab
   | RightWorkspaceBrowserTab
   | RightWorkspaceHarnessTab
   | RightWorkspaceTerminalTab
+  | RightWorkspaceBackgroundTerminalTab
   | RightWorkspaceExtensionTab
+  | WorkspaceFileTabId
 export type RightWorkspacePanelView = 'launcher' | RightWorkspacePanelTab
 
 function isRightWorkspaceChatTab(tab: RightWorkspacePanelView): tab is RightWorkspaceChatTab {
@@ -134,6 +162,14 @@ function getRightWorkspaceHarnessSessionId(tab: RightWorkspaceHarnessTab) {
 
 function getRightWorkspaceChatTabSuffix(tab: RightWorkspaceChatTab) {
   return tab.slice('chat:'.length)
+}
+
+function requestIdForWorkspaceFileTab(tab: WorkspaceFileTabId): number {
+  let hash = 0
+  for (const character of tab) {
+    hash = (hash * 31 + character.charCodeAt(0)) | 0
+  }
+  return hash >>> 0
 }
 
 function getRightWorkspaceBrowserTabSuffix(tab: RightWorkspaceBrowserTab) {
@@ -202,9 +238,13 @@ interface RightWorkspacePanelProps {
   workspaceFileApi: WorkspaceFileApi
   openFileRequest?: WorkspaceFileOpenRequest | null
   initialFileSelection?: FileWorkspacePanelSelection | null
+  fileTabs?: WorkspaceFileTabs
+  onOpenFileTab?: (target: WorkspaceTarget, path: string) => void
   workspaceTargetError?: string | null
   review: RightWorkspaceReviewState
   planContent?: string | null
+  subagentPanel?: ReactNode
+  backgroundTerminals?: BackgroundTerminal[]
   workItemPanel?: ReactNode
   extensionTabs?: Partial<Record<RightWorkspaceExtensionTab, RightWorkspaceExtensionTabState>>
   extensionScope: WeworkWorkspaceScope
@@ -523,9 +563,13 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   workspaceFileApi,
   openFileRequest,
   initialFileSelection,
+  fileTabs = {},
+  onOpenFileTab,
   workspaceTargetError,
   review,
   planContent,
+  subagentPanel,
+  backgroundTerminals = [],
   workItemPanel,
   extensionTabs = {},
   extensionScope,
@@ -563,6 +607,31 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   onChatAddressChange,
 }: RightWorkspacePanelProps) {
   const { t } = useTranslation('common')
+  const filePanelRef = useRef<FileWorkspacePanelHandle>(null)
+  const tabsViewportRef = useRef<HTMLDivElement>(null)
+  const activeFileTab = isWorkspaceFileTab(activeView) ? fileTabs[activeView] : undefined
+  const activeFilePanelTarget = activeFileTab?.target ?? fileWorkspaceTarget
+  const activeFileOpenRequest =
+    activeFileTab && isWorkspaceFileTab(activeView)
+      ? {
+          id: requestIdForWorkspaceFileTab(activeView),
+          path: activeFileTab.path,
+        }
+      : null
+  const fileViewActive = activeView === 'files' || Boolean(activeFileTab)
+  const primaryFilePath =
+    openFileRequest?.attachment?.filename ??
+    (initialFileSelection
+      ? initialFileSelection.isDirectory
+        ? undefined
+        : initialFileSelection.path
+      : openFileRequest && !openFileRequest.isDirectory
+        ? openFileRequest.path
+        : undefined)
+  const navigateFromFile = useCallback((action: () => void) => {
+    if (filePanelRef.current) filePanelRef.current.navigate(action)
+    else action()
+  }, [])
   const registeredExtensionTabs = useSyncExternalStore(
     rightWorkspaceDshSidebar.subscribe,
     rightWorkspaceDshSidebar.getTabs,
@@ -603,11 +672,26 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   const availableTabs = allowTemporaryChat
     ? openTabs
     : openTabs.filter(tab => !isRightWorkspaceChatTab(tab))
-  const visibleTabs = canBrowseFiles ? availableTabs : availableTabs.filter(tab => tab !== 'files')
+  const visibleTabs = availableTabs.filter(tab =>
+    isWorkspaceFileTab(tab) ? Boolean(fileTabs[tab]) : canBrowseFiles || tab !== 'files'
+  )
   const showTabs = visibleTabs.length > 0
   const platform = getPlatform()
   const renderTabsInTitlebar =
     renderTabsInAppTitlebar && isDesktopRuntime() && platform !== 'win' && visible && showTabs
+  useLayoutEffect(() => {
+    const viewport = tabsViewportRef.current
+    const activeTab = viewport?.querySelector<HTMLElement>('[aria-selected="true"]')
+    if (!viewport || !activeTab) return
+
+    const viewportRect = viewport.getBoundingClientRect()
+    const tabRect = activeTab.getBoundingClientRect()
+    if (tabRect.left < viewportRect.left) {
+      viewport.scrollLeft += tabRect.left - viewportRect.left
+    } else if (tabRect.right > viewportRect.right) {
+      viewport.scrollLeft += tabRect.right - viewportRect.right
+    }
+  }, [activeView, renderTabsInTitlebar, showTabs, visible])
   const harnessSessionsById = new Map(
     harnessSessions.map(session => [session.sessionId, session] as const)
   )
@@ -679,12 +763,15 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     visible,
   ])
 
-  const closeTab = (tab: RightWorkspacePanelTab) => onCloseTab(tab)
+  const closeTab = (tab: RightWorkspacePanelTab) => {
+    if (tab === activeView) navigateFromFile(() => onCloseTab(tab))
+    else onCloseTab(tab)
+  }
 
   const getTabSelectHandler =
     (tab: RightWorkspacePanelTab): (() => void) =>
     () =>
-      onSelectTab(tab)
+      navigateFromFile(() => onSelectTab(tab))
 
   const getNewTabOptions = (): WorkspaceAddMenuItem[] => [
     ...workspaceActions,
@@ -754,51 +841,66 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
       data-testid="right-workspace-tabbar"
       role="tablist"
       className={cn(
-        'electron-titlebar-interactive-region relative z-chrome flex shrink-0 items-center gap-1.5 pointer-events-auto',
+        'electron-titlebar-interactive-region relative z-chrome flex min-w-0 shrink-0 items-center pointer-events-auto',
         renderTabsInTitlebar
-          ? 'h-[38px] w-full bg-transparent pl-4 pr-2'
+          ? 'h-[38px] w-full gap-1 bg-transparent pl-4'
           : cn(
-              'h-10 px-3',
+              'h-10 gap-1.5 px-3',
               platform === 'win' ? '' : 'border-b border-border',
               showWorkbenchBackground ? 'bg-transparent' : 'bg-background'
             )
       )}
     >
-      {visibleTabs.map(tab => (
-        <RightWorkspaceTitleTab
-          key={tab}
-          tab={tab}
-          active={activeView === tab}
-          label={getRightWorkspaceTabLabel(
-            tab,
-            t,
-            browserStates,
-            harnessSessionsById,
-            extensionTabs
-          )}
-          icon={
-            isRightWorkspaceBrowserTab(tab) && browserStates[tab]?.developmentPreview
-              ? LayoutDashboard
-              : getRightWorkspaceTabIcon(tab)
-          }
-          extensionState={isRightWorkspaceExtensionTab(tab) ? extensionTabs[tab] : undefined}
-          iconSrc={
-            isRightWorkspaceBrowserTab(tab) && !browserStates[tab]?.developmentPreview
-              ? browserStates[tab]?.faviconUrl
-              : null
-          }
-          loading={
-            isRightWorkspaceBrowserTab(tab) &&
-            (browserStates[tab]?.isLoading ||
-              browserStates[tab]?.developmentPreview?.status === 'starting' ||
-              browserStates[tab]?.developmentPreview?.status === 'reloading')
-          }
-          agentActive={isRightWorkspaceBrowserTab(tab) && browserStates[tab]?.agentActive}
-          onSelect={getTabSelectHandler(tab)}
-          onClose={() => closeTab(tab)}
-        />
-      ))}
-      <div className="relative">
+      <div
+        ref={tabsViewportRef}
+        data-testid="right-workspace-tabs-viewport"
+        className="flex min-w-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden scrollbar-none"
+      >
+        {visibleTabs.map(tab => (
+          <RightWorkspaceTitleTab
+            key={tab}
+            tab={tab}
+            active={activeView === tab}
+            title={backgroundTerminals.find(terminal => terminal.tabId === tab)?.command}
+            filePath={
+              isWorkspaceFileTab(tab)
+                ? fileTabs[tab]?.path
+                : tab === 'files'
+                  ? primaryFilePath
+                  : undefined
+            }
+            label={getRightWorkspaceTabLabel(
+              tab,
+              t,
+              browserStates,
+              harnessSessionsById,
+              extensionTabs,
+              backgroundTerminals
+            )}
+            icon={
+              isRightWorkspaceBrowserTab(tab) && browserStates[tab]?.developmentPreview
+                ? LayoutDashboard
+                : getRightWorkspaceTabIcon(tab)
+            }
+            extensionState={isRightWorkspaceExtensionTab(tab) ? extensionTabs[tab] : undefined}
+            iconSrc={
+              isRightWorkspaceBrowserTab(tab) && !browserStates[tab]?.developmentPreview
+                ? browserStates[tab]?.faviconUrl
+                : null
+            }
+            loading={
+              isRightWorkspaceBrowserTab(tab) &&
+              (browserStates[tab]?.isLoading ||
+                browserStates[tab]?.developmentPreview?.status === 'starting' ||
+                browserStates[tab]?.developmentPreview?.status === 'reloading')
+            }
+            agentActive={isRightWorkspaceBrowserTab(tab) && browserStates[tab]?.agentActive}
+            onSelect={getTabSelectHandler(tab)}
+            onClose={() => closeTab(tab)}
+          />
+        ))}
+      </div>
+      <div className="relative shrink-0">
         {visible ? (
           <WorkspaceAddMenu
             ariaLabel={t('workbench.workspace_tab_new', '打开新标签页')}
@@ -874,6 +976,8 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
           />
         ) : !isRightWorkspaceChatTab(activeView) && activeView === 'plan' ? (
           <PlanWorkspacePanel content={planContent ?? ''} />
+        ) : !isRightWorkspaceChatTab(activeView) && activeView === 'subagents' ? (
+          subagentPanel
         ) : !isRightWorkspaceChatTab(activeView) && activeView === 'work-item' ? (
           workItemPanel
         ) : activeView === 'files' && workspaceTargetError ? (
@@ -886,25 +990,43 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
         ) : (
           !isRightWorkspaceChatTab(activeView) &&
           canBrowseFiles &&
-          activeView === 'files' && (
+          fileViewActive && (
             <FileWorkspacePanel
+              ref={filePanelRef}
               key={
-                fileWorkspaceTarget
-                  ? `${fileWorkspaceTarget.deviceId}:${fileWorkspaceTarget.path}`
+                activeFilePanelTarget
+                  ? `${activeFilePanelTarget.deviceId}:${activeFilePanelTarget.path}`
                   : 'empty'
               }
-              target={fileWorkspaceTarget}
+              target={activeFilePanelTarget}
               workspaceTargets={fileWorkspaceTargets}
               workspaceFileApi={workspaceFileApi}
-              openFileRequest={openFileRequest}
-              initialSelection={initialFileSelection}
+              openFileRequest={activeFileOpenRequest ?? openFileRequest}
+              initialSelection={activeFileTab ? null : initialFileSelection}
               onAddCodeComment={onAddCodeComment}
               onDirtyChange={onFileDirtyChange}
-              onSelectionChange={onFileSelectionChange}
+              onSelectionChange={activeFileTab ? undefined : onFileSelectionChange}
               onSelectWorkspaceTarget={onSelectFileWorkspaceTarget}
+              onOpenFileTab={onOpenFileTab}
             />
           )
         )}
+        {openTabs
+          .filter(tab => tab.startsWith('background-terminal:'))
+          .map(tab => (
+            <div
+              key={tab}
+              className={cn(
+                'min-h-0 min-w-0 flex-1 flex-col',
+                activeView === tab ? 'flex' : 'hidden'
+              )}
+            >
+              <BackgroundTerminalPanel
+                terminal={backgroundTerminals.find(terminal => terminal.tabId === tab)}
+                active={visible && activeView === tab}
+              />
+            </div>
+          ))}
         {chatTabs.map(tab => (
           <div
             key={tab}
@@ -1133,6 +1255,8 @@ function RightWorkspaceTitleTab({
   tab,
   active,
   label,
+  title,
+  filePath,
   icon: Icon,
   extensionState,
   iconSrc,
@@ -1144,6 +1268,8 @@ function RightWorkspaceTitleTab({
   tab: RightWorkspacePanelTab
   active: boolean
   label: string
+  title?: string
+  filePath?: string
   icon: LucideIcon
   extensionState?: RightWorkspaceExtensionTabState
   iconSrc?: string | null
@@ -1166,11 +1292,12 @@ function RightWorkspaceTitleTab({
       data-testid={getRightWorkspaceTabTestId(tab)}
       role="tab"
       aria-selected={active}
+      title={title ?? filePath}
       tabIndex={0}
       onClick={onSelect}
       onKeyDown={handleKeyDown}
       className={cn(
-        'group/tab relative flex h-8 min-w-0 max-w-[200px] cursor-pointer items-stretch rounded-md text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 pointer-events-auto',
+        'group/tab relative flex h-8 min-w-0 max-w-[200px] shrink-0 cursor-pointer items-stretch rounded-md text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 pointer-events-auto',
         active
           ? 'bg-muted text-text-primary'
           : 'text-text-secondary hover:bg-muted hover:text-text-primary'
@@ -1184,15 +1311,21 @@ function RightWorkspaceTitleTab({
         }}
         className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pl-2 pr-7 text-left"
       >
-        <RightWorkspaceTabIcon
-          icon={Icon}
-          extensionState={extensionState}
-          iconSrc={iconSrc}
-          loading={loading}
-          agentActive={agentActive}
-          testId={getRightWorkspaceTabTestId(tab)}
-        />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
+        {filePath ? (
+          <WorkspaceFileIcon path={filePath} testId={`${getRightWorkspaceTabTestId(tab)}-icon`} />
+        ) : (
+          <RightWorkspaceTabIcon
+            icon={Icon}
+            extensionState={extensionState}
+            iconSrc={iconSrc}
+            loading={loading}
+            agentActive={agentActive}
+            testId={getRightWorkspaceTabTestId(tab)}
+          />
+        )}
+        <span className="min-w-0 flex-1 truncate">
+          {filePath ? workspaceFileTabLabel(filePath) : label}
+        </span>
       </button>
       <span className="pointer-events-none absolute right-1 top-1/2 z-critical flex -translate-y-1/2 items-center opacity-0 transition-opacity group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
         <button
@@ -1421,8 +1554,16 @@ function getRightWorkspaceTabLabel(
   t: ReturnType<typeof useTranslation>['t'],
   browserStates: Partial<Record<RightWorkspaceBrowserTab, RightWorkspaceBrowserState>>,
   harnessSessionsById: Map<string, LocalHarnessWorkbenchSession>,
-  extensionTabs: Partial<Record<RightWorkspaceExtensionTab, RightWorkspaceExtensionTabState>>
+  extensionTabs: Partial<Record<RightWorkspaceExtensionTab, RightWorkspaceExtensionTabState>>,
+  backgroundTerminals: BackgroundTerminal[]
 ) {
+  if (tab.startsWith('background-terminal:')) {
+    return (
+      unwrapShellCommand(
+        backgroundTerminals.find(terminal => terminal.tabId === tab)?.command ?? ''
+      ) || t('workbench.background_terminal')
+    )
+  }
   if (isRightWorkspaceExtensionTab(tab)) {
     const descriptor = resolveRightWorkspaceExtensionDescriptor(extensionTabs[tab])
     if (!descriptor) return t('workbench.workspace_tab_plugin', '插件')
@@ -1451,11 +1592,13 @@ function getRightWorkspaceTabLabel(
     )
   }
   if (tab === 'plan') return t('workbench.workspace_tab_plan', '计划')
+  if (tab === 'subagents') return t('workbench.workspace_tab_subagents', '子代理')
   if (tab === 'work-item') return t('workbench.work_item_detail', 'Issue 详情')
   return t('workbench.workspace_tab_files', '文件')
 }
 
 function getRightWorkspaceTabTestId(tab: RightWorkspacePanelTab) {
+  if (isWorkspaceFileTab(tab)) return `right-workspace-file-tab-${tab.slice('file:'.length)}`
   if (isRightWorkspaceExtensionTab(tab)) {
     return `right-workspace-extension-tab-${tab.slice('dsh:'.length)}`
   }
@@ -1479,6 +1622,7 @@ function getRightWorkspaceTabTestId(tab: RightWorkspacePanelTab) {
 }
 
 function getRightWorkspaceTabIcon(tab: RightWorkspacePanelTab) {
+  if (tab.startsWith('background-terminal:')) return SquareTerminal
   if (isRightWorkspaceExtensionTab(tab)) return PanelRight
   if (tab === 'review') return FileDiff
   if (isRightWorkspaceTerminalTab(tab)) return SquareTerminal
@@ -1486,6 +1630,7 @@ function getRightWorkspaceTabIcon(tab: RightWorkspacePanelTab) {
   if (isRightWorkspaceChatTab(tab)) return MessageCircle
   if (isRightWorkspaceHarnessTab(tab)) return SquareTerminal
   if (tab === 'plan') return ListChecks
+  if (tab === 'subagents') return Bot
   if (tab === 'work-item') return LayoutDashboard
   return File
 }

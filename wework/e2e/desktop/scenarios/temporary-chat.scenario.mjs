@@ -2,9 +2,12 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { selectE2EModel } from '../modules/shared.mjs'
+
 const ACTIVE_SURFACE = '[data-workspace-tab-content][aria-hidden="false"]'
 const MAIN_COMPOSER = `${ACTIVE_SURFACE} [data-testid="desktop-empty-composer-frame"] [data-testid="chat-message-input"]`
 const SIDE_CHAT = `${ACTIVE_SURFACE} [data-testid="right-workspace-chat-panel"]`
+const SIDE_SCROLL = `${SIDE_CHAT} [data-testid="right-workspace-chat-scroll-area"]`
 const SIDE_COMPOSER = `${SIDE_CHAT} [data-testid="chat-message-input"]`
 const SOURCE_PROMPT = 'TEMPORARY_CHAT_SOURCE_CONVERSATION'
 const SOURCE_COMPLETION = 'TEMPORARY_CHAT_SOURCE_COMPLETE'
@@ -17,6 +20,39 @@ const ATTACHMENT_TEXT = JSON.stringify({
   cardInstanceId: '501435'.repeat(20),
   content: 'Long attachment preview in a narrow chat '.repeat(20),
 })
+
+async function waitForRightPanelWidth(control, predicate, message, timeoutMs) {
+  const selector = `${ACTIVE_SURFACE} [data-testid="right-workspace-panel-shell"]`
+  const startedAt = Date.now()
+  let lastWidth = null
+  while (Date.now() - startedAt < timeoutMs) {
+    const [metrics] = JSON.parse(await control.command('getElementMetrics', selector))
+    lastWidth = metrics?.width ?? null
+    if (typeof lastWidth === 'number' && predicate(lastWidth)) return lastWidth
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
+  }
+  throw new Error(`${message}: observed=${lastWidth}`)
+}
+
+async function narrowSideChatPanel(control, timeoutMs) {
+  const panelSelector = `${ACTIVE_SURFACE} [data-testid="right-workspace-panel-shell"]`
+  await control.command('waitFor', '[data-testid="right-workspace-resize-handle"]', {
+    timeoutMs,
+  })
+  const [panel] = JSON.parse(await control.command('getElementMetrics', panelSelector))
+  assert.ok(panel, 'The right workspace panel was not measurable before narrowing')
+  const targetWidth = 320
+  if (panel.width <= targetWidth + 1) return panel.width
+  await control.command('dragBy', '[data-testid="right-workspace-resize-handle"]', {
+    value: JSON.stringify({ x: Math.max(1, Math.round(panel.width - targetWidth)), y: 0 }),
+  })
+  return waitForRightPanelWidth(
+    control,
+    width => width <= targetWidth + 8,
+    'The temporary-chat side panel did not narrow for attachment regression',
+    timeoutMs
+  )
+}
 
 async function assertTextAttachmentFits(control, timeoutMs) {
   const attachmentSelector = `${SIDE_CHAT} [data-testid="message-text-attachment"]`
@@ -191,6 +227,44 @@ async function createLocalProject(control, workspacePath, timeoutMs) {
     text: 'temporary-chat',
     timeoutMs,
   })
+  await verifyProjectMenuAttachment(control, timeoutMs)
+}
+
+async function assertProjectMenuAttached(control) {
+  const triggerSelector = `${ACTIVE_SURFACE} [data-testid="project-work-button"]`
+  const triggers = JSON.parse(await control.command('getElementMetrics', triggerSelector))
+  const menus = JSON.parse(
+    await control.command('getElementMetrics', '[data-testid="project-work-menu"]')
+  )
+  assert.equal(triggers.length, 1, 'The project menu must have one active trigger')
+  assert.equal(menus.length, 1, 'The project chooser must have one visible surface')
+  const gap = triggers[0].top - menus[0].bottom
+  assert.ok(
+    Math.abs(gap - 8) <= 1,
+    `The project chooser detached from the composer: ${JSON.stringify({ trigger: triggers[0], menu: menus[0], gap })}`
+  )
+  return menus[0].height
+}
+
+async function verifyProjectMenuAttachment(control, timeoutMs) {
+  const triggerSelector = `${ACTIVE_SURFACE} [data-testid="project-work-button"]`
+  await control.command('click', triggerSelector)
+  await control.command('waitFor', '[data-testid="project-work-menu"]', {
+    visible: true,
+    stableMs: 300,
+    timeoutMs,
+  })
+  const initialHeight = await assertProjectMenuAttached(control)
+  await control.command('fill', '[data-testid="project-search-input"]', {
+    value: '__WEWORK_E2E_NO_MATCHING_PROJECT__',
+  })
+  await control.command('waitFor', '[data-testid="project-search-empty"]', {
+    visible: true,
+    timeoutMs,
+  })
+  const filteredHeight = await assertProjectMenuAttached(control)
+  assert.ok(filteredHeight < initialHeight, 'Filtering projects did not shrink the chooser')
+  await control.command('click', triggerSelector)
 }
 
 async function waitForNewTaskRow(control, knownRows, timeoutMs) {
@@ -225,6 +299,22 @@ async function waitForThinkingToSettle(control, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error('The temporary-chat response did not settle before the direct follow-up')
+}
+
+async function assertSideChatBottomOrigin(control) {
+  assert.equal(
+    await control.command('getAttribute', SIDE_SCROLL, {
+      value: 'data-scroll-origin',
+    }),
+    'bottom',
+    'The temporary chat did not use bottom-origin scrolling'
+  )
+  const [metrics] = JSON.parse(await control.command('getElementMetrics', SIDE_SCROLL))
+  assert.ok(metrics, 'The temporary-chat scroll container was not measurable')
+  assert.ok(
+    metrics.scrollTop >= -1,
+    `The temporary chat was not anchored at the bottom: ${JSON.stringify(metrics)}`
+  )
 }
 
 async function waitForRuntimeSource(control, taskId, timeoutMs) {
@@ -397,6 +487,7 @@ export function createDesktopScenario({
       const taskTimeoutMs = Math.max(uiTimeoutMs, 30_000)
       await createLocalProject(control, workspacePath, uiTimeoutMs)
       await control.command('waitFor', MAIN_COMPOSER, { timeoutMs: uiTimeoutMs })
+      await selectE2EModel(control, undefined, undefined, ACTIVE_SURFACE)
 
       const knownRows = new Set(
         JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
@@ -429,8 +520,8 @@ export function createDesktopScenario({
         mimeType: 'text/plain',
         value: Buffer.from(ATTACHMENT_TEXT).toString('base64'),
       })
-      await control.command('waitFor', `${SIDE_CHAT} [data-testid="attachment-text-preview"]`, {
-        text: 'cardInstanceId',
+      await control.command('waitFor', `${SIDE_CHAT} [data-testid="attachment-badge"]`, {
+        text: ATTACHMENT_FILENAME,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('fill', SIDE_COMPOSER, { value: INITIAL_PROMPT })
@@ -439,6 +530,17 @@ export function createDesktopScenario({
         text: INITIAL_COMPLETION,
         timeoutMs: taskTimeoutMs,
       })
+      await assertSideChatBottomOrigin(control)
+      const [scrollMetrics] = JSON.parse(await control.command('getElementMetrics', SIDE_SCROLL))
+      const [firstUserMetrics] = JSON.parse(
+        await control.command('getElementMetrics', `${SIDE_CHAT} [data-testid="message-user"]`)
+      )
+      assert.ok(scrollMetrics && firstUserMetrics, 'The first side-chat message was not measurable')
+      assert.ok(
+        firstUserMetrics.top >= scrollMetrics.top - 1 &&
+          firstUserMetrics.top <= scrollMetrics.top + 40,
+        'The first side-chat message did not start at the top of the viewport'
+      )
       await waitForThinkingToSettle(control, taskTimeoutMs)
       const sideThreadId = await waitForRetainedSideThread(
         executorLogPath,
@@ -447,6 +549,7 @@ export function createDesktopScenario({
         taskTimeoutMs
       )
 
+      await narrowSideChatPanel(control, uiTimeoutMs)
       const narrowWidth = await assertTextAttachmentFits(control, uiTimeoutMs)
       assert.ok(narrowWidth < 360, 'The attachment regression did not exercise a narrow container')
       const expandButton = `${ACTIVE_SURFACE} [data-testid="toggle-right-workspace-panel-expanded-button"]`
@@ -510,6 +613,7 @@ export function createDesktopScenario({
           text: FOLLOW_UP_PROMPT,
           timeoutMs: taskTimeoutMs,
         })
+        await assertSideChatBottomOrigin(control)
 
         const restoredSideChat = JSON.parse(await control.command('snapshot', SIDE_CHAT))
         assert.ok(

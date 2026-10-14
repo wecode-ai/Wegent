@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it, vi } from 'vitest'
-import { createSharedWorkspaceAutomationPorts } from '@wegent/collaboration/automation-ui'
 import type {
   CloudLoopItem,
   CloudLoopItemCollaborator,
@@ -54,7 +53,6 @@ const binding: LoopItemTaskBinding = {
   task_title: 'Task',
   backend_task_id: 9,
   modelSelection: { model: 'gpt-5' },
-  workflow_node_id: 'node-1',
   binding_type: 'user',
   linked_at: '2026-09-10T00:00:00Z',
 }
@@ -195,13 +193,11 @@ function createMockDeliveryApi() {
     findCloudContextForTask: vi.fn().mockResolvedValue({
       project,
       loop_item_id: issue.id,
-      workflow_node_id: 'node-1',
     }),
     bindTask: vi.fn().mockResolvedValue(undefined),
     unbindTask: vi.fn().mockResolvedValue(undefined),
     unbindCloudContext: vi.fn().mockResolvedValue(undefined),
     trackProjectTask: vi.fn().mockResolvedValue({ item: issue }),
-    updateTaskTrackingStatus: vi.fn().mockResolvedValue(issue),
     updateTaskTrackingTitle: vi.fn().mockResolvedValue(issue),
     getWorkflowPlan: vi.fn().mockResolvedValue(workflowPlan),
     approveWorkflowPlan: vi.fn().mockResolvedValue(workflowPlan),
@@ -247,6 +243,10 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     const api = createWeworkDeliverySharedWorkspaceApi(deliveryApi)
 
     await expect(api.projects.list()).resolves.toEqual([project])
+    await expect(api.projects.get('project-1')).resolves.toEqual(project)
+    await expect(api.projects.get('missing-project')).rejects.toThrow(
+      'Project missing-project was not found'
+    )
     await api.projects.create({
       projectKey: 'PROJ',
       name: 'Project',
@@ -269,11 +269,47 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       cardDisplay: project.card_display,
       pullRequestAutomation: { enabled: true },
       workflowDefinition: { version: 1 },
+      executionEnvironment: {
+        workspacePolicy: 'project',
+        repositories: [
+          {
+            name: 'Wegent',
+            url: 'https://github.com/wecode-ai/Wegent.git',
+            ref: 'main',
+            path: 'wegent',
+            primary: true,
+          },
+        ],
+        setupSteps: [
+          {
+            command: 'pnpm install',
+            workingDirectory: 'wegent',
+          },
+        ],
+      },
     })
     expect(deliveryApi.updateCloudProject).toHaveBeenCalledWith('project-1', {
       version: 2,
       pull_request_automation: { enabled: true },
       workflow_definition: { version: 1 },
+      execution_environment: {
+        workspace_policy: 'project',
+        repositories: [
+          {
+            name: 'Wegent',
+            url: 'https://github.com/wecode-ai/Wegent.git',
+            ref: 'main',
+            path: 'wegent',
+            primary: true,
+          },
+        ],
+        setup_steps: [
+          {
+            command: 'pnpm install',
+            working_directory: 'wegent',
+          },
+        ],
+      },
     })
     await api.projects.archive('project-1', 2)
     await expect(api.myWork.list()).resolves.toEqual([issue])
@@ -300,7 +336,6 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
           taskTitle: 'Task',
           backendTaskId: 9,
           modelSelection: { model: 'gpt-5' },
-          workflowNodeId: 'node-1',
           bindingType: 'user',
           linkedAt: '2026-09-10T00:00:00Z',
         },
@@ -315,24 +350,30 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     await api.issues.get('issue-1')
     await api.issues.create('project-1', {
       title: 'Issue',
+      startAt: '2026-09-10',
       dueAt: '2026-09-11',
       parentId: null,
       localProjectId: 3,
+      assigneeUserId: 8,
+      notifyAssignee: false,
       automationRuleId: 'automation-1',
     })
     expect(deliveryApi.createLoopItem).toHaveBeenCalledWith(
       'project-1',
       expect.objectContaining({
         title: 'Issue',
+        start_at: '2026-09-10',
         due_at: '2026-09-11',
         parent_id: null,
         local_project_id: 3,
-        automation_rule_id: 'automation-1',
+        assignee_user_id: 8,
+        notify_assignee: false,
       })
     )
     await api.issues.update('issue-1', {
       version: 3,
       assigneeUserId: 8,
+      startAt: null,
       dueAt: null,
       automationRuleId: null,
     })
@@ -341,8 +382,8 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       expect.objectContaining({
         version: 3,
         assignee_user_id: 8,
+        start_at: null,
         due_at: null,
-        automation_rule_id: null,
       })
     )
     await api.issues.assign('project-1', 'issue-1', {
@@ -387,12 +428,10 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     await api.issues.create('project-1', {
       title: 'Child issue',
       parentId: null,
-      workflow: null,
     })
     expect(deliveryApi.createLoopItem).toHaveBeenLastCalledWith('project-1', {
       title: 'Child issue',
       parent_id: null,
-      workflow: null,
     })
 
     await api.issues.update('issue-1', {
@@ -497,24 +536,6 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     await api.collaborators.remove('issue-1', 8)
     await api.taskBindings.list('issue-1')
 
-    await expect(api.workflowPlans.get('issue-1')).resolves.toMatchObject({
-      runId: 'run-1',
-      issueId: 'issue-1',
-      stageId: 'stage-1',
-      planVersion: 2,
-      managerRun: { id: 'manager-1' },
-    })
-    await api.workflowPlans.approve('issue-1')
-    await api.workflowPlans.approveReview('issue-1')
-    await api.workflowPlans.pause('issue-1')
-    await api.workflowPlans.resume('issue-1')
-    await api.workflowPlans.replan('issue-1')
-    await api.workflowPlans.decideNode('issue-1', 'node-1', 'reject', 'No')
-    await expect(api.workflowPlans.getStageContext('issue-1', 'node-1')).resolves.toEqual({
-      compiledTaskInstruction: 'Instruction',
-      source: 'delivery',
-    })
-
     await api.members.list('project-1')
     await api.members.searchUsers('user')
     await api.members.add('project-1', 8, 'Developer')
@@ -576,10 +597,11 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     await api.deliveries.finalize('delivery-1', { fulfillments: [] })
     await api.deliveries.discardDraft('delivery-1')
 
-    await api.executions.list('project-1', { agentId: 'agent-1', status: 'running' })
+    await api.executions.list('project-1', { includeTerminal: true })
     expect(deliveryApi.listLoopItemExecutions).toHaveBeenCalledWith('project-1', {
-      agent_id: 'agent-1',
-      status: 'running',
+      agent_id: undefined,
+      status: undefined,
+      include_terminal: true,
     })
     await api.executions.stop('project-1', 5)
   })
@@ -595,13 +617,14 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     }
     expect(WEWORK_DELIVERY_SHARED_WORKSPACE_METHODS.projects).toEqual([
       'list',
+      'get',
       'create',
       'update',
       'archive',
     ])
     expect(WEWORK_DELIVERY_SHARED_WORKSPACE_METHODS.myWork).toEqual(['list'])
     expect(WEWORK_DELIVERY_SHARED_WORKSPACE_MISSING_METHODS).toEqual({
-      projects: ['get', 'importMessages'],
+      projects: ['importMessages'],
       comments: ['list', 'create'],
       automations: [
         'list',
@@ -610,7 +633,6 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
         'update',
         'remove',
         'runNow',
-        'runWorkflowNode',
         'listRuns',
         'cancelRun',
         'retryRun',
@@ -642,8 +664,126 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
   })
 
   it('combines every cloud workspace domain behind one complete API', async () => {
+    const workspace = {
+      id: 'workspace-1',
+      name: 'Workspace',
+      description: 'Shared work',
+      access_role: 'Owner',
+      member_count: 2,
+      agent_count: 1,
+      execution_environment_count: 1,
+      project_count: 1,
+      created_by_user_id: 1,
+      version: 1,
+      created_at: '2026-09-11T00:00:00Z',
+      updated_at: '2026-09-11T00:00:00Z',
+    }
+    const mappedWorkspace = {
+      ...workspace,
+      location: 'cloud' as const,
+      namespace: 'default',
+      execution_environment: {
+        workspace_policy: 'git_worktree',
+        repositories: [],
+        setup_steps: [],
+        fingerprint: '',
+        devices: {},
+      },
+    }
     const client = {
       get: vi.fn().mockImplementation(async (endpoint: string) => {
+        if (endpoint === '/v1/workspaces') return { items: [workspace] }
+        if (endpoint === '/v1/workspaces/workspace-1') return workspace
+        if (endpoint === '/v1/workspaces/workspace-1/members') {
+          return {
+            items: [
+              {
+                id: 1,
+                user_id: 1,
+                user_name: 'User',
+                email: 'user@example.com',
+                role: 'Owner',
+              },
+            ],
+          }
+        }
+        if (endpoint === '/v1/workspaces/workspace-1/agents') {
+          return {
+            items: [
+              {
+                id: 'binding-1',
+                team_id: 12,
+                name: 'Codex Team',
+                owner_type: 'workspace',
+                owner_id: 'workspace-1',
+                owner_name: 'Workspace',
+                status: 'available',
+              },
+            ],
+          }
+        }
+        if (endpoint === '/v1/workspaces/workspace-1/execution-environments') {
+          return {
+            items: [
+              {
+                id: 'environment-1',
+                name: 'Local Mac',
+                kind: 'local_device',
+                owner_type: 'workspace',
+                owner_id: 'workspace-1',
+                owner_name: 'Workspace',
+                status: 'online',
+              },
+            ],
+          }
+        }
+        if (endpoint === '/v1/workspaces/workspace-1/projects') {
+          return { items: [project] }
+        }
+        if (endpoint === '/v1/resources') {
+          return {
+            agents: [
+              {
+                id: 'agent-1',
+                name: 'My Agent',
+                owner_type: 'user',
+                owner_id: '1',
+                owner_name: 'User',
+                status: 'available',
+              },
+            ],
+            execution_environments: [
+              {
+                id: 'environment-1',
+                name: 'Local Mac',
+                kind: 'local_device',
+                owner_type: 'user',
+                owner_id: '1',
+                owner_name: 'User',
+                status: 'online',
+              },
+            ],
+          }
+        }
+        if (endpoint === '/v1/loop-items/issue%2F1/assignments') {
+          return {
+            items: [
+              {
+                id: 'comment-assignment-1',
+                issue_id: 'issue/1',
+                target_type: 'human',
+                target_id: '1',
+                target_name: 'User',
+                body: '',
+                comment_id: 'comment-assignment-1',
+                created_by_user_id: 1,
+                created_by_user_name: 'User',
+                created_at: '2026-09-11T00:00:00Z',
+                updated_at: '2026-09-11T00:00:00Z',
+              },
+            ],
+          }
+        }
         if (endpoint.endsWith('/comments')) {
           return [
             {
@@ -660,7 +800,62 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       }),
       getBlob: vi.fn(),
       post: vi.fn().mockImplementation(async (endpoint: string) => {
+        if (endpoint === '/v1/workspaces') return workspace
+        if (endpoint === '/v1/workspaces/workspace-1/projects') return project
+        if (endpoint === '/v1/workspaces/workspace-1/members') {
+          return {
+            id: 2,
+            user_id: 2,
+            user_name: 'Developer',
+            email: 'developer@example.com',
+            role: 'Developer',
+          }
+        }
+        if (endpoint === '/v1/workspaces/workspace-1/agents') {
+          return {
+            id: 'binding-2',
+            team_id: 13,
+            name: 'Review Team',
+            owner_type: 'user',
+            owner_id: '1',
+            owner_name: 'User',
+            status: 'available',
+            execution_environment_ids: [],
+          }
+        }
+        if (endpoint === '/v1/workspaces/workspace-1/execution-environments') {
+          return {
+            id: 'environment-2',
+            device_id: 22,
+            name: 'Cloud host',
+            kind: 'cloud_host',
+            owner_type: 'user',
+            owner_id: '1',
+            owner_name: 'User',
+            status: 'online',
+            updated_at: '2026-09-11T00:00:00Z',
+          }
+        }
         if (endpoint.endsWith('/message-imports')) return { issue }
+        if (endpoint === '/v1/loop-items/issue%2F1/assignments') {
+          return {
+            assignment: {
+              id: 'comment-assignment-2',
+              issue_id: 'issue/1',
+              target_type: 'agent',
+              target_id: 'agent-1',
+              target_name: 'My Agent',
+              body: '@My Agent implementation',
+              comment_id: 'comment-assignment-2',
+              created_by_user_id: 1,
+              created_by_user_name: 'User',
+              created_at: '2026-09-11T00:00:00Z',
+              updated_at: '2026-09-11T00:00:00Z',
+            },
+            comment: null,
+            issue,
+          }
+        }
         return {
           id: 'comment-1',
           body: 'Comment',
@@ -671,7 +866,30 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
         }
       }),
       put: vi.fn(),
-      patch: vi.fn(),
+      patch: vi.fn().mockImplementation(async (endpoint: string) => {
+        if (endpoint === '/v1/workspaces/workspace-1/members/2') {
+          return {
+            id: 2,
+            user_id: 2,
+            user_name: 'Developer',
+            email: 'developer@example.com',
+            role: 'Maintainer',
+          }
+        }
+        if (endpoint === '/v1/workspaces/workspace-1/agents/13') {
+          return {
+            id: 'binding-2',
+            team_id: 13,
+            name: 'Review Team',
+            owner_type: 'workspace',
+            owner_id: 'workspace-1',
+            owner_name: 'Workspace',
+            status: 'available',
+            execution_environment_ids: [],
+          }
+        }
+        return workspace
+      }),
       delete: vi.fn(),
     }
     const projectAutomationApi = {
@@ -681,7 +899,6 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       update: vi.fn(),
       delete: vi.fn(),
       runNow: vi.fn(),
-      runWorkflowNode: vi.fn(),
       listRuns: vi.fn(),
       cancelRun: vi.fn(),
       retryRun: vi.fn(),
@@ -713,30 +930,28 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
         syncState: 'pending',
       }),
     }
-    const projectChatAgentApi = {
-      list: vi.fn(),
-      create: vi.fn(),
-      update: vi.fn(),
-    }
     const api = createWeworkSharedWorkspaceApi({
       client,
       deliveryApi: createMockDeliveryApi(),
       projectAutomationApi: projectAutomationApi as never,
       projectIncomingHookApi: projectIncomingHookApi as never,
       runtimeProfileApi: runtimeProfileApi as never,
-      projectChatAgentApi: projectChatAgentApi as never,
     })
 
     expect(Object.keys(api).sort()).toEqual(
       [
+        'automationExecutionCatalog',
+        'workspaces',
+        'resources',
+        'gitRepositories',
         'projects',
         'myWork',
         'issues',
         'comments',
+        'assignments',
         'attachments',
         'collaborators',
         'taskBindings',
-        'workflowPlans',
         'members',
         'files',
         'deliveries',
@@ -748,6 +963,89 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       ].sort()
     )
     expect(WEWORK_SHARED_WORKSPACE_MISSING_METHODS).toEqual([])
+
+    await expect(api.workspaces?.list()).resolves.toEqual([mappedWorkspace])
+    await expect(api.workspaces?.get('workspace-1')).resolves.toEqual(mappedWorkspace)
+    await expect(
+      api.workspaces?.create({ name: 'Workspace', description: 'Shared work' })
+    ).resolves.toEqual(mappedWorkspace)
+    expect(client.post).toHaveBeenCalledWith('/v1/workspaces', {
+      name: 'Workspace',
+      description: 'Shared work',
+    })
+    await expect(
+      api.workspaces?.update('workspace-1', { version: 1, name: 'Workspace' })
+    ).resolves.toEqual(mappedWorkspace)
+    await api.workspaces?.archive('workspace-1', 1)
+    expect(client.delete).toHaveBeenCalledWith('/v1/workspaces/workspace-1?version=1')
+    await expect(api.workspaces?.listMembers('workspace-1')).resolves.toMatchObject([
+      { user_id: 1, user_name: 'User', role: 'Owner' },
+    ])
+    await expect(api.workspaces?.addMember('workspace-1', { userId: 2 })).resolves.toMatchObject({
+      user_id: 2,
+      role: 'Developer',
+    })
+    expect(client.post).toHaveBeenCalledWith('/v1/workspaces/workspace-1/members', {
+      user_id: 2,
+      role: 'Developer',
+    })
+    await expect(
+      api.workspaces?.updateMember('workspace-1', 2, { role: 'Maintainer' })
+    ).resolves.toMatchObject({
+      user_id: 2,
+      role: 'Maintainer',
+    })
+    expect(client.patch).toHaveBeenCalledWith('/v1/workspaces/workspace-1/members/2', {
+      role: 'Maintainer',
+    })
+    await api.workspaces?.removeMember('workspace-1', 2)
+    expect(client.delete).toHaveBeenCalledWith('/v1/workspaces/workspace-1/members/2')
+    await expect(api.workspaces?.listAgents('workspace-1')).resolves.toMatchObject([
+      { id: '12', team_id: 12 },
+    ])
+    await expect(api.workspaces?.addAgent('workspace-1', { teamId: 13 })).resolves.toMatchObject({
+      id: '13',
+      team_id: 13,
+      owner_type: 'user',
+    })
+    expect(client.post).toHaveBeenCalledWith('/v1/workspaces/workspace-1/agents', {
+      team_id: 13,
+    })
+    await api.workspaces?.removeAgent('workspace-1', 13)
+    expect(client.delete).toHaveBeenCalledWith('/v1/workspaces/workspace-1/agents/13')
+    await expect(api.workspaces?.listExecutionEnvironments('workspace-1')).resolves.toMatchObject([
+      { id: 'environment-1' },
+    ])
+    await expect(
+      api.workspaces?.addExecutionEnvironment('workspace-1', { deviceId: 22 })
+    ).resolves.toMatchObject({
+      id: '22',
+      device_id: 22,
+      owner_type: 'user',
+    })
+    expect(client.post).toHaveBeenCalledWith('/v1/workspaces/workspace-1/execution-environments', {
+      device_id: 22,
+    })
+    await api.workspaces?.removeExecutionEnvironment('workspace-1', 22)
+    expect(client.delete).toHaveBeenCalledWith(
+      '/v1/workspaces/workspace-1/execution-environments/22'
+    )
+
+    await expect(api.projects.list('workspace-1')).resolves.toEqual([project])
+    await api.projects.create({
+      workspaceId: 'workspace-1',
+      projectKey: 'PROJ',
+      name: 'Project',
+    })
+    expect(client.post).toHaveBeenCalledWith('/v1/workspaces/workspace-1/projects', {
+      project_key: 'PROJ',
+      name: 'Project',
+    })
+
+    await expect(api.resources?.list()).resolves.toMatchObject({
+      agents: [{ id: 'agent-1', owner_type: 'user' }],
+      execution_environments: [{ id: 'environment-1', owner_type: 'user' }],
+    })
 
     await expect(api.projects.get('project/1')).resolves.toBe(project)
     expect(client.get).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1')
@@ -774,6 +1072,39 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       body: 'Comment',
     })
 
+    await expect(api.assignments?.list('issue/1')).resolves.toMatchObject([
+      {
+        id: 'comment-assignment-1',
+        comment_id: 'comment-assignment-1',
+        issue_id: 'issue/1',
+        target_type: 'human',
+      },
+    ])
+    await expect(
+      api.assignments?.create('issue/1', {
+        targetType: 'agent',
+        targetId: 'agent-1',
+        workflowStep: 'implementation',
+        commentBody: '@My Agent implementation',
+        notifyTarget: true,
+      })
+    ).resolves.toMatchObject({
+      assignment: {
+        id: 'comment-assignment-2',
+        comment_id: 'comment-assignment-2',
+        target_type: 'agent',
+      },
+      comment: null,
+      issue,
+    })
+    expect(client.post).toHaveBeenCalledWith('/v1/loop-items/issue%2F1/assignments', {
+      target_type: 'agent',
+      target_id: 'agent-1',
+      workflow_step: 'implementation',
+      comment_body: '@My Agent implementation',
+      notify_target: true,
+    })
+
     await expect(
       api.runtimeProfiles.selectExecution('project-1', 7, 'profile-1', 2)
     ).resolves.toMatchObject({
@@ -793,7 +1124,7 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
 })
 
 describe('createWeworkAutomationSharedWorkspaceApi', () => {
-  it('routes local automation and legacy workflow clearing through shared ports', async () => {
+  it('routes local automation and incoming-hook requests', async () => {
     const deliveryApi = createMockDeliveryApi()
     const projectAutomationApi = {
       list: vi.fn().mockResolvedValue([]),
@@ -817,31 +1148,11 @@ describe('createWeworkAutomationSharedWorkspaceApi', () => {
       projectAutomationApi as never,
       projectIncomingHookApi as never
     )
-    const ports = createSharedWorkspaceAutomationPorts<CloudProject>(workspaceApi)
-    const workflowDefinition = {
-      version: 3,
-      stage_mode: 'none' as const,
-      advancement_policy: 'manual' as const,
-      coordinator_prompt: '',
-      approval_policy: 'required' as const,
-      ai_automation_rule_id: null,
-      execution_config: null,
-      nodes: [],
-    }
-
-    await ports.automationApi.list('project-1')
-    await ports.incomingHooksApi.catalog()
-    await ports.projectApi.clearLegacyWorkflow(
-      { ...project, version: 4 } as CloudProject,
-      workflowDefinition
-    )
+    await workspaceApi.automations?.list('project-1')
+    await workspaceApi.incomingHooks?.catalog()
 
     expect(projectAutomationApi.list).toHaveBeenCalledWith('project-1')
     expect(projectIncomingHookApi.catalog).toHaveBeenCalledOnce()
-    expect(deliveryApi.updateCloudProject).toHaveBeenCalledWith('project-1', {
-      version: 4,
-      workflow_definition: workflowDefinition,
-    })
   })
 })
 
@@ -867,7 +1178,6 @@ describe('createWeworkWorkspaceRuntimePort', () => {
       updated_at: '2026-09-10T00:00:00Z',
     }
     const projectAutomationApi = {
-      claimNext: vi.fn().mockResolvedValue(execution),
       heartbeat: vi.fn().mockResolvedValue(execution),
       startRequested: vi.fn().mockResolvedValue(execution),
       dispatchUnknown: vi.fn().mockResolvedValue(execution),
@@ -880,6 +1190,7 @@ describe('createWeworkWorkspaceRuntimePort', () => {
       taskId: 'task-1',
       backendTaskId: 9,
       modelSelection: { model: 'gpt-5' },
+      wegentTeamId: 1880,
     }
     const deliveryTask = {
       deviceId: 'device-1',
@@ -887,6 +1198,7 @@ describe('createWeworkWorkspaceRuntimePort', () => {
       backendTaskId: 9,
       runtimeHandle: {
         modelSelection: { model: 'gpt-5' },
+        wegentTeam: { id: 1880 },
       },
     }
 
@@ -894,18 +1206,22 @@ describe('createWeworkWorkspaceRuntimePort', () => {
     await expect(port.findCloudContextForTask(task)).resolves.toEqual({
       project,
       issueId: issue.id,
-      workflowNodeId: 'node-1',
     })
-    await port.bindTask(issue.id, task, 'Task', 'node-1')
+    await port.bindTask(issue.id, task, 'Task')
     await port.unbindTask(issue.id, task)
     await port.unbindCloudContext(task)
     await expect(port.trackProjectTask(project.id, task, 'Task', 'Description')).resolves.toEqual({
       issue,
     })
-    await expect(port.updateTrackedTaskStatus(task, 'running')).resolves.toEqual(issue)
     await expect(port.updateTrackedTaskTitle(task, 'Renamed')).resolves.toEqual(issue)
 
-    expect(deliveryApi.bindTask).toHaveBeenCalledWith(issue.id, deliveryTask, 'Task', 'node-1')
+    expect(deliveryApi.bindTask).toHaveBeenCalledWith(
+      issue.id,
+      deliveryTask,
+      'Task',
+      null,
+      undefined
+    )
     expect(deliveryApi.unbindTask).toHaveBeenCalledWith(issue.id, deliveryTask)
     expect(deliveryApi.unbindCloudContext).toHaveBeenCalledWith(deliveryTask)
     expect(deliveryApi.trackProjectTask).toHaveBeenCalledWith(
@@ -914,14 +1230,6 @@ describe('createWeworkWorkspaceRuntimePort', () => {
       'Task',
       'Description'
     )
-
-    await expect(
-      port.claimNextExecution({ executionDeviceId: 'device-1', leaseSeconds: 300 })
-    ).resolves.toMatchObject({ id: 12, cloud_project_id: project.id })
-    expect(projectAutomationApi.claimNext).toHaveBeenCalledWith({
-      execution_device_id: 'device-1',
-      lease_seconds: 300,
-    })
 
     await port.reportExecutionLifecycle(project.id, 12, {
       type: 'heartbeat',

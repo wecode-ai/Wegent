@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { LocalPluginObjectStorage } from './local-plugin-object-storage.mjs'
 import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 
 import {
   CLOUD_DEVICE_ID,
@@ -12,6 +13,7 @@ import {
   CLOUD_MODEL_CASES,
   CLOUD_MULTIMODAL_VISION_CASE,
   CLOUD_PUBLIC_MODEL_NAME,
+  CLOUD_PUBLIC_MODEL_OPTIONS,
   CLOUD_VISION_SIDECAR_CASE,
   DEFAULT_STEP_TIMEOUT_MS,
   MODEL_API_KEY,
@@ -36,21 +38,166 @@ import {
   stopProcess,
   stopProcessGroup,
   waitForLogPattern,
-  waitForUrl,
   weworkDir,
   writeFile,
 } from './shared.mjs'
 
+const BACKEND_START_ATTEMPTS = 5
+const BACKEND_PORT_CONFLICT_PATTERN = /Address already in use|AddrInUse/
 const REDIS_START_ATTEMPTS = 5
 const REDIS_READY_PATTERN = /Ready to accept connections/
 const REDIS_PORT_CONFLICT_PATTERN = /Address already in use|Failed listening on port/
 const MANAGED_CLOUD_SANDBOX_ID = 'wework-e2e-managed-cloud-sandbox'
-const CLOUD_PUBLIC_MODEL_OPTIONS = {
-  weworkCloudModelNamespace: 'default',
-  weworkCloudModelResourceUserId: '0',
-  weworkCloudModelUpstreamApiFormat: 'openai-responses',
+const MYSQL_READY_TIMEOUT_MS = 60_000
+const MYSQL_HELPER = join(repoDir, 'wework', 'e2e', 'desktop', 'support', 'mysql-helper.py')
+
+async function mysqlRequest(request) {
+  const output = await commandOutputAsync('uv', ['run', 'python', MYSQL_HELPER], {
+    cwd: join(repoDir, 'backend'),
+    env: {
+      ...process.env,
+      WEWORK_E2E_MYSQL_REQUEST: JSON.stringify(request),
+    },
+  })
+  return JSON.parse(output)
 }
 
+async function waitForMysqlReady(connectionOptions, mysqlProcess, logPath) {
+  const startedAt = Date.now()
+  let lastError = null
+  while (Date.now() - startedAt < MYSQL_READY_TIMEOUT_MS) {
+    if (mysqlProcess.exitCode !== null || mysqlProcess.signalCode !== null) {
+      const output = await readFile(logPath, 'utf8').catch(() => '')
+      throw new Error(`MySQL exited before becoming ready: ${output.trim() || 'no process output'}`)
+    }
+    try {
+      await mysqlRequest({ ...connectionOptions, operation: 'ping' })
+      return
+    } catch (error) {
+      lastError = error
+    }
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 250))
+  }
+  throw new Error(`Timed out waiting for MySQL readiness: ${String(lastError)}`)
+}
+
+async function waitForProcessUrl(url, child, message) {
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < WORKBENCH_READY_TIMEOUT_MS) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(
+        `${message}; process exited with ${child.exitCode ?? child.signalCode ?? 'unknown status'}`
+      )
+    }
+    try {
+      const response = await fetch(url)
+      if (response.ok) return
+    } catch {
+      // The real service is still starting.
+    }
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 250))
+  }
+  throw new Error(message)
+}
+
+async function startMysqlServer(logPath) {
+  const mysqlBinary = process.env.WEWORK_E2E_MYSQLD_BIN?.trim() || 'mysqld'
+  const dataDirectory = join(resultDir, `cloud-mysql-${process.pid}`)
+  await rm(dataDirectory, { recursive: true, force: true })
+  await mkdir(dataDirectory, { recursive: true })
+
+  const initializeArgs = ['--no-defaults', '--initialize-insecure', `--datadir=${dataDirectory}`]
+  if (process.platform !== 'win32') initializeArgs.push('--user=root')
+  await runChecked(mysqlBinary, initializeArgs)
+
+  const port = await reservePort()
+  const socketPath = join(tmpdir(), `wework-mysql-${process.pid}.sock`)
+  await rm(socketPath, { force: true })
+  const serverArgs = [
+    '--no-defaults',
+    `--datadir=${dataDirectory}`,
+    '--bind-address=127.0.0.1',
+    `--port=${port}`,
+    '--mysqlx=0',
+    '--skip-log-bin',
+    '--max-connections=64',
+    '--innodb-buffer-pool-size=64M',
+    '--sql-mode=NO_ENGINE_SUBSTITUTION',
+  ]
+  if (process.platform !== 'win32') {
+    serverArgs.push('--user=root', `--socket=${socketPath}`)
+  } else {
+    serverArgs.push('--console')
+  }
+  const server = spawn(mysqlBinary, serverArgs, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
+  })
+  await Promise.all([
+    appendProcessOutput(server.stdout, logPath),
+    appendProcessOutput(server.stderr, logPath),
+  ])
+  const connectionOptions = {
+    host: '127.0.0.1',
+    port,
+  }
+  try {
+    await waitForMysqlReady(connectionOptions, server, logPath)
+  } catch (error) {
+    await stopProcessGroup(server)
+    throw error
+  }
+
+  const databaseName = `wework_e2e_${process.pid}_${randomBytes(4).toString('hex')}`
+  try {
+    await mysqlRequest({
+      ...connectionOptions,
+      operation: 'execute',
+      sql: `CREATE DATABASE \`${databaseName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+    })
+  } catch (error) {
+    await stopProcessGroup(server)
+    throw error
+  }
+  return {
+    databaseName,
+    databaseUrl: `mysql+pymysql://root@127.0.0.1:${port}/${databaseName}`,
+    connectionOptions,
+    server,
+  }
+}
+
+async function resolveBackendRsBinary() {
+  const configured = process.env.WEWORK_E2E_BACKEND_RS_BIN?.trim()
+  if (configured) {
+    assert.ok(
+      await pathExists(configured),
+      `Configured backend-rs binary does not exist: ${configured}`
+    )
+    return configured
+  }
+  const manifestPath = join(repoDir, 'backend-rs', 'Cargo.toml')
+  const metadata = JSON.parse(
+    await commandOutputAsync(
+      'cargo',
+      ['metadata', '--manifest-path', manifestPath, '--no-deps', '--format-version', '1'],
+      { cwd: repoDir }
+    )
+  )
+  const binary = join(
+    metadata.target_directory,
+    'debug',
+    process.platform === 'win32' ? 'wegent-backend-rs.exe' : 'wegent-backend-rs'
+  )
+  if (!(await pathExists(binary))) {
+    await runChecked(
+      'cargo',
+      ['build', '--manifest-path', manifestPath, '--bin', 'wegent-backend-rs'],
+      { cwd: repoDir }
+    )
+  }
+  return binary
+}
 async function waitForRedisReady(redis, logPath, fromOffset) {
   let spawnError = null
   const captureSpawnError = error => {
@@ -111,8 +258,82 @@ async function startRedisServer(
   throw new Error(`Redis did not start after ${REDIS_START_ATTEMPTS} attempts`)
 }
 
+class LocalNevisSandboxService {
+  constructor() {
+    this.restartRequests = []
+  }
+
+  async start() {
+    this.port = await reservePort()
+    this.server = createServer((request, response) => {
+      void this.handle(request, response).catch(error => {
+        if (response.headersSent) {
+          response.destroy(error instanceof Error ? error : undefined)
+          return
+        }
+        response.writeHead(500)
+        response.end()
+      })
+    })
+    await new Promise((resolvePromise, reject) => {
+      this.server.once('error', reject)
+      this.server.listen(this.port, '127.0.0.1', resolvePromise)
+    })
+    this.endpoint = `http://127.0.0.1:${this.port}`
+  }
+
+  sendJson(response, body) {
+    response.writeHead(200, { 'Content-Type': 'application/json' })
+    response.end(JSON.stringify(body))
+  }
+
+  async handle(request, response) {
+    const url = new URL(request.url ?? '/', this.endpoint)
+    const restartMatch = url.pathname.match(
+      /^\/apis\/sandboxes\/v1\/managers\/([^/]+)\/sandboxes\/([^/]+)\/restart$/
+    )
+    if (request.method === 'POST' && restartMatch) {
+      request.resume()
+      const restartRequest = {
+        managerId: decodeURIComponent(restartMatch[1]),
+        sandboxId: decodeURIComponent(restartMatch[2]),
+      }
+      this.restartRequests.push(restartRequest)
+      this.sendJson(response, { id: restartRequest.sandboxId, status: 'restarting' })
+      return
+    }
+    if (request.method === 'POST' && url.pathname.endsWith('/metrics/raw_query')) {
+      request.resume()
+      this.sendJson(response, { data: { data: { result: [] } } })
+      return
+    }
+    response.writeHead(404)
+    response.end()
+  }
+
+  async waitForRestartRequest(afterCount) {
+    const startedAt = Date.now()
+    while (Date.now() - startedAt < DEFAULT_STEP_TIMEOUT_MS) {
+      if (this.restartRequests.length > afterCount) {
+        return this.restartRequests[afterCount]
+      }
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
+    }
+    throw new Error('The local Nevis service did not receive a restart request')
+  }
+
+  async stop() {
+    if (!this.server) return
+    await new Promise(resolvePromise => {
+      this.server.close(resolvePromise)
+      this.server.closeAllConnections?.()
+    })
+  }
+}
+
 class RealCloudEnvironment {
   constructor({
+    backendEnv = {},
     claudeBinary,
     codexBinary,
     managedCloudIdentity = false,
@@ -120,6 +341,7 @@ class RealCloudEnvironment {
     scenarioConfigToml = '',
     workspacePath,
   }) {
+    this.scenarioBackendEnv = backendEnv
     this.claudeBinary = claudeBinary
     this.codexBinary = codexBinary
     this.managedCloudIdentity = managedCloudIdentity
@@ -130,29 +352,52 @@ class RealCloudEnvironment {
     this.pluginAutoUpdateFixtures = []
   }
 
+  async reserveBackendPorts() {
+    this.backendPort = await reservePort()
+    do {
+      this.pythonBackendPort = await reservePort()
+    } while (this.pythonBackendPort === this.backendPort)
+    this.backendUrl = `http://127.0.0.1:${this.backendPort}`
+    this.socketUrl = `http://localhost:${this.backendPort}`
+  }
+
+  updateBackendEndpointEnv() {
+    this.backendEnv = {
+      ...this.backendEnv,
+      BACKEND_INTERNAL_URL: this.backendUrl,
+      WEGENT_BACKEND_PUBLIC_URL: this.backendUrl,
+      WEGENT_SOCKET_URL: this.socketUrl,
+    }
+  }
+
   async startBackend() {
     const backendDirectory = join(repoDir, 'backend')
-    this.databasePath = join(resultDir, 'cloud-backend.sqlite3')
     this.backendLogPath = join(resultDir, 'cloud-backend.log')
     this.redisLogPath = join(resultDir, 'cloud-redis.log')
+    this.mysqlLogPath = join(resultDir, 'cloud-mysql.log')
     this.remoteExecutorLogPath = join(resultDir, 'cloud-executor.log')
     this.remoteDockerExecutorLogPath = join(resultDir, 'remote-docker-executor.log')
     this.remoteExecutorRuntimeLogPath = join(resultDir, 'cloud-executor-runtime.log')
     this.remoteDockerExecutorRuntimeLogPath = join(resultDir, 'remote-docker-executor-runtime.log')
     this.pluginObjectStorage = new LocalPluginObjectStorage()
     await this.pluginObjectStorage.start()
+    this.nevisSandboxService = new LocalNevisSandboxService()
+    await this.nevisSandboxService.start()
 
     const redisServer = await startRedisServer(this.redisLogPath)
     this.redisPort = redisServer.port
     this.redis = redisServer.redis
+    const mysqlServer = await startMysqlServer(this.mysqlLogPath)
+    this.mysql = mysqlServer.server
+    this.mysqlConnectionOptions = mysqlServer.connectionOptions
+    this.databaseName = mysqlServer.databaseName
+    this.databaseUrl = mysqlServer.databaseUrl
 
-    this.backendPort = await reservePort()
-    this.backendUrl = `http://127.0.0.1:${this.backendPort}`
-    this.socketUrl = `http://localhost:${this.backendPort}`
+    await this.reserveBackendPorts()
 
     const backendEnv = {
       ...process.env,
-      DATABASE_URL: `sqlite:///${this.databasePath}`,
+      DATABASE_URL: this.databaseUrl,
       REDIS_URL: `redis://127.0.0.1:${this.redisPort}/0`,
       CELERY_BROKER_URL: `redis://127.0.0.1:${this.redisPort}/0`,
       CELERY_RESULT_BACKEND: `redis://127.0.0.1:${this.redisPort}/0`,
@@ -171,6 +416,7 @@ class RealCloudEnvironment {
       CHAT_SHELL_MODE: 'package',
       CHAT_SHELL_TOKEN: MODEL_API_KEY,
       WEGENT_SOCKET_URL: this.socketUrl,
+      FLOW_SCHEDULER_INTERVAL_SECONDS: '5',
       ...remoteDeviceE2EExtension.backendEnv,
       TERMINAL_PROTOCOL_V2_ENABLED: 'true',
       PYTHONIOENCODING: 'utf-8',
@@ -183,13 +429,18 @@ class RealCloudEnvironment {
       ATTACHMENT_S3_ACCESS_KEY: 'desktop-e2e-access-key',
       ATTACHMENT_S3_SECRET_KEY: 'desktop-e2e-secret-key',
       ATTACHMENT_S3_USE_SSL: 'false',
+      NEVIS_BASE_URL: this.nevisSandboxService.endpoint,
+      NEVIS_MANAGER_ID: 'wework-e2e-manager',
+      NEVIS_IMAGE_ID: 'wework-e2e-image',
+      NEVIS_SIGNATURE: 'wework-e2e-signature',
+      ...this.scenarioBackendEnv,
     }
     this.backendEnv = backendEnv
     await runChecked('uv', ['run', 'alembic', 'upgrade', 'head'], {
       cwd: backendDirectory,
       env: backendEnv,
     })
-    await this.launchBackend()
+    await this.launchBackend({ retryPortConflicts: true })
 
     const password = `wework-desktop-e2e-${process.pid}`
     const setup = await fetchJson(`${this.backendUrl}/api/auth/admin-password/setup`, {
@@ -203,8 +454,40 @@ class RealCloudEnvironment {
     await this.seedCloudVisionSidecarModels()
   }
 
-  async launchBackend() {
-    this.backend = spawn(
+  async launchBackend({ retryPortConflicts = false } = {}) {
+    const rustLogDirectory = join(resultDir, 'backend-rs-logs')
+    await mkdir(rustLogDirectory, { recursive: true })
+    const attempts = retryPortConflicts ? BACKEND_START_ATTEMPTS : 1
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      const existingLog = await readFile(this.backendLogPath, 'utf8').catch(() => '')
+      const fromOffset = existingLog.length
+      if (attempt > 1) {
+        await this.reserveBackendPorts()
+        this.updateBackendEndpointEnv()
+        await appendFile(
+          this.backendLogPath,
+          `Backend start attempt ${attempt} on gateway ${this.backendPort} and Python ${this.pythonBackendPort}\n`
+        )
+      }
+      try {
+        await this.launchBackendAttempt(rustLogDirectory)
+        return
+      } catch (error) {
+        await this.stopBackend()
+        const attemptOutput = (await readFile(this.backendLogPath, 'utf8').catch(() => '')).slice(
+          fromOffset
+        )
+        if (attempt < attempts && BACKEND_PORT_CONFLICT_PATTERN.test(attemptOutput)) {
+          continue
+        }
+        throw error
+      }
+    }
+    throw new Error(`Cloud backend did not start after ${attempts} attempts`)
+  }
+
+  async launchBackendAttempt(rustLogDirectory) {
+    this.pythonBackend = spawn(
       'uv',
       [
         'run',
@@ -216,7 +499,7 @@ class RealCloudEnvironment {
         '--host',
         '127.0.0.1',
         '--port',
-        String(this.backendPort),
+        String(this.pythonBackendPort),
       ],
       {
         cwd: join(repoDir, 'backend'),
@@ -226,19 +509,73 @@ class RealCloudEnvironment {
       }
     )
     await Promise.all([
-      appendProcessOutput(this.backend.stdout, this.backendLogPath),
-      appendProcessOutput(this.backend.stderr, this.backendLogPath),
+      appendProcessOutput(this.pythonBackend.stdout, this.backendLogPath),
+      appendProcessOutput(this.pythonBackend.stderr, this.backendLogPath),
     ])
-    await waitForUrl(
-      `${this.backendUrl}/api/docs`,
-      `Real cloud backend did not start; see ${this.backendLogPath}`
+    await waitForProcessUrl(
+      `http://127.0.0.1:${this.pythonBackendPort}/api/docs`,
+      this.pythonBackend,
+      `Real cloud Python backend did not start; see ${this.backendLogPath}`
     )
+
+    const backendRsBinary = await resolveBackendRsBinary()
+    this.rustBackend = spawn(backendRsBinary, [], {
+      cwd: join(repoDir, 'backend-rs'),
+      env: {
+        ...this.backendEnv,
+        RS_DATABASE_URL_COLLATION: 'utf8mb4_0900_ai_ci',
+        WEGENT_RS_LISTEN_HOST: '127.0.0.1',
+        WEGENT_RS_LISTEN_PORT: String(this.backendPort),
+        WEGENT_PYTHON_UPSTREAM_URL: `http://127.0.0.1:${this.pythonBackendPort}`,
+        WEGENT_RS_ROUTES_FILE: join(repoDir, 'backend-rs', 'config', 'routes.toml'),
+        WEGENT_BACKEND_RS_ENV_FILE: join(repoDir, 'backend', '.env.example'),
+        BREEZE_LOG_DIR: rustLogDirectory,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    })
+    await Promise.all([
+      appendProcessOutput(this.rustBackend.stdout, this.backendLogPath),
+      appendProcessOutput(this.rustBackend.stderr, this.backendLogPath),
+    ])
+    await waitForProcessUrl(
+      `${this.backendUrl}/api/startup`,
+      this.rustBackend,
+      `Real cloud Rust gateway did not start; see ${this.backendLogPath}`
+    )
+  }
+
+  async stopBackend() {
+    await stopProcessGroup(this.rustBackend)
+    await stopProcessGroup(this.pythonBackend)
+    this.rustBackend = null
+    this.pythonBackend = null
+  }
+
+  async queryDatabase(sql, params = []) {
+    return mysqlRequest({
+      ...this.mysqlConnectionOptions,
+      database: this.databaseName,
+      operation: 'query',
+      sql,
+      params,
+    })
+  }
+
+  async executeDatabase(sql, params = []) {
+    return mysqlRequest({
+      ...this.mysqlConnectionOptions,
+      database: this.databaseName,
+      operation: 'execute',
+      sql,
+      params,
+    })
   }
 
   async restartBackendWithTerminalProtocolV2(enabled) {
     assert.equal(typeof enabled, 'boolean')
     assert.ok(this.backendEnv, 'The cloud backend environment is not initialized')
-    await stopProcessGroup(this.backend)
+    await this.stopBackend()
     const fromOffset = (await readFile(this.backendLogPath, 'utf8')).length
     this.backendEnv = {
       ...this.backendEnv,
@@ -253,6 +590,17 @@ class RealCloudEnvironment {
       { fromOffset, timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
     )
     await this.waitForDevice(CLOUD_DEVICE_ID, this.remoteExecutorLogPath)
+  }
+
+  async restartBackendWithFrontendUrl(frontendUrl) {
+    assert.ok(frontendUrl, 'The cloud frontend URL is required')
+    assert.ok(this.backendEnv, 'The cloud backend environment is not initialized')
+    await this.stopBackend()
+    this.backendEnv = {
+      ...this.backendEnv,
+      FRONTEND_URL: frontendUrl,
+    }
+    await this.launchBackend()
   }
 
   async publishOfficialSmartApp(sourcePath) {
@@ -381,10 +729,13 @@ class RealCloudEnvironment {
         '2.0.0',
         `Plugin ${slug} kept stale local runtime metadata after update`
       )
+      const capabilities = JSON.parse(
+        await readFile(join(dirname(codexHome), 'capabilities/manifest-v2.json'), 'utf8')
+      )
       assert.equal(
-        await pathExists(join(codexHome, 'plugins', 'cache', 'wegent', slug, '1.0.0')),
-        false,
-        `Plugin ${slug} kept its old local runtime after update`
+        capabilities.plugins[`${slug}@wegent`].runtime.codex_link,
+        dirname(dirname(currentManifest)),
+        `Plugin ${slug} did not activate its updated native cache`
       )
     }
   }
@@ -412,11 +763,12 @@ class RealCloudEnvironment {
       CODEX_BIN: this.codexBinary,
       CODEX_HOME: codexHome,
       HOME: home,
+      USERPROFILE: home,
       WEGENT_CODEX_HOME: codexHome,
       WEGENT_EXECUTOR_HOME: home,
       WEGENT_EXECUTOR_LOG_DIR: resultDir,
       WEGENT_EXECUTOR_LOG_FILE: logFile,
-      WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED: 'true',
+      WEGENT_EXECUTOR_DISABLE_FILE_LOG: 'false',
       EXECUTOR_MODE: 'local',
       WEGENT_BACKEND_URL: this.backendUrl,
       WEGENT_SOCKET_URL: this.socketUrl,
@@ -432,6 +784,16 @@ class RealCloudEnvironment {
       DEVICE_SESSION_GATEWAY_PORT: '0',
     }
     for (const key of [
+      'WORKSPACE_ROOT',
+      'WEGENT_WORKSPACE_ROOT',
+      'WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED',
+      'WEGENT_WORKBENCH_HOME',
+      'WEGENT_CAPABILITIES_HOME',
+      'WEGENT_CLAUDE_HOME',
+      'CLAUDE_CONFIG_DIR',
+      'CLAUDE_SECURESTORAGE_CONFIG_DIR',
+      'CODEX_SQLITE_HOME',
+      'WEWORK_E2E_NATIVE_CODEX_HOME',
       'WEGENT_APP_IPC_DEVICE_ID',
       'WEGENT_APP_IPC_ENDPOINT',
       'WEGENT_APP_IPC_OWNER_TOKEN',
@@ -485,16 +847,46 @@ class RealCloudEnvironment {
   }
 
   async configureManagedCloudIdentity() {
-    await runChecked('sqlite3', [
-      this.databasePath,
-      [
-        'UPDATE kinds',
-        `SET json = json_set(json, '$.spec.cloudConfig.sandboxId', '${MANAGED_CLOUD_SANDBOX_ID}', '$.spec.cloudConfig.deviceId', '${CLOUD_DEVICE_ID}')`,
-        `WHERE kind = 'Device' AND name = '${CLOUD_DEVICE_ID}';`,
-      ].join(' '),
-    ])
+    await this.executeDatabase(
+      `UPDATE kinds
+       SET json = JSON_SET(
+         json,
+         '$.spec.cloudConfig', JSON_OBJECT(
+           'sandboxId', %s,
+           'deviceId', %s
+         )
+       )
+       WHERE kind = 'Device' AND name = %s`,
+      [MANAGED_CLOUD_SANDBOX_ID, CLOUD_DEVICE_ID, CLOUD_DEVICE_ID]
+    )
 
     const configured = await this.device(CLOUD_DEVICE_ID)
+    if (configured?.cloud_config?.sandboxId !== MANAGED_CLOUD_SANDBOX_ID) {
+      const user = await fetchJson(`${this.backendUrl}/api/users/me`, {
+        headers: { Authorization: `Bearer ${this.authToken}` },
+      })
+      const stored = await this.queryDatabase(
+        `SELECT id, name, JSON_EXTRACT(json, '$.spec.cloudConfig') AS cloud_config,
+                JSON_EXTRACT(json, '$.spec.deviceType') AS device_type,
+                JSON_EXTRACT(json, '$.spec.isDefault') AS is_default,
+                JSON_TYPE(JSON_EXTRACT(json, '$.spec.isDefault')) AS is_default_type
+         FROM kinds WHERE kind = 'Device' AND namespace = 'default'
+         AND user_id = %s AND name = %s`,
+        [user.id, CLOUD_DEVICE_ID]
+      )
+      console.error(
+        '[managed-cloud-identity]',
+        JSON.stringify({
+          stored,
+          listed: configured && {
+            id: configured.id,
+            device_type: configured.device_type,
+            cloud_config: configured.cloud_config,
+            is_default: configured.is_default,
+          },
+        })
+      )
+    }
     assert.equal(
       configured?.cloud_config?.sandboxId,
       MANAGED_CLOUD_SANDBOX_ID,
@@ -677,7 +1069,24 @@ class RealCloudEnvironment {
     return devices.find(device => device.device_id === deviceId) ?? null
   }
 
+  async setExecutorLatestVersion(version) {
+    await runChecked(
+      'redis-cli',
+      [
+        '-h',
+        '127.0.0.1',
+        '-p',
+        String(this.redisPort),
+        'SET',
+        'executor:latest_version',
+        JSON.stringify(version),
+      ],
+      { env: this.backendEnv }
+    )
+  }
+
   async devices() {
+    // Exercise the public hybrid endpoint so Cloud E2E covers Rust routing and shared MySQL state.
     const devices = await fetchJson(`${this.backendUrl}/api/devices`, {
       headers: { Authorization: `Bearer ${this.authToken}` },
     })
@@ -695,6 +1104,62 @@ class RealCloudEnvironment {
       await new Promise(resolvePromise => setTimeout(resolvePromise, 250))
     }
     throw new Error('The desktop local executor did not register as an app device')
+  }
+
+  async startDuplicateAppDeviceIdentity() {
+    assert.ok(this.executorBinary, 'The real Executor binary is not ready')
+    const appDevice = await this.waitForConnectedAppDevice()
+    const home = join(resultDir, `duplicate-app-executor-home-${process.pid}`)
+    const codexHome = join(home, 'codex')
+    const logPath = join(resultDir, `duplicate-app-executor-${process.pid}.log`)
+    await writeCodexConfig(codexHome, this.modelServerUrl)
+    const env = this.executorEnv({
+      deviceId: appDevice.device_id,
+      deviceName: 'Wework E2E Duplicate App Device',
+      deviceType: 'app',
+      home,
+      codexHome,
+      logFile: `duplicate-app-executor-${process.pid}-runtime.log`,
+    })
+    assert.ok(appDevice.app_device_id, 'The real App registration must expose its IPC address')
+    env.WEGENT_APP_IPC_DEVICE_ID = appDevice.app_device_id
+    const executor = spawn(this.executorBinary, [], {
+      cwd: weworkDir,
+      env,
+      // App mode owns a real IPC stdio connection and exits when its input closes.
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    })
+    this.generatedRemoteExecutors.push(executor)
+    await Promise.all([
+      appendProcessOutput(executor.stdout, logPath),
+      appendProcessOutput(executor.stderr, logPath),
+    ])
+    const startedAt = Date.now()
+    let matching = []
+    while (Date.now() - startedAt < WORKBENCH_READY_TIMEOUT_MS) {
+      matching = (await this.devices()).filter(
+        device =>
+          device.device_type === 'app' &&
+          device.device_id === appDevice.device_id &&
+          device.status === 'online'
+      )
+      if (matching.length === 2) break
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 250))
+    }
+    assert.equal(
+      matching.length,
+      2,
+      `The second real app Executor did not register; see ${logPath}`
+    )
+    assert.equal(
+      new Set(matching.map(device => device.execution_target_id)).size,
+      2,
+      'The real app Executors did not receive independent record-scoped routes'
+    )
+    assert.equal(new Set(matching.map(device => device.runtime_instance_id)).size, 2)
+    assert.ok(matching.every(device => device.app_device_id === appDevice.app_device_id))
+    return appDevice
   }
 
   async waitForDeviceType(deviceId, expectedType) {
@@ -859,10 +1324,20 @@ class RealCloudEnvironment {
     }
   }
 
+  nevisRestartRequestCount() {
+    return this.nevisSandboxService?.restartRequests.length ?? 0
+  }
+
+  async waitForNevisRestartRequest(afterCount) {
+    assert.ok(this.nevisSandboxService, 'The local Nevis service is not running')
+    return this.nevisSandboxService.waitForRestartRequest(afterCount)
+  }
+
   async startGeneratedRemoteDevice({
     deviceId,
     deviceName,
     authToken,
+    deviceType = 'remote',
     interactiveSessions = null,
   }) {
     assert.ok(this.executorBinary, 'Remote executor binary is not ready')
@@ -873,7 +1348,7 @@ class RealCloudEnvironment {
     const env = this.executorEnv({
       deviceId,
       deviceName,
-      deviceType: 'remote',
+      deviceType,
       home,
       codexHome,
       logFile: `generated-remote-device-${deviceId}-runtime.log`,
@@ -908,6 +1383,7 @@ class RealCloudEnvironment {
           model_id: model.modelId,
           base_url: `${this.modelServerUrl}/v1`,
           api_key: MODEL_API_KEY,
+          ...(model.reasoning ? { thinking_config: { reasoning: model.reasoning } } : {}),
         },
         is_active: true,
         wework_available: true,
@@ -937,7 +1413,7 @@ class RealCloudEnvironment {
         api_format: 'responses',
       },
     ]
-    await fetchJson(`${this.backendUrl}/api/models/batch`, {
+    const seeded = await fetchJson(`${this.backendUrl}/api/models/batch`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.authToken}`,
@@ -945,6 +1421,27 @@ class RealCloudEnvironment {
       },
       body: JSON.stringify(items),
     })
+    const savedModels = [...seeded.created, ...seeded.updated]
+    for (const model of CLOUD_MODEL_CASES.filter(candidate => candidate.requestMode)) {
+      const saved = savedModels.find(candidate => candidate.name === model.optionIds[0])
+      assert.ok(saved?.id, `The public cloud model ${model.optionIds[0]} was not seeded`)
+      const url = `${this.backendUrl}/api/models/${saved.id}`
+      const headers = {
+        Authorization: `Bearer ${this.authToken}`,
+        'Content-Type': 'application/json',
+      }
+      await fetchJson(url, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          config: {
+            ...saved.config,
+            codex_request_mode: model.requestMode,
+            max_output_tokens: 4321,
+          },
+        }),
+      })
+    }
   }
 
   async seedCloudVisionSidecarModels() {
@@ -1123,42 +1620,6 @@ class RealCloudEnvironment {
     throw new Error('The real cloud backend still returned the removed project')
   }
 
-  async aliasCloudDeviceToCurrentApp() {
-    const devices = await fetchJson(`${this.backendUrl}/api/devices`, {
-      headers: { Authorization: `Bearer ${this.authToken}` },
-    })
-    const localCandidates = (devices.items ?? []).filter(
-      device => device.device_id !== CLOUD_DEVICE_ID && device.status === 'online'
-    )
-    const localDevice =
-      localCandidates.find(device => device.device_type === 'app') ?? localCandidates[0]
-    assert.ok(localDevice?.device_id, 'The connected local app device was not registered')
-    assert.match(
-      localDevice.device_id,
-      /^[A-Za-z0-9._-]+$/,
-      'The connected local app device ID is not safe for the SQLite fixture'
-    )
-
-    await runChecked('sqlite3', [
-      this.databasePath,
-      [
-        'UPDATE kinds',
-        `SET json = json_set(json, '$.spec.appDeviceId', '${localDevice.device_id}')`,
-        `WHERE kind = 'Device' AND name = '${CLOUD_DEVICE_ID}';`,
-      ].join(' '),
-    ])
-
-    const updated = await fetchJson(`${this.backendUrl}/api/devices`, {
-      headers: { Authorization: `Bearer ${this.authToken}` },
-    })
-    const cloudDevice = updated.items?.find(device => device.device_id === CLOUD_DEVICE_ID)
-    assert.equal(
-      cloudDevice?.app_device_id,
-      localDevice.device_id,
-      'The cloud route was not associated with the connected local app device'
-    )
-  }
-
   async cancelRunningTasks() {
     if (!this.backendUrl || !this.authToken) return
     const work = await fetchJson(`${this.backendUrl}/api/runtime-work`, {
@@ -1203,9 +1664,11 @@ class RealCloudEnvironment {
     await stopProcessGroup(this.remoteExecutor)
     await stopProcessGroup(this.remoteDockerExecutor)
     await Promise.all(this.generatedRemoteExecutors.map(executor => stopProcessGroup(executor)))
-    await stopProcessGroup(this.backend)
+    await this.stopBackend()
     await this.pluginObjectStorage?.stop()
+    await this.nevisSandboxService?.stop()
     await stopProcess(this.redis)
+    await stopProcessGroup(this.mysql)
   }
 }
 

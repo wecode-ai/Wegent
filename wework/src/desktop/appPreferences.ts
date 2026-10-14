@@ -1,3 +1,13 @@
+import {
+  defaultQuickPhrases,
+  type QuickPhrase,
+  type QuickPhraseMode,
+} from '@wegent/chat-core/composer-quick-phrases'
+export {
+  defaultQuickPhrases,
+  type QuickPhrase,
+  type QuickPhraseMode,
+} from '@wegent/chat-core/composer-quick-phrases'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import type { ModelSelectionConfig } from '@/types/api'
 import {
@@ -6,7 +16,8 @@ import {
   type LocalHarnessPreference,
 } from '@/lib/local-harness'
 
-export const DEFAULT_CONTEXT_COMPACTION_THRESHOLD = 85
+import { DEFAULT_CONTEXT_COMPACTION_THRESHOLD } from '@wegent/chat-core/runtime-context-usage'
+export { DEFAULT_CONTEXT_COMPACTION_THRESHOLD } from '@wegent/chat-core/runtime-context-usage'
 export const CONTEXT_COMPACTION_THRESHOLD_MIN = 1
 export const CONTEXT_COMPACTION_THRESHOLD_MAX = 100
 
@@ -31,12 +42,13 @@ export interface AppPreferences {
   terminalContextInjectionEnabled: boolean
   contextCompactionThreshold: number
   experimentalFeaturesEnabled: boolean
+  localCodexSubscriptionEnabled: boolean
   telemetryConsentAsked: boolean
   telemetryEnabled: boolean
   supervisorPrinciples: string
   supervisorModelSelection: ModelSelectionConfig | null
+  projectAiModelSelection: ModelSelectionConfig | null
   supervisorIntervalSeconds: number
-  taskCompletionNotificationsEnabled: boolean
   trayUnreadEnabled: boolean
   trayRunningEnabled: boolean
   trayUsageEnabled: boolean
@@ -51,6 +63,7 @@ export interface AppPreferences {
   popoutWindowProjectlessDefaultEnabled: boolean
   friendlyTaskTitlesEnabled: boolean
   friendlyTaskTitleModel: FriendlyTaskTitleModelConfig | null
+  replyPredictionsEnabled: boolean
   changeRequestStatusEnabled: boolean
   quickPhrases: QuickPhrase[]
   localHarnesses: LocalHarnessPreference[]
@@ -63,17 +76,6 @@ export interface FriendlyTaskTitleModelConfig {
   executionModelId: string
   executionModelType: ModelSelectionConfig['modelType']
   options?: ModelSelectionConfig['options']
-}
-
-export type QuickPhraseMode = 'normal' | 'plan' | 'goal'
-
-export interface QuickPhrase {
-  id: string
-  title: string
-  content: string
-  mode: QuickPhraseMode
-  attachmentPaths?: string[]
-  createdAt?: number
 }
 
 export const QUICK_PHRASE_STASH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
@@ -97,13 +99,15 @@ export type AppLanguagePreference = 'system' | 'zh-CN' | 'en'
 export type AppearanceModePreference = 'light' | 'dark' | 'system'
 export type BrowserLinkTarget = 'system' | 'wework'
 export type WorkbenchMode = 'focus' | 'developer'
-export type FixedWorkspaceTabKind = 'task' | 'board' | 'agent' | 'smart_app'
+export type FixedWorkspaceTabKind = 'task' | 'board' | 'agent' | 'auxiliary' | 'smart_app'
 
 export interface FixedWorkspaceTabPreference {
   id: string
   kind: FixedWorkspaceTabKind
   installationId?: string
   title?: string
+  contentRoute?: string
+  windowLabel?: string
 }
 
 export interface AppPreferencesPatch {
@@ -120,12 +124,13 @@ export interface AppPreferencesPatch {
   terminalContextInjectionEnabled?: boolean
   contextCompactionThreshold?: number
   experimentalFeaturesEnabled?: boolean
+  localCodexSubscriptionEnabled?: boolean
   telemetryConsentAsked?: boolean
   telemetryEnabled?: boolean
   supervisorPrinciples?: string
   supervisorModelSelection?: ModelSelectionConfig | null
+  projectAiModelSelection?: ModelSelectionConfig | null
   supervisorIntervalSeconds?: number
-  taskCompletionNotificationsEnabled?: boolean
   trayUnreadEnabled?: boolean
   trayRunningEnabled?: boolean
   trayUsageEnabled?: boolean
@@ -140,32 +145,12 @@ export interface AppPreferencesPatch {
   popoutWindowProjectlessDefaultEnabled?: boolean
   friendlyTaskTitlesEnabled?: boolean
   friendlyTaskTitleModel?: FriendlyTaskTitleModelConfig | null
+  replyPredictionsEnabled?: boolean
   changeRequestStatusEnabled?: boolean
   quickPhrases?: QuickPhrase[]
   localHarnesses?: LocalHarnessPreference[]
   cloudConnection?: Record<string, unknown> | null
 }
-
-export const defaultQuickPhrases: QuickPhrase[] = [
-  {
-    id: 'default-summary-progress',
-    title: '总结当前进展',
-    content: '总结目前完成的工作和下一步建议',
-    mode: 'normal',
-  },
-  {
-    id: 'default-create-plan',
-    title: '制定实施计划',
-    content: '分析需求并制定详细的实施计划',
-    mode: 'plan',
-  },
-  {
-    id: 'default-pursue-goal',
-    title: '持续完成这个目标',
-    content: '持续推进这个目标，直到真正完成',
-    mode: 'goal',
-  },
-]
 
 export const defaultAppPreferences: AppPreferences = {
   workbenchMode: 'developer',
@@ -185,12 +170,13 @@ export const defaultAppPreferences: AppPreferences = {
   terminalContextInjectionEnabled: true,
   contextCompactionThreshold: DEFAULT_CONTEXT_COMPACTION_THRESHOLD,
   experimentalFeaturesEnabled: false,
+  localCodexSubscriptionEnabled: true,
   telemetryConsentAsked: false,
   telemetryEnabled: false,
   supervisorPrinciples: '',
   supervisorModelSelection: null,
+  projectAiModelSelection: null,
   supervisorIntervalSeconds: 30,
-  taskCompletionNotificationsEnabled: false,
   trayUnreadEnabled: true,
   trayRunningEnabled: true,
   trayUsageEnabled: true,
@@ -205,6 +191,7 @@ export const defaultAppPreferences: AppPreferences = {
   popoutWindowProjectlessDefaultEnabled: false,
   friendlyTaskTitlesEnabled: false,
   friendlyTaskTitleModel: null,
+  replyPredictionsEnabled: false,
   changeRequestStatusEnabled: true,
   quickPhrases: defaultQuickPhrases,
   localHarnesses: defaultLocalHarnessPreferences,
@@ -221,6 +208,7 @@ const supportedFixedWorkspaceTabKinds = new Set<FixedWorkspaceTabKind>([
   'task',
   'board',
   'agent',
+  'auxiliary',
   'smart_app',
 ])
 
@@ -238,7 +226,21 @@ function normalizeFixedWorkspaceTabs(value: unknown): FixedWorkspaceTabPreferenc
         : null
     const installationId =
       typeof record.installationId === 'string' ? record.installationId.trim() : ''
-    if (!id || ids.has(id) || !kind || (kind === 'smart_app' && !installationId)) return []
+    const contentRoute = typeof record.contentRoute === 'string' ? record.contentRoute.trim() : ''
+    const windowLabel =
+      typeof record.windowLabel === 'string' &&
+      /^workspace-[a-zA-Z0-9_-]+$/.test(record.windowLabel.trim())
+        ? record.windowLabel.trim()
+        : ''
+    if (
+      !id ||
+      ids.has(id) ||
+      !kind ||
+      (kind === 'smart_app' && !installationId) ||
+      (kind === 'auxiliary' && !contentRoute)
+    ) {
+      return []
+    }
     ids.add(id)
     const title = typeof record.title === 'string' ? record.title.trim() : ''
     return [
@@ -247,12 +249,14 @@ function normalizeFixedWorkspaceTabs(value: unknown): FixedWorkspaceTabPreferenc
         kind,
         ...(installationId && { installationId }),
         ...(title && { title }),
+        ...(contentRoute && { contentRoute }),
+        ...(windowLabel && { windowLabel }),
       },
     ]
   })
 }
 
-function mergeAppPreferences(value: unknown): AppPreferences {
+export function mergeAppPreferences(value: unknown): AppPreferences {
   if (!value || typeof value !== 'object') {
     return defaultAppPreferences
   }
@@ -263,10 +267,9 @@ function mergeAppPreferences(value: unknown): AppPreferences {
     typeof (record as Record<string, unknown>).defaultWorkspaceTab === 'string'
       ? String((record as Record<string, unknown>).defaultWorkspaceTab)
       : 'task'
-  const fixedWorkspaceTabs =
-    storedFixedWorkspaceTabs.length > 0
-      ? storedFixedWorkspaceTabs
-      : defaultAppPreferences.fixedWorkspaceTabs
+  const fixedWorkspaceTabs = Array.isArray(record.fixedWorkspaceTabs)
+    ? storedFixedWorkspaceTabs
+    : defaultAppPreferences.fixedWorkspaceTabs
   return {
     workbenchMode:
       typeof record.workbenchMode === 'string' &&
@@ -288,13 +291,14 @@ function mergeAppPreferences(value: unknown): AppPreferences {
         : defaultAppPreferences.showMainWindowOnLaunch,
     fixedWorkspaceTabs,
     startupWorkspaceTabId: (() => {
+      if (fixedWorkspaceTabs.length === 0) return ''
       const requested =
         typeof record.startupWorkspaceTabId === 'string' ? record.startupWorkspaceTabId.trim() : ''
       if (fixedWorkspaceTabs.some(tab => tab.id === requested)) return requested
       return (
         fixedWorkspaceTabs.find(tab => tab.kind === legacyDefaultWorkspaceTab)?.id ??
         fixedWorkspaceTabs[0]?.id ??
-        'fixed-task'
+        ''
       )
     })(),
     systemDragEnabled:
@@ -327,6 +331,10 @@ function mergeAppPreferences(value: unknown): AppPreferences {
       typeof record.experimentalFeaturesEnabled === 'boolean'
         ? record.experimentalFeaturesEnabled
         : defaultAppPreferences.experimentalFeaturesEnabled,
+    localCodexSubscriptionEnabled:
+      typeof record.localCodexSubscriptionEnabled === 'boolean'
+        ? record.localCodexSubscriptionEnabled
+        : defaultAppPreferences.localCodexSubscriptionEnabled,
     telemetryConsentAsked:
       typeof record.telemetryConsentAsked === 'boolean'
         ? record.telemetryConsentAsked
@@ -340,13 +348,10 @@ function mergeAppPreferences(value: unknown): AppPreferences {
         ? record.supervisorPrinciples
         : defaultAppPreferences.supervisorPrinciples,
     supervisorModelSelection: normalizeModelSelection(record.supervisorModelSelection),
+    projectAiModelSelection: normalizeModelSelection(record.projectAiModelSelection),
     supervisorIntervalSeconds: [10, 30, 60, 300].includes(record.supervisorIntervalSeconds ?? 0)
       ? (record.supervisorIntervalSeconds as number)
       : defaultAppPreferences.supervisorIntervalSeconds,
-    taskCompletionNotificationsEnabled:
-      typeof record.taskCompletionNotificationsEnabled === 'boolean'
-        ? record.taskCompletionNotificationsEnabled
-        : defaultAppPreferences.taskCompletionNotificationsEnabled,
     trayUnreadEnabled:
       typeof record.trayUnreadEnabled === 'boolean'
         ? record.trayUnreadEnabled
@@ -404,6 +409,7 @@ function mergeAppPreferences(value: unknown): AppPreferences {
         ? record.friendlyTaskTitlesEnabled
         : defaultAppPreferences.friendlyTaskTitlesEnabled,
     friendlyTaskTitleModel: normalizeFriendlyTaskTitleModel(record.friendlyTaskTitleModel),
+    replyPredictionsEnabled: record.replyPredictionsEnabled === true,
     changeRequestStatusEnabled:
       typeof record.changeRequestStatusEnabled === 'boolean'
         ? record.changeRequestStatusEnabled
@@ -524,7 +530,7 @@ function normalizeQuickPhrase(value: unknown): QuickPhrase[] {
   ]
 }
 
-function emitAppPreferencesChanged(preferences: AppPreferences) {
+export function emitAppPreferencesChanged(preferences: AppPreferences) {
   window.dispatchEvent(new CustomEvent(APP_PREFERENCES_CHANGED_EVENT, { detail: preferences }))
 }
 

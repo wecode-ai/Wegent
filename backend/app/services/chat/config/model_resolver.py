@@ -19,7 +19,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.kind import Kind
+from app.models.user import User
 from app.schemas.kind import Bot, Model
+from app.services.adapters.public_model import is_public_model_allowed_for_user
 from app.services.capability_reference_service import get_referenced_capability
 from app.services.model_capabilities import normalize_model_capabilities
 from app.services.runtime_codex_model import get_enabled_codex_runtime_model_spec
@@ -28,6 +30,10 @@ from shared.models.execution import ExecutionRequest
 from shared.utils.crypto import decrypt_api_key
 
 logger = logging.getLogger(__name__)
+
+
+class PublicModelAccessDeniedError(ValueError):
+    """Raised when a public model's user whitelist rejects the current user."""
 
 
 def resolve_env_placeholder(value: str) -> str:
@@ -484,8 +490,14 @@ def _resolve_model_for_bot(
     model_name = None
 
     # Priority 1: Force override from task
+    # Tracks whether the resolved model was explicitly chosen by the user.
+    # Bot-bound models that later become whitelist-restricted are reported as
+    # "not found" (the user never picked them), while a user-selected model
+    # keeps the informative whitelist error.
+    model_from_user_override = False
     if force_override and override_model_name:
         model_name = override_model_name
+        model_from_user_override = True
         logger.info(f"Using task model (force override): {model_name}")
     else:
         # Priority 2: Bot's agent_config.bind_model
@@ -502,6 +514,7 @@ def _resolve_model_for_bot(
         # Priority 4: Task-level override (fallback)
         if not model_name and override_model_name:
             model_name = override_model_name
+            model_from_user_override = True
             logger.info(f"Using task model (fallback): {model_name}")
 
     if not model_name:
@@ -510,26 +523,11 @@ def _resolve_model_for_bot(
     # Validate against allowed_models whitelist when an override model is used.
     # This is the single validation point covering all call paths (chat, task creation,
     # subscription, retry, etc.).
-    allowed_models = raw_agent_config.get("allowed_models")
-    if not allowed_models and override_model_name and bot_crd.spec.modelRef:
-        _, bound_model_spec = _find_model_with_namespace(
-            db, bot_crd.spec.modelRef.name, user_id
+    if override_model_name:
+        allowed_names = _resolve_allowed_model_names(
+            db, bot_crd=bot_crd, raw_agent_config=raw_agent_config, user_id=user_id
         )
-        if bound_model_spec:
-            bound_model_config = bound_model_spec.get("modelConfig", {})
-            if isinstance(bound_model_config, dict):
-                allowed_models = bound_model_config.get("allowed_models")
-    if (
-        allowed_models
-        and override_model_name
-        and (force_override or override_model_name)
-    ):
-        if isinstance(allowed_models, list) and len(allowed_models) > 0:
-            allowed_names = {
-                m.get("name")
-                for m in allowed_models
-                if isinstance(m, dict) and m.get("name")
-            }
+        if allowed_names is not None:
             if model_name not in allowed_names:
                 raise ValueError(
                     f"Model '{model_name}' is not in the allowed models list for bot '{bot.name}'"
@@ -541,11 +539,161 @@ def _resolve_model_for_bot(
     # Find the model Kind object, following any bind_model pointer chain
     # (e.g. a Bot's private Model that only carries an allowed_models
     # whitelist and points onward to the model with the real env config).
-    model_kind, model_spec = _find_model_with_namespace(db, model_name, user_id)
-    model_kind, model_spec = _resolve_bind_model_pointer(
-        db, user_id, model_kind, model_spec
-    )
+    try:
+        model_kind, model_spec = _find_model_with_namespace(db, model_name, user_id)
+        model_kind, model_spec = _resolve_bind_model_pointer(
+            db, user_id, model_kind, model_spec
+        )
+    except PublicModelAccessDeniedError:
+        if model_from_user_override:
+            raise
+        # The bot's bound model became whitelist-restricted after it was
+        # configured. From this user's perspective the model is unusable, so
+        # treat it exactly like a model that no longer exists.
+        logger.warning(
+            f"Bot bound model '{model_name}' is not available to user_id={user_id} "
+            f"(public model whitelist); treating it as not found"
+        )
+        model_kind, model_spec = None, None
     return model_kind, model_spec, model_name, raw_agent_config
+
+
+def _resolve_allowed_model_names(
+    db: Session,
+    *,
+    bot_crd: Bot,
+    raw_agent_config: Dict[str, Any],
+    user_id: int,
+) -> Optional[set[str]]:
+    """Resolve the model names a bot allows.
+
+    The whitelist lives either on the bot's agent_config or, for bots that bind
+    a Model carrying only the restriction, on that Model's modelConfig. Bound
+    Models are read in the same priority order as the model selection itself
+    (agent_config.bind_model, then the legacy spec.modelRef).
+
+    Returns None when the bot does not restrict models. An absent or empty
+    allowed_models list means "no restriction" (the settings UI only writes the
+    key once at least one model is allowed), while an empty set means a
+    whitelist is configured but declares no usable entry, which blocks every
+    override.
+    """
+    allowed_models = raw_agent_config.get("allowed_models")
+    if not allowed_models:
+        for bound_model_name in _bound_model_names(bot_crd, raw_agent_config):
+            # Only inspect the bound model's metadata here; the user is not
+            # executing with it, so the public-model user whitelist must not
+            # apply. Otherwise overriding away from a whitelist-restricted
+            # bound model would still fail with that model's whitelist error.
+            _, bound_model_spec = _find_model_with_namespace(
+                db, bound_model_name, user_id, enforce_public_whitelist=False
+            )
+            if not bound_model_spec:
+                continue
+            bound_model_config = bound_model_spec.get("modelConfig", {})
+            if not isinstance(bound_model_config, dict):
+                continue
+            bound_allowed_models = bound_model_config.get("allowed_models")
+            if bound_allowed_models:
+                allowed_models = bound_allowed_models
+                break
+
+    if not isinstance(allowed_models, list) or not allowed_models:
+        return None
+
+    return {
+        m.get("name") for m in allowed_models if isinstance(m, dict) and m.get("name")
+    }
+
+
+def _bound_model_names(bot_crd: Bot, raw_agent_config: Dict[str, Any]) -> list[str]:
+    """Return models a bot binds, ordered like the model selection priority."""
+    bound_model_names: list[str] = []
+
+    bind_model = raw_agent_config.get("bind_model")
+    if isinstance(bind_model, str) and bind_model.strip():
+        bound_model_names.append(bind_model.strip())
+
+    model_ref = bot_crd.spec.modelRef
+    if model_ref and model_ref.name not in bound_model_names:
+        bound_model_names.append(model_ref.name)
+
+    return bound_model_names
+
+
+def allowed_model_names_for_bot(
+    db: Session,
+    bot: Kind,
+    user_id: int,
+) -> Optional[set[str]]:
+    """Return the model names a bot allows, or None when it allows everything."""
+    bot_json = bot.json if isinstance(bot.json, dict) else {}
+    bot_crd = Bot.model_validate(bot_json)
+    bot_spec = bot_json.get("spec") or {}
+    raw_agent_config = bot_spec.get("agent_config") or {}
+    if not isinstance(raw_agent_config, dict):
+        raw_agent_config = {}
+    return _resolve_allowed_model_names(
+        db,
+        bot_crd=bot_crd,
+        raw_agent_config=raw_agent_config,
+        user_id=user_id,
+    )
+
+
+def allowed_model_names_for_team(
+    db: Session,
+    team: Kind,
+    user_id: int,
+) -> Optional[set[str]]:
+    """Return the model names every bot of a team allows.
+
+    A model override is applied to every bot of the team, so it has to satisfy
+    each bot's restriction. Returns None when the team JSON is unavailable or
+    no bot restricts models; an empty set means no model satisfies the team.
+    """
+    from app.schemas.kind import Team
+    from app.services.readers import KindType, kindReader
+
+    team_json = getattr(team, "json", None)
+    if not isinstance(team_json, dict):
+        return None
+
+    team_crd = Team.model_validate(team_json)
+    team_user_id = team.user_id or user_id
+    allowed_names: Optional[set[str]] = None
+
+    for member in team_crd.spec.members or []:
+        bot = kindReader.get_by_name_and_namespace(
+            db,
+            team_user_id,
+            KindType.BOT,
+            member.botRef.namespace,
+            member.botRef.name,
+        )
+        if bot is None:
+            continue
+        bot_allowed_names = allowed_model_names_for_bot(db, bot, user_id)
+        if bot_allowed_names is None:
+            continue
+        allowed_names = (
+            bot_allowed_names
+            if allowed_names is None
+            else allowed_names & bot_allowed_names
+        )
+
+    return allowed_names
+
+
+def resolve_model_name_for_bot(
+    db: Session,
+    bot: Kind,
+    user_id: int,
+) -> Optional[str]:
+    """Return the Bot's configured Model resource name."""
+
+    _, _, model_name, _ = _resolve_model_for_bot(db, bot, user_id)
+    return model_name
 
 
 def build_agent_config_for_bot(
@@ -588,11 +736,10 @@ def build_agent_config_for_bot(
     if not model_config_dict:
         return raw_agent_config
 
-    # Include protocol if present in the model spec
-    protocol = model_spec.get("protocol")
-    if protocol:
-        model_config_dict = dict(model_config_dict)
-        model_config_dict["protocol"] = protocol
+    # Preserve explicit transport settings for downstream executor adapters.
+    for key in ("protocol", "apiFormat"):
+        if model_spec.get(key):
+            model_config_dict = {**model_config_dict, key: model_spec[key]}
 
     return model_config_dict
 
@@ -666,7 +813,10 @@ def _find_model(db: Session, model_name: str, user_id: int) -> Optional[Dict[str
 
 
 def _find_model_with_namespace(
-    db: Session, model_name: str, user_id: int
+    db: Session,
+    model_name: str,
+    user_id: int,
+    enforce_public_whitelist: bool = True,
 ) -> tuple[Optional[Kind], Optional[Dict[str, Any]]]:
     """
     Find model by name and return both the Kind object and spec.
@@ -681,6 +831,9 @@ def _find_model_with_namespace(
         db: Database session
         model_name: Model name to find
         user_id: User ID for private model lookup
+        enforce_public_whitelist: When False, skip the public model user
+            whitelist check. Only used by callers that read a model's metadata
+            (e.g. an agent's bound model) without executing with it.
 
     Returns:
         Tuple of (Kind object, Model spec dictionary) or (None, None) if not found
@@ -759,6 +912,14 @@ def _find_model_with_namespace(
     )
 
     if public_model and public_model.json:
+        # Enforce the public model user whitelist: only listed users may use it.
+        user = db.query(User).filter(User.id == user_id).first()
+        if enforce_public_whitelist and not is_public_model_allowed_for_user(
+            public_model.json, user.user_name if user else None
+        ):
+            raise PublicModelAccessDeniedError(
+                f"Model '{model_name}' is restricted to whitelisted users"
+            )
         logger.info(
             f"Found model '{model_name}' in public models (namespace: {public_model.namespace})"
         )
@@ -1032,6 +1193,13 @@ def _extract_model_config(model_spec: Dict[str, Any]) -> Dict[str, Any]:
             f"[model_resolver] _extract_model_config: codex_catalog_model_id={codex_catalog_model_id}"
         )
 
+    supports_developer_role = env.get("supports_developer_role")
+    if supports_developer_role is not None:
+        logger.info(
+            "[model_resolver] _extract_model_config: "
+            "supports_developer_role configured"
+        )
+
     result = {
         "api_key": api_key,
         "base_url": base_url,
@@ -1053,6 +1221,9 @@ def _extract_model_config(model_spec: Dict[str, Any]) -> Dict[str, Any]:
         # User-configured temperature override
         "temperature": temperature,
     }
+    if supports_developer_role is not None:
+        # Preserve the existing response shape unless the capability is explicit.
+        result["supports_developer_role"] = supports_developer_role
     if image_config is not None:
         result["imageConfig"] = image_config
     if model_capabilities:

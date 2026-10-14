@@ -2,16 +2,135 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::json;
 
 use super::*;
+
+#[test]
+fn named_home_rpc_clients_preserve_process_isolation() {
+    let _environment = environment::LaunchEnvironment::new();
+    let root = PathBuf::from(env::var("WEGENT_WORKBENCH_HOME").unwrap());
+    let client = CodexAppServerClient::new("synthetic-home-rpc-client");
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "user_name":"synthetic", "team_namespace":"default", "team_name":"agent-a",
+        "team_id":12, "bot":[{"id":31,"shell_type":"Codex"}]
+    }))
+    .unwrap();
+    let first = client.for_request(&request).unwrap();
+    let repeated = client.for_request(&request).unwrap();
+    assert!(Arc::ptr_eq(&first.state, &repeated.state));
+    assert!(!Arc::ptr_eq(&client.state, &first.state));
+    request
+        .extra
+        .insert("team_name".to_owned(), json!("agent-b"));
+    let second = client.for_request(&request).unwrap();
+    assert!(!Arc::ptr_eq(&first.state, &second.state));
+    assert_eq!(
+        first.process_environment(&BTreeMap::new(), &BTreeMap::new())["CODEX_HOME"],
+        root.join("agents")
+            .join("synthetic")
+            .join("default")
+            .join("agent-a")
+            .display()
+            .to_string()
+    );
+    request.extra.insert("team_id".to_owned(), json!(0));
+    assert!(Arc::ptr_eq(
+        &client.state,
+        &client.for_request(&request).unwrap().state
+    ));
+}
+
+#[path = "tests/environment.rs"]
+pub(super) mod environment;
+
+#[test]
+fn inject_session_headers_adds_plain_header_for_direct_providers() {
+    let mut headers = vec![("user".to_owned(), "alice".to_owned())];
+    inject_session_headers(&mut headers, "123");
+    assert!(headers
+        .iter()
+        .any(|(key, value)| key == "wecode-session-id" && value == "123"));
+    assert!(!headers
+        .iter()
+        .any(|(key, _)| key == "X-Wegent-Upstream-Header-wecode-session-id"));
+}
+
+#[test]
+fn inject_session_headers_adds_upstream_variant_for_gateway() {
+    let mut headers = vec![("X-Wegent-Model-Type".to_owned(), "public".to_owned())];
+    inject_session_headers(&mut headers, "123");
+    assert!(headers
+        .iter()
+        .any(|(key, value)| key == "wecode-session-id" && value == "123"));
+    assert!(headers
+        .iter()
+        .any(|(key, value)| key == "X-Wegent-Upstream-Header-wecode-session-id" && value == "123"));
+}
+
+#[test]
+fn inject_session_headers_skips_empty_task_id_and_overrides_stale_value() {
+    let mut headers = vec![("wecode-session-id".to_owned(), "explicit".to_owned())];
+    inject_session_headers(&mut headers, "");
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers[0].1, "explicit");
+    inject_session_headers(&mut headers, "123");
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers[0].1, "123");
+}
 
 #[test]
 fn windows_router_auth_script_succeeds_after_reading_from_nul() {
     assert_eq!(
         windows_codex_router_auth_script(),
         "<nul set /p =wework-local-router & exit /b 0"
+    );
+}
+
+fn spawn_idle_app_server_child() -> Child {
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "pause"]);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 60"]);
+        command
+    };
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the idle app-server child should start")
+}
+
+#[tokio::test]
+async fn terminating_shared_app_servers_releases_every_registered_process() {
+    let mut child = spawn_idle_app_server_child();
+    let stdin = child.stdin.take().expect("the child should expose stdin");
+    let state = shared_codex_app_server_state("codex-app-server-termination-test");
+    state.lock().await.process = Some(CodexAppServerProcess {
+        child,
+        stdin: Arc::new(Mutex::new(stdin)),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+        reader_task: tokio::spawn(async {}),
+    });
+
+    let terminated = terminate_shared_codex_app_servers().await;
+
+    assert!(
+        terminated >= 1,
+        "the registered app-server process was not terminated"
+    );
+    assert!(
+        state.lock().await.process.is_none(),
+        "the terminated app-server process stayed registered"
     );
 }
 
@@ -66,6 +185,18 @@ async fn active_thread_tracking_counts_each_thread_independently() {
 }
 
 #[tokio::test]
+async fn idle_restart_rejects_active_goal_recovery_before_a_turn_is_reported() {
+    let client = CodexAppServerClient::new("codex-idle-restart-test");
+    client.mark_thread_active("recovering-goal").await;
+
+    let result = client.restart_if_idle().await;
+
+    assert_eq!(result, Err((1, 0)));
+    client.mark_thread_idle("recovering-goal", false).await;
+    assert_eq!(client.restart_if_idle().await, Ok(()));
+}
+
+#[tokio::test]
 async fn auth_mutation_is_rejected_while_a_turn_is_active() {
     let client = CodexAppServerClient::new("codex-auth-mutation-active-test");
     client.mark_thread_active("thread-1").await;
@@ -81,13 +212,58 @@ async fn auth_mutation_is_rejected_while_a_turn_is_active() {
 
     assert_eq!(
         result,
-        Err(CodexAuthMutationError::Busy {
+        Err(CodexIdleMutationError::Busy {
             active_turn_count: 1,
             pending_request_count: 0,
         })
     );
     assert!(!mutation_called.load(std::sync::atomic::Ordering::SeqCst));
     client.mark_thread_idle("thread-1", false).await;
+}
+
+#[tokio::test]
+async fn plugin_mutation_waits_for_idle_and_unchanged_sync_preserves_thread_generations() {
+    let client = CodexAppServerClient::new("codex-plugin-mutation-active-test");
+    client.mark_thread_active("thread-1").await;
+    assert_eq!(
+        client
+            .mutate_configuration_if_idle(|| async { Ok((true, true)) })
+            .await,
+        Err(CodexIdleMutationError::Busy {
+            active_turn_count: 1,
+            pending_request_count: 0
+        })
+    );
+    client.mark_thread_idle("thread-1", false).await;
+    client
+        .state
+        .lock()
+        .await
+        .thread_generations
+        .insert("existing-thread".to_owned(), 42);
+
+    assert_eq!(
+        client
+            .mutate_configuration_if_idle(|| async { Ok((false, false)) })
+            .await,
+        Ok(false)
+    );
+    assert_eq!(
+        client
+            .state
+            .lock()
+            .await
+            .thread_generations
+            .get("existing-thread"),
+        Some(&42)
+    );
+    assert_eq!(
+        client
+            .mutate_configuration_if_idle(|| async { Ok((true, true)) })
+            .await,
+        Ok(true)
+    );
+    assert!(client.state.lock().await.thread_generations.is_empty());
 }
 
 #[tokio::test]
@@ -254,13 +430,87 @@ async fn notification_hub_delivers_unscoped_process_exit_to_each_thread() {
     }
 }
 
+#[tokio::test]
+async fn runtime_proxy_update_is_deferred_while_a_turn_is_active() {
+    let client = CodexAppServerClient::new("codex-active-proxy-update-test");
+    client.mark_thread_active("thread-1").await;
+
+    let changed = client
+        .configure_runtime_proxy(Some("http://127.0.0.1:7890"))
+        .await
+        .expect("active turns must not reject a runtime proxy update");
+
+    assert!(changed);
+    let state = client.state.lock().await;
+    assert_eq!(
+        state.runtime_proxy_env.get("ALL_PROXY").map(String::as_str),
+        Some("http://127.0.0.1:7890")
+    );
+    assert_eq!(state.active_threads.get("thread-1"), Some(&1));
+}
+
+#[test]
+fn environment_change_diagnostics_report_keys_without_values() {
+    let current = BTreeMap::from([
+        ("AUTH_TOKEN".to_owned(), "old-secret".to_owned()),
+        ("REMOVED_KEY".to_owned(), "removed-secret".to_owned()),
+    ]);
+    let requested = BTreeMap::from([
+        ("AUTH_TOKEN".to_owned(), "new-secret".to_owned()),
+        ("ADDED_KEY".to_owned(), "added-secret".to_owned()),
+    ]);
+    let active_threads = HashMap::from([("thread-2".to_owned(), 1), ("thread-1".to_owned(), 2)]);
+
+    let fields =
+        codex_environment_change_fields("turn_start", &current, &requested, &active_threads);
+    let fields = fields.into_iter().collect::<HashMap<_, _>>();
+
+    assert_eq!(fields["source"], "turn_start");
+    assert_eq!(fields["added_env_keys"], "ADDED_KEY");
+    assert_eq!(fields["removed_env_keys"], "REMOVED_KEY");
+    assert_eq!(fields["changed_env_keys"], "AUTH_TOKEN");
+    assert_eq!(fields["active_thread_ids"], "thread-1,thread-2");
+    assert_eq!(fields["active_thread_count"], "2");
+    assert_eq!(fields["active_turn_count"], "3");
+    assert!(!fields.values().any(|value| value.contains("secret")));
+    assert!(!codex_process_environment_requires_restart(
+        "turn_start",
+        &current,
+        &requested,
+        &active_threads,
+        0,
+    ));
+    assert!(!codex_process_environment_requires_restart(
+        "rpc_request",
+        &current,
+        &requested,
+        &HashMap::new(),
+        1,
+    ));
+    assert!(codex_process_environment_requires_restart(
+        "turn_start",
+        &current,
+        &requested,
+        &HashMap::new(),
+        0,
+    ));
+}
+
 #[test]
 fn shared_notification_lag_is_recoverable() {
     let notification =
-        shared_notification_result(Err(broadcast::error::RecvError::Lagged(37)), None)
+        shared_notification_result(Err(broadcast::error::RecvError::Lagged(37)), None, false)
             .expect("lagged notifications should keep the turn alive");
 
     assert!(matches!(notification, SharedNotification::Lagged(37)));
+}
+
+#[test]
+fn closed_notification_stream_reports_executor_shutdown() {
+    assert!(matches!(
+        shared_notification_result(Err(broadcast::error::RecvError::Closed), None, true),
+        Err(error) if error == CODEX_APP_SERVER_EXECUTOR_SHUTDOWN
+    ));
 }
 
 #[tokio::test]
@@ -394,6 +644,38 @@ fn persistent_app_server_uses_codex_deferred_mcp_tools() {
 }
 
 #[test]
+fn codex_app_server_uses_codex_home_as_working_directory() {
+    let codex_home = unique_test_path("wework-codex-app-server-cwd");
+    let command = codex_app_server_command("codex", &codex_home, &CodexLaunchConfig::default());
+
+    assert_eq!(
+        command.as_std().get_current_dir(),
+        Some(codex_home.as_path())
+    );
+}
+
+#[test]
+fn codex_app_server_uses_native_desktop_http_identity() {
+    let mut config = CodexLaunchConfig::default();
+    config.env.insert(
+        "CODEX_INTERNAL_ORIGINATOR_OVERRIDE".to_owned(),
+        "untrusted".to_owned(),
+    );
+    let command = codex_app_server_command("codex", Path::new("/tmp/codex"), &config);
+    let identity = command
+        .as_std()
+        .get_envs()
+        .find(|(key, _)| *key == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE");
+    assert_eq!(
+        identity
+            .and_then(|(_, value)| value)
+            .and_then(|value| value.to_str()),
+        Some("Codex")
+    );
+    assert_eq!(initialize_params()["clientInfo"]["name"], "wegent_executor");
+}
+
+#[test]
 fn mcp_thread_diagnostics_report_names_without_config_values() {
     let params = json!({
         "config": {
@@ -418,6 +700,7 @@ fn mcp_thread_diagnostics_report_names_without_config_values() {
 
 #[test]
 fn vision_sidecar_thread_start_forwards_selected_reasoning_effort() {
+    let _environment = environment::LaunchEnvironment::new();
     let request = ExecutionRequest {
         model_config: json!({
             "model_id": "deepseek-v4-pro",
@@ -491,6 +774,101 @@ fn mcp_form_elicitation_maps_enum_names_to_request_user_input_options() {
             {"label": "仅自己", "description": "owner"},
             {"label": "指定人", "description": "custom"}
         ])
+    );
+}
+
+#[test]
+fn mcp_url_elicitation_is_visible_and_requires_explicit_consent() {
+    let params = json!({
+        "serverName": "codex_apps", "mode": "url",
+        "message": "Connect GitHub", "elicitationId": "github-auth-1",
+        "url": "https://chatgpt.com/connect/github?state=secret"
+    });
+    let message = json!({"id": 0, "method": "mcpServer/elicitation/request", "params": params});
+    let payload = mcp_server_elicitation_request_user_input_params(&message["params"]).unwrap();
+    assert_eq!(payload["interactionKind"], "mcp_url");
+    assert_eq!(payload["elicitationId"], "github-auth-1");
+    assert_eq!(payload["url"], message["params"]["url"]);
+    assert!(codex_notification_requires_user_input(&message));
+    assert!(!is_mcp_tool_call_approval_request(&message));
+    for action in ["accept", "cancel", "decline"] {
+        let result = mcp_server_elicitation_response(
+            &message,
+            Some(&json!({
+                "requestId": 0, "answers": {"__mcp_url": {"answers": [action]}}
+            })),
+        )
+        .unwrap();
+        assert_eq!(result, json!({"action": action}));
+    }
+    assert_eq!(
+        url_elicitation::response_result(&json!({"answers": {"other": {"answers": ["accept"]}}})),
+        json!({"action": "cancel"})
+    );
+}
+
+#[test]
+fn mcp_url_elicitation_rejects_unsafe_or_incomplete_requests() {
+    for address in [
+        "javascript:alert(1)",
+        "file:///tmp/auth",
+        "http://example.com/login",
+        "https://user:password@example.com",
+        "not-a-url",
+    ] {
+        let params = json!({"mode": "url", "url": address, "elicitationId": "1"});
+        assert!(mcp_server_elicitation_request_user_input_params(&params).is_none());
+        let result = mcp_server_elicitation_response(&json!({"params": params}), None).unwrap();
+        assert_eq!(result["action"], "decline");
+    }
+    for address in ["http://127.0.0.1:1234/auth", "http://[::1]:1234/auth"] {
+        assert!(
+            url_elicitation::request_params(&json!({"url": address, "elicitationId": "1"}))
+                .is_some()
+        );
+    }
+    assert!(url_elicitation::request_params(&json!({"url": "https://example.com"})).is_none());
+}
+
+#[tokio::test]
+async fn mcp_shared_unsupported_elicitation_does_not_wait_for_invisible_input() {
+    let (_sender, receiver) = mpsc::channel(1);
+    let router = InteractionAnswerRouter::new(receiver);
+    let message = json!({"id": 0, "params": {"mode": "unsupported"}});
+    let result = timeout(
+        Duration::from_secs(1),
+        url_elicitation::shared_response(&message, Some(router), "0".to_owned(), true),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert_eq!(result["action"], "decline");
+}
+
+#[tokio::test]
+async fn mcp_shared_url_elicitation_routes_consent_without_auto_approval() {
+    let (sender, receiver) = mpsc::channel(1);
+    let router = InteractionAnswerRouter::new(receiver);
+    let message = json!({"id": 0, "params": {
+        "mode": "url", "url": "https://chatgpt.com/connect/github", "elicitationId": "1",
+        "_meta": {"codex_approval_kind": "mcp_tool_call"}
+    }});
+    assert!(!is_mcp_tool_call_approval(&message["params"]));
+    let task = tokio::spawn(async move {
+        url_elicitation::shared_response(&message, Some(router), "0".to_owned(), true).await
+    });
+    sender
+        .send(json!({"requestId": 0, "answers": {"__mcp_url": {"answers": ["cancel"]}}}))
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        Some(json!({"action": "cancel"}))
     );
 }
 
@@ -596,6 +974,7 @@ fn mcp_tool_call_request_user_input_can_be_auto_approved() {
     });
 
     assert!(is_mcp_tool_call_approval_request(&message));
+    assert!(!codex_notification_requires_user_input(&message));
     assert_eq!(
         mcp_tool_call_request_user_input_response(message_params(&message)),
         Some(json!({
@@ -642,6 +1021,7 @@ fn ordinary_request_user_input_is_not_treated_as_mcp_tool_approval() {
             }
         });
         assert!(!is_mcp_tool_call_approval_request(&message));
+        assert!(codex_notification_requires_user_input(&message));
         assert!(mcp_tool_call_request_user_input_response(message_params(&message)).is_none());
     }
 }
@@ -690,15 +1070,23 @@ fn wework_codex_home_defaults_to_executor_home_codex() {
 #[test]
 fn wework_codex_home_ignores_empty_executor_home() {
     let _lock = crate::test_env::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let _platform_home = EnvRestore::capture("HOME");
+    let _workbench_home = EnvRestore::capture("WEGENT_WORKBENCH_HOME");
+    env::set_var("HOME", temp.path());
+    env::remove_var("WEGENT_WORKBENCH_HOME");
     let _executor_home = EnvRestore::capture("WEGENT_EXECUTOR_HOME");
     let _wework_codex_home = EnvRestore::capture(WEGENT_CODEX_HOME_ENV);
 
     env::set_var("WEGENT_EXECUTOR_HOME", "");
     env::remove_var(WEGENT_CODEX_HOME_ENV);
 
-    let expected = dirs::home_dir()
-        .map(|home| home.join(".wegent-executor").join("codex"))
-        .unwrap_or_else(|| PathBuf::from(".wegent-executor/codex"));
+    let expected = temp
+        .path()
+        .join(".wegent")
+        .join("workbench")
+        .join("executor")
+        .join("codex");
     assert_eq!(wework_codex_home(), expected);
 }
 
@@ -775,6 +1163,161 @@ fn prepare_wework_codex_home_replaces_stale_auth_link() {
         source_auth
     );
 
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn prepare_wework_codex_home_skips_auth_link_when_subscription_disabled() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("wework-codex-home-subscription-off");
+    let user_codex_home = root.join("user-codex");
+    let codex_home = root.join("wework-codex");
+    let source_auth = user_codex_home.join("auth.json");
+    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
+    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+
+    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
+        .expect("user Codex home should be created");
+    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
+    env::set_var(CODEX_HOME_ENV, &user_codex_home);
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
+
+    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
+
+    assert!(!codex_home.join("auth.json").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_wework_codex_home_removes_existing_link_when_subscription_disabled() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("wework-codex-home-subscription-cleanup");
+    let user_codex_home = root.join("user-codex");
+    let codex_home = root.join("wework-codex");
+    let source_auth = user_codex_home.join("auth.json");
+    let linked_auth = codex_home.join("auth.json");
+    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
+    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+
+    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
+        .expect("user Codex home should be created");
+    fs::create_dir_all(&codex_home).expect("WeWork Codex home should be created");
+    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
+    std::os::unix::fs::symlink(&source_auth, &linked_auth)
+        .expect("existing auth link should be created");
+    env::set_var(CODEX_HOME_ENV, &user_codex_home);
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
+
+    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
+
+    assert!(!linked_auth.exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn prepare_wework_codex_home_preserves_user_auth_file_when_subscription_disabled() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("wework-codex-home-subscription-user-file");
+    let codex_home = root.join("wework-codex");
+    let managed_auth = codex_home.join("auth.json");
+    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+
+    fs::create_dir_all(&codex_home).expect("WeWork Codex home should be created");
+    fs::write(&managed_auth, br#"{"token":"user-managed"}"#)
+        .expect("user auth file should be written");
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
+
+    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
+
+    assert_eq!(
+        fs::read(&managed_auth).expect("user auth file should be preserved"),
+        br#"{"token":"user-managed"}"#
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn prepare_wework_codex_home_removes_copied_auth_when_subscription_disabled() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("wework-codex-home-subscription-copy-cleanup");
+    let user_codex_home = root.join("user-codex");
+    let codex_home = root.join("wework-codex");
+    let source_auth = user_codex_home.join("auth.json");
+    let managed_auth = codex_home.join("auth.json");
+    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
+    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+
+    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
+        .expect("user Codex home should be created");
+    fs::create_dir_all(&codex_home).expect("WeWork Codex home should be created");
+    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
+    // Simulate a wework-managed copy (Windows-style) created while enabled.
+    fs::copy(&source_auth, &managed_auth).expect("managed auth copy should be created");
+    fs::write(codex_home.join(".wework-managed-auth"), [])
+        .expect("managed auth marker should be written");
+    env::set_var(CODEX_HOME_ENV, &user_codex_home);
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
+
+    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
+
+    assert!(!managed_auth.exists());
+    assert!(!codex_home.join(".wework-managed-auth").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_wework_codex_home_removes_dangling_link_when_subscription_disabled() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("wework-codex-home-subscription-dangling");
+    let codex_home = root.join("wework-codex");
+    let missing_native_auth = root.join("missing-codex").join("auth.json");
+    let linked_auth = codex_home.join("auth.json");
+    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
+    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+
+    fs::create_dir_all(&codex_home).expect("WeWork Codex home should be created");
+    std::os::unix::fs::symlink(&missing_native_auth, &linked_auth)
+        .expect("dangling auth link should be created");
+    env::set_var(
+        CODEX_HOME_ENV,
+        missing_native_auth
+            .parent()
+            .expect("missing auth should have a parent"),
+    );
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
+
+    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
+
+    assert!(!linked_auth.exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_wework_codex_home_preserves_user_symlink_when_subscription_disabled() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("wework-codex-home-user-symlink");
+    let codex_home = root.join("wework-codex");
+    let user_auth = root.join("user-managed-auth.json");
+    let linked_auth = codex_home.join("auth.json");
+    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
+    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
+
+    fs::create_dir_all(&codex_home).expect("WeWork Codex home should be created");
+    fs::write(&user_auth, br#"{"token":"user-managed"}"#).expect("user auth should be written");
+    std::os::unix::fs::symlink(&user_auth, &linked_auth)
+        .expect("user-managed auth link should be created");
+    env::set_var(CODEX_HOME_ENV, root.join("native-codex"));
+    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
+
+    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
+
+    assert_eq!(
+        fs::read_link(&linked_auth).expect("user-managed auth link should be preserved"),
+        user_auth
+    );
     let _ = fs::remove_dir_all(root);
 }
 
@@ -922,6 +1465,7 @@ fn strip_wework_browser_instructions_removes_all_generated_versions() {
 
 #[test]
 fn codex_launch_config_enables_streaming_patch_updates() {
+    let _environment = environment::LaunchEnvironment::new();
     let request = ExecutionRequest {
         prompt: Value::String("create a file".to_owned()),
         model_config: json!({
@@ -1123,6 +1667,22 @@ fn parses_vision_sidecar_from_model_config() {
     assert_eq!(sidecar.max_descriptions_per_turn, 4);
     assert_eq!(sidecar.timeout, Duration::from_secs(12));
     assert_eq!(sidecar.proxy_url.as_deref(), Some("http://127.0.0.1:7890"));
+}
+
+#[test]
+fn vision_sidecar_explicit_direct_does_not_inherit_primary_proxy() {
+    let sidecar = vision_sidecar_upstream(&json!({
+        "proxy": { "url": "http://external-proxy:3128" },
+        "vision_sidecar": {
+            "request_url": "https://internal.example/v1/responses",
+            "model_id": "vision-model",
+            "proxy": { "url": null }
+        }
+    }))
+    .expect("valid vision sidecar")
+    .expect("configured vision sidecar");
+
+    assert_eq!(sidecar.proxy_url, None);
 }
 
 #[test]
@@ -1368,6 +1928,43 @@ fn internal_catalog_provider_is_never_used_for_thread_inference() {
 }
 
 #[test]
+fn built_in_provider_does_not_emit_reserved_model_provider_overrides() {
+    let _lock = crate::test_env::lock();
+    let request = ExecutionRequest {
+        task_id: "project-ai-task".to_owned(),
+        model_config: json!({
+            "model_id": "gpt-6-luna",
+            "model_provider": "openai",
+            "default_headers": {
+                "X-Custom-Header": "custom-value"
+            },
+            "runtime_config": {
+                "codex": {
+                    "use_user_config": true,
+                    "configured": true
+                }
+            }
+        }),
+        extra: json!({
+            "project_id": "project-1"
+        })
+        .as_object()
+        .expect("extra must be an object")
+        .clone(),
+        ..ExecutionRequest::default()
+    };
+
+    let launch_config =
+        build_codex_launch_config(&request).expect("Codex launch config should be built");
+
+    assert_eq!(launch_config.model_provider.as_deref(), Some("openai"));
+    assert!(!launch_config
+        .config_overrides
+        .iter()
+        .any(|value| value.starts_with("model_providers.openai.")));
+}
+
+#[test]
 fn configured_inference_provider_reads_the_unmodified_user_config() {
     let root = unique_test_path("configured-inference-provider");
     fs::create_dir_all(&root).expect("test directory should be created");
@@ -1423,7 +2020,7 @@ fn user_configured_provider_routes_inference_through_the_local_router() {
     assert!(launch_config.local_proxy_registration.is_some());
     assert!(launch_config.config_overrides.iter().any(|value| {
         value.starts_with("model_providers.wework-router.base_url=\"http://127.0.0.1:")
-            && value.contains("/v1/codex-router/task-")
+            && value.ends_with("/v1/codex-router\"")
     }));
     for params in [
         thread_start_params(&request, &launch_config),
@@ -1532,7 +2129,45 @@ fn configured_inference_provider_rejects_the_internal_catalog_provider() {
 }
 
 #[test]
+fn header_overrides_do_not_redefine_builtin_codex_providers() {
+    for provider in ["openai", "amazon-bedrock", "ollama", "lmstudio"] {
+        assert!(
+            header_overrides(
+                provider,
+                Some(&json!({"X-Wegent-Test": "test-value"})),
+                Some("42"),
+                "task-1",
+            )
+            .is_empty(),
+            "built-in provider {provider} must not receive model_providers overrides"
+        );
+    }
+}
+
+#[test]
+fn header_overrides_preserve_custom_provider_headers() {
+    let overrides = header_overrides(
+        "openai-custom",
+        Some(&json!({"X-Wegent-Test": "test-value"})),
+        Some("42"),
+        "task-1",
+    );
+
+    assert!(overrides
+        .iter()
+        .any(|value| value
+            == "model_providers.openai-custom.http_headers.X-Wegent-Test=\"test-value\""));
+    assert!(overrides
+        .iter()
+        .any(|value| value == "model_providers.openai-custom.http_headers.wecode-project=\"42\""));
+    assert!(overrides.iter().any(|value| {
+        value == "model_providers.openai-custom.http_headers.wecode-session-id=\"task-1\""
+    }));
+}
+
+#[test]
 fn codex_launch_config_forwards_web_search_mode() {
+    let _environment = environment::LaunchEnvironment::new();
     let request = ExecutionRequest {
         prompt: Value::String("create a file".to_owned()),
         model_config: json!({
@@ -1559,6 +2194,7 @@ fn codex_launch_config_forwards_web_search_mode() {
 
 #[test]
 fn codex_launch_config_defaults_context_window_to_256k() {
+    let _environment = environment::LaunchEnvironment::new();
     let request = ExecutionRequest {
         prompt: Value::String("create a file".to_owned()),
         model_config: json!({
@@ -1576,10 +2212,63 @@ fn codex_launch_config_defaults_context_window_to_256k() {
         .expect("thread config should be present");
 
     assert_eq!(config.get("model_context_window"), Some(&json!(262_144)));
+    assert_eq!(config.get("model_auto_compact_token_limit"), None);
+}
+
+#[test]
+fn codex_launch_config_reserves_the_output_budget_from_the_auto_compact_limit() {
+    let _environment = environment::LaunchEnvironment::new();
+    let request = ExecutionRequest {
+        prompt: Value::String("create a file".to_owned()),
+        model_config: json!({
+            "model_id": "deepseek-v4-pro",
+            "context_window": 1_000_000,
+            "max_output_tokens": 384_000,
+        }),
+        ..ExecutionRequest::default()
+    };
+
+    let launch_config =
+        build_codex_launch_config(&request).expect("Codex launch config should be built");
+    let params = thread_start_params(&request, &launch_config);
+    let config = params
+        .get("config")
+        .and_then(Value::as_object)
+        .expect("thread config should be present");
+
+    assert_eq!(config.get("model_context_window"), Some(&json!(1_000_000)));
+    assert_eq!(
+        config.get("model_auto_compact_token_limit"),
+        Some(&json!(616_000))
+    );
+}
+
+#[test]
+fn auto_compact_limit_requires_a_usable_output_budget() {
+    let cases = [
+        // The configured output ceiling leaves an input budget.
+        (json!({"max_output_tokens": 384_000}), Some(616_000)),
+        // An output budget that consumes the whole window leaves nothing to compact for.
+        (json!({"max_output_tokens": 1_000_000}), None),
+        (json!({"max_output_tokens": 1_200_000}), None),
+        // Without a configured output ceiling the provider keeps its own default.
+        (json!({}), None),
+        (json!({"max_output_tokens": 0}), None),
+        (json!({"maxOutputTokens": "384000"}), Some(616_000)),
+    ];
+
+    for (model_config, expected) in cases {
+        assert_eq!(
+            codex_auto_compact_token_limit(&model_config, 1_000_000),
+            expected,
+            "unexpected auto-compact limit for {model_config}"
+        );
+    }
 }
 
 #[test]
 fn codex_launch_config_routes_marked_responses_models_through_compat_proxy() {
+    let _environment = environment::LaunchEnvironment::new();
     let request = ExecutionRequest {
         prompt: Value::String("create a file".to_owned()),
         model_config: json!({
@@ -1601,7 +2290,7 @@ fn codex_launch_config_routes_marked_responses_models_through_compat_proxy() {
     );
     assert!(launch_config.config_overrides.iter().any(|override_value| {
         override_value.starts_with("model_providers.wework-router.base_url=\"http://127.0.0.1:")
-            && override_value.contains("/v1/codex-router/task-")
+            && override_value.ends_with("/v1/codex-router\"")
     }));
     assert!(!launch_config
         .config_overrides
@@ -1610,7 +2299,130 @@ fn codex_launch_config_routes_marked_responses_models_through_compat_proxy() {
 }
 
 #[test]
+fn fork_launch_config_owns_its_route_with_or_without_a_running_source() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("fork-router");
+    let _wework_codex_home = EnvRestore::capture(WEGENT_CODEX_HOME_ENV);
+    let _executor_home = EnvRestore::capture("WEGENT_EXECUTOR_HOME");
+    env::set_var(WEGENT_CODEX_HOME_ENV, root.join("codex"));
+    env::set_var("WEGENT_EXECUTOR_HOME", &root);
+    let mut request = ExecutionRequest {
+        task_id: "fork-router-source-task".to_owned(),
+        model_config: json!({
+            "model_id": "source-model",
+            "base_url": "https://cloud-model.example/v1",
+            "api_key": "test-cloud-key",
+            "api_format": "responses",
+            "codex_responses_compat_proxy": true,
+        }),
+        ..ExecutionRequest::default()
+    };
+    let cold_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+        .expect("fork must not require an in-memory source route");
+    let source = build_codex_launch_config(&request).expect("source route should register");
+    bind_local_proxy_thread(&source, "fork-router-source-thread")
+        .expect("source thread should bind");
+    request.model_config["model_id"] = json!("selected-model");
+    let warm_fork = build_codex_launch_config_for_fork(&request, "fork-router-source-thread")
+        .expect("fork must accept the current model independently of the source route");
+    let token = |config: &CodexLaunchConfig| {
+        config
+            .local_proxy_registration
+            .as_ref()
+            .expect("proxy route")
+            .0
+            .clone()
+    };
+    assert_ne!(token(&cold_fork), token(&source));
+    assert_ne!(token(&warm_fork), token(&source));
+    assert_ne!(token(&warm_fork), token(&cold_fork));
+    assert!(warm_fork
+        .config_overrides
+        .contains(&"model=selected-model".to_owned()));
+
+    local_model_proxy::bind_fork_thread(&token(&warm_fork), "fork-router-new-thread")
+        .expect("new thread should own the fork route");
+    request.task_id = "fork-router-new-thread".to_owned();
+    let resumed = build_codex_launch_config(&request).expect("fork follow-up should register");
+    assert_eq!(token(&resumed), token(&warm_fork));
+    assert_ne!(token(&resumed), token(&source));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn binds_an_idle_thread_to_the_task_model_route() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("idle-thread-route");
+    let _wework_codex_home = EnvRestore::capture(WEGENT_CODEX_HOME_ENV);
+    let _executor_home = EnvRestore::capture("WEGENT_EXECUTOR_HOME");
+    env::set_var(WEGENT_CODEX_HOME_ENV, root.join("codex"));
+    env::set_var("WEGENT_EXECUTOR_HOME", &root);
+    let request = ExecutionRequest {
+        task_id: "idle-thread-route-task".to_owned(),
+        subtask_id: "idle-thread-route-task-context-compact".to_owned(),
+        model_config: json!({
+            "model_id": "selected-model",
+            "base_url": "https://cloud-model.example/v1",
+            "api_key": "test-cloud-key",
+            "api_format": "responses",
+            "codex_responses_compat_proxy": true,
+        }),
+        ..ExecutionRequest::default()
+    };
+    assert!(
+        !local_model_proxy::thread_has_bound_route("idle-thread-route-thread"),
+        "an idle thread starts without a bound route"
+    );
+
+    let registration = bind_codex_thread_model_route(&request, "idle-thread-route-thread")
+        .expect("binding the task route should succeed")
+        .expect("payload providers must route through the local model proxy");
+    assert!(
+        local_model_proxy::thread_has_bound_route("idle-thread-route-thread"),
+        "the thread should resolve the task route"
+    );
+
+    // Action routes share the task scope with the turns that launched them.
+    let launch = build_codex_launch_config(&request).expect("launch config should register");
+    assert_eq!(
+        launch
+            .local_proxy_registration
+            .as_ref()
+            .expect("launch route")
+            .0,
+        registration.0
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn skips_the_local_route_for_providers_that_are_reached_directly() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("direct-provider-route");
+    let _wework_codex_home = EnvRestore::capture(WEGENT_CODEX_HOME_ENV);
+    let _executor_home = EnvRestore::capture("WEGENT_EXECUTOR_HOME");
+    env::set_var(WEGENT_CODEX_HOME_ENV, root.join("codex"));
+    env::set_var("WEGENT_EXECUTOR_HOME", &root);
+    let request = ExecutionRequest {
+        task_id: "direct-provider-route-task".to_owned(),
+        model_config: json!({
+            "model": "gpt-5.6-sol",
+            "api_key": "test-cloud-key",
+        }),
+        ..ExecutionRequest::default()
+    };
+
+    assert!(
+        bind_codex_thread_model_route(&request, "direct-provider-thread")
+            .expect("a direct provider needs no local route")
+            .is_none()
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn codex_launch_config_keeps_one_proxy_address_when_a_task_changes_models() {
+    let _environment = environment::LaunchEnvironment::new();
     let task_id = "codex-launch-config-stable-model-switch-task".to_owned();
     let luna_request = ExecutionRequest {
         task_id: task_id.clone(),
@@ -1658,7 +2470,8 @@ fn codex_launch_config_keeps_one_proxy_address_when_a_task_changes_models() {
 }
 
 #[test]
-fn codex_launch_config_forwards_runtime_proxy_env() {
+fn codex_launch_config_forwards_runtime_proxy_to_standalone_engine() {
+    let _environment = environment::LaunchEnvironment::new();
     let request = ExecutionRequest {
         prompt: Value::String("create a file".to_owned()),
         model_config: json!({
@@ -1706,7 +2519,74 @@ fn required_loopback_hosts_are_merged_into_no_proxy() {
 }
 
 #[test]
+fn runtime_proxy_identity_ignores_no_proxy_drift() {
+    let mut current = proxy_environment(Some("http://127.0.0.1:7890"));
+    let mut requested = current.clone();
+    current.insert("NO_PROXY".to_owned(), "localhost".to_owned());
+    current.insert("no_proxy".to_owned(), "localhost".to_owned());
+    requested.insert("NO_PROXY".to_owned(), "localhost,127.0.0.1,::1".to_owned());
+    requested.insert("no_proxy".to_owned(), "localhost,127.0.0.1,::1".to_owned());
+
+    assert!(runtime_proxy_endpoint_matches(&current, &requested));
+    assert!(!runtime_proxy_endpoint_matches(
+        &current,
+        &proxy_environment(Some("http://127.0.0.1:7891"))
+    ));
+}
+
+#[test]
+fn process_environment_merges_runtime_proxy_and_stable_mcp_auth() {
+    let proxy = proxy_environment(Some("http://127.0.0.1:7890"));
+    let mut launch = proxy_environment(Some("http://127.0.0.1:7891"));
+    launch.insert(
+        "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION".to_owned(),
+        "Bearer stable-token".to_owned(),
+    );
+    let merged = codex_process_environment(&proxy, &launch);
+
+    assert_eq!(proxy["ALL_PROXY"], "http://127.0.0.1:7890");
+    assert_eq!(merged["ALL_PROXY"], "http://127.0.0.1:7890");
+    assert_eq!(
+        merged["WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION"],
+        "Bearer test-browser-mcp-instance-token"
+    );
+    assert_eq!(
+        merged["WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION"],
+        "Bearer stable-token"
+    );
+}
+
+#[test]
+fn base_process_environment_keeps_browser_auth_when_bridge_is_unavailable() {
+    assert_eq!(
+        codex_base_process_environment()
+            .get("WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION")
+            .map(String::as_str),
+        Some("Bearer test-browser-mcp-instance-token")
+    );
+}
+
+#[test]
+fn replacing_proxy_environment_preserves_local_mcp_auth() {
+    let mut current = BTreeMap::from([(
+        "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION".to_owned(),
+        "Bearer stable-token".to_owned(),
+    )]);
+    replace_proxy_environment(
+        &mut current,
+        proxy_environment(Some("http://127.0.0.1:7890")),
+    );
+
+    assert_eq!(
+        current["WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION"],
+        "Bearer stable-token"
+    );
+    assert_eq!(current["ALL_PROXY"], "http://127.0.0.1:7890");
+}
+
+#[test]
 fn codex_launch_config_forwards_task_identity_to_thread_only() {
+    let _environment = environment::LaunchEnvironment::new();
     let mut request = ExecutionRequest {
         task_id: "task-525".to_owned(),
         auth_token: Some("task-jwt".to_owned()),
@@ -1731,6 +2611,13 @@ fn codex_launch_config_forwards_task_identity_to_thread_only() {
         .get("config")
         .and_then(Value::as_object)
         .expect("thread config should include shell env");
+
+    assert!(!launch_config
+        .config_overrides
+        .iter()
+        .any(|argument| argument.contains("task-jwt")
+            || argument.contains("runtime-jwt")
+            || argument.contains("skill-jwt")));
 
     assert!(!launch_config.env.contains_key("WEGENT_TASK_ID"));
     assert!(!launch_config.env.contains_key("AUTH_TOKEN"));
@@ -1767,6 +2654,7 @@ fn codex_launch_config_forwards_task_identity_to_thread_only() {
 
 #[test]
 fn codex_worktree_launch_config_sets_pnpm_environment() {
+    let _environment = environment::LaunchEnvironment::new();
     let request = ExecutionRequest {
         workspace_source: Some("git_worktree".to_owned()),
         ..ExecutionRequest::default()
@@ -2590,6 +3478,28 @@ fn thread_collaboration_mode_update_params_skips_missing_mode() {
 }
 
 #[test]
+fn single_collaboration_mode_disables_codex_native_subagents() {
+    let mut request = ExecutionRequest {
+        model_config: json!({"model_id": "gpt-5.5-codex"}),
+        ..ExecutionRequest::default()
+    };
+    request
+        .extra
+        .insert("collaboration_model".to_owned(), json!("single"));
+
+    let launch_config =
+        build_codex_launch_config(&request).expect("Codex launch config should be built");
+
+    assert!(launch_config
+        .config_overrides
+        .contains(&"features.multi_agent=false".to_owned()));
+    assert!(launch_config
+        .config_overrides
+        .contains(&"features.multi_agent_v2=false".to_owned()));
+    assert!(codex_collaboration_mode_payload(&request, &CodexLaunchConfig::default()).is_none());
+}
+
+#[test]
 fn turn_start_params_includes_client_user_message_id() {
     let mut request = ExecutionRequest::default();
     request.extra.insert(
@@ -2637,6 +3547,58 @@ fn thread_start_uses_paginated_history_mode() {
     let params = thread_start_params(&ExecutionRequest::default(), &CodexLaunchConfig::default());
 
     assert_eq!(params["historyMode"], "paginated");
+}
+
+#[test]
+fn stdio_mcp_environment_is_private_per_service_in_start_and_resume_rpc() {
+    let request = ExecutionRequest {
+        bot: json!([{"shell_type":"Codex", "mcp_servers": {
+            "first": {"command":"tool-one", "env":{"TOKEN":"first-secret", "OPENAI_API_KEY":"key-one", "PATH":"/one/bin"}},
+            "second": {"command":"tool-two", "env":{"TOKEN":"second-secret", "OPENAI_API_KEY":"key-two", "PATH":"/two/bin"}}
+        }}]),
+        ..Default::default()
+    };
+    let mut launch = CodexLaunchConfig::default();
+    let (overrides, environment) =
+        runtime_capabilities::request_mcp_config_overrides(&request, &mut launch.thread_config)
+            .unwrap();
+    launch.config_overrides.extend(overrides);
+    launch.env.extend(environment);
+    for name in ["TOKEN", "OPENAI_API_KEY", "PATH"] {
+        assert!(!launch.env.contains_key(name));
+    }
+    let argv = launch.config_overrides.join("\n");
+    for value in [
+        "first-secret",
+        "second-secret",
+        "key-one",
+        "key-two",
+        "/one/bin",
+        "/two/bin",
+    ] {
+        assert!(!argv.contains(value));
+    }
+    for params in [
+        thread_start_params(&request, &launch),
+        thread_resume_params("existing-thread", &request, &launch),
+    ] {
+        assert_eq!(
+            params["config"]["mcp_servers.first.env"]["TOKEN"],
+            "first-secret"
+        );
+        assert_eq!(
+            params["config"]["mcp_servers.second.env"]["TOKEN"],
+            "second-secret"
+        );
+        assert_eq!(
+            params["config"]["mcp_servers.first.env"]["OPENAI_API_KEY"],
+            "key-one"
+        );
+        assert_eq!(
+            params["config"]["mcp_servers.second.env"]["PATH"],
+            "/two/bin"
+        );
+    }
 }
 
 #[test]
@@ -2768,6 +3730,41 @@ fn thread_id_from_response_validates_provider_and_requires_thread_id() {
     )
     .unwrap_err()
     .contains("unexpected model provider"));
+}
+
+#[test]
+fn fork_launch_config_recreates_missing_local_model_route_for_restored_thread() {
+    let _lock = crate::test_env::lock();
+    let root = unique_test_path("restored-fork-router");
+    let _wework_codex_home = EnvRestore::capture(WEGENT_CODEX_HOME_ENV);
+    let _executor_home = EnvRestore::capture("WEGENT_EXECUTOR_HOME");
+    env::set_var(WEGENT_CODEX_HOME_ENV, root.join("codex"));
+    env::set_var("WEGENT_EXECUTOR_HOME", &root);
+    let request = ExecutionRequest {
+        task_id: "restored-task".to_owned(),
+        model_config: json!({
+            "base_url": "https://example.test/v1",
+            "api_key": "restored-secret",
+            "model_id": "gpt-5.6-luna",
+            "api_format": "openai-responses",
+        }),
+        ..ExecutionRequest::default()
+    };
+
+    let launch_config = build_codex_launch_config_for_fork(&request, "restored-thread")
+        .expect("restored thread should recreate a missing local route");
+
+    assert_eq!(
+        launch_config.model_provider.as_deref(),
+        Some(codex_model_catalog::PROVIDER_ID)
+    );
+    let registration = launch_config
+        .local_proxy_registration
+        .as_ref()
+        .expect("restored fork should have an independent route");
+    local_model_proxy::bind_fork_thread(&registration.0, "restored-fork-thread")
+        .expect("the new thread should own the route");
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -3173,6 +4170,15 @@ fn codex_thread_launch_enables_user_input_in_default_mode() {
             params["config"]["features.default_mode_request_user_input"],
             true
         );
+        assert_eq!(
+            params["config"]["shell_environment_policy.exclude"],
+            json!([
+                "WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION",
+                "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION",
+                "WEWORK_COMPUTER_USE_BRIDGE_URL",
+                "WEWORK_COMPUTER_USE_BRIDGE_TOKEN",
+            ])
+        );
     }
 }
 
@@ -3243,6 +4249,72 @@ fn codex_model_provider_validation_accepts_requested_provider() {
     });
 
     validate_codex_model_provider("thread/resume", &response, Some("openai")).unwrap();
+}
+
+#[test]
+fn turn_input_matches_shared_prompt_reference_cases() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../packages/chat-core/test-fixtures/prompt-mentions.json"
+    )))
+    .unwrap();
+    for case in cases {
+        let reference = case["reference"].as_str().unwrap();
+        let input = turn_input(&json!(reference));
+        if case["kind"].is_null() {
+            assert_eq!(input, vec![text_input(reference.to_owned())], "{reference}");
+            continue;
+        }
+        let expected = if case["kind"] == "skill" {
+            skill_input(
+                case["name"].as_str().unwrap(),
+                case["href"].as_str().unwrap(),
+            )
+        } else {
+            mention_input(
+                case["name"].as_str().unwrap(),
+                case["href"].as_str().unwrap(),
+            )
+        };
+        assert_eq!(input.len(), 2, "{reference}");
+        assert_eq!(input[1], expected, "{reference}");
+    }
+}
+
+#[test]
+fn turn_input_preserves_collaboration_references_as_text() {
+    for scheme in [
+        "wework-member",
+        "wework-agent",
+        "wework-group",
+        "wework-issue",
+    ] {
+        let reference = format!("[$test]({scheme}://test)");
+        assert_eq!(turn_input(&json!(reference)), vec![text_input(reference)]);
+    }
+}
+
+#[test]
+fn turn_input_expands_home_relative_skill_mentions_and_deduplicates_absolute_paths() {
+    let _lock = crate::test_env::lock();
+    let path = crate::local::command::configured_home_dir()
+        .expect("test user has a home directory")
+        .join(".agents")
+        .join("skills")
+        .join("test-skill")
+        .join("SKILL.md");
+    let input = turn_input(&Value::String(format!(
+        "[$test-skill](~/.agents/skills/test-skill/SKILL.md) then [$test-skill]({})",
+        path.display()
+    )));
+
+    assert_eq!(
+        input,
+        vec![
+            json!({"type": "text", "text": "$test-skill then $test-skill", "text_elements": []}),
+            json!({"type": "skill", "name": "test-skill", "path": path.to_string_lossy()}),
+        ]
+    );
 }
 
 #[test]
@@ -3337,18 +4409,55 @@ fn turn_input_expands_app_and_plugin_markdown_mentions_for_app_server() {
 }
 
 #[test]
+fn github_cli_input_does_not_activate_official_connector_or_plugin_skill() {
+    for marketplace in ["openai-bundled", "openai-curated-remote"] {
+        let input = turn_input(&json!(format!(
+            "[$GitHub](plugin://github@{marketplace}) list repositories"
+        )));
+        assert_eq!(
+            input,
+            vec![text_input("GitHub (gh) list repositories".to_owned())]
+        );
+    }
+    assert_eq!(
+        turn_input(&json!([{"type":"mention", "name":"GitHub", "path":"app://github"}])),
+        vec![text_input("GitHub (gh)".to_owned())]
+    );
+    assert_eq!(
+        turn_input(&json!(
+            "[$GitHub](app://connector_account_specific_id) list repositories"
+        )),
+        vec![text_input("GitHub (gh) list repositories".to_owned())]
+    );
+    assert_eq!(
+        turn_input(
+            &json!([{"type":"mention", "name":"GitHub", "path":"app://connector_account_specific_id"}])
+        ),
+        vec![text_input("GitHub (gh)".to_owned())]
+    );
+    let instructions = codex_thread_developer_instructions("user settings", "task settings");
+    assert!(instructions.contains(github_cli::INSTRUCTIONS));
+    assert!(instructions.contains("connectorSlug=wework-github-cli"));
+}
+
+#[test]
 fn turn_input_binds_managed_plugin_mentions_to_the_plugin_entry_skill() {
     let root = unique_test_path("managed-plugin-skill-input");
     let codex_home = root.join("codex");
-    let manifest_path = root.join("capabilities/manifest.json");
-    let plugin_root = codex_home.join("plugins/cache/wegent/dingtalk/0.2.0");
-    let skill_path = plugin_root.join("skills/dws/SKILL.md");
+    let manifest_path = root.join("capabilities").join("manifest.json");
+    let plugin_root = codex_home
+        .join("plugins")
+        .join("cache")
+        .join("wegent")
+        .join("dingtalk")
+        .join("0.2.0");
+    let skill_path = plugin_root.join("skills").join("dws").join("SKILL.md");
     fs::create_dir_all(skill_path.parent().expect("skill parent should exist"))
         .expect("skill directory should be created");
     fs::create_dir_all(plugin_root.join(".codex-plugin"))
         .expect("plugin manifest directory should be created");
     fs::write(
-        plugin_root.join(".codex-plugin/plugin.json"),
+        plugin_root.join(".codex-plugin").join("plugin.json"),
         r#"{"name":"dingtalk","version":"0.2.0","skills":"./skills/"}"#,
     )
     .expect("plugin manifest should be written");
@@ -3462,6 +4571,15 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
             },
         ])
     );
+    let skills_override = launch_config
+        .config_overrides
+        .iter()
+        .find(|value| value.starts_with("skills.config="))
+        .expect("skills config override should be present");
+    assert_eq!(
+        skills_override,
+        "skills.config=[{enabled=false,name=\"browser:control-in-app-browser\"},{enabled=false,name=\"chrome:control-chrome\"}]"
+    );
     assert_eq!(config["features.non_prefixed_mcp_tool_names"], true);
     assert!(!config.contains_key("features.code_mode.direct_only_tool_namespaces"));
     assert_eq!(
@@ -3469,7 +4587,11 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         "http://127.0.0.1:2/mcp"
     );
     assert_eq!(
-        config["mcp_servers.wework_browser.http_headers.Authorization"],
+        config["mcp_servers.wework_browser.env_http_headers.Authorization"],
+        "WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION"
+    );
+    assert_eq!(
+        launch_config.env["WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION"],
         "Bearer test-browser-mcp-instance-token"
     );
     assert!(!config.contains_key("mcp_servers.wework_browser.command"));
@@ -3484,6 +4606,9 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         config["mcp_servers.wework_browser.http_headers.X-Wework-Browser-Label"],
         "workspace-browser-task-123"
     );
+    assert!(!launch_config
+        .env
+        .contains_key("WEGENT_CODEX_BROWSER_MCP_LABEL"));
 
     if let Some(value) = old_url {
         env::set_var("WEWORK_EMBEDDED_BROWSER_BRIDGE_URL", value);
@@ -3576,11 +4701,18 @@ fn codex_launch_config_includes_computer_use_mcp_server() {
         "writes"
     );
     assert_eq!(
-        config["mcp_servers.wework_computer.env.WEWORK_COMPUTER_USE_BRIDGE_URL"],
+        config["mcp_servers.wework_computer.env_vars"],
+        json!([
+            "WEWORK_COMPUTER_USE_BRIDGE_URL",
+            "WEWORK_COMPUTER_USE_BRIDGE_TOKEN"
+        ])
+    );
+    assert_eq!(
+        launch_config.env["WEWORK_COMPUTER_USE_BRIDGE_URL"],
         "http://127.0.0.1:43128"
     );
     assert_eq!(
-        config["mcp_servers.wework_computer.env.WEWORK_COMPUTER_USE_BRIDGE_TOKEN"],
+        launch_config.env["WEWORK_COMPUTER_USE_BRIDGE_TOKEN"],
         "computer-use-test-token"
     );
 
@@ -3589,6 +4721,8 @@ fn codex_launch_config_includes_computer_use_mcp_server() {
 
 #[test]
 fn codex_thread_binds_project_space_through_context_grant() {
+    let _environment = environment::LaunchEnvironment::new();
+    let endpoint = crate::task_runtime::mcp_http::space_mcp_http_endpoint().unwrap();
     let mut request = ExecutionRequest {
         task_id: "runtime-task-1".to_owned(),
         backend_url: Some("https://wework.example.com".to_owned()),
@@ -3611,13 +4745,14 @@ fn codex_thread_binds_project_space_through_context_grant() {
 
     assert!(request.mcp_servers.is_empty());
     assert_eq!(config["mcp_servers.wework_space.enabled"], true);
+    assert_eq!(config["mcp_servers.wework_space.url"], endpoint.url);
     assert_eq!(
-        config["mcp_servers.wework_space.url"],
-        "http://127.0.0.1:1/mcp"
+        config["mcp_servers.wework_space.env_http_headers.Authorization"],
+        "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION"
     );
     assert_eq!(
-        config["mcp_servers.wework_space.http_headers.Authorization"],
-        "Bearer test-space-mcp-instance-token"
+        launch_config.env["WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION"],
+        format!("Bearer {}", endpoint.token)
     );
     assert!(!config.contains_key("mcp_servers.wework_space.command"));
     assert!(!config.contains_key("mcp_servers.wework_space.args"));
@@ -3627,27 +4762,41 @@ fn codex_thread_binds_project_space_through_context_grant() {
         config["mcp_servers.wework_space.default_tools_approval_mode"],
         "approve"
     );
-    assert_eq!(
-        config["mcp_servers.wework_space.http_headers.X-Wework-Space-Backend-Url"],
-        "https://wework.example.com"
+    assert!(
+        !config["mcp_servers.wework_space.http_headers.X-Wework-Mcp-Context"]
+            .as_str()
+            .unwrap()
+            .is_empty()
     );
-    assert_eq!(
-        config["mcp_servers.wework_space.http_headers.X-Wework-Space-Backend-Token"],
-        "runtime-token"
-    );
-    let encoded = config["mcp_servers.wework_space.http_headers.X-Wework-Space-Context-Grant"]
-        .as_str()
-        .expect("encoded context grant");
-    let decoded = STANDARD.decode(encoded).expect("base64 context grant");
-    let grant: Value = serde_json::from_slice(&decoded).expect("JSON context grant");
-    assert_eq!(grant["task_id"], "runtime-task-1");
-    assert_eq!(grant["space_id"], "space-1");
-    assert_eq!(grant["item_id"], "issue-1");
+    let mcp_config = config
+        .iter()
+        .filter(|(key, _)| key.starts_with("mcp_servers.wework_space."))
+        .collect::<BTreeMap<_, _>>();
+    let serialized = serde_json::to_string(&mcp_config).expect("serialized MCP config");
+    assert!(!serialized.contains("https://wework.example.com"));
+    assert!(!serialized.contains("runtime-token"));
+    assert!(!serialized.contains("runtime-task-1"));
+    assert!(!serialized.contains("space-1"));
+    assert!(!serialized.contains("issue-1"));
 }
 
 #[test]
-fn codex_thread_enables_unbound_project_space_for_generic_tasks() {
-    let request = ExecutionRequest::default();
+fn codex_thread_exposes_project_space_to_issue_automation_executor() {
+    let _environment = environment::LaunchEnvironment::new();
+    let endpoint = crate::task_runtime::mcp_http::space_mcp_http_endpoint().unwrap();
+    let mut request = ExecutionRequest {
+        task_id: "runtime-executor-1".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    request.extra.insert(
+        "origin".to_owned(),
+        json!({
+            "type": "project_automation",
+            "cloudProjectId": "space-1",
+            "loopItemId": "issue-1",
+            "run_id": "run-1",
+        }),
+    );
 
     let launch_config =
         build_codex_launch_config(&request).expect("Codex launch config should be built");
@@ -3655,19 +4804,76 @@ fn codex_thread_enables_unbound_project_space_for_generic_tasks() {
     let config = params["config"].as_object().expect("thread config");
 
     assert_eq!(config["mcp_servers.wework_space.enabled"], true);
-    assert_eq!(
-        config["mcp_servers.wework_space.url"],
-        "http://127.0.0.1:1/mcp"
-    );
-    assert_eq!(
-        config["mcp_servers.wework_space.http_headers.Authorization"],
-        "Bearer test-space-mcp-instance-token"
-    );
+    assert_eq!(config["mcp_servers.wework_space.url"], endpoint.url);
+}
+
+#[test]
+fn codex_thread_omits_unbound_project_space_for_generic_tasks() {
+    let _environment = environment::LaunchEnvironment::new();
+    let endpoint = crate::task_runtime::mcp_http::space_mcp_http_endpoint().unwrap();
+    let request = ExecutionRequest::default();
+
+    let launch_config =
+        build_codex_launch_config(&request).expect("Codex launch config should be built");
+    let params = thread_start_params(&request, &launch_config);
+    let config = params["config"].as_object().expect("thread config");
+
+    assert!(!config.contains_key("mcp_servers.wework_space.enabled"));
+    assert!(!config.contains_key("mcp_servers.wework_space.url"));
     assert!(!config.contains_key("mcp_servers.wework_space.command"));
     assert!(!config.contains_key("mcp_servers.wework_space.args"));
-    assert!(
-        !config.contains_key("mcp_servers.wework_space.http_headers.X-Wework-Space-Context-Grant")
+    assert!(launch_config
+        .env
+        .keys()
+        .all(|name| !name.starts_with("WEGENT_CODEX_SPACE_MCP_HEADER_")));
+    assert_eq!(
+        launch_config.env["WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION"],
+        format!("Bearer {}", endpoint.token)
     );
+}
+
+#[test]
+fn codex_thread_exposes_notifications_without_project_context() {
+    let _environment = environment::LaunchEnvironment::new();
+    let endpoint = crate::task_runtime::mcp_http::space_mcp_http_endpoint().unwrap();
+    let request = ExecutionRequest {
+        task_id: "runtime-task-notification".to_owned(),
+        backend_url: Some("https://wework.example.com".to_owned()),
+        auth_token: Some("runtime-token".to_owned()),
+        ..ExecutionRequest::default()
+    };
+
+    let launch_config =
+        build_codex_launch_config(&request).expect("Codex launch config should be built");
+    let params = thread_start_params(&request, &launch_config);
+    let config = params["config"].as_object().expect("thread config");
+
+    assert!(!config.contains_key("mcp_servers.wework_space.enabled"));
+    assert_eq!(config["mcp_servers.wework_notifications.enabled"], true);
+    assert_eq!(
+        config["mcp_servers.wework_notifications.url"],
+        format!(
+            "{}/notifications/mcp",
+            endpoint.url.trim_end_matches("/mcp")
+        )
+    );
+    assert!(
+        !config["mcp_servers.wework_notifications.http_headers.X-Wework-Mcp-Context"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        config["mcp_servers.wework_notifications.env_http_headers.Authorization"],
+        "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION"
+    );
+    let mcp_config = config
+        .iter()
+        .filter(|(key, _)| key.starts_with("mcp_servers.wework_notifications."))
+        .collect::<BTreeMap<_, _>>();
+    let serialized = serde_json::to_string(&mcp_config).expect("serialized MCP config");
+    assert!(!serialized.contains("https://wework.example.com"));
+    assert!(!serialized.contains("runtime-token"));
 }
 
 #[test]
@@ -3770,6 +4976,37 @@ fn thread_goal_set_params_maps_initial_goal() {
 }
 
 #[test]
+fn latest_in_progress_turn_id_uses_the_newest_running_turn() {
+    let response = json!({
+        "thread": {
+            "turns": [
+                {"id": "turn-complete", "status": "completed"},
+                {"id": "turn-running", "status": "inProgress"}
+            ]
+        }
+    });
+
+    assert_eq!(
+        latest_in_progress_turn_id(&response).as_deref(),
+        Some("turn-running")
+    );
+}
+
+#[test]
+fn latest_in_progress_turn_id_ignores_settled_turns() {
+    let response = json!({
+        "thread": {
+            "turns": [
+                {"id": "turn-complete", "status": "completed"},
+                {"id": "turn-failed", "status": "failed"}
+            ]
+        }
+    });
+
+    assert!(latest_in_progress_turn_id(&response).is_none());
+}
+
+#[test]
 fn thread_goal_set_params_rejects_empty_objective() {
     let error = thread_goal_set_params("thread-1", &json!({"objective": "   "}))
         .expect_err("empty objective should be rejected");
@@ -3803,6 +5040,58 @@ fn completed_goal_does_not_require_authoritative_reconciliation() {
     state.set_goal_status("complete");
 
     assert!(!state.goal_is_active());
+}
+
+#[test]
+fn codex_run_state_finishes_failed_turn_timing_without_turn_completed() {
+    let mut state = CodexRunState::default();
+    assert!(state
+        .handle_message(&json!({
+            "method": "turn/started",
+            "params": {
+                "turn": {
+                    "startedAt": 1
+                }
+            }
+        }))
+        .is_none());
+
+    let outcome = state
+        .handle_message(&json!({
+            "method": "error",
+            "params": {
+                "message": "upstream failed",
+                "willRetry": false
+            }
+        }))
+        .expect("terminal error should fail the turn");
+    assert_eq!(
+        outcome,
+        ExecutionOutcome::Failed {
+            message: "upstream failed".to_owned()
+        }
+    );
+
+    state.finish_turn_timing(3_500);
+
+    assert_eq!(state.turn_timing(), (Some(1_000), Some(3_500), Some(2_500)));
+
+    assert!(state
+        .handle_message(&json!({
+            "method": "turn/completed",
+            "params": {
+                "turn": {
+                    "status": "failed",
+                    "startedAt": 1,
+                    "completedAt": 4,
+                    "durationMs": 3_000
+                }
+            }
+        }))
+        .is_some());
+    state.finish_turn_timing(9_000);
+
+    assert_eq!(state.turn_timing(), (Some(1_000), Some(4_000), Some(3_000)));
 }
 
 #[test]
@@ -4035,4 +5324,31 @@ fn codex_run_state_ignores_cross_thread_turn_completion() {
             content: "root".to_owned()
         }
     );
+}
+
+#[tokio::test]
+async fn named_home_action_protects_only_its_request_scoped_process() {
+    let _environment = environment::LaunchEnvironment::new();
+    let client = CodexAppServerClient::new("codex-named-thread-action-test");
+    let request: ExecutionRequest = serde_json::from_value(json!({
+        "user_name": "synthetic", "team_namespace": "default",
+        "team_name": "compact-agent", "team_id": 12,
+        "bot": [{"id": 31, "shell_type": "Codex"}]
+    }))
+    .unwrap();
+    let scoped = client.for_request(&request).unwrap();
+    scoped
+        .run_thread_action("compact-thread", async {
+            assert_eq!(
+                client
+                    .for_request(&request)
+                    .unwrap()
+                    .restart_if_idle()
+                    .await,
+                Err((1, 0))
+            );
+            assert_eq!(client.restart_if_idle().await, Ok(()));
+        })
+        .await;
+    assert_eq!(scoped.restart_if_idle().await, Ok(()));
 }

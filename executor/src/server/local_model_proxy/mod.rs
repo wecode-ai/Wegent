@@ -14,6 +14,9 @@ mod chat;
 mod fork;
 mod harness_protocol;
 mod history;
+mod image_budget;
+mod passthrough_stream;
+mod request_policy;
 mod vision;
 
 use std::{
@@ -39,6 +42,7 @@ use crate::logging::log_executor_event;
 
 use super::{codex_responses_proxy_transform, HttpError};
 use fork::{codex_forked_from_thread_id, prepare_fork_request};
+pub(crate) use request_policy::CodexRequestMode;
 
 pub(crate) const API_KEY: &str = "wework-local-router";
 pub(crate) const ROUTE: &str = "/v1/codex-router/responses";
@@ -105,6 +109,8 @@ pub(crate) struct LocalModelProxyUpstream {
     pub convert_custom_tools: bool,
     pub native_tool_search: bool,
     pub native_namespace_tools: bool,
+    #[serde(default)]
+    pub codex_request_mode: CodexRequestMode,
     pub api_key: String,
     pub default_headers: Vec<(String, String)>,
     pub proxy_url: Option<String>,
@@ -150,6 +156,7 @@ pub(crate) fn register_harness(route_scope: &str, mut upstream: LocalModelProxyU
         RegisteredUpstream {
             upstream,
             vision_sidecar: None,
+            text_only: false,
             history: Default::default(),
             thread_ids: HashSet::new(),
             last_routed_model: None,
@@ -178,14 +185,32 @@ struct ResponsesToolCapabilities {
     convert_custom_tools: bool,
     native_tool_search: bool,
     native_namespace_tools: bool,
+    function_tools_only: bool,
 }
 
 impl LocalModelProxyUpstream {
     fn responses_tool_capabilities(&self) -> ResponsesToolCapabilities {
+        if self.codex_request_mode == CodexRequestMode::Standard {
+            return ResponsesToolCapabilities {
+                convert_custom_tools: true,
+                native_tool_search: false,
+                native_namespace_tools: false,
+                function_tools_only: true,
+            };
+        }
+        if self.codex_request_mode == CodexRequestMode::Passthrough {
+            return ResponsesToolCapabilities {
+                convert_custom_tools: false,
+                native_tool_search: true,
+                native_namespace_tools: true,
+                function_tools_only: false,
+            };
+        }
         ResponsesToolCapabilities {
             convert_custom_tools: self.convert_custom_tools,
             native_tool_search: self.native_tool_search,
             native_namespace_tools: self.native_namespace_tools,
+            function_tools_only: false,
         }
     }
 }
@@ -199,27 +224,41 @@ fn canonical_upstream_api_format(api_format: &str) -> String {
     }
 }
 
-pub(crate) fn upstream_from_model_config(model_config: &Value) -> Option<LocalModelProxyUpstream> {
-    let base_url = non_empty_string(model_config, "base_url")
-        .or_else(|| non_empty_string(model_config, "baseUrl"))?;
-    let api_key = non_empty_string(model_config, "api_key")
-        .or_else(|| non_empty_string(model_config, "apiKey"))
-        .or_else(|| non_empty_string(model_config, "auth_token"))
-        .unwrap_or_default();
+/// Validate request policy before selecting a proxy or the direct-provider path.
+pub(crate) fn upstream_from_model_config(
+    model_config: &Value,
+) -> Result<Option<LocalModelProxyUpstream>, String> {
     let api_format = canonical_upstream_api_format(
         &non_empty_string(model_config, "upstream_api_format")
             .or_else(|| non_empty_string(model_config, "upstreamApiFormat"))
             .or_else(|| non_empty_string(model_config, "api_format"))
             .unwrap_or_else(|| "openai-responses".to_owned()),
     );
+    let codex_request_mode = model_config
+        .get("codex_request_mode")
+        .map(|value| serde_json::from_value::<CodexRequestMode>(value.clone()))
+        .transpose()
+        .map_err(|_| "codex_request_mode must be auto, standard or passthrough".to_owned())?
+        .unwrap_or_default();
+    codex_request_mode.validate(&api_format)?;
+    let Some(base_url) = non_empty_string(model_config, "base_url")
+        .or_else(|| non_empty_string(model_config, "baseUrl"))
+    else {
+        return Ok(None);
+    };
+    let api_key = non_empty_string(model_config, "api_key")
+        .or_else(|| non_empty_string(model_config, "apiKey"))
+        .or_else(|| non_empty_string(model_config, "auth_token"))
+        .unwrap_or_default();
     let native_by_default = api_format == "openai-responses";
-    Some(LocalModelProxyUpstream {
+    Ok(Some(LocalModelProxyUpstream {
         base_url: base_url.trim_end_matches('/').to_owned(),
         request_url: non_empty_string(model_config, "responses_url")
             .or_else(|| non_empty_string(model_config, "responsesUrl"))
             .or_else(|| non_empty_string(model_config, "request_url"))
             .or_else(|| non_empty_string(model_config, "requestUrl")),
         api_format,
+        codex_request_mode,
         convert_custom_tools: non_empty_string(model_config, "tool_profile")
             .or_else(|| non_empty_string(model_config, "toolProfile"))
             .is_some_and(|profile| profile.eq_ignore_ascii_case("function")),
@@ -245,7 +284,7 @@ pub(crate) fn upstream_from_model_config(model_config: &Value) -> Option<LocalMo
             .or_else(|| model_config.get("maxOutputTokens"))
             .and_then(Value::as_u64)
             .filter(|value| *value > 0),
-    })
+    }))
 }
 
 fn non_empty_string(value: &Value, key: &str) -> Option<String> {
@@ -285,6 +324,7 @@ pub(crate) struct VisionSidecarUpstream {
 
 #[derive(Debug, Clone)]
 struct RegisteredUpstream {
+    text_only: bool,
     upstream: LocalModelProxyUpstream,
     vision_sidecar: Option<VisionSidecarUpstream>,
     history: std::sync::Arc<history::CodexToolHistory>,
@@ -382,6 +422,7 @@ pub(crate) fn register_with_vision_sidecar(
         RegisteredUpstream {
             upstream,
             vision_sidecar,
+            text_only: false,
             history,
             thread_ids,
             last_routed_model,
@@ -417,14 +458,72 @@ pub(crate) fn mark_model_switch(token: &str) {
     }
 }
 
+pub(crate) fn set_text_only(token: &str) {
+    if let Some(route) = registry()
+        .lock()
+        .expect("model registry lock")
+        .routes
+        .get_mut(token)
+    {
+        route.text_only = true;
+    }
+}
+
+fn text_only_request(body: &[u8]) -> Result<Vec<u8>, HttpError> {
+    let mut value: Value = serde_json::from_slice(body).map_err(|error| HttpError {
+        status: StatusCode::BAD_REQUEST,
+        detail: format!("invalid text generation request: {error}"),
+    })?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("tools".to_owned(), json!([]));
+        object.insert("tool_choice".to_owned(), json!("none"));
+        object.remove("parallel_tool_calls");
+    }
+    Ok(serde_json::to_vec(&value).expect("JSON request serializes"))
+}
+
+#[cfg(test)]
+mod text_only_tests {
+    use super::*;
+
+    #[test]
+    fn text_only_request_preserves_prompt_schema_and_model_without_tools() {
+        let body = json!({
+            "model": "independent-predictor", "input": "Predict next reply",
+            "tools": [{"type": "function", "name": "exec_command"}],
+            "tool_choice": "required", "parallel_tool_calls": true,
+            "text": {"format": {"type": "json_schema"}}
+        });
+        let sanitized: Value = serde_json::from_slice(
+            &text_only_request(&serde_json::to_vec(&body).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sanitized["tools"], json!([]));
+        assert_eq!(sanitized["tool_choice"], "none");
+        assert!(sanitized.get("parallel_tool_calls").is_none());
+        assert_eq!(sanitized["input"], body["input"]);
+        assert_eq!(sanitized["model"], body["model"]);
+        assert_eq!(sanitized["text"], body["text"]);
+    }
+}
+
 pub(crate) fn bind_thread(token: &str, thread_id: &str) -> Result<(), String> {
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
+    if !registry.routes.contains_key(token) {
+        return Err("local model proxy task route is not registered".to_owned());
+    }
+    let mut reassigned_routes = 0;
+    for (registered_token, registered) in &mut registry.routes {
+        if registered_token != token && registered.thread_ids.remove(thread_id) {
+            reassigned_routes += 1;
+        }
+    }
     let registered = registry
         .routes
         .get_mut(token)
-        .ok_or_else(|| "local model proxy task route is not registered".to_owned())?;
+        .expect("validated local model proxy task route should exist");
     registered.thread_ids.insert(thread_id.to_owned());
     registered.last_used = Instant::now();
     log_executor_event(
@@ -432,8 +531,22 @@ pub(crate) fn bind_thread(token: &str, thread_id: &str) -> Result<(), String> {
         &[
             ("thread_id", thread_id.to_owned()),
             ("bound_threads", registered.thread_ids.len().to_string()),
+            ("reassigned_routes", reassigned_routes.to_string()),
         ],
     );
+    Ok(())
+}
+
+pub(crate) fn bind_fork_thread(token: &str, thread_id: &str) -> Result<(), String> {
+    bind_thread(token, thread_id)?;
+    let mut registry = registry()
+        .lock()
+        .expect("local model proxy registry should not be poisoned");
+    // Subsequent sends use the new thread ID as task ID and must reuse this route.
+    registry.tokens_by_scope.retain(|_, value| value != token);
+    registry
+        .tokens_by_scope
+        .insert(thread_id.to_owned(), token.to_owned());
     Ok(())
 }
 
@@ -533,6 +646,7 @@ pub(super) async fn handle_token_route(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, HttpError> {
+    let token = token_route_token(token, &body)?;
     handle_for_token(token, headers, body).await
 }
 
@@ -672,9 +786,24 @@ fn bound_thread_token(body: &[u8]) -> Result<String, HttpError> {
         status: StatusCode::CONFLICT,
         detail: "Codex Responses request is missing task thread metadata".to_owned(),
     })?;
-    let registry = registry()
+    let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
+    prune_registry(&mut registry);
+    bound_thread_token_in_registry(&registry, &identity)
+}
+
+/// Reports whether a Codex thread resolves to a local model route.
+#[cfg(test)]
+pub(crate) fn thread_has_bound_route(thread_id: &str) -> bool {
+    let body = serde_json::json!({"client_metadata": {"thread_id": thread_id}}).to_string();
+    bound_thread_token(body.as_bytes()).is_ok()
+}
+
+fn bound_thread_token_in_registry(
+    registry: &LocalModelProxyRegistry,
+    identity: &RequestThreadIdentity,
+) -> Result<String, HttpError> {
     let mut tokens = registry.routes.iter().filter_map(|(token, registered)| {
         let matches_thread = registered.thread_ids.contains(&identity.thread_id);
         let matches_parent = identity
@@ -696,6 +825,29 @@ fn bound_thread_token(body: &[u8]) -> Result<String, HttpError> {
     Ok(token)
 }
 
+fn token_route_token(token: String, body: &[u8]) -> Result<String, HttpError> {
+    let mut registry = registry()
+        .lock()
+        .expect("local model proxy registry should not be poisoned");
+    prune_registry(&mut registry);
+    if registry.routes.contains_key(&token) {
+        return Ok(token);
+    }
+    let identity = request_thread_identity(body).ok_or_else(|| HttpError {
+        status: StatusCode::NOT_FOUND,
+        detail: "unknown or expired local model proxy token".to_owned(),
+    })?;
+    let recovered = bound_thread_token_in_registry(&registry, &identity)?;
+    log_executor_event(
+        "local model proxy stale token recovered",
+        &[
+            ("thread_id", identity.thread_id),
+            ("active_registrations", registry.routes.len().to_string()),
+        ],
+    );
+    Ok(recovered)
+}
+
 async fn handle_for_token(
     token: String,
     headers: HeaderMap,
@@ -703,7 +855,7 @@ async fn handle_for_token(
 ) -> Result<Response, HttpError> {
     let request_started_at = Instant::now();
     let forked_from_thread_id = codex_forked_from_thread_id(&headers);
-    let (upstream, vision_sidecar, history, model_routing) = {
+    let (upstream, vision_sidecar, history, model_routing, text_only) = {
         let mut registry = registry()
             .lock()
             .expect("local model proxy registry should not be poisoned");
@@ -713,13 +865,13 @@ async fn handle_for_token(
             detail: "unknown or expired local model proxy token".to_owned(),
         })?;
         authorize_task_thread(registered, &body)?;
-        let model_routing = begin_model_request(registered, &body);
         registered.last_used = Instant::now();
         (
             registered.upstream.clone(),
             registered.vision_sidecar.clone(),
             registered.history.clone(),
-            model_routing,
+            begin_model_request(registered, &body),
+            registered.text_only,
         )
     };
     log_stale_requested_model(&upstream, &body);
@@ -727,32 +879,33 @@ async fn handle_for_token(
         .request_url
         .clone()
         .unwrap_or_else(|| format!("{}/responses", upstream.base_url.trim_end_matches('/')));
-    let request_body = match upstream.model_id.as_deref() {
-        Some(model_id) => rewrite_request_model(&body, model_id)?,
-        None => body.to_vec(),
+    let normalized_inter_agent_content = 0;
+    let request_body = if text_only {
+        text_only_request(&body)?
+    } else {
+        body.to_vec()
     };
-    let request_body =
-        prepare_model_switch_request(&upstream, request_body, model_routing.model_switched)?;
-    let conversation_id = request_thread_identity(&request_body).map(|identity| identity.thread_id);
-    let request_body = vision::replace_images_with_descriptions(
+    let request_policy::PreparedRequest {
+        body: request_body,
+        conversion,
+        expanded_browser_tools,
+        stripped_encrypted_content,
+    } = request_policy::prepare(
+        &upstream,
+        &request_body,
         vision_sidecar.as_ref(),
-        conversation_id.as_deref(),
-        &request_body,
-    )
-    .await?;
-    let (request_body, conversion, expanded_browser_tools) = prepare_request_with_history(
-        &upstream.api_format,
-        upstream.responses_tool_capabilities(),
-        upstream.max_output_tokens,
-        upstream.routing_model_id.as_deref(),
-        &request_body,
         history.as_ref(),
+        model_routing.model_switched,
+        forked_from_thread_id.is_some(),
     )
     .await?;
-    let (request_body, stripped_encrypted_content) =
-        prepare_fork_request(request_body, forked_from_thread_id.is_some())?;
+    let tool_capabilities = upstream.responses_tool_capabilities();
     let mut request_log_fields = vec![
         ("api_format", upstream.api_format.clone()),
+        (
+            "codex_request_mode",
+            upstream.codex_request_mode.label().to_owned(),
+        ),
         ("upstream", safe_url(&request_url)),
         ("auth_present", (!upstream.api_key.is_empty()).to_string()),
         (
@@ -762,19 +915,23 @@ async fn handle_for_token(
         ("body_bytes", request_body.len().to_string()),
         (
             "convert_custom_tools",
-            upstream.convert_custom_tools.to_string(),
+            tool_capabilities.convert_custom_tools.to_string(),
         ),
         (
             "native_tool_search",
-            upstream.native_tool_search.to_string(),
+            tool_capabilities.native_tool_search.to_string(),
         ),
         (
             "native_namespace_tools",
-            upstream.native_namespace_tools.to_string(),
+            tool_capabilities.native_namespace_tools.to_string(),
         ),
         (
             "expanded_browser_tools",
             expanded_browser_tools.len().to_string(),
+        ),
+        (
+            "normalized_inter_agent_content",
+            normalized_inter_agent_content.to_string(),
         ),
     ];
     request_log_fields.extend(request_tool_diagnostic_fields(&request_body));
@@ -951,9 +1108,15 @@ async fn handle_for_token(
                 history,
             )))
         }
-        None => Response::new(Body::from_stream(normalize_responses_stream(
-            response_stream,
-            expanded_browser_tools,
+        None if upstream.codex_request_mode == CodexRequestMode::Passthrough => {
+            Response::new(Body::from_stream(history::record_responses_stream(
+                passthrough_stream::guard(response_stream),
+                history,
+            )))
+        }
+        None => Response::new(Body::from_stream(history::record_responses_stream(
+            normalize_responses_stream(response_stream, expanded_browser_tools),
+            history,
         ))),
     };
     *response.status_mut() = status;
@@ -1138,6 +1301,7 @@ fn request_thread_identity(body: &[u8]) -> Option<RequestThreadIdentity> {
     let thread_id = metadata.get("thread_id")?.as_str()?.to_owned();
     let parent_thread_id = metadata
         .get("parent_thread_id")
+        .or_else(|| metadata.get("x-codex-parent-thread-id"))
         .and_then(Value::as_str)
         .map(str::to_owned)
         .or_else(|| {
@@ -1476,6 +1640,7 @@ fn prepare_request(
             convert_custom_tools,
             native_tool_search: true,
             native_namespace_tools: true,
+            function_tools_only: false,
         },
         max_output_tokens,
         None,
@@ -1496,6 +1661,7 @@ fn prepare_request_with_model_hint(
         detail: format!("Invalid Codex Responses request: {error}"),
     })?;
     normalize_responses_request_ids(&mut responses_body);
+    image_budget::limit_request_images(&mut responses_body);
 
     if api_format == "openai-responses" {
         apply_configured_max_output_tokens(&mut responses_body, max_output_tokens);
@@ -1510,6 +1676,9 @@ fn prepare_request_with_model_hint(
             detail: format!("Failed to convert local model request: {error}"),
         })?;
         responses_body = converted;
+        if tool_capabilities.function_tools_only {
+            request_policy::retain_function_tools(&mut responses_body)?;
+        }
         let conversion = (!context.is_empty()).then_some(Conversion::Responses(context));
         let expanded_browser_tools = HashSet::new();
         let body = serde_json::to_vec(&responses_body).map_err(|error| HttpError {
@@ -1651,25 +1820,10 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
 }
 
 fn proxy_client(proxy_url: Option<&str>) -> Result<reqwest::Client, HttpError> {
-    let Some(proxy_url) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) else {
-        return reqwest::Client::builder()
-            .timeout(Duration::from_secs(
-                LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
-            ))
-            .build()
-            .map_err(|error| HttpError {
-                status: StatusCode::BAD_GATEWAY,
-                detail: format!("Failed to configure local model proxy client: {error}"),
-            });
-    };
-    reqwest::Client::builder()
+    proxy_client_builder(proxy_url)?
         .timeout(Duration::from_secs(
             LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
         ))
-        .proxy(reqwest::Proxy::all(proxy_url).map_err(|error| HttpError {
-            status: StatusCode::BAD_GATEWAY,
-            detail: format!("Invalid local model proxy URL: {error}"),
-        })?)
         .build()
         .map_err(|error| HttpError {
             status: StatusCode::BAD_GATEWAY,
@@ -1689,7 +1843,10 @@ fn proxy_client_without_redirects(proxy_url: Option<&str>) -> Result<reqwest::Cl
 
 fn proxy_client_builder(proxy_url: Option<&str>) -> Result<reqwest::ClientBuilder, HttpError> {
     let Some(proxy_url) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(reqwest::Client::builder());
+        // The executor hydrates the user's login-shell environment, which may
+        // export proxy variables for unrelated tooling. Reaching the backend
+        // must depend only on the configured upstream, never on that shell.
+        return Ok(reqwest::Client::builder().no_proxy());
     };
     Ok(
         reqwest::Client::builder().proxy(reqwest::Proxy::all(proxy_url).map_err(|error| {
@@ -1720,7 +1877,7 @@ async fn send_upstream_request_with_rate_limit_retry(
         .await
         .map_err(|error| HttpError {
             status: StatusCode::BAD_GATEWAY,
-            detail: format!("Local model proxy request failed: {error}"),
+            detail: format!("Local model proxy request failed: {error:#}"),
         })?;
         if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS
             || retry_count == MAX_RATE_LIMIT_RETRIES
@@ -2167,7 +2324,7 @@ pub(super) fn finish_stream_utf8(pending_utf8: &[u8]) -> Result<(), std::io::Err
 }
 
 fn normalize_responses_event(event: &str) -> String {
-    if !event.contains("response.completed") {
+    if !event.contains("response.completed") && !event.contains("response.failed") {
         return event.to_owned();
     }
     event
@@ -2180,7 +2337,12 @@ fn normalize_responses_event(event: &str) -> String {
             let Ok(mut value) = serde_json::from_str::<Value>(data) else {
                 return line.to_owned();
             };
+            let completed = value.get("type").and_then(Value::as_str) == Some("response.completed");
             normalize_completed_usage(&mut value);
+            let overload_error_normalized = normalize_retryable_overload_error(&mut value);
+            if !completed && !overload_error_normalized {
+                return line.to_owned();
+            }
             format!(
                 "data: {}",
                 serde_json::to_string(&value).unwrap_or_else(|_| data.to_owned())
@@ -2243,6 +2405,31 @@ fn normalize_completed_usage(value: &mut Value) {
     ensure_usage_detail(usage, "output_tokens_details", "reasoning_tokens");
 }
 
+fn normalize_retryable_overload_error(value: &mut Value) -> bool {
+    if value.get("type").and_then(Value::as_str) != Some("response.failed") {
+        return false;
+    }
+    let Some(error) = value
+        .pointer_mut("/response/error")
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    let retryable = error
+        .get("code")
+        .and_then(Value::as_str)
+        .is_some_and(|code| matches!(code, "server_is_overloaded" | "slow_down"));
+    if retryable {
+        // Codex treats these codes as terminal, while other response failures
+        // use its bounded stream retry loop.
+        error.insert(
+            "code".to_owned(),
+            Value::String("server_overloaded_retryable".to_owned()),
+        );
+    }
+    retryable
+}
+
 fn ensure_usage_detail(usage: &mut Map<String, Value>, details_key: &str, field: &str) {
     match usage.get_mut(details_key) {
         Some(Value::Object(details)) => {
@@ -2273,6 +2460,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("gpt-5.6-sol".to_owned()),
             routing_model_id: None,
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
         let mut incoming_headers = HeaderMap::new();
@@ -2391,6 +2579,7 @@ mod tests {
                 "base_url": "https://example.com",
                 "upstream_api_format": configured
             }))
+            .expect("model config should be valid")
             .expect("model config should produce an upstream");
 
             assert_eq!(upstream.api_format, expected);
@@ -2519,6 +2708,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("gpt-5.6-luna".to_owned()),
             routing_model_id: Some("wework-gpt-5.6-sol".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
         let body = serde_json::to_vec(&json!({
@@ -2577,6 +2767,7 @@ mod tests {
                 proxy_url: None,
                 model_id: Some("kimi-k3".to_owned()),
                 routing_model_id: Some("wework-kimi-k3".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -2618,6 +2809,7 @@ mod tests {
                 proxy_url: None,
                 model_id: Some("kimi-k3".to_owned()),
                 routing_model_id: Some("wework-kimi-k3".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
             body,
@@ -2677,6 +2869,7 @@ mod tests {
                 proxy_url: None,
                 model_id: Some("kimi-k3".to_owned()),
                 routing_model_id: Some("wework-kimi-k3".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -2721,6 +2914,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("kimi-k3".to_owned()),
             routing_model_id: Some("wework-kimi-k3".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
         let body = serde_json::to_vec(&json!({
@@ -2756,6 +2950,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("gpt-5.6-sol".to_owned()),
             routing_model_id: Some("wework-gpt-5.6-sol".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
         let body = serde_json::to_vec(&json!({
@@ -2789,6 +2984,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("gpt-5.6-sol".to_owned()),
             routing_model_id: Some("wework-gpt-5.6-sol".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
         let body = serde_json::to_vec(&json!({
@@ -2907,6 +3103,7 @@ mod tests {
                 convert_custom_tools: false,
                 native_tool_search: false,
                 native_namespace_tools: false,
+                function_tools_only: false,
             },
             None,
             Some("wework-kimi-k3"),
@@ -3116,6 +3313,63 @@ mod tests {
     }
 
     #[test]
+    fn makes_structured_model_overload_failures_retryable() {
+        for code in ["server_is_overloaded", "slow_down"] {
+            let event = format!(
+                "event: response.failed\ndata: {}",
+                json!({
+                    "type": "response.failed",
+                    "response": {
+                        "status": "failed",
+                        "error": {
+                            "code": code,
+                            "message": "Selected model is at capacity. Please try a different model."
+                        }
+                    }
+                })
+            );
+
+            let normalized = normalize_responses_event(&event);
+            let value = responses_event_values(&normalized)
+                .into_iter()
+                .next()
+                .expect("normalized failure event");
+
+            assert_eq!(
+                value
+                    .pointer("/response/error/code")
+                    .and_then(Value::as_str),
+                Some("server_overloaded_retryable")
+            );
+            assert_eq!(
+                value
+                    .pointer("/response/error/message")
+                    .and_then(Value::as_str),
+                Some("Selected model is at capacity. Please try a different model.")
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_non_retryable_responses_failures() {
+        let event = format!(
+            "event: response.failed\ndata: {}",
+            json!({
+                "type": "response.failed",
+                "response": {
+                    "status": "failed",
+                    "error": {
+                        "code": "context_length_exceeded",
+                        "message": "Input is too long."
+                    }
+                }
+            })
+        );
+
+        assert_eq!(normalize_responses_event(&event), event);
+    }
+
+    #[test]
     fn buffers_incomplete_utf8_until_the_next_stream_chunk() {
         let mut buffer = String::new();
         let mut pending_utf8 = Vec::new();
@@ -3218,6 +3472,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("gpt-5.6-luna".to_owned()),
             routing_model_id: Some("wework-gpt-5.6-luna".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
         let token = register("stable-task-route", initial);
@@ -3241,6 +3496,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("gpt-5.6-sol".to_owned()),
             routing_model_id: Some("gpt-5.6-sol".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
         let repeated_token = register("stable-task-route", updated.clone());
@@ -3295,6 +3551,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("gpt-5.6-sol".to_owned()),
             routing_model_id: Some("gpt-5.6-sol".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
         let task_a = register("stable-random-token-task-a", upstream.clone());
@@ -3337,6 +3594,7 @@ mod tests {
                 proxy_url: None,
                 model_id: Some("gpt-5.6-luna".to_owned()),
                 routing_model_id: Some("wework-gpt-5.6-luna".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -3372,6 +3630,7 @@ mod tests {
                 proxy_url: None,
                 model_id: Some("gpt-5.6-sol".to_owned()),
                 routing_model_id: Some("gpt-5.6-sol".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -3416,6 +3675,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("upstream-sol".to_owned()),
             routing_model_id: Some("gpt-5.6-sol".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
 
@@ -3439,6 +3699,7 @@ mod tests {
             proxy_url: None,
             model_id: Some("upstream-sol".to_owned()),
             routing_model_id: Some("gpt-5.6-sol".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
 
@@ -3464,31 +3725,76 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: Some("gpt-5.6-sol".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
-        bind_thread(&token, "thread-root").expect("root thread should bind");
+        bind_thread(&token, "thread-bound-root").expect("root thread should bind");
         let mut entries = registry().lock().expect("registry lock");
         let route = entries.routes.get_mut(&token).expect("task route");
 
-        authorize_task_thread(route, br#"{"client_metadata":{"thread_id":"thread-root"}}"#)
-            .expect("bound root should be accepted");
         authorize_task_thread(
             route,
-            br#"{"client_metadata":{"thread_id":"thread-child","x-codex-turn-metadata":"{\"parent_thread_id\":\"thread-root\"}"}}"#,
+            br#"{"client_metadata":{"thread_id":"thread-bound-root"}}"#,
+        )
+        .expect("bound root should be accepted");
+        authorize_task_thread(
+            route,
+            br#"{"client_metadata":{"thread_id":"thread-bound-child","x-codex-turn-metadata":"{\"parent_thread_id\":\"thread-bound-root\"}"}}"#,
         )
         .expect("child of a bound root should be accepted");
-        assert!(route.thread_ids.contains("thread-child"));
+        assert!(route.thread_ids.contains("thread-bound-child"));
 
         let error = authorize_task_thread(
             route,
-            br#"{"client_metadata":{"thread_id":"thread-unrelated"}}"#,
+            br#"{"client_metadata":{"thread_id":"thread-bound-unrelated"}}"#,
         )
         .expect_err("unrelated thread must not use the task route");
         assert_eq!(error.status, StatusCode::CONFLICT);
 
         drop(entries);
         unregister(&token);
+    }
+
+    #[test]
+    fn fork_thread_route_is_reused_by_subsequent_sends() {
+        let token = register(
+            "temporary-fork-task-route",
+            LocalModelProxyUpstream {
+                base_url: "https://example.com".to_owned(),
+                request_url: None,
+                api_format: "openai-responses".to_owned(),
+                convert_custom_tools: false,
+                native_tool_search: false,
+                native_namespace_tools: false,
+                api_key: "secret".to_owned(),
+                default_headers: Vec::new(),
+                proxy_url: None,
+                model_id: Some("upstream-model".to_owned()),
+                routing_model_id: Some("routing-model".to_owned()),
+                codex_request_mode: Default::default(),
+                max_output_tokens: None,
+            },
+        );
+        bind_fork_thread(&token, "forked-thread").expect("forked thread should bind");
+        let entries = registry().lock().expect("registry lock");
+        assert!(!entries
+            .tokens_by_scope
+            .contains_key("temporary-fork-task-route"));
+        let route = entries.routes.get(&token).expect("forked route");
+        assert_eq!(route.upstream.api_key, "secret");
+        let upstream = route.upstream.clone();
+        drop(entries);
+
+        unregister(&token);
+        let resumed = register("forked-thread", upstream);
+        assert_eq!(resumed, token);
+        assert_eq!(
+            bound_thread_token(br#"{"client_metadata":{"thread_id":"forked-thread"}}"#)
+                .expect("forked thread should have exactly one route"),
+            token
+        );
+        unregister(&resumed);
     }
 
     #[test]
@@ -3507,6 +3813,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: Some("gpt-5.6-luna".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -3529,7 +3836,53 @@ mod tests {
     }
 
     #[test]
-    fn generic_route_rejects_unbound_and_ambiguous_codex_threads() {
+    fn token_route_recovers_a_stale_persisted_token_from_the_bound_thread() {
+        let token = register(
+            "stale-token-recovery-task-route",
+            LocalModelProxyUpstream {
+                base_url: "https://example.com".to_owned(),
+                request_url: None,
+                api_format: "openai-responses".to_owned(),
+                convert_custom_tools: false,
+                native_tool_search: false,
+                native_namespace_tools: false,
+                api_key: "secret".to_owned(),
+                default_headers: Vec::new(),
+                proxy_url: None,
+                model_id: None,
+                routing_model_id: Some("gpt-5.6-luna".to_owned()),
+                codex_request_mode: Default::default(),
+                max_output_tokens: None,
+            },
+        );
+        bind_thread(&token, "stale-token-thread").expect("root thread should bind");
+
+        assert_eq!(
+            token_route_token(
+                "task-expired-from-previous-executor".to_owned(),
+                br#"{"client_metadata":{"thread_id":"stale-token-thread"}}"#,
+            )
+            .expect("stale token should recover through the bound thread"),
+            token
+        );
+
+        unregister(&token);
+    }
+
+    #[test]
+    fn token_route_keeps_unknown_token_semantics_without_thread_metadata() {
+        let error = token_route_token(
+            "task-unknown".to_owned(),
+            br#"{"input":"request without task thread metadata"}"#,
+        )
+        .expect_err("unknown token without thread metadata must remain not found");
+
+        assert_eq!(error.status, StatusCode::NOT_FOUND);
+        assert_eq!(error.detail, "unknown or expired local model proxy token");
+    }
+
+    #[test]
+    fn generic_route_rejects_unbound_threads_and_uses_the_latest_binding() {
         let unbound_error =
             bound_thread_token(br#"{"client_metadata":{"thread_id":"generic-unbound-thread"}}"#)
                 .expect_err("unbound thread must not resolve");
@@ -3547,6 +3900,7 @@ mod tests {
             proxy_url: None,
             model_id: None,
             routing_model_id: Some("gpt-5.6-luna".to_owned()),
+            codex_request_mode: Default::default(),
             max_output_tokens: None,
         };
         let first = register("generic-ambiguous-thread-task-a", upstream.clone());
@@ -3554,10 +3908,19 @@ mod tests {
         bind_thread(&first, "generic-ambiguous-thread").expect("first route should bind");
         bind_thread(&second, "generic-ambiguous-thread").expect("second route should bind");
 
-        let ambiguous_error =
+        assert_eq!(
             bound_thread_token(br#"{"client_metadata":{"thread_id":"generic-ambiguous-thread"}}"#)
-                .expect_err("ambiguous thread must not resolve");
-        assert_eq!(ambiguous_error.status, StatusCode::CONFLICT);
+                .expect("the latest route binding should replace the stale binding"),
+            second
+        );
+        let entries = registry().lock().expect("registry lock");
+        assert!(!entries
+            .routes
+            .get(&first)
+            .expect("first route")
+            .thread_ids
+            .contains("generic-ambiguous-thread"));
+        drop(entries);
 
         unregister(&first);
         unregister(&second);
@@ -3579,10 +3942,11 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: Some("gpt-5.6-sol".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
-        bind_thread(&token, "thread-root").expect("root thread should bind");
+        bind_thread(&token, "missing-metadata-thread-root").expect("root thread should bind");
         let mut entries = registry().lock().expect("registry lock");
         let route = entries.routes.get_mut(&token).expect("task route");
 
@@ -3645,6 +4009,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -3667,6 +4032,132 @@ mod tests {
         assert!(String::from_utf8_lossy(&body).contains("tools are unsupported"));
 
         unregister(&token);
+        server.abort();
+    }
+
+    /// Mirrors the upstream Responses pairing rule: a `function_call` must be
+    /// followed by its `function_call_output` before any other item, otherwise
+    /// the upstream rejects the turn with `No tool output found for tool call ...`.
+    fn upstream_rejects_interleaved_tool_items(body: &Value) -> Option<String> {
+        let mut pending = Vec::new();
+        for item in body.get("input")?.as_array()? {
+            let item_type = item.get("type").and_then(Value::as_str).unwrap_or_default();
+            match item_type {
+                "function_call" => pending.push(
+                    item.get("call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                ),
+                "function_call_output" => {
+                    let call_id = item
+                        .get("call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    match pending.iter().position(|pending| pending == call_id) {
+                        Some(position) => {
+                            pending.remove(position);
+                        }
+                        None => return Some(format!("unsolicited tool output for {call_id}")),
+                    }
+                }
+                _ => {
+                    if let Some(call_id) = pending.first() {
+                        return Some(format!("No tool output found for tool call {call_id}."));
+                    }
+                }
+            }
+        }
+        pending
+            .first()
+            .map(|call_id| format!("No tool output found for tool call {call_id}."))
+    }
+
+    #[tokio::test]
+    async fn harness_route_keeps_tool_calls_adjacent_to_their_outputs() {
+        let (body_tx, mut body_rx) = mpsc::channel(1);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("upstream listener");
+        let address = listener.local_addr().expect("upstream address");
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route(
+                    "/responses",
+                    post(move |Json(body): Json<Value>| {
+                        let body_tx = body_tx.clone();
+                        async move {
+                            let rejection = upstream_rejects_interleaved_tool_items(&body);
+                            let _ = body_tx.send(rejection).await;
+                            Json(json!({
+                                "output": [{
+                                    "type": "message",
+                                    "content": [{"type": "output_text", "text": "ok"}]
+                                }]
+                            }))
+                        }
+                    }),
+                ),
+            )
+            .await
+            .expect("upstream server");
+        });
+        let token = register_harness(
+            "harness-tool-order-test",
+            LocalModelProxyUpstream {
+                base_url: format!("http://{address}"),
+                request_url: None,
+                api_format: "openai-responses".to_owned(),
+                convert_custom_tools: false,
+                native_tool_search: false,
+                native_namespace_tools: false,
+                api_key: "upstream-secret".to_owned(),
+                default_headers: Vec::new(),
+                proxy_url: None,
+                model_id: Some("deepseek-v4-flash".to_owned()),
+                routing_model_id: None,
+                codex_request_mode: Default::default(),
+                max_output_tokens: None,
+            },
+        );
+        let request = json!({
+            "model": "wework-selected",
+            "max_tokens": 64,
+            "system": "You are a builder.",
+            "messages": [
+                {"role": "user", "content": "build the dashboard"},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "I will start by inspecting the dataset."},
+                    {"type": "tool_use", "id": "call_00_stub00000000000000000001", "name": "read_dataset", "input": {}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "call_00_stub00000000000000000001", "content": "ok"}
+                ]}
+            ],
+            "tools": [{
+                "name": "read_dataset",
+                "description": "Read.",
+                "input_schema": {"type": "object"}
+            }]
+        });
+
+        let response = handle_harness_messages(
+            Path(token.clone()),
+            proxy_headers(&token),
+            Bytes::from(serde_json::to_vec(&request).expect("request body")),
+        )
+        .await
+        .expect("harness response");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            body_rx.recv().await.expect("captured upstream body"),
+            None,
+            "the upstream must accept the encoded tool call/output group"
+        );
+
+        unregister_harness(&token);
         server.abort();
     }
 
@@ -3721,6 +4212,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -3783,6 +4275,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -3844,6 +4337,7 @@ mod tests {
                 proxy_url: None,
                 model_id: Some("gpt-5.6-luna".to_owned()),
                 routing_model_id: Some("gpt-5.6-luna".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -3869,6 +4363,7 @@ mod tests {
                 proxy_url: None,
                 model_id: Some("gpt-5.6-sol".to_owned()),
                 routing_model_id: Some("gpt-5.6-sol".to_owned()),
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -3946,6 +4441,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -4035,6 +4531,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -4134,6 +4631,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -4349,6 +4847,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -4492,6 +4991,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -4689,6 +5189,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -4831,6 +5332,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -5077,6 +5579,7 @@ mod tests {
                 proxy_url: None,
                 model_id: None,
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );
@@ -5138,6 +5641,7 @@ mod tests {
                 proxy_url: None,
                 model_id: Some(model_id.clone()),
                 routing_model_id: None,
+                codex_request_mode: Default::default(),
                 max_output_tokens: None,
             },
         );

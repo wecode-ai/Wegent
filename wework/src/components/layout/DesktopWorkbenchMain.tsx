@@ -1,3 +1,12 @@
+import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
+import { BackgroundTerminalsSummary } from './BackgroundTerminalsSummary'
+import { conversationTerminals } from './backgroundTerminals'
+import type { BackgroundTerminal } from './backgroundTerminals'
+import {
+  isWorkspaceFileTab,
+  workspaceFileTabId,
+  type WorkspaceFileTabs,
+} from './workspace-panels/workspaceFileTabs'
 import {
   memo,
   type MouseEvent as ReactMouseEvent,
@@ -43,9 +52,13 @@ import { useTranslation } from '@/hooks/useTranslation'
 import {
   findWorkbenchDevice,
   getActiveWorkbenchDeviceId,
+  getWorkbenchDeviceNamesById,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
+  LOCAL_WORKBENCH_DEVICE_ALIAS,
+  resolveLocalWorkbenchDeviceId,
 } from '@/lib/workbench-device'
+import { isAbsoluteWorkspacePath, resolveHomeRelativeWorkspacePath } from '@/lib/workspace-paths'
 import {
   createLocalAttachmentWorkspaceTarget,
   createLocalFileWorkspaceTarget,
@@ -69,7 +82,6 @@ import type {
   WorkspaceFileOpenRequest,
   WorkspaceTarget,
 } from '@/types/workspace-files'
-import type { Team } from '@/types/api'
 import { cn } from '@/lib/utils'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import {
@@ -111,6 +123,7 @@ import {
 } from './workspace-panels/rightWorkspaceDshSidebar'
 import { WorkspacePanelActions } from './workspace-panels/WorkspacePanelActions'
 import { WorkspaceToolbarExtensions } from './workspace-panels/WorkspaceToolbarExtensions'
+import { TaskDetailScrollArea } from './TaskDetailScrollArea'
 import { DshMenuActions } from '@/features/dsh-runtime/DshMenuActions'
 import { WorkItemContextPanel } from '@/features/todo/WorkItemContextPanel'
 import { WorkItemComposerGuide } from '@/features/todo/WorkItemComposerGuide'
@@ -137,6 +150,7 @@ import {
   WorkbenchMainHeaderPortal,
   WorkbenchPaneHeaderActionsPortal,
 } from '@/components/topnav/TitlebarActionsPortal'
+import { Tooltip } from '@/components/ui/tooltip'
 import { DESKTOP_TOP_BAR_BUTTON_CLASS, DesktopTopBar } from './DesktopTopBar'
 import { DesktopWindowControls } from './DesktopWindowControls'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
@@ -174,6 +188,7 @@ import {
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { getWeworkDevInstanceInfo } from '@/lib/wework-dev-instance'
 import {
+  focusComposerAtEnd,
   requestWorkbenchComposerFocus,
   WORKBENCH_NEW_CHAT_FOCUS_EVENT,
 } from '@/lib/workbenchComposerFocus'
@@ -210,6 +225,7 @@ import { SplitWorkbenchPaneStack } from './workbenchPaneStack'
 import { getActiveWorkbenchLayout } from './workbenchSplitGroups'
 import type { WorkbenchSplitGroupsController } from './useWorkbenchSplitGroups'
 import {
+  SingleWorkbenchPane,
   useWorkbenchPaneActive,
   useWorkbenchPaneId,
   useWorkbenchPaneHeaderActionsPortalId,
@@ -230,6 +246,7 @@ import { consumeWorkbenchWorkspaceLaunch } from '@/features/workbench/workspaceL
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
 import { useWorkbenchProjectWorkControls } from './useWorkbenchProjectWorkControls'
 import { useRuntimeTaskContinueInIm } from './useRuntimeTaskContinueInIm'
+import { ConversationHeaderTitle } from './ConversationHeaderTitle'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import {
   SupervisorSuggestionCards,
@@ -247,6 +264,7 @@ import type {
   RuntimeSupervisorMode,
   RuntimeSupervisorSuggestion,
   RuntimeTaskAddress,
+  RuntimeTaskForkRequest,
 } from '@/types/api'
 import { nestWorkbenchProcessingBlocks, projectWorkbenchSubagentActivity } from '@wegent/chat-core'
 import type { SubagentBlock, WorkbenchMessage } from '@/types/workbench'
@@ -256,7 +274,6 @@ import { HarnessSessionPickerDialog } from './HarnessSessionPickerDialog'
 import { DesktopEmptyTaskLauncher } from './DesktopEmptyTaskLauncher'
 import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
 import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
-import { WorkbenchTeamSelector } from './WorkbenchTeamSelector'
 import type {
   LocalHarnessSessionRegistrationOptions,
   LocalHarnessWorkbenchSession,
@@ -305,7 +322,41 @@ const RIGHT_PANEL_HANDLE_TRANSITION_CLASS =
   'transition-[left] duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none will-change-[left]'
 const DOCKED_ENVIRONMENT_INFO_WIDTH = 320
 const MIN_CHAT_COLUMN_WIDTH_FOR_DOCKED_ENVIRONMENT_INFO = 680
-const COLLAPSED_RIGHT_TITLEBAR_ACTIONS_CLEARANCE = '5rem'
+
+function runtimeTaskForkModelOptions(
+  projectChat: ProjectChatControls
+): Pick<RuntimeTaskForkRequest, 'modelSelection'> {
+  const selectedModel = projectChat.getSelectedModel?.() ?? projectChat.selectedModel
+  const selectedModelOptions =
+    projectChat.getSelectedModelOptions?.() ?? projectChat.selectedModelOptions
+  const executionModel = selectedModelExecutionFields(selectedModel ?? null, selectedModelOptions)
+  if (!executionModel.modelId) return {}
+  return {
+    modelSelection: {
+      modelName: executionModel.modelId,
+      modelType: executionModel.modelType ?? null,
+      options: executionModel.modelOptions ?? {},
+    },
+  }
+}
+
+function hasResolvedExecutionAddress(
+  current: RuntimeTaskAddress,
+  resolved: RuntimeTaskAddress
+): boolean {
+  return (
+    current.deviceId === resolved.deviceId &&
+    current.taskId === resolved.taskId &&
+    current.runtime === resolved.runtime &&
+    current.threadId === resolved.threadId &&
+    current.workspacePath === resolved.workspacePath &&
+    current.workspaceKind === resolved.workspaceKind &&
+    current.worktreeId === resolved.worktreeId &&
+    JSON.stringify(current.runtimeHandle?.modelSelection ?? null) ===
+      JSON.stringify(resolved.runtimeHandle?.modelSelection ?? null)
+  )
+}
+
 const MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS = 'pl-2'
 const CONVERSATION_COMPOSER_FOCUS_EXCLUSION_SELECTOR = [
   'a',
@@ -354,10 +405,6 @@ interface SelectedAssistantPlan {
   fallbackContent: string
 }
 
-interface SelectedSubagentPanel {
-  conversationId: string | null
-}
-
 interface SubagentTranscriptState {
   loading: boolean
   messages: WorkbenchMessage[]
@@ -365,6 +412,7 @@ interface SubagentTranscriptState {
 }
 
 interface WorkbenchPaneWorkspaceState {
+  fileTabs?: WorkspaceFileTabs
   rightPanelOpen: boolean
   rightPanelExpanded: boolean
   rightPanelView: RightWorkspacePanelView
@@ -417,16 +465,16 @@ function findSelectedAssistantPlanContent(
 
 function findSelectedSubagentConversation(
   messages: WorkbenchMessage[],
-  selection: SelectedSubagentPanel | null
+  conversationId: string | null
 ): SubagentBlock | null {
-  if (!selection?.conversationId) return null
+  if (!conversationId) return null
 
   const getConversationId = (block: SubagentBlock) =>
     block.agentThreadId ?? block.agentId ?? block.id
   const findInBlocks = (blocks: SubagentBlock['children']): SubagentBlock | null => {
     for (const block of blocks ?? []) {
       if (block.type !== 'subagent') continue
-      if (getConversationId(block) === selection.conversationId) return block
+      if (getConversationId(block) === conversationId) return block
       const nested = findInBlocks(block.children)
       if (nested) return nested
     }
@@ -489,6 +537,7 @@ function rightPanelTabType(
   tab: RightWorkspacePanelTab
 ): 'review' | 'terminal' | 'browser' | 'chat' | 'files' | 'desktop' | 'other' {
   if (tab.startsWith('chat:')) return 'chat'
+  if (isWorkspaceFileTab(tab)) return 'files'
   if (isRightWorkspaceBrowserTab(tab)) return 'browser'
   if (isRightWorkspaceHarnessTab(tab) || isRightWorkspaceTerminalTab(tab)) return 'terminal'
   if (tab === 'review' || tab === 'files') return tab
@@ -610,13 +659,13 @@ function createInitialBrowserWorkspaceState({
 
 interface DesktopWorkbenchMainProps {
   activePane: WorkbenchPaneIdentity
-  splitGroups: WorkbenchSplitGroupsController
+  splitGroups?: WorkbenchSplitGroupsController
   localHarnessSessions?: LocalHarnessWorkbenchSession[]
   activeLocalHarnessSessionId?: string | null
   visible?: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
-  showComposerProjectMenuAction?: boolean
+  presentation?: 'workbench' | 'popout'
   onSidebarCollapsedChange: (collapsed: boolean) => void
   onLocalHarnessSessionStarted?: (
     session: LocalHarnessWorkbenchSession,
@@ -681,7 +730,8 @@ export function DesktopWorkbenchMain(props: DesktopWorkbenchMainProps) {
   const appearance = appearanceContext?.appearance ?? defaultAppearance
   const background = getWorkbenchBackground(appearance, appearanceContext?.resolvedMode ?? 'light')
   const isDesktop = isDesktopRuntime()
-  const splitMode = props.splitGroups.splitMode
+  const splitGroups = props.splitGroups
+  const splitMode = splitGroups?.splitMode ?? false
   const [environmentInfoVisibilityByPane, setEnvironmentInfoVisibilityByPane] = useState<
     Record<string, EnvironmentInfoVisibilityState>
   >({})
@@ -756,17 +806,26 @@ export function DesktopWorkbenchMain(props: DesktopWorkbenchMainProps) {
     [onLocalHarnessSessionClose, removeLocalHarnessSession]
   )
   const [resourceOwnersByPane, setResourceOwnersByPane] = useState<Record<string, string[]>>({})
+  const [pendingBrowserOpenRequests, setPendingBrowserOpenRequests] = useState<
+    Record<string, EmbeddedBrowserOpenRequest>
+  >({})
   const paneWorkspaceStateRef = useRef(new Map<string, WorkbenchPaneWorkspaceState>())
-  const retainedResourceKeys = useMemo(
-    () => Object.keys(resourceOwnersByPane).filter(key => resourceOwnersByPane[key].length > 0),
-    [resourceOwnersByPane]
-  )
   const runtimePaneKeys = useMemo(
     () => getRuntimeWorkbenchPaneKeys(state.runtimeWork),
     [state.runtimeWork]
   )
   const runtimePaneKeySet = useMemo(() => new Set(runtimePaneKeys), [runtimePaneKeys])
   const activePaneKey = getWorkbenchPaneKey(props.activePane)
+  const retainedResourceKeys = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...Object.keys(resourceOwnersByPane).filter(key => resourceOwnersByPane[key].length > 0),
+          ...Object.keys(pendingBrowserOpenRequests),
+        ])
+      ),
+    [pendingBrowserOpenRequests, resourceOwnersByPane]
+  )
   const setPaneResourceRetained = useCallback(
     (paneKey: string, owner: string, retained: boolean) => {
       setResourceOwnersByPane(current => {
@@ -845,11 +904,11 @@ export function DesktopWorkbenchMain(props: DesktopWorkbenchMainProps) {
       const resolvedPane = resolveRuntimeWorkbenchPane(state.runtimeWork, paneKey)
       if (resolvedPane) return resolvedPane
 
-      const activeLayout = props.splitGroups.activeLayout
+      const activeLayout = props.splitGroups?.activeLayout
       const canShowBlankStartupPane =
         state.runtimeWork !== null &&
         props.activePane.currentRuntimeTask === null &&
-        activeLayout.root.type === 'pane' &&
+        activeLayout?.root.type === 'pane' &&
         activeLayout.root.paneKey === paneKey &&
         paneKey.startsWith('runtime:') &&
         !runtimePaneKeySet.has(paneKey)
@@ -858,11 +917,52 @@ export function DesktopWorkbenchMain(props: DesktopWorkbenchMainProps) {
     [
       activePaneKey,
       props.activePane,
-      props.splitGroups.activeLayout,
+      props.splitGroups?.activeLayout,
       runtimePaneKeySet,
       state.runtimeWork,
     ]
   )
+  const resolveBrowserOpenRequestPaneKey = useCallback(
+    (request: EmbeddedBrowserOpenRequest) => {
+      const requestBaseLabel = request.baseLabel || request.label || DEFAULT_EMBEDDED_BROWSER_LABEL
+      if (requestBaseLabel === DEFAULT_EMBEDDED_BROWSER_LABEL) {
+        return props.visible === false ? null : activePaneKey
+      }
+      return (
+        Array.from(new Set([activePaneKey, ...runtimePaneKeys])).find(paneKey => {
+          const pane = resolvePane(paneKey)
+          const labelSegment = pane?.currentRuntimeTask?.taskId ?? paneKey
+          return (
+            pane !== null &&
+            requestBaseLabel ===
+              `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(labelSegment)}`
+          )
+        }) ?? null
+      )
+    },
+    [activePaneKey, props.visible, resolvePane, runtimePaneKeys]
+  )
+  useEffect(() => {
+    const listener = listenEmbeddedBrowserOpenRequests(request => {
+      const paneKey = resolveBrowserOpenRequestPaneKey(request)
+      if (!paneKey) return
+      setPendingBrowserOpenRequests(current => ({
+        ...current,
+        [paneKey]: request,
+      }))
+    })
+    return () => {
+      void listener?.then(unlisten => unlisten())
+    }
+  }, [resolveBrowserOpenRequestPaneKey])
+  const markBrowserOpenRequestHandled = useCallback((paneKey: string, requestId: string) => {
+    setPendingBrowserOpenRequests(current => {
+      if (current[paneKey]?.id !== requestId) return current
+      const next = { ...current }
+      delete next[paneKey]
+      return next
+    })
+  }, [])
   const getPaneTitle = useCallback(
     (pane: WorkbenchPaneIdentity) => {
       if (!pane.currentRuntimeTask) {
@@ -892,13 +992,15 @@ export function DesktopWorkbenchMain(props: DesktopWorkbenchMainProps) {
         workbenchVisible={props.visible ?? true}
         sidebarCollapsed={props.sidebarCollapsed}
         sidebarResizing={props.sidebarResizing ?? false}
-        showComposerProjectMenuAction={props.showComposerProjectMenuAction ?? false}
+        presentation={props.presentation ?? 'workbench'}
         workspaceSessionApi={services?.workspaceSessionApi}
         environmentInfoVisibilityByPane={environmentInfoVisibilityByPane}
         sharedWorkbenchContentWidth={splitMode ? 0 : sharedWorkbenchContentWidth}
         onSidebarCollapsedChange={props.onSidebarCollapsedChange}
         onEnvironmentInfoVisibilityChange={updateEnvironmentInfoVisibility}
         onPaneResourceRetained={setPaneResourceRetained}
+        pendingBrowserOpenRequest={pendingBrowserOpenRequests[getWorkbenchPaneKey(pane)] ?? null}
+        onBrowserOpenRequestHandled={markBrowserOpenRequestHandled}
         initialWorkspaceState={paneWorkspaceStateRef.current.get(getWorkbenchPaneKey(pane))}
         onWorkspaceStateChange={rememberPaneWorkspaceState}
         onRuntimeTaskCreated={transferPaneWorkspaceState}
@@ -918,13 +1020,15 @@ export function DesktopWorkbenchMain(props: DesktopWorkbenchMainProps) {
       environmentInfoVisibilityByPane,
       localHarnessSessions,
       props.onSidebarCollapsedChange,
-      props.showComposerProjectMenuAction,
+      props.presentation,
       props.sidebarCollapsed,
       props.sidebarResizing,
       props.visible,
+      pendingBrowserOpenRequests,
       registerLocalHarnessSession,
       rememberPaneWorkspaceState,
       removeLocalHarnessSession,
+      markBrowserOpenRequestHandled,
       setPaneResourceRetained,
       sharedWorkbenchContentWidth,
       splitMode,
@@ -933,25 +1037,10 @@ export function DesktopWorkbenchMain(props: DesktopWorkbenchMainProps) {
       updateEnvironmentInfoVisibility,
     ]
   )
-  const {
-    focusPane: focusSplitGroupPane,
-    closePane: closeSplitGroupPane,
-    splitPane: splitSplitGroupPane,
-    placeTask: placeSplitGroupTask,
-    updateSizes: updateSplitGroupSizes,
-  } = props.splitGroups
-  const focusSplitPane = useCallback(
-    (paneId: string) => getActiveWorkbenchLayout(focusSplitGroupPane(paneId)),
-    [focusSplitGroupPane]
-  )
-  const closeSplitPane = useCallback(
-    (paneId: string) => getActiveWorkbenchLayout(closeSplitGroupPane(paneId)),
-    [closeSplitGroupPane]
-  )
-  const paneStack = (
+  const paneStack = splitGroups ? (
     <SplitWorkbenchPaneStack
       activePane={props.activePane}
-      layout={props.splitGroups.activeLayout}
+      layout={splitGroups.activeLayout}
       validRuntimeKeys={runtimePaneKeys}
       retainedResourceKeys={retainedResourceKeys}
       activeTestId={props.visible === false ? null : 'desktop-workbench-main'}
@@ -959,11 +1048,17 @@ export function DesktopWorkbenchMain(props: DesktopWorkbenchMainProps) {
       resolvePane={resolvePane}
       getPaneTitle={getPaneTitle}
       onPaneFocus={focusPane}
-      onLayoutFocus={focusSplitPane}
-      onLayoutClose={closeSplitPane}
-      onLayoutSplit={splitSplitGroupPane}
-      onLayoutPlace={placeSplitGroupTask}
-      onLayoutSizesChange={updateSplitGroupSizes}
+      onLayoutFocus={splitGroups.focusPane}
+      onLayoutClose={paneId => getActiveWorkbenchLayout(splitGroups.closePane(paneId))}
+      onLayoutSplit={splitGroups.splitPane}
+      onLayoutPlace={splitGroups.placeTask}
+      onLayoutSizesChange={splitGroups.updateSizes}
+      renderPane={renderWorkbenchPane}
+    />
+  ) : (
+    <SingleWorkbenchPane
+      pane={props.activePane}
+      visible={props.visible ?? true}
       renderPane={renderWorkbenchPane}
     />
   )
@@ -982,7 +1077,7 @@ export function DesktopWorkbenchMain(props: DesktopWorkbenchMainProps) {
 
   return (
     <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-      {!splitMode ? (
+      {!splitMode && props.presentation !== 'popout' ? (
         <header
           id={WORKBENCH_MAIN_HEADER_PORTAL_ID}
           data-testid="workbench-main-header"
@@ -1002,13 +1097,15 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   workbenchVisible,
   sidebarCollapsed,
   sidebarResizing = false,
-  showComposerProjectMenuAction,
+  presentation,
   workspaceSessionApi,
   environmentInfoVisibilityByPane,
   sharedWorkbenchContentWidth,
   onSidebarCollapsedChange,
   onEnvironmentInfoVisibilityChange,
   onPaneResourceRetained,
+  pendingBrowserOpenRequest,
+  onBrowserOpenRequestHandled,
   initialWorkspaceState,
   onWorkspaceStateChange,
   onRuntimeTaskCreated,
@@ -1022,7 +1119,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   workbenchVisible: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
-  showComposerProjectMenuAction: boolean
+  presentation: 'workbench' | 'popout'
   workspaceSessionApi?: WorkspaceSessionApi
   environmentInfoVisibilityByPane: Record<string, EnvironmentInfoVisibilityState>
   sharedWorkbenchContentWidth: number
@@ -1032,6 +1129,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     patch: Partial<EnvironmentInfoVisibilityState>
   ) => void
   onPaneResourceRetained: (paneKey: string, owner: string, retained: boolean) => void
+  pendingBrowserOpenRequest: EmbeddedBrowserOpenRequest | null
+  onBrowserOpenRequestHandled: (paneKey: string, requestId: string) => void
   initialWorkspaceState?: WorkbenchPaneWorkspaceState
   onWorkspaceStateChange: (paneKey: string, state: WorkbenchPaneWorkspaceState) => void
   onRuntimeTaskCreated: (paneKey: string, address: RuntimeTaskAddress) => void
@@ -1045,6 +1144,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   onLocalHarnessSessionExit: (sessionId: string) => void
 }) {
   const paneActive = useWorkbenchPaneActive()
+  const showComposerProjectMenuAction = presentation === 'popout'
+  const alwaysShowComposerToolbar = presentation === 'popout'
   const paneVisible = useWorkbenchPaneVisible()
   const paneId = useWorkbenchPaneId()
   const paneHeaderActionsPortalId = useWorkbenchPaneHeaderActionsPortalId()
@@ -1054,6 +1155,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const environmentInfoPinned = environmentInfoVisibility.pinned
   const environmentInfoOverlayOpen = environmentInfoVisibility.overlayOpen
   const paneActiveRef = useRef(paneActive)
+  const routedBrowserOpenRequestIdRef = useRef<string | null>(null)
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
   const appPreferences = useAppPreferencesState()
   const appearanceContext = useOptionalAppearance()
@@ -1085,9 +1187,10 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const { t: tChat } = useTranslation('chat')
   const currentRuntimeTask = pane.currentRuntimeTask
   const currentProject = pane.currentProject
-  const currentRuntimeProject = state.runtimeWork?.projects.find(
+  const currentRuntimeProjectWork = state.runtimeWork?.projects.find(
     projectWork => currentProject && runtimeProjectUiId(projectWork.project) === currentProject.id
-  )?.project
+  )
+  const currentRuntimeProject = currentRuntimeProjectWork?.project
   const defaultProjectSpace = currentRuntimeProject?.defaultProjectSpace ?? null
   const paneKey = getWorkbenchPaneKey(pane)
   const paneKeyRef = useRef(paneKey)
@@ -1133,9 +1236,6 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const paneInput = paneSession.input
   const setPaneInput = paneSession.setInput
   const [newChatRuntime, setNewChatRuntime] = useState<'codex' | LocalHarnessId>('codex')
-  const [wegentTeams, setWegentTeams] = useState<Team[]>([])
-  const [selectedTeam, setSelectedTeam] = useState<Team | null>(null)
-  const [teamsLoading, setTeamsLoading] = useState(false)
   const [localHarnessModelKeys, setLocalHarnessModelKeys] = useState<
     Partial<Record<LocalHarnessId, string | null>>
   >({})
@@ -1162,38 +1262,13 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const [localHarnessDetectionFailed, setLocalHarnessDetectionFailed] = useState(false)
   const [centralHarnessStarting, setCentralHarnessStarting] = useState(false)
   const [centralHarnessError, setCentralHarnessError] = useState<string | null>(null)
+  const [fileOpenError, setFileOpenError] = useState<string | null>(null)
   const [additionalHarnessError, setAdditionalHarnessError] = useState<string | null>(null)
   const [harnessResumeLaunchError, setHarnessResumeLaunchError] = useState<{
     sessionId: string
     message: string
   } | null>(null)
   const centralHarnessRequestIdRef = useRef(0)
-  useEffect(() => {
-    if (!experimentalFeaturesEnabled) return
-
-    let cancelled = false
-    void Promise.resolve().then(async () => {
-      if (cancelled) return
-      setTeamsLoading(true)
-      try {
-        const teams = await services.teamApi.listTeams()
-        if (!cancelled) setWegentTeams(teams.filter(team => team.is_active))
-      } catch (error) {
-        console.warn('[Wework] Failed to load Wegent Teams', error)
-        if (!cancelled) setWegentTeams([])
-      } finally {
-        if (!cancelled) setTeamsLoading(false)
-      }
-    })
-
-    return () => {
-      cancelled = true
-    }
-  }, [experimentalFeaturesEnabled, services.teamApi])
-  const selectWegentTeam = useCallback((team: Team | null) => {
-    setCentralHarnessError(null)
-    setSelectedTeam(team)
-  }, [])
   useEffect(() => {
     if (!experimentalFeaturesEnabled || !isLocalHarnessAvailable()) return
 
@@ -1242,7 +1317,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           runtimeHandle: runtimeTaskSummary.runtimeHandle ?? currentRuntimeTask.runtimeHandle,
         }
       : currentRuntimeTask
-  const currentProjectSpaceRuntimeTask = runtimeTaskSummary ? currentRuntimeTask : null
+  const currentProjectSpaceRuntimeTask = currentRuntimeTask
   const runtimeTaskTitle = truncateRuntimeTaskTitle(runtimeTaskSummary?.title)
   const runtimeTaskDescription =
     paneSession.messages.find(message => message.role === 'user')?.content ?? ''
@@ -1252,8 +1327,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     associateRuntimeTaskWithExistingItem,
     associateRuntimeTaskWithNewItem,
     boundCloudItem,
-    boundCloudItemStatusOverride,
     boundCloudProject,
+    boundRuntimeTaskAddress,
     boundProjectSpaceApi,
     clearCloudActionNotice,
     clearPendingProjectContext,
@@ -1282,16 +1357,24 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     defaultProjectSpace,
     paneKey,
     runtimeTaskDescription,
-    runtimeTaskExecutionKnown: paneSession.status.taskExecution.known,
-    runtimeTaskExecutionStatus: paneSession.status.taskExecution.status,
-    runtimeTaskRunning: paneSession.status.taskExecution.running,
     runtimeTaskTitle,
     services,
     userId: state.user?.id,
   })
+  useEffect(() => {
+    if (
+      !currentRuntimeTask ||
+      !boundRuntimeTaskAddress ||
+      hasResolvedExecutionAddress(currentRuntimeTask, boundRuntimeTaskAddress)
+    ) {
+      return
+    }
+    void openRuntimeTask(boundRuntimeTaskAddress)
+  }, [boundRuntimeTaskAddress, currentRuntimeTask, openRuntimeTask])
   const workItemContextAvailable = Boolean(
     currentProjectSpaceRuntimeTask && boundCloudProject && boundCloudItem && boundProjectSpaceApi
   )
+  const issueExecutionReadOnly = Boolean(currentProjectSpaceRuntimeTask?.issueExecution)
   const supervisor = runtimeTaskSummary?.supervisor ?? null
   const defaultEmbeddedBrowserLabel = currentRuntimeTask?.taskId
     ? `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(currentRuntimeTask.taskId)}`
@@ -1369,12 +1452,25 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   )
 
   const connectorAuthGate = useLocalConnectorAuthGate({
+    active: paneActive && paneVisible && workbenchVisible,
+    onError: message => paneSession.setError(message),
     messages: paneSession.messages,
     onResumeSend: async input => {
       await sendPaneInputWithContext(input)
     },
     onRetryMessage: message => paneSession.retryFailedMessage(message),
   })
+
+  const connectorAuthCard = connectorAuthGate.pending ? (
+    <ConnectorAuthCard
+      target={connectorAuthGate.pending.target}
+      title={connectorAuthGate.pending.title}
+      onSuccess={() => {
+        void connectorAuthGate.completePending()
+      }}
+      onCancel={connectorAuthGate.clearPending}
+    />
+  ) : null
 
   const submitPaneInput = useCallback(
     async (
@@ -1554,25 +1650,22 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const [selectedAssistantPlan, setSelectedAssistantPlan] = useState<SelectedAssistantPlan | null>(
     () => initialWorkspaceState?.selectedAssistantPlan ?? null
   )
-  const [selectedSubagentPanel, setSelectedSubagentPanel] = useState<SelectedSubagentPanel | null>(
-    null
-  )
+  const [selectedSubagentConversationId, setSelectedSubagentConversationId] = useState<
+    string | null
+  >(null)
   const [subagentTranscripts, setSubagentTranscripts] = useState<
     Record<string, SubagentTranscriptState>
   >({})
   const requestedSubagentTranscriptIdsRef = useRef(new Set<string>())
-  const restoreEnvironmentInfoAfterSubagentRef = useRef(false)
-  const previousSubagentPanelOpenRef = useRef(false)
+  const restoreEnvironmentInfoAfterSubagentsRef = useRef(false)
   const subagentConversations = useMemo(
     () => collectSubagentConversations(paneSession.messages),
     [paneSession.messages]
   )
   const selectedSubagentBlock = useMemo(
-    () => findSelectedSubagentConversation(paneSession.messages, selectedSubagentPanel),
-    [paneSession.messages, selectedSubagentPanel]
+    () => findSelectedSubagentConversation(paneSession.messages, selectedSubagentConversationId),
+    [paneSession.messages, selectedSubagentConversationId]
   )
-  const subagentPanelOpen = selectedSubagentPanel !== null
-  const selectedSubagentConversationId = selectedSubagentPanel?.conversationId ?? null
   const selectedSubagentTranscript = selectedSubagentConversationId
     ? subagentTranscripts[selectedSubagentConversationId]
     : undefined
@@ -1658,6 +1751,9 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const [selectedWorkspaceFile, setSelectedWorkspaceFile] = useState(
     () => initialWorkspaceState?.selectedWorkspaceFile ?? null
   )
+  const [fileTabs, setFileTabs] = useState<WorkspaceFileTabs>(
+    () => initialWorkspaceState?.fileTabs ?? {}
+  )
   const [reviewState, setReviewState] = useState<DesktopReviewState>(
     () =>
       initialWorkspaceState?.reviewState ?? {
@@ -1676,6 +1772,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const browserStatesRef = useRef(browserStates)
   const smartAppDevelopmentPreviewRequestsRef = useRef(new Map<RightWorkspaceBrowserTab, number>())
   const localHarnessModelApiRef = useRef(services.localHarnessModelApi)
+  const localDecisionRouterApiRef = useRef(services.localDecisionRouterApi)
   const recentBrowserPopupRequestsRef = useRef(new Map<string, number>())
   useEffect(() => {
     browserStatesRef.current = browserStates
@@ -1683,6 +1780,9 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   useEffect(() => {
     localHarnessModelApiRef.current = services.localHarnessModelApi
   }, [services.localHarnessModelApi])
+  useEffect(() => {
+    localDecisionRouterApiRef.current = services.localDecisionRouterApi
+  }, [services.localDecisionRouterApi])
   const updateBrowserState = useCallback(
     (tab: RightWorkspaceBrowserTab, update: Partial<RightWorkspaceBrowserState>) => {
       setBrowserStates(current => {
@@ -1778,6 +1878,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       reviewState,
       selectedFileWorkspaceTargetKey,
       selectedWorkspaceFile,
+      fileTabs,
       sourceBrowserLabel: defaultEmbeddedBrowserLabel,
     })
   }, [
@@ -1795,6 +1896,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     reviewState,
     selectedFileWorkspaceTargetKey,
     selectedWorkspaceFile,
+    fileTabs,
   ])
   const [conversationSelectionInsertion, setConversationSelectionInsertion] = useState<{
     id: number
@@ -1810,6 +1912,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const isDesktop = isDesktopRuntime()
   const workbenchMainRef = useRef<HTMLElement | null>(null)
   const workbenchScrollRef = useRef<HTMLDivElement | null>(null)
+  const workbenchScrollbarRef = useRef<HTMLDivElement | null>(null)
   const conversationSurfaceRef = useRef<HTMLDivElement | null>(null)
   const [measuredWorkbenchContentWidth, setMeasuredWorkbenchContentWidth] = useState(0)
   const workbenchResizeObserverRef = useRef<ResizeObserver | null>(null)
@@ -1877,21 +1980,13 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   }, [currentRuntimeTask?.taskId, paneActive, paneVisible, workbenchVisible])
   const continueInIm = useRuntimeTaskContinueInIm(currentRuntimeTask)
   const closeRightPanel = () => {
-    if (subagentPanelOpen) {
-      setSelectedSubagentPanel(null)
-      return
-    }
     setRightPanelExpanded(false)
     setRightPanelOpen(false)
   }
-  const displayedRightPanelOpen = rightPanelOpen || subagentPanelOpen
-  const displayedRightPanelExpanded = subagentPanelOpen ? false : rightPanelExpanded
+  const displayedRightPanelOpen = rightPanelOpen
+  const displayedRightPanelExpanded = rightPanelExpanded
   const compactRightPanelOpen =
-    subagentPanelOpen ||
-    (rightPanelTabs.length === 1 &&
-      rightPanelTabs[0].startsWith('chat:') &&
-      rightPanelView === rightPanelTabs[0]) ||
-    isRightWorkspaceExtensionTab(rightPanelView)
+    rightPanelView === 'subagents' || isRightWorkspaceExtensionTab(rightPanelView)
   const {
     width: rightSplitChatWidth,
     resizing: rightSplitResizing,
@@ -1938,16 +2033,10 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     ]
   )
   useEffect(() => {
-    if (
-      previousSubagentPanelOpenRef.current &&
-      !subagentPanelOpen &&
-      restoreEnvironmentInfoAfterSubagentRef.current
-    ) {
-      restoreEnvironmentInfoAfterSubagentRef.current = false
-      setEnvironmentInfoOpen(true)
-    }
-    previousSubagentPanelOpenRef.current = subagentPanelOpen
-  }, [setEnvironmentInfoOpen, subagentPanelOpen])
+    if (rightPanelOpen || !restoreEnvironmentInfoAfterSubagentsRef.current) return
+    restoreEnvironmentInfoAfterSubagentsRef.current = false
+    setEnvironmentInfoOpen(true)
+  }, [rightPanelOpen, setEnvironmentInfoOpen])
   const openSupervisorDialog = useCallback(() => {
     setSupervisorDialogTaskKey(supervisorDialogScopeKey)
     if (!environmentInfoDocked) {
@@ -1971,13 +2060,19 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     ? '100%'
     : `calc(100% - ${rightSplitChatWidth}px)`
   const rightPanelShellWidth = displayedRightPanelOpen ? rightPanelWidth : '0px'
-  const rightPanelTabBarRightOffset = '0px'
+  // Reserve each 32px control, the 4px gaps, and the 8px trailing inset.
+  const rightTitlebarActionsWidth = displayedRightPanelOpen ? '7rem' : '5rem'
   const rightPanelTabBarWidth = displayedRightPanelOpen
-    ? `calc(${rightPanelWidth} - ${rightPanelTabBarRightOffset} - ${COLLAPSED_RIGHT_TITLEBAR_ACTIONS_CLEARANCE})`
+    ? `calc(${rightPanelWidth} - ${rightTitlebarActionsWidth})`
     : '0px'
   const temporaryChatAvailable = !activeLocalHarnessSession
   const effectiveRightPanelTabs = useMemo<RightWorkspacePanelTab[]>(() => {
-    const canBrowseFiles = Boolean(workspaceProject || openFileRequest?.target)
+    const canBrowseFiles = Boolean(
+      workspaceProject ||
+      openFileRequest?.target ||
+      openFileRequest?.attachment ||
+      Object.keys(fileTabs).length
+    )
     const availableContextTabs = workItemContextAvailable
       ? rightPanelTabs
       : rightPanelTabs.filter(tab => tab !== 'work-item')
@@ -1999,6 +2094,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       : [...permittedTabs, rightPanelView]
   }, [
     openFileRequest?.target,
+    openFileRequest?.attachment,
+    fileTabs,
     rightPanelTabs,
     rightPanelView,
     temporaryChatAvailable,
@@ -2096,6 +2193,22 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           source: 'runtime' as const,
         }
       : null)
+  const conversationImageTarget = currentRuntimeConversationSource?.workspacePath
+    ? {
+        deviceId: currentRuntimeConversationSource.deviceId,
+        workspacePath: currentRuntimeConversationSource.workspacePath,
+      }
+    : composerWorkspaceTarget
+      ? { deviceId: composerWorkspaceTarget.deviceId, workspacePath: composerWorkspaceTarget.path }
+      : null
+  const conversationImageDevice = findWorkbenchDevice(devices, conversationImageTarget?.deviceId)
+  const remoteImageTarget =
+    conversationImageTarget &&
+    (!isElectronRuntime() ||
+      (conversationImageDevice?.device_type !== 'local' &&
+        conversationImageDevice?.device_type !== 'app'))
+      ? conversationImageTarget
+      : null
   const selectedFileWorkspaceTarget =
     fileWorkspaceTargets.find(
       target => `${target.deviceId}:${target.path}` === selectedFileWorkspaceTargetKey
@@ -2117,7 +2230,12 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           isDirectory: selectedWorkspaceFile.isDirectory,
         }
       : null
-  const canBrowseFiles = Boolean(workspaceProject || openFileRequest?.target)
+  const canBrowseFiles = Boolean(
+    workspaceProject ||
+    openFileRequest?.target ||
+    openFileRequest?.attachment ||
+    Object.keys(fileTabs).length
+  )
   const devWorkspacePath = getWeworkDevInstanceInfo()?.worktree?.trim() ?? ''
   const centralHarnessTargetDevice = composerWorkspaceTarget?.deviceId
     ? devices.find(device => device.device_id === composerWorkspaceTarget.deviceId)
@@ -2209,8 +2327,6 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     experimentalFeaturesEnabled && newChatRuntime !== 'codex' && selectedHarnessInstalled
       ? newChatRuntime
       : 'codex'
-  const activeTeam =
-    experimentalFeaturesEnabled && activeNewChatRuntime === 'codex' ? selectedTeam : null
   const localPluginApi = useMemo(() => createLocalCodexPluginApi(), [])
   const resolveHarnessPluginRoots = useCallback(async () => {
     const [skillsResult, installedResult] = await Promise.allSettled([
@@ -2267,7 +2383,6 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       setCentralHarnessStarting(false)
       setCentralHarnessError(null)
       setNewChatRuntime('codex')
-      setSelectedTeam(null)
     }
     window.addEventListener(WORKBENCH_NEW_CHAT_FOCUS_EVENT, resetCentralHarness)
     return () => {
@@ -2536,17 +2651,10 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       runtimeExecutablePath?: string
       runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
       modelSelection?: ModelSelectionConfig | null
-      wegentTeamId?: number
     }
   ) => {
-    if (currentRuntimeTask) {
+    if (currentRuntimeTask || activeNewChatRuntime === 'codex') {
       return submitPaneInput(value, options)
-    }
-    if (activeNewChatRuntime === 'codex') {
-      return submitPaneInput(value, {
-        ...options,
-        ...(activeTeam ? { wegentTeamId: activeTeam.id } : {}),
-      })
     }
     if (activeNewChatRuntime === 'claude_code') {
       return submitPaneInput(value, {
@@ -2974,6 +3082,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           }
         : undefined,
       onModelSelectorOpenChange: (open, closeReason) => {
+        projectChat.onModelSelectorOpenChange?.(open, closeReason)
         if (!open && closeReason !== 'selection') pendingModelRetryRef.current = null
       },
       onRefineTrialPrompt: refinePluginTrialPrompt,
@@ -3080,32 +3189,60 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const openRightPanelTab = useCallback(
     (tab: RightWorkspacePanelTab, options?: { immediateLayout?: boolean }) => {
       if (options?.immediateLayout) setRightPanelImmediateLayout(true)
-      setSelectedSubagentPanel(null)
       setRightPanelOpen(true)
       setRightPanelTabs(current => (current.includes(tab) ? current : [...current, tab]))
       setRightPanelView(tab)
     },
-    [setRightPanelOpen, setRightPanelTabs, setRightPanelView, setSelectedSubagentPanel]
+    [setRightPanelOpen, setRightPanelTabs, setRightPanelView]
   )
+  const backgroundTerminals = useMemo(
+    () => conversationTerminals(paneMessages, currentRuntimeTask?.taskId ?? paneKey),
+    [paneMessages, currentRuntimeTask?.taskId, paneKey]
+  )
+  const runningBackgroundTerminals = backgroundTerminals.filter(terminal => terminal.background)
+
+  const openBackgroundTerminal = useCallback(
+    (terminal: BackgroundTerminal) => {
+      if (environmentInfoOpen && !environmentInfoDocked) setEnvironmentInfoOpen(false)
+      openRightPanelTab(terminal.tabId)
+    },
+    [environmentInfoOpen, environmentInfoDocked, setEnvironmentInfoOpen, openRightPanelTab]
+  )
+  const stopBackgroundTerminals =
+    currentRuntimeTask && runtimeWorkApi?.cleanRuntimeBackgroundTerminals && !issueExecutionReadOnly
+      ? async () => {
+          const response = await runtimeWorkApi.cleanRuntimeBackgroundTerminals!(currentRuntimeTask)
+          if (!response.success)
+            throw new Error(response.error || 'Unable to stop background terminals')
+        }
+      : undefined
   const openSubagentConversation = useCallback(
     (block: SubagentBlock) => {
-      if (!subagentPanelOpen) {
-        restoreEnvironmentInfoAfterSubagentRef.current = environmentInfoOpen
-        if (environmentInfoOpen) setEnvironmentInfoOpen(false)
+      if (environmentInfoOpen) {
+        restoreEnvironmentInfoAfterSubagentsRef.current = true
+        setEnvironmentInfoOpen(false)
       }
-      setSelectedSubagentPanel({
-        conversationId: block.agentThreadId ?? block.agentId ?? block.id,
-      })
+      setSelectedSubagentConversationId(block.agentThreadId ?? block.agentId ?? block.id)
+      openRightPanelTab('subagents')
     },
-    [environmentInfoOpen, setEnvironmentInfoOpen, setSelectedSubagentPanel, subagentPanelOpen]
+    [
+      environmentInfoOpen,
+      openRightPanelTab,
+      setEnvironmentInfoOpen,
+      setSelectedSubagentConversationId,
+    ]
   )
   const openSubagentOverview = useCallback(() => {
-    if (!subagentPanelOpen) {
-      restoreEnvironmentInfoAfterSubagentRef.current = environmentInfoOpen
-      if (environmentInfoOpen) setEnvironmentInfoOpen(false)
-    }
-    setSelectedSubagentPanel({ conversationId: null })
-  }, [environmentInfoOpen, setEnvironmentInfoOpen, setSelectedSubagentPanel, subagentPanelOpen])
+    restoreEnvironmentInfoAfterSubagentsRef.current = true
+    if (environmentInfoOpen) setEnvironmentInfoOpen(false)
+    setSelectedSubagentConversationId(null)
+    openRightPanelTab('subagents')
+  }, [
+    environmentInfoOpen,
+    openRightPanelTab,
+    setEnvironmentInfoOpen,
+    setSelectedSubagentConversationId,
+  ])
   const rightWorkspaceExtensionSessionId = currentRuntimeConversationSource
     ? `${currentRuntimeConversationSource.deviceId}:${currentRuntimeConversationSource.taskId}`
     : paneKey
@@ -3152,7 +3289,10 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     [openRightPanelTab, t]
   )
   const currentWorkItemGuideProject =
-    boundCloudProject ?? pendingCloudProject ?? defaultProject ?? defaultWorkItemPreviewProject
+    boundCloudProject ??
+    pendingCloudProject ??
+    defaultProject ??
+    (defaultProjectSpace ? null : defaultWorkItemPreviewProject)
   const availableWorkItemProjects =
     cloudProjects.length > 0
       ? cloudProjects.filter(project => !isDefaultWorkItemProject(project))
@@ -3167,7 +3307,6 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         integrated
         project={boundCloudProject}
         item={boundCloudItem}
-        statusOverride={boundCloudItemStatusOverride}
         api={boundProjectSpaceApi}
         currentTask={currentProjectSpaceRuntimeTask}
         projects={availableWorkItemProjects}
@@ -3264,7 +3403,6 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         }
       })
       setRightPanelImmediateLayout(true)
-      setSelectedSubagentPanel(null)
       setRightPanelOpen(true)
       setRightPanelTabs(current => (current.includes(tab) ? current : [...current, tab]))
       setRightPanelView(tab)
@@ -3277,7 +3415,6 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       defaultEmbeddedBrowserLabel,
       syncActiveEmbeddedBrowserLabel,
       setRightPanelImmediateLayout,
-      setSelectedSubagentPanel,
     ]
   )
   const closeSmartAppDevelopmentPreviewBrowser = useCallback(
@@ -3334,12 +3471,14 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
               installation,
               modelOptions,
               services.localHarnessModelApi,
-              missingWebUrlMessage
+              missingWebUrlMessage,
+              services.localDecisionRouterApi
             )
           : await startHarnessAppDevelopmentRuntime({
               installation,
               modelOptions,
               localHarnessModelApi: services.localHarnessModelApi,
+              localDecisionRouterApi: services.localDecisionRouterApi,
               missingWebUrlMessage,
             })
         if (
@@ -3348,7 +3487,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         ) {
           await stopHarnessAppDevelopmentRuntime(
             installationId,
-            services.localHarnessModelApi
+            services.localHarnessModelApi,
+            services.localDecisionRouterApi
           ).catch(error => {
             console.error('Failed to stop closed Smart app development preview:', error)
           })
@@ -3407,6 +3547,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       closeSmartAppDevelopmentPreviewBrowser,
       defaultEmbeddedBrowserLabel,
       getHarnessModelOptions,
+      services.localDecisionRouterApi,
       services.localHarnessModelApi,
       t,
       updateBrowserState,
@@ -3439,7 +3580,11 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       })
       try {
         if (installation.state === 'running') {
-          await stopHarnessAppDevelopmentRuntime(installationId, services.localHarnessModelApi)
+          await stopHarnessAppDevelopmentRuntime(
+            installationId,
+            services.localHarnessModelApi,
+            services.localDecisionRouterApi
+          )
         }
         await harnessAppsApi.addPlugin(installationId, pluginSpec)
         await loadSmartAppDevelopmentPreview(tab, installationId, false)
@@ -3460,6 +3605,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     [
       closeSmartAppDevelopmentPreviewBrowser,
       loadSmartAppDevelopmentPreview,
+      services.localDecisionRouterApi,
       services.localHarnessModelApi,
       t,
       updateBrowserState,
@@ -3513,22 +3659,21 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     return () => {
       const installationIds = new Set<string>()
       Object.entries(browserStatesRef.current).forEach(([tab, browserState]) => {
-        if (!browserState) return
-        if (browserState.developmentPreview) {
-          installationIds.add(browserState.developmentPreview.installationId)
-          const browserTab = tab as RightWorkspaceBrowserTab
-          previewRequests.set(browserTab, (previewRequests.get(browserTab) ?? 0) + 1)
-        }
+        if (!browserState?.developmentPreview) return
+        installationIds.add(browserState.developmentPreview.installationId)
+        const browserTab = tab as RightWorkspaceBrowserTab
+        previewRequests.set(browserTab, (previewRequests.get(browserTab) ?? 0) + 1)
         void closeEmbeddedBrowser(browserState.label, browserState.nativeLabel ?? undefined).catch(
           error => {
-            console.error('Failed to close embedded browser during workbench disposal:', error)
+            console.error('Failed to close Smart app browser during workbench disposal:', error)
           }
         )
       })
       installationIds.forEach(installationId => {
         void stopHarnessAppDevelopmentRuntime(
           installationId,
-          localHarnessModelApiRef.current
+          localHarnessModelApiRef.current,
+          localDecisionRouterApiRef.current
         ).catch(error => {
           console.error('Failed to stop Smart app development runtime during disposal:', error)
         })
@@ -3585,7 +3730,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       installationIds.forEach(installationId => {
         void stopHarnessAppDevelopmentRuntime(
           installationId,
-          localHarnessModelApiRef.current
+          localHarnessModelApiRef.current,
+          localDecisionRouterApiRef.current
         ).catch(error => {
           console.error('Failed to stop Smart app runtime with its workspace tab:', error)
         })
@@ -3620,7 +3766,6 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   ])
   const selectRightPanelTab = useCallback(
     (tab: RightWorkspacePanelTab) => {
-      setSelectedSubagentPanel(null)
       setRightPanelOpen(true)
       setRightPanelView(tab)
       if (isRightWorkspaceBrowserTab(tab)) {
@@ -3628,7 +3773,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         if (activeBrowserLabel) syncActiveEmbeddedBrowserLabel(activeBrowserLabel)
       }
     },
-    [setRightPanelOpen, setRightPanelView, syncActiveEmbeddedBrowserLabel, setSelectedSubagentPanel]
+    [setRightPanelOpen, setRightPanelView, syncActiveEmbeddedBrowserLabel]
   )
   const openTemporaryChatTab = useCallback(
     (initialInput?: string) => {
@@ -3681,9 +3826,9 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         '[data-testid="chat-message-input"][contenteditable="true"]'
       )
       if (!composer) return
-      requestWorkbenchComposerFocus(paneSession.scopeKey)
+      focusComposerAtEnd(composer)
     },
-    [paneActive, paneSession.scopeKey, paneVisible, workbenchVisible]
+    [paneActive, paneVisible, workbenchVisible]
   )
   useEffect(() => {
     if (!hasConversation || !paneActive || !paneVisible || !workbenchVisible) return
@@ -3713,7 +3858,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     return () => window.removeEventListener('keydown', focusComposerForPasteShortcut)
   }, [hasConversation, paneActive, paneVisible, workbenchVisible])
   const routeEmbeddedBrowserOpenRequest = useCallback(
-    (request: EmbeddedBrowserOpenRequest) => {
+    (request: EmbeddedBrowserOpenRequest, assignedToPane = false) => {
       const states = browserStatesRef.current
       const targetByLabel = findBrowserTabByPopupParent(
         states,
@@ -3721,8 +3866,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       )
       const requestBaseLabel = request.baseLabel || request.label || DEFAULT_EMBEDDED_BROWSER_LABEL
       const baseLabelMatchesPane =
-        requestBaseLabel === DEFAULT_EMBEDDED_BROWSER_LABEL ||
         requestBaseLabel === defaultEmbeddedBrowserLabel ||
+        (requestBaseLabel === DEFAULT_EMBEDDED_BROWSER_LABEL && assignedToPane) ||
         Boolean(targetByLabel)
       if (!baseLabelMatchesPane) {
         logBrowserOpenDiagnostic('routeRequestDropped', {
@@ -3766,25 +3911,28 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     [defaultEmbeddedBrowserLabel, openBrowserTab, rightPanelView]
   )
   useEffect(() => {
-    if (!paneActive) return undefined
-
-    const listener = listenEmbeddedBrowserOpenRequests(request => {
-      if (!paneActiveRef.current) return
-      logBrowserOpenDiagnostic('openRequestReceived', {
-        requestId: request.id,
-        url: request.url,
-        label: request.label ?? null,
-        source: request.source ?? null,
-      })
-      routeEmbeddedBrowserOpenRequest(request)
+    if (!pendingBrowserOpenRequest) return
+    if (routedBrowserOpenRequestIdRef.current === pendingBrowserOpenRequest.id) return
+    routedBrowserOpenRequestIdRef.current = pendingBrowserOpenRequest.id
+    logBrowserOpenDiagnostic('openRequestReceived', {
+      requestId: pendingBrowserOpenRequest.id,
+      url: pendingBrowserOpenRequest.url,
+      label: pendingBrowserOpenRequest.label ?? null,
+      source: pendingBrowserOpenRequest.source ?? null,
     })
-
-    return () => {
-      void listener?.then(unlisten => unlisten())
-    }
-  }, [paneActive, routeEmbeddedBrowserOpenRequest])
+    routeEmbeddedBrowserOpenRequest(pendingBrowserOpenRequest, true)
+  }, [pendingBrowserOpenRequest, routeEmbeddedBrowserOpenRequest])
   useEffect(() => {
-    if (!paneActive || typeof listenEmbeddedBrowserPopupRequests !== 'function') return
+    if (!pendingBrowserOpenRequest) return
+    const handled = Object.values(browserStates).some(
+      browserState => browserState?.openRequest?.id === pendingBrowserOpenRequest.id
+    )
+    if (handled) {
+      onBrowserOpenRequestHandled(paneKey, pendingBrowserOpenRequest.id)
+    }
+  }, [browserStates, onBrowserOpenRequestHandled, paneKey, pendingBrowserOpenRequest])
+  useEffect(() => {
+    if (typeof listenEmbeddedBrowserPopupRequests !== 'function') return
     const listener = listenEmbeddedBrowserPopupRequests(request => {
       const parentTab = findBrowserTabByPopupParent(
         browserStatesRef.current,
@@ -3814,7 +3962,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     return () => {
       void listener?.then(unlisten => unlisten())
     }
-  }, [defaultEmbeddedBrowserLabel, paneActive, routeEmbeddedBrowserOpenRequest])
+  }, [defaultEmbeddedBrowserLabel, routeEmbeddedBrowserOpenRequest])
   const openAssistantPlan = useCallback(
     (request: AssistantPlanOpenRequest) => {
       setSelectedAssistantPlan({
@@ -3853,6 +4001,13 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     if (tab === 'files') {
       setOpenFileRequest(null)
     }
+    if (isWorkspaceFileTab(tab)) {
+      setFileTabs(current => {
+        const next = { ...current }
+        delete next[tab]
+        return next
+      })
+    }
     if (browserState?.developmentPreview) {
       smartAppDevelopmentPreviewRequestsRef.current.set(
         tab as RightWorkspaceBrowserTab,
@@ -3861,7 +4016,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       )
       void stopHarnessAppDevelopmentRuntime(
         browserState.developmentPreview.installationId,
-        services.localHarnessModelApi
+        services.localHarnessModelApi,
+        services.localDecisionRouterApi
       ).catch(error => {
         console.error('Failed to stop closed Smart app development preview:', error)
       })
@@ -3889,20 +4045,22 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         return next
       })
     }
-    setRightPanelTabs(current => {
-      const currentTabs = current.includes(tab) ? current : [...current, tab]
-      const next = currentTabs.filter(openTab => openTab !== tab)
-      if (next.length === 0) {
-        setRightPanelExpanded(false)
-        setRightPanelOpen(false)
-        setRightPanelView('launcher')
-        return next
-      }
-      if (rightPanelView === tab) {
-        setRightPanelView(next[next.length - 1])
-      }
-      return next
-    })
+    const currentTabs = rightPanelTabs.includes(tab) ? rightPanelTabs : [...rightPanelTabs, tab]
+    const nextTabs = currentTabs.filter(openTab => openTab !== tab)
+    setRightPanelTabs(nextTabs)
+    if (nextTabs.length === 0) {
+      setRightPanelExpanded(false)
+      setRightPanelOpen(false)
+      setRightPanelView('launcher')
+      return
+    }
+    if (tab === 'subagents' && restoreEnvironmentInfoAfterSubagentsRef.current) {
+      restoreEnvironmentInfoAfterSubagentsRef.current = false
+      setEnvironmentInfoOpen(true)
+    }
+    if (rightPanelView === tab) {
+      setRightPanelView(nextTabs[nextTabs.length - 1])
+    }
   }
   const closeRightPanelTabFromExtension = useEffectEvent((tab: RightWorkspacePanelTab) => {
     closeRightPanelTab(tab)
@@ -4114,10 +4272,31 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     if (!canBrowseFiles) return
     openRightPanelTab('files')
   }, [canBrowseFiles, openRightPanelTab])
-  const selectFileWorkspaceTarget = useCallback((target: WorkspaceTarget) => {
-    setSelectedFileWorkspaceTargetKey(`${target.deviceId}:${target.path}`)
-    setOpenFileRequest(null)
-  }, [])
+  const selectFileWorkspaceTarget = useCallback(
+    (target: WorkspaceTarget) => {
+      setSelectedFileWorkspaceTargetKey(`${target.deviceId}:${target.path}`)
+      setOpenFileRequest(null)
+      openRightPanelTab('files')
+    },
+    [setOpenFileRequest, openRightPanelTab]
+  )
+  const openFileTab = useCallback(
+    (target: WorkspaceTarget, path: string) => {
+      const tab = workspaceFileTabId(target, path)
+      if (
+        rightPanelTabs.includes('files') &&
+        selectedWorkspaceFile &&
+        !selectedWorkspaceFile.isDirectory &&
+        workspaceFileTabId(selectedWorkspaceFile.target, selectedWorkspaceFile.path) === tab
+      ) {
+        openRightPanelTab('files')
+        return
+      }
+      setFileTabs(current => (current[tab] ? current : { ...current, [tab]: { target, path } }))
+      openRightPanelTab(tab)
+    },
+    [openRightPanelTab, rightPanelTabs, selectedWorkspaceFile]
+  )
   const handleFileWorkspaceSelectionChange = useCallback(
     (selection: { path: string; isDirectory: boolean }) => {
       if (!fileWorkspaceTarget) return
@@ -4163,76 +4342,118 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
 
   const openWorkspaceFileFromMessage = useCallback(
     async (path: string, options?: WorkspaceFileOpenOptions) => {
-      const trimmedPath = decodeMarkdownFilePath(path.trim())
-      if (!trimmedPath) return
-      const traceId = createFilePreviewTraceId()
-      const pathMetadata = filePreviewPathMetadata(trimmedPath)
-      logFilePreviewDiagnostic(traceId, 'message_link_click', pathMetadata)
-      scheduleFilePreviewMainThreadProbe(traceId, 'message_link_click')
-      const attachmentTarget = createLocalAttachmentWorkspaceTarget(trimmedPath, devices)
-      const absoluteLocalTarget = createLocalFileWorkspaceTarget(trimmedPath, devices)
-      let localTarget =
-        attachmentTarget ??
-        (absoluteLocalTarget &&
-        (!effectiveWorkspaceTarget ||
-          effectiveWorkspaceTarget.workspaceSource === 'local' ||
-          effectiveWorkspaceTarget.deviceId === absoluteLocalTarget.deviceId)
-          ? absoluteLocalTarget
-          : null)
-      let isDirectory = options?.isDirectory
-      if (localTarget && isDirectory === undefined) {
-        const statStartedAt = performance.now()
-        logFilePreviewDiagnostic(traceId, 'filesystem_stat_start', pathMetadata)
-        isDirectory = (await getLocalPathKind(trimmedPath)) === 'directory'
-        logFilePreviewDiagnostic(traceId, 'filesystem_stat_end', {
-          ...pathMetadata,
-          durationMs: filePreviewElapsedMs(statStartedAt),
-          isDirectory,
+      setFileOpenError(null)
+      try {
+        const trimmedPath = await resolveHomeRelativeWorkspacePath(
+          decodeMarkdownFilePath(path.trim()),
+          effectiveWorkspaceTarget?.deviceId ??
+            resolveLocalWorkbenchDeviceId(devices, LOCAL_WORKBENCH_DEVICE_ALIAS)!,
+          getDeviceHomeDirectory
+        )
+        if (!trimmedPath) return
+        const traceId = createFilePreviewTraceId()
+        const pathMetadata = filePreviewPathMetadata(trimmedPath)
+        logFilePreviewDiagnostic(traceId, 'message_link_click', pathMetadata)
+        scheduleFilePreviewMainThreadProbe(traceId, 'message_link_click')
+        const attachmentTarget = createLocalAttachmentWorkspaceTarget(trimmedPath, devices)
+        const absoluteLocalTarget = createLocalFileWorkspaceTarget(trimmedPath, devices, {
+          workspaceTargets: fileWorkspaceTargets,
         })
-        scheduleFilePreviewMainThreadProbe(traceId, 'filesystem_stat_end')
-      }
-      if (localTarget && isDirectory) {
-        localTarget = {
-          ...localTarget,
-          path: trimmedPath.replace(/\\/g, '/').replace(/\/+$/, '') || '/',
+        let localTarget =
+          attachmentTarget ??
+          (absoluteLocalTarget &&
+          (!effectiveWorkspaceTarget ||
+            effectiveWorkspaceTarget.workspaceSource === 'local' ||
+            effectiveWorkspaceTarget.deviceId === absoluteLocalTarget.deviceId)
+            ? absoluteLocalTarget
+            : null)
+        let isDirectory = options?.isDirectory
+        if (localTarget && isDirectory === undefined) {
+          const statStartedAt = performance.now()
+          logFilePreviewDiagnostic(traceId, 'filesystem_stat_start', pathMetadata)
+          isDirectory = (await getLocalPathKind(trimmedPath)) === 'directory'
+          logFilePreviewDiagnostic(traceId, 'filesystem_stat_end', {
+            ...pathMetadata,
+            durationMs: filePreviewElapsedMs(statStartedAt),
+            isDirectory,
+          })
+          scheduleFilePreviewMainThreadProbe(traceId, 'filesystem_stat_end')
         }
+        if (localTarget && isDirectory) {
+          localTarget = createLocalFileWorkspaceTarget(trimmedPath, devices, {
+            workspaceTargets: attachmentTarget ? [] : fileWorkspaceTargets,
+            isDirectory: true,
+          })
+        }
+        setOpenFileRequest(current => ({
+          id: (current?.id ?? 0) + 1,
+          path: trimmedPath,
+          lineStart: options?.lineStart,
+          lineEnd: options?.lineEnd,
+          isDirectory,
+          traceId,
+          target: localTarget ?? undefined,
+        }))
+        logFilePreviewDiagnostic(traceId, 'open_file_request_queued', {
+          ...pathMetadata,
+          hasLocalTarget: Boolean(localTarget),
+          isDirectory: isDirectory ?? null,
+        })
+        openRightPanelTab('files')
+        logFilePreviewDiagnostic(traceId, 'right_panel_open_requested')
+        scheduleFilePreviewMainThreadProbe(traceId, 'right_panel_open_requested')
+      } catch (error) {
+        setFileOpenError(getErrorMessage(error, t('workbench.workspace_file_preview_failed')))
       }
-      setOpenFileRequest(current => ({
-        id: (current?.id ?? 0) + 1,
-        path: trimmedPath,
-        lineStart: options?.lineStart,
-        lineEnd: options?.lineEnd,
-        isDirectory,
-        traceId,
-        target: localTarget ?? undefined,
-      }))
-      logFilePreviewDiagnostic(traceId, 'open_file_request_queued', {
-        ...pathMetadata,
-        hasLocalTarget: Boolean(localTarget),
-        isDirectory: isDirectory ?? null,
-      })
-      openRightPanelTab('files')
-      logFilePreviewDiagnostic(traceId, 'right_panel_open_requested')
-      scheduleFilePreviewMainThreadProbe(traceId, 'right_panel_open_requested')
     },
-    [devices, effectiveWorkspaceTarget, openRightPanelTab, setOpenFileRequest]
+    [
+      devices,
+      effectiveWorkspaceTarget,
+      fileWorkspaceTargets,
+      getDeviceHomeDirectory,
+      openRightPanelTab,
+      setOpenFileRequest,
+      setFileOpenError,
+      t,
+    ]
   )
 
   const openLocalSkillFile = useCallback(
-    (path: string) => {
-      const trimmedPath = path.trim()
-      if (!trimmedPath) return
-      const target = createLocalFileWorkspaceTarget(trimmedPath, devices)
-      if (!target) return
+    async (path: string) => {
+      setFileOpenError(null)
+      try {
+        const trimmedPath = await resolveHomeRelativeWorkspacePath(
+          path.trim(),
+          resolveLocalWorkbenchDeviceId(devices, LOCAL_WORKBENCH_DEVICE_ALIAS)!,
+          getDeviceHomeDirectory
+        )
+        if (!trimmedPath) return
+        if (!isAbsoluteWorkspacePath(trimmedPath)) {
+          await openWorkspaceFileFromMessage(trimmedPath)
+          return
+        }
+        const target = createLocalFileWorkspaceTarget(trimmedPath, devices)
+        if (!target) return
 
-      setOpenFileRequest(current => ({
-        id: (current?.id ?? 0) + 1,
-        path: trimmedPath,
-        target,
-      }))
-      openRightPanelTab('files')
+        setOpenFileRequest(current => ({
+          id: (current?.id ?? 0) + 1,
+          path: trimmedPath,
+          target,
+        }))
+        openRightPanelTab('files')
+      } catch (error) {
+        setFileOpenError(getErrorMessage(error, t('workbench.workspace_file_preview_failed')))
+      }
     },
-    [devices, openRightPanelTab, setOpenFileRequest]
+    [
+      devices,
+      getDeviceHomeDirectory,
+      openRightPanelTab,
+      openWorkspaceFileFromMessage,
+      setOpenFileRequest,
+      setFileOpenError,
+      t,
+    ]
   )
 
   const applyReviewPatch = useCallback(
@@ -4385,10 +4606,6 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       : null
 
   const toggleRightPanel = () => {
-    if (subagentPanelOpen) {
-      setSelectedSubagentPanel(null)
-      return
-    }
     setRightPanelOpen(open => {
       const nextOpen = !open
       if (nextOpen) {
@@ -4486,11 +4703,18 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       environmentInfoOpen={environmentInfoOpen}
       onEnvironmentInfoOpenChange={setEnvironmentInfoOpen}
       environmentInfoFooter={
-        subagentConversations.length > 0 ? (
-          <SubagentEnvironmentSummary
-            blocks={subagentConversations}
-            onOpen={openSubagentOverview}
-          />
+        subagentConversations.length > 0 || runningBackgroundTerminals.length > 0 ? (
+          <div className="flex flex-col gap-3">
+            <SubagentEnvironmentSummary
+              blocks={subagentConversations}
+              onOpen={openSubagentOverview}
+            />
+            <BackgroundTerminalsSummary
+              terminals={runningBackgroundTerminals}
+              onOpen={openBackgroundTerminal}
+              onStop={stopBackgroundTerminals}
+            />
+          </div>
         ) : undefined
       }
       onRefreshEnvironmentInfo={refreshEnvironmentInfo}
@@ -4505,22 +4729,21 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
       onOpenEnvironmentChangesReview={openDefaultEnvironmentChangesReview}
       onOpenConversationWorkspaceFile={path => void openWorkspaceFileFromMessage(path)}
       onDeliver={
-        experimentalFeaturesEnabled &&
-        currentRuntimeTask &&
-        services?.deliveryApi &&
-        activeDeliveryItem
-          ? openDelivery
-          : undefined
+        currentRuntimeTask && services?.deliveryApi && activeDeliveryItem ? openDelivery : undefined
       }
       todoLabel={
         boundCloudItem ? `${boundCloudItem.id} · ${boundCloudItem.title}` : boundCloudProject?.name
       }
       supervisor={supervisorFeatureAvailable ? supervisor : null}
       onConfigureSupervisor={
-        supervisorFeatureAvailable && supervisor ? openSupervisorDialog : undefined
+        !issueExecutionReadOnly && supervisorFeatureAvailable && supervisor
+          ? openSupervisorDialog
+          : undefined
       }
       onRunSupervisorNow={
-        supervisorFeatureAvailable && supervisor ? runTaskSupervisorNow : undefined
+        !issueExecutionReadOnly && supervisorFeatureAvailable && supervisor
+          ? runTaskSupervisorNow
+          : undefined
       }
       rightPanelOpen={displayedRightPanelOpen}
       rightPanelExpanded={displayedRightPanelExpanded}
@@ -4555,6 +4778,18 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
   const mainHeaderProjectAction = renderWorkspacePanelActions('primary-target')
   const mainHeaderEnvironmentAction = renderWorkspacePanelActions('environment')
   const panelChromeActions = renderWorkspacePanelActions('panel-toggles')
+  const conversationHeaderTitle =
+    currentRuntimeConversationSource && runtimeTaskSummary && !activeLocalHarnessSession ? (
+      <ConversationHeaderTitle
+        key={paneKey}
+        title={runtimeTaskSummary.title}
+        displayTitle={workbenchTitle ?? runtimeTaskSummary.title}
+        address={currentRuntimeConversationSource}
+        projectWork={currentRuntimeProjectWork}
+      />
+    ) : (
+      <span className="block min-w-0 truncate">{workbenchTitle}</span>
+    )
   const paneTaskTitle =
     workbenchTitle && !isDesktop ? (
       <div
@@ -4566,7 +4801,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         )}
         style={{ width: paneTitleWidth }}
       >
-        <span className="block w-full min-w-0 truncate">{workbenchTitle}</span>
+        {conversationHeaderTitle}
       </div>
     ) : undefined
   const topBarLeftActions = !isDesktop ? (
@@ -4584,81 +4819,95 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     )
   ) : undefined
   const topBarLeftContent = topBarLeftActions ? <>{topBarLeftActions}</> : undefined
-  const showPageTopBar = !isDesktop && (Boolean(topBarLeftContent) || Boolean(paneTaskTitle))
+  const showPageTopBar =
+    presentation !== 'popout' &&
+    !isDesktop &&
+    (Boolean(topBarLeftContent) || Boolean(paneTaskTitle))
   const canForkCurrentRuntimeTask = Boolean(
+    !issueExecutionReadOnly &&
     experimentalFeaturesEnabled &&
     currentRuntimeTask &&
     currentRuntimeUsesCodex &&
     forkCurrentRuntimeTask
   )
   const forkTaskButton = canForkCurrentRuntimeTask ? (
-    <button
-      type="button"
-      data-testid="fork-runtime-task-button"
-      className={DESKTOP_TOP_BAR_BUTTON_CLASS}
-      aria-label={t('workbench.task_fork_button')}
-      title={t('workbench.task_fork_button')}
-      onClick={() => setForkDialogOpen(true)}
-    >
-      <ArrowLeftRight />
-    </button>
+    <Tooltip label={t('workbench.task_fork_button')} side="bottom" align="end">
+      <button
+        type="button"
+        data-testid="fork-runtime-task-button"
+        className={DESKTOP_TOP_BAR_BUTTON_CLASS}
+        aria-label={t('workbench.task_fork_button')}
+        onClick={() => setForkDialogOpen(true)}
+      >
+        <ArrowLeftRight />
+      </button>
+    </Tooltip>
   ) : undefined
-  const canContinueInIm = Boolean(currentRuntimeTask)
+  const canContinueInIm = Boolean(currentRuntimeTask && !issueExecutionReadOnly)
   const continueInImButton = canContinueInIm ? (
-    <button
-      type="button"
-      data-testid="continue-in-im-button"
-      className={DESKTOP_TOP_BAR_BUTTON_CLASS}
-      aria-label={t('workbench.continue_im_title')}
-      title={t('workbench.continue_im_title')}
-      onClick={continueInIm.openDialog}
-    >
-      <MessageCircle />
-    </button>
+    <Tooltip label={t('workbench.continue_im_title')} side="bottom" align="end">
+      <button
+        type="button"
+        data-testid="continue-in-im-button"
+        className={DESKTOP_TOP_BAR_BUTTON_CLASS}
+        aria-label={t('workbench.continue_im_title')}
+        onClick={continueInIm.openDialog}
+      >
+        <MessageCircle />
+      </button>
+    </Tooltip>
   ) : undefined
   const feedbackButton = isDesktop ? (
-    <button
-      type="button"
-      data-testid="task-feedback-button"
-      className={DESKTOP_TOP_BAR_BUTTON_CLASS}
-      aria-label={t('workbench.feedback_button')}
-      title={t('workbench.feedback_button')}
-      onClick={() => setFeedbackDialogOpen(true)}
+    <Tooltip
+      label={t('workbench.feedback_button')}
+      side="bottom"
+      align="end"
+      testId="task-feedback-button-tooltip"
     >
-      <MessageSquareWarning />
-    </button>
+      <button
+        type="button"
+        data-testid="task-feedback-button"
+        className={DESKTOP_TOP_BAR_BUTTON_CLASS}
+        aria-label={t('workbench.feedback_button')}
+        onClick={() => setFeedbackDialogOpen(true)}
+      >
+        <MessageSquareWarning />
+      </button>
+    </Tooltip>
   ) : undefined
   const closeHarnessButton =
     activeLocalHarnessSession?.harnessId === 'opencode' ? (
-      <button
-        type="button"
-        data-testid={
-          activeLocalHarnessSession.isPrimary
-            ? 'central-harness-archive-button'
-            : 'central-harness-close-button'
-        }
-        className={DESKTOP_TOP_BAR_BUTTON_CLASS}
-        aria-label={t('workbench.archive_harness', '归档编码会话')}
-        title={t('workbench.archive_harness', '归档编码会话')}
-        onClick={() => {
-          void onLocalHarnessSessionClose(activeLocalHarnessSession.sessionId)
-        }}
-      >
-        <Archive />
-      </button>
+      <Tooltip label={t('workbench.archive_harness', '归档编码会话')} side="bottom" align="end">
+        <button
+          type="button"
+          data-testid={
+            activeLocalHarnessSession.isPrimary
+              ? 'central-harness-archive-button'
+              : 'central-harness-close-button'
+          }
+          className={DESKTOP_TOP_BAR_BUTTON_CLASS}
+          aria-label={t('workbench.archive_harness', '归档编码会话')}
+          onClick={() => {
+            void onLocalHarnessSessionClose(activeLocalHarnessSession.sessionId)
+          }}
+        >
+          <Archive />
+        </button>
+      </Tooltip>
     ) : activeLocalHarnessSession && !activeLocalHarnessSession.isPrimary ? (
-      <button
-        type="button"
-        data-testid="central-harness-close-button"
-        className={DESKTOP_TOP_BAR_BUTTON_CLASS}
-        aria-label={t('workbench.close_harness', '关闭编码工具')}
-        title={t('workbench.close_harness', '关闭编码工具')}
-        onClick={() => {
-          void onLocalHarnessSessionClose(activeLocalHarnessSession.sessionId)
-        }}
-      >
-        <X />
-      </button>
+      <Tooltip label={t('workbench.close_harness', '关闭编码工具')} side="bottom" align="end">
+        <button
+          type="button"
+          data-testid="central-harness-close-button"
+          className={DESKTOP_TOP_BAR_BUTTON_CLASS}
+          aria-label={t('workbench.close_harness', '关闭编码工具')}
+          onClick={() => {
+            void onLocalHarnessSessionClose(activeLocalHarnessSession.sessionId)
+          }}
+        >
+          <X />
+        </button>
+      </Tooltip>
     ) : undefined
   const feedbackInChromeTitlebar = isDesktop
   const mainHeaderActions = activeLocalHarnessSession ? (
@@ -4716,7 +4965,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
             rightPanelTransitionDisabled ? 'transition-none' : RIGHT_PANEL_WIDTH_TRANSITION_CLASS
           )}
         >
-          <span className="block min-w-0 truncate">{workbenchTitle}</span>
+          {conversationHeaderTitle}
         </div>
       ) : (
         <div className="min-w-0 flex-1" />
@@ -4742,7 +4991,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           rightPanelTransitionDisabled ? 'transition-none' : RIGHT_PANEL_WIDTH_TRANSITION_CLASS
         )}
         style={{
-          width: `calc(${rightPanelTabBarWidth} + ${COLLAPSED_RIGHT_TITLEBAR_ACTIONS_CLEARANCE})`,
+          width: `calc(${rightPanelTabBarWidth} + ${rightTitlebarActionsWidth})`,
         }}
       />
       <div
@@ -4756,7 +5005,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           rightPanelTransitionDisabled ? 'transition-none' : RIGHT_PANEL_WIDTH_TRANSITION_CLASS
         )}
         style={{
-          right: COLLAPSED_RIGHT_TITLEBAR_ACTIONS_CLEARANCE,
+          right: rightTitlebarActionsWidth,
           width: rightPanelTabBarWidth,
         }}
       >
@@ -4775,7 +5024,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         )}
         style={{
           right: '0px',
-          width: COLLAPSED_RIGHT_TITLEBAR_ACTIONS_CLEARANCE,
+          width: rightTitlebarActionsWidth,
         }}
       >
         {topRightActions}
@@ -4823,7 +5072,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
     })
   }, [rightPanelSessionKey])
 
-  return (
+  const content = (
     <main
       ref={setWorkbenchMainRef}
       className={cn(
@@ -4833,6 +5082,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         sidebarResizing && 'transition-none',
         'top-0',
         !isDesktop &&
+          presentation !== 'popout' &&
           'mt-1.5 rounded-xl border border-border/60 shadow-[0_3px_16px_rgba(0,0,0,0.04)]'
       )}
     >
@@ -4853,7 +5103,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
         <TitlebarFeedbackPortal>{feedbackButton}</TitlebarFeedbackPortal>
       ) : null}
       <>
-        {!isDesktop && (
+        {!isDesktop && presentation !== 'popout' && (
           <div
             data-testid="workspace-panel-floating-actions"
             className="pointer-events-auto absolute right-8 top-1.5 z-popover flex shrink-0 items-center gap-1"
@@ -4887,27 +5137,34 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           )}
           style={{ maxWidth: chatColumnMaxWidth, width: chatColumnWidth }}
         />
-        <div
-          data-testid="desktop-workbench-scroll-frame"
-          className={cn(
+        <TaskDetailScrollArea
+          viewportRef={workbenchScrollRef}
+          scrollbarRef={workbenchScrollbarRef}
+          hasConversation={hasConversation}
+          showPageTopBar={showPageTopBar}
+          defaultEmbeddedBrowserLabel={defaultEmbeddedBrowserLabel}
+          frameClassName={cn(
             'relative flex h-full min-w-0 flex-none',
             rightPanelTransitionDisabled ? 'transition-none' : RIGHT_PANEL_WIDTH_TRANSITION_CLASS
           )}
-          style={{ maxWidth: chatColumnMaxWidth, width: chatColumnWidth }}
+          frameStyle={{ maxWidth: chatColumnMaxWidth, width: chatColumnWidth }}
+          overlay={
+            <aside
+              data-testid="environment-info-panel-container"
+              className={cn(
+                'absolute inset-y-0 right-0 z-popover flex w-0 flex-col overflow-hidden',
+                environmentInfoPanelExpanded && 'w-[320px] overflow-visible',
+                showPageTopBar && 'pt-11',
+                environmentInfoTransitionEnabled
+                  ? 'transition-[width] duration-[300ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none'
+                  : 'transition-none'
+              )}
+            >
+              <div ref={setEnvironmentInfoPanelRef} className="shrink-0" />
+            </aside>
+          }
         >
-          <div
-            ref={workbenchScrollRef}
-            data-testid="desktop-workbench-content"
-            data-scroll-origin={hasConversation ? 'bottom' : 'top'}
-            data-embedded-browser-label={defaultEmbeddedBrowserLabel}
-            className={cn(
-              'relative flex h-full min-w-0 flex-1',
-              hasConversation
-                ? 'flex-col-reverse overflow-x-hidden overflow-y-auto [overflow-anchor:none]'
-                : 'overflow-hidden',
-              showPageTopBar && 'pt-11'
-            )}
-          >
+          <>
             <div className="grid min-h-full w-full shrink-0 grid-cols-[minmax(0,1fr)_auto]">
               {isBootstrapping ? (
                 <div className="flex min-w-0 flex-1" data-testid="desktop-workbench-loading" />
@@ -4958,8 +5215,13 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                   onClick={focusComposerFromConversationClick}
                 >
                   <ScrollableMessageArea
+                    workspacePath={composerWorkspaceTarget?.path}
+                    imageTarget={remoteImageTarget}
                     messages={paneMessages}
+                    turns={paneSession.turns}
                     loading={paneSession.transcriptLoading}
+                    transcriptError={paneSession.transcriptError}
+                    onRetryTranscript={paneSession.reloadRuntimeTranscript}
                     isWaitingForAssistant={
                       !isCreatingWorktree && paneSession.status.isWaitingForAssistantIndicator
                     }
@@ -4969,8 +5231,6 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                     loadedTranscriptRanges={paneSession.loadedTranscriptRanges}
                     autoScrollSuspended={!paneVisible || !workbenchVisible}
                     onLoadMoreBefore={paneSession.loadMoreTranscriptBefore}
-                    onLoadFullTranscript={paneSession.loadFullTranscript}
-                    loadingFullTranscript={paneSession.transcriptLoadingFullContent}
                     onLoadTurnNavigationItem={paneSession.loadTranscriptTurnNavigationItem}
                     onLoadTranscriptGap={paneSession.loadTranscriptGap}
                     conversationKey={
@@ -4981,6 +5241,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                     className="min-h-full"
                     scrollTestId="desktop-chat-scroll"
                     externalScrollRef={workbenchScrollRef}
+                    externalScrollInteractionRef={workbenchScrollbarRef}
                     turnNavigationPortalTarget={turnNavigationPortalTarget}
                     scrollerClassName="min-h-full overflow-visible"
                     contentClassName={displayedRightPanelExpanded ? 'invisible' : undefined}
@@ -4991,7 +5252,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                     contentFooter={
                       isCreatingWorktree ? (
                         <WorktreeCreationStatus className="py-8" />
-                      ) : (
+                      ) : issueExecutionReadOnly ? null : (
                         <PluginWorkspaceConversationResult
                           taskId={currentRuntimeTask?.taskId}
                           workspacePath={
@@ -5050,15 +5311,31 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                                 </button>
                               )}
-                              {connectorAuthGate.pending ? (
-                                <ConnectorAuthCard
-                                  target={connectorAuthGate.pending.target}
-                                  title={connectorAuthGate.pending.title}
-                                  onSuccess={() => {
-                                    void connectorAuthGate.completePending()
-                                  }}
-                                  onCancel={connectorAuthGate.clearPending}
-                                />
+                              {connectorAuthCard}
+                              {issueExecutionReadOnly ? (
+                                <div
+                                  data-testid="project-execution-reply-in-issue"
+                                  className="flex items-center gap-3 rounded-2xl border border-border/50 bg-background/95 px-4 py-3 shadow-sm"
+                                >
+                                  <MessageCircle
+                                    className="h-4 w-4 shrink-0 text-text-muted"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="min-w-0 flex-1 text-sm text-text-secondary">
+                                    {t(
+                                      'workbench.project_execution_reply_in_issue',
+                                      '此执行属于 Issue，请在 Issue 中追问或补充要求'
+                                    )}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    data-testid="project-execution-open-issue"
+                                    onClick={openBoundProjectSpaceTask}
+                                    className="flex h-8 shrink-0 items-center rounded-lg bg-foreground px-3 text-sm font-medium text-background hover:opacity-90"
+                                  >
+                                    {t('workbench.back_to_work_item', '返回 Issue')}
+                                  </button>
+                                </div>
                               ) : !displayedRightPanelExpanded ? (
                                 <>
                                   {showConversationDeviceBanner ? (
@@ -5117,6 +5394,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                                         />
                                       )}
                                       <BufferedChatInput
+                                        alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                         autoFocus
                                         insertion={conversationSelectionInsertion}
                                         value={paneSession.input}
@@ -5159,6 +5437,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                                         }
                                         goal={paneSession.goal}
                                         goalContinuing={paneSession.goalContinuing}
+                                        goalExecutionStatus={paneSession.goalExecutionStatus}
                                         taskPlan={paneSession.taskPlan}
                                         goalDraftActive={paneSession.goalDraftActive}
                                         onSetGoal={
@@ -5217,13 +5496,21 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                     }
                     scrollButtonClassName={DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS}
                     devices={devices}
-                    onRetryFailedMessage={message => {
-                      void paneSession.retryFailedMessage(message)
-                    }}
-                    onSwitchModelForFailedMessage={message => {
-                      pendingModelRetryRef.current = message
-                      setModelSelectorOpenSignal(signal => signal + 1)
-                    }}
+                    onRetryFailedMessage={
+                      issueExecutionReadOnly
+                        ? undefined
+                        : message => {
+                            void paneSession.retryFailedMessage(message)
+                          }
+                    }
+                    onSwitchModelForFailedMessage={
+                      issueExecutionReadOnly
+                        ? undefined
+                        : message => {
+                            pendingModelRetryRef.current = message
+                            setModelSelectorOpenSignal(signal => signal + 1)
+                          }
+                    }
                     onLoadFileChangesDiff={(subtaskId, fileChanges) =>
                       loadTurnFileChangesDiff(
                         subtaskId,
@@ -5232,13 +5519,16 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                         currentRuntimeTask
                       )
                     }
-                    onRevertFileChanges={(subtaskId, fileChanges) =>
-                      revertTurnFileChanges(
-                        subtaskId,
-                        paneMessages,
-                        fileChanges,
-                        currentRuntimeTask
-                      )
+                    onRevertFileChanges={
+                      issueExecutionReadOnly
+                        ? undefined
+                        : (subtaskId, fileChanges) =>
+                            revertTurnFileChanges(
+                              subtaskId,
+                              paneMessages,
+                              fileChanges,
+                              currentRuntimeTask
+                            )
                     }
                     onOpenFileChangesReview={({
                       subtaskId,
@@ -5266,24 +5556,44 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                     }
                     onOpenWorkspaceFile={openWorkspaceFileFromMessage}
                     onOpenLocalSkillFile={openLocalSkillFile}
-                    onRequestUserInputSubmit={paneSession.sendRequestUserInputResponse}
-                    onRequestUserInputIgnore={paneSession.ignoreRequestUserInput}
+                    onRequestUserInputSubmit={
+                      issueExecutionReadOnly ? undefined : paneSession.sendRequestUserInputResponse
+                    }
+                    onRequestUserInputIgnore={
+                      issueExecutionReadOnly ? undefined : paneSession.ignoreRequestUserInput
+                    }
                     onOpenAssistantPlan={openAssistantPlan}
-                    onEditLastUserMessage={paneSession.editLastUserMessage}
-                    canEditLastUserMessage={canEditLastUserMessage}
+                    onEditLastUserMessage={
+                      issueExecutionReadOnly ? undefined : paneSession.editLastUserMessage
+                    }
+                    canEditLastUserMessage={issueExecutionReadOnly ? false : canEditLastUserMessage}
                     onForkMessage={
-                      currentRuntimeUsesCodex
-                        ? message => {
+                      !issueExecutionReadOnly &&
+                      currentRuntimeUsesCodex &&
+                      currentRuntimeTask &&
+                      (currentRuntimeTask.workspacePath || runtimeTaskWorkspacePath)
+                        ? async message => {
                             const workspacePath =
                               currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath
                             if (!currentRuntimeTask || !message.turnId || !workspacePath) return
-                            return forkCurrentRuntimeTask(
-                              {
-                                deviceId: currentRuntimeTask.deviceId,
-                                workspacePath,
-                              },
-                              { lastTurnId: message.turnId }
-                            )
+                            paneSession.clearError()
+                            try {
+                              await forkCurrentRuntimeTask(
+                                {
+                                  deviceId: currentRuntimeTask.deviceId,
+                                  workspacePath,
+                                },
+                                {
+                                  source: currentRuntimeConversationSource ?? currentRuntimeTask,
+                                  lastTurnId: message.turnId,
+                                  ...runtimeTaskForkModelOptions(projectChat),
+                                }
+                              )
+                            } catch (error) {
+                              paneSession.setError(
+                                getErrorMessage(error, t('workbench.task_fork_failed'))
+                              )
+                            }
                           }
                         : undefined
                     }
@@ -5296,6 +5606,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                 </div>
               ) : displayedRightPanelExpanded ? null : (
                 <DesktopEmptyTaskLauncher
+                  connectorAuthCard={connectorAuthCard}
+                  compact={presentation === 'popout'}
                   projectName={currentProject?.name}
                   onOpenProjectSelector={anchorElement => {
                     setProjectMenuAnchorElement(anchorElement)
@@ -5316,6 +5628,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                           className="mb-3"
                         />
                         <BufferedChatInput
+                          alwaysShowComposerToolbar={alwaysShowComposerToolbar}
+                          showProjectWorkBar={presentation !== 'popout'}
                           autoFocus
                           value={paneSession.input}
                           onChange={paneSession.setInput}
@@ -5358,29 +5672,19 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                           projectWorkBarMiddleContext={projectSpaceContext}
                           projectWorkBarTrailingContext={
                             experimentalFeaturesEnabled ? (
-                              <div className="flex items-center gap-1">
-                                {activeNewChatRuntime === 'codex' && (
-                                  <WorkbenchTeamSelector
-                                    teams={wegentTeams}
-                                    selectedTeamId={activeTeam?.id ?? null}
-                                    loading={teamsLoading}
-                                    onTeamChange={selectWegentTeam}
-                                  />
+                              <WorkbenchHarnessSelector
+                                runtime={activeNewChatRuntime}
+                                harnesses={localHarnesses}
+                                enabledHarnesses={enabledLocalHarnesses.map(
+                                  preference => preference.id
                                 )}
-                                <WorkbenchHarnessSelector
-                                  runtime={activeNewChatRuntime}
-                                  harnesses={localHarnesses}
-                                  enabledHarnesses={enabledLocalHarnesses.map(
-                                    preference => preference.id
-                                  )}
-                                  loading={localHarnessesLoading}
-                                  detectionFailed={localHarnessDetectionFailed}
-                                  onRuntimeChange={runtime => {
-                                    setCentralHarnessError(null)
-                                    setNewChatRuntime(runtime)
-                                  }}
-                                />
-                              </div>
+                                loading={localHarnessesLoading}
+                                detectionFailed={localHarnessDetectionFailed}
+                                onRuntimeChange={runtime => {
+                                  setCentralHarnessError(null)
+                                  setNewChatRuntime(runtime)
+                                }}
+                              />
                             ) : undefined
                           }
                           modelSelectorOverride={
@@ -5432,6 +5736,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                           }
                           goal={paneSession.goal}
                           goalContinuing={paneSession.goalContinuing}
+                          goalExecutionStatus={paneSession.goalExecutionStatus}
                           taskPlan={paneSession.taskPlan}
                           goalDraftActive={paneSession.goalDraftActive}
                           onSetGoal={composerSupportsGoal ? setCurrentGoal : undefined}
@@ -5484,21 +5789,8 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                 )}
               />
             </div>
-          </div>
-          <aside
-            data-testid="environment-info-panel-container"
-            className={cn(
-              'absolute inset-y-0 right-0 z-popover flex w-0 flex-col overflow-hidden',
-              environmentInfoPanelExpanded && 'w-[320px] overflow-visible',
-              showPageTopBar && 'pt-11',
-              environmentInfoTransitionEnabled
-                ? 'transition-[width] duration-[300ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none'
-                : 'transition-none'
-            )}
-          >
-            <div ref={setEnvironmentInfoPanelRef} className="shrink-0" />
-          </aside>
-        </div>
+          </>
+        </TaskDetailScrollArea>
         {displayedRightPanelOpen && !displayedRightPanelExpanded && (
           <div
             data-testid="right-workspace-resize-handle"
@@ -5541,22 +5833,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           }}
           aria-hidden={!displayedRightPanelOpen}
         >
-          {selectedSubagentBlock ? (
-            <SubagentConversationPanel
-              block={selectedSubagentBlock}
-              onBack={() => setSelectedSubagentPanel({ conversationId: null })}
-              onOpenSubagent={openSubagentConversation}
-              onOpenWorkspaceFile={openWorkspaceFileFromMessage}
-              transcriptMessages={selectedSubagentTranscript?.messages}
-              transcriptLoading={selectedSubagentTranscript?.loading}
-              transcriptError={selectedSubagentTranscript?.error}
-            />
-          ) : subagentPanelOpen ? (
-            <SubagentOverviewPanel
-              blocks={subagentConversations}
-              onSelect={openSubagentConversation}
-            />
-          ) : shouldRenderRightPanel ? (
+          {shouldRenderRightPanel ? (
             <RightWorkspacePanel
               showWorkbenchBackground={hasMainBackground && !displayedRightPanelExpanded}
               visible={paneVisible && workbenchVisible && displayedRightPanelOpen}
@@ -5580,9 +5857,32 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
               workspaceFileApi={workspaceFileApi}
               openFileRequest={openFileRequest}
               initialFileSelection={initialFileWorkspaceSelection}
-              workspaceTargetError={openFileRequest?.target ? null : workspaceTargetError}
+              fileTabs={fileTabs}
+              onOpenFileTab={openFileTab}
+              workspaceTargetError={
+                openFileRequest?.target || openFileRequest?.attachment ? null : workspaceTargetError
+              }
               review={reviewState}
               planContent={rightPanelPlanContent}
+              backgroundTerminals={backgroundTerminals}
+              subagentPanel={
+                selectedSubagentBlock ? (
+                  <SubagentConversationPanel
+                    block={selectedSubagentBlock}
+                    onBack={() => setSelectedSubagentConversationId(null)}
+                    onOpenSubagent={openSubagentConversation}
+                    onOpenWorkspaceFile={openWorkspaceFileFromMessage}
+                    transcriptMessages={selectedSubagentTranscript?.messages}
+                    transcriptLoading={selectedSubagentTranscript?.loading}
+                    transcriptError={selectedSubagentTranscript?.error}
+                  />
+                ) : (
+                  <SubagentOverviewPanel
+                    blocks={subagentConversations}
+                    onSelect={openSubagentConversation}
+                  />
+                )
+              }
               extensionTabs={rightPanelExtensionTabs}
               extensionScope={rightWorkspaceExtensionScope}
               workItemPanel={
@@ -5597,6 +5897,7 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
                     project={boundCloudProject}
                     item={boundCloudItem}
                     currentTask={currentProjectSpaceRuntimeTask}
+                    deviceNamesById={getWorkbenchDeviceNamesById(state.devices)}
                     onOpenBoard={openBoundProjectSpaceTask}
                     onOpenTask={openRuntimeTask}
                   />
@@ -5705,7 +6006,9 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           onListDeviceDirectories={listDeviceDirectories}
           onCreateDeviceDirectory={createDeviceDirectory}
           onFork={async target => {
-            await forkCurrentRuntimeTask(target)
+            await forkCurrentRuntimeTask(target, {
+              source: currentRuntimeTask ?? undefined,
+            })
           }}
         />
         <ContinueInImDialog
@@ -5754,14 +6057,18 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           }}
         />
         <TaskSupervisorControl
-          open={supervisorDialogOpen}
+          open={supervisorDialogOpen && !issueExecutionReadOnly}
           supervisor={supervisor}
           initialConfig={pendingSupervisorConfig}
           defaultModelSelection={appPreferences?.preferences.supervisorModelSelection ?? null}
           defaultIntervalSeconds={appPreferences?.preferences.supervisorIntervalSeconds ?? 30}
           defaultInstructions={appPreferences?.preferences.supervisorPrinciples ?? ''}
           models={projectChat.models}
-          onOpenChange={open => setSupervisorDialogTaskKey(open ? supervisorDialogScopeKey : null)}
+          onOpenChange={open =>
+            setSupervisorDialogTaskKey(
+              open && !issueExecutionReadOnly ? supervisorDialogScopeKey : null
+            )
+          }
           onSet={setTaskSupervisor}
           onClear={clearTaskSupervisor}
           onRunNow={currentRuntimeTask ? runTaskSupervisorNow : undefined}
@@ -5775,6 +6082,11 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           message={additionalHarnessError}
           tone="error"
           onClear={() => setAdditionalHarnessError(null)}
+        />
+        <TransientNotice
+          message={fileOpenError}
+          tone="error"
+          onClear={() => setFileOpenError(null)}
         />
         <TransientNotice message={todoBindingError} tone="error" onClear={clearTodoBindingError} />
         <TransientNotice message={cloudActionNotice} onClear={clearCloudActionNotice} />
@@ -5809,6 +6121,21 @@ const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane({
           )}
       </>
     </main>
+  )
+  return (
+    <AttachmentPreviewContext.Provider
+      value={source => {
+        setOpenFileRequest(current => ({
+          id: (current?.id ?? 0) + 1,
+          path: source.filename,
+          target: current?.target,
+          attachment: source,
+        }))
+        openRightPanelTab('files')
+      }}
+    >
+      {content}
+    </AttachmentPreviewContext.Provider>
   )
 })
 

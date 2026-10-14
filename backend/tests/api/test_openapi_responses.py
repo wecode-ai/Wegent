@@ -22,8 +22,11 @@ from app.api.endpoints.openapi_responses import (
     _create_non_streaming_response_unified,
     _filter_current_assistant_turn,
     _iter_callback_events,
+    _model_category_from_kind,
+    _resolve_requested_model,
     _task_to_response_object,
 )
+from app.core.security import get_password_hash
 from app.models.api_key import KEY_TYPE_PERSONAL, APIKey
 from app.models.kind import Kind
 from app.models.namespace import Namespace
@@ -522,6 +525,134 @@ class TestOpenAPIResponsesCreate:
         assert response.status_code == 404
         assert "Previous response" in response.json()["detail"]
 
+    def test_create_response_continuation_routes_to_task_device(
+        self,
+        test_client: TestClient,
+        test_api_key,
+        test_team: Kind,
+        test_bot: Kind,
+        test_task: TaskResource,
+        test_db: Session,
+    ):
+        """Follow-ups on a device conversation are dispatched to that device."""
+        from app.schemas.openapi_response import ResponseObject
+        from app.services.device_service import device_service
+
+        device_id = "device-continuation"
+        task_json = dict(test_task.json)
+        task_json["spec"] = {**task_json["spec"], "device_id": device_id}
+        test_task.json = task_json
+        test_db.commit()
+
+        mock_response = ResponseObject(
+            id=f"resp_{test_task.id}",
+            created_at=int(datetime.now().timestamp()),
+            status="queued",
+            model="default#test-team",
+            output=[],
+        )
+
+        with (
+            patch.object(
+                device_service,
+                "get_device_online_info",
+                new=AsyncMock(return_value={"status": "online"}),
+            ),
+            patch(
+                "app.api.endpoints.openapi_responses._create_non_streaming_response_unified",
+                return_value=mock_response,
+            ) as mock_create_sync,
+        ):
+            response = test_client.post(
+                "/api/v1/responses",
+                headers={"X-API-Key": test_api_key[0]},
+                json={
+                    "model": "default#test-team",
+                    "input": "2",
+                    "previous_response_id": f"resp_{test_task.id}",
+                },
+            )
+
+        assert response.status_code == 200
+        assert mock_create_sync.call_args.kwargs["device_id"] == device_id
+
+    def test_create_response_continuation_rejects_offline_device(
+        self,
+        test_client: TestClient,
+        test_api_key,
+        test_team: Kind,
+        test_bot: Kind,
+        test_task: TaskResource,
+        test_db: Session,
+    ):
+        """An offline device fails the follow-up instead of the executor manager."""
+        from app.services.device_service import device_service
+
+        task_json = dict(test_task.json)
+        task_json["spec"] = {**task_json["spec"], "device_id": "device-offline"}
+        test_task.json = task_json
+        test_db.commit()
+
+        with (
+            patch.object(
+                device_service,
+                "get_device_online_info",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "app.api.endpoints.openapi_responses._create_non_streaming_response_unified",
+            ) as mock_create_sync,
+        ):
+            response = test_client.post(
+                "/api/v1/responses",
+                headers={"X-API-Key": test_api_key[0]},
+                json={
+                    "model": "default#test-team",
+                    "input": "2",
+                    "previous_response_id": f"resp_{test_task.id}",
+                },
+            )
+
+        assert response.status_code == 503
+        assert "offline" in response.json()["detail"]
+        mock_create_sync.assert_not_called()
+
+    def test_create_response_continuation_without_device_keeps_executor_manager(
+        self,
+        test_client: TestClient,
+        test_api_key,
+        test_team: Kind,
+        test_bot: Kind,
+        test_task: TaskResource,
+    ):
+        """Tasks without a device keep the previous executor manager routing."""
+        from app.schemas.openapi_response import ResponseObject
+
+        mock_response = ResponseObject(
+            id=f"resp_{test_task.id}",
+            created_at=int(datetime.now().timestamp()),
+            status="queued",
+            model="default#test-team",
+            output=[],
+        )
+
+        with patch(
+            "app.api.endpoints.openapi_responses._create_non_streaming_response_unified",
+            return_value=mock_response,
+        ) as mock_create_sync:
+            response = test_client.post(
+                "/api/v1/responses",
+                headers={"X-API-Key": test_api_key[0]},
+                json={
+                    "model": "default#test-team",
+                    "input": "2",
+                    "previous_response_id": f"resp_{test_task.id}",
+                },
+            )
+
+        assert response.status_code == 200
+        assert mock_create_sync.call_args.kwargs["device_id"] is None
+
     def test_create_response_model_not_found(
         self, test_client: TestClient, test_api_key, test_team: Kind, test_bot: Kind
     ):
@@ -587,6 +718,413 @@ class TestOpenAPIResponsesCreate:
         assert response.status_code == 200
         assert mock_create_sync.call_args.kwargs["user"].id == test_admin_user.id
         assert mock_create_sync.call_args.kwargs["team"].id == test_team.id
+
+    def _create_group_with_referenced_model(
+        self,
+        test_db: Session,
+        test_user: User,
+        model: Kind,
+        *,
+        model_type: str = "llm",
+        namespace_name: str = "referenced-model-namespace",
+        caller_name: str = "referenced-model-caller",
+        caller_key: str = "wg-referenced-model-key",
+        team_name: str = "referenced-model-team",
+        bot_name: str = "referenced-model-bot",
+    ) -> tuple[User, Kind]:
+        """Create a group whose Team/Bot live in the group while the Bot's
+        modelRef points to a model only referenced into that group."""
+        caller = User(
+            user_name=caller_name,
+            password_hash=get_password_hash(f"{caller_name}password123"),
+            email=f"{caller_name}@example.com",
+            is_active=True,
+            git_info=None,
+        )
+        test_db.add(caller)
+        test_db.flush()
+
+        api_key = APIKey(
+            user_id=caller.id,
+            key_hash=hashlib.sha256(caller_key.encode()).hexdigest(),
+            key_prefix="wg-refmo...",
+            name="Referenced model key",
+            key_type=KEY_TYPE_PERSONAL,
+            description="",
+            expires_at=datetime.utcnow() + timedelta(days=365),
+            is_active=True,
+        )
+        test_db.add(api_key)
+
+        model.namespace = "default"
+        model.json = {
+            "apiVersion": "agent.wecode.io/v1",
+            "kind": "Model",
+            "metadata": {"name": model.name, "namespace": "default"},
+            "spec": {"modelType": model_type},
+        }
+
+        namespace = Namespace(
+            name=namespace_name,
+            display_name="Referenced model namespace",
+            owner_user_id=test_user.id,
+            visibility="internal",
+            description="",
+            level="group",
+            is_active=True,
+        )
+        test_db.add(namespace)
+        test_db.flush()
+
+        team = Kind(
+            user_id=test_user.id,
+            kind="Team",
+            name=team_name,
+            namespace=namespace.name,
+            json={
+                "apiVersion": "agent.wecode.io/v1",
+                "kind": "Team",
+                "metadata": {"name": team_name, "namespace": namespace.name},
+                "spec": {
+                    "collaborationModel": "sequential",
+                    "members": [
+                        {"botRef": {"name": bot_name, "namespace": namespace.name}}
+                    ],
+                },
+            },
+            is_active=True,
+        )
+        bot = Kind(
+            user_id=test_user.id,
+            kind="Bot",
+            name=bot_name,
+            namespace=namespace.name,
+            json={
+                "apiVersion": "agent.wecode.io/v1",
+                "kind": "Bot",
+                "metadata": {"name": bot_name, "namespace": namespace.name},
+                "spec": {
+                    "shellRef": {"name": "chat-shell", "namespace": "default"},
+                    "ghostRef": {"name": "test-ghost", "namespace": "default"},
+                    "modelRef": {"name": model.name, "namespace": namespace.name},
+                },
+            },
+            is_active=True,
+        )
+        test_db.add_all([team, bot])
+        test_db.flush()
+        test_db.add_all(
+            [
+                ResourceMember(
+                    resource_type="Namespace",
+                    resource_id=namespace.id,
+                    entity_type="user",
+                    entity_id=str(caller.id),
+                    role=ResourceRole.Reporter.value,
+                    status=MemberStatus.APPROVED.value,
+                ),
+                ResourceMember(
+                    resource_type=ResourceType.TEAM.value,
+                    resource_id=team.id,
+                    entity_type="namespace",
+                    entity_id=str(namespace.id),
+                    role=ResourceRole.Reporter.value,
+                    status=MemberStatus.APPROVED.value,
+                ),
+                # The model stays in the owner's personal namespace and is only
+                # referenced into the group namespace.
+                ResourceMember(
+                    resource_type="Model",
+                    resource_id=model.id,
+                    entity_type="namespace",
+                    entity_id=str(namespace.id),
+                    role=ResourceRole.Reporter.value,
+                    status=MemberStatus.APPROVED.value,
+                ),
+            ]
+        )
+        test_db.commit()
+        return caller, namespace
+
+    @patch("app.api.endpoints.openapi_responses._create_non_streaming_response_unified")
+    def test_create_response_resolves_model_referenced_into_group(
+        self,
+        mock_create_sync,
+        test_client: TestClient,
+        test_db: Session,
+        test_user: User,
+        test_model: Kind,
+    ):
+        """A group member can invoke a group Team whose modelRef points to a
+        model referenced into the group from its owner's personal namespace."""
+        from app.schemas.openapi_response import ResponseObject
+
+        caller, namespace = self._create_group_with_referenced_model(
+            test_db, test_user, test_model
+        )
+        team = (
+            test_db.query(Kind)
+            .filter(Kind.kind == "Team", Kind.namespace == namespace.name)
+            .one()
+        )
+        mock_create_sync.return_value = ResponseObject(
+            id="resp_124",
+            created_at=int(datetime.now().timestamp()),
+            status="completed",
+            model=f"{namespace.name}#referenced-model-team",
+            output=[],
+        )
+
+        response = test_client.post(
+            "/api/v1/responses",
+            headers={"X-API-Key": "wg-referenced-model-key"},
+            json={
+                "model": f"{namespace.name}#referenced-model-team#{test_model.name}",
+                "input": "Hello",
+            },
+        )
+
+        assert response.status_code == 200
+        assert mock_create_sync.call_args.kwargs["user"].id == caller.id
+        assert mock_create_sync.call_args.kwargs["team"].id == team.id
+
+    def test_resolve_requested_model_uses_referenced_model_type(
+        self,
+        test_db: Session,
+        test_user: User,
+        test_model: Kind,
+    ):
+        """A model referenced into the group namespace resolves with its own
+        modelType, so image/video models are not downgraded to chat."""
+        caller, namespace = self._create_group_with_referenced_model(
+            test_db, test_user, test_model, model_type="image"
+        )
+
+        resolved = _resolve_requested_model(
+            test_db, caller.id, namespace.name, test_model.name
+        )
+
+        assert resolved is not None
+        assert resolved.id == test_model.id
+        assert _model_category_from_kind(resolved) == "image"
+        assert (
+            _resolve_requested_model(
+                test_db, caller.id, namespace.name, "does-not-exist"
+            )
+            is None
+        )
+
+    @patch("app.api.endpoints.openapi_responses._create_non_streaming_response_unified")
+    def test_create_response_falls_back_to_default_referenced_model(
+        self,
+        mock_create_sync,
+        test_client: TestClient,
+        test_db: Session,
+        test_user: User,
+        test_model: Kind,
+    ):
+        """The group fallback also resolves a model referenced into the
+        caller's default namespace by another user."""
+        from app.schemas.openapi_response import ResponseObject
+
+        caller, namespace = self._create_group_with_referenced_model(
+            test_db, test_user, test_model
+        )
+        # Replace the group-level reference with a default-namespace
+        # (user-level) reference for the caller.
+        ref = (
+            test_db.query(ResourceMember)
+            .filter(
+                ResourceMember.resource_type == "Model",
+                ResourceMember.resource_id == test_model.id,
+            )
+            .one()
+        )
+        ref.entity_type = "user"
+        ref.entity_id = str(caller.id)
+        test_db.commit()
+
+        team = (
+            test_db.query(Kind)
+            .filter(Kind.kind == "Team", Kind.namespace == namespace.name)
+            .one()
+        )
+        mock_create_sync.return_value = ResponseObject(
+            id="resp_126",
+            created_at=int(datetime.now().timestamp()),
+            status="completed",
+            model=f"{namespace.name}#referenced-model-team",
+            output=[],
+        )
+
+        response = test_client.post(
+            "/api/v1/responses",
+            headers={"X-API-Key": "wg-referenced-model-key"},
+            json={
+                "model": f"{namespace.name}#referenced-model-team#{test_model.name}",
+                "input": "Hello",
+            },
+        )
+
+        assert response.status_code == 200
+        assert mock_create_sync.call_args.kwargs["user"].id == caller.id
+        assert mock_create_sync.call_args.kwargs["team"].id == team.id
+
+    def test_resolve_requested_model_rejects_non_member_of_group(
+        self,
+        test_db: Session,
+        test_user: User,
+        test_model: Kind,
+    ):
+        """A referenced model must not resolve for callers that are not
+        members of the group namespace."""
+        caller, namespace = self._create_group_with_referenced_model(
+            test_db, test_user, test_model
+        )
+        outsider = User(
+            user_name="referenced-model-outsider",
+            password_hash=get_password_hash("outsiderpassword123"),
+            email="referenced-model-outsider@example.com",
+            is_active=True,
+            git_info=None,
+        )
+        test_db.add(outsider)
+        test_db.commit()
+
+        # Member of the group can resolve it.
+        assert (
+            _resolve_requested_model(
+                test_db, caller.id, namespace.name, test_model.name
+            )
+            is not None
+        )
+        # A non-member cannot, even though the reference exists.
+        assert (
+            _resolve_requested_model(
+                test_db, outsider.id, namespace.name, test_model.name
+            )
+            is None
+        )
+
+    @patch("app.api.endpoints.openapi_responses._create_non_streaming_response_unified")
+    def test_create_response_falls_back_to_caller_default_model(
+        self,
+        mock_create_sync,
+        test_client: TestClient,
+        test_db: Session,
+        test_user: User,
+        test_model: Kind,
+        test_api_key,
+        test_public_shell: Kind,
+    ):
+        """A group team whose bot references a model the caller owns in
+        default still resolves via the legacy caller-default fallback."""
+        from app.schemas.openapi_response import ResponseObject
+
+        namespace = Namespace(
+            name="fallback-model-namespace",
+            display_name="Fallback model namespace",
+            owner_user_id=test_user.id,
+            visibility="internal",
+            description="",
+            level="group",
+            is_active=True,
+        )
+        test_db.add(namespace)
+        test_db.flush()
+
+        team = Kind(
+            user_id=test_user.id,
+            kind="Team",
+            name="fallback-model-team",
+            namespace=namespace.name,
+            json={
+                "apiVersion": "agent.wecode.io/v1",
+                "kind": "Team",
+                "metadata": {
+                    "name": "fallback-model-team",
+                    "namespace": namespace.name,
+                },
+                "spec": {
+                    "collaborationModel": "sequential",
+                    "members": [
+                        {
+                            "botRef": {
+                                "name": "fallback-model-bot",
+                                "namespace": namespace.name,
+                            }
+                        }
+                    ],
+                },
+            },
+            is_active=True,
+        )
+        bot = Kind(
+            user_id=test_user.id,
+            kind="Bot",
+            name="fallback-model-bot",
+            namespace=namespace.name,
+            json={
+                "apiVersion": "agent.wecode.io/v1",
+                "kind": "Bot",
+                "metadata": {
+                    "name": "fallback-model-bot",
+                    "namespace": namespace.name,
+                },
+                "spec": {
+                    "shellRef": {"name": "chat-shell", "namespace": "default"},
+                    "ghostRef": {"name": "test-ghost", "namespace": "default"},
+                    "modelRef": {"name": "gpt-4", "namespace": "default"},
+                },
+            },
+            is_active=True,
+        )
+        test_db.add_all([team, bot])
+        test_db.flush()
+        test_db.add_all(
+            [
+                ResourceMember(
+                    resource_type="Namespace",
+                    resource_id=namespace.id,
+                    entity_type="user",
+                    entity_id=str(test_user.id),
+                    role=ResourceRole.Reporter.value,
+                    status=MemberStatus.APPROVED.value,
+                ),
+                ResourceMember(
+                    resource_type=ResourceType.TEAM.value,
+                    resource_id=team.id,
+                    entity_type="namespace",
+                    entity_id=str(namespace.id),
+                    role=ResourceRole.Reporter.value,
+                    status=MemberStatus.APPROVED.value,
+                ),
+            ]
+        )
+        test_db.commit()
+
+        mock_create_sync.return_value = ResponseObject(
+            id="resp_125",
+            created_at=int(datetime.now().timestamp()),
+            status="completed",
+            model=f"{namespace.name}#fallback-model-team",
+            output=[],
+        )
+
+        # The group namespace has no direct/referenced "gpt-4"; the request
+        # must fall back to the caller's personal default copy.
+        response = test_client.post(
+            "/api/v1/responses",
+            headers={"X-API-Key": test_api_key[0]},
+            json={
+                "model": f"{namespace.name}#fallback-model-team#gpt-4",
+                "input": "Hello",
+            },
+        )
+
+        assert response.status_code == 200
+        assert mock_create_sync.call_args.kwargs["user"].id == test_user.id
+        assert mock_create_sync.call_args.kwargs["team"].id == team.id
 
     @patch("app.api.endpoints.openapi_responses._create_non_streaming_response_unified")
     def test_create_response_allows_namespace_shared_team_api_key(
@@ -856,6 +1394,7 @@ class TestOpenAPIResponsesCreate:
                     reasoning=None,
                     attachment_ids=None,
                     wegent_options=None,
+                    omit_mcp_binary_output=False,
                 ),
                 input_text="hello",
                 tool_settings={},
@@ -961,6 +1500,8 @@ class TestOpenAPIResponsesCreate:
         execution_request = SimpleNamespace(
             task_id=101,
             subtask_id=654,
+            user={"id": test_user.id},
+            bot=[{"shell_type": "ClaudeCode"}],
             model_config={"modelType": "llm"},
         )
 
@@ -2200,6 +2741,14 @@ class TestOpenAPIResponsesDelete:
 @pytest.mark.api
 class TestOpenAPIResponsesHelpers:
     """Test helper functions used in openapi_responses."""
+
+    def test_model_category_reads_a_legacy_nested_category(self):
+        """A Model that nests its category in modelConfig must not read as LLM."""
+        model = SimpleNamespace(
+            json={"spec": {"modelConfig": {"modelType": "embedding"}}}
+        )
+
+        assert _model_category_from_kind(model) == "embedding"
 
     def test_parse_model_string_two_parts(self):
         """Test parsing model string with namespace and team name."""

@@ -1,6 +1,7 @@
 import type { ChatCancelAck, ChatCancelPayload, ChatGuideAck, ChatGuidePayload } from '@/types/api'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
+import { observeRuntimePluginInvocation } from '@/features/plugins/pluginInvocationTelemetry'
 import {
   createResponseApiStreamState,
   emitResponseApiEvent,
@@ -16,6 +17,8 @@ let nextRuntimeChatStreamSubscriptionId = 1
 let activeRuntimeChatStreamSubscriptions = 0
 const RUNTIME_CHAT_STREAM_DEBUG_STORAGE_KEY = 'wework:debug-runtime-chat-stream'
 const STREAM_EVENT_BATCH_INTERVAL_MS = 16
+export const E2E_DROPPED_RUNTIME_EVENTS_KEY = '__WEWORK_E2E_DROPPED_RUNTIME_EVENTS__'
+export const E2E_RUNTIME_EVENT_DISPATCHERS_KEY = '__WEWORK_E2E_RUNTIME_EVENT_DISPATCHERS__'
 
 export function isRuntimeChatStreamDebugEnabled(): boolean {
   return (
@@ -48,6 +51,12 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
   let streamEventFlushTimer: ReturnType<typeof globalThis.setTimeout> | null = null
 
   function processNativeEvent(event: LocalExecutorEvent): void {
+    if (shouldDropRuntimeEventForE2E(event.event)) return
+    try {
+      observeRuntimePluginInvocation(event)
+    } catch {
+      // Telemetry must never prevent a runtime event from reaching the chat UI.
+    }
     if (import.meta.env.DEV && event.event === 'runtime.plan.updated') {
       console.warn('[Wework] Runtime task plan event received', {
         taskId: stringField(asRecord(event.payload), 'taskId') ?? null,
@@ -169,6 +178,14 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       })
   }
 
+  if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+    const root = globalThis as typeof globalThis & {
+      [E2E_RUNTIME_EVENT_DISPATCHERS_KEY]?: Set<(event: LocalExecutorEvent) => void>
+    }
+    root[E2E_RUNTIME_EVENT_DISPATCHERS_KEY] ??= new Set()
+    root[E2E_RUNTIME_EVENT_DISPATCHERS_KEY].add(processNativeEvent)
+  }
+
   // Start listening before a task pane exists. Local task creation and the
   // first tool event can otherwise race the pane's asynchronous subscription.
   ensureNativeListener()
@@ -223,6 +240,18 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       }
     },
   }
+}
+
+function shouldDropRuntimeEventForE2E(eventName: string): boolean {
+  if (import.meta.env.VITE_WEWORK_E2E !== 'true') return false
+  const root = globalThis as typeof globalThis & {
+    [E2E_DROPPED_RUNTIME_EVENTS_KEY]?: string[]
+  }
+  const droppedEvents = root[E2E_DROPPED_RUNTIME_EVENTS_KEY]
+  const index = droppedEvents?.indexOf(eventName) ?? -1
+  if (!droppedEvents || index < 0) return false
+  droppedEvents.splice(index, 1)
+  return true
 }
 
 function logRuntimeChatTerminalEvent(
@@ -467,7 +496,8 @@ function projectTaskAssignedPayload(
   const projectName = stringField(payload, 'projectName')
   const itemId = stringField(payload, 'itemId')
   const itemTitle = stringField(payload, 'itemTitle')
-  const assignerName = stringField(payload, 'assignerName')
+  // The server names the acting member "actorName" for every notification kind.
+  const assignerName = stringField(payload, 'actorName')
   if (!projectId || !itemId || !itemTitle || !assignerName) return null
   return {
     projectId,
@@ -531,7 +561,7 @@ function logRuntimeChatStreamEvent(
   const data = asRecord(payload.data)
   const updates = asRecord(data.updates)
   const contentDelta = stringField(updates, 'contentDelta') ?? stringField(updates, 'content_delta')
-  console.info('[Wework] Runtime chat stream event', {
+  console.debug('[Wework] Runtime chat stream event', {
     subscriptionId,
     activeSubscriptions: activeRuntimeChatStreamSubscriptions,
     sequence: event.sequence,
@@ -566,7 +596,7 @@ function logRuntimeChatStreamNativeEvent(
   const data = asRecord(payload.data)
   const updates = asRecord(data.updates)
   const contentDelta = stringField(updates, 'contentDelta') ?? stringField(updates, 'content_delta')
-  console.info('[Wework] Runtime chat stream native event', {
+  console.debug('[Wework] Runtime chat stream native event', {
     sequence: event.sequence,
     event: event.event,
     taskId: stringField(payload, 'taskId'),

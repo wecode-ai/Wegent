@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock, Weak,
     },
     time::{Duration, Instant},
@@ -23,13 +23,15 @@ use tokio::time::sleep;
 
 use crate::{
     agents::{
+        bind_codex_thread_model_route, codex_notification_requires_user_input,
         codex_runtime_approval_policy, select_wework_codex_user_instructions, AgentCommandPlanner,
         AgentProcessEngine, CodexActiveTurnCallback, CodexActiveTurnFinishedCallback,
-        CodexAppServerClient, CodexAppServerTurnOptions, CodexAuthMutationError,
+        CodexAppServerClient, CodexAppServerTurnOptions, CodexIdleMutationError,
         CodexRequestUserInputReceiver, CodexThreadStartedCallback, CODEX_APP_SERVER_TURN_CANCELLED,
         CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE, CODEX_READ_ONLY_PERMISSION_PROFILE,
         CODEX_WORKSPACE_PERMISSION_PROFILE,
     },
+    attachments::device_runtime_attachment_task_dir,
     config::device::ConnectionConfig,
     hooks::{
         codex::{post_tool_use_from_notification, CodexHookContext},
@@ -40,7 +42,9 @@ use crate::{
     logging::log_executor_event,
     protocol::ExecutionRequest,
     runner::ExecutionOutcome,
-    server::{executor_loopback_base_url, harness_context, local_model_proxy},
+    server::{
+        executor_loopback_base_url, harness_context, local_decision_proxy, local_model_proxy,
+    },
     task_runtime::LocalTaskStore,
 };
 
@@ -48,7 +52,12 @@ const WORKTREE_RECONCILIATION_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_RESTORE_STARTUP_CONCURRENCY: usize = 2;
 const RESTORE_STARTUP_CONCURRENCY_ENV: &str = "WEGENT_RUNTIME_RESTORE_CONCURRENCY";
 const RESTORED_TURN_MARKER: &str = "wegent_restore_after_restart";
+const RESUME_GOAL_ONLY_MARKER: &str = "wegent_resume_goal_only";
+const GOAL_NEEDS_ATTENTION_MARKER: &str = "wegent_goal_needs_attention";
 const RESTORE_STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+const INTERACTION_WAITING_FOR_USER_INPUT: &str = "waitingForUserInput";
+const INTERACTION_AWAITING_USER_REPLY: &str = "awaitingUserReply";
+const COLLABORATION_MANAGER_CONTEXT_KEY: &str = "collaborationManagerContext";
 
 enum RestoreStartupState {
     Waiting {
@@ -75,6 +84,9 @@ impl RestoreStartupGate {
             .state
             .lock()
             .expect("restore startup state lock should not be poisoned");
+        if matches!(*state, RestoreStartupState::Active) {
+            return true;
+        }
         if !matches!(*state, RestoreStartupState::Waiting { .. }) {
             return false;
         }
@@ -110,21 +122,27 @@ impl RestoreStartupGate {
 
 mod archives;
 mod automation_rpc;
+mod background_terminals;
 mod claude_turns;
 mod codex_accounts;
 mod codex_config;
 mod collection;
+mod context_compaction;
 mod fork_transfer;
 mod hooks;
 mod notifications;
 mod plugin_install;
 mod plugin_marketplace;
+mod project_preparation;
 mod queries;
 mod robot_queue_rpc;
+mod runner_catalog;
+mod runner_cloud_models;
 mod sidebar;
 mod supervisor;
 mod system;
 mod tasks;
+mod text_generation;
 mod transcript_sync;
 mod turns;
 mod workspaces;
@@ -143,13 +161,14 @@ use super::{
     codex_notifications::{codex_notification, is_root_codex_turn_event},
     codex_rollout::rollout_context_usage,
     codex_transcript_page::{
-        load_codex_transcript, CodexTranscriptDirection, CodexTranscriptPage,
+        load_codex_transcript, load_codex_transcript_navigation, read_codex_thread_metadata,
+        CodexTranscriptDirection, CodexTranscriptNavigation, CodexTranscriptPage,
         CodexTranscriptRequest,
     },
     connectors::ConnectorRuntime,
     events::{
         emit_response_event, emit_runtime_work_changed, is_context_compaction_request,
-        CodexNotificationEventMapper,
+        next_runtime_event_sequence, CodexNotificationEventMapper,
     },
     notification_mapping::{codex_stream_debug_enabled, set_codex_stream_debug_enabled},
     response::{
@@ -164,8 +183,9 @@ use super::{
         bind_runtime_handle_user_message_presentation_to_turn, cached_messages,
         clear_completed_transcript_messages, clear_runtime_handle_messages,
         clear_transcript_snapshot_messages, completed_transcript_messages,
-        set_runtime_handle_messages, set_transcript_snapshot_messages,
-        transcript_snapshot_messages, user_message_presentations,
+        merge_assistant_transcript_message, set_runtime_handle_messages,
+        set_transcript_snapshot_messages, transcript_snapshot_messages,
+        transcript_snapshot_pagination, user_message_presentations, visit_transcript_blocks_mut,
     },
     store::{runtime_work_dir, RuntimeWorkStore},
     transcript::{
@@ -177,8 +197,8 @@ use super::{
         apply_runtime_payload_metadata, bool_field, cloud_project_id, execution_request, id_field,
         infer_workspace_kind, integer_field, is_codex_context_compaction_item_type, item_id,
         item_type, normalize_device_id, normalize_runtime_goal_timestamps,
-        normalize_workspace_path, now_ms, prompt_text, restore_cloud_project_id, restore_origin,
-        runtime_task_id, runtime_task_title, set_runtime_task_title, string_field,
+        normalize_workspace_path, now_ms, prompt_text, raw_string_field, restore_cloud_project_id,
+        restore_origin, runtime_task_id, runtime_task_title, set_runtime_task_title, string_field,
         timestamp_ms_field, workspace_group_path, workspace_path,
     },
     worktrees::{WorktreeManager, WorktreeSettingsPatch},
@@ -191,10 +211,13 @@ const PENDING_THREAD_EVENT_ROUTE_PREFIX: &str = "pending:";
 const ACTIVE_CODEX_TURN_WAIT_ATTEMPTS: usize = 20;
 const ACTIVE_CODEX_TURN_WAIT_MS: u64 = 50;
 const CODEX_TRANSCRIPT_PAGE_SIZE: usize = 40;
+const CODEX_TRANSCRIPT_NAVIGATION_CACHE_TTL: Duration = Duration::from_secs(30);
+const CODEX_TRANSCRIPT_NAVIGATION_CACHE_MAX_ENTRIES: usize = 64;
 const PROVIDER_STATE_RECONCILIATION_TIMEOUT: Duration = Duration::from_millis(500);
 const PROVIDER_TURN_INTERRUPT_WAIT_ATTEMPTS: usize = 100;
-const CONTEXT_COMPACTION_WAIT_ATTEMPTS: usize = 600;
-const CONTEXT_COMPACTION_WAIT_MS: u64 = 200;
+/// How long the App-IPC caller waits for a compaction response. The owned native
+/// action retains its activity and model route until completion beyond this.
+pub(crate) const CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS: u64 = 180;
 const PROVIDER_TURN_INTERRUPT_WAIT_MS: u64 = 100;
 const TRANSCRIPT_NAVIGATION_PREVIEW_CHARS: usize = 96;
 const SEARCH_SNIPPET_CONTEXT_CHARS: usize = 80;
@@ -210,6 +233,7 @@ const CODEX_OFFICIAL_PROVIDER_NAME: &str = "CodeX";
 const DEFAULT_MAX_CONCURRENT_TASKS: usize = 10;
 const MIN_MAX_CONCURRENT_TASKS: usize = 1;
 const MAX_MAX_CONCURRENT_TASKS: usize = 20;
+const MAX_PENDING_CODEX_NOTIFICATIONS: usize = 256;
 
 fn restore_startup_concurrency(max_concurrent_tasks: usize) -> usize {
     let configured = env::var(RESTORE_STARTUP_CONCURRENCY_ENV)
@@ -250,6 +274,8 @@ struct SpawnTurnRequest {
     #[serde(default = "default_turn_runtime")]
     runtime: String,
     request: ExecutionRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    send_payload: Option<Value>,
     direct_thread_id: Option<String>,
     fork_thread_id: Option<String>,
     fork_thread_path: Option<String>,
@@ -280,7 +306,10 @@ impl RuntimeTurnScheduler {
     }
 
     fn enqueue(&mut self, turn: SpawnTurnRequest) -> Option<SpawnTurnRequest> {
-        if self.active_tasks >= self.max_concurrent_tasks || !self.queued_turns.is_empty() {
+        if self.active_tasks >= self.max_concurrent_tasks
+            || self.active_task_ids.contains(&turn.local_task_id)
+            || !self.queued_turns.is_empty()
+        {
             self.queued_turns.push_back(turn);
             return None;
         }
@@ -293,6 +322,10 @@ impl RuntimeTurnScheduler {
         self.active_tasks += 1;
         self.active_task_ids.insert(turn.local_task_id.clone());
         turn
+    }
+
+    fn enqueue_queued(&mut self, turn: SpawnTurnRequest) {
+        self.queued_turns.push_back(turn);
     }
 
     fn queued_position(&self, local_task_id: &str) -> Option<usize> {
@@ -341,11 +374,21 @@ impl RuntimeTurnScheduler {
 
     fn take_available(&mut self) -> Vec<SpawnTurnRequest> {
         let available = self.max_concurrent_tasks.saturating_sub(self.active_tasks);
-        let turns = (0..available)
-            .filter_map(|_| self.queued_turns.pop_front())
-            .collect::<Vec<_>>();
-        self.active_task_ids
-            .extend(turns.iter().map(|turn| turn.local_task_id.clone()));
+        let mut turns = Vec::with_capacity(available);
+        while turns.len() < available {
+            let Some(position) = self
+                .queued_turns
+                .iter()
+                .position(|turn| !self.active_task_ids.contains(&turn.local_task_id))
+            else {
+                break;
+            };
+            let Some(turn) = self.queued_turns.remove(position) else {
+                break;
+            };
+            self.active_task_ids.insert(turn.local_task_id.clone());
+            turns.push(turn);
+        }
         self.active_tasks += turns.len();
         turns
     }
@@ -550,22 +593,29 @@ pub struct RuntimeWorkRpcHandler {
     codex_app_server: CodexAppServerClient,
     claude_process_engine: AgentProcessEngine,
     codex_runtime_proxy_config: Arc<AsyncMutex<CodexRuntimeProxyConfig>>,
+    startup_recovery_deferred: Arc<AtomicBool>,
     bundled_plugin_marketplace_reconciliation: Arc<AsyncMutex<()>>,
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     turn_scheduler: Arc<Mutex<RuntimeTurnScheduler>>,
+    active_goal_turns: Arc<Mutex<HashMap<String, SpawnTurnRequest>>>,
     restore_startup_semaphore: Arc<Semaphore>,
     turn_queue_operation: Arc<AsyncMutex<()>>,
     turn_queue_path: Arc<PathBuf>,
     preparing_worktree_turns: Arc<Mutex<HashMap<String, PreparingWorktreeTurn>>>,
     active_local_executions: Arc<Mutex<HashMap<String, ActiveLocalExecution>>>,
+    active_text_generations: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
     active_codex_transcript_items: Arc<Mutex<HashMap<String, ActiveCodexTranscriptItems>>>,
+    codex_transcript_navigation_cache: Arc<Mutex<HashMap<String, CachedCodexTranscriptNavigation>>>,
     active_request_user_inputs: Arc<Mutex<HashMap<String, ActiveRequestUserInput>>>,
     supervisor_evaluating: Arc<Mutex<HashSet<String>>>,
     supervisor_model_configs: Arc<Mutex<HashMap<String, Value>>>,
-    thread_event_routes: Arc<Mutex<HashMap<String, RuntimeThreadEventRoute>>>,
+    runtime_model_configs: Arc<Mutex<HashMap<String, Value>>>,
+    active_collaboration_rounds: Arc<Mutex<HashSet<String>>>,
+    thread_event_routing: Arc<Mutex<RuntimeThreadEventRouting>>,
     notification_router: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    local_issue_scheduler_started: Arc<AtomicBool>,
     archived_delete_tx: mpsc::UnboundedSender<RuntimeTaskLink>,
     automation_store: AutomationStore,
     task_store_path: Arc<PathBuf>,
@@ -581,6 +631,10 @@ pub struct RuntimeWorkRpcHandler {
     /// carry credentials, so turns fill them from here before launching the
     /// project-space MCP server.
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
+    /// Trusted configuration for the local decision proxy. Smart App
+    /// registration prompts only the scope; upstream and model catalog stay
+    /// here.
+    decision_proxy: Arc<local_decision_proxy::DecisionProxyConfig>,
 }
 
 struct CodexRuntimeProxyConfig {
@@ -607,7 +661,6 @@ struct ActiveLocalExecution {
     execution_id: u64,
     stop_requested: bool,
     stop_acknowledged: bool,
-    managed_worktree_path: Option<PathBuf>,
     cancel: oneshot::Sender<()>,
     stopped: oneshot::Receiver<()>,
     codex_turn: Option<ActiveCodexTurn>,
@@ -638,12 +691,37 @@ struct ActiveCodexTranscriptItems {
     items: Vec<Value>,
 }
 
+#[derive(Clone)]
+struct CachedCodexTranscriptNavigation {
+    cached_at: Instant,
+    navigation: CodexTranscriptNavigation,
+}
+
 struct RuntimeThreadEventRoute {
     local_task_id: String,
     request: ExecutionRequest,
     event_mapper: Arc<Mutex<CodexNotificationEventMapper>>,
     active: bool,
     nested: bool,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct RuntimeThreadEventRouting {
+    routes: HashMap<String, RuntimeThreadEventRoute>,
+    pending_notifications: VecDeque<PendingCodexNotification>,
+    replaying_route_generations: HashMap<String, u64>,
+    next_route_generation: u64,
+}
+
+struct PendingCodexNotification {
+    thread_id: String,
+    message: Value,
+}
+
+struct PendingCodexNotificationReplay {
+    route_generations: HashMap<String, u64>,
+    notifications: Vec<PendingCodexNotification>,
 }
 
 struct ScheduledTurnGuard {
@@ -695,16 +773,23 @@ impl Drop for ScheduledTurnGuard {
 struct SideSourceThread {
     thread_id: String,
     thread_path: Option<String>,
+    workspace_path: String,
 }
 
 impl RuntimeThreadEventRoute {
-    fn new(local_task_id: String, request: ExecutionRequest, active: bool) -> Self {
+    fn new(
+        local_task_id: String,
+        request: ExecutionRequest,
+        active: bool,
+        generation: u64,
+    ) -> Self {
         Self {
             local_task_id,
             request,
             event_mapper: Arc::new(Mutex::new(CodexNotificationEventMapper::default())),
             active,
             nested: false,
+            generation,
         }
     }
 }
@@ -719,11 +804,32 @@ impl RuntimeWorkRpcHandler {
         let store = RuntimeWorkStore::from_env();
         let worktrees = WorktreeManager::from_env(&device_id);
         let turn_queue_path = turns::runtime_turn_queue_path();
-        let mut queued_turns =
-            turns::read_runtime_turn_queue(&turn_queue_path).unwrap_or_else(|error| {
+        let mut persisted_turns =
+            turns::read_runtime_turn_state(&turn_queue_path).unwrap_or_else(|error| {
                 log_executor_event("runtime turn queue restore failed", &[("error", error)]);
-                VecDeque::new()
+                turns::RuntimeTurnQueueState::default()
             });
+        let active_goal_turns = persisted_turns.active_goal_turns.clone();
+        for turn in persisted_turns.active_goal_turns.values_mut() {
+            turn.initial_thread_goal = None;
+            turn.request.prompt = Value::String(String::new());
+            turn.request
+                .extra
+                .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
+        }
+        let mut queued_turns = persisted_turns.queued_turns;
+        queued_turns.extend(
+            persisted_turns
+                .active_goal_turns
+                .into_values()
+                .filter(|turn| {
+                    turn.request
+                        .extra
+                        .get(GOAL_NEEDS_ATTENTION_MARKER)
+                        .and_then(Value::as_bool)
+                        != Some(true)
+                }),
+        );
         for turn in &mut queued_turns {
             turn.request
                 .extra
@@ -760,6 +866,7 @@ impl RuntimeWorkRpcHandler {
             codex_runtime_proxy_config: Arc::new(AsyncMutex::new(
                 CodexRuntimeProxyConfig::default(),
             )),
+            startup_recovery_deferred: Arc::new(AtomicBool::new(false)),
             bundled_plugin_marketplace_reconciliation: Arc::new(AsyncMutex::new(())),
             event_tx: None,
             next_execution_id: Arc::new(AtomicU64::new(1)),
@@ -768,17 +875,23 @@ impl RuntimeWorkRpcHandler {
                 runtime_settings.max_concurrent_tasks,
                 queued_turns,
             ))),
+            active_goal_turns: Arc::new(Mutex::new(active_goal_turns)),
             restore_startup_semaphore: Arc::new(Semaphore::new(restore_startup_concurrency)),
             turn_queue_operation: Arc::new(AsyncMutex::new(())),
             turn_queue_path: Arc::new(turn_queue_path),
             preparing_worktree_turns: Arc::new(Mutex::new(HashMap::new())),
             active_local_executions: Arc::new(Mutex::new(HashMap::new())),
+            active_text_generations: Arc::new(Mutex::new(HashMap::new())),
             active_codex_transcript_items: Arc::new(Mutex::new(HashMap::new())),
+            codex_transcript_navigation_cache: Arc::new(Mutex::new(HashMap::new())),
             active_request_user_inputs: Arc::new(Mutex::new(HashMap::new())),
             supervisor_evaluating: Arc::new(Mutex::new(HashSet::new())),
             supervisor_model_configs: Arc::new(Mutex::new(HashMap::new())),
-            thread_event_routes: Arc::new(Mutex::new(HashMap::new())),
+            runtime_model_configs: Arc::new(Mutex::new(HashMap::new())),
+            active_collaboration_rounds: Arc::new(Mutex::new(HashSet::new())),
+            thread_event_routing: Arc::new(Mutex::new(RuntimeThreadEventRouting::default())),
             notification_router: Arc::new(Mutex::new(None)),
+            local_issue_scheduler_started: Arc::new(AtomicBool::new(false)),
             archived_delete_tx,
             automation_store: AutomationStore::from_env(),
             task_store_path: Arc::new(LocalTaskStore::default_path()),
@@ -791,12 +904,48 @@ impl RuntimeWorkRpcHandler {
             opened_workspace_roots: Arc::new(Mutex::new(HashSet::new())),
             hook_service: HookService::from_env(),
             backend_connection: Arc::new(Mutex::new(None)),
+            decision_proxy: local_decision_proxy::config_from_env_or_unconfigured(),
         };
+        for (local_task_id, turn) in handler
+            .active_goal_turns
+            .lock()
+            .expect("active Goal turn map lock should not be poisoned")
+            .iter()
+        {
+            handler.set_goal_execution_status(
+                local_task_id,
+                if turn
+                    .request
+                    .extra
+                    .get(GOAL_NEEDS_ATTENTION_MARKER)
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    Some("needsAttention")
+                } else {
+                    Some("recovering")
+                },
+            );
+        }
         handler.spawn_archived_delete_worker(archived_delete_rx);
         handler
     }
 
     pub fn with_event_sender(
+        device_id: impl Into<String>,
+        codex_binary: impl Into<String>,
+        event_tx: broadcast::Sender<Value>,
+    ) -> Self {
+        let handler =
+            Self::with_event_sender_deferred_startup_recovery(device_id, codex_binary, event_tx);
+        handler
+            .startup_recovery_deferred
+            .store(false, Ordering::Release);
+        handler.spawn_startup_worktree_reconciliation();
+        handler
+    }
+
+    pub fn with_event_sender_deferred_startup_recovery(
         device_id: impl Into<String>,
         codex_binary: impl Into<String>,
         event_tx: broadcast::Sender<Value>,
@@ -808,8 +957,11 @@ impl RuntimeWorkRpcHandler {
         if let Some(sender) = handler.event_tx.clone() {
             handler.hook_service.set_event_sender(sender);
         }
-        handler.spawn_startup_worktree_reconciliation();
+        handler
+            .startup_recovery_deferred
+            .store(true, Ordering::Release);
         handler.start_automation_scheduler();
+        handler.start_local_issue_scheduler();
         handler
     }
 
@@ -818,7 +970,18 @@ impl RuntimeWorkRpcHandler {
         backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     ) -> Self {
         self.backend_connection = backend_connection;
+        self.register_cloud_collaboration_dispatcher();
+        self.resume_cloud_collaboration_rounds();
         self.start_supervisor_scheduler();
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_decision_proxy_config(
+        mut self,
+        decision_proxy: Arc<local_decision_proxy::DecisionProxyConfig>,
+    ) -> Self {
+        self.decision_proxy = decision_proxy;
         self
     }
 
@@ -829,12 +992,36 @@ impl RuntimeWorkRpcHandler {
     /// read cloud project data. This mirrors `normalize_local_task_request`
     /// used by the `task:execute` channel so both paths behave identically
     /// regardless of when the executor process was spawned.
+    pub(super) fn backend_connection_snapshot(
+        &self,
+    ) -> Result<Option<ConnectionConfig>, AppIpcError> {
+        self.backend_connection
+            .lock()
+            .map(|guard| guard.clone())
+            .map_err(|_| {
+                AppIpcError::new(
+                    "backend_connection_unavailable",
+                    "Backend connection state is unavailable",
+                )
+            })
+    }
+
     fn apply_backend_connection(&self, request: &mut ExecutionRequest) {
-        let Ok(guard) = self.backend_connection.lock() else {
+        if request.is_local_project() {
+            request.clear_backend_credentials();
             return;
-        };
-        let Some(connection) = guard.as_ref() else {
-            return;
+        }
+        self.rewrite_model_gateway_backend(request);
+        let connection = match self.backend_connection_snapshot() {
+            Ok(Some(connection)) => connection,
+            Ok(None) => return,
+            Err(error) => {
+                log_executor_event(
+                    "backend connection snapshot failed",
+                    &[("error", error.message)],
+                );
+                return;
+            }
         };
         if connection.backend_url.trim().is_empty() || connection.auth_token.trim().is_empty() {
             return;
@@ -855,7 +1042,7 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or("")
             .is_empty()
         {
-            request.auth_token = Some(connection.auth_token.clone());
+            request.auth_token = Some(connection.auth_token);
         }
         if request
             .runtime_auth_token
@@ -865,22 +1052,73 @@ impl RuntimeWorkRpcHandler {
             .is_empty()
             && !connection.runtime_auth_token.trim().is_empty()
         {
-            request.runtime_auth_token = Some(connection.runtime_auth_token.clone());
+            request.runtime_auth_token = Some(connection.runtime_auth_token);
         }
     }
 
-    async fn dispatch(&self, method: &str, payload: Value) -> Result<Value, AppIpcError> {
-        if !matches!(
-            method,
-            "runtime.tasks.running_count"
-                | "runtime.worktrees.capabilities"
-                | "runtime.worktrees.preflight"
-        ) && self.reconcile_worktrees_once().await
+    fn retain_runtime_model_config(&self, local_task_id: &str, model_config: &Value) {
+        let mut configs = self
+            .runtime_model_configs
+            .lock()
+            .expect("runtime model config map lock should not be poisoned");
+        if model_config
+            .as_object()
+            .is_some_and(|value| !value.is_empty())
         {
-            self.resume_persisted_turns().await;
+            configs.insert(local_task_id.to_owned(), model_config.clone());
+        } else {
+            configs.remove(local_task_id);
         }
-        match method {
-            "runtime.tasks.list" => self.list_tasks().await,
+    }
+
+    fn runtime_model_config(&self, local_task_id: &str) -> Option<Value> {
+        self.runtime_model_configs
+            .lock()
+            .expect("runtime model config map lock should not be poisoned")
+            .get(local_task_id)
+            .cloned()
+    }
+
+    fn forget_runtime_model_config(&self, local_task_id: &str) {
+        self.runtime_model_configs
+            .lock()
+            .expect("runtime model config map lock should not be poisoned")
+            .remove(local_task_id);
+    }
+
+    /// Bind the cloud-model gateway to the backend this device reaches.
+    ///
+    /// The connection snapshot is unavailable before the device finishes
+    /// connecting, so fall back to the request's own backend URL (environment,
+    /// payload, or task API domain) and leave the gateway untouched when
+    /// neither source yields a reachable address.
+    fn rewrite_model_gateway_backend(&self, request: &mut ExecutionRequest) {
+        let snapshot_backend_url = self
+            .backend_connection_snapshot()
+            .ok()
+            .flatten()
+            .map(|connection| connection.backend_url)
+            .unwrap_or_default();
+        let backend_url = if snapshot_backend_url.trim().is_empty() {
+            crate::agents::request_backend_url(request).unwrap_or_default()
+        } else {
+            snapshot_backend_url
+        };
+        crate::agents::bind_backend_model_gateway(request, &backend_url);
+    }
+
+    async fn dispatch(&self, method: &str, payload: Value) -> Result<Value, AppIpcError> {
+        let configure_before_startup_recovery = method == "runtime.codex.runtime_config.update";
+        let startup_recovery_deferred = self.startup_recovery_deferred.load(Ordering::Acquire);
+        if !startup_recovery_deferred
+            && !configure_before_startup_recovery
+            && should_resume_persisted_turns_before_rpc(method)
+        {
+            self.reconcile_and_resume_persisted_turns().await;
+        }
+        let result = match method {
+            "runtime.tasks.list" => self.list_tasks(&payload).await,
+            "runtime.tasks.get" => self.get_task(&payload),
             "runtime.tasks.running_count" => Ok(self.running_task_count()),
             "runtime.tasks.search" => self.search_tasks(payload).await,
             "runtime.tasks.transcript" => self.transcript(payload).await,
@@ -889,13 +1127,19 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.transcript.restore" => self.restore_transcript_segments(payload).await,
             "runtime.tasks.transcript.acknowledge" => self.acknowledge_transcript_turn(payload),
             "runtime.tasks.create" => self.create_task(payload).await,
+            "runtime.collaboration.dispatch" => self.create_collaboration_dispatch(payload).await,
             "runtime.text.generate" => self.generate_text(payload).await,
+            "runtime.text.predict_reply" => self.predict_reply(payload).await,
+            "runtime.text.cancel" => self.cancel_text_generation(payload),
             "runtime.tasks.fork_at_turn" => self.fork_task_at_turn(payload).await,
             "runtime.tasks.send" => self.send_message(payload).await,
             "runtime.tasks.interrupt_and_send" => self.interrupt_and_send(payload).await,
             "runtime.tasks.rollback" => self.rollback_task(payload).await,
             "runtime.tasks.guidance" => self.send_guidance(payload).await,
             "runtime.tasks.compact" => self.compact_task(payload).await,
+            "runtime.tasks.background_terminals.clean" => {
+                self.clean_background_terminals(payload).await
+            }
             "runtime.tasks.prepare_fork_transfer" => self.prepare_fork_transfer(payload).await,
             "runtime.tasks.import_fork" => self.import_fork(payload).await,
             "runtime.tasks.archive" => self.archive_task(payload).await,
@@ -934,6 +1178,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.hooks.delete" => self.delete_hook(payload).await,
             "runtime.hooks.reveal" => self.reveal_hook(payload).await,
             "runtime.hooks.test" => self.test_hook(payload).await,
+            "runtime.runner.catalog" => self.runner_catalog().await,
             "runtime.codex.models.list" => self.list_codex_models(payload).await,
             "runtime.codex.ensure_started" => self.ensure_codex_started().await,
             "runtime.codex.auth.read" => self.read_codex_account().await,
@@ -956,6 +1201,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.codex.personality.read" => self.read_codex_personality().await,
             "runtime.codex.personality.write" => self.write_codex_personality(payload).await,
             "runtime.codex.plugin.install_local_first" => self.install_local_plugin(payload).await,
+            "runtime.codex.plugin.sync_bundled" => self.sync_bundled_plugin(payload).await,
             "runtime.codex.plugin.uninstall_local" => self.uninstall_local_plugin(payload).await,
             "runtime.codex.plugin.reconcile_bundled_marketplace" => {
                 self.reconcile_bundled_plugin_marketplace(payload).await
@@ -969,6 +1215,8 @@ impl RuntimeWorkRpcHandler {
             "runtime.codex.stream_debug.set" => self.set_codex_stream_debug(payload).await,
             "runtime.harness_proxy.register" => self.register_harness_proxy(payload).await,
             "runtime.harness_proxy.unregister" => self.unregister_harness_proxy(payload).await,
+            "runtime.decision_proxy.register" => self.register_decision_proxy(payload).await,
+            "runtime.decision_proxy.unregister" => self.unregister_decision_proxy(payload).await,
             "runtime.harness_context.register" => self.register_harness_context(payload).await,
             "runtime.harness_context.unregister" => self.unregister_harness_context(payload).await,
             "runtime.connectors.configure" => self.connectors.configure(payload).await,
@@ -1015,12 +1263,16 @@ impl RuntimeWorkRpcHandler {
             "runtime.worktrees.prepare" => self.prepare_worktree(payload).await,
             "runtime.worktrees.list" => self.list_worktrees().await,
             "runtime.worktrees.delete" => self.delete_worktree(payload).await,
+            "runtime.worktrees.apply_issue_cleanup" => {
+                self.apply_issue_worktree_cleanup(payload).await
+            }
             "runtime.worktrees.restore" => self.restore_worktree(payload).await,
             "runtime.worktrees.prune" => self.prune_worktrees().await,
             "runtime.workspaces.open" => self.open_workspace(payload).await,
             "runtime.projects.upsert_local" => self.upsert_local_project(payload).await,
             "runtime.workspaces.rename" => self.rename_workspace(payload).await,
             "runtime.workspaces.remove" => self.remove_workspace(payload).await,
+            "runtime.composer.catalog.read" => self.read_composer_catalog(payload).await,
             "runtime.workspace.search" => self.search_workspace(payload).await,
             "runtime.sidebar.projects.reorder" => self.reorder_sidebar_projects(payload).await,
             "runtime.sidebar.projects.pin" => self.pin_sidebar_project(payload).await,
@@ -1037,8 +1289,26 @@ impl RuntimeWorkRpcHandler {
                 "unsupported_method",
                 format!("Unsupported runtime RPC method: {unsupported}"),
             )),
+        };
+        if configure_before_startup_recovery && result.is_ok() {
+            self.startup_recovery_deferred
+                .store(false, Ordering::Release);
+            self.reconcile_and_resume_persisted_turns().await;
         }
+        result
     }
+}
+
+fn should_resume_persisted_turns_before_rpc(method: &str) -> bool {
+    !matches!(
+        method,
+        "runtime.tasks.running_count"
+            | "runtime.tasks.get"
+            | "runtime.composer.catalog.read"
+            | "runtime.worktrees.capabilities"
+            | "runtime.worktrees.preflight"
+            | "runtime.codex.runtime_config.update"
+    )
 }
 
 fn codex_app_server_restart_gate() -> &'static AsyncMutex<()> {
@@ -1048,6 +1318,8 @@ fn codex_app_server_restart_gate() -> &'static AsyncMutex<()> {
 
 include!("handler/helpers.rs");
 
+mod collaboration;
+mod composer_catalog;
 mod runtime_rpc;
 
 use runtime_rpc::{

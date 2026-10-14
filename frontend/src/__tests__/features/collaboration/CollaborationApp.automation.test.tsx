@@ -6,19 +6,13 @@ import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import React from 'react'
 import type {
+  CollaborationGroup,
   CollaborationHostAdapter,
   CollaborationProject,
   SharedWorkspaceApi,
 } from '@wegent/collaboration'
 
 import { CollaborationApp } from '@wegent/collaboration'
-import { webAutomationUiHost } from '@/features/collaboration/automation/WebAutomationHost'
-
-Object.defineProperty(globalThis.crypto, 'randomUUID', {
-  configurable: true,
-  value: jest.fn(() => 'automation-test-id'),
-})
-
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
     t: (_key: string, fallback?: string) => fallback ?? _key,
@@ -37,57 +31,9 @@ jest.mock('@/components/ui/dropdown', () => ({
   DropdownMenuContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
-jest.mock('@xyflow/react', () => ({
-  Background: () => null,
-  BaseEdge: () => null,
-  Handle: () => null,
-  MiniMap: () => null,
-  Panel: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  Position: { Left: 'left', Right: 'right' },
-  ReactFlow: ({
-    children,
-    nodes = [],
-    nodeTypes = {},
-  }: {
-    children: React.ReactNode
-    nodes?: Array<{
-      id: string
-      type: string
-      data: Record<string, unknown>
-    }>
-    nodeTypes?: Record<
-      string,
-      React.ComponentType<{
-        id: string
-        data: Record<string, unknown>
-        selected: boolean
-      }>
-    >
-  }) => (
-    <div>
-      {nodes.map(node => {
-        const Node = nodeTypes[node.type]
-        return Node ? <Node key={node.id} id={node.id} data={node.data} selected={false} /> : null
-      })}
-      {children}
-    </div>
-  ),
-  SelectionMode: { Partial: 'partial' },
-  getBezierPath: () => ['', 0, 0],
-  useNodesState: (nodes: unknown[]) => [nodes, jest.fn(), jest.fn()],
-  useReactFlow: () => ({
-    fitView: jest.fn(),
-    getViewport: () => ({ x: 0, y: 0, zoom: 0.99 }),
-    setViewport: jest.fn(),
-    zoomIn: jest.fn(),
-    zoomOut: jest.fn(),
-  }),
-  useStore: () => false,
-  useViewport: () => ({ zoom: 0.99 }),
-}))
-
 const project: CollaborationProject = {
   id: 'project-1',
+  workspace_id: 'workspace-1',
   public_id: 'AUTO',
   project_key: 'AUTO',
   name: '自动化共享项目',
@@ -105,30 +51,100 @@ const project: CollaborationProject = {
   updated_at: '2026-09-10T00:00:00Z',
 }
 
-describe('CollaborationApp shared automation', () => {
-  it('mounts the shared rules view and shared workflow canvas on Web', async () => {
-    const listAutomations = jest.fn().mockResolvedValue([])
-    const api = {
+const workspaceGroup: CollaborationGroup = {
+  id: 'group-1',
+  workspace_id: 'workspace-1',
+  owner_type: 'workspace',
+  owner_id: 'workspace-1',
+  name: '空间交付组',
+  description: '',
+  leader: {
+    kind: 'agent',
+    id: 'agent-1',
+    responsibility: '负责拆解、分配并收敛项目 Issue',
+  },
+  members: [{ kind: 'agent', id: 'agent-1', responsibility: '负责处理项目 Issue' }],
+  coordination_mode: 'manager',
+  stages: [],
+  version: 1,
+  created_by_user_id: 1,
+  created_at: '2026-09-14T00:00:00Z',
+  updated_at: '2026-09-14T00:00:00Z',
+}
+
+describe('CollaborationApp project collaboration groups', () => {
+  function projectApi({
+    workspaceGroups = [workspaceGroup],
+    projectGroups = [],
+    addCollaborationGroup = jest.fn(),
+    createCollaborationGroup = jest.fn(),
+    automations = {} as NonNullable<SharedWorkspaceApi['automations']>,
+  }: {
+    workspaceGroups?: CollaborationGroup[]
+    projectGroups?: CollaborationGroup[]
+    addCollaborationGroup?: jest.Mock
+    createCollaborationGroup?: jest.Mock
+    automations?: NonNullable<SharedWorkspaceApi['automations']>
+  } = {}) {
+    return {
+      workspaces: {
+        listCollaborationGroups: jest.fn().mockResolvedValue(workspaceGroups),
+        listAgents: jest.fn().mockResolvedValue([]),
+        listMembers: jest.fn().mockResolvedValue([]),
+        listExecutionEnvironments: jest.fn().mockResolvedValue([]),
+      },
+      resources: {
+        devices: { cloud: jest.fn().mockResolvedValue([]) },
+        list: jest.fn().mockResolvedValue({
+          agents: [],
+          execution_environments: [],
+        }),
+      },
       projects: {
         get: jest.fn().mockResolvedValue(project),
         update: jest.fn().mockResolvedValue(project),
+        listExecutionEnvironments: jest.fn().mockResolvedValue([]),
+        listCollaborationGroups: jest.fn().mockResolvedValue(projectGroups),
+        addCollaborationGroup,
+        createCollaborationGroup,
+        removeCollaborationGroup: jest.fn(),
       },
       issues: {
         getBoardSnapshot: jest.fn().mockResolvedValue({
           items: [],
           members: [],
-          agents: [],
+          agents: [{ id: 'agent-binding-1', team_id: 12, name: '代码智能体' }],
           taskBindings: [],
         }),
+        update: jest.fn(),
       },
-      automations: {
-        list: listAutomations,
+      members: {
+        list: jest.fn().mockResolvedValue([]),
+        searchUsers: jest.fn().mockResolvedValue([]),
+        add: jest.fn(),
+        update: jest.fn(),
+        remove: jest.fn(),
       },
+      agents: {
+        list: jest.fn().mockResolvedValue([
+          {
+            id: 'agent-binding-1',
+            name: '代码智能体',
+            runtime: 'codex',
+            status: 'active',
+            version: 1,
+          },
+        ]),
+      },
+      automations,
       incomingHooks: {
         catalog: jest.fn().mockResolvedValue([]),
       },
     } as unknown as SharedWorkspaceApi
-    const host: CollaborationHostAdapter = {
+  }
+
+  function automationHost(): CollaborationHostAdapter {
+    return {
       capabilities: {
         automation: true,
         dingtalkAitable: false,
@@ -136,199 +152,146 @@ describe('CollaborationApp shared automation', () => {
       location: {
         projectId: project.id,
         issueId: null,
-        view: 'automation',
+        view: 'manage',
       },
       navigate: jest.fn(),
     }
+  }
 
-    render(
-      <CollaborationApp
-        api={api}
-        host={host}
-        locale="zh-CN"
-        pollIntervalMs={0}
-        automationUiHost={webAutomationUiHost}
-      />
+  it('adds a workspace collaboration group to the project', async () => {
+    const addCollaborationGroup = jest.fn().mockResolvedValue(workspaceGroup)
+    const api = projectApi({ addCollaborationGroup })
+
+    render(<CollaborationApp api={api} host={automationHost()} locale="zh-CN" pollIntervalMs={0} />)
+
+    fireEvent.click(await screen.findByTestId('collaboration-project-settings-groups'))
+    fireEvent.click(await screen.findByTestId('collaboration-group-add-group-1'))
+    await waitFor(() =>
+      expect(addCollaborationGroup).toHaveBeenCalledWith(project.id, workspaceGroup.id)
     )
-
-    expect(await screen.findByTestId('automation-create-rule')).toBeInTheDocument()
-    await waitFor(() => expect(listAutomations).toHaveBeenCalledWith(project.id))
-
-    fireEvent.click(screen.getByTestId('automation-create-rule'))
-
-    expect(await screen.findByTestId('automation-workflow-canvas')).toBeInTheDocument()
   })
 
-  it('selects and persists Web runtime, model, and plugin settings through shared UI', async () => {
-    const createAutomation = jest.fn().mockImplementation(async (_projectId, input) => ({
-      id: 'automation-created',
-      projectId: project.id,
-      ...input,
-      executionEnvironment: input.executionEnvironment ?? 'cloud',
-      enabled: true,
-      nextRunAt: null,
-      lastRunAt: null,
-      lastRunStatus: null,
-      version: 1,
-      createdAt: '2026-09-11T00:00:00Z',
-      updatedAt: '2026-09-11T00:00:00Z',
+  it('creates a project-owned collaboration group', async () => {
+    const createCollaborationGroup = jest.fn().mockImplementation(async (_projectId, input) => ({
+      ...workspaceGroup,
+      id: 'project-group-1',
+      owner_type: 'project',
+      owner_id: project.id,
+      name: input.name,
     }))
-    const loadCatalog = jest.fn().mockResolvedValue({
-      environments: [
-        {
-          deviceId: 'device-cloud',
-          label: 'Cloud Runner',
-          executionEnvironment: 'cloud',
-        },
-      ],
-      models: [
-        {
-          name: 'gpt-web',
-          label: 'GPT Web',
-          type: 'public',
-          options: { reasoning_effort: 'high' },
-        },
-      ],
-      runtimeProfiles: [
-        {
-          id: 'profile-cloud',
-          name: 'Cloud GPT',
-          executionEnvironment: 'cloud',
-          executionDeviceId: 'device-cloud',
-          model: 'gpt-web',
-          modelType: 'public',
-          modelOptions: { reasoning_effort: 'medium' },
-          status: 'active',
-          version: 1,
-        },
-      ],
-      plugins: [],
+    const api = projectApi({
+      workspaceGroups: [],
+      createCollaborationGroup,
     })
-    const loadPlugins = jest.fn().mockResolvedValue([
-      {
-        id: 'plugin-github',
-        label: 'GitHub',
-        reference: {
-          id: 'plugin-github',
-          pluginName: 'github',
-          marketplaceId: 'official',
-          displayName: 'GitHub',
-        },
-      },
-    ])
-    const api = {
-      projects: {
-        get: jest.fn().mockResolvedValue(project),
-        update: jest.fn().mockResolvedValue(project),
-      },
-      issues: {
-        getBoardSnapshot: jest.fn().mockResolvedValue({
-          items: [],
-          members: [],
-          agents: [],
-          taskBindings: [],
-        }),
-      },
+
+    render(<CollaborationApp api={api} host={automationHost()} locale="zh-CN" pollIntervalMs={0} />)
+
+    fireEvent.click(await screen.findByTestId('collaboration-project-settings-groups'))
+    fireEvent.click(await screen.findByTestId('collaboration-group-open-create'))
+    fireEvent.change(await screen.findByTestId('collaboration-group-name'), {
+      target: { value: '项目交付组' },
+    })
+    fireEvent.change(screen.getByTestId('collaboration-group-description'), {
+      target: { value: '持续检查并处理项目 Issue' },
+    })
+    fireEvent.click(screen.getByTestId('collaboration-group-create-add-members'))
+    fireEvent.click(
+      await screen.findByTestId('collaboration-group-create-member-agent-agent-binding-1')
+    )
+    fireEvent.click(screen.getByTestId('collaboration-group-create'))
+
+    await waitFor(() =>
+      expect(createCollaborationGroup).toHaveBeenCalledWith(project.id, expect.anything())
+    )
+    const savedInput = createCollaborationGroup.mock.calls.at(-1)?.[1]
+    expect(savedInput).toMatchObject({
+      name: '项目交付组',
+      description: '持续检查并处理项目 Issue',
+      leader: { kind: 'agent', id: 'agent-binding-1' },
+      members: [{ kind: 'agent', id: 'agent-binding-1' }],
+      stages: [],
+    })
+    expect(savedInput).not.toHaveProperty('policy')
+  })
+
+  it('keeps automatic processing separate from collaboration participants', async () => {
+    const api = projectApi()
+
+    render(<CollaborationApp api={api} host={automationHost()} locale="zh-CN" pollIntervalMs={0} />)
+
+    const settings = await screen.findByTestId('project-settings-shell')
+    expect(settings).toHaveTextContent('基本信息')
+    expect(settings).toHaveTextContent('AI 团队')
+    expect(settings).toHaveTextContent('执行环境')
+    expect(settings).toHaveTextContent('自动处理')
+    expect(screen.getByTestId('collaboration-project-settings-groups')).toHaveTextContent(
+      '协作团队'
+    )
+
+    fireEvent.click(screen.getByTestId('collaboration-project-settings-agents'))
+    expect(await screen.findByTestId('collaboration-project-agents-page')).toBeInTheDocument()
+    expect(screen.getByTestId('collaboration-project-settings-agents')).toHaveAttribute(
+      'aria-current',
+      'page'
+    )
+
+    fireEvent.click(screen.getByTestId('collaboration-project-settings-automatic-processing'))
+    expect(
+      await screen.findByTestId('collaboration-project-automatic-processing-page')
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('collaboration-project-agents-page')).not.toBeInTheDocument()
+  })
+
+  it('edits common schedules without exposing Cron as the primary control', async () => {
+    const create = jest.fn().mockResolvedValue({})
+    const api = projectApi({
       automations: {
         list: jest.fn().mockResolvedValue([]),
-        create: createAutomation,
+        create,
+        migrateWorkflow: jest.fn(),
+        update: jest.fn(),
+        remove: jest.fn(),
+        runNow: jest.fn(),
+        listRuns: jest.fn().mockResolvedValue([]),
+        cancelRun: jest.fn(),
+        retryRun: jest.fn(),
       },
-      incomingHooks: {
-        catalog: jest.fn().mockResolvedValue([]),
-      },
-      automationExecutionCatalog: {
-        load: loadCatalog,
-        loadPlugins,
-      },
-    } as unknown as SharedWorkspaceApi
-    const host: CollaborationHostAdapter = {
-      capabilities: {
-        automation: true,
-        dingtalkAitable: false,
-      },
-      location: {
-        projectId: project.id,
-        issueId: null,
-        view: 'automation',
-      },
-      navigate: jest.fn(),
-    }
-
-    render(
-      <CollaborationApp
-        api={api}
-        host={host}
-        locale="zh-CN"
-        pollIntervalMs={0}
-        automationUiHost={webAutomationUiHost}
-      />
-    )
-
-    fireEvent.click(await screen.findByTestId('automation-create-rule'))
-    await waitFor(() => expect(loadCatalog).toHaveBeenCalledWith(project.id))
-    fireEvent.click(screen.getByTestId('automation-node-insert-after-trigger'))
-    fireEvent.click(screen.getByTestId('automation-node-insert-after-task-trigger'))
-    fireEvent.change(await screen.findByTestId(/^execution-node-name-step-/), {
-      target: { value: 'Cloud execution' },
     })
-    fireEvent.change(screen.getByTestId(/^execution-node-prompt-step-/), {
-      target: { value: 'Run with the selected cloud runtime' },
-    })
-    const profileSelect = await screen.findByTestId(/^execution-node-runtime-profile-step-/)
-    fireEvent.change(profileSelect, { target: { value: 'profile-cloud' } })
-    expect(screen.getByTestId(/^execution-node-model-step-/)).toHaveValue('gpt-web')
 
-    const pluginButton = screen.getByTestId(/^execution-node-add-plugin-step-/)
-    fireEvent.click(pluginButton)
-    await waitFor(() => expect(loadPlugins).toHaveBeenCalledWith(project.id, ['device-cloud']))
+    render(<CollaborationApp api={api} host={automationHost()} locale="zh-CN" pollIntervalMs={0} />)
+
     fireEvent.click(
-      await screen.findByTestId(/^execution-node-add-plugin-step-.*-option-plugin-github$/)
+      await screen.findByTestId('collaboration-project-settings-automatic-processing')
     )
+    fireEvent.click(await screen.findByTestId('automatic-processing-create'))
+    fireEvent.click(screen.getByTestId('automatic-processing-trigger-schedule'))
 
-    await waitFor(() => expect(createAutomation).toHaveBeenCalled(), { timeout: 3000 })
-    const savedInput = createAutomation.mock.calls.at(-1)?.[1]
-    const firstNode = savedInput.eventConfig.wework_flow.graph.nodes[0]
-    expect(firstNode).toMatchObject({
-      runtimeProfileId: 'profile-cloud',
-      executionDeviceId: 'device-cloud',
-      executionEnvironment: 'cloud',
-      model: 'gpt-web',
-      modelType: 'public',
-      modelOptions: { reasoning_effort: 'medium' },
-      plugins: expect.arrayContaining(['GitHub']),
-      projectPlugins: [
-        {
-          id: 'plugin-github',
-          pluginName: 'github',
-          marketplaceId: 'official',
-          displayName: 'GitHub',
-        },
-      ],
+    expect(screen.getByTestId('automatic-processing-schedule-frequency')).toHaveValue('weekdays')
+    expect(screen.getByTestId('automatic-processing-schedule-time')).toHaveValue('09:00')
+    expect(screen.getByTestId('automatic-processing-preview')).toHaveTextContent('工作日 09:00')
+
+    fireEvent.change(screen.getByTestId('automatic-processing-schedule-frequency'), {
+      target: { value: 'weekly' },
     })
-    const workflowExecutionNode = savedInput.eventConfig.runtime_workflow_definition.nodes.find(
-      (node: { id: string }) => node.id === firstNode.id
+    fireEvent.change(screen.getByTestId('automatic-processing-schedule-weekday'), {
+      target: { value: '3' },
+    })
+    fireEvent.change(screen.getByTestId('automatic-processing-schedule-time'), {
+      target: { value: '14:30' },
+    })
+
+    expect(screen.getByTestId('automatic-processing-preview')).toHaveTextContent('每周三 14:30')
+    fireEvent.click(screen.getByTestId('automatic-processing-save'))
+
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith(
+        project.id,
+        expect.objectContaining({
+          cronExpression: '30 14 * * 3',
+          timezone: 'Asia/Shanghai',
+          triggerType: 'schedule',
+        })
+      )
     )
-    expect(workflowExecutionNode.execution_config).toMatchObject({
-      runtime_profile_id: 'profile-cloud',
-      execution_device_id: 'device-cloud',
-      model: 'gpt-web',
-      model_type: 'public',
-      model_options: { reasoning_effort: 'medium' },
-      project_plugins: [
-        {
-          id: 'plugin-github',
-          pluginName: 'github',
-          marketplaceId: 'official',
-          displayName: 'GitHub',
-        },
-      ],
-    })
-    expect(savedInput).toMatchObject({
-      runtimeSource: 'fixed_profile',
-      runtimeProfileId: 'profile-cloud',
-      model: 'gpt-web',
-      executionEnvironment: 'cloud',
-      executionDeviceId: 'device-cloud',
-    })
   })
 })

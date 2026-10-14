@@ -22,8 +22,10 @@ from app.schemas.knowledge import (
     KnowledgeBaseUpdate,
     KnowledgeDocumentCreate,
 )
+from app.services.knowledge.code_wiki.runner import CodeWikiRunError
 from app.services.knowledge.code_wiki.source import SourceAccessDenied
 from app.services.knowledge.knowledge_service import KnowledgeService
+from tests.utils.retrieval_resources import embedding_model_kind, retriever_kind
 
 CREATE_URL = "/api/knowledge-bases/code-wikis"
 STRATEGIES_URL = f"{CREATE_URL}/generation-strategies"
@@ -35,6 +37,33 @@ PAYLOAD = {
     "source_url": "https://github.com/wecode-ai/Wegent.git",
     "execution_model_ref": {"name": "claude-opus-5", "type": "public"},
 }
+
+
+def test_deleting_a_wiki_concurrently_returns_not_found(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete route turns the expected re-lock race into its public 404."""
+    from fastapi import HTTPException
+
+    from app.api.endpoints import knowledge_code_wiki
+
+    wiki = Kind(id=123, user_id=test_user.id, json={"spec": {"kbType": "code_wiki"}})
+    monkeypatch.setattr(knowledge_code_wiki, "_readable_code_wiki", lambda *args: wiki)
+    monkeypatch.setattr(
+        knowledge_code_wiki,
+        "delete_scheduled_update",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            CodeWikiRunError("Code Wiki no longer exists")
+        ),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        knowledge_code_wiki.delete_code_wiki_scheduled_update(
+            123, current_user=test_user, db=test_db
+        )
+
+    assert error.value.status_code == 404
+    assert error.value.detail == "Code wiki not found"
 
 
 @pytest.fixture(autouse=True)
@@ -1071,13 +1100,21 @@ def test_a_code_wiki_keeps_the_retrieval_config_it_was_created_with(
     test_client: TestClient,
     auth_headers: dict[str, str],
     test_db: Session,
+    test_user: User,
     kind_services_use_test_db,
 ):
     """A code wiki is an ordinary knowledge base with a repository attached, so the
     whole create payload applies to it. Listing only the fields it "needs" left this
     one to be auto-resolved, which looked like it worked — a config was stored, just
-    not the one the form collected."""
-    from app.models.kind import Kind
+    not the one the form collected. The chosen resources exist, because the create
+    path now rejects a configuration whose references cannot be resolved."""
+    test_db.add_all(
+        [
+            retriever_kind(test_user.id, "chosen-by-the-user"),
+            embedding_model_kind(test_user.id, "chosen-embedding"),
+        ]
+    )
+    test_db.commit()
 
     with patch(
         "app.api.endpoints.knowledge_code_wiki.assert_user_can_read_source",

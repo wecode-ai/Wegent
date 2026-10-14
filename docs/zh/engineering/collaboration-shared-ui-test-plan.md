@@ -5,8 +5,71 @@ sidebar_position: 25
 # 协作共享 UI 双端 E2E 与验收计划
 
 审计日期：2026-09-10
+实施更新：2026-09-13
+
+## 已落地的宿主边界
+
+- Wegent Web 与 Wework 都直接挂载 `@wegent/collaboration` 的
+  `CollaborationPlatformApp` / `CollaborationApp` 共享组件树。
+- Wework 的固定“协作”标签不再通过 iframe 打开 Wegent Web，也不再注册
+  `/collaboration` cloud-web 应用。桌面 E2E 直接操作原生共享组件。
+- Wework 的宿主适配器合并本地空间与云端空间：本地空间使用设备上的项目、Issue、评论、
+  智能体和执行环境服务；云端空间使用共享云 API。
+- Wegent Web 只注入云端 API，因此 Web 不显示或创建本地空间、本地项目。
+- 空间、项目、看板、Issue、成员、智能体、执行环境、项目设置和调度策略都由共享包渲染；
+  宿主只负责 API、路由、账号区和桌面执行能力适配。
+
+这条边界是后续开发的硬约束：不得为协作模块重新增加 iframe，也不得在任一宿主中复制共享业务
+视图。
 
 ## 目标
+
+### 执行动态顺序回归
+
+在隔离 Electron 中分别运行 `collaboration-local-agent-dispatch` 和
+`collaboration-remote-agent-dispatch`。场景使用独立项目与 Issue，只模拟模型响应，
+其余存储、调度和执行器保持真实。
+
+1. 将 Issue 分配给单个智能体，保持模型响应未完成。动态中“进行中”状态记录必须位于执行卡片之前。
+2. 释放模型响应，等待 Issue 进入“待确认”。完成状态记录必须位于执行详情之前，卡片必须显示实际结果。
+3. 用户评论触发执行时，讨论保留创建时间位置，执行卡片单独排在状态记录后。
+   后续回复仍关联原讨论和执行会话，不能因展示分组而创建重复执行。
+4. 后端持久化测试检查状态记录与活动时间；同秒但不同子秒精度的状态和结果也必须正确排序。
+   成功、失败、取消及断线恢复均覆盖，用户讨论始终使用创建时间。
+
+执行卡片使用服务端在状态修改后记录的 UTC `metadata.activity_at`；缺少该字段的历史执行
+使用已存储的更新时间，其精度取决于原始数据。展示时间与排序使用同一个共享函数。
+验证结束后停止隔离 Electron，保留 runner 日志和截图于测试结果目录，不提交这些临时产物。
+
+### 合并队列中的异步保存回归
+
+- `task-model-deletion` 使用真实设置界面删除模型。原生配置通知与保存后的刷新并发时，
+  保存必须等待最终快照发布后关闭编辑框；随后在原任务内选择替代模型并继续原会话。
+- Web `settings-bot.spec.ts` 在真实执行引擎目录尚未返回时不能提交创建。
+  加载结束后保存共享基础能力，检查 Bot 和 Team 的请求及持久化结果，并清理创建的资源。
+- 定向单元测试分别延迟原生刷新和执行引擎响应，覆盖上述等待条件；现有 E2E 断言保持不变。
+
+### 执行时长时区回归
+
+`collaboration-shared-core` 在 `TZ=Asia/Shanghai` 下运行真实 Backend 和隔离 Electron。
+通过现有评论执行流程创建任务绑定，返回 Issue 详情后读取 `issue-execution-duration`，
+与真实 `/loop-items/{id}/tasks` 的最早有效绑定时间比较，允许一分钟的显示取整误差。
+新建执行必须显示分钟数，不能因无时区后缀的 UTC 时间被当成本地时间而多出八小时。
+单元测试同时覆盖显式偏移、混合时间排序和无效时间；全部无效时不显示时长。
+场景沿用现有清理流程归档测试项目，不接触用户项目。
+
+运行命令：`pnpm --filter wework e2e:desktop --segment collaboration-shared-core`。
+
+Linux 和 macOS 桌面构建缓存指纹必须包含 `packages/collaboration`，否则共享 UI
+改动可能复用旧产物。缓存脚本测试覆盖新增和修改共享包文件时的缓存失效。
+
+配套状态回归使用 `e2e:desktop:cloud --segment model-routing`：真实远程执行器完成文本轮次后，
+工具轮次必须继续发送并生成文件，不能因旧运行快照覆盖终态而滞留队列。状态单测重放
+毫秒精度启动时间与同秒、秒精度完成时间，要求旧快照不能复活任务，而更新的执行仍可启动。
+`e2e:desktop:cloud --segment goal-lifecycle` 覆盖远程目录控件挂载后的读取与完整 Goal 生命周期；
+控件挂载和值检查共用原有步骤超时，场景结束后清理隔离设备与数据库。
+执行器任务列表必须保留 `goalExecutionStatus`，让重启后的界面在轮次间隙仍能识别运行或恢复中的
+Goal；响应序列化单测覆盖运行、恢复、需要处理以及普通任务不带该字段的情况。
 
 本计划用于证明以下结论，而不只是证明两个宿主“看起来都能用”：
 
@@ -16,19 +79,21 @@ sidebar_position: 25
 4. Wework 的本地项目、终端、原生文件选择等桌面能力可以作为适配能力存在，但不能改变或替代共享云端主流程。
 5. “我的任务”和默认看板必须保留，并在两端使用同一共享实现。
 
-本文只规划新增测试与验收门禁。现有 E2E 不修改、不弱化，也不以新用例替代历史回归。
+本文同时记录测试与验收门禁。架构迁移导致旧 E2E 断言 iframe 时，必须依据真实组件挂载证据将其
+改为共享原生组件断言；不得弱化业务步骤或用模拟响应替代真实后端。
 
 ## 当前状态审计
 
 ### 挂载结构
 
-当前代码不能证明共享 UI：
+当前代码已经建立共享 UI 边界：
 
-- Web 的 `frontend/src/features/collaboration/CollaborationPage.tsx` 直接挂载
-  `@wegent/collaboration` 的 `CollaborationApp`。
-- Wework 的 `wework/src/features/todo/CollaborationWorkspace.tsx` 挂载本地
-  `CloudTodoWorkspace`。
-- 因此当前是两个不同的 UI 根组件。即使二者访问同一后端，也不满足“同一共享 UI”。
+- Web 的 `frontend/src/features/collaboration/CollaborationPage.tsx` 挂载
+  `@wegent/collaboration` 的共享 `CollaborationPlatformApp`。
+- Wework 固定“协作”标签挂载 `WeworkCollaborationPlatform`，由它适配本地与云端 API，并渲染
+  同一个共享 `CollaborationPlatformApp`。
+- `CloudTodoWorkspace` 只保留在独立的 legacy `defaultWorkItemsOpen` 路径中，不是固定“协作”
+  标签的 UI 根节点，也不能再作为共享挂载验收目标。
 
 ### Web Playwright
 
@@ -50,21 +115,22 @@ sidebar_position: 25
 
 ### Wework desktop checkpoints
 
-现有 Wework 场景覆盖较广，但主要绑定 `cloud-*`、`cloud-todo-*` 和其他桌面专属
-`data-testid`：
+Wework 场景现在从 `wework-collaboration-platform` 和
+`collaboration-platform-root` 进入原生共享模块；共享 Issue 编辑器或桌面 Runtime 能力仍保留
+各自的功能选择器：
 
-| 现有 checkpoint / 流程               | 已有证据                                                                       | 不能证明的内容                                    |
-| ------------------------------------ | ------------------------------------------------------------------------------ | ------------------------------------------------- |
-| `workspace-tabs`                     | 固定项目空间 tab、默认关联项目、“我的任务”上下文、避免重复 tab                 | Web 路由；共享组件挂载                            |
-| `task-status-sync` 中的 My Work 流程 | 完成任务进入“我的任务”，陈旧运行态不会复活任务                                 | Web 的我的任务；完整视图与筛选对等                |
-| `offline-local-project-space`        | 本地项目创建、空看板引导、Issue 创建/更新/拖拽，并能进入文件、成员和自动化入口 | 云端双端对等；文件/成员/自动化的 CRUD             |
-| `board-focus-view`                   | 看板运行态、分组、专注视图、列宽和状态恢复                                     | Web 对等；共享 DOM 结构                           |
-| `project-automation`                 | 大量真实后端自动化、工作流、执行、机器人、设置与冲突相关桌面流程               | Web 使用同一自动化 UI；基础协作模块的完整能力矩阵 |
-| `task-attachments`                   | 云端交付物文件树、面包屑和预览                                                 | 普通共享文件的上传、重命名、删除、下载双端对等    |
-| `project-assignment-notification`    | 分配通知和用户隔离                                                             | 协作页面上的角色可见性和操作权限矩阵              |
+| 现有 checkpoint / 流程               | 已有证据                                                                       | 不能证明的内容                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------ | ---------------------------------------------- |
+| `workspace-tabs`                     | 固定项目空间 tab、默认关联项目、“我的任务”上下文、避免重复 tab                 | Web 路由；共享组件挂载                         |
+| `task-status-sync` 中的 My Work 流程 | 完成任务进入“我的任务”，陈旧运行态不会复活任务                                 | Web 的我的任务；完整视图与筛选对等             |
+| `offline-local-project-space`        | 本地项目创建、空看板引导、Issue 创建/更新/拖拽，并能进入文件、成员和自动化入口 | 云端双端对等；文件/成员/自动化的 CRUD          |
+| `board-focus-view`                   | 看板运行态、分组、专注视图、列宽和状态恢复                                     | Web 对等；共享 DOM 结构                        |
+| `project-automation`                 | 原生共享挂载，以及通过真实后端创建和恢复“项目设置”内的调度策略                 | 所有 Runtime 执行分支；完整 Web 对等矩阵       |
+| `task-attachments`                   | 云端交付物文件树、面包屑和预览                                                 | 普通共享文件的上传、重命名、删除、下载双端对等 |
+| `project-assignment-notification`    | 分配通知和用户隔离                                                             | 协作页面上的角色可见性和操作权限矩阵           |
 
-历史 Wework 场景仍有保留价值，但它们不能作为“双端共享 UI”的证据，因为 Web 不运行这些
-场景，且选择器来自 Wework 私有实现。
+这些场景提供真实桌面证据；由于 Web 不运行桌面 checkpoint，双端对等仍需结合 Web
+Playwright 套件验收。
 
 ### 首个可执行共享 checkpoint
 
@@ -122,6 +188,14 @@ Web 与 Wework 使用同一份场景定义、fixture builder 和断言语义。�
 - 调用宿主专属能力。
 
 创建项目、打开首页、拖拽 Issue、管理成员、文件、自动化和设置等步骤不得复制为两份业务流程。
+
+### 导航归属
+
+- 顶层“任务 / 协作 / 智能体”等模块切换属于宿主外壳。
+- 进入协作模块后，空间首页、项目、成员、智能体、执行环境和设置等上下文导航属于共享协作
+  平台；Web 不得同时挂载任务/对话侧栏，形成两套并列主导航。
+- 桌面端使用共享协作侧栏。移动端使用同一组共享导航项的横向滚动布局，交互控件高度不得低于
+  `44px`，不能回退到任务模块侧栏。
 
 ### 自包含与清理
 
@@ -194,8 +268,8 @@ Wework 新增独立 checkpoint：`collaboration-cloud-parity`。它必须同时�
 - desktop E2E CI 分类和分片；
 - 分类脚本自身测试。
 
-不要修改现有 `workspace-tabs`、`offline-local-project-space`、`board-focus-view`、
-`project-automation` 或其他历史 E2E。
+共享架构删除 Wework 私有页面或选择器时，应更新受影响的现有 E2E，使其进入原生共享模块，并保留
+仍然有效的业务断言。已经不存在的画布或 iframe 页面不得继续作为验收目标。
 
 ### 第四层：跨端一致性与并发
 
@@ -334,18 +408,17 @@ CI 资源不适合在一个 job 中同时启动两个宿主，可用两个阶段
 
 步骤与断言：
 
-1. 打开自动化列表并创建规则。
-2. 配置触发器、条件、执行节点、机器人/智能体、模型和工作区绑定。
+1. 打开“项目设置”，进入“分配与调度”。
+2. 创建调度策略，配置触发方式、计划、时区、分配模式和管理者指令。
 3. 保存后验证真实后端 definition。
-4. 编辑、启用、停用和归档规则。
+4. 切换其他策略、新建额外策略，并验证编辑、启用、停用和删除。
 5. 执行“立即运行”，验证生成运行记录和关联 Issue/Task。
-6. 打开运行详情，验证状态、开始/结束时间和错误。
-7. 刷新并从另一端打开相同规则与运行记录。
+6. 打开运行记录，验证状态、开始/结束时间和错误。
+7. 刷新并从另一端打开相同策略与运行记录。
 8. 未保存草稿、离开确认和版本冲突行为两端一致。
-9. 无管理权限时只展示允许的只读信息。
+9. 无管理权限时只展示允许的只读信息，或明确提示联系项目管理员。
 
-复杂编辑器细节可继续由现有 `project-automation` 回归覆盖，但共享 parity suite 至少必须覆盖完整
-生命周期主路径。
+项目级流程画布不再属于此生命周期；共享 parity suite 负责覆盖完整的调度策略主流程。
 
 ### 8. 项目设置
 

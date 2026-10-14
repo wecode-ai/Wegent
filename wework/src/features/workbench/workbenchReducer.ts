@@ -15,6 +15,7 @@ import type {
   UserPreferences,
 } from '@/types/api'
 import type { WorkbenchState } from '@/types/workbench'
+import type { DeviceSlotUpdatePayload } from '@/types/device-events'
 import {
   normalizeRuntimeWorkspacePath,
   runtimeProjectToProject,
@@ -23,6 +24,8 @@ import {
 } from '@/lib/runtime-project'
 import { workbenchDeviceMatchesId } from '@/lib/workbench-device'
 import {
+  findRuntimeTaskProjectWork,
+  mergeRuntimeTaskAddresses,
   mergeRuntimeTaskHandles,
   removeRuntimeTasks,
   updateRuntimeWorkTask,
@@ -94,6 +97,10 @@ export type WorkbenchAction =
       deviceId: string
       status: WorkbenchDeviceStatus
       name?: string | null
+    }
+  | {
+      type: 'device_slot_updated'
+      payload: DeviceSlotUpdatePayload
     }
   | { type: 'bootstrap_failed'; error: string }
   | { type: 'project_created'; project: ProjectWithTasks }
@@ -728,8 +735,16 @@ function reconcileCurrentRuntimeTaskAddress(
 function resolveCurrentProjectAfterRefresh(
   currentProject: ProjectWithTasks | null,
   projects: ProjectWithTasks[],
-  runtimeWork: RuntimeWorkListResponse | null | undefined
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  currentRuntimeTask: RuntimeTaskAddress | null
 ): ProjectWithTasks | null {
+  const taskProject = findRuntimeTaskProjectWork(runtimeWork, currentRuntimeTask)
+  if (taskProject) {
+    return (
+      projects.find(project => project.id === runtimeProjectUiId(taskProject.project)) ??
+      runtimeProjectToProject(taskProject)
+    )
+  }
   if (!currentProject) return null
 
   const backendProject = projects.find(project => project.id === currentProject.id)
@@ -949,19 +964,28 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
     case 'bootstrapped': {
       const devices = keepDevicesOnTransientEmpty(state.devices, action.devices)
       const runtimeWork = action.runtimeWork === undefined ? state.runtimeWork : action.runtimeWork
+      const currentRuntimeTask = reconcileCurrentRuntimeTaskAddress(
+        state.currentRuntimeTask,
+        devices,
+        runtimeWork
+      )
+      const currentProject =
+        action.currentProject === undefined ? state.currentProject : action.currentProject
       return {
         ...state,
         user: action.user,
         projects: action.projects,
         devices,
         runtimeWork,
-        currentRuntimeTask: reconcileCurrentRuntimeTaskAddress(
-          state.currentRuntimeTask,
-          devices,
-          runtimeWork
-        ),
-        currentProject:
-          action.currentProject === undefined ? state.currentProject : action.currentProject,
+        currentRuntimeTask,
+        currentProject: currentRuntimeTask
+          ? resolveCurrentProjectAfterRefresh(
+              currentProject,
+              action.projects,
+              runtimeWork,
+              currentRuntimeTask
+            )
+          : currentProject,
         standaloneDeviceId:
           action.standaloneDeviceId === undefined
             ? state.standaloneDeviceId
@@ -981,20 +1005,22 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
           ? state.runtimeWork
           : mergeRuntimeWorkPreservingTaskOrder(state.runtimeWork, action.runtimeWork)
       const runtimeWork = mergedRuntimeWork
+      const currentRuntimeTask = reconcileCurrentRuntimeTaskAddress(
+        state.currentRuntimeTask,
+        devices,
+        runtimeWork
+      )
       const refreshedState = {
         ...state,
         projects: action.projects,
         devices,
         runtimeWork,
-        currentRuntimeTask: reconcileCurrentRuntimeTaskAddress(
-          state.currentRuntimeTask,
-          devices,
-          runtimeWork
-        ),
+        currentRuntimeTask,
         currentProject: resolveCurrentProjectAfterRefresh(
           state.currentProject,
           action.projects,
-          runtimeWork
+          runtimeWork,
+          currentRuntimeTask
         ),
         standaloneDeviceId:
           action.standaloneDeviceId === undefined
@@ -1038,6 +1064,11 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
         action.runtimeWork
       )
       const runtimeWork = mergedRuntimeWork
+      const currentRuntimeTask = reconcileCurrentRuntimeTaskAddress(
+        state.currentRuntimeTask,
+        state.devices,
+        runtimeWork
+      )
       debugRuntimeSidebarState('reducer-runtime-work-refreshed', {
         incomingTaskIds: summarizeRuntimeWorkTaskIds(action.runtimeWork),
         previousTaskIds: summarizeRuntimeWorkTaskIds(state.runtimeWork ?? null),
@@ -1049,13 +1080,10 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
         currentProject: resolveCurrentProjectAfterRefresh(
           state.currentProject,
           state.projects,
-          runtimeWork
+          runtimeWork,
+          currentRuntimeTask
         ),
-        currentRuntimeTask: reconcileCurrentRuntimeTaskAddress(
-          state.currentRuntimeTask,
-          state.devices,
-          runtimeWork
-        ),
+        currentRuntimeTask,
       }
     }
     case 'runtime_task_pin_changed': {
@@ -1083,6 +1111,19 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
           action.status,
           matchedDevice
         ),
+      }
+    }
+    case 'device_slot_updated': {
+      const { device_id: deviceId, ...slotState } = action.payload
+      return {
+        ...state,
+        devices: state.devices.map(device => {
+          if (!workbenchDeviceMatchesId(device, deviceId)) return device
+          return {
+            ...device,
+            ...slotState,
+          }
+        }),
       }
     }
     case 'bootstrap_failed':
@@ -1269,7 +1310,7 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
       return {
         ...state,
         currentProject: action.project,
-        currentRuntimeTask: action.address,
+        currentRuntimeTask: mergeRuntimeTaskAddresses(state.currentRuntimeTask, action.address),
       }
     case 'runtime_task_address_reconciled': {
       const currentRuntimeTask = state.currentRuntimeTask

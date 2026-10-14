@@ -3,7 +3,7 @@ import '@/i18n'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useRef } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CloudProject } from '@/api/deliveries'
 import type {
@@ -13,6 +13,7 @@ import type {
   RuntimeGoalCreateInput,
   RuntimeSendRequest,
   RuntimeTaskAddress,
+  RuntimeWorkListResponse,
 } from '@/types/api'
 import { AiChatModal } from './AiChatModal'
 
@@ -20,11 +21,19 @@ const mocks = vi.hoisted(() => ({
   chatPanelMounts: 0,
   createProjectRuntimeTask: vi.fn(async () => false),
   lastOnAddressChange: null as null | ((address: RuntimeTaskAddress | null) => void),
+  runtimeWork: undefined as RuntimeWorkListResponse | undefined,
+  worktreeAvailable: true,
 }))
 
 vi.mock('@/features/workbench/useWorkbench', () => ({
   useWorkbenchPaneContext: () => ({
     createProjectRuntimeTask: mocks.createProjectRuntimeTask,
+    state: {
+      devices: [
+        { device_id: 'cloud-device', name: '云端构建机', device_type: 'cloud', status: 'online' },
+      ],
+      runtimeWork: mocks.runtimeWork,
+    },
   }),
 }))
 
@@ -32,27 +41,60 @@ vi.mock('./ConnectedIssueProjectWork', () => ({
   ConnectedIssueProjectWork: ({
     project,
     selectedDeviceWorkspaceId,
+    showProjectSelector,
+    onSelectProject,
     onSelectProjectWorkspace,
     children,
   }: {
-    project: ProjectWithTasks
+    project: ProjectWithTasks | null
     selectedDeviceWorkspaceId: number | null
+    showProjectSelector?: boolean
+    onSelectProject: (projectId: number | null) => void
     onSelectProjectWorkspace: (projectId: number, deviceWorkspaceId: number | null) => void
     children: (projectWork: {
-      currentProject: ProjectWithTasks
+      currentProject: ProjectWithTasks | null
       selectedDeviceWorkspaceId: number | null
+      executionMode: 'current_workspace'
+      executionModeLocked: false
+      worktreeBranch: null
+      onExecutionModeChange: (mode: 'current_workspace' | 'git_worktree') => void
+      onWorktreeBranchChange: (branch: string | null) => void
+      worktreeAvailability: { available: boolean }
     }) => React.ReactNode
   }) => (
-    <>
-      <button
-        type="button"
-        data-testid="mock-select-project-workspace"
-        onClick={() => onSelectProjectWorkspace(92, 202)}
-      >
-        select workspace
-      </button>
-      {children({ currentProject: project, selectedDeviceWorkspaceId })}
-    </>
+    <div
+      data-testid="mock-connected-project-work"
+      data-show-project-selector={showProjectSelector === false ? 'false' : 'true'}
+    >
+      {showProjectSelector !== false ? (
+        <>
+          <button
+            type="button"
+            data-testid="mock-select-project"
+            onClick={() => onSelectProject(92)}
+          >
+            select project
+          </button>
+          <button
+            type="button"
+            data-testid="mock-select-project-workspace"
+            onClick={() => onSelectProjectWorkspace(92, 202)}
+          >
+            select workspace
+          </button>
+        </>
+      ) : null}
+      {children({
+        currentProject: project,
+        selectedDeviceWorkspaceId,
+        executionMode: 'current_workspace',
+        executionModeLocked: false,
+        worktreeBranch: null,
+        onExecutionModeChange: vi.fn(),
+        onWorktreeBranchChange: vi.fn(),
+        worktreeAvailability: { available: mocks.worktreeAvailable },
+      })}
+    </div>
   ),
 }))
 
@@ -67,6 +109,7 @@ vi.mock('@/components/layout/workspace-panels/TemporaryChatPanel', () => ({
     runtimeContext,
     allowInitialGoal,
     sendEphemeral,
+    projectWork,
     testId,
   }: {
     currentProject: ProjectWithTasks | null
@@ -92,6 +135,13 @@ vi.mock('@/components/layout/workspace-panels/TemporaryChatPanel', () => ({
     runtimeContext?: Pick<RuntimeSendRequest, 'cloudProjectId' | 'origin' | 'additionalContext'>
     allowInitialGoal?: boolean
     sendEphemeral?: boolean
+    projectWork?: {
+      executionMode: 'current_workspace' | 'git_worktree'
+      executionModeLocked?: boolean
+      worktreeBranch?: string | null
+      onExecutionModeChange: (mode: 'current_workspace' | 'git_worktree') => void
+      onWorktreeBranchChange?: (branch: string | null) => void
+    }
     testId?: string
   }) => {
     const mountId = useRef(++mocks.chatPanelMounts).current
@@ -151,6 +201,27 @@ vi.mock('@/components/layout/workspace-panels/TemporaryChatPanel', () => ({
         >
           send goal
         </button>
+        <button
+          type="button"
+          data-testid="mock-select-current-workspace-mode"
+          onClick={() => projectWork?.onExecutionModeChange('current_workspace')}
+        >
+          select current workspace
+        </button>
+        <button
+          type="button"
+          data-testid="mock-select-worktree-mode"
+          onClick={() => projectWork?.onExecutionModeChange('git_worktree')}
+        >
+          select worktree
+        </button>
+        <button
+          type="button"
+          data-testid="mock-select-worktree-branch"
+          onClick={() => projectWork?.onWorktreeBranchChange?.('feature/issue-task')}
+        >
+          select worktree branch
+        </button>
         <div
           data-testid="mock-chat-panel"
           data-project-id={currentProject?.id ?? ''}
@@ -158,11 +229,16 @@ vi.mock('@/components/layout/workspace-panels/TemporaryChatPanel', () => ({
           data-auto-submit={autoSubmitInitialInput ? 'yes' : 'no'}
           data-mount-id={mountId}
           data-has-initial-address={initialAddress ? 'yes' : 'no'}
+          data-initial-device-id={initialAddress?.deviceId ?? ''}
+          data-initial-task-id={initialAddress?.taskId ?? ''}
           data-send-ephemeral={sendEphemeral === false ? 'no' : 'yes'}
           data-cloud-project-id={runtimeContext?.cloudProjectId ?? ''}
           data-loop-item-id={runtimeContext?.origin?.loopItemId ?? ''}
           data-panel-testid={testId}
           data-allow-initial-goal={allowInitialGoal ? 'yes' : 'no'}
+          data-execution-mode={projectWork?.executionMode ?? ''}
+          data-execution-mode-locked={projectWork?.executionModeLocked ? 'yes' : 'no'}
+          data-worktree-branch={projectWork?.worktreeBranch ?? ''}
         />
       </>
     )
@@ -211,7 +287,35 @@ const task = {
 }
 
 describe('AiChatModal', () => {
-  it('opens a blank embedded task composer in the right sidebar', () => {
+  beforeEach(() => {
+    mocks.createProjectRuntimeTask.mockReset()
+    mocks.createProjectRuntimeTask.mockResolvedValue(false)
+    mocks.runtimeWork = undefined
+    mocks.worktreeAvailable = true
+  })
+
+  it('handles Escape inside an embedded conversation without a global keyboard listener', async () => {
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialAddress={{ deviceId: 'device', taskId: 'run-1' }}
+        embedded
+        open
+        onClose={onClose}
+      />
+    )
+    await user.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+    screen.getByTestId('ai-chat-modal-close').focus()
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('opens the bound Issue composer in the right sidebar', () => {
     render(
       <AiChatModal
         project={project}
@@ -237,7 +341,7 @@ describe('AiChatModal', () => {
       'bg-background'
     )
     expect(sidebar).not.toHaveClass('fixed', 'inset-0')
-    expect(screen.getByTestId('ai-chat-modal')).toHaveTextContent('新建任务')
+    expect(screen.getByTestId('ai-chat-modal')).toHaveTextContent('WEG-1 · Implement cloud MCP')
     expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute(
       'data-panel-testid',
       'work-item-new-task-chat-panel'
@@ -272,6 +376,7 @@ describe('AiChatModal', () => {
         project={project}
         localProjects={localProjects}
         task={task}
+        initialLocalProjectId={91}
         open
         onClose={vi.fn()}
       />
@@ -292,6 +397,7 @@ describe('AiChatModal', () => {
           modelType: 'user',
           modelOptions: { reasoningEffort: 'high' },
         },
+        workspaceExecution: null,
         cloudProjectId: '11',
         origin: {
           type: 'board_task',
@@ -304,6 +410,30 @@ describe('AiChatModal', () => {
             value: expect.stringContaining('"description":"Use the shared workspace"'),
           }),
         }),
+      })
+    )
+    mocks.createProjectRuntimeTask.mockClear()
+  })
+
+  it('uses the current workspace for a non-Git project', async () => {
+    mocks.worktreeAvailable = false
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialLocalProjectId={91}
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('mock-chat-send'))
+
+    expect(mocks.createProjectRuntimeTask).toHaveBeenCalledWith(
+      '给出任务列表',
+      expect.objectContaining({
+        workspaceExecution: null,
       })
     )
     mocks.createProjectRuntimeTask.mockClear()
@@ -404,6 +534,111 @@ describe('AiChatModal', () => {
     mocks.createProjectRuntimeTask.mockClear()
   })
 
+  it('keeps a prepared execution environment as the task target', async () => {
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialTaskRequest={{
+          schemaVersion: 2,
+          runtime: 'codex',
+          message: '',
+          deviceId: 'shared-runtime-device',
+          workspacePath: '/srv/collaboration/project',
+          execution: {
+            workspace: { source: 'git_worktree' },
+          },
+        }}
+        initialLocalProjectId={91}
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.queryByTestId('mock-connected-project-work')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mock-select-project-workspace')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('mock-chat-send'))
+
+    expect(mocks.createProjectRuntimeTask).toHaveBeenCalledWith(
+      '给出任务列表',
+      expect.objectContaining({
+        project: null,
+        taskRequest: expect.objectContaining({
+          deviceId: 'shared-runtime-device',
+          workspacePath: '/srv/collaboration/project',
+          execution: {
+            workspace: { source: 'git_worktree' },
+          },
+        }),
+      })
+    )
+    mocks.createProjectRuntimeTask.mockClear()
+  })
+
+  it('does not replace a prepared environment target with a cached runtime project binding', async () => {
+    mocks.runtimeWork = {
+      projects: [
+        {
+          project: {
+            key: 'wegent-remote:shared-runtime-device:stale-project',
+            name: 'Cached remote project',
+            source: 'remote_project',
+            stateDeviceId: 'shared-runtime-device',
+            roots: [{ kind: 'local', path: '/srv/collaboration/project' }],
+          },
+          deviceWorkspaces: [
+            {
+              id: null,
+              projectId: null,
+              deviceId: 'shared-runtime-device',
+              available: true,
+              workspacePath: '/srv/collaboration/project',
+              tasks: [],
+            },
+          ],
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialTaskRequest={{
+          schemaVersion: 2,
+          runtime: 'codex',
+          message: '',
+          deviceId: 'shared-runtime-device',
+          workspacePath: '/srv/collaboration/project',
+          execution: {
+            workspace: { source: 'git_worktree' },
+          },
+        }}
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.queryByTestId('mock-connected-project-work')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('mock-chat-send'))
+
+    expect(mocks.createProjectRuntimeTask).toHaveBeenCalledWith(
+      '给出任务列表',
+      expect.objectContaining({
+        project: null,
+        taskRequest: expect.objectContaining({
+          deviceId: 'shared-runtime-device',
+          workspacePath: '/srv/collaboration/project',
+        }),
+      })
+    )
+    mocks.createProjectRuntimeTask.mockClear()
+  })
+
   it('reuses the predecessor workspace without continuing its conversation', async () => {
     const inheritFromTask: RuntimeTaskAddress = {
       deviceId: 'local-device',
@@ -429,12 +664,16 @@ describe('AiChatModal', () => {
       '给出任务列表',
       expect.objectContaining({
         workspaceSource: inheritFromTask,
+        taskRequest: null,
       })
+    )
+    expect(mocks.createProjectRuntimeTask.mock.calls[0]?.[1]).not.toHaveProperty(
+      'workspaceExecution'
     )
     mocks.createProjectRuntimeTask.mockClear()
   })
 
-  it('defaults the runtime project to the one matching the chat project', async () => {
+  it('requires an explicit code project instead of choosing the first unrelated workspace', () => {
     render(
       <AiChatModal
         project={project}
@@ -447,7 +686,181 @@ describe('AiChatModal', () => {
 
     expect(screen.getByTestId('ai-chat-modal')).toHaveTextContent('问AI')
     expect(screen.getByTestId('ai-chat-modal')).toHaveTextContent('WEG-1 · Implement cloud MCP')
-    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute('data-project-id', '91')
+    expect(screen.getByTestId('mock-connected-project-work')).toBeInTheDocument()
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute('data-project-id', '')
+  })
+
+  it('lets the user select a project when the Issue has no code project association', async () => {
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('mock-select-project'))
+
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute('data-project-id', '92')
+  })
+
+  it('uses the selected worktree mode and branch for task creation', async () => {
+    const gitProject: ProjectWithTasks = {
+      ...localProjects[0],
+      config: {
+        mode: 'workspace',
+        execution: { targetType: 'local', deviceId: 'local-device' },
+        workspace: { source: 'local_path', localPath: '/workspace/operations' },
+      },
+    }
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={[gitProject]}
+        task={task}
+        initialLocalProjectId={gitProject.id}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute(
+      'data-execution-mode',
+      'current_workspace'
+    )
+    await userEvent.click(screen.getByTestId('mock-select-worktree-mode'))
+    await userEvent.click(screen.getByTestId('mock-select-worktree-branch'))
+
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute(
+      'data-execution-mode',
+      'git_worktree'
+    )
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute(
+      'data-worktree-branch',
+      'feature/issue-task'
+    )
+
+    await userEvent.click(screen.getByTestId('mock-chat-send'))
+
+    expect(mocks.createProjectRuntimeTask).toHaveBeenCalledWith(
+      '给出任务列表',
+      expect.objectContaining({
+        workspaceExecution: {
+          workspace: {
+            source: 'git_worktree',
+            branch: 'feature/issue-task',
+          },
+        },
+      })
+    )
+    mocks.createProjectRuntimeTask.mockClear()
+  })
+
+  it('does not inherit the Agent prepared environment workspace policy', () => {
+    const gitProject: ProjectWithTasks = {
+      ...localProjects[0],
+      config: {
+        mode: 'workspace',
+        execution: { targetType: 'local', deviceId: 'local-device' },
+        workspace: { source: 'local_path', localPath: '/workspace/operations' },
+      },
+    }
+    render(
+      <AiChatModal
+        project={{
+          ...project,
+          execution_environment: {
+            workspace_policy: 'git_worktree',
+            repositories: [],
+            setup_steps: [],
+            devices: {},
+          },
+        }}
+        localProjects={[gitProject]}
+        task={task}
+        initialLocalProjectId={gitProject.id}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute(
+      'data-execution-mode',
+      'current_workspace'
+    )
+  })
+
+  it('keeps workspace selection editable when the task request only carries metadata', async () => {
+    const gitProject: ProjectWithTasks = {
+      ...localProjects[0],
+      config: {
+        mode: 'workspace',
+        execution: { targetType: 'local', deviceId: 'local-device' },
+        workspace: { source: 'local_path', localPath: '/workspace/operations' },
+      },
+    }
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={[gitProject]}
+        task={task}
+        initialLocalProjectId={gitProject.id}
+        initialTaskRequest={{
+          schemaVersion: 2,
+          runtime: 'codex',
+          message: '',
+          title: 'Personal dispatch task',
+        }}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute(
+      'data-execution-mode-locked',
+      'no'
+    )
+    await userEvent.click(screen.getByTestId('mock-select-worktree-mode'))
+    await userEvent.click(screen.getByTestId('mock-select-worktree-branch'))
+    await userEvent.click(screen.getByTestId('mock-chat-send'))
+
+    expect(mocks.createProjectRuntimeTask).toHaveBeenCalledWith(
+      '给出任务列表',
+      expect.objectContaining({
+        taskRequest: expect.objectContaining({
+          title: 'Personal dispatch task',
+          execution: {
+            workspace: {
+              source: 'git_worktree',
+              branch: 'feature/issue-task',
+            },
+          },
+        }),
+      })
+    )
+    mocks.createProjectRuntimeTask.mockClear()
+  })
+
+  it('uses the Issue code project association when one exists', () => {
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialLocalProjectId={92}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute('data-project-id', '92')
   })
 
   it('lets the user switch the runtime project', async () => {
@@ -473,6 +886,7 @@ describe('AiChatModal', () => {
         project={project}
         localProjects={localProjects}
         task={task}
+        initialLocalProjectId={91}
         embedded
         open
         onClose={vi.fn()}
@@ -491,6 +905,37 @@ describe('AiChatModal', () => {
       })
     )
     mocks.createProjectRuntimeTask.mockClear()
+  })
+
+  it('restores a saved workspace and reports it after successful task creation', async () => {
+    const address = { deviceId: 'local-device', taskId: 'runtime-created' }
+    const onTaskCreated = vi.fn()
+    mocks.createProjectRuntimeTask.mockResolvedValue(address)
+
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialLocalProjectId={92}
+        initialDeviceWorkspaceId={202}
+        onTaskCreated={onTaskCreated}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('mock-chat-send'))
+
+    expect(mocks.createProjectRuntimeTask).toHaveBeenCalledWith(
+      '给出任务列表',
+      expect.objectContaining({
+        project: localProjects[1],
+        deviceWorkspaceId: 202,
+      })
+    )
+    expect(onTaskCreated).toHaveBeenCalledWith(address, localProjects[1], 202)
   })
 
   it('starts a new temporary conversation and can switch back', async () => {
@@ -599,6 +1044,7 @@ describe('AiChatModal', () => {
 
   it('opens a focused bound task as a split detail and persistent conversation', async () => {
     const onOpenRuntimeTask = vi.fn()
+    const onClose = vi.fn()
     const address = { deviceId: 'local-device', taskId: 'runtime-1' }
 
     render(
@@ -609,7 +1055,7 @@ describe('AiChatModal', () => {
         taskTitle="实现云端交付"
         initialAddress={address}
         open
-        onClose={vi.fn()}
+        onClose={onClose}
         onOpenRuntimeTask={onOpenRuntimeTask}
       />
     )
@@ -623,7 +1069,109 @@ describe('AiChatModal', () => {
     )
     expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute('data-send-ephemeral', 'no')
     await userEvent.click(screen.getByTestId('ai-chat-open-runtime-task'))
-    expect(onOpenRuntimeTask).toHaveBeenCalledWith(address)
+    expect(onOpenRuntimeTask).toHaveBeenCalledWith({
+      ...address,
+      issueExecution: { projectId: String(project.id), issueId: task.id },
+      projectSession: { projectId: String(project.id), issueId: task.id },
+    })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('marks a local bound task as an Issue execution without cloud session routing', async () => {
+    const onOpenRuntimeTask = vi.fn()
+    const onClose = vi.fn()
+    const address = { deviceId: 'local-device', taskId: 'runtime-1' }
+
+    render(
+      <AiChatModal
+        project={{ ...project, project_store: 'local' }}
+        localProjects={localProjects}
+        task={task}
+        taskTitle="实现本地交付"
+        initialAddress={address}
+        open
+        onClose={onClose}
+        onOpenRuntimeTask={onOpenRuntimeTask}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('ai-chat-open-runtime-task'))
+    expect(onOpenRuntimeTask).toHaveBeenCalledWith({
+      ...address,
+      issueExecution: { projectId: String(project.id), issueId: task.id },
+    })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('uses a bound task address received after the composer was mounted', () => {
+    const { rerender } = render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute('data-has-initial-address', 'no')
+
+    rerender(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialAddress={{ deviceId: 'resolved-device', taskId: 'resolved-task' }}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute(
+      'data-initial-device-id',
+      'resolved-device'
+    )
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute(
+      'data-initial-task-id',
+      'resolved-task'
+    )
+  })
+
+  it('remounts a bound task conversation when its device alias resolves', () => {
+    const { rerender } = render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialAddress={{ deviceId: 'app-record-65', taskId: 'resolved-task' }}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+    const firstMount = Number(screen.getByTestId('mock-chat-panel').getAttribute('data-mount-id'))
+
+    rerender(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialAddress={{ deviceId: 'electron-runtime-device', taskId: 'resolved-task' }}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('mock-chat-panel')).toHaveAttribute(
+      'data-initial-device-id',
+      'electron-runtime-device'
+    )
+    expect(
+      Number(screen.getByTestId('mock-chat-panel').getAttribute('data-mount-id'))
+    ).toBeGreaterThan(firstMount)
   })
 
   it('separates returning to the Issue from closing the unified sidebar', async () => {
@@ -649,6 +1197,53 @@ describe('AiChatModal', () => {
 
     await userEvent.click(screen.getByTestId('ai-chat-modal-close'))
     expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('shows the execution device in the embedded conversation header', () => {
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialAddress={{ deviceId: 'cloud-device', taskId: 'runtime-1' }}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('ai-chat-execution-device')).toHaveTextContent('云端构建机')
+  })
+
+  it('shows the execution device name in the split task detail', () => {
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialAddress={{ deviceId: 'cloud-device', taskId: 'runtime-1' }}
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('ai-chat-execution-device')).toHaveTextContent('云端构建机')
+  })
+
+  it('falls back to the device id when the device is unknown', () => {
+    render(
+      <AiChatModal
+        project={project}
+        localProjects={localProjects}
+        task={task}
+        initialAddress={{ deviceId: 'retired-device', taskId: 'runtime-1' }}
+        embedded
+        open
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(screen.getByTestId('ai-chat-execution-device')).toHaveTextContent('retired-device')
   })
 
   it('notifies the parent only once when a new task address becomes available', () => {

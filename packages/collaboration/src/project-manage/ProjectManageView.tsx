@@ -58,17 +58,25 @@ export function ProjectManageView<
   host,
   project,
   boardCardDisplay,
+  embedded = false,
+  section = "all",
   renderProviderSettings,
   onProjectUpdated,
+  openMembersRequestId,
+  onOpenMembersRequestConsumed,
 }: {
   api: ProjectManageApi<Project, Member, Item, User>;
   host: ProjectManageHost;
   project: Project;
   boardCardDisplay?: ProjectManageCardDisplay;
+  embedded?: boolean;
+  section?: "all" | "overview" | "members" | "agents" | "board";
   renderProviderSettings?(
     context: ProjectManageExtensionContext<Project>,
   ): React.ReactNode;
   onProjectUpdated?(project: Project): void;
+  openMembersRequestId?: number;
+  onOpenMembersRequestConsumed?(requestId: number): void;
 }) {
   const { Check, GitBranch, LockKeyhole, Pencil, Search, Trash2, X } =
     host.icons;
@@ -85,9 +93,18 @@ export function ProjectManageView<
   const [visibility, setVisibility] = useState<ProjectManageVisibility>(
     project.visibility ?? "private",
   );
+  const [publicAccessRole, setPublicAccessRole] = useState<
+    "Viewer" | "Developer"
+  >(project.public_access?.role ?? "Viewer");
+  const [defaultIssueSecurity, setDefaultIssueSecurity] = useState<
+    "open" | "related"
+  >(project.default_issue_security ?? "open");
 
   const [membersOpen, setMembersOpen] = useState(false);
+  const memberComposerRef = useRef<HTMLDivElement>(null);
   const [memberQuery, setMemberQuery] = useState("");
+  const memberSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const memberSearchFocusRequestRef = useRef<number | null>(null);
   const [memberResults, setMemberResults] = useState<User[]>([]);
   const [memberRole, setMemberRole] = useState<ProjectManageRole>("Developer");
   const [savingUserId, setSavingUserId] = useState<number | null>(null);
@@ -105,6 +122,21 @@ export function ProjectManageView<
     project.task_provider === "github" || project.task_provider === "gitlab"
       ? project.task_provider
       : null;
+  const visibilityOptions: ProjectManageVisibility[] = ["private", "public"];
+  const visibilityLabels: Record<ProjectManageVisibility, string> = {
+    private: host.translate("todo.private_project", "私有项目"),
+    public: host.translate("todo.public_project", "公开项目"),
+  };
+  const visibilityDescriptions: Record<ProjectManageVisibility, string> = {
+    private: host.translate(
+      "todo.private_project_description",
+      "仅项目成员可以进入。",
+    ),
+    public: host.translate(
+      "todo.public_project_description",
+      "所有登录用户按所选角色进入；任务可见范围由安全级别控制。",
+    ),
+  };
   const [providerRepository, setProviderRepository] = useState(() =>
     repositoryAddress(project),
   );
@@ -137,6 +169,20 @@ export function ProjectManageView<
   });
 
   useEffect(() => {
+    if (!membersOpen || typeof document === "undefined") return;
+    const closeMemberComposer = (event: MouseEvent) => {
+      if (
+        event.target instanceof Node &&
+        !memberComposerRef.current?.contains(event.target)
+      ) {
+        setMembersOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", closeMemberComposer);
+    return () => document.removeEventListener("mousedown", closeMemberComposer);
+  }, [membersOpen]);
+
+  useEffect(() => {
     const projectChanged = synchronizedProjectIdRef.current !== project.id;
     synchronizedProjectIdRef.current = project.id;
     if (!projectChanged)
@@ -158,6 +204,8 @@ export function ProjectManageView<
       setDisplay(initialDisplay(project, boardCardDisplay));
       setStatuses(project.board_config?.statuses ?? []);
       setVisibility(project.visibility ?? "private");
+      setPublicAccessRole(project.public_access?.role ?? "Viewer");
+      setDefaultIssueSecurity(project.default_issue_security ?? "open");
       setProviderRepository(repositoryAddress(project));
       setProviderToken("");
       setProviderBusy(false);
@@ -188,8 +236,11 @@ export function ProjectManageView<
       setDisplay(initialDisplay(project, boardCardDisplay));
     if (!dirtyRef.current.statuses)
       setStatuses(project.board_config?.statuses ?? []);
-    if (!dirtyRef.current.visibility)
+    if (!dirtyRef.current.visibility) {
       setVisibility(project.visibility ?? "private");
+      setPublicAccessRole(project.public_access?.role ?? "Viewer");
+      setDefaultIssueSecurity(project.default_issue_security ?? "open");
+    }
     if (!dirtyRef.current.providerRepository) {
       setProviderRepository(repositoryAddress(project));
     }
@@ -203,6 +254,21 @@ export function ProjectManageView<
     boardCardDisplay?.showTags,
     project,
   ]);
+
+  useEffect(() => {
+    if (openMembersRequestId === undefined) return;
+    memberSearchFocusRequestRef.current = openMembersRequestId;
+    setMembersOpen(true);
+    onOpenMembersRequestConsumed?.(openMembersRequestId);
+  }, [openMembersRequestId, onOpenMembersRequestConsumed]);
+
+  useEffect(() => {
+    if (!membersOpen || memberSearchFocusRequestRef.current === null) return;
+    const input = memberSearchInputRef.current;
+    if (!input) return;
+    input.focus();
+    memberSearchFocusRequestRef.current = null;
+  }, [membersOpen, openMembersRequestId]);
 
   const reportError = useCallback((cause: unknown, fallback: string) => {
     setError(cause instanceof Error ? cause.message : fallback);
@@ -302,6 +368,7 @@ export function ProjectManageView<
       const updated = await updateProject({ visibility: next }, scope);
       if (projectScopeRef.current !== scope) return;
       setVisibility(updated.visibility ?? next);
+      setPublicAccessRole(updated.public_access?.role ?? "Viewer");
       dirtyRef.current.visibility = false;
       host.trackCompleted("update");
     } catch (cause) {
@@ -315,6 +382,36 @@ export function ProjectManageView<
       );
     } finally {
       if (projectScopeRef.current === scope) setVisibilityBusy(false);
+    }
+  }
+
+  async function saveAccessSettings(
+    values: Pick<
+      ProjectManageUpdate,
+      "public_access" | "default_issue_security"
+    >,
+  ) {
+    if (visibilityBusy) return;
+    const scope = projectScopeRef.current;
+    setVisibilityBusy(true);
+    dirtyRef.current.visibility = true;
+    try {
+      const updated = await updateProject(values, scope);
+      if (projectScopeRef.current !== scope) return;
+      setPublicAccessRole(updated.public_access?.role ?? "Viewer");
+      setDefaultIssueSecurity(updated.default_issue_security ?? "open");
+      host.trackCompleted("update");
+    } catch (cause) {
+      if (projectScopeRef.current !== scope) return;
+      reportError(
+        cause,
+        host.translate("todo.update_visibility_failed", "更新项目权限失败"),
+      );
+    } finally {
+      if (projectScopeRef.current === scope) {
+        dirtyRef.current.visibility = false;
+        setVisibilityBusy(false);
+      }
     }
   }
 
@@ -369,6 +466,7 @@ export function ProjectManageView<
       const updated = await updateProject(
         {
           board_config: {
+            ...project.board_config,
             group_by: project.board_config?.group_by ?? "status",
             statuses: next,
             processing_start_status_id:
@@ -405,6 +503,17 @@ export function ProjectManageView<
       setMembers((current) => [...current, member]);
       setMemberQuery("");
       host.trackCompleted("member_invite");
+      try {
+        const nextMembers = await api.listMembers(scope.projectId);
+        if (projectScopeRef.current !== scope) return;
+        setMembers(nextMembers);
+      } catch (cause) {
+        if (projectScopeRef.current !== scope) return;
+        reportError(
+          cause,
+          host.translate("todo.load_project_failed", "加载项目失败"),
+        );
+      }
     } catch (cause) {
       if (projectScopeRef.current !== scope) return;
       host.trackFailed();
@@ -664,90 +773,337 @@ export function ProjectManageView<
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-8 py-7">
-      <div className="mx-auto max-w-[900px]">
-        <header className="pb-7">
-          <h1 className="text-heading-lg font-semibold">
-            {host.translate("todo.manage_project", "管理项目")}
-          </h1>
-          <p className="mt-1 text-sm text-text-muted">
-            {host.translate(
-              "todo.manage_project_description",
-              "管理项目成员、标签和看板布局。",
-            )}
-          </p>
-        </header>
+    <div
+      className={
+        embedded ? "min-h-0" : "min-h-0 flex-1 overflow-y-auto px-8 py-7"
+      }
+    >
+      <div className={embedded ? "" : "mx-auto max-w-[900px]"}>
+        {!embedded ? (
+          <header className="pb-7">
+            <h1 className="text-heading-lg font-semibold">
+              {section === "members"
+                ? host.translate("todo.project_members", "项目成员")
+                : section === "agents"
+                  ? host.translate("todo.project_agents", "智能体")
+                  : section === "board"
+                    ? host.translate("todo.board_settings", "看板设置")
+                    : host.translate(
+                        "todo.project_basic_information",
+                        "基本信息",
+                      )}
+            </h1>
+            <p className="mt-1 text-sm text-text-muted">
+              {section === "members"
+                ? host.translate(
+                    "todo.project_members_description",
+                    "成员可以访问项目任务和共享文件。",
+                  )
+                : section === "agents"
+                  ? host.translate(
+                      "todo.project_agents_description",
+                      "管理当前项目可以分配和调度的智能体。",
+                    )
+                  : section === "board"
+                    ? host.translate(
+                        "todo.board_layout_edit_description",
+                        "调整状态顺序和任务卡展示字段。",
+                      )
+                    : host.translate(
+                        "todo.project_basic_information_description",
+                        "管理项目属性、标签与任务来源。",
+                      )}
+            </p>
+          </header>
+        ) : null}
 
-        <section className="border-t border-border py-6">
+        {(section === "all" || section === "overview") && (
+          <section className="border-t border-border py-6">
+            <h2 className="text-heading-md font-semibold">
+              {host.translate("todo.project_information", "项目信息")}
+            </h2>
+            <dl className="mt-4 grid gap-4 rounded-xl bg-muted px-4 py-4 sm:grid-cols-2">
+              <div>
+                <dt className="text-xs text-text-muted">
+                  {host.translate("todo.project_name", "项目名称")}
+                </dt>
+                <dd className="mt-1 text-sm font-medium">{project.name}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">
+                  {host.translate("todo.project_identifier", "项目标识")}
+                </dt>
+                <dd className="mt-1 text-sm font-medium">
+                  {project.project_key}
+                </dd>
+              </div>
+              <div className="sm:col-span-2">
+                <dt className="text-xs text-text-muted">
+                  {host.translate("todo.project_description", "项目说明")}
+                </dt>
+                <dd className="mt-1 text-sm">
+                  {project.description ||
+                    host.translate(
+                      "todo.project_description_empty",
+                      "暂无说明",
+                    )}
+                </dd>
+              </div>
+            </dl>
+          </section>
+        )}
+
+        {(section === "all" || section === "overview") && (
+          <section className="border-t border-border py-6">
+            <h2 className="text-heading-md font-semibold">
+              {host.translate("todo.project_access", "项目访问范围")}
+            </h2>
+            <p className="mt-1 text-sm text-text-muted">
+              {host.translate(
+                "todo.project_access_description",
+                "决定谁能进入项目，以及普通用户可以看到哪些任务。",
+              )}
+            </p>
+            <div
+              className={classNames(
+                "mt-4 grid gap-1 rounded-lg bg-muted p-1",
+                "max-w-md grid-cols-2",
+              )}
+            >
+              {visibilityOptions.map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  data-testid={`cloud-project-manage-visibility-${value.replace(
+                    "_",
+                    "-",
+                  )}`}
+                  disabled={visibilityBusy}
+                  onClick={() => void saveVisibility(value)}
+                  className={classNames(
+                    "h-8 rounded-md text-xs",
+                    visibility === value
+                      ? "bg-background shadow-sm"
+                      : "text-text-muted",
+                  )}
+                >
+                  {visibilityLabels[value]}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-sm text-text-muted">
+              {visibilityDescriptions[visibility]}
+            </p>
+            {visibility === "public" && (
+              <label className="mt-4 flex items-center justify-between gap-3 text-sm">
+                <span>
+                  {host.translate(
+                    "todo.public_access_role",
+                    "所有登录用户的角色",
+                  )}
+                </span>
+                <select
+                  data-testid="cloud-project-public-access-role"
+                  value={publicAccessRole}
+                  disabled={visibilityBusy}
+                  onChange={(event) =>
+                    void saveAccessSettings({
+                      public_access: {
+                        role: event.target.value as "Viewer" | "Developer",
+                      },
+                    })
+                  }
+                  className="h-8 rounded-lg border border-border bg-background px-2"
+                >
+                  <option value="Viewer">Viewer</option>
+                  <option value="Developer">Developer</option>
+                </select>
+              </label>
+            )}
+            {project.task_provider !== "dingtalk_aitable" && (
+              <label className="mt-4 flex items-center justify-between gap-3 text-sm">
+                <span>
+                  {host.translate(
+                    "todo.default_issue_security",
+                    "新任务默认可见范围",
+                  )}
+                </span>
+                <select
+                  data-testid="cloud-project-default-issue-security"
+                  value={defaultIssueSecurity}
+                  disabled={visibilityBusy}
+                  onChange={(event) =>
+                    void saveAccessSettings({
+                      default_issue_security: event.target.value as
+                        | "open"
+                        | "related",
+                    })
+                  }
+                  className="h-8 rounded-lg border border-border bg-background px-2"
+                >
+                  <option value="open">
+                    {host.translate(
+                      "todo.issue_security_open",
+                      "项目可访问者可见",
+                    )}
+                  </option>
+                  <option value="related">
+                    {host.translate(
+                      "todo.issue_security_related",
+                      "仅相关人员可见",
+                    )}
+                  </option>
+                </select>
+              </label>
+            )}
+          </section>
+        )}
+
+        <section
+          className={
+            section === "all" || section === "members"
+              ? embedded
+                ? ""
+                : "border-t border-border py-6"
+              : "hidden"
+          }
+        >
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h2 className="text-heading-md font-semibold">
+              <h2 className="heading-subsection text-text-primary">
                 {host.translate("todo.project_members", "项目成员")}
               </h2>
               <p className="mt-1 text-sm text-text-muted">
                 {host.translate(
                   "todo.project_members_description",
-                  "成员可以访问项目任务和共享文件。",
+                  "管理成员访问和项目角色。填写职责与能力后会自动保存，AI 托管会据此选择合适的负责人。",
                 )}
               </p>
             </div>
-            <button
-              type="button"
-              data-testid="cloud-project-members-toggle"
-              onClick={() => setMembersOpen((open) => !open)}
-              className="h-8 rounded-lg px-2.5 text-sm text-text-secondary hover:bg-muted"
-            >
-              {membersOpen
-                ? host.translate("todo.collapse_management", "收起管理")
-                : host.translate("todo.manage_members", "管理成员")}
-            </button>
+            <div className="relative" ref={memberComposerRef}>
+              <button
+                type="button"
+                data-testid="cloud-project-members-toggle"
+                aria-expanded={membersOpen}
+                onClick={() => setMembersOpen((open) => !open)}
+                className="h-8 rounded-lg border border-border bg-background px-3 text-sm font-medium text-text-primary hover:bg-muted"
+              >
+                {host.translate("todo.add_project_member", "添加成员")}
+              </button>
+              {membersOpen ? (
+                <div
+                  className="absolute right-0 top-10 z-50 w-80 rounded-xl border border-border bg-background p-2 shadow-lg"
+                  data-testid="cloud-project-member-picker"
+                >
+                  <label className="flex h-9 min-w-0 items-center rounded-lg border border-border bg-background px-3">
+                    <Search className="h-4 w-4 text-text-muted" />
+                    <input
+                      ref={memberSearchInputRef}
+                      data-testid="cloud-member-search"
+                      value={memberQuery}
+                      onChange={(event) => {
+                        const nextQuery = event.target.value;
+                        setMemberQuery(nextQuery);
+                        clearMemberResultsForEmptyQuery(
+                          nextQuery,
+                          setMemberResults,
+                        );
+                      }}
+                      className="ml-2 min-w-0 flex-1 bg-transparent text-sm outline-none"
+                      placeholder={host.translate(
+                        "todo.member_search_placeholder",
+                        "搜索用户名或邮箱",
+                      )}
+                    />
+                  </label>
+                  <label className="mt-2 flex items-center justify-between gap-3 px-2 text-sm text-text-secondary">
+                    <span>
+                      {host.translate("todo.member_role", "加入角色")}
+                    </span>
+                    <select
+                      data-testid="cloud-member-role"
+                      value={memberRole}
+                      onChange={(event) =>
+                        setMemberRole(event.target.value as ProjectManageRole)
+                      }
+                      className="h-8 rounded-lg border border-border bg-background px-2 text-sm outline-none"
+                    >
+                      <option value="Maintainer">Maintainer</option>
+                      <option value="Developer">Developer</option>
+                      <option value="Viewer">Viewer</option>
+                    </select>
+                  </label>
+                  <div className="mt-2 max-h-52 overflow-y-auto">
+                    {visibleMemberResults.map((user) => (
+                      <button
+                        key={user.id}
+                        type="button"
+                        data-testid={`cloud-member-result-${user.id}`}
+                        onClick={() => void addMember(user)}
+                        className="flex min-h-10 w-full items-center rounded-lg px-2 text-left hover:bg-muted"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-sm">
+                          {user.user_name}
+                        </span>
+                        <span className="text-xs text-text-muted">
+                          {savingUserId === user.id
+                            ? host.translate("todo.adding", "添加中…")
+                            : host.translate("common.add", "添加")}
+                        </span>
+                      </button>
+                    ))}
+                    {memberQuery.trim() && !visibleMemberResults.length ? (
+                      <p className="px-2 py-3 text-sm text-text-muted">
+                        {host.translate(
+                          "todo.no_search_members",
+                          "没有匹配的成员",
+                        )}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </div>
 
-          {!membersOpen ? (
-            <button
-              type="button"
-              onClick={() => setMembersOpen(true)}
-              className="mt-4 flex h-12 w-full items-center rounded-xl bg-muted px-3 text-left hover:bg-muted/80"
-            >
+          <div className="mt-4 space-y-1 rounded-xl bg-muted p-1.5">
+            <div className="hidden grid-cols-[minmax(0,1fr)_minmax(220px,1fr)_144px_28px] items-center gap-3 px-3 py-1.5 text-xs font-medium text-text-muted md:grid">
+              <span>{host.translate("todo.project_member", "成员")}</span>
+              <span data-testid="cloud-project-member-capability-heading">
+                {host.translate("todo.project_member_capability", "职责与能力")}
+              </span>
               <span>
-                {host.translate("todo.member_count", "{{count}} 位成员", {
-                  count: members.length,
-                })}
+                {host.translate("todo.project_member_role", "项目角色")}
               </span>
-              <span className="ml-auto flex -space-x-1.5">
-                {members.slice(0, 3).map((member) => (
-                  <span
-                    key={member.user_id}
-                    className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-background bg-zinc-200 text-xs"
-                  >
+              <span className="sr-only">
+                {host.translate("todo.project_member_actions", "成员操作")}
+              </span>
+            </div>
+            {members.map((member) => (
+              <div
+                key={member.user_id}
+                data-testid={`cloud-project-member-${member.user_id}`}
+                className="grid grid-cols-1 items-center gap-3 rounded-lg bg-background/60 px-3 py-2 transition-colors hover:bg-background md:grid-cols-[minmax(0,1fr)_minmax(220px,1fr)_144px_28px]"
+              >
+                <span className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-700 text-xs text-white">
                     {member.user_name.slice(0, 1)}
                   </span>
-                ))}
-                {members.length > 3 && (
-                  <span className="flex h-7 min-w-7 items-center justify-center rounded-full border-2 border-background bg-zinc-200 px-1 text-xs">
-                    +{members.length - 3}
-                  </span>
-                )}
-              </span>
-            </button>
-          ) : (
-            <div className="mt-4 space-y-1 rounded-xl bg-muted p-1.5">
-              {members.map((member) => (
-                <div
-                  key={member.user_id}
-                  data-testid={`cloud-project-member-${member.user_id}`}
-                  className="flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-background/70"
-                >
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-700 text-xs text-white">
-                    {member.user_name.slice(0, 1)}
-                  </span>
-                  <span className="min-w-0 flex-1">
+                  <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">
                       {member.user_name}
                     </span>
                     <span className="block truncate text-xs text-text-muted">
                       {member.email}
                     </span>
+                  </span>
+                </span>
+                <label className="min-w-0">
+                  <span className="mb-1 block text-xs font-medium text-text-muted md:sr-only">
+                    {host.translate(
+                      "todo.project_member_capability",
+                      "职责与能力",
+                    )}
                   </span>
                   <input
                     data-testid={`cloud-project-member-capability-${member.user_id}`}
@@ -756,150 +1112,90 @@ export function ProjectManageView<
                     onBlur={(event) =>
                       void updateMemberCapability(member, event.target.value)
                     }
-                    className="h-8 min-w-40 rounded-lg border border-border bg-background px-2 text-xs outline-none placeholder:text-text-tertiary"
+                    className="h-9 w-full rounded-lg border border-border bg-background px-3 text-sm outline-none transition-colors placeholder:text-text-tertiary focus:border-text-secondary disabled:cursor-not-allowed disabled:opacity-60"
                     placeholder={host.translate(
-                      "workbench.project_member_capability_placeholder",
-                      "",
+                      "todo.project_member_capability_placeholder",
+                      "例如：前端开发、产品验收",
                     )}
                     aria-label={host.translate(
-                      "workbench.project_member_capability_label",
-                      "",
+                      "todo.project_member_capability_label",
+                      "{{name}} 的职责与能力",
                       {
                         name: member.user_name,
                       },
                     )}
                   />
-                  {member.role === "Owner" ? (
-                    <span className="text-xs text-text-secondary">Owner</span>
-                  ) : (
-                    <>
-                      <select
-                        data-testid={`cloud-project-member-role-${member.user_id}`}
-                        value={member.role}
-                        onChange={(event) =>
-                          void updateMember(
-                            member,
-                            event.target.value as Exclude<
-                              ProjectManageRole,
-                              "Owner"
-                            >,
-                          )
-                        }
-                        className="h-8 rounded-lg border border-border bg-background px-2 text-xs outline-none"
-                      >
-                        <option value="Maintainer">Maintainer</option>
-                        <option value="Developer">Developer</option>
-                        <option value="Reporter">Reporter</option>
-                      </select>
-                      {host.renderTooltip({
-                        label: host.translate(
-                          "todo.remove_member",
-                          "移除 {{name}}",
-                          {
-                            name: member.user_name,
-                          },
-                        ),
-                        align: "end",
-                        children: (
-                          <button
-                            type="button"
-                            data-testid={`cloud-project-member-remove-${member.user_id}`}
-                            onClick={() => void removeMember(member)}
-                            className="flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:bg-background hover:text-red-600"
-                            aria-label={host.translate(
-                              "todo.remove_member",
-                              "移除 {{name}}",
-                              {
-                                name: member.user_name,
-                              },
-                            )}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        ),
-                      })}
-                    </>
-                  )}
-                </div>
-              ))}
-              <div className="flex gap-2 rounded-lg bg-background/70 p-2">
-                <label className="flex h-9 min-w-0 flex-1 items-center rounded-lg border border-border bg-background px-3">
-                  <Search className="h-4 w-4 text-text-muted" />
-                  <input
-                    data-testid="cloud-member-search"
-                    value={memberQuery}
-                    onChange={(event) => {
-                      const nextQuery = event.target.value;
-                      setMemberQuery(nextQuery);
-                      clearMemberResultsForEmptyQuery(
-                        nextQuery,
-                        setMemberResults,
-                      );
-                    }}
-                    className="ml-2 min-w-0 flex-1 bg-transparent text-sm outline-none"
-                    placeholder={host.translate(
-                      "todo.member_search_placeholder",
-                      "添加成员：搜索用户名或邮箱",
-                    )}
-                  />
                 </label>
-                <select
-                  data-testid="cloud-member-role"
-                  value={memberRole}
-                  onChange={(event) =>
-                    setMemberRole(event.target.value as ProjectManageRole)
-                  }
-                  className="h-9 rounded-lg border border-border bg-background px-2 text-sm outline-none"
-                >
-                  <option value="Maintainer">Maintainer</option>
-                  <option value="Developer">Developer</option>
-                  <option value="Reporter">Reporter</option>
-                </select>
-              </div>
-              {visibleMemberResults.map((user) => (
-                <button
-                  key={user.id}
-                  type="button"
-                  data-testid={`cloud-member-result-${user.id}`}
-                  onClick={() => void addMember(user)}
-                  className="flex h-10 w-full items-center rounded-lg px-3 text-left hover:bg-background"
-                >
-                  <span className="min-w-0 flex-1 truncate">
-                    {user.user_name}
+                {member.role === "Owner" ? (
+                  <span className="flex h-9 items-center px-2 text-sm text-text-secondary">
+                    Owner
                   </span>
-                  <span className="text-xs text-text-muted">
-                    {savingUserId === user.id
-                      ? host.translate("todo.adding", "添加中…")
-                      : host.translate("common.add", "添加")}
-                  </span>
-                </button>
-              ))}
-              <div className="grid grid-cols-2 gap-1 rounded-lg bg-background/70 p-1">
-                {(["private", "public"] as const).map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    data-testid={`cloud-project-manage-visibility-${value}`}
-                    disabled={visibilityBusy}
-                    onClick={() => void saveVisibility(value)}
-                    className={classNames(
-                      "h-8 rounded-md text-xs",
-                      visibility === value
-                        ? "bg-background shadow-sm"
-                        : "text-text-muted",
-                    )}
-                  >
-                    {value === "private"
-                      ? host.translate("todo.private_project", "私有项目")
-                      : host.translate("todo.public_project", "公开项目")}
-                  </button>
-                ))}
+                ) : (
+                  <>
+                    <select
+                      data-testid={`cloud-project-member-role-${member.user_id}`}
+                      value={member.role}
+                      onChange={(event) =>
+                        void updateMember(
+                          member,
+                          event.target.value as Exclude<
+                            ProjectManageRole,
+                            "Owner"
+                          >,
+                        )
+                      }
+                      className="h-9 w-full rounded-lg border border-border bg-background px-2 text-sm outline-none focus:border-text-secondary"
+                      aria-label={host.translate(
+                        "todo.project_member_role_label",
+                        "{{name}} 的项目角色",
+                        { name: member.user_name },
+                      )}
+                    >
+                      <option value="Maintainer">Maintainer</option>
+                      <option value="Developer">Developer</option>
+                      <option value="Viewer">Viewer</option>
+                    </select>
+                    {host.renderTooltip({
+                      label: host.translate(
+                        "todo.remove_member",
+                        "移除 {{name}}",
+                        {
+                          name: member.user_name,
+                        },
+                      ),
+                      align: "end",
+                      children: (
+                        <button
+                          type="button"
+                          data-testid={`cloud-project-member-remove-${member.user_id}`}
+                          onClick={() => void removeMember(member)}
+                          className="flex h-8 w-8 items-center justify-center rounded-md text-text-muted hover:bg-muted hover:text-red-600"
+                          aria-label={host.translate(
+                            "todo.remove_member",
+                            "移除 {{name}}",
+                            {
+                              name: member.user_name,
+                            },
+                          )}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      ),
+                    })}
+                  </>
+                )}
               </div>
-            </div>
-          )}
+            ))}
+          </div>
         </section>
 
-        <section className="border-t border-border py-6">
+        <section
+          className={
+            section === "all" || section === "overview"
+              ? "border-t border-border py-6"
+              : "hidden"
+          }
+        >
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="text-heading-md font-semibold">
@@ -1039,12 +1335,16 @@ export function ProjectManageView<
           </div>
         </section>
 
-        {renderProviderSettings?.({
-          updateProject: (values) => updateProject(values, projectScope),
-          reportError,
-        })}
+        <div
+          className={section === "all" || section === "agents" ? "" : "hidden"}
+        >
+          {renderProviderSettings?.({
+            updateProject: (values) => updateProject(values, projectScope),
+            reportError,
+          })}
+        </div>
 
-        {externalProvider && (
+        {(section === "all" || section === "overview") && externalProvider && (
           <section className="border-t border-border py-6">
             <h2 className="text-heading-md font-semibold">
               {host.translate("todo.task_source", "任务来源")}
@@ -1115,19 +1415,22 @@ export function ProjectManageView<
           </section>
         )}
 
-        <BoardLayoutEditor
-          statuses={statuses}
-          display={display}
-          statusBusy={statusBusy}
-          displayBusy={displayBusy}
-          canEditStatuses={project.task_provider === "local"}
-          onStatusesChange={(next) => void saveStatuses(next)}
-          onDisplayChange={(key, checked) => void saveDisplay(key, checked)}
-          renderActionMenu={host.renderActionMenu}
-          translate={(key, fallback, options) =>
-            host.translate(key, fallback ?? key, options)
-          }
-        />
+        {(section === "all" || section === "board") && (
+          <BoardLayoutEditor
+            statuses={statuses}
+            display={display}
+            statusBusy={statusBusy}
+            displayBusy={displayBusy}
+            canEditStatuses={project.task_provider === "local"}
+            embedded={embedded}
+            onStatusesChange={(next) => void saveStatuses(next)}
+            onDisplayChange={(key, checked) => void saveDisplay(key, checked)}
+            renderActionMenu={host.renderActionMenu}
+            translate={(key, fallback, options) =>
+              host.translate(key, fallback ?? key, options)
+            }
+          />
+        )}
         {error && <p className="pb-6 text-xs text-destructive">{error}</p>}
       </div>
     </div>

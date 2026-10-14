@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { appendFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
+import { DatabaseSync } from 'node:sqlite'
 
 import { createSingleRootLocalProject } from '../modules/shared.mjs'
 
@@ -9,8 +12,20 @@ const ACTIVE_WORKBENCH_SELECTOR =
 const COMPOSER_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`
 const FIRST_PROMPT = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_FIRST'
 const FIRST_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_FIRST_COMPLETE'
+const SWITCH_PROMPT = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_SWITCH'
+const SWITCH_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_SWITCH_COMPLETE'
 const SECOND_PROMPT = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_SECOND'
 const SECOND_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_SECOND_COMPLETE'
+const PAGED_PROMPT = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_PAGED'
+const PAGED_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNNING_HISTORY_PAGED_COMPLETE'
+const PAGED_ITEM_COUNT = 650
+const LONG_HISTORY_ITEM_COUNT = 1_200
+// High-entropy output forces several transport chunks even after compression.
+const LARGE_TOOL_OUTPUT = Array.from(
+  { length: 28_000 },
+  (_, index) => `${createHash('sha256').update(String(index)).digest('hex')}中文🙂\n`
+).join('')
+const HYDRATION_RESPONSE_TIMEOUT_MS = 3_000
 
 function sse(events) {
   return events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
@@ -61,8 +76,230 @@ async function waitForNewTaskRow(control, knownRows, timeoutMs) {
   throw new Error('Timed out waiting for the running-history task row')
 }
 
+function appendLongRunningHistory(rollout, threadId) {
+  const records = rollout
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line))
+  const turnId = records.findLast(
+    record => record.type === 'event_msg' && record.payload?.type === 'task_started'
+  )?.payload?.turn_id
+  assert.ok(turnId, 'The running-history rollout did not contain an active turn')
+  const firstOrdinal = Math.max(0, ...records.map(record => Number(record.ordinal) || 0)) + 1
+  return Array.from({ length: LONG_HISTORY_ITEM_COUNT }, (_, index) =>
+    JSON.stringify({
+      timestamp: '2026-09-13T13:23:16.000Z',
+      ordinal: firstOrdinal + index,
+      type: 'event_msg',
+      payload: {
+        type: 'item_completed',
+        thread_id: threadId,
+        turn_id: turnId,
+        item: {
+          id: `long-history-command-${index}`,
+          type: 'CommandExecution',
+          command: ['printf', String(index)],
+          status: 'completed',
+          aggregatedOutput: index === 0 ? LARGE_TOOL_OUTPUT : String(index),
+        },
+      },
+    })
+  ).join('\n')
+}
+
+async function requestExecutor(control, method, params, timeoutMs) {
+  const origin = await control.command('getLocationOrigin', 'body')
+  const response = await fetch(`${origin}/wework/executor/v1/rpc`, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify({ id: `running-history-${method}`, method, params }),
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  const payload = await response.json()
+  assert.equal(
+    response.ok,
+    true,
+    `${method} returned HTTP ${response.status}: ${payload.error?.message}`
+  )
+  assert.equal(payload.ok, true, `${method} failed: ${payload.error?.message}`)
+  return payload.result
+}
+
+async function seedPaginatedTurnHistory(sqliteHome, threadId, cwd, timeoutMs) {
+  const database = new DatabaseSync(join(sqliteHome, 'thread_history_1.sqlite'))
+  try {
+    database.exec('PRAGMA busy_timeout = 10000')
+    const readTurn = database.prepare(
+      'SELECT turn_id FROM thread_turns WHERE thread_id = ? ORDER BY rollout_ordinal DESC LIMIT 1'
+    )
+    const deadline = Date.now() + timeoutMs
+    let turn = readTurn.get(threadId)
+    while (!turn && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      turn = readTurn.get(threadId)
+    }
+    assert.ok(turn, 'The native running turn was not persisted')
+    database.exec('BEGIN IMMEDIATE')
+    const ordinal = database
+      .prepare(
+        'SELECT COALESCE(MAX(rollout_ordinal), 0) AS value FROM thread_items WHERE thread_id = ?'
+      )
+      .get(threadId).value
+    const insert = database.prepare(`INSERT INTO thread_items
+      (thread_id, turn_id, item_id, rollout_ordinal, created_at_ms, item_json, item_type)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    for (let index = 0; index < PAGED_ITEM_COUNT; index += 1) {
+      const id = `paged-history-command-${index}`
+      insert.run(
+        threadId,
+        turn.turn_id,
+        id,
+        ordinal + index + 1,
+        Date.now(),
+        JSON.stringify({
+          type: 'commandExecution',
+          id,
+          command: `printf ${index}`,
+          cwd,
+          pluginId: null,
+          scriptPath: null,
+          processId: null,
+          source: 'agent',
+          status: 'completed',
+          commandActions: [],
+          aggregatedOutput: String(index),
+          exitCode: 0,
+          durationMs: 0,
+        }),
+        'commandExecution'
+      )
+    }
+    database.exec('COMMIT')
+  } finally {
+    database.close()
+  }
+}
+
+async function assertLargeHistoryTransfer(executorHome, taskId, threadId) {
+  const scope = createHash('sha256')
+    .update(JSON.stringify([taskId, threadId]))
+    .digest('hex')
+  const directory = join(executorHome, 'runtime-work', 'transcript-transfers', scope)
+  const snapshots = (await readdir(directory)).filter(name => name.endsWith('.gz'))
+  assert.ok(snapshots.length > 0, 'The large history never used a persistent transfer snapshot')
+  for (const name of snapshots) {
+    const bytes = await readFile(join(directory, name))
+    const packed = JSON.parse(gunzipSync(bytes).toString('utf8'))
+    if (packed.strings?.some(text => text.includes(LARGE_TOOL_OUTPUT))) {
+      assert.ok(bytes.length > 360 * 1024, 'The fixture did not exercise multiple transfer chunks')
+      return
+    }
+  }
+  assert.fail('The history transfer truncated or omitted the large tool output')
+}
+
+async function findRolloutPath(directory, threadId) {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) {
+      const nested = await findRolloutPath(path, threadId)
+      if (nested) return nested
+    } else if (entry.name.endsWith(`${threadId}.jsonl`)) {
+      return path
+    }
+  }
+  return null
+}
+
+async function waitForLongHistoryHydration(control, timeoutMs) {
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < timeoutMs) {
+    const snapshot = JSON.parse(
+      await control.command('performanceSnapshot', 'body', {
+        timeoutMs: HYDRATION_RESPONSE_TIMEOUT_MS,
+      })
+    )
+    if (snapshot.activeRuntimeAssistant?.displayItemCount >= LONG_HISTORY_ITEM_COUNT) {
+      return snapshot
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error('Timed out waiting for the long running transcript to hydrate')
+}
+
+async function waitForTranscriptState(control, predicate, description, timeoutMs) {
+  const startedAt = Date.now()
+  let latest = null
+  while (Date.now() - startedAt < timeoutMs) {
+    latest = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+    if (predicate(latest)) return latest
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error(`${description}: ${JSON.stringify(latest?.pane?.transcript ?? null)}`)
+}
+
+async function verifyMoveToProject(control, { taskId, executorHome, timeoutMs }) {
+  const targetPath = join(executorHome, 'task-move-target')
+  await mkdir(targetPath, { recursive: true })
+  await createSingleRootLocalProject(control, targetPath, 'Task move target')
+  const row = '[data-testid="runtime-local-task-row-' + taskId + '"]'
+  await control.command('click', row)
+  const address = await waitForTaskAddress(control, taskId, timeoutMs)
+  await control.command('contextMenu', row)
+  await control.command('click', '[data-testid="runtime-local-task-menu-move-' + taskId + '"]')
+  const prefix = 'runtime-local-task-move-' + taskId + '-'
+  const snapshot = JSON.parse(await control.command('snapshot', 'body'))
+  const targetId = snapshot.testIds.find(id => id.startsWith(prefix))
+  assert.ok(targetId, 'The task move menu did not offer the destination project')
+  assert.equal(
+    await control.command('getText', '[data-testid="' + targetId + '"]'),
+    'Task move target'
+  )
+  const projectKey = targetId.slice(prefix.length)
+  await control.command('click', '[data-testid="' + targetId + '"]')
+  await assertMovedProject(control, projectKey, address, timeoutMs)
+  return { projectKey, address }
+}
+
+async function waitForTaskAddress(control, taskId, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const state = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).workbench
+    const address = state?.currentRuntimeTask
+    if (address?.taskId === taskId) {
+      const result = await requestExecutor(control, 'runtime.tasks.get', { address }, timeoutMs)
+      if (result.task?.threadId) {
+        return {
+          ...address,
+          threadId: result.task.threadId,
+          workspacePath: result.task.workspacePath,
+        }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error('The source task did not resolve its session before moving')
+}
+
+async function assertMovedProject(control, projectKey, address, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const state = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).workbench
+    if (state?.activeTaskProjectKey === projectKey) {
+      assert.equal(state.currentRuntimeTask.taskId, address.taskId)
+      assert.equal(state.currentRuntimeTask.workspacePath, address.workspacePath)
+      assert.equal(state.currentRuntimeTask.deviceId, address.deviceId)
+      assert.equal(state.activeTask?.threadId, address.threadId)
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error('The task did not remain in its destination project')
+}
+
 export function createDesktopScenario({
   captureScreenshot,
+  codexSqliteHome,
   executorHome,
   uiTimeoutMs,
   workspacePath,
@@ -70,6 +307,10 @@ export function createDesktopScenario({
   let active = false
   let restartDesktopApp
   let secondRequestReceivedResolve
+  let releasePagedResponseResolve
+  const releasePagedResponse = new Promise(resolve => {
+    releasePagedResponseResolve = resolve
+  })
   let releaseSecondResponseResolve
   const secondRequestReceived = new Promise(resolve => {
     secondRequestReceivedResolve = resolve
@@ -97,6 +338,16 @@ export function createDesktopScenario({
         'Content-Type': 'text/event-stream; charset=utf-8',
       })
 
+      if (body.includes(PAGED_PROMPT)) {
+        response.flushHeaders()
+        response.write(sse([responseCreated(responseId)]))
+        await releasePagedResponse
+        response.end(
+          sse([assistantMessage(responseId, PAGED_COMPLETION), responseCompleted(responseId)])
+        )
+        return true
+      }
+
       if (body.includes(SECOND_PROMPT)) {
         response.flushHeaders()
         response.write(sse([responseCreated(responseId)]))
@@ -113,6 +364,17 @@ export function createDesktopScenario({
           sse([
             responseCreated(responseId),
             assistantMessage(responseId, FIRST_COMPLETION),
+            responseCompleted(responseId),
+          ])
+        )
+        return true
+      }
+
+      if (body.includes(SWITCH_PROMPT)) {
+        response.end(
+          sse([
+            responseCreated(responseId),
+            assistantMessage(responseId, SWITCH_COMPLETION),
             responseCompleted(responseId),
           ])
         )
@@ -142,11 +404,54 @@ export function createDesktopScenario({
       const taskRowTestId = await waitForNewTaskRow(control, knownRows, uiTimeoutMs)
       const taskId = taskRowTestId.replace('runtime-local-task-row-', '')
       const taskRow = `[data-testid="${taskRowTestId}"]`
-      const renameInput = `[data-testid="rename-runtime-local-task-input-${taskId}"]`
-      const renameCloseButton = `[data-testid="rename-runtime-local-task-input-${taskId}-close-button"]`
+      const rowsAfterFirstTask = new Set(knownRows).add(taskRowTestId)
 
       await control.command('click', '[data-testid="new-chat-button"]')
       await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
+      await control.command('fill', COMPOSER_SELECTOR, { value: SWITCH_PROMPT })
+      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+      await control.command('waitFor', '[data-testid="message-assistant"]', {
+        text: SWITCH_COMPLETION,
+        timeoutMs: uiTimeoutMs,
+      })
+      const switchTaskRowTestId = await waitForNewTaskRow(control, rowsAfterFirstTask, uiTimeoutMs)
+      const switchTaskId = switchTaskRowTestId.replace('runtime-local-task-row-', '')
+      const switchTaskRow = `[data-testid="${switchTaskRowTestId}"]`
+      await waitForTranscriptState(
+        control,
+        snapshot =>
+          snapshot.workbench?.currentRuntimeTask?.taskId === switchTaskId &&
+          snapshot.pane?.transcript?.loading === false,
+        'The task-switch fixture did not settle before the transcript race',
+        uiTimeoutMs
+      )
+
+      await control.command('click', taskRow)
+      await waitForTranscriptState(
+        control,
+        snapshot =>
+          snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
+          snapshot.pane?.transcript?.loading === true,
+        'The source transcript request did not remain in flight',
+        uiTimeoutMs
+      )
+      await control.command('click', switchTaskRow)
+      await waitForTranscriptState(
+        control,
+        snapshot =>
+          snapshot.workbench?.currentRuntimeTask?.taskId === switchTaskId &&
+          snapshot.pane?.transcript?.loading === false,
+        'Returning to the cached task retained another task transcript loading state',
+        uiTimeoutMs
+      )
+      await control.command('waitFor', '[data-testid="message-assistant"]', {
+        text: SWITCH_COMPLETION,
+        timeoutMs: uiTimeoutMs,
+      })
+
+      const renameInput = `[data-testid="rename-runtime-local-task-input-${taskId}"]`
+      const renameCloseButton = `[data-testid="rename-runtime-local-task-input-${taskId}-close-button"]`
+
       await control.command('doubleClick', taskRow)
       await control.command('waitFor', renameInput, {
         visible: true,
@@ -171,6 +476,12 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
 
+      const moved = await verifyMoveToProject(control, {
+        taskId,
+        executorHome,
+        timeoutMs: uiTimeoutMs,
+      })
+
       assert.ok(restartDesktopApp, 'The running-history scenario cannot restart Wework')
       await restartDesktopApp(async () => {
         const indexPath = join(executorHome, 'runtime-work', 'index.json')
@@ -181,6 +492,14 @@ export function createDesktopScenario({
         assert.ok(task, 'The running-history task was missing from the persisted runtime index')
         delete task.runtime_handle?.completedTranscriptMessages
         delete task.runtime_handle?.completedTranscriptThreadId
+        const threadId = task.thread_id
+        assert.equal(typeof threadId, 'string', 'The running-history task has no Codex thread')
+        const threadPath = await findRolloutPath(join(executorHome, 'codex', 'sessions'), threadId)
+        assert.ok(threadPath, 'The running-history Codex rollout was not found')
+        const rollout = await readFile(threadPath, 'utf8')
+        const longHistory = appendLongRunningHistory(rollout, threadId)
+        await appendFile(threadPath, `${longHistory}\n`, 'utf8')
+        task.runtime_handle.cloudTranscript ??= {}
         await writeFile(indexPath, `${JSON.stringify(index)}\n`, 'utf8')
       })
       await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
@@ -189,6 +508,27 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', `[data-testid="${taskRowTestId}"]`, {
         timeoutMs: uiTimeoutMs,
       })
+      await assertMovedProject(control, moved.projectKey, moved.address, uiTimeoutMs)
+      const hydrationStartedAt = Date.now()
+      const performanceSnapshot = JSON.parse(
+        await control.command('performanceSnapshot', 'body', {
+          timeoutMs: HYDRATION_RESPONSE_TIMEOUT_MS,
+        })
+      )
+      assert.ok(
+        Date.now() - hydrationStartedAt < HYDRATION_RESPONSE_TIMEOUT_MS,
+        'Hydrating a long running transcript blocked the renderer'
+      )
+      const hydratedSnapshot = await waitForLongHistoryHydration(control, uiTimeoutMs)
+      assert.ok(
+        hydratedSnapshot.runtimeConversationCache?.messageEntries >= 1,
+        'The long running transcript was not restored into the conversation cache'
+      )
+      assert.ok(
+        hydratedSnapshot.activeRuntimeAssistant?.displayItemCount >= LONG_HISTORY_ITEM_COUNT,
+        'The restored conversation did not include the complete long tool history'
+      )
+      await assertLargeHistoryTransfer(executorHome, taskId, moved.address.threadId)
       await control.command('waitFor', '[data-testid="message-assistant"]', {
         text: FIRST_COMPLETION,
         timeoutMs: uiTimeoutMs,
@@ -209,6 +549,112 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
 
+      // Publish capabilities while model work is deliberately held open, then
+      // start another real task. This reproduces the queued-writer startup stall.
+      const cleared = await requestExecutor(
+        control,
+        'runtime.connectors.clear',
+        { syncRevision: Date.now() },
+        uiTimeoutMs
+      )
+      assert.equal(cleared.configured, false)
+      const rowsBeforePagedTask = new Set(
+        JSON.parse(await control.command('snapshot', 'body')).testIds
+      )
+      await control.command('click', '[data-testid="new-chat-button"]')
+      await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
+      await control.command('fill', COMPOSER_SELECTOR, { value: PAGED_PROMPT })
+      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+      const pagedRowId = await waitForNewTaskRow(control, rowsBeforePagedTask, uiTimeoutMs)
+      const pagedTaskId = pagedRowId.replace('runtime-local-task-row-', '')
+      const pagedAddress = await waitForTaskAddress(control, pagedTaskId, uiTimeoutMs)
+      await control.command('waitFor', '[data-testid="pause-response-button"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await seedPaginatedTurnHistory(
+        codexSqliteHome,
+        pagedAddress.threadId,
+        pagedAddress.workspacePath,
+        uiTimeoutMs
+      )
+      const pageRequest = { address: pagedAddress, limit: 50 }
+      const nativePage = await requestExecutor(
+        control,
+        'runtime.tasks.transcript',
+        {
+          ...pageRequest,
+          refresh: true,
+        },
+        uiTimeoutMs
+      )
+      assert.equal(nativePage.hasMoreBefore, true, 'The fixture must exceed the native item budget')
+      assert.ok(nativePage.beforeCursor?.startsWith('wework-codex-items:'))
+      const cachedPage = await requestExecutor(
+        control,
+        'runtime.tasks.transcript',
+        pageRequest,
+        uiTimeoutMs
+      )
+      assert.equal(cachedPage.hasMoreBefore, true, 'The live cache hid older native items')
+      assert.equal(
+        cachedPage.beforeCursor,
+        nativePage.beforeCursor,
+        'The live cache lost the native cursor'
+      )
+      const olderPage = await requestExecutor(
+        control,
+        'runtime.tasks.transcript',
+        {
+          ...pageRequest,
+          beforeCursor: cachedPage.beforeCursor,
+        },
+        uiTimeoutMs
+      )
+      assert.ok(olderPage.messages.length > 0, 'The older native page was not loaded')
+      assert.notEqual(
+        olderPage.beforeCursor,
+        cachedPage.beforeCursor,
+        'Pagination returned the live cache again'
+      )
+
+      const pagedReadyCount = control.readyCount
+      await control.command('reloadMainWindow', 'body')
+      await Promise.race([
+        control.awaitReadyAfter(pagedReadyCount),
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error('The paginated conversation did not reconnect')),
+            uiTimeoutMs
+          )
+        ),
+      ])
+      await control.command('waitFor', `[data-testid="${pagedRowId}"]`, {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', `[data-testid="${pagedRowId}"]`)
+      const loadOlder = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="load-older-runtime-transcript-button"]`
+      await control.command('waitFor', loadOlder, { timeoutMs: uiTimeoutMs })
+      for (let page = 0; page < 2; page += 1) {
+        await control.command('click', loadOlder)
+        await waitForTranscriptState(
+          control,
+          snapshot => snapshot.pane?.transcript?.loadingMoreBefore === false,
+          'Native item pagination did not finish',
+          uiTimeoutMs
+        )
+      }
+      const pagedSnapshot = JSON.parse(await control.command('performanceSnapshot', 'body'))
+      assert.ok(
+        pagedSnapshot.runtimeAssistantDisplayItemCount >= PAGED_ITEM_COUNT,
+        'The UI did not restore the middle of the running native turn'
+      )
+      releasePagedResponseResolve()
+      await control.command('waitFor', '[data-testid="message-assistant"]', {
+        text: PAGED_COMPLETION,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', taskRow)
+
       const readyCountBeforeReload = control.readyCount
       await control.command('reloadMainWindow', 'body')
       await Promise.race([
@@ -223,6 +669,7 @@ export function createDesktopScenario({
       await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
         timeoutMs: uiTimeoutMs,
       })
+      await assertMovedProject(control, moved.projectKey, moved.address, uiTimeoutMs)
       await control.command('waitFor', '[data-testid="message-user"]', {
         text: SECOND_PROMPT,
         timeoutMs: uiTimeoutMs,
@@ -250,6 +697,7 @@ export function createDesktopScenario({
         text: SECOND_COMPLETION,
         timeoutMs: uiTimeoutMs,
       })
+      await assertMovedProject(control, moved.projectKey, moved.address, uiTimeoutMs)
       active = false
     },
 

@@ -64,9 +64,17 @@ pub struct ShellEnvironmentLoad {
 }
 
 pub fn process_env(extra_env: &[(String, String)]) -> HashMap<String, String> {
-    let mut values = env::vars().collect::<HashMap<_, _>>();
-    values.extend(extra_env.iter().cloned());
-    values.extend(crate::plugin_account_auth::broker::environment());
+    let mut values = HashMap::new();
+    for (key, value) in env::vars()
+        .chain(crate::services::git_credentials::environment())
+        .chain(extra_env.iter().cloned())
+        .chain(crate::plugin_account_auth::broker::environment())
+    {
+        // Windows environment names are case-insensitive, including Path/PATH.
+        #[cfg(windows)]
+        let key = key.to_ascii_uppercase();
+        values.insert(key, value);
+    }
     let current_path = values.get("PATH").map(String::as_str).unwrap_or_default();
     let runtime_bin = values.get("WEWORK_RUNTIME_BIN").map(String::as_str);
     let extra_paths = values.get("WEGENT_EXTRA_PATHS").map(String::as_str);
@@ -134,11 +142,9 @@ pub fn hydrate_process_environment() -> Result<Option<ShellEnvironmentLoad>, Str
 fn windows_registry_paths() -> Result<(Option<String>, Option<String>), String> {
     let system_root = env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let powershell = format!("{system_root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-    let script = format!(
-        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+    let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
         [string]::Join('===', @([Environment]::GetEnvironmentVariable('Path','Machine'),\
-        [Environment]::GetEnvironmentVariable('Path','User')))"
-    );
+        [Environment]::GetEnvironmentVariable('Path','User')))";
     let mut child = WindowsCommand::new(&powershell)
         .args([
             "-NoLogo",
@@ -387,7 +393,7 @@ fn capture_shell_environment(
         SHELL_ENV_DELIMITER
     );
     let mut child = Command::new(shell)
-        .args(["-ilc", &script])
+        .args(["-lc", &script])
         .env("CODEX_SHELL", "1")
         .env(SHELL_ENV_MARKER, "1")
         .env("DISABLE_AUTO_UPDATE", "true")
@@ -564,6 +570,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn process_environment_merges_windows_path_case_insensitively() {
+        let fixture_path = r"C:\Tools with spaces;C:\Windows\System32";
+        let values = process_env(&[("Path".to_owned(), fixture_path.to_owned())]);
+        let paths = env::split_paths(values.get("PATH").unwrap()).collect::<Vec<_>>();
+        assert_eq!(paths[0], PathBuf::from(r"C:\Tools with spaces"));
+        assert_eq!(paths[1], PathBuf::from(r"C:\Windows\System32"));
+        assert_eq!(
+            values
+                .keys()
+                .filter(|key| key.eq_ignore_ascii_case("PATH"))
+                .count(),
+            1
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_registry_paths_supplement_parent_path_without_reordering_it() {
         let merged = merged_windows_path_entries(
             r"C:\Wework\fixture;C:\Windows\System32",
@@ -645,6 +668,35 @@ mod tests {
         assert_eq!(
             environment.values.get("SHELL").map(String::as_str),
             Some(script_path.to_string_lossy().as_ref())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_environment_loader_uses_a_non_interactive_login_shell() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("temp directory should be created");
+        let arguments_path = directory.path().join("arguments");
+        let script_path = directory.path().join("shell");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" > '{1}'\nprintf '{0}PATH=/usr/bin\\n{0}'\n",
+            SHELL_ENV_DELIMITER,
+            arguments_path.display()
+        );
+        std::fs::write(&script_path, script).expect("script should be written");
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700))
+            .expect("script should be executable");
+
+        load_shell_environment_from_candidates(
+            &[script_path.display().to_string()],
+            Duration::from_secs(30),
+        )
+        .expect("shell environment should load");
+
+        assert_eq!(
+            std::fs::read_to_string(arguments_path).expect("arguments should be captured"),
+            "-lc\n"
         );
     }
 

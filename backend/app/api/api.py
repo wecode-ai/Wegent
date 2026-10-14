@@ -58,6 +58,7 @@ from app.api.endpoints import (
     subtasks,
     system_skills,
     token_issuers,
+    user_mcp_oauth,
     users,
     utils,
     web_scraper,
@@ -68,8 +69,11 @@ from app.api.endpoints import (
     wiki,
     wizard,
     work_queue,
+    workspaces,
 )
+from app.api.endpoints.admin.device_ip import router as admin_device_ip_router
 from app.api.endpoints.dingtalk_wikispace import router as dingtalk_wikispace_router
+from app.api.endpoints.external_wiki import router as external_wiki_router
 from app.core.config import settings
 
 # RAG module is heavy (llama_index, scipy, pandas, grpc) - skip in standalone mode
@@ -159,13 +163,29 @@ api_router.include_router(
     prefix="/connector-runtime",
     tags=["connector-runtime"],
 )
+api_router.include_router(user_mcp_oauth.router, tags=["mcp-oauth"])
+api_router.include_router(user_mcp_oauth.public_router, tags=["mcp-oauth"])
 api_router.include_router(pet.router, prefix="/users/me/pet", tags=["pet"])
 api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
+api_router.include_router(
+    admin_device_ip_router,
+    prefix="/internal/admin/devices",
+    tags=["internal-admin"],
+)
 api_router.include_router(groups.router, prefix="/groups", tags=["groups"])
 api_router.include_router(im_sessions.im_router, prefix="/im", tags=["im"])
 api_router.include_router(projects.router, prefix="/projects", tags=["projects"])
 api_router.include_router(
     cloud_projects.router, prefix="/v1/cloud-projects", tags=["cloud-projects"]
+)
+api_router.include_router(
+    cloud_projects.router, prefix="/v1/projects", tags=["projects"]
+)
+api_router.include_router(
+    workspaces.router, prefix="/v1/workspaces", tags=["workspaces"]
+)
+api_router.include_router(
+    workspaces.resources_router, prefix="/v1/resources", tags=["resources"]
 )
 api_router.include_router(
     project_automations.router,
@@ -200,11 +220,6 @@ api_router.include_router(
 api_router.include_router(
     loop_item_executions.router,
     prefix="/v1/cloud-projects",
-    tags=["cloud-projects"],
-)
-api_router.include_router(
-    loop_item_executions.claim_router,
-    prefix="/v1",
     tags=["cloud-projects"],
 )
 api_router.include_router(deliveries.router, prefix="/v1", tags=["deliveries"])
@@ -401,6 +416,9 @@ api_router.include_router(
 # RAG internal router is conditionally registered based on STANDALONE_MODE
 if not settings.STANDALONE_MODE:
     api_router.include_router(rag_router, prefix="/internal", tags=["internal-rag"])
+
+# External Wiki management and synchronized import are independent of MCP.
+api_router.include_router(external_wiki_router, tags=["external-wiki"])
 
 api_router.include_router(
     knowledge_router, prefix="/internal", tags=["internal-knowledge"]

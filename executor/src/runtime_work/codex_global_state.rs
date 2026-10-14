@@ -29,6 +29,9 @@ use super::{
 
 pub(crate) use super::remote_projects::CodexGlobalRemoteProject;
 
+mod migration;
+pub use migration::run_project_state_query;
+
 const CODEX_GLOBAL_STATE_FILENAME: &str = ".codex-global-state.json";
 const CODEX_GLOBAL_STATE_OPLOG_FILENAME: &str = ".codex-global-state.oplog.jsonl";
 const CODEX_GLOBAL_STATE_OPLOG_VERSION: u64 = 1;
@@ -185,6 +188,11 @@ impl Default for CodexGlobalStateOplogRecord {
 }
 
 impl CodexGlobalProjectIndex {
+    #[cfg(test)]
+    pub(crate) fn from_test_payload(payload: &Map<String, Value>) -> Self {
+        index_from_payload(payload)
+    }
+
     pub fn load() -> Self {
         flush_or_watch_codex_global_state_oplog();
         cached_codex_global_project_index()
@@ -528,6 +536,7 @@ pub(crate) fn register_codex_global_thread_workspace_root(
     thread_id: &str,
     workspace_path: &str,
     project_key: Option<&str>,
+    is_new_thread: bool,
 ) -> Result<Option<String>, String> {
     let thread_id = thread_id.trim();
     if thread_id.is_empty() {
@@ -538,10 +547,18 @@ pub(crate) fn register_codex_global_thread_workspace_root(
         return Ok(None);
     }
 
+    let project_index = CodexGlobalProjectIndex::load();
+    // Only a newly created thread can replace a stale projectless marker.
+    if !is_new_thread && project_index.is_projectless_thread(thread_id) {
+        return Ok(None);
+    }
     let state_path = codex_global_state_path();
     let mut payload = read_state_payload(&state_path).unwrap_or_default();
-    let project_key = project_key.and_then(clean_text);
-    let project_index = index_from_payload(&payload);
+    // Resuming a session must preserve later sidebar moves, including pending operations.
+    let project_key = project_index
+        .sidebar_project_key_for_thread(thread_id)
+        .and_then(clean_text)
+        .or_else(|| project_key.and_then(clean_text));
     let workspace_root = project_key
         .as_deref()
         .and_then(|key| project_index.project_for_key(key))
@@ -800,33 +817,7 @@ fn read_codex_global_state_oplog_unlocked() -> Vec<CodexGlobalStateOplogRecord> 
     };
     content
         .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() {
-                return None;
-            }
-            let mut record = serde_json::from_str::<CodexGlobalStateOplogRecord>(line).ok()?;
-            if record.version != CODEX_GLOBAL_STATE_OPLOG_VERSION {
-                return None;
-            }
-            record.workspace_path = normalize_workspace_path(&record.workspace_path);
-            if matches!(
-                record.kind.as_str(),
-                OPLOG_KIND_UPSERT
-                    | OPLOG_KIND_RENAME
-                    | OPLOG_KIND_REMOVE
-                    | OPLOG_KIND_UPSERT_REMOTE_PROJECT
-                    | OPLOG_KIND_ACTIVATE_PROJECT
-            ) && record.workspace_path.is_empty()
-            {
-                return None;
-            }
-            record.label = record
-                .label
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty());
-            Some(record)
-        })
+        .filter_map(|line| migration::parse_record(line).ok())
         .collect()
 }
 
@@ -1900,6 +1891,7 @@ mod tests {
         OPLOG_KIND_UPSERT_REMOTE_PROJECTS, SELECTED_REMOTE_HOST_ID_KEY,
     };
     use crate::runtime_work::remote_projects::CodexGlobalRemoteProject;
+    use crate::runtime_work::util::normalize_workspace_path;
     use serde_json::{json, Map, Value};
 
     fn payload(value: Value) -> Map<String, Value> {
@@ -1957,7 +1949,7 @@ mod tests {
             .expect("device-local project id should resolve");
         assert_eq!(
             project.workspace_path,
-            "/Volumes/OuterHD/OuterIdeaProjects/Wegent"
+            normalize_workspace_path("/Volumes/OuterHD/OuterIdeaProjects/Wegent")
         );
     }
 
@@ -2018,12 +2010,22 @@ mod tests {
             index
                 .projects()
                 .iter()
-                .map(|project| project.key.as_str())
+                .map(|project| project.key.clone())
                 .collect::<Vec<_>>(),
-            vec!["remote-1", "multi", "/repo"]
+            vec![
+                "remote-1".to_owned(),
+                "multi".to_owned(),
+                normalize_workspace_path("/repo")
+            ]
         );
         let multi = index.project_for_key("multi").expect("multi project");
-        assert_eq!(multi.roots, vec!["/repo/nested", "/other"]);
+        assert_eq!(
+            multi.roots,
+            vec![
+                normalize_workspace_path("/repo/nested"),
+                normalize_workspace_path("/other")
+            ]
+        );
         assert!(multi.pinned);
         assert_eq!(multi.pinned_order, Some(0));
         assert_eq!(multi.appearance, Some(json!({"color": "purple"})));
@@ -2031,7 +2033,7 @@ mod tests {
             index
                 .project_for_thread(Some("assigned"), "/repo/nested/file")
                 .map(|project| project.key.as_str()),
-            Some("/repo")
+            Some(normalize_workspace_path("/repo").as_str())
         );
         assert!(index
             .project_for_thread(Some("projectless"), "/repo/nested/file")
@@ -2040,7 +2042,7 @@ mod tests {
             index
                 .project_for_thread(Some("hinted"), "/repo/nested/file")
                 .map(|project| project.key.as_str()),
-            Some("/repo")
+            Some(normalize_workspace_path("/repo").as_str())
         );
         assert_eq!(
             index
@@ -2079,7 +2081,10 @@ mod tests {
             ],
         );
 
-        assert_eq!(payload["project-order"], json!(["remote-1", "/local"]));
+        assert_eq!(
+            payload["project-order"],
+            json!(["remote-1", normalize_workspace_path("/local")])
+        );
         assert_eq!(payload["remote-projects"][0]["id"], "remote-1");
         assert_eq!(payload["remote-projects"][0]["hostId"], "host-1");
         assert_eq!(payload["remote-projects"][0]["remotePath"], "/srv/app");

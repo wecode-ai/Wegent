@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,6 +19,7 @@ pub(crate) mod codex_model_catalog;
 mod codex_responses_proxy_transform;
 mod config;
 pub(crate) mod harness_context;
+pub(crate) mod local_decision_proxy;
 pub(crate) mod local_model_proxy;
 
 use axum::{
@@ -39,14 +40,17 @@ use crate::{
     agents::{AgentCommandPlanner, AgentProcessEngine},
     callback::CallbackSink,
     envd::archive::{
-        create_runtime_archive, restore_runtime_archive, ArchiveError, ArchiveMode, ArchiveOptions,
+        create_runtime_archive_with_roots, restore_runtime_archive_with_roots, ArchiveError,
+        ArchiveMode, ArchiveOptions,
     },
+    envd::archive_sessions::SessionArchiveRoots,
     heartbeat::{RuntimeHeartbeatActivationError, RuntimeHeartbeatController},
     local::session::terminal_metrics_snapshot,
     logging::{executor_log_timestamp, log_executor_event, task_fields, write_executor_log_line},
     process_environment,
     protocol::{ExecutionRequest, OpenAIResponsesRequest, ProtocolError, TaskStatus},
     runner::BackgroundTaskRunner,
+    workspace_paths::{task_workspace_dir, workspace_root},
 };
 
 pub use config::{ServerConfig, ServerConfigError};
@@ -84,6 +88,10 @@ impl RunnerResult {
 pub struct AppState<R> {
     runner: R,
     runtime_heartbeat: Option<RuntimeHeartbeatController>,
+    decision_proxy: Arc<local_decision_proxy::DecisionProxyConfig>,
+    /// Shared for the life of the process so the exchanged credential cache and
+    /// the pooled upstream client survive per-request state construction.
+    decision_runtime: Arc<local_decision_proxy::DecisionProxyRuntime>,
 }
 
 impl<R> AppState<R> {
@@ -91,6 +99,8 @@ impl<R> AppState<R> {
         Self {
             runner,
             runtime_heartbeat: None,
+            decision_proxy: local_decision_proxy::config_from_env_or_unconfigured(),
+            decision_runtime: Arc::new(local_decision_proxy::DecisionProxyRuntime::new()),
         }
     }
 
@@ -170,7 +180,9 @@ where
         )
         .route("/files", get(download_envd_file).post(upload_envd_file))
         .route("/api/archive", post(archive_workspace))
+        .route("/api/runtime/prepare", post(prepare_runtime_workspace))
         .route("/api/restore", post(restore_workspace))
+        .merge(local_decision_proxy::routes::<AppState<R>>())
         .with_state(state)
 }
 
@@ -397,7 +409,17 @@ async fn connect_list_workspace_directory(
 async fn connect_stat_path(
     Json(payload): Json<ConnectStatRequest>,
 ) -> Result<Json<ConnectStatResponse>, HttpError> {
-    let path = resolve_envd_filesystem_path(&payload.path)?;
+    let resolved = resolve_envd_filesystem_path(&payload.path)?;
+    let path = fs::canonicalize(&resolved).map_err(|error| HttpError {
+        status: if error.kind() == std::io::ErrorKind::NotFound {
+            StatusCode::NOT_FOUND
+        } else if error.kind() == std::io::ErrorKind::PermissionDenied {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        },
+        detail: format!("Failed to resolve path: {error}"),
+    })?;
     log_executor_event(
         "envd filesystem stat request",
         &[
@@ -406,7 +428,7 @@ async fn connect_stat_path(
         ],
     );
     Ok(Json(ConnectStatResponse {
-        entry: envd_filesystem_entry(&path, &path)?,
+        entry: envd_filesystem_entry(&path)?,
     }))
 }
 
@@ -445,7 +467,7 @@ async fn connect_make_dir(
         detail: format!("Failed to create directory: {error}"),
     })?;
     Ok(Json(ConnectMakeDirResponse {
-        entry: envd_filesystem_entry(&path, &path)?,
+        entry: envd_filesystem_entry(&path)?,
     }))
 }
 
@@ -836,35 +858,98 @@ async fn upload_envd_file(
 async fn archive_workspace(
     Json(request): Json<ArchiveRequest>,
 ) -> Result<Json<ArchiveResponse>, HttpError> {
+    let started = std::time::Instant::now();
     let mode = parse_archive_mode(&request.runtime_type)?;
-    let archive = create_runtime_archive(ArchiveOptions {
-        mode,
-        task_id: request.task_id.to_string(),
-        workspace_path: task_workspace_path(request.task_id),
-        home_path: runtime_home_path(mode),
-        max_size_bytes: u64::from(request.max_size_mb) * 1024 * 1024,
+    let roots =
+        SessionArchiveRoots::from_env().map_err(|error| archive_error_to_http(error.into()))?;
+    log_archive_roots("archive", request.task_id, mode, &roots);
+    let repository = crate::workspace_paths::task_repository::read(&request.task_id.to_string())
+        .map_err(repository_binding_error)?;
+    let repository_path = repository.as_ref().map(|binding| binding.path());
+    let lease = match repository_path.as_deref() {
+        Some(path) => Some(
+            crate::agents::git_workspace::acquire_archive_lease(path)
+                .await
+                .map_err(repository_binding_error)?,
+        ),
+        None => None,
+    };
+    let archive = tokio::task::spawn_blocking(move || {
+        log_executor_event(
+            "archive worker started",
+            &[
+                ("task_id", request.task_id.to_string()),
+                ("elapsed_ms", started.elapsed().as_millis().to_string()),
+            ],
+        );
+        // Keep the checkout locked until collection finishes, even if the request is cancelled.
+        let _lease = lease;
+        create_runtime_archive_with_roots(
+            ArchiveOptions {
+                mode,
+                task_id: request.task_id.to_string(),
+                workspace_path: task_workspace_dir(&request.task_id.to_string()),
+                home_path: runtime_home_path(mode),
+                max_size_bytes: u64::from(request.max_size_mb) * 1024 * 1024,
+            },
+            repository
+                .as_ref()
+                .zip(repository_path.as_ref())
+                .filter(|(binding, path)| {
+                    **path != task_workspace_dir(&request.task_id.to_string()).join(&binding.name)
+                })
+                .map(|(binding, path)| (path.as_path(), binding.name.as_str())),
+            &roots,
+        )
     })
+    .await
+    .map_err(|error| archive_error_to_http(std::io::Error::other(error).into()))?
     .map_err(archive_error_to_http)?;
 
     let size_bytes = archive.bytes.len() as u64;
     let session_file_included = archive.session_file_included;
     let git_included = archive.git_included;
+    log_executor_event(
+        "archive collected",
+        &[
+            ("task_id", request.task_id.to_string()),
+            ("bytes", size_bytes.to_string()),
+            ("session_file_included", session_file_included.to_string()),
+            ("elapsed_ms", started.elapsed().as_millis().to_string()),
+        ],
+    );
 
-    reqwest::Client::new()
+    let upload_started = std::time::Instant::now();
+    log_executor_event(
+        "archive upload started",
+        &[("task_id", request.task_id.to_string())],
+    );
+    let upload = reqwest::Client::new()
         .put(&request.upload_url)
         .header(header::CONTENT_TYPE.as_str(), "application/gzip")
         .body(archive.bytes)
         .send()
         .await
-        .map_err(|error| HttpError {
-            status: StatusCode::BAD_GATEWAY,
-            detail: format!("failed to upload archive: {error}"),
-        })?
-        .error_for_status()
-        .map_err(|error| HttpError {
-            status: StatusCode::BAD_GATEWAY,
-            detail: format!("archive upload failed: {error}"),
-        })?;
+        .and_then(reqwest::Response::error_for_status);
+    log_executor_event(
+        "archive upload finished",
+        &[
+            ("task_id", request.task_id.to_string()),
+            (
+                "elapsed_ms",
+                upload_started.elapsed().as_millis().to_string(),
+            ),
+            (
+                "total_elapsed_ms",
+                started.elapsed().as_millis().to_string(),
+            ),
+            ("success", upload.is_ok().to_string()),
+        ],
+    );
+    upload.map_err(|error| HttpError {
+        status: StatusCode::BAD_GATEWAY,
+        detail: format!("archive upload failed: {}", error.without_url()),
+    })?;
 
     Ok(Json(ArchiveResponse {
         task_id: request.task_id,
@@ -874,10 +959,54 @@ async fn archive_workspace(
     }))
 }
 
+#[derive(Deserialize)]
+struct PrepareRuntimeRequest {
+    task_id: i64,
+}
+
+async fn prepare_runtime_workspace(
+    Json(request): Json<PrepareRuntimeRequest>,
+) -> Result<Json<Value>, HttpError> {
+    // SandboxManager is the caller; regular executors initialize when tasks start.
+    let mode = ArchiveMode::Sandbox;
+    let roots =
+        SessionArchiveRoots::from_env().map_err(|error| archive_error_to_http(error.into()))?;
+    let workspace = task_workspace_dir(&request.task_id.to_string());
+    let home = runtime_home_path(mode);
+    prepare_runtime_directories(&workspace, &home, &roots)
+        .map_err(|error| archive_error_to_http(error.into()))?;
+    log_archive_roots("prepare", request.task_id, mode, &roots);
+    Ok(Json(
+        json!({"workspace_path": workspace, "home_path": home, "executor_home": roots.executor, "workbench_home": roots.workbench}),
+    ))
+}
+
+fn prepare_runtime_directories(
+    workspace: &Path,
+    home: &Path,
+    roots: &SessionArchiveRoots,
+) -> std::io::Result<()> {
+    for path in [workspace, home, &roots.executor, &roots.workbench] {
+        std::fs::create_dir_all(path)?;
+    }
+    Ok(())
+}
+
 async fn restore_workspace(
     Json(request): Json<RestoreRequest>,
 ) -> Result<Json<RestoreResponse>, HttpError> {
     let mode = parse_archive_mode(&request.runtime_type)?;
+    let roots =
+        SessionArchiveRoots::from_env().map_err(|error| archive_error_to_http(error.into()))?;
+    log_archive_roots("restore", request.task_id, mode, &roots);
+    if crate::workspace_paths::task_repository::read(&request.task_id.to_string())
+        .map_err(repository_binding_error)?
+        .is_some()
+    {
+        return Err(repository_binding_error(
+            "Cannot restore over a bound shared checkout; restore into an isolated runtime".into(),
+        ));
+    }
     let bytes = reqwest::Client::new()
         .get(&request.download_url)
         .send()
@@ -898,14 +1027,28 @@ async fn restore_workspace(
             detail: format!("failed to read archive response: {error}"),
         })?;
 
-    let result = restore_runtime_archive(
-        &bytes,
-        mode,
-        &request.task_id.to_string(),
-        &task_workspace_path(request.task_id),
-        &runtime_home_path(mode),
-    )
+    let result = tokio::task::spawn_blocking(move || {
+        restore_runtime_archive_with_roots(
+            &bytes,
+            mode,
+            &request.task_id.to_string(),
+            &task_workspace_dir(&request.task_id.to_string()),
+            &runtime_home_path(mode),
+            &roots,
+        )
+    })
+    .await
+    .map_err(|error| archive_error_to_http(std::io::Error::other(error).into()))?
     .map_err(archive_error_to_http)?;
+
+    log_executor_event(
+        "archive restored",
+        &[
+            ("task_id", request.task_id.to_string()),
+            ("session_restored", result.session_restored.to_string()),
+            ("git_restored", result.git_restored.to_string()),
+        ],
+    );
 
     Ok(Json(RestoreResponse {
         success: result.success,
@@ -1233,7 +1376,7 @@ fn list_envd_filesystem_entries(path: &Path, depth: usize) -> Result<Vec<FsEntry
 
     let max_depth = depth.max(1);
     let mut entries = Vec::new();
-    collect_envd_filesystem_entries(path, path, max_depth, 0, &mut entries)?;
+    collect_envd_filesystem_entries(path, max_depth, 0, &mut entries)?;
     entries.sort_by(|left, right| {
         let left_is_dir = left.entry_type == "FILE_TYPE_DIRECTORY";
         let right_is_dir = right.entry_type == "FILE_TYPE_DIRECTORY";
@@ -1245,7 +1388,6 @@ fn list_envd_filesystem_entries(path: &Path, depth: usize) -> Result<Vec<FsEntry
 }
 
 fn collect_envd_filesystem_entries(
-    root: &Path,
     current: &Path,
     max_depth: usize,
     current_depth: usize,
@@ -1264,21 +1406,15 @@ fn collect_envd_filesystem_entries(
             detail: format!("Error reading directory entry: {error}"),
         })?;
         let child_path = child.path();
-        entries.push(envd_filesystem_entry(root, &child_path)?);
+        entries.push(envd_filesystem_entry(&child_path)?);
         if child_path.is_dir() {
-            collect_envd_filesystem_entries(
-                root,
-                &child_path,
-                max_depth,
-                current_depth + 1,
-                entries,
-            )?;
+            collect_envd_filesystem_entries(&child_path, max_depth, current_depth + 1, entries)?;
         }
     }
     Ok(())
 }
 
-fn envd_filesystem_entry(_root: &Path, path: &Path) -> Result<FsEntryInfo, HttpError> {
+fn envd_filesystem_entry(path: &Path) -> Result<FsEntryInfo, HttpError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| HttpError {
         status: if error.kind() == std::io::ErrorKind::NotFound {
             StatusCode::NOT_FOUND
@@ -1321,7 +1457,7 @@ fn workspace_entry(entry: fs::DirEntry) -> Option<WorkspaceEntry> {
     let is_directory = metadata.is_dir();
     Some(WorkspaceEntry {
         name: entry.file_name().to_string_lossy().to_string(),
-        path: display_workspace_path(&path)?,
+        path: path.to_string_lossy().to_string(),
         is_directory,
         size: if is_directory { 0 } else { metadata.len() },
         modified_at: metadata
@@ -1337,6 +1473,13 @@ fn workspace_entry(entry: fs::DirEntry) -> Option<WorkspaceEntry> {
     })
 }
 
+fn repository_binding_error(detail: String) -> HttpError {
+    HttpError {
+        status: StatusCode::CONFLICT,
+        detail,
+    }
+}
+
 fn resolve_workspace_path(raw_path: &str) -> Result<PathBuf, HttpError> {
     let workspace_root = workspace_root();
     let path = raw_path.trim();
@@ -1344,17 +1487,12 @@ fn resolve_workspace_path(raw_path: &str) -> Result<PathBuf, HttpError> {
         return Ok(workspace_root);
     }
 
-    let candidate = if path == "/workspace" {
-        workspace_root.clone()
-    } else if let Some(rest) = path.strip_prefix("/workspace/") {
-        workspace_root.join(rest)
+    let resolved = crate::workspace_paths::task_repository::resolve_api_path(path)
+        .map_err(repository_binding_error)?;
+    let candidate = if resolved.is_absolute() {
+        resolved
     } else {
-        let path = PathBuf::from(path);
-        if path.is_absolute() {
-            path
-        } else {
-            workspace_root.join(path)
-        }
+        workspace_root.join(resolved)
     };
 
     let root = fs::canonicalize(&workspace_root).map_err(|_| HttpError {
@@ -1427,7 +1565,8 @@ fn resolve_envd_filesystem_path(raw_path: &str) -> Result<PathBuf, HttpError> {
     } else if let Some(rest) = raw_path.strip_prefix("~/") {
         home_path().join(rest)
     } else {
-        PathBuf::from(raw_path)
+        crate::workspace_paths::task_repository::resolve_api_path(raw_path)
+            .map_err(repository_binding_error)?
     };
     if path.is_absolute() {
         return Ok(path);
@@ -1438,27 +1577,6 @@ fn resolve_envd_filesystem_path(raw_path: &str) -> Result<PathBuf, HttpError> {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             detail: format!("failed to resolve current directory: {error}"),
         })
-}
-
-fn display_workspace_path(path: &Path) -> Option<String> {
-    let root = fs::canonicalize(workspace_root()).ok()?;
-    let relative = path.strip_prefix(root).ok()?;
-    let suffix = relative
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
-    if suffix.is_empty() {
-        Some("/workspace".to_owned())
-    } else {
-        Some(format!("/workspace/{suffix}"))
-    }
-}
-
-fn workspace_root() -> PathBuf {
-    env::var_os("WORKSPACE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/workspace"))
 }
 
 async fn run_envd_process(request: &ProcessStartRequest) -> ProcessOutput {
@@ -1610,10 +1728,6 @@ const CONNECT_ENVELOPE_HEADER_LEN: usize = 5;
 const CONNECT_FLAG_COMPRESSED: u8 = 0b0000_0001;
 const CONNECT_FLAG_END_STREAM: u8 = 0b0000_0010;
 
-fn task_workspace_path(task_id: i64) -> PathBuf {
-    workspace_root().join(task_id.to_string())
-}
-
 fn runtime_home_path(mode: ArchiveMode) -> PathBuf {
     match mode {
         ArchiveMode::Executor => home_path(),
@@ -1637,6 +1751,7 @@ fn parse_archive_mode(value: &str) -> Result<ArchiveMode, HttpError> {
 }
 
 fn archive_error_to_http(error: ArchiveError) -> HttpError {
+    log_executor_event("archive operation failed", &[("error", error.to_string())]);
     let status = match error {
         ArchiveError::MissingWorkspace(_) | ArchiveError::EmptyArchiveRoots { .. } => {
             StatusCode::NOT_FOUND
@@ -1648,6 +1763,30 @@ fn archive_error_to_http(error: ArchiveError) -> HttpError {
         status,
         detail: error.to_string(),
     }
+}
+
+fn log_archive_roots(
+    operation: &str,
+    task_id: i64,
+    mode: ArchiveMode,
+    roots: &SessionArchiveRoots,
+) {
+    log_executor_event(
+        "archive paths resolved",
+        &[
+            ("operation", operation.to_owned()),
+            ("task_id", task_id.to_string()),
+            ("home", runtime_home_path(mode).display().to_string()),
+            (
+                "workspace",
+                task_workspace_dir(&task_id.to_string())
+                    .display()
+                    .to_string(),
+            ),
+            ("executor_home", roots.executor.display().to_string()),
+            ("workbench_home", roots.workbench.display().to_string()),
+        ],
+    );
 }
 
 #[derive(Debug, Default)]
@@ -2035,6 +2174,31 @@ impl IntoResponse for HttpError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sandbox_home_remains_the_user_workspace() {
+        // Only resolve the container path; never create it on the test host.
+        assert_eq!(
+            runtime_home_path(ArchiveMode::Sandbox),
+            PathBuf::from("/home/user")
+        );
+    }
+
+    #[test]
+    fn sandbox_prepare_creates_directories_and_preserves_existing_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("sandbox-home");
+        let workspace = temp.path().join("workspace/task");
+        let roots = SessionArchiveRoots::for_home(&temp.path().join("runtime-home"));
+        prepare_runtime_directories(&workspace, &home, &roots).unwrap();
+        for path in [&home, &workspace, &roots.executor, &roots.workbench] {
+            assert!(path.is_dir());
+        }
+        let marker = home.join("task-output.txt");
+        fs::write(&marker, "preserved").unwrap();
+        prepare_runtime_directories(&workspace, &home, &roots).unwrap();
+        assert_eq!(fs::read_to_string(marker).unwrap(), "preserved");
+    }
 
     #[cfg(unix)]
     #[tokio::test]

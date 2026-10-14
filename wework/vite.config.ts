@@ -1,9 +1,12 @@
 import path from 'path'
 import fs from 'fs'
-import { createLogger, defineConfig } from 'vite'
+import { execFileSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+import { createLogger, defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileViewerRenderers } from '@file-viewer/vite-plugin'
 import { configDefaults } from 'vitest/config'
+import { excalidrawAssets } from './vite/excalidrawAssets'
 
 function normalizeBackendUrl(value: string): string {
   const url = new URL(value)
@@ -27,10 +30,40 @@ const packageJson = JSON.parse(
 ) as {
   version?: string
 }
+const sourceSha =
+  process.env.WEWORK_SOURCE_SHA?.trim() ||
+  process.env.GITHUB_SHA?.trim() ||
+  execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: path.resolve(__dirname, '..'),
+    encoding: 'utf8',
+  }).trim()
+if (!/^[0-9a-f]{40,64}$/i.test(sourceSha)) {
+  throw new Error(`Invalid Wework source SHA: ${sourceSha}`)
+}
 const internalExtensionsDir = path.resolve(__dirname, './wecode/extensions')
-const extensionsDir = fs.existsSync(path.join(internalExtensionsDir, 'apps.tsx'))
+const extensionsDir = fs.existsSync(internalExtensionsDir)
   ? internalExtensionsDir
   : path.resolve(__dirname, './src/extensions')
+const internalVitePluginsPath = path.resolve(__dirname, './wecode/vitePlugins.mjs')
+const internalVitePluginsUrl = fs.existsSync(internalVitePluginsPath)
+  ? pathToFileURL(internalVitePluginsPath)
+  : null
+if (internalVitePluginsUrl) {
+  internalVitePluginsUrl.searchParams.set(
+    'version',
+    String(fs.statSync(internalVitePluginsPath).mtimeMs)
+  )
+}
+const internalViteModule = internalVitePluginsUrl
+  ? ((await import(internalVitePluginsUrl.href)) as {
+      createWecodeVitePlugins: () => Promise<Plugin[]>
+      createWecodeViteEntries?: () => Record<string, string>
+    })
+  : null
+const internalVitePlugins = internalViteModule
+  ? await internalViteModule.createWecodeVitePlugins()
+  : []
+const internalViteEntries = internalViteModule?.createWecodeViteEntries?.() ?? {}
 const logger = createLogger()
 const defaultWarn = logger.warn.bind(logger)
 const browserExternalPackages = ['/avsc/', '/ag-psd/', '/jszip/', '/@ljheee/xmind-parser/']
@@ -84,6 +117,8 @@ export default defineConfig({
   customLogger: logger,
   plugins: [
     react(),
+    excalidrawAssets(),
+    ...internalVitePlugins,
     preserveDshUiEntryExports(),
     fileViewerRenderers({
       preset: 'auto',
@@ -94,6 +129,7 @@ export default defineConfig({
   ],
   define: {
     __WEWORK_APP_VERSION__: JSON.stringify(packageJson.version ?? '0.0.0'),
+    __WEWORK_COMMIT_SHA__: JSON.stringify(sourceSha.toLowerCase()),
   },
   optimizeDeps: {
     // Test artifacts may contain standalone plugin apps with dependencies that
@@ -154,6 +190,7 @@ export default defineConfig({
           __dirname,
           'dsh/ui-outputs/src/conversation-summary.tsx'
         ),
+        ...internalViteEntries,
         'wework-ui-plugin-center-catalog': path.resolve(
           __dirname,
           'dsh/ui-plugin-center/src/catalog-route.tsx'
@@ -200,6 +237,7 @@ export default defineConfig({
     },
   },
   resolve: {
+    dedupe: ['react', 'react-dom', '@blocknote/core'],
     alias: {
       '@xmldom/xmldom': path.resolve(__dirname, './src/lib/browser-dom-parser.ts'),
       '@': path.resolve(__dirname, './src'),
@@ -213,7 +251,7 @@ export default defineConfig({
     globals: true,
     server: {
       deps: {
-        inline: [/@file-viewer/, /@panzoom/],
+        inline: [/@file-viewer/, /@panzoom/, /mermaid/],
       },
     },
     // Keep local and pre-push runs below the resource-contention point where

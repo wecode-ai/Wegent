@@ -1,3 +1,4 @@
+import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
 import {
   app,
   BrowserWindow,
@@ -30,8 +31,9 @@ import type { BrowserBounds, EmbeddedBrowserManager } from './embedded-browser-m
 import type { ComputerUseService } from './computer-use-service.js'
 import { LocalAttachmentStore } from './local-attachment-store.js'
 import { readLocalFileChunk } from './local-file-reader.js'
+import { registerWorkspaceFileActions } from './workspace-file-actions.js'
 import { getElectronProcessSnapshot } from './process-diagnostics.js'
-import { sendE2EKey, type E2EKeyPhase } from './e2e-keyboard.js'
+import { sendE2EKey, sendE2EText, type E2EKeyPhase } from './e2e-keyboard.js'
 import {
   extractFilePathsFromNativePayloads,
   inspectWorkspacePaths,
@@ -45,6 +47,7 @@ import type { SchemeQueue } from './scheme-queue.js'
 import {
   listLocalWorkspaceOpeners,
   openLocalWorkspace,
+  openFileInWorkspaceApp,
   saveCustomWorkspaceOpener,
 } from './local-workspace-openers.js'
 import type { DesktopHostEventBroker } from './desktop-host-events.js'
@@ -54,6 +57,10 @@ import { RotatingLog } from '../runtime/rotating-log.js'
 import { registerMicrophoneDiagnostics } from './microphone-diagnostics.js'
 import { readMacosMicrophoneChecks } from './macos-microphone-diagnostics.js'
 import type { WeworkSyncRequest } from './wework-sync-request.js'
+import {
+  showRetainedNotification,
+  type ElectronNotificationHandle,
+} from './notification-lifecycle.js'
 
 export { captureWebContentsDataUrl } from './web-contents-capture.js'
 
@@ -67,6 +74,15 @@ export function e2eOpenDialogOverride(
   const selectedPath = environment.WEWORK_E2E_OPEN_DIALOG_PATH?.trim()
   if (!controlUrl || !selectedPath) return null
   return { canceled: false, filePaths: [resolve(selectedPath)] }
+}
+
+export function e2eSaveDialogOverride(
+  environment: NodeJS.ProcessEnv = process.env
+): { canceled: false; filePath: string } | null {
+  const controlUrl = environment.WEWORK_E2E_CONTROL_URL?.trim()
+  const selectedPath = environment.WEWORK_E2E_SAVE_DIALOG_PATH?.trim()
+  if (!controlUrl || !selectedPath) return null
+  return { canceled: false, filePath: resolve(selectedPath) }
 }
 
 /** Owner-view region capture limits (8K frame envelope). */
@@ -95,10 +111,13 @@ export function coreGrantedCapabilities(
 }
 
 export interface ElectronDesktopServices {
+  executorHome: string
   appUpdates?: AppUpdateService
   browserAnnotations?: BrowserAnnotationController
   events: DesktopHostEventBroker
   feedback: FeedbackBundleManager
+  quitApplication: () => void
+  relaunchApplication: () => void
   openRuntimeTask: (taskAddressId: string) => void
   secureStorage: SecureValueStore
   cleanupStaleTemporaryImages: () => Promise<void>
@@ -111,34 +130,49 @@ export interface ElectronDesktopServices {
   weworkSyncRequest?: (request: WeworkSyncRequest) => Promise<unknown>
 }
 
-interface ElectronNotificationHandle {
-  once(event: 'click', listener: () => void): void
-  show(): void
-}
-
 interface ElectronNotificationInput {
   title: string
   body: string
+  url?: string
   taskAddressId?: string
+}
+
+export function activateElectronNotification(
+  input: ElectronNotificationInput,
+  navigation: Pick<ElectronDesktopServices, 'openScheme' | 'openRuntimeTask'>
+): void {
+  if (input.url) {
+    console.info('[notification] opening notification destination')
+    navigation.openScheme(input.url)
+  } else if (input.taskAddressId) {
+    navigation.openRuntimeTask(input.taskAddressId)
+  }
 }
 
 export function showElectronNotification(
   input: ElectronNotificationInput,
-  openRuntimeTask: (taskAddressId: string) => void,
+  navigation: Pick<ElectronDesktopServices, 'openScheme' | 'openRuntimeTask'>,
   createNotification: (options: {
     title: string
     body: string
   }) => ElectronNotificationHandle = options => new Notification(options)
 ): void {
+  if (input.url && !input.url.startsWith('wework://')) {
+    throw new HostCapabilityError(
+      'invalid_notification_url',
+      'Notification links must use wework://'
+    )
+  }
   const notification = createNotification({
     title: input.title,
     body: input.body,
   })
-  const taskAddressId = input.taskAddressId
-  if (taskAddressId) {
-    notification.once('click', () => openRuntimeTask(taskAddressId))
-  }
-  notification.show()
+  showRetainedNotification(
+    notification,
+    input.url || input.taskAddressId
+      ? () => activateElectronNotification(input, navigation)
+      : undefined
+  )
 }
 
 export interface CoreDshPluginService {
@@ -194,12 +228,19 @@ export interface ElectronE2EHost {
   traySnapshot: () => (TraySnapshot & { dockBadge: string | null }) | null
   scheduleCoreDshRestart: () => void
   openWorkspace: (input: { label: string; route: string; title: string }) => Promise<void>
+  showMain: () => Promise<void>
+  closeWorkspace: (label: string) => void
+  openPopoutTaskInMain: (taskAddressId: string) => void
   popoutWindowSnapshot: () => {
+    bounds: { width: number; height: number } | null
     exists: boolean
     focused: boolean
     visible: boolean
+    windowId: number | null
+    webContentsId: number | null
   }
   setSystemDragContext: (context: { conversationTitle: string | null }) => void
+  setPopoutMode: (mode: 'composer' | 'menu' | 'conversation') => void
   setSystemSleepEnabled: (enabled: boolean) => void
   setSystemSleepTaskActive: (source: string, active: boolean) => void
   showPopout: () => Promise<void>
@@ -253,8 +294,21 @@ export function createElectronCapabilityRouter(
     traySnapshot: () => null,
     scheduleCoreDshRestart: () => undefined,
     openWorkspace: () => Promise.reject(new Error('Workspace windows are unavailable')),
-    popoutWindowSnapshot: () => ({ exists: false, focused: false, visible: false }),
+    showMain: () => Promise.reject(new Error('Main window is unavailable')),
+    closeWorkspace: () => {
+      throw new Error('Workspace windows are unavailable')
+    },
+    openPopoutTaskInMain: () => undefined,
+    popoutWindowSnapshot: () => ({
+      bounds: null,
+      exists: false,
+      focused: false,
+      visible: false,
+      windowId: null,
+      webContentsId: null,
+    }),
     setSystemDragContext: () => undefined,
+    setPopoutMode: () => undefined,
     setSystemSleepEnabled: () => undefined,
     setSystemSleepTaskActive: () => undefined,
     showPopout: () => Promise.reject(new Error('Popout Window is unavailable')),
@@ -265,13 +319,27 @@ export function createElectronCapabilityRouter(
   }
 ): HostCapabilityRouter {
   const router = new HostCapabilityRouter()
-  const attachments = new LocalAttachmentStore(localAttachmentRoot())
+  const attachments = new LocalAttachmentStore(
+    join(desktopServices.executorHome, 'workspace', 'attachments', 'draft')
+  )
   const filePreviewLog = new RotatingLog({
     path: join(app.getPath('logs'), 'file-preview.log'),
     maxBytes: 2 * 1024 * 1024,
     retainedFiles: 2,
   })
+  const modelLoadingLog = new RotatingLog({
+    path: join(app.getPath('logs'), 'model-loading.log'),
+    maxBytes: 2 * 1024 * 1024,
+    retainedFiles: 2,
+  })
+  let activeIsolatedClipboardLease: string | null = null
   router.grant(WEWORK_APP_PRINCIPAL, coreGrantedCapabilities())
+  registerModelConfigurationCapabilities(
+    router,
+    window,
+    desktopServices.secureStorage,
+    desktopServices.events
+  )
   registerMicrophoneDiagnostics(router, readMacosMicrophoneChecks)
 
   router.register('navigation.pendingSchemes', () => desktopServices.pendingSchemes.read())
@@ -280,6 +348,12 @@ export function createElectronCapabilityRouter(
     if (id !== undefined) desktopServices.pendingSchemes.acknowledge(id)
   })
   router.register('app.getVersion', () => ({ version: app.getVersion() }))
+  router.register('app.quit', (_params, context) => {
+    context.deferUntilResponseSent(desktopServices.quitApplication)
+  })
+  router.register('app.relaunch', (_params, context) => {
+    context.deferUntilResponseSent(desktopServices.relaunchApplication)
+  })
   router.register('desktop.events', params =>
     desktopServices.events.read(integerParam(params, 'after') ?? 0)
   )
@@ -292,6 +366,11 @@ export function createElectronCapabilityRouter(
   router.register('diagnostics.filePreview', params => {
     const event = recordParam(params, 'event')
     return filePreviewLog.write('supervisor', JSON.stringify(event))
+  })
+  router.register('diagnostics.modelLoading', params => {
+    const events = params.events
+    if (!Array.isArray(events) || events.length > 200) invalidParam('events')
+    return modelLoadingLog.write('supervisor', JSON.stringify({ events }))
   })
   registerAppUpdateCapabilities(router, desktopServices.appUpdates)
   router.register('attachment.begin', params =>
@@ -472,7 +551,35 @@ export function createElectronCapabilityRouter(
       ...fallbackPaths,
     ])
   })
-  router.register('clipboard.writeText', params => clipboard.writeText(stringParam(params, 'text')))
+  router.register('clipboard.writeText', params =>
+    clipboard.writeText(rawStringParam(params, 'text'))
+  )
+  router.register('isolatedClipboard.activate', params => {
+    const leaseId = stringParam(params, 'leaseId')
+    const targetWindow = requiredWindow(window)
+    if (!targetWindow.isFocused()) {
+      throw new HostCapabilityError(
+        'window_not_focused',
+        'The isolated clipboard is available only while the Wework window is focused'
+      )
+    }
+    activeIsolatedClipboardLease = leaseId
+    return { active: true }
+  })
+  router.register('isolatedClipboard.deactivate', params => {
+    const leaseId = stringParam(params, 'leaseId')
+    if (activeIsolatedClipboardLease === leaseId) activeIsolatedClipboardLease = null
+    return { active: false }
+  })
+  router.register('isolatedClipboard.readText', params => {
+    requireActiveIsolatedClipboardLease(activeIsolatedClipboardLease, params, window)
+    return clipboard.readText()
+  })
+  router.register('isolatedClipboard.writeText', params => {
+    requireActiveIsolatedClipboardLease(activeIsolatedClipboardLease, params, window)
+    clipboard.writeText(rawStringParam(params, 'text'))
+    return { written: true }
+  })
   router.register('computerUse.status', () => computerUse.status())
   router.register('computerUse.setEnabled', async params => {
     const enabled = booleanParam(params, 'enabled') ?? false
@@ -527,8 +634,11 @@ export function createElectronCapabilityRouter(
     return captureWebContentsDataUrl(contents, { preferDebugger: true })
   })
   router.register('e2e.closeMainWindow', () => requiredWindow(window).close())
-  router.register('e2e.activateRuntimeTaskNotification', params => {
-    desktopServices.openRuntimeTask(stringParam(params, 'taskAddressId'))
+  router.register('e2e.activateNotification', params => {
+    activateElectronNotification(
+      { title: '', body: '', url: stringParam(params, 'url') },
+      desktopServices
+    )
   })
   router.register('e2e.focusMainWindow', async () => {
     await e2eHost.focusMainWindow()
@@ -541,6 +651,19 @@ export function createElectronCapabilityRouter(
   })
   router.register('e2e.focusWindow', params => {
     e2eHost.focusWindow(optionalStringParam(params, 'windowLabel') ?? 'main')
+  })
+  router.register('e2e.insertText', params => {
+    const label = optionalStringParam(params, 'windowLabel') ?? 'main'
+    const contents = e2eHost.captureTarget(label)
+    if (!contents) {
+      throw new HostCapabilityError('e2e_view_unavailable', 'Verification view is unavailable')
+    }
+    return sendE2EText(
+      contents,
+      stringParam(params, 'text'),
+      () => (label === 'main' ? e2eHost.focusMainWindow() : e2eHost.focusWindow(label)),
+      process.env
+    )
   })
   router.register('e2e.pressKey', params => {
     const label = optionalStringParam(params, 'windowLabel') ?? 'main'
@@ -561,6 +684,21 @@ export function createElectronCapabilityRouter(
     )
   })
   router.register('e2e.getProcessSnapshot', () => getElectronProcessSnapshot())
+  router.register('e2e.getRendererHeapUsage', async () => {
+    const contents = e2eHost.captureTarget('main')
+    if (!contents || contents.isDestroyed()) {
+      throw new HostCapabilityError('e2e_view_unavailable', 'Primary DSH view is unavailable')
+    }
+    const debugSession = contents.debugger
+    const alreadyAttached = debugSession.isAttached()
+    if (!alreadyAttached) debugSession.attach('1.3')
+    try {
+      await debugSession.sendCommand('HeapProfiler.collectGarbage')
+      return await debugSession.sendCommand('Runtime.getHeapUsage')
+    } finally {
+      if (!alreadyAttached && debugSession.isAttached()) debugSession.detach()
+    }
+  })
   router.register('e2e.getRuntimeDiagnostics', () => e2eHost.runtimeDiagnostics())
   router.register('e2e.getClipboardText', () => clipboard.readText())
   router.register('e2e.getWindowFocusSnapshot', () => {
@@ -568,9 +706,13 @@ export function createElectronCapabilityRouter(
     const popout = e2eHost.popoutWindowSnapshot()
     return {
       mainFocused: target.isFocused(),
+      mainVisible: target.isVisible(),
       popoutExists: popout.exists,
       popoutFocused: popout.focused,
       popoutVisible: popout.visible,
+      popoutBounds: popout.bounds,
+      popoutWindowId: popout.windowId,
+      popoutWebContentsId: popout.webContentsId,
       workspaceWindows: e2eHost.workspaceWindowSnapshots(),
     }
   })
@@ -615,7 +757,21 @@ export function createElectronCapabilityRouter(
     })
   )
   router.register('window.dismissPopout', () => e2eHost.dismissPopout())
+  router.register('window.openPopoutTaskInMain', params =>
+    e2eHost.openPopoutTaskInMain(stringParam(params, 'taskAddressId'))
+  )
+  router.register('window.setPopoutMode', params => {
+    const mode = stringParam(params, 'mode')
+    if (mode !== 'composer' && mode !== 'menu' && mode !== 'conversation') {
+      invalidParam('mode')
+    }
+    e2eHost.setPopoutMode(mode)
+  })
   router.register('window.showPopout', () => e2eHost.showPopout())
+  router.register('window.showMain', () => e2eHost.showMain())
+  router.register('window.closeWorkspace', params =>
+    e2eHost.closeWorkspace(stringParam(params, 'label'))
+  )
   router.register('window.minimize', () => requiredWindow(window).minimize())
   router.register('window.toggleMaximize', () => {
     const target = requiredWindow(window)
@@ -627,9 +783,10 @@ export function createElectronCapabilityRouter(
     const override = e2eOpenDialogOverride()
     return override ?? dialog.showOpenDialog(requiredWindow(window), openDialogOptions(params))
   })
-  router.register('dialog.save', params =>
-    dialog.showSaveDialog(requiredWindow(window), saveDialogOptions(params))
-  )
+  router.register('dialog.save', params => {
+    const override = e2eSaveDialogOverride()
+    return override ?? dialog.showSaveDialog(requiredWindow(window), saveDialogOptions(params))
+  })
   router.register('dialog.message', params =>
     dialog.showMessageBox(requiredWindow(window), messageBoxOptions(params))
   )
@@ -666,9 +823,10 @@ export function createElectronCapabilityRouter(
       {
         title,
         body,
+        url: optionalStringParam(params, 'url')?.trim() || undefined,
         taskAddressId: optionalStringParam(params, 'taskAddressId')?.trim() || undefined,
       },
-      desktopServices.openRuntimeTask
+      desktopServices
     )
   })
   router.register('preferences.get', () => preferences.read())
@@ -684,6 +842,7 @@ export function createElectronCapabilityRouter(
     if (typeof updated.preventSleepWhileTasksRunning === 'boolean') {
       e2eHost.setSystemSleepEnabled(updated.preventSleepWhileTasksRunning)
     }
+    desktopServices.events.publish('preferences.changed', updated)
     return updated
   })
   router.register('weworkSync.request', params => {
@@ -722,8 +881,8 @@ export function createElectronCapabilityRouter(
   router.register('rendererHealth.getState', () => rendererHealth())
   registerCoreDshPluginCapabilities(router, desktopServices)
   registerPluginDevelopmentCapabilities(router, desktopServices)
-  router.register('runtime.restartCoreDsh', () => {
-    e2eHost.scheduleCoreDshRestart()
+  router.register('runtime.restartCoreDsh', (_params, context) => {
+    context.deferUntilResponseSent(e2eHost.scheduleCoreDshRestart)
     return { scheduled: true }
   })
   router.register('shell.openExternal', async params => {
@@ -748,6 +907,13 @@ export function createElectronCapabilityRouter(
     shell.showItemInFolder(stringParam(params, 'path'))
   )
   router.register('workspace.listOpeners', () => listLocalWorkspaceOpeners(app.getPath('userData')))
+  registerWorkspaceFileActions(router, () => requiredWindow(window))
+  router.register('workspace.openFile', params =>
+    openFileInWorkspaceApp(stringParam(params, 'opener'), stringParam(params, 'path'), {
+      open: (opener, path) => openLocalWorkspace(opener, path, app.getPath('userData')),
+      reveal: path => shell.showItemInFolder(path),
+    })
+  )
   router.register(
     'workspace.takePendingOpenRequests',
     () => desktopServices.takePendingWorkspaceOpenRequests?.() ?? []
@@ -783,10 +949,10 @@ export function createElectronCapabilityRouter(
   router.register('smartApps.list', () => requiredSmartApps(smartApps).list())
   router.register('smartApps.createDirectory', params =>
     requiredSmartApps(smartApps).createDirectory({
-      parentPath: stringParam(params, 'parentPath'),
+      parentPath: rawStringParam(params, 'parentPath'),
       name: stringParam(params, 'name'),
       displayName: stringParam(params, 'displayName'),
-      description: stringParam(params, 'description'),
+      description: rawStringParam(params, 'description'),
       template: stringParam(params, 'template'),
     })
   )
@@ -833,6 +999,8 @@ export function createElectronCapabilityRouter(
       modelBaseUrl: nullableStringParam(params, 'modelBaseUrl'),
       contextBaseUrl: nullableStringParam(params, 'contextBaseUrl'),
       contextToken: nullableStringParam(params, 'contextToken'),
+      decisionBaseUrl: nullableStringParam(params, 'decisionBaseUrl'),
+      decisionProtocolVersion: nullableNumberParam(params, 'decisionProtocolVersion'),
     })
   )
   router.register('smartApps.stop', params =>
@@ -907,6 +1075,15 @@ export function createElectronCapabilityRouter(
   router.register('smartApps.takeContextToken', params =>
     requiredSmartApps(smartApps).takeContextToken(stringParam(params, 'installationId'))
   )
+  router.register('smartApps.storeDecisionToken', params =>
+    requiredSmartApps(smartApps).storeDecisionToken(
+      stringParam(params, 'installationId'),
+      stringParam(params, 'token')
+    )
+  )
+  router.register('smartApps.takeDecisionToken', params =>
+    requiredSmartApps(smartApps).takeDecisionToken(stringParam(params, 'installationId'))
+  )
   return router
 }
 
@@ -933,7 +1110,15 @@ export function registerAppUpdateCapabilities(
   router.register('appUpdate.check', params =>
     requiredAppUpdates(appUpdates).check(updateChannelParam(params))
   )
-  router.register('appUpdate.download', () => requiredAppUpdates(appUpdates).download())
+  // A download outlives any single host request, and every host request is
+  // bounded by a fixed timeout. Start the download and let callers follow
+  // appUpdate.downloadProgress until it reports a terminal phase.
+  router.register('appUpdate.download', () => {
+    void requiredAppUpdates(appUpdates)
+      .download()
+      .catch(() => undefined)
+    return null
+  })
   router.register('appUpdate.downloadProgress', () =>
     requiredAppUpdates(appUpdates).downloadProgress()
   )
@@ -1168,6 +1353,7 @@ function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRe
     taskContext: request.taskContext ?? null,
     screenshotDataUrl: nullableStringValue(request.screenshotDataUrl, 'request.screenshotDataUrl'),
     composerDiagnostics: request.composerDiagnostics ?? null,
+    conversationDiagnostics: request.conversationDiagnostics ?? null,
     attachments: attachments.map((attachment, index) => {
       const record = objectValue(attachment, `request.attachments[${index}]`)
       return {
@@ -1228,16 +1414,6 @@ export function registerBrowserHistoryCapabilities(
   )
 }
 
-function localAttachmentRoot(): string {
-  const executorHome = process.env.WEGENT_EXECUTOR_HOME?.trim()
-  return join(
-    executorHome || join(app.getPath('home'), '.wework'),
-    'workspace',
-    'attachments',
-    'draft'
-  )
-}
-
 function requiredSmartApps(resolveSmartApps: () => SmartAppManager | null): SmartAppManager {
   const smartApps = resolveSmartApps()
   if (!smartApps) {
@@ -1278,12 +1454,40 @@ function requiredWindow(resolveWindow: () => BrowserWindow | null): BrowserWindo
   return target
 }
 
+function requireActiveIsolatedClipboardLease(
+  activeLease: string | null,
+  params: Record<string, unknown>,
+  resolveWindow: () => BrowserWindow | null
+): void {
+  const leaseId = stringParam(params, 'leaseId')
+  if (activeLease !== leaseId) {
+    throw new HostCapabilityError(
+      'isolated_clipboard_inactive',
+      'The isolated clipboard lease is no longer active'
+    )
+  }
+  if (!requiredWindow(resolveWindow).isFocused()) {
+    throw new HostCapabilityError(
+      'window_not_focused',
+      'The isolated clipboard is available only while the Wework window is focused'
+    )
+  }
+}
+
 function stringParam(params: Record<string, unknown>, key: string): string {
   const value = params[key]
   if (typeof value !== 'string' || !value.trim()) {
     throw new HostCapabilityError('invalid_params', `${key} is required`)
   }
   return value.trim()
+}
+
+function rawStringParam(params: Record<string, unknown>, key: string): string {
+  const value = params[key]
+  if (typeof value !== 'string') {
+    throw new HostCapabilityError('invalid_params', `${key} must be a string`)
+  }
+  return value
 }
 
 function messageBoxOptions(params: Record<string, unknown>): MessageBoxOptions {

@@ -7,16 +7,19 @@ use std::{env, future::Future, path::PathBuf, pin::Pin};
 use serde_json::Value;
 
 mod agno;
-mod backend_url;
+pub(crate) mod backend_url;
 mod cargo_cache;
 mod claude_code;
 mod claude_options;
 mod codex;
 mod codex_log_db;
 mod dify;
+pub(crate) mod environment_setup;
 pub(crate) mod git_auth;
-mod git_workspace;
+pub(crate) mod git_workspace;
 mod image_validator;
+mod instance_home;
+pub(crate) use instance_home::validate_session;
 pub mod interactive_mcp;
 mod pnpm_worktree;
 pub(crate) mod runtime_capabilities;
@@ -32,14 +35,17 @@ use crate::{
 };
 
 pub use agno::build_agno_options;
+pub(crate) use backend_url::bind_backend_model_gateway;
+pub(crate) use backend_url::request_backend_url;
 pub use claude_code::build_claude_command;
 pub(crate) use claude_code::{claude_config_dir, claude_task_dir, model_id, prompt_text};
 use claude_code::{
-    configure_claude_default_settings, configure_claude_file_edit_hooks, deploy_claude_task_skills,
+    configure_claude_default_settings, configure_claude_file_edit_hooks,
     restore_claude_plugin_cache, run_pre_execute_hook,
 };
 pub use claude_options::{extract_claude_options, ClaudeOptions};
 pub(crate) use codex::{
+    bind_codex_thread_model_route, codex_notification_requires_user_input,
     codex_runtime_approval_policy, configured_inference_model_provider, executor_home,
     mcp_server_elicitation_request_user_input_params, replace_config,
     select_wework_codex_user_instructions, wework_codex_home,
@@ -49,12 +55,26 @@ pub(crate) use codex::{
 pub use codex::{
     run_codex_app_server_turn, run_codex_app_server_turn_with_cancel, CodexActiveTurnCallback,
     CodexActiveTurnFinishedCallback, CodexAppServerClient, CodexAppServerEngine,
-    CodexAppServerTurn, CodexAppServerTurnOptions, CodexAuthMutationError, CodexCancellationState,
+    CodexAppServerTurn, CodexAppServerTurnOptions, CodexCancellationState, CodexIdleMutationError,
     CodexNotificationSender, CodexRequestUserInputReceiver, CodexResponseValueOrigin,
-    CodexThreadStartedCallback, CodexTurnInterrupter, CODEX_APP_SERVER_TURN_CANCELLED,
+    CodexThreadStartedCallback, CodexTurnInterrupter, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN,
+    CODEX_APP_SERVER_TURN_CANCELLED,
 };
 pub use dify::{build_dify_config, saved_dify_task_id, DifyEngine};
 pub use image_validator::ImageValidatorEngine;
+pub(crate) use instance_home::{task_skills_directory, task_skills_directory_at};
+
+pub(crate) fn has_isolated_native_home(request: &ExecutionRequest) -> bool {
+    instance_home::request_home(request).is_some()
+}
+
+/// Terminates every agent process owned by this executor.
+///
+/// Call this when the executor's owner goes away, so the agents it was driving
+/// cannot outlive it. Returns the number of terminated agents.
+pub async fn terminate_agent_processes() -> usize {
+    codex::terminate_shared_codex_app_servers().await
+}
 
 const DEFAULT_CLAUDE_CODE_PROCESS_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
 const MACOS_CODEX_APP_BINARIES: [&str; 2] = [
@@ -272,16 +292,48 @@ fn stream_process_engine_for(agent_kind: &AgentKind, spec: CommandSpec) -> Strea
 #[derive(Debug, Clone)]
 pub struct AgentProcessEngine {
     planner: AgentCommandPlanner,
+    codex_engine: CodexAppServerEngine,
 }
 
 impl AgentProcessEngine {
     pub fn new(planner: AgentCommandPlanner) -> Self {
-        Self { planner }
+        let codex_engine = CodexAppServerEngine::new(planner.codex_binary.clone());
+        Self {
+            planner,
+            codex_engine,
+        }
     }
+}
+
+async fn prepare_standard_codex_request(
+    request: ExecutionRequest,
+) -> Result<ExecutionRequest, String> {
+    git_auth::setup_git_authentication(&request).await;
+    let mut request = git_workspace::prepare_git_workspace(request).await?;
+    let task_dir = request
+        .cwd()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::workspace_paths::task_workspace_dir(&request.task_id));
+    std::fs::create_dir_all(&task_dir).map_err(|error| {
+        format!(
+            "failed to create Codex task workspace {}: {error}",
+            task_dir.display()
+        )
+    })?;
+    request.project_workspace_path = Some(task_dir.display().to_string());
+    Ok(request)
 }
 
 impl AgentEngine for AgentProcessEngine {
     type RunFuture = Pin<Box<dyn Future<Output = ExecutionOutcome> + Send>>;
+
+    fn cancel_pending(
+        &self,
+        task_id: &str,
+        subtask_id: Option<&str>,
+    ) -> Option<crate::emitter::EventEnvelope> {
+        self.codex_engine.cancel_pending(task_id, subtask_id)
+    }
 
     fn run(&self, request: ExecutionRequest) -> Self::RunFuture {
         let agent_kind = request.resolved_agent_kind();
@@ -295,19 +347,56 @@ impl AgentEngine for AgentProcessEngine {
             ],
         );
         let planner = self.planner.clone();
+        let codex_engine = self.codex_engine.clone();
         Box::pin(async move {
             let agent_kind = request.resolved_agent_kind();
+            let capability_lease = if agent_kind == AgentKind::ClaudeCode {
+                Some(crate::services::capability_activation::begin_execution().await)
+            } else {
+                None
+            };
+            let _home_lease = if agent_kind == AgentKind::ClaudeCode {
+                match instance_home::acquire(&request) {
+                    Ok(lease) => lease,
+                    Err(message) => {
+                        let mut fields = task_fields(&request.task_id, &request.subtask_id);
+                        fields.push(("phase", "agent_home".to_owned()));
+                        fields.push(("error", message.clone()));
+                        log_executor_event("agent preparation failed", &fields);
+                        return ExecutionOutcome::Failed { message };
+                    }
+                }
+            } else {
+                None
+            };
+            let _workspace_lease = match git_workspace::acquire_execution_lease(&request) {
+                Ok(lease) => lease,
+                Err(message) => return ExecutionOutcome::Failed { message },
+            };
             let mut fields = task_fields(&request.task_id, &request.subtask_id);
             fields.push(("agent", format!("{agent_kind:?}")));
             log_executor_event("agent dispatch", &fields);
 
             match agent_kind {
                 AgentKind::CodeX => {
-                    git_auth::setup_git_authentication(&request).await;
-                    runtime_capabilities::prepare_codex_runtime(&request).await;
-                    CodexAppServerEngine::new(planner.codex_binary)
-                        .run(request)
-                        .await
+                    if request
+                        .extra
+                        .get("interactive_form_answer")
+                        .is_some_and(|answer| !answer.is_null())
+                    {
+                        return codex_engine.run(request).await;
+                    }
+                    let request = match prepare_standard_codex_request(request).await {
+                        Ok(request) => request,
+                        Err(message) => {
+                            log_executor_event(
+                                "codex runtime preparation failed",
+                                &[("error_len", message.len().to_string())],
+                            );
+                            return ExecutionOutcome::Failed { message };
+                        }
+                    };
+                    codex_engine.run(request).await
                 }
                 AgentKind::Dify => DifyEngine::new().run(request).await,
                 AgentKind::ImageValidator => ImageValidatorEngine.run(request).await,
@@ -330,6 +419,11 @@ impl AgentEngine for AgentProcessEngine {
                     } else {
                         request
                     };
+                    if let Err(message) =
+                        environment_setup::prepare_execution_environment(&request).await
+                    {
+                        return ExecutionOutcome::Failed { message };
+                    }
                     match planner.command_for(&request) {
                         Ok(mut spec) => {
                             let mut command_fields = fields.clone();
@@ -359,7 +453,6 @@ impl AgentEngine for AgentProcessEngine {
                                     }
                                 };
                                 restore_claude_plugin_cache(&request, &spec);
-                                deploy_claude_task_skills(&request, &spec).await;
                                 configure_claude_default_settings(&request, &spec);
                                 configure_claude_file_edit_hooks(&request, &spec);
                                 spec = match git_auth::apply_task_git_authentication(&request, spec)
@@ -379,6 +472,7 @@ impl AgentEngine for AgentProcessEngine {
                                 };
                                 run_pre_execute_hook(&request, &spec).await;
                             }
+                            drop(capability_lease);
                             stream_process_engine_for(&agent_kind, spec)
                                 .run(request)
                                 .await
@@ -415,18 +509,56 @@ impl AgentEngine for AgentProcessEngine {
             ],
         );
         let planner = self.planner.clone();
+        let codex_engine = self.codex_engine.clone();
         Box::pin(async move {
             let agent_kind = request.resolved_agent_kind();
+            let capability_lease = if agent_kind == AgentKind::ClaudeCode {
+                Some(crate::services::capability_activation::begin_execution().await)
+            } else {
+                None
+            };
+            let _home_lease = if agent_kind == AgentKind::ClaudeCode {
+                match instance_home::acquire(&request) {
+                    Ok(lease) => lease,
+                    Err(message) => {
+                        let mut fields = task_fields(&request.task_id, &request.subtask_id);
+                        fields.push(("phase", "agent_home".to_owned()));
+                        fields.push(("error", message.clone()));
+                        log_executor_event("agent preparation failed", &fields);
+                        return ExecutionOutcome::Failed { message };
+                    }
+                }
+            } else {
+                None
+            };
+            let _workspace_lease = match git_workspace::acquire_execution_lease(&request) {
+                Ok(lease) => lease,
+                Err(message) => return ExecutionOutcome::Failed { message },
+            };
             let mut fields = task_fields(&request.task_id, &request.subtask_id);
             fields.push(("agent", format!("{agent_kind:?}")));
             log_executor_event("agent dispatch", &fields);
 
             match agent_kind {
                 AgentKind::CodeX => {
-                    runtime_capabilities::prepare_codex_runtime(&request).await;
-                    CodexAppServerEngine::new(planner.codex_binary)
-                        .run(request)
-                        .await
+                    if request
+                        .extra
+                        .get("interactive_form_answer")
+                        .is_some_and(|answer| !answer.is_null())
+                    {
+                        return codex_engine.run_with_events(request, sink, builder).await;
+                    }
+                    let request = match prepare_standard_codex_request(request).await {
+                        Ok(request) => request,
+                        Err(message) => {
+                            log_executor_event(
+                                "codex runtime preparation failed",
+                                &[("error_len", message.len().to_string())],
+                            );
+                            return ExecutionOutcome::Failed { message };
+                        }
+                    };
+                    codex_engine.run_with_events(request, sink, builder).await
                 }
                 AgentKind::Dify => DifyEngine::new().run(request).await,
                 AgentKind::ImageValidator => ImageValidatorEngine.run(request).await,
@@ -449,6 +581,11 @@ impl AgentEngine for AgentProcessEngine {
                     } else {
                         request
                     };
+                    if let Err(message) =
+                        environment_setup::prepare_execution_environment(&request).await
+                    {
+                        return ExecutionOutcome::Failed { message };
+                    }
                     match planner.command_for(&request) {
                         Ok(mut spec) => {
                             let mut command_fields = fields.clone();
@@ -478,7 +615,6 @@ impl AgentEngine for AgentProcessEngine {
                                     }
                                 };
                                 restore_claude_plugin_cache(&request, &spec);
-                                deploy_claude_task_skills(&request, &spec).await;
                                 configure_claude_default_settings(&request, &spec);
                                 configure_claude_file_edit_hooks(&request, &spec);
                                 spec = match git_auth::apply_task_git_authentication(&request, spec)
@@ -498,6 +634,7 @@ impl AgentEngine for AgentProcessEngine {
                                 };
                                 run_pre_execute_hook(&request, &spec).await;
                             }
+                            drop(capability_lease);
                             stream_process_engine_for(&agent_kind, spec)
                                 .run_with_events(request, sink, builder)
                                 .await

@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { commandExecutionPayload, mergeCommandExecutionPayload } from './command-execution'
+
 export type WorkbenchMessageRole = 'user' | 'assistant' | 'system'
 export type WorkbenchMessageStatus = 'pending' | 'streaming' | 'done' | 'failed'
 export type WorkbenchRuntimeMessageStatus = WorkbenchMessageStatus | 'cancelled'
@@ -149,6 +151,7 @@ type ProcessingBlockUpdate = {
 const MAX_LIVE_MESSAGE_CONTENT_CHARS = 200_000
 const MAX_LIVE_BLOCK_CONTENT_CHARS = 120_000
 const MAX_LIVE_TOOL_OUTPUT_CHARS = 64 * 1024
+const MAX_LIVE_SUBAGENT_CHILDREN = 256
 
 export type WorkbenchMessageAction<
   TAttachment = unknown,
@@ -163,14 +166,7 @@ export type WorkbenchMessageAction<
       subtaskId?: string
       clientUserMessageId?: string
       shellType?: string
-    }
-  | {
-      type: 'assistant_cached'
-      messageId?: string
-      taskId?: string
-      subtaskId?: string
-      content: string
-      blocks?: WorkbenchProcessingBlock<TFileChanges>[]
+      startedAt?: number
     }
   | {
       type: 'assistant_chunk'
@@ -192,12 +188,16 @@ export type WorkbenchMessageAction<
       content?: string
       blocks?: WorkbenchProcessingBlock<TFileChanges>[]
       fileChanges?: TFileChanges
+      startedAt?: number
+      durationMs?: number
     }
   | {
       type: 'assistant_cancelled'
       messageId?: string
       subtaskId?: string
       content?: string
+      startedAt?: number
+      durationMs?: number
     }
   | {
       type: 'file_changes_updated'
@@ -211,6 +211,8 @@ export type WorkbenchMessageAction<
       subtaskId?: string
       error: string
       errorType?: string
+      startedAt?: number
+      durationMs?: number
     }
   | {
       type: 'block_created'
@@ -270,35 +272,6 @@ export function reduceWorkbenchMessages<
             taskId: action.taskId,
             subtaskId: action.subtaskId,
             shellType: action.shellType
-          })
-        )
-      ]
-    case 'assistant_cached':
-      if (
-        state.some((message) => isAssistantMessageForAction(message, action))
-      ) {
-        return state.map((message) =>
-          isAssistantMessageForAction(message, action)
-            ? limitWorkbenchMessage({
-                ...clearMessageError(message),
-                taskId: action.taskId ?? message.taskId,
-                content: action.content,
-                streamingThinkingContent: undefined,
-                status: 'streaming' as const,
-                blocks: action.blocks ?? message.blocks
-              })
-            : message
-        )
-      }
-      return [
-        ...state,
-        limitWorkbenchMessage(
-          createAssistantMessage<TAttachment, TFileChanges>({
-            messageId: action.messageId,
-            taskId: action.taskId,
-            subtaskId: action.subtaskId,
-            content: action.content,
-            blocks: action.blocks ?? []
           })
         )
       ]
@@ -543,7 +516,7 @@ export function reduceWorkbenchMessages<
   }
 }
 
-function mergeProcessingBlockUpdate<TFileChanges>(
+export function mergeProcessingBlockUpdate<TFileChanges>(
   block: WorkbenchProcessingBlock<TFileChanges>,
   updates: ProcessingBlockUpdate
 ): WorkbenchProcessingBlock<TFileChanges> {
@@ -557,6 +530,17 @@ function mergeProcessingBlockUpdate<TFileChanges>(
       completedAt: block.createdAt + Math.max(0, durationMs)
     })
   } as WorkbenchProcessingBlock<TFileChanges>)
+
+  if (
+    block.type === 'tool' &&
+    nextBlock.type === 'tool' &&
+    updates.renderPayload !== undefined
+  ) {
+    nextBlock = {
+      ...nextBlock,
+      renderPayload: mergeCommandExecutionPayload(block.renderPayload, updates.renderPayload)
+    }
+  }
 
   if (
     typeof contentDelta === 'string' &&
@@ -615,7 +599,7 @@ function limitWorkbenchMessage<TAttachment, TFileChanges>(
     message.contentOriginalChars
   )
   const blocks = sortProcessingBlocksByCreatedAt(
-    message.blocks?.map(limitProcessingBlock)
+    message.blocks?.map(limitWorkbenchProcessingBlock)
   )
   return {
     ...message,
@@ -629,7 +613,7 @@ function limitWorkbenchMessage<TAttachment, TFileChanges>(
   }
 }
 
-function limitProcessingBlock<TFileChanges>(
+export function limitWorkbenchProcessingBlock<TFileChanges>(
   block: WorkbenchProcessingBlock<TFileChanges>
 ): WorkbenchProcessingBlock<TFileChanges> {
   if (block.type === 'tool') {
@@ -656,12 +640,37 @@ function limitProcessingBlock<TFileChanges>(
     }
   }
   if (block.type === 'subagent') {
+    const title = limitOptionalBlockText(block.title)
+    const description = limitOptionalBlockText(block.description)
+    const output = limitOptionalBlockText(block.output)
+    const summary = limitOptionalBlockText(block.summary)
+    const children = block.children?.slice(-MAX_LIVE_SUBAGENT_CHILDREN)
     return {
       ...block,
-      children: block.children?.map(limitProcessingBlock)
+      title: title.text,
+      description: description.text,
+      output: output.text,
+      summary: summary.text,
+      children: children?.map(limitWorkbenchProcessingBlock),
+      contentTruncated:
+        block.contentTruncated ||
+        title.truncated ||
+        description.truncated ||
+        output.truncated ||
+        summary.truncated ||
+        children?.length !== block.children?.length ||
+        undefined
     }
   }
   return block
+}
+
+function limitOptionalBlockText(value?: string): {
+  text: string | undefined
+  truncated: boolean
+} {
+  if (value === undefined) return { text: undefined, truncated: false }
+  return limitTextContent(value, MAX_LIVE_BLOCK_CONTENT_CHARS)
 }
 
 export function nestWorkbenchProcessingBlocks<TFileChanges>(
@@ -1558,10 +1567,26 @@ function finalizeBlocks<TFileChanges>(
       return block
     }
 
-    return withBlockCompletionTime(block, {
-      ...block,
-      status: finalStatus
-    } as WorkbenchProcessingBlock<TFileChanges>)
+    return settleWorkbenchProcessingBlock(block, finalStatus)
+  })
+}
+
+export function settleWorkbenchProcessingBlock<TFileChanges>(
+  block: WorkbenchProcessingBlock<TFileChanges>,
+  finalStatus: 'done' | 'error' = 'done'
+): WorkbenchProcessingBlock<TFileChanges> {
+  if (block.status === 'done' || block.status === 'error') return block
+
+  // A turn completing does not prove that its terminal process has exited.
+  if (commandExecutionPayload(block)?.status === 'inProgress') return block
+
+  // Only the compaction completion event proves that context was compacted.
+  return withBlockCompletionTime(block, {
+    ...block,
+    status:
+      block.type === 'tool' && block.toolName === 'context_compaction'
+        ? 'error'
+        : finalStatus
   })
 }
 

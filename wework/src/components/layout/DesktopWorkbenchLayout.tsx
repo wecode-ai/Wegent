@@ -18,12 +18,14 @@ import { cn } from '@/lib/utils'
 import { DesktopSidebar } from './DesktopSidebar'
 import type { DesktopSidebarAccountSettingsOptions } from './DesktopSidebarAccount'
 import { ProjectCreateDialog } from '@/components/projects/ProjectCreateDialog'
+import { ExistingLocalProjectImportDialog } from '@/components/projects/ExistingLocalProjectImportDialog'
 import {
   StandaloneBlankProjectDialog,
   StandaloneFolderProjectDialog,
   type StandaloneRemoteDialogIntent,
   type StandaloneWorkspaceDialogMode,
 } from '@/components/projects/StandaloneProjectDialogs'
+import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { ContinueInImDialog } from '@/components/chat/ContinueInImDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
 import { DesktopWorkbenchMain } from './DesktopWorkbenchMain'
@@ -34,10 +36,16 @@ import {
 } from './useDesktopSidebarCollapsed'
 import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
 import { useTranslation } from '@/hooks/useTranslation'
-import { useWorkbenchShellEventHandlers } from './workbenchShellEvents'
+import {
+  useWorkbenchShellEventHandlers,
+  type ProjectCreateRequestOptions,
+} from './workbenchShellEvents'
 import { EMPTY_RUNTIME_TASK_REMINDERS } from '@/features/workbench/runtimeTaskReminders'
 import { useRuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
-import { CollaborationWorkspace } from '@/features/todo/CollaborationWorkspace'
+import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
+import { TaskBoardView } from '@/features/todo/TaskBoardView'
+import { WeworkCollaborationPlatform } from '@/features/todo/WeworkCollaborationPlatform'
+import { LOCAL_USER } from '@/api/local/localSession'
 import { resolveLocalTodoProjects } from '@/features/todo/localTodoProjects'
 import { projectSpaceApis, projectSpaceRef } from '@/features/todo/projectSpaceSelection'
 import {
@@ -46,6 +54,7 @@ import {
   projectSpaceRefFromRoute,
   projectSpaceRouteParam,
   projectSpaceRouteRequestsDefaultProject,
+  projectSpaceRouteTargetsDefaultWorkItems,
 } from '@/features/todo/projectSpaceRoute'
 import { WorkbenchBackground } from '@/features/appearance'
 import { useResizableSidebar } from './useResizableSidebar'
@@ -71,7 +80,26 @@ import {
 import { openProjectSpaceRuntimeTaskInTab } from './projectSpaceRuntimeTaskNavigation'
 import { useWorkbenchSplitGroups, workbenchSplitStorageKeys } from './useWorkbenchSplitGroups'
 import { bindDshConversationController } from '@/features/dsh-runtime/dshExtensions'
-import { loadDshConversationTranscript } from '@/features/dsh-runtime/dshConversationTranscript'
+import {
+  conversationReferenceKey,
+  loadDshConversationTranscript,
+  readConversationAssetChunk,
+} from '@/features/dsh-runtime/dshConversationTranscript'
+import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import type {
+  WeworkConversationAssetChunk,
+  WeworkConversationSnapshot,
+} from '../../../dsh/app-wework/client'
+import {
+  readSettingsReturnPath,
+  writeSettingsReturnPath,
+} from '@/features/workspace-tabs/settingsReturnPath'
+import {
+  TitlebarActionsPortal,
+  TitlebarFeedbackPortal,
+} from '@/components/topnav/TitlebarActionsPortal'
+import { GlobalFeedbackButton } from '@/features/feedback/GlobalFeedbackButton'
+import { TaskBoardCreateButton } from '@/features/todo/TaskBoardActions'
 
 type ImNotificationDialogMode = { type: 'global' } | { type: 'task'; address: RuntimeTaskAddress }
 
@@ -90,13 +118,34 @@ function isSameRuntimeTask(
   current: RuntimeTaskAddress | null | undefined,
   next: RuntimeTaskAddress
 ): boolean {
-  const currentPath = current?.workspacePath?.trim()
-  const nextPath = next.workspacePath?.trim()
-  return (
-    current?.deviceId === next.deviceId &&
-    current.taskId === next.taskId &&
-    (!currentPath || !nextPath || currentPath === nextPath)
-  )
+  if (current?.deviceId !== next.deviceId || current.taskId !== next.taskId) return false
+  const resolvedFields = [
+    ['runtime', current.runtime, next.runtime],
+    ['threadId', current.threadId, next.threadId],
+    ['workspacePath', current.workspacePath?.trim(), next.workspacePath?.trim()],
+    ['workspaceKind', current.workspaceKind, next.workspaceKind],
+    ['worktreeId', current.worktreeId, next.worktreeId],
+  ] as const
+  if (
+    resolvedFields.some(([, currentValue, nextValue]) => nextValue && currentValue !== nextValue)
+  ) {
+    return false
+  }
+  if (
+    next.projectSession &&
+    (current.projectSession?.projectId !== next.projectSession.projectId ||
+      current.projectSession?.issueId !== next.projectSession.issueId)
+  ) {
+    return false
+  }
+  if (
+    next.issueExecution &&
+    (current.issueExecution?.projectId !== next.issueExecution.projectId ||
+      current.issueExecution?.issueId !== next.issueExecution.issueId)
+  ) {
+    return false
+  }
+  return !next.runtimeHandle || current.runtimeHandle === next.runtimeHandle
 }
 
 interface DesktopWorkbenchLayoutProps {
@@ -107,24 +156,6 @@ interface DesktopWorkbenchLayoutProps {
 function routePathname(route: string): string {
   const searchIndex = route.indexOf('?')
   return searchIndex >= 0 ? route.slice(0, searchIndex) : route
-}
-
-const SETTINGS_RETURN_PATH_KEY = 'wework.settingsReturnPath'
-
-function readSettingsReturnPath(): string | null {
-  try {
-    return window.sessionStorage.getItem(SETTINGS_RETURN_PATH_KEY)
-  } catch {
-    return null
-  }
-}
-
-function writeSettingsReturnPath(path: string): void {
-  try {
-    window.sessionStorage.setItem(SETTINGS_RETURN_PATH_KEY, path)
-  } catch {
-    // The in-memory ref remains the fallback when session storage is unavailable.
-  }
 }
 
 export function DesktopWorkbenchLayout({
@@ -152,6 +183,7 @@ export function DesktopWorkbenchLayout({
     archiveProjectConversations: onArchiveProjectConversations,
     archiveProjectsConversations: onArchiveProjectsConversations,
     archiveChatConversations: onArchiveChatConversations,
+    cancelRuntimeTask: onCancelRuntimeTask,
     refreshDevices: onRefreshDevices,
     getRemoteDeviceStartupCommand: onGetRemoteDeviceStartupCommand,
     upgradeDevice: onUpgradeDevice = async () => {},
@@ -182,6 +214,7 @@ export function DesktopWorkbenchLayout({
     unsubscribeRuntimeTaskNotifications: onUnsubscribeRuntimeTaskNotifications,
     runtimeTaskReminders,
     projectChat,
+    sendRuntimePaneMessage,
     services,
     refreshWorkLists,
     workspaceTabId,
@@ -191,6 +224,7 @@ export function DesktopWorkbenchLayout({
     [state.projects, state.runtimeWork]
   )
   const availableProjectSpaceApis = useMemo(() => projectSpaceApis(services), [services])
+  const dshConversationSnapshots = useRef(new Map<string, WeworkConversationSnapshot>())
   const workspaceTabs = useOptionalWorkspaceTabs()
   const ownedWorkspaceTab = workspaceTabs
     ? workspaceTabId
@@ -224,16 +258,44 @@ export function DesktopWorkbenchLayout({
   useEffect(() => {
     if (!routeActive || surfaceKind === 'board') return
     return bindDshConversationController({
-      getTranscript: reference =>
-        loadDshConversationTranscript(reference, state.runtimeWork, onLoadRuntimeTranscriptForPane),
+      getTranscript: async reference => {
+        const snapshot = await loadDshConversationTranscript(
+          reference,
+          state.runtimeWork,
+          onLoadRuntimeTranscriptForPane
+        )
+        dshConversationSnapshots.current.set(conversationReferenceKey(reference), snapshot)
+        return snapshot
+      },
+      readAssetChunk: async (reference, request) => {
+        const snapshot = dshConversationSnapshots.current.get(conversationReferenceKey(reference))
+        if (!snapshot) {
+          throw new Error('Conversation asset is not part of the exported conversation')
+        }
+        return readConversationAssetChunk(snapshot, request, input =>
+          invokeDesktopHost<WeworkConversationAssetChunk>('filesystem.readFileChunk', input)
+        )
+      },
     })
   }, [onLoadRuntimeTranscriptForPane, routeActive, state.runtimeWork, surfaceKind])
   const { activatePane: activateSplitPane } = splitGroups
   const initialPath = stripAppBasePath(window.location.pathname)
   const [currentPath, setCurrentPath] = useState(initialPath)
+  const [taskView, setTaskView] = useState<'workbench' | 'default-work-items'>('workbench')
   const routeWorkItemsOpen =
     surfaceKind === 'board' || (surfaceKind === undefined && currentPath === '/todo')
-  const todoOpen = routeWorkItemsOpen
+  const activeProjectSpaceContentRoute =
+    ownedWorkspaceTab?.kind === 'board'
+      ? ownedWorkspaceTab.contentRoute
+      : `${currentPath}${window.location.search}`
+  const taskBoardOpen = taskView === 'default-work-items'
+  const routedDefaultWorkItemsOpen =
+    routeWorkItemsOpen && projectSpaceRouteTargetsDefaultWorkItems(activeProjectSpaceContentRoute)
+  const workItemSurfaceOpen = routeWorkItemsOpen || taskBoardOpen
+  const workItemUser = state.user ?? (routedDefaultWorkItemsOpen ? LOCAL_USER : null)
+  const workItemServicesReady = routedDefaultWorkItemsOpen
+    ? availableProjectSpaceApis.length > 0
+    : Boolean(services.deliveryApi)
   const [localHarnessSessions, setLocalHarnessSessions] = useState<LocalHarnessWorkbenchSession[]>(
     []
   )
@@ -363,7 +425,7 @@ export function DesktopWorkbenchLayout({
   }, [])
 
   useEffect(() => {
-    if (todoOpen || !isLocalHarnessAvailable()) return
+    if (workItemSurfaceOpen || !isLocalHarnessAvailable()) return
 
     let cancelled = false
     void loadLocalHarnessSessions()
@@ -395,21 +457,29 @@ export function DesktopWorkbenchLayout({
       cancelled = true
       window.removeEventListener(WEWORK_LOCAL_HARNESS_SESSIONS_CHANGED_EVENT, handleSessionsChanged)
     }
-  }, [loadLocalHarnessSessions, todoOpen])
+  }, [loadLocalHarnessSessions, workItemSurfaceOpen])
   const activeItem = 'chat'
   const taskReminders = runtimeTaskReminders ?? EMPTY_RUNTIME_TASK_REMINDERS
+  const toggleMyWork = useCallback(() => {
+    setTaskView(currentView =>
+      currentView === 'default-work-items' ? 'workbench' : 'default-work-items'
+    )
+  }, [])
   const startNewChatOutsideHarness = useCallback(() => {
+    setTaskView('workbench')
     setActiveLocalHarnessSessionId(null)
     activateSplitPane(blankPaneKey)
     onNewChat()
   }, [activateSplitPane, blankPaneKey, onNewChat])
   const startStandaloneChatOutsideHarness = useCallback(() => {
+    setTaskView('workbench')
     setActiveLocalHarnessSessionId(null)
     activateSplitPane(blankPaneKey)
     onStartStandaloneChat()
   }, [activateSplitPane, blankPaneKey, onStartStandaloneChat])
   const selectProjectOutsideHarness = useCallback(
     (projectId: number) => {
+      setTaskView('workbench')
       setActiveLocalHarnessSessionId(null)
       activateSplitPane(blankPaneKey)
       onSelectProject(projectId)
@@ -418,6 +488,7 @@ export function DesktopWorkbenchLayout({
   )
   const startNewProjectChatOutsideHarness = useCallback(
     (projectId: number) => {
+      setTaskView('workbench')
       setActiveLocalHarnessSessionId(null)
       activateSplitPane(blankPaneKey)
       onStartNewProjectChat(projectId)
@@ -426,6 +497,7 @@ export function DesktopWorkbenchLayout({
   )
   const openRuntimeTaskOutsideHarness = useCallback(
     async (address: RuntimeTaskAddress) => {
+      setTaskView('workbench')
       setActiveLocalHarnessSessionId(null)
       activateSplitPane(
         getWorkbenchPaneKey({
@@ -560,6 +632,7 @@ export function DesktopWorkbenchLayout({
   const [standaloneRemoteDialogIntent, setStandaloneRemoteDialogIntent] =
     useState<StandaloneRemoteDialogIntent>('project')
   const [standalonePreferNativeLocalPicker, setStandalonePreferNativeLocalPicker] = useState(true)
+  const scopedProjectCreateRequestRef = useRef<ProjectCreateRequestOptions | null>(null)
   const [projectWorkEditProject, setProjectWorkEditProject] = useState<ProjectWithTasks | null>(
     null
   )
@@ -608,7 +681,7 @@ export function DesktopWorkbenchLayout({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (todoOpen) return
+      if (workItemSurfaceOpen) return
       if (event.key.toLowerCase() !== 'k') return
       if (!event.metaKey && !event.ctrlKey) return
       event.preventDefault()
@@ -617,7 +690,7 @@ export function DesktopWorkbenchLayout({
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [todoOpen])
+  }, [workItemSurfaceOpen])
 
   useEffect(() => {
     const syncAutoCollapse = () => {
@@ -640,11 +713,13 @@ export function DesktopWorkbenchLayout({
   const openStandaloneFolderProject = useCallback(
     async (
       mode: StandaloneWorkspaceDialogMode,
-      intent: StandaloneRemoteDialogIntent = 'project'
+      intent: StandaloneRemoteDialogIntent = 'project',
+      options: ProjectCreateRequestOptions | null = null
     ) => {
       setBlankProjectDialogOpen(false)
       setProjectWorkEditProject(null)
       setStandaloneRemoteDialogIntent(intent)
+      scopedProjectCreateRequestRef.current = options
 
       if (mode === 'existing') {
         // Mount the dialog before opening the native picker so the triggering menu and
@@ -666,21 +741,23 @@ export function DesktopWorkbenchLayout({
   )
 
   const closeStandaloneFolderProject = useCallback(() => {
+    scopedProjectCreateRequestRef.current = null
     setStandaloneWorkspaceDialogMode(null)
     setStandaloneRemoteDialogIntent('project')
     setStandalonePreferNativeLocalPicker(true)
   }, [])
 
   const openProjectFromWorkMenu = useCallback(
-    (mode: ProjectCreateMode) => {
+    (mode: ProjectCreateMode, options?: ProjectCreateRequestOptions) => {
       if (mode === 'scratch') {
+        scopedProjectCreateRequestRef.current = null
         setBlankProjectDialogOpen(true)
         setStandaloneWorkspaceDialogMode(null)
         void onRefreshDevices?.().catch(() => undefined)
       } else if (mode === 'existing') {
-        void openStandaloneFolderProject('existing')
+        void openStandaloneFolderProject('existing', 'project', options ?? null)
       } else if (mode === 'git') {
-        void openStandaloneFolderProject('remote', 'project')
+        void openStandaloneFolderProject('remote', 'project', options ?? null)
       }
       setProjectWorkEditProject(null)
     },
@@ -753,6 +830,7 @@ export function DesktopWorkbenchLayout({
   })
 
   useWorkbenchShellEventHandlers({
+    enabled: routeActive,
     onCreateProjectMode: openProjectFromWorkMenu,
     onBindProjectWorkspace: openProjectWorkspaceBinding,
     onOpenCloudDeviceSettings: openCloudDeviceSettings,
@@ -794,9 +872,9 @@ export function DesktopWorkbenchLayout({
   }, [onGetImNotificationSettings])
 
   useEffect(() => {
-    if (todoOpen) return
+    if (workItemSurfaceOpen) return
     void refreshImNotificationSettings().catch(() => undefined)
-  }, [refreshImNotificationSettings, todoOpen])
+  }, [refreshImNotificationSettings, workItemSurfaceOpen])
 
   const openImNotificationTargetDialog = useCallback(
     (mode: ImNotificationDialogMode) => {
@@ -977,6 +1055,7 @@ export function DesktopWorkbenchLayout({
         state.standaloneDeviceId ?? state.user?.preferences?.default_execution_target
       }
       activeItem={activeItem}
+      taskView={taskView}
       localHarnessSessions={localHarnessSessions}
       activeLocalHarnessSessionId={activeLocalHarnessSessionId}
       collapsed={collapsed}
@@ -995,6 +1074,7 @@ export function DesktopWorkbenchLayout({
       onOpenLocalHarnessSession={openLocalHarnessSession}
       onCloseLocalHarnessSession={closeLocalHarnessSession}
       onOpenSearch={() => setSearchOpen(true)}
+      onToggleMyWork={toggleMyWork}
       onSelectProject={selectProjectOutsideHarness}
       onStartNewProjectChat={startNewProjectChatOutsideHarness}
       onOpenRuntimeTask={openRuntimeTaskOutsideHarness}
@@ -1093,79 +1173,282 @@ export function DesktopWorkbenchLayout({
           />
         )}
         <div style={{ display: settingsOpen ? 'none' : 'contents' }} aria-hidden={settingsOpen}>
-          {todoOpen &&
-            (state.user && services.deliveryApi ? (
-              <CollaborationWorkspace
-                user={state.user}
-                localProjects={localTodoProjects}
+          {taskBoardOpen && routeActive && !settingsOpen ? (
+            <>
+              <TitlebarActionsPortal>
+                <TaskBoardCreateButton
+                  label={t('todo.new_task', '新建任务')}
+                  onClick={startNewChatOutsideHarness}
+                />
+              </TitlebarActionsPortal>
+              <TitlebarFeedbackPortal>
+                <GlobalFeedbackButton testId="task-feedback-button" />
+              </TitlebarFeedbackPortal>
+            </>
+          ) : null}
+          {taskBoardOpen ? (
+            <div
+              data-testid="task-view-board-transition"
+              className="task-view-board-enter flex min-h-0 min-w-0 flex-1"
+            >
+              <TaskBoardView
                 runtimeWork={state.runtimeWork}
                 runtimeTaskLifecycle={runtimeTaskLifecycle}
-                services={services}
-                startupActive={routeActive && todoOpen}
-                onCreateLocalCodeProject={onCreateLocalRuntimeProject}
-                onGetDeviceHomeDirectory={onGetDeviceHomeDirectory}
-                onListDeviceDirectories={onListDeviceDirectories}
-                onCreateDeviceDirectory={onCreateDeviceDirectory}
-                onCloneGitRepository={onCloneGitRepository}
-                onOpenRuntimeTask={openProjectSpaceRuntimeTask}
+                unreadRuntimeTaskKeys={taskReminders.unreadTaskKeys}
+                onCreateTask={startNewChatOutsideHarness}
+                projectSpaceApis={availableProjectSpaceApis}
                 onArchiveRuntimeTasks={onArchiveChatConversations}
-                onOpenSettings={options => openSettings(options)}
-                onLogout={onLogout}
-                activeProjectRef={
-                  ownedWorkspaceTab?.kind === 'board'
-                    ? projectSpaceRefFromRoute(ownedWorkspaceTab.contentRoute)
-                    : undefined
-                }
-                defaultProjectRequested={
-                  ownedWorkspaceTab?.kind === 'board' &&
-                  projectSpaceRouteRequestsDefaultProject(ownedWorkspaceTab.contentRoute)
-                }
-                focusedItemId={
-                  ownedWorkspaceTab?.kind === 'board'
-                    ? projectSpaceRouteParam(ownedWorkspaceTab.contentRoute, 'itemId')
-                    : undefined
-                }
-                onFocusedItemHandled={() => {
-                  if (
-                    !workspaceTabs ||
-                    ownedWorkspaceTab?.kind !== 'board' ||
-                    workspaceTabs.activeTabId !== ownedWorkspaceTab.id
-                  ) {
-                    return
-                  }
-                  const projectRef = projectSpaceRefFromRoute(ownedWorkspaceTab.contentRoute)
-                  const defaultProjectRequested = projectSpaceRouteRequestsDefaultProject(
-                    ownedWorkspaceTab.contentRoute
-                  )
-                  workspaceTabs.updateActiveTab({
-                    contentRoute: projectRef
-                      ? projectSpaceContentRoute(projectRef)
-                      : defaultProjectRequested
-                        ? defaultProjectSpaceContentRoute()
-                        : '/todo',
-                  })
-                }}
-                onActiveProjectChange={project => {
-                  if (
-                    !workspaceTabs ||
-                    ownedWorkspaceTab?.kind !== 'board' ||
-                    workspaceTabs.activeTabId !== ownedWorkspaceTab.id
-                  ) {
-                    return
-                  }
-                  if (!project) {
-                    workspaceTabs.updateActiveTab({
-                      title: t('workbench.workspace_tab_board', '协作'),
-                      contentRoute: '/todo',
-                    })
-                    return
-                  }
-                  workspaceTabs.updateActiveTab({
-                    title: project.name,
-                    contentRoute: projectSpaceContentRoute(projectSpaceRef(project)),
-                  })
+                onMarkRuntimeTaskRead={taskReminders.markRuntimeTaskRead}
+                onOpenRuntimeTask={address => {
+                  void openRuntimeTaskOutsideHarness(address)
                 }}
               />
+            </div>
+          ) : null}
+          {routeWorkItemsOpen &&
+            (workItemUser && workItemServicesReady ? (
+              routedDefaultWorkItemsOpen ? (
+                <CloudTodoWorkspace
+                  user={workItemUser}
+                  localProjects={localTodoProjects}
+                  runtimeWork={state.runtimeWork}
+                  runtimeTaskLifecycle={runtimeTaskLifecycle}
+                  services={services}
+                  embedded
+                  embeddedTitle="project"
+                  startupActive={routeActive}
+                  workspaceActive={routeActive && routeWorkItemsOpen && !settingsOpen}
+                  onOpenRuntimeTask={openProjectSpaceRuntimeTask}
+                  onMarkRuntimeTaskRead={taskReminders.markRuntimeTaskRead}
+                  onArchiveRuntimeTasks={onArchiveChatConversations}
+                  onOpenSettings={options => openSettings(options)}
+                  onLogout={onLogout}
+                  activeProjectRef={
+                    ownedWorkspaceTab?.kind === 'board'
+                      ? projectSpaceRefFromRoute(ownedWorkspaceTab.contentRoute)
+                      : undefined
+                  }
+                  defaultProjectRequested
+                  focusedItemId={
+                    ownedWorkspaceTab?.kind === 'board'
+                      ? projectSpaceRouteParam(ownedWorkspaceTab.contentRoute, 'itemId')
+                      : undefined
+                  }
+                  onFocusedItemHandled={() => {
+                    if (
+                      !workspaceTabs ||
+                      ownedWorkspaceTab?.kind !== 'board' ||
+                      workspaceTabs.activeTabId !== ownedWorkspaceTab.id
+                    ) {
+                      return
+                    }
+                    workspaceTabs.updateActiveTab({
+                      contentRoute: defaultProjectSpaceContentRoute(),
+                    })
+                  }}
+                  onActiveProjectChange={project => {
+                    if (
+                      !workspaceTabs ||
+                      ownedWorkspaceTab?.kind !== 'board' ||
+                      workspaceTabs.activeTabId !== ownedWorkspaceTab.id ||
+                      !project
+                    ) {
+                      return
+                    }
+                    workspaceTabs.updateActiveTab({
+                      title: project.name,
+                      contentRoute: projectSpaceContentRoute(projectSpaceRef(project)),
+                    })
+                  }}
+                />
+              ) : (
+                <WeworkCollaborationPlatform
+                  user={workItemUser}
+                  devices={state.devices}
+                  localProjects={localTodoProjects}
+                  runtimeWork={state.runtimeWork}
+                  runtimeTaskLifecycle={runtimeTaskLifecycle}
+                  services={services}
+                  startupActive={routeActive && routeWorkItemsOpen}
+                  onOpenRuntimeTask={openProjectSpaceRuntimeTask}
+                  onArchiveRuntimeTasks={onArchiveChatConversations}
+                  onCancelRuntimeTask={onCancelRuntimeTask}
+                  sendRuntimePaneMessage={sendRuntimePaneMessage}
+                  onOpenSettings={options => openSettings(options)}
+                  onLogout={onLogout}
+                  renderLocalProjectImporter={({ mode, projects, onClose, onCreated }) =>
+                    mode === 'existing' ? (
+                      <ExistingLocalProjectImportDialog
+                        open
+                        projects={projects}
+                        onClose={onClose}
+                        onImport={async project => {
+                          const runtimeProject = state.runtimeWork?.projects.find(
+                            projectWork => runtimeProjectUiId(projectWork.project) === project.id
+                          )
+                          if (runtimeProject) {
+                            const roots = Array.from(
+                              new Set([
+                                ...(runtimeProject.project.roots ?? []).map(root => root.path),
+                                ...runtimeProject.deviceWorkspaces
+                                  .filter(workspace => workspace.workspaceKind !== 'chat')
+                                  .map(workspace => workspace.workspacePath),
+                              ])
+                            ).filter(Boolean)
+                            const deviceId =
+                              runtimeProject.project.stateDeviceId?.trim() ||
+                              runtimeProject.deviceWorkspaces.find(
+                                workspace => workspace.workspaceKind !== 'chat'
+                              )?.deviceId
+                            if (!deviceId || roots.length === 0) {
+                              throw new Error(
+                                t(
+                                  'workbench.local_project_workspace_unavailable',
+                                  '本地项目缺少可用的设备或工作目录'
+                                )
+                              )
+                            }
+                            await onUpdateLocalRuntimeProject({
+                              deviceId,
+                              projectKey: runtimeProject.project.key,
+                              name: runtimeProject.project.name,
+                              roots,
+                              defaultProjectSpace:
+                                runtimeProject.project.defaultProjectSpace ?? null,
+                              aiSettings: runtimeProject.project.aiSettings ?? null,
+                            })
+                            await onCreated(
+                              runtimeProject.project.key,
+                              runtimeProject.project.name,
+                              roots
+                            )
+                            return
+                          }
+
+                          const deviceId = project.config?.execution?.deviceId
+                          const workspacePath =
+                            project.config?.workspace?.source === 'local_path'
+                              ? project.config.workspace.localPath
+                              : null
+                          if (!deviceId || !workspacePath) {
+                            throw new Error(
+                              t(
+                                'workbench.local_project_workspace_unavailable',
+                                '本地项目缺少可用的设备或工作目录'
+                              )
+                            )
+                          }
+                          const created = await onCreateLocalRuntimeProject({
+                            deviceId,
+                            name: project.name,
+                            roots: [workspacePath],
+                          })
+                          await onCreated(created.runtimeProjectKey, project.name, [workspacePath])
+                        }}
+                      />
+                    ) : (
+                      <StandaloneFolderProjectDialog
+                        key="collaboration-local-project-importer"
+                        open
+                        mode="existing"
+                        preferNativeLocalPicker={shouldUseNativeProjectDirectoryPicker()}
+                        devices={state.devices.filter(
+                          device => device.device_type === 'local' || device.device_type === 'app'
+                        )}
+                        preferredDeviceId={
+                          state.standaloneDeviceId ??
+                          state.user?.preferences?.default_execution_target
+                        }
+                        onClose={onClose}
+                        onGetDeviceHomeDirectory={onGetDeviceHomeDirectory}
+                        onListDeviceDirectories={onListDeviceDirectories}
+                        onCreateDeviceDirectory={onCreateDeviceDirectory}
+                        onOpenStandaloneWorkspace={async (
+                          deviceId,
+                          workspacePath,
+                          name,
+                          projectRoots
+                        ) => {
+                          const roots = projectRoots?.length ? projectRoots : [workspacePath]
+                          const created = await onCreateLocalRuntimeProject({
+                            deviceId,
+                            name:
+                              name?.trim() ||
+                              workspacePath.split(/[\\/]/).filter(Boolean).at(-1) ||
+                              'Project',
+                            roots,
+                          })
+                          await onCreated(
+                            created.runtimeProjectKey,
+                            name?.trim() ||
+                              workspacePath.split(/[\\/]/).filter(Boolean).at(-1) ||
+                              'Project',
+                            roots
+                          )
+                        }}
+                        onRefreshDevices={onRefreshDevices}
+                      />
+                    )
+                  }
+                  activeProjectRef={
+                    ownedWorkspaceTab?.kind === 'board'
+                      ? projectSpaceRefFromRoute(ownedWorkspaceTab.contentRoute)
+                      : undefined
+                  }
+                  defaultProjectRequested={
+                    ownedWorkspaceTab?.kind === 'board' &&
+                    projectSpaceRouteRequestsDefaultProject(ownedWorkspaceTab.contentRoute)
+                  }
+                  focusedItemId={
+                    ownedWorkspaceTab?.kind === 'board'
+                      ? projectSpaceRouteParam(ownedWorkspaceTab.contentRoute, 'itemId')
+                      : undefined
+                  }
+                  focusedCommentId={
+                    ownedWorkspaceTab?.kind === 'board'
+                      ? projectSpaceRouteParam(ownedWorkspaceTab.contentRoute, 'commentId')
+                      : undefined
+                  }
+                  focusedCommentRequestKey={
+                    ownedWorkspaceTab?.kind === 'board'
+                      ? projectSpaceRouteParam(ownedWorkspaceTab.contentRoute, 'focusRequest')
+                      : undefined
+                  }
+                  onFocusedItemHandled={() => {
+                    if (
+                      !workspaceTabs ||
+                      ownedWorkspaceTab?.kind !== 'board' ||
+                      workspaceTabs.activeTabId !== ownedWorkspaceTab.id
+                    ) {
+                      return
+                    }
+                    const projectRef = projectSpaceRefFromRoute(ownedWorkspaceTab.contentRoute)
+                    workspaceTabs.updateActiveTab({
+                      contentRoute: projectRef ? projectSpaceContentRoute(projectRef) : '/todo',
+                    })
+                  }}
+                  onActiveProjectChange={project => {
+                    if (
+                      !workspaceTabs ||
+                      ownedWorkspaceTab?.kind !== 'board' ||
+                      workspaceTabs.activeTabId !== ownedWorkspaceTab.id
+                    ) {
+                      return
+                    }
+                    if (!project) {
+                      workspaceTabs.updateActiveTab({
+                        title: t('workbench.workspace_tab_board', '协作 (Beta)'),
+                        contentRoute: '/todo',
+                      })
+                      return
+                    }
+                    workspaceTabs.updateActiveTab({
+                      title: project.name,
+                      contentRoute: projectSpaceContentRoute(projectSpaceRef(project)),
+                    })
+                  }}
+                />
+              )
             ) : (
               <div
                 data-testid="cloud-board-loading"
@@ -1174,20 +1457,25 @@ export function DesktopWorkbenchLayout({
                 {t('workbench.cloud_board_loading', '正在加载云端看板…')}
               </div>
             ))}
-          {!todoOpen ? (
-            <DesktopWorkbenchMain
-              visible={routeActive && !settingsOpen && !todoOpen}
-              sidebarCollapsed={effectiveSidebarCollapsed}
-              sidebarResizing={sidebarResizing}
-              onSidebarCollapsedChange={updateSidebarCollapsed}
-              activePane={activePane}
-              splitGroups={splitGroups}
-              localHarnessSessions={localHarnessSessions}
-              activeLocalHarnessSessionId={activeLocalHarnessSessionId}
-              onLocalHarnessSessionStarted={registerLocalHarnessSession}
-              onLocalHarnessSessionClose={closeLocalHarnessSession}
-              onLocalHarnessSessionExit={markLocalHarnessSessionInactive}
-            />
+          {!routeWorkItemsOpen ? (
+            <div
+              style={{ display: taskBoardOpen ? 'none' : 'contents' }}
+              aria-hidden={taskBoardOpen}
+            >
+              <DesktopWorkbenchMain
+                visible={routeActive && !settingsOpen && !taskBoardOpen}
+                sidebarCollapsed={effectiveSidebarCollapsed}
+                sidebarResizing={sidebarResizing}
+                onSidebarCollapsedChange={updateSidebarCollapsed}
+                activePane={activePane}
+                splitGroups={splitGroups}
+                localHarnessSessions={localHarnessSessions}
+                activeLocalHarnessSessionId={activeLocalHarnessSessionId}
+                onLocalHarnessSessionStarted={registerLocalHarnessSession}
+                onLocalHarnessSessionClose={closeLocalHarnessSession}
+                onLocalHarnessSessionExit={markLocalHarnessSessionInactive}
+              />
+            </div>
           ) : null}
         </div>
       </div>
@@ -1219,7 +1507,26 @@ export function DesktopWorkbenchLayout({
         onCreateDeviceDirectory={onCreateDeviceDirectory}
         onCloneGitRepository={onCloneGitRepository}
         onStartGitCloneProject={startGitCloneProject}
-        onOpenStandaloneWorkspace={onOpenStandaloneWorkspace}
+        onOpenStandaloneWorkspace={async (deviceId, workspacePath, name, projectRoots) => {
+          const scopedRequest = scopedProjectCreateRequestRef.current
+          if (!scopedRequest?.preserveCurrentSurface) {
+            if (projectRoots) {
+              await onOpenStandaloneWorkspace(deviceId, workspacePath, name, projectRoots)
+            } else {
+              await onOpenStandaloneWorkspace(deviceId, workspacePath, name)
+            }
+            return
+          }
+          const roots = projectRoots?.length ? projectRoots : [workspacePath]
+          const projectName =
+            name?.trim() || workspacePath.split(/[\\/]/).filter(Boolean).at(-1) || 'Project'
+          const createdProject = await onCreateLocalRuntimeProject({
+            deviceId,
+            name: projectName,
+            roots,
+          })
+          scopedRequest.onCreated?.(createdProject)
+        }}
         onGetRemoteDeviceStartupCommand={onGetRemoteDeviceStartupCommand}
         onRefreshDevices={onRefreshDevices}
       />

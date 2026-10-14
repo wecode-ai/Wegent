@@ -26,6 +26,7 @@ import {
 } from '@/api/wegentUsage'
 import { KeyboardShortcut } from '@/components/common/KeyboardShortcut'
 import { useOptionalAppUpdate } from '@/features/app-update/app-update-context'
+import { useLocalCodexSubscriptionEnabled } from '@/features/app-preferences/useLocalCodexSubscriptionEnabled'
 import {
   calculateAppUpdateDownloadPercent,
   formatAppUpdateVersion,
@@ -60,6 +61,7 @@ interface DesktopSettingsMenuProps {
   onLogout: () => void
   onLogin?: () => void
   showLogout?: boolean
+  placement?: 'above' | 'below-right'
 }
 
 export function DesktopSettingsMenu({
@@ -68,10 +70,12 @@ export function DesktopSettingsMenu({
   onLogout,
   onLogin,
   showLogout,
+  placement = 'above',
 }: DesktopSettingsMenuProps) {
   const { t } = useTranslation('common')
   const shouldShowLogout = showLogout ?? !isLocalFirstAppRuntime()
   const cloudConnection = useOptionalCloudConnection()
+  const { enabled: codexSubscriptionEnabled } = useLocalCodexSubscriptionEnabled()
   const [isCodexUsageExpanded, setIsCodexUsageExpanded] = useState(false)
   const [isWegentUsageExpanded, setIsWegentUsageExpanded] = useState(false)
   const [codexUsage, setCodexUsage] = useState<CodexUsageDisplay>(() => emptyCodexUsageDisplay())
@@ -220,7 +224,11 @@ export function DesktopSettingsMenu({
   return (
     <div
       data-testid="settings-menu"
-      className="absolute bottom-[72px] left-1.5 right-1.5 z-30 overflow-hidden rounded-xl border border-border/70 bg-popover/95 p-1 text-text-primary shadow-[0_8px_16px_-4px_rgba(0,0,0,0.18)] ring-1 ring-border/30 backdrop-blur-xl"
+      className={
+        placement === 'below-right'
+          ? 'absolute right-0 top-9 z-30 w-72 overflow-hidden rounded-xl border border-border/70 bg-popover/95 p-1 text-text-primary shadow-[0_8px_16px_-4px_rgba(0,0,0,0.18)] ring-1 ring-border/30 backdrop-blur-xl'
+          : 'absolute bottom-[72px] left-1.5 right-1.5 z-30 overflow-hidden rounded-xl border border-border/70 bg-popover/95 p-1 text-text-primary shadow-[0_8px_16px_-4px_rgba(0,0,0,0.18)] ring-1 ring-border/30 backdrop-blur-xl'
+      }
     >
       {onLogin ? (
         <>
@@ -309,22 +317,24 @@ export function DesktopSettingsMenu({
         onClick={onOpenAbout}
       />
       <div className="mx-2 my-1 border-t border-border/70" />
-      <SettingsMenuItem
-        testId="usage-menu-button"
-        icon={<Gauge className="h-4 w-4 shrink-0 text-text-secondary" />}
-        label={t('workbench.remaining_usage', 'Codex 剩余额度')}
-        onClick={handleCodexUsageClick}
-        ariaExpanded={isCodexUsageExpanded}
-        ariaControls="codex-remaining-usage-panel"
-        trailing={
-          <ChevronDown
-            className={`h-4 w-4 shrink-0 text-text-secondary transition-transform ${
-              isCodexUsageExpanded ? 'rotate-180' : ''
-            }`}
-          />
-        }
-      />
-      {isCodexUsageExpanded ? (
+      {codexSubscriptionEnabled ? (
+        <SettingsMenuItem
+          testId="usage-menu-button"
+          icon={<Gauge className="h-4 w-4 shrink-0 text-text-secondary" />}
+          label={t('workbench.remaining_usage', 'Codex 剩余额度')}
+          onClick={handleCodexUsageClick}
+          ariaExpanded={isCodexUsageExpanded}
+          ariaControls="codex-remaining-usage-panel"
+          trailing={
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-text-secondary transition-transform ${
+                isCodexUsageExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          }
+        />
+      ) : null}
+      {codexSubscriptionEnabled && isCodexUsageExpanded ? (
         <div
           id="codex-remaining-usage-panel"
           data-testid="usage-detail-panel"

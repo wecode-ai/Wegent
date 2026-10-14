@@ -15,8 +15,8 @@ import { ProjectShell, type ProjectShellProps } from "./ProjectShell";
 
 export const collaborationProjectViewIds = [
   "board",
+  "table",
   "files",
-  "automation",
   "manage",
 ] as const;
 
@@ -25,15 +25,15 @@ export type StandardCollaborationProjectView =
 
 export interface CollaborationProjectViewLabels {
   board: string;
+  table: string;
   files: string;
-  automation: string;
   manage: string;
 }
 
 export interface CollaborationProjectViewTestIds {
   board: string;
+  table: string;
   files: string;
-  automation: string;
   manage: string;
 }
 
@@ -47,8 +47,8 @@ export interface CollaborationProjectViewExtension {
 
 export interface CollaborationProjectViewSlots {
   board: ReactNode;
+  table: ReactNode;
   files: ReactNode;
-  automation: ReactNode;
   manage: ReactNode;
 }
 
@@ -101,26 +101,35 @@ export function buildCollaborationProjectViewOptions({
   project,
   labels,
   testIds,
-  automationSupported,
+  enabledStandardViews = collaborationProjectViewIds,
   extensions = [],
 }: {
   project: Pick<CollaborationProject, "access_role" | "project_store">;
   labels: CollaborationProjectViewLabels;
   testIds: CollaborationProjectViewTestIds;
-  automationSupported: boolean;
+  enabledStandardViews?: readonly StandardCollaborationProjectView[];
   extensions?: CollaborationProjectViewExtension[];
 }): CollaborationProjectViewOption[] {
+  const enabledStandardViewIds = new Set(enabledStandardViews);
   const standardOptions = collaborationProjectViewIds
-    .filter((view) =>
-      canAccessCollaborationProjectView(project, view, automationSupported),
+    .filter(
+      (view) =>
+        enabledStandardViewIds.has(view) &&
+        canAccessCollaborationProjectView(project, view),
     )
     .map((view) => ({
       id: view,
       label: labels[view],
       testId: testIds[view],
     }));
+  const standardIds = new Set<CollaborationProjectView>(
+    standardOptions.map((option) => option.id),
+  );
   const extensionOptions = extensions
-    .filter((extension) => extension.available !== false)
+    .filter(
+      (extension) =>
+        extension.available !== false && !standardIds.has(extension.id),
+    )
     .map(({ id, label, testId }) => ({ id, label, testId }));
 
   return [
@@ -141,7 +150,7 @@ export interface CollaborationProjectViewShellProps extends Omit<
   labels: CollaborationProjectViewLabels;
   testIds: CollaborationProjectViewTestIds;
   slots: CollaborationProjectViewSlots;
-  automationSupported?: boolean;
+  enabledStandardViews?: readonly StandardCollaborationProjectView[];
   extensions?: CollaborationProjectViewExtension[];
   switcherAriaLabel?: string;
   compactSwitcherIcon?: ReactNode;
@@ -154,7 +163,7 @@ export function CollaborationProjectViewShell({
   labels,
   testIds,
   slots,
-  automationSupported = true,
+  enabledStandardViews,
   extensions = [],
   switcherAriaLabel,
   compactSwitcherIcon,
@@ -165,7 +174,7 @@ export function CollaborationProjectViewShell({
     project,
     labels,
     testIds,
-    automationSupported,
+    enabledStandardViews,
     extensions,
   });
   const resolved = resolveCollaborationProjectView({
@@ -182,18 +191,24 @@ export function CollaborationProjectViewShell({
   return (
     <ProjectShell
       {...shellProps}
-      boardView={resolved.view === "board"}
-      renderViewSwitcher={({ compact, containerRef }) => (
-        <ProjectViewSwitcher
-          ariaLabel={switcherAriaLabel}
-          compact={compact}
-          compactIcon={compactSwitcherIcon}
-          containerRef={containerRef}
-          value={resolved.view}
-          options={options}
-          onChange={onViewChange}
-        />
-      )}
+      boardView={
+        resolved.view === "board" ||
+        resolved.view === "calendar" ||
+        resolved.view === "gantt"
+      }
+      renderViewSwitcher={({ compact, containerRef }) =>
+        options.length > 1 ? (
+          <ProjectViewSwitcher
+            ariaLabel={switcherAriaLabel}
+            compact={compact}
+            compactIcon={compactSwitcherIcon}
+            containerRef={containerRef}
+            value={resolved.view}
+            options={options}
+            onChange={onViewChange}
+          />
+        ) : null
+      }
     >
       {resolved.content}
     </ProjectShell>

@@ -1,19 +1,52 @@
+import { beginOperation } from '@/telemetry/operationBus'
+import type {
+  CodexPluginMarketplaceEntry,
+  CodexPluginSummary,
+  CodexPluginConnector,
+  CodexPluginDetail,
+  WegentStorePluginSummary,
+  WegentStoreListResult,
+} from '@wegent/chat-core/codex-plugin-types'
+export type { CodexPluginSummary } from '@wegent/chat-core/codex-plugin-types'
+import {
+  normalizeMarketplaceSource,
+  isLocalMarketplacePath,
+  emptyComponents,
+  pluginDescription,
+  pluginDisplayName,
+  pluginComponents,
+  resolvePluginInterfaceAssets,
+  localMarketplaceSource as sharedLocalMarketplaceSource,
+  toInstalledPlugin as sharedToInstalledPlugin,
+  mergeInstalledPluginSummaries as sharedMergeInstalledPluginSummaries,
+  toWegentStoreInstalledPlugin as sharedToWegentStoreInstalledPlugin,
+} from '@wegent/chat-core/codex-installed-plugins'
+export { normalizeMarketplaceSource } from '@wegent/chat-core/codex-installed-plugins'
+import {
+  catalogRecord,
+  decodeCodexComposerSkills,
+  listCodexComposerApps,
+} from '@wegent/chat-core/codex-composer-catalog'
 import i18n from '@/i18n'
 import { sha256Hex } from '@/api/fileHash'
 import { getErrorMessage } from '@/lib/error-message'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { LocalPluginUninstallCleanupError } from './pluginUninstallError'
+import { remotePluginInstallation } from './codexPluginInstallation'
 import {
   ensureBundledPluginMarketplaceRegistered,
+  ensureBundledPluginInstalled,
+  initializeBundledPluginMarketplace,
   ensureLocalExecutorStarted,
   getInitializedBundledPluginMarketplace,
   getKnownLocalExecutorDeviceId,
   requestLocalExecutor,
+  withBundledPluginUpdatesPaused,
+  resumeBundledPluginUpdates,
 } from '@/desktop/localExecutor'
 import type {
   InstalledPlugin,
-  InstalledPluginComponents,
   InstalledPluginListResponse,
   InstalledPluginUpdateRequest,
   LocalDeviceApp,
@@ -31,7 +64,6 @@ import {
 import {
   INTERNAL_DEVICE_MARKETPLACE_ID,
   isBuiltInMarketplaceId,
-  isInternalDeviceMarketplaceId,
   isOpenAiOfficialMarketplaceId,
   isOpenAiOfficialRemoteMarketplaceId,
 } from '@/features/plugins/marketplaceIdentity'
@@ -39,7 +71,9 @@ import { rankMarketplaceSearchResults } from '@/features/plugins/marketplaceSear
 import { preferWeworkPersonalInstalled } from '@/features/plugins/personalPluginMigration'
 import { isWegentCloudMarketplace } from '@/features/plugins/pluginNavigation'
 import { slimPluginComponentsForCache } from '@/features/plugins/slimPluginComponents'
+import { slimPluginManifestForCache } from '@/features/plugins/slimPluginManifest'
 import { mergeLocalInstalledWithStorePackages } from '@/components/plugins/installedPluginMerge'
+import { installedPluginMarketplaceId } from '@/components/plugins/pluginDistribution'
 
 const MAX_PERSONAL_PLUGIN_PACKAGE_BYTES = 50 * 1024 * 1024
 
@@ -103,6 +137,7 @@ export interface LocalCodexLocalConfig {
   codexHome: string
   configPath: string
   remoteAppsEnabled: boolean
+  enabledPluginKeys?: string[]
 }
 
 export interface LocalCodexLocalConfigPatch {
@@ -192,11 +227,6 @@ export interface PluginIdentityReference {
   pluginName: string
 }
 
-export function normalizeMarketplaceSource(source: string): string {
-  const normalized = source.trim().replace(/\\\\/g, '/')
-  return normalized.replace(/(?:\/\.agents\/plugins)?\/marketplace\.json$/i, '')
-}
-
 export function codexMarketplaceManifestSource(source: string): string {
   return `${normalizeMarketplaceSource(source).replace(/\/+$/, '')}/.agents/plugins/marketplace.json`
 }
@@ -235,9 +265,16 @@ export interface LocalCodexPluginApi {
     q?: string
     marketplaceId?: string
     mergeAllMarketplaces?: boolean
+    marketplaceKinds?: Array<'local'>
     refresh?: boolean
   }): Promise<LocalCodexPluginsState>
-  readMarketplacePluginDetail(marketplaceId: string, pluginName: string): Promise<InstalledPlugin>
+  readMarketplacePluginDetail(
+    marketplace: LocalCodexMarketplace,
+    pluginName: string
+  ): Promise<InstalledPlugin>
+  readRemoteCatalog(options?: {
+    forceRefetch?: boolean
+  }): Promise<PluginMarketplaceListResponse & { deviceId: string }>
   listInstalledPlugins(options?: {
     refresh?: boolean
     /** Start a new membership read when a newer refresh supersedes a pending one. */
@@ -249,6 +286,7 @@ export interface LocalCodexPluginApi {
   listApps(params?: {
     forceRefetch?: boolean
     includeInaccessible?: boolean
+    signal?: AbortSignal
   }): Promise<LocalDeviceApp[]>
   listAvailablePlugins(params?: {
     q?: string
@@ -267,10 +305,7 @@ export interface LocalCodexPluginApi {
   deleteMarketplace(id: string): Promise<LocalCodexPluginsState>
   reorderMarketplaces(ids: string[]): Promise<LocalCodexPluginsState>
   upsertMarketplace(data: { id?: string; path: string }): Promise<LocalCodexPluginsState>
-  installAvailablePlugin(
-    pluginId: string | number,
-    marketplaceId?: string
-  ): Promise<InstalledPlugin>
+  installAvailablePlugin(item: PluginMarketplaceItem): Promise<InstalledPlugin>
   updateInstalledPlugin(
     id: string | number,
     data: InstalledPluginUpdateRequest
@@ -288,153 +323,16 @@ const emptyState: LocalCodexPluginsState = {
   deviceId: '',
 }
 
-interface CodexPluginMarketplaceEntry {
-  name: string
-  path?: string | null
-  interface?: {
-    displayName?: string | null
-  } | null
-  plugins: CodexPluginSummary[]
-}
-
-export interface CodexPluginSummary {
-  id: string
-  remotePluginId?: string | null
-  localVersion?: string | null
-  name: string
-  source?: Record<string, unknown>
-  installed: boolean
-  enabled: boolean
-  installPolicy?: string
-  authPolicy?: string
-  /** Codex PluginAvailability: AVAILABLE | DISABLED_BY_ADMIN */
-  availability?: string
-  /** Remote catalog reason, e.g. plan_not_eligible */
-  disabledReason?: string | null
-  eligiblePlanTypes?: string[] | null
-  interface?: PluginInterface | null
-  keywords?: string[]
-}
-
-interface CodexPluginConnector {
-  slug: string
-  accountAuth?: NonNullable<InstalledPluginComponents['connectors']>[number]['accountAuth']
-  displayName?: string | null
-  authorizationGroup?: { id: string; displayName: string } | null
-  authPolicy?: 'on_install' | 'on_use' | 'optional' | string | null
-  localAuth?: {
-    kind?: 'local_qr' | 'browser_oauth'
-    health?: string[]
-    start?: string[]
-    poll?: string[]
-    logout?: string[]
-    tool?: {
-      id: string
-      source: 'bundled' | 'managed'
-      version?: string | null
-      artifacts?: Record<
-        string,
-        {
-          url: string
-          sha256: string
-          archive: 'tar_gz' | 'zip'
-          binaryPath: string
-        }
-      >
-    } | null
-    qrField?: string
-    statusField?: string
-    okValues?: string[]
-    pollIntervalSeconds?: number
-    timeoutSeconds?: number
-    logoutOnUninstall?: boolean
-  } | null
-  description?: string | null
-}
-
-interface CodexPluginDetail {
-  marketplaceName: string
-  marketplacePath?: string | null
-  summary: CodexPluginSummary
-  description?: string | null
-  skills?: Array<{
-    name: string
-    description?: string | null
-    shortDescription?: string | null
-    path?: string | null
-    enabled: boolean
-  }>
-  hooks?: Array<{ key: string; eventName?: string }>
-  apps?: Array<{
-    id: string
-    name: string
-    slug?: string | null
-    required?: boolean | null
-    description?: string | null
-  }>
-  appTemplates?: Array<{
-    templateId: string
-    name: string
-    description?: string | null
-    category?: string | null
-    canonicalConnectorId?: string | null
-    logoUrl?: string | null
-    logoUrlDark?: string | null
-    materializedAppIds?: string[]
-    reason?: string | null
-  }>
-  agents?: Array<{
-    name: string
-    path?: string | null
-    description?: string | null
-  }>
-  mcpServers?: string[]
-  connectors?: CodexPluginConnector[]
-}
-
-interface CodexAppInfo {
-  id: string
-  name: string
-  description?: string | null
-  logoUrl?: string | null
-  installUrl?: string | null
-  isAccessible?: boolean
-  isEnabled?: boolean
-  pluginDisplayNames?: string[]
-}
-
-interface CodexSkillMetadata {
-  name: string
-  description: string
-  shortDescription?: string | null
-  short_description?: string | null
-  path: string
-  scope: string
-  enabled: boolean
-  interface?: {
-    displayName?: string | null
-    shortDescription?: string | null
-    short_description?: string | null
-  } | null
-}
-
-interface CodexSkillsListEntry {
-  cwd: string
-  skills: CodexSkillMetadata[]
-  errors?: Array<{ path: string; message: string }>
-}
-
 const SELECTED_MARKETPLACE_STORAGE_KEY = 'wework.plugins.selectedCodexMarketplace'
-/**
- * Durable across app restarts so OpenAI/local tabs can paint before plugin/list (~10s).
- * v2 keeps installed connector/localAuth stubs so composer send preflight can skip
- * plugin/read after a cache hit (v1 stripped all components and forced a cold detail).
- */
-const READ_STATE_LOCAL_STORAGE_KEY = 'wework.plugins.codexReadState.v2'
+/** Durable catalog metadata only; installed membership always reloads from live inventory. */
+const READ_STATE_LOCAL_STORAGE_KEY = 'wework.plugins.codexCatalog.v1'
 /** Same-session fallback for the current durable key. */
-const READ_STATE_SESSION_STORAGE_KEY = 'wework.plugins.codexReadState.v2'
-/** Previous durable keys — read once for migration, then remove. */
-const READ_STATE_LEGACY_STORAGE_KEYS = ['wework.plugins.codexReadState.v1'] as const
+const READ_STATE_SESSION_STORAGE_KEY = 'wework.plugins.codexCatalog.v1'
+/** Previous durable keys contain stale installed membership and are deleted, not migrated. */
+const READ_STATE_LEGACY_STORAGE_KEYS = [
+  'wework.plugins.codexReadState.v2',
+  'wework.plugins.codexReadState.v1',
+] as const
 /** Serve memory/local cache without hitting Codex while fresher than this. */
 const READ_STATE_FRESH_TTL_MS = 60_000
 /** Keep a durable snapshot so cold app launches can paint before plugin/list (~10s). */
@@ -471,7 +369,7 @@ type PersistedReadStateStore = {
 /** Clears the short-lived readState cache. Intended for tests and explicit invalidation. */
 export function clearLocalCodexPluginsReadStateCache(): void {
   cachedState = null
-  cachedStateGeneration = 0
+  cachedStateGeneration = nextReadStateGeneration++
   cachedStateAt = 0
   cachedStateParamsKey = ''
   activeReadStateDeviceId = null
@@ -493,12 +391,14 @@ export function clearLocalCodexPluginsReadStateCache(): void {
 function readStateParamsKey(params: {
   marketplaceId?: string
   mergeAllMarketplaces?: boolean
+  marketplaceKinds?: Array<'local'>
 }): string {
   // Search query is applied in-memory after load; keep it out of the cache key so
   // typing/clearing search reuses the same plugin/list + plugin/installed snapshot.
   return [
     params.marketplaceId?.trim() || '',
     params.mergeAllMarketplaces ? 'all' : 'selected',
+    params.marketplaceKinds ? [...new Set(params.marketplaceKinds)].sort().join(',') : 'all-kinds',
   ].join('|')
 }
 
@@ -516,7 +416,7 @@ function parsePersistedReadStateStore(raw: string | null): PersistedReadStateSto
     ) {
       return null
     }
-    // Accept v1 snapshots written before connector stubs were kept in durable cache.
+    // The current catalog schema still accepts both envelope versions.
     return { version: 2, entries: parsed.entries }
   } catch {
     return null
@@ -561,32 +461,17 @@ function readPersistedReadStateStore(): PersistedReadStateStore {
     return compacted
   }
 
-  // Migrate yesterday's v1 durable peek / session snapshot into v2 once.
+  // Installed membership in the old snapshots may be stale. Drop them and rebuild.
   for (const legacyKey of READ_STATE_LEGACY_STORAGE_KEYS) {
-    const migrated = parsePersistedReadStateStore(window.localStorage.getItem(legacyKey))
-    if (migrated) {
-      writePersistedReadStateStore(migrated)
-      try {
-        window.localStorage.removeItem(legacyKey)
-        window.sessionStorage.removeItem(legacyKey)
-      } catch {
-        // Ignore storage failures; memory cache still works for the session.
-      }
-      return migrated
-    }
-    const migratedSession = parsePersistedReadStateStore(window.sessionStorage.getItem(legacyKey))
-    if (migratedSession) {
-      writePersistedReadStateStore(migratedSession)
-      try {
-        window.sessionStorage.removeItem(legacyKey)
-      } catch {
-        // Ignore storage failures; memory cache still works for the session.
-      }
-      return migratedSession
+    try {
+      window.localStorage.removeItem(legacyKey)
+      window.sessionStorage.removeItem(legacyKey)
+    } catch {
+      // Live reads remain authoritative when storage cleanup is unavailable.
     }
   }
 
-  // One-time migration from the previous same-session snapshot.
+  // Promote the current schema's same-session fallback when durable storage was unavailable.
   const fromSession = parsePersistedReadStateStore(
     window.sessionStorage.getItem(READ_STATE_SESSION_STORAGE_KEY)
   )
@@ -689,32 +574,6 @@ function slimPluginInterfaceForDurableCache(
   }
 }
 
-function slimPluginManifestForDurableCache(
-  manifest: Record<string, unknown> | null | undefined
-): Record<string, unknown> {
-  if (!manifest) return {}
-  const keys = [
-    'name',
-    'id',
-    'marketplaceId',
-    'source',
-    'installPolicy',
-    'authPolicy',
-    'availability',
-    'disabledReason',
-    'eligiblePlanTypes',
-  ] as const
-  return Object.fromEntries(
-    keys.flatMap(key => (manifest[key] === undefined ? [] : [[key, manifest[key]]]))
-  )
-}
-
-function slimConnectorsForDurableCache(
-  plugin: InstalledPlugin
-): InstalledPlugin['spec']['components'] {
-  return slimPluginComponentsForCache(plugin.spec.components)
-}
-
 /**
  * Persist a compact catalog snapshot so cold launches can paint OpenAI/local tabs
  * before plugin/list (~10s). Drop screenshots and keep skill/app/connector names
@@ -725,32 +584,38 @@ function toDurableReadState(state: LocalCodexPluginsState): LocalCodexPluginsSta
     ...state,
     marketplaceItems: state.marketplaceItems.map(item => ({
       ...item,
+      installed: false,
+      installedLocally: false,
+      installedPluginId: null,
+      installedVersion: null,
+      enabled: false,
+      updateAvailable: false,
+      currentDeviceInstallation: null,
       description:
         item.interface?.shortDescription?.trim() ||
         (item.description.length > 240 ? `${item.description.slice(0, 240)}…` : item.description),
       components: slimPluginComponentsForCache(item.components),
       interface: slimPluginInterfaceForDurableCache(item.interface),
-      manifest: slimPluginManifestForDurableCache(item.manifest),
+      manifest: slimPluginManifestForCache(item.manifest),
     })),
-    installedPlugins: state.installedPlugins.map(plugin => ({
-      ...plugin,
-      spec: {
-        ...plugin.spec,
-        description:
-          typeof plugin.spec.description === 'string' && plugin.spec.description.length > 240
-            ? `${plugin.spec.description.slice(0, 240)}…`
-            : plugin.spec.description,
-        components: slimConnectorsForDurableCache(plugin),
-        interface: slimPluginInterfaceForDurableCache(plugin.spec.interface),
-        manifest: slimPluginManifestForDurableCache(plugin.spec.manifest),
-      },
-    })),
+    // Installed membership belongs to the renderer inventory and live plugin/installed.
+    // Persisting it here created a second seven-day source that survived uninstall.
+    installedPlugins: [],
   }
 }
 
-function isOpenAiOfficialMarketplaceItem(item: PluginMarketplaceItem): boolean {
+function isOpenAiOfficialRemoteMarketplaceItem(item: PluginMarketplaceItem): boolean {
   const marketplaceId = item.manifest?.marketplaceId
-  return typeof marketplaceId === 'string' && isOpenAiOfficialMarketplaceId(marketplaceId)
+  return typeof marketplaceId === 'string' && isOpenAiOfficialRemoteMarketplaceId(marketplaceId)
+}
+
+function installedPluginCacheIdentity(plugin: InstalledPlugin): string {
+  const id = installedPluginId(plugin)
+  if (id != null && String(id).trim()) return String(id)
+  return pluginMarketplaceIdentity(
+    String(plugin.spec.source.pluginKey || plugin.metadata.name || ''),
+    installedPluginMarketplaceId(plugin) ?? ''
+  )
 }
 
 /**
@@ -762,30 +627,52 @@ function isOpenAiOfficialMarketplaceItem(item: PluginMarketplaceItem): boolean {
  */
 function retainOpenAiOfficialCatalog(
   previous: LocalCodexPluginsState | null,
-  next: LocalCodexPluginsState
+  next: LocalCodexPluginsState,
+  options?: { retainRemoteInstalled?: boolean }
 ): LocalCodexPluginsState {
-  const previousOfficialMarketplaces = (previous?.marketplaces ?? []).filter(
+  const previousRemoteMarketplaces = (previous?.marketplaces ?? []).filter(
     marketplace =>
-      isOpenAiOfficialMarketplaceId(marketplace.id) ||
-      isOpenAiOfficialMarketplaceId(marketplace.name)
+      isOpenAiOfficialRemoteMarketplaceId(marketplace.id) ||
+      isOpenAiOfficialRemoteMarketplaceId(marketplace.name)
   )
-  const hasCurrentOfficialItems = next.marketplaceItems.some(isOpenAiOfficialMarketplaceItem)
-  if (previousOfficialMarketplaces.length === 0 || hasCurrentOfficialItems) return next
+  const hasCurrentRemoteItems = next.marketplaceItems.some(isOpenAiOfficialRemoteMarketplaceItem)
+  const shouldRetainRemoteCatalog = previousRemoteMarketplaces.length > 0 && !hasCurrentRemoteItems
+  const hasCurrentRemoteInstalled = next.installedPlugins.some(plugin =>
+    isOpenAiOfficialRemoteMarketplaceId(installedPluginMarketplaceId(plugin))
+  )
+  const shouldRetainRemoteInstalled =
+    options?.retainRemoteInstalled === true && !hasCurrentRemoteInstalled
+  if (!shouldRetainRemoteCatalog && !shouldRetainRemoteInstalled) return next
 
   const existingItemIds = new Set(next.marketplaceItems.map(item => String(item.id)))
-  const retainedItems = (previous?.marketplaceItems ?? []).filter(
-    item => isOpenAiOfficialMarketplaceItem(item) && !existingItemIds.has(String(item.id))
-  )
+  const retainedItems = shouldRetainRemoteCatalog
+    ? (previous?.marketplaceItems ?? []).filter(
+        item => isOpenAiOfficialRemoteMarketplaceItem(item) && !existingItemIds.has(String(item.id))
+      )
+    : []
   const existingMarketplaceIds = new Set(next.marketplaces.map(marketplace => marketplace.id))
-  const retainedMarketplaces = previousOfficialMarketplaces.filter(
-    marketplace => !existingMarketplaceIds.has(marketplace.id)
-  )
+  const retainedMarketplaces = shouldRetainRemoteCatalog
+    ? previousRemoteMarketplaces.filter(marketplace => !existingMarketplaceIds.has(marketplace.id))
+    : []
+  const existingInstalledIds = new Set(next.installedPlugins.map(installedPluginCacheIdentity))
+  const retainedInstalled = shouldRetainRemoteInstalled
+    ? (previous?.installedPlugins ?? []).filter(
+        plugin =>
+          isOpenAiOfficialRemoteMarketplaceId(installedPluginMarketplaceId(plugin)) &&
+          !existingInstalledIds.has(installedPluginCacheIdentity(plugin))
+      )
+    : []
   console.warn(
     '[Wework] Codex plugin/list returned an incomplete OpenAI marketplace after resume; retaining cached catalog'
   )
+  const installedPlugins = [...next.installedPlugins, ...retainedInstalled]
   return {
     ...next,
-    marketplaceItems: [...next.marketplaceItems, ...retainedItems],
+    marketplaceItems: applyInstalledPluginsToMarketplaceItems(
+      [...next.marketplaceItems, ...retainedItems],
+      installedPlugins
+    ),
+    installedPlugins,
     marketplaces: [...next.marketplaces, ...retainedMarketplaces],
   }
 }
@@ -819,7 +706,7 @@ function resetInMemoryReadStateForDevice(deviceId: string): void {
   if (activeReadStateDeviceId === deviceId) return
   activeReadStateDeviceId = deviceId
   cachedState = null
-  cachedStateGeneration = 0
+  cachedStateGeneration = nextReadStateGeneration++
   cachedStateAt = 0
   cachedStateParamsKey = ''
   inflightReadState.clear()
@@ -866,6 +753,7 @@ export function peekLocalCodexPluginsReadState(
   params: {
     marketplaceId?: string
     mergeAllMarketplaces?: boolean
+    marketplaceKinds?: Array<'local'>
   } = {}
 ): LocalCodexPluginsState | null {
   const deviceId = getKnownLocalExecutorDeviceId()?.trim() ?? ''
@@ -890,6 +778,7 @@ export function isLocalCodexPluginsReadStateFresh(
   params: {
     marketplaceId?: string
     mergeAllMarketplaces?: boolean
+    marketplaceKinds?: Array<'local'>
   } = {}
 ): boolean {
   const peeked = peekLocalCodexPluginsReadState(params)
@@ -986,11 +875,19 @@ async function codexAppServerRequest<T>(
     return result
   } catch (error) {
     const elapsedMs = Date.now() - startedAt
+    const message = error instanceof Error ? error.message : String(error)
+    const isRemoteCatalog = method === 'plugin/list' && params.marketplaceKinds == null
     console.warn('[Wework] codex.app_server_request failed', {
       method,
       elapsedMs,
       marketplaceKinds: params.marketplaceKinds ?? null,
-      error: error instanceof Error ? error.message : String(error),
+      // Challenge pages can contain large HTML payloads and session parameters.
+      ...(isRemoteCatalog
+        ? {
+            httpStatus: message.match(/\b([45]\d{2})\b/)?.[1] ?? null,
+            errorType: error instanceof Error ? error.name : 'Unknown',
+          }
+        : { error: message }),
     })
     throw error
   }
@@ -1106,11 +1003,6 @@ export function installedPluginMatchesImportedPersonalPlugin(
   )
 }
 
-function isLocalMarketplacePath(path: string | null | undefined): boolean {
-  if (!path) return false
-  return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)
-}
-
 interface EnsurePersonalPluginResult {
   pluginName: string
   marketplacePath: string
@@ -1142,19 +1034,19 @@ async function resolveWeworkPersonalMarketplacePath(
 
 async function uninstallWeworkPersonalPluginLocally(
   pluginName: string,
-  marketplacePath: string
+  marketplacePath?: string
 ): Promise<void> {
-  const commit = await requestLocalExecutor<LocalPluginInstallCommitResult>(
-    'runtime.codex.plugin.uninstall_local',
-    {
-      marketplacePath: codexMarketplaceManifestSource(marketplacePath),
-      pluginName,
+  await withBundledPluginUpdatesPaused(pluginName, async () => {
+    const commit = await requestLocalExecutor<LocalPluginInstallCommitResult>(
+      'runtime.codex.plugin.uninstall_local',
+      { pluginName }
+    )
+    if (!commit.localCommitted) {
+      throw new Error('Plugin did not reach its local uninstall commit')
     }
-  )
-  if (!commit.localCommitted) {
-    throw new Error('Plugin did not reach its local uninstall commit')
-  }
+  })
   clearLocalCodexPluginsReadStateCache()
+  if (!marketplacePath) return
   try {
     await unlinkLocalPluginRelease(marketplacePath, pluginName)
   } catch (error) {
@@ -1185,6 +1077,7 @@ async function ensurePluginInWeworkPersonal(options: {
         marketplacePath: codexMarketplaceManifestSource(ensured.marketplacePath),
         pluginName: ensured.pluginName,
       })
+      resumeBundledPluginUpdates(ensured.pluginName)
     } catch (error) {
       // Migration already landed on disk; install can be retried on the next refresh.
       console.warn('[Wework] Failed to install migrated personal plugin', error)
@@ -1328,20 +1221,6 @@ function rememberSelectedMarketplaceId(id: string) {
   }
 }
 
-function emptyComponents(): InstalledPluginComponents {
-  return {
-    skills: [],
-    commands: [],
-    apps: [],
-    agents: [],
-    mcps: [],
-    hooks: [],
-    lsps: [],
-    monitors: [],
-    bins: [],
-  }
-}
-
 type PersonalMarketplacePluginSummary = {
   name: string
   version?: string | null
@@ -1357,25 +1236,6 @@ type PersonalMarketplaceListResult = {
   marketplaceId: string
   marketplacePath: string
   plugins: PersonalMarketplacePluginSummary[]
-}
-
-type WegentStorePluginSummary = {
-  defaultPrompt?: PluginInterface['defaultPrompt']
-  name: string
-  packageId: string
-  marketplace: string
-  version?: string | null
-  enabled: boolean
-  displayName?: string | null
-  description?: string | null
-  logo?: string | null
-  category?: string | null
-  pluginPath: string
-}
-
-type WegentStoreListResult = {
-  storePath: string
-  plugins: WegentStorePluginSummary[]
 }
 
 function toDiskPersonalMarketplaceItem(
@@ -1429,9 +1289,20 @@ function toDiskPersonalMarketplaceItem(
  * a default marketplace path when the in-memory bundled path is missing.
  */
 export async function listPersonalMarketplacePluginsFromDisk(): Promise<PluginMarketplaceItem[]> {
+  const listed = await readPersonalMarketplacePluginsFromDisk()
+  if (!listed) return []
+  return listed.plugins.map(plugin =>
+    toDiskPersonalMarketplaceItem(
+      plugin,
+      plugin.marketplacePath || listed.marketplacePath || WEWORK_PERSONAL_MARKETPLACE_ID
+    )
+  )
+}
+
+async function readPersonalMarketplacePluginsFromDisk(): Promise<PersonalMarketplaceListResult | null> {
   if (!isElectronRuntime()) {
     console.info('[Wework] personal marketplace disk list skipped', { reason: 'not-electron' })
-    return []
+    return null
   }
   const marketplacePath = getInitializedBundledPluginMarketplace()?.path?.trim() || ''
   const listed = await requestLocalExecutor<PersonalMarketplaceListResult>(
@@ -1441,40 +1312,22 @@ export async function listPersonalMarketplacePluginsFromDisk(): Promise<PluginMa
     console.warn('[Wework] list personal marketplace from disk failed', error)
     return null
   })
-  if (!listed) return []
+  if (!listed || !Array.isArray(listed.plugins)) {
+    console.warn('[Wework] invalid personal marketplace disk list')
+    return null
+  }
   if (!listed.plugins.length) {
     console.info('[Wework] personal marketplace disk list empty', {
       marketplacePath: listed.marketplacePath || marketplacePath || null,
     })
-    return []
+    return listed
   }
   console.info('[Wework] personal marketplace disk list', {
     marketplacePath: listed.marketplacePath || marketplacePath || null,
     count: listed.plugins.length,
     names: listed.plugins.map(plugin => plugin.name),
   })
-  return listed.plugins.map(plugin =>
-    toDiskPersonalMarketplaceItem(
-      plugin,
-      plugin.marketplacePath ||
-        listed.marketplacePath ||
-        marketplacePath ||
-        WEWORK_PERSONAL_MARKETPLACE_ID
-    )
-  )
-}
-
-function pluginDescription(summary: CodexPluginSummary, detail?: CodexPluginDetail | null): string {
-  return (
-    detail?.description?.trim() ||
-    summary.interface?.shortDescription?.trim() ||
-    summary.interface?.longDescription?.trim() ||
-    ''
-  )
-}
-
-function pluginDisplayName(summary: CodexPluginSummary): string {
-  return summary.interface?.displayName?.trim() || summary.name
+  return listed
 }
 
 function catalogItemId(
@@ -1517,290 +1370,11 @@ function isFeaturedMarketplacePlugin(
   })
 }
 
-function localMarketplaceSource(marketplace: CodexPluginMarketplaceEntry): {
-  sourceProvider: 'wegent' | 'codex' | 'user'
-  sourceLabel: string
-  visibility: 'personal' | 'workspace' | 'public'
-} {
-  if (isPersonalMarketplaceId(marketplace.name)) {
-    return {
-      sourceProvider: 'user',
-      sourceLabel: i18n.t('workbench.plugins_source_personal_share'),
-      visibility: 'personal',
-    }
-  }
-  if (isInternalDeviceMarketplaceId(marketplace.name)) {
-    return {
-      sourceProvider: 'wegent',
-      sourceLabel: i18n.t('workbench.plugins_source_wegent_official'),
-      visibility: 'workspace',
-    }
-  }
-  if (isOpenAiOfficialMarketplaceId(marketplace.name)) {
-    return {
-      sourceProvider: 'codex',
-      sourceLabel: i18n.t('workbench.plugins_source_openai_official'),
-      visibility: 'public',
-    }
-  }
-  return {
-    sourceProvider: 'codex',
-    sourceLabel: marketplace.interface?.displayName?.trim() || marketplace.name,
-    visibility: 'public',
-  }
-}
-
-function sourcePayload(
-  marketplace: CodexPluginMarketplaceEntry,
-  plugin: CodexPluginSummary
-): Record<string, unknown> {
-  return {
-    marketplaceName: marketplace.name,
-    marketplacePath: marketplace.path ?? null,
-    pluginName: plugin.name,
-    pluginId: plugin.id,
-    remotePluginId: plugin.remotePluginId ?? null,
-  }
-}
-
-function pluginComponents(detail?: CodexPluginDetail | null): InstalledPluginComponents {
-  const components = emptyComponents()
-  if (!detail) return components
-  components.skills = (detail.skills ?? []).map(skill => ({
-    name: skill.name,
-    description: skill.shortDescription || skill.description || '',
-    path: skill.path || skill.name,
-  }))
-  components.hooks = (detail.hooks ?? []).map(hook => ({
-    name: hook.key,
-    path: hook.key,
-  }))
-  components.mcps = (detail.mcpServers ?? []).map(name => ({
-    name,
-    server: {},
-  }))
-  components.apps = (detail.apps ?? []).map(app => ({
-    name: app.name,
-    path: app.id,
-    description: app.description ?? null,
-  }))
-  components.commands = [
-    ...(detail.appTemplates ?? []).map(template => ({
-      name: template.name,
-      path: template.templateId,
-      description: template.description ?? null,
-      category: template.category ?? null,
-      canonicalConnectorId: template.canonicalConnectorId ?? null,
-      logoUrl: template.logoUrl ?? null,
-      logoUrlDark: template.logoUrlDark ?? null,
-      materializedAppIds: template.materializedAppIds ?? [],
-      unavailableReason: template.reason ?? null,
-    })),
-  ]
-  components.templates = components.commands
-  const declaredConnectors = detail.connectors ?? []
-  const inferredConnectors: CodexPluginConnector[] =
-    declaredConnectors.length === 0 &&
-    detail.summary.authPolicy?.trim().toLowerCase() === 'on_install'
-      ? (detail.apps ?? [])
-          .filter(app => app.required !== false)
-          .map(app => ({
-            slug:
-              app.slug?.trim() ||
-              app.name
-                .trim()
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, '-')
-                .replace(/^-+|-+$/g, '') ||
-              detail.summary.name,
-            authPolicy: 'on_install' as const,
-          }))
-      : []
-  components.connectors = [...declaredConnectors, ...inferredConnectors].map(connector => {
-    const localAuth = connector.localAuth
-    return {
-      slug: connector.slug,
-      displayName: connector.displayName ?? null,
-      authorizationGroup: connector.authorizationGroup ?? null,
-      ...(connector.accountAuth ? { accountAuth: connector.accountAuth } : {}),
-      authPolicy:
-        connector.authPolicy === 'on_install' ||
-        connector.authPolicy === 'on_use' ||
-        connector.authPolicy === 'optional'
-          ? connector.authPolicy
-          : 'optional',
-      description: connector.description ?? null,
-      localAuth:
-        localAuth?.health &&
-        localAuth.start &&
-        (localAuth.kind === 'browser_oauth' || localAuth.poll)
-          ? {
-              ...localAuth,
-              health: localAuth.health,
-              start: localAuth.start,
-              poll: localAuth.poll ?? [],
-            }
-          : null,
-    }
-  })
-  components.agents = (detail.agents ?? []).map(agent => ({
-    name: agent.name,
-    path: agent.path ?? agent.name,
-    description: agent.description ?? null,
-  }))
-  return components
-}
-
 function marketplaceInfo(marketplace: CodexPluginMarketplaceEntry): LocalCodexMarketplace {
   return {
     id: marketplace.name,
     name: marketplace.interface?.displayName?.trim() || marketplace.name,
     path: marketplace.path ?? marketplace.name,
-  }
-}
-
-function toLocalDeviceApp(app: CodexAppInfo): LocalDeviceApp {
-  return {
-    id: app.id,
-    name: app.name,
-    description: app.description ?? null,
-    logoUrl: app.logoUrl ?? null,
-    installUrl: app.installUrl ?? null,
-    isAccessible: app.isAccessible,
-    isEnabled: app.isEnabled,
-    pluginDisplayNames: app.pluginDisplayNames ?? [],
-    source: 'codex-app',
-  }
-}
-
-function toLocalDeviceSkill(skill: CodexSkillMetadata): LocalDeviceSkill {
-  return {
-    name: skill.name,
-    description:
-      skill.interface?.shortDescription ||
-      skill.interface?.short_description ||
-      skill.shortDescription ||
-      skill.short_description ||
-      skill.description ||
-      '',
-    short_description:
-      skill.interface?.shortDescription ||
-      skill.interface?.short_description ||
-      skill.shortDescription ||
-      skill.short_description ||
-      null,
-    path: skill.path,
-    source: 'codex',
-    scope: skill.scope,
-    source_label: null,
-    source_priority: skill.scope === 'system' || skill.scope === 'admin' ? 1 : 0,
-    origin: 'local',
-  }
-}
-
-function safeRelativePluginAssetPath(value: string): string | null {
-  const segments = value.replace(/\\/g, '/').split('/')
-  const safeSegments: string[] = []
-  for (const segment of segments) {
-    if (!segment || segment === '.') continue
-    if (segment === '..') return null
-    safeSegments.push(segment)
-  }
-  return safeSegments.length > 0 ? safeSegments.join('/') : null
-}
-
-function isRelativePluginAssetPath(value: string): boolean {
-  if (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value)) return false
-  return !/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(value)
-}
-
-function localPluginRoot(
-  marketplace: CodexPluginMarketplaceEntry,
-  plugin: CodexPluginSummary,
-  detail?: CodexPluginDetail | null
-): string | null {
-  if (marketplace.path && isLocalMarketplacePath(marketplace.path)) {
-    const sourcePath =
-      plugin.source && typeof plugin.source.path === 'string' ? plugin.source.path.trim() : ''
-    if (sourcePath) {
-      if (isLocalMarketplacePath(sourcePath)) return sourcePath.replace(/[\\/]+$/, '')
-      const relativeSourcePath = safeRelativePluginAssetPath(sourcePath)
-      if (relativeSourcePath) {
-        return `${normalizeMarketplaceSource(marketplace.path).replace(/[\\/]+$/, '')}/${relativeSourcePath}`
-      }
-    }
-  }
-
-  for (const path of (detail?.skills ?? []).map(skill => skill.path)) {
-    if (!path || !isLocalMarketplacePath(path)) continue
-    const normalized = path.replace(/\\/g, '/')
-    const skillsIndex = normalized.lastIndexOf('/skills/')
-    if (skillsIndex > 0) return normalized.slice(0, skillsIndex)
-  }
-  return null
-}
-
-type CodexPluginInterfaceAssets = PluginInterface & {
-  logoUrl?: string | null
-  logoUrlDark?: string | null
-  composerIconUrl?: string | null
-  screenshotUrls?: string[] | null
-  homepageUrl?: string | null
-  homepage?: string | null
-  privacyPolicy?: string | null
-  termsOfService?: string | null
-}
-
-function firstPluginAssetUrl(...candidates: Array<string | null | undefined>): string | null {
-  for (const candidate of candidates) {
-    const value = candidate?.trim()
-    if (value) return value
-  }
-  return null
-}
-
-function normalizePluginInterfaceAssets(interfaceData: PluginInterface): PluginInterface {
-  const raw = interfaceData as CodexPluginInterfaceAssets
-  const screenshots =
-    raw.screenshots && raw.screenshots.length > 0
-      ? raw.screenshots
-      : raw.screenshotUrls && raw.screenshotUrls.length > 0
-        ? raw.screenshotUrls
-        : raw.screenshots
-  return {
-    ...interfaceData,
-    composerIcon: firstPluginAssetUrl(raw.composerIcon, raw.composerIconUrl),
-    logo: firstPluginAssetUrl(raw.logo, raw.logoUrl),
-    logoDark: firstPluginAssetUrl(raw.logoDark, raw.logoUrlDark),
-    websiteUrl: firstPluginAssetUrl(raw.websiteUrl, raw.homepageUrl, raw.homepage),
-    privacyPolicyUrl: firstPluginAssetUrl(raw.privacyPolicyUrl, raw.privacyPolicy),
-    termsOfServiceUrl: firstPluginAssetUrl(raw.termsOfServiceUrl, raw.termsOfService),
-    screenshots,
-  }
-}
-
-function resolvePluginInterfaceAssets(
-  marketplace: CodexPluginMarketplaceEntry,
-  plugin: CodexPluginSummary,
-  detail?: CodexPluginDetail | null
-): PluginInterface | null {
-  const interfaceData = plugin.interface
-  if (!interfaceData) return null
-  const normalized = normalizePluginInterfaceAssets(interfaceData)
-  const root = localPluginRoot(marketplace, plugin, detail)
-  if (!root) return normalized
-  const resolve = (value?: string | null): string | null | undefined => {
-    const source = value?.trim()
-    if (!source || !isRelativePluginAssetPath(source)) return value
-    const relativePath = safeRelativePluginAssetPath(source)
-    return relativePath ? `${root}/${relativePath}` : null
-  }
-  return {
-    ...normalized,
-    composerIcon: resolve(normalized.composerIcon),
-    logo: resolve(normalized.logo),
-    logoDark: resolve(normalized.logoDark),
-    screenshots: normalized.screenshots?.map(screenshot => resolve(screenshot) || screenshot),
   }
 }
 
@@ -1867,84 +1441,13 @@ function toMarketplaceItem(
   }
 }
 
-function installedPluginSummaryIdentity(
-  marketplaceName: string,
-  plugin: CodexPluginSummary
-): string {
-  const pluginKey = String(plugin.name || plugin.id || '')
-    .trim()
-    .toLowerCase()
-  const marketplace = marketplaceName.trim().toLowerCase()
-  return pluginKey && marketplace ? `${pluginKey}@${marketplace}` : ''
-}
-
-function mergeInstalledPluginSummaries(
-  installedMarketplaces: CodexPluginMarketplaceEntry[],
-  availableMarketplaces: CodexPluginMarketplaceEntry[]
-): InstalledPlugin[] {
-  const merged = new Map<string, InstalledPlugin>()
-  const add = (marketplace: CodexPluginMarketplaceEntry, plugin: CodexPluginSummary) => {
-    const normalized: CodexPluginSummary = {
-      ...plugin,
-      id: plugin.id?.trim() || plugin.name,
-      installed: true,
-      // Missing enabled in installed summaries should not hide the plugin from composer.
-      enabled: plugin.enabled !== false,
-    }
-    const identity =
-      installedPluginSummaryIdentity(marketplace.name, normalized) ||
-      `id:${normalized.id || normalized.name}`
-    if (!merged.has(identity)) {
-      merged.set(identity, toInstalledPlugin(marketplace, normalized))
-    }
+/** Read authoritative managed inventory without cached or partial results. */
+export async function readPluginReconciliationInventory(): Promise<InstalledPlugin[]> {
+  const inventory = await requestLocalExecutor<WegentStoreListResult>('executor.plugins.store.list')
+  if (inventory.supportsPluginReconciliation !== true || !Array.isArray(inventory.plugins)) {
+    throw new Error('Update the desktop runtime to check plugin installations')
   }
-
-  for (const marketplace of installedMarketplaces) {
-    for (const plugin of marketplace.plugins) {
-      add(marketplace, plugin)
-    }
-  }
-  for (const marketplace of availableMarketplaces) {
-    for (const plugin of marketplace.plugins) {
-      if (!plugin.installed) continue
-      add(marketplace, plugin)
-    }
-  }
-  return Array.from(merged.values())
-}
-
-function toWegentStoreInstalledPlugin(
-  plugin: WegentStorePluginSummary,
-  storePath: string
-): InstalledPlugin {
-  const marketplace = isWegentCloudMarketplace(plugin.marketplace)
-    ? INTERNAL_DEVICE_MARKETPLACE_ID
-    : plugin.marketplace
-  return toInstalledPlugin(
-    {
-      name: marketplace,
-      path: storePath || plugin.pluginPath,
-      plugins: [],
-    },
-    {
-      id: plugin.packageId,
-      name: plugin.name,
-      installed: true,
-      enabled: plugin.enabled,
-      localVersion: plugin.version ?? undefined,
-      source: {
-        source: 'local',
-        path: plugin.pluginPath,
-      },
-      interface: {
-        defaultPrompt: plugin.defaultPrompt,
-        displayName: plugin.displayName?.trim() || plugin.name,
-        shortDescription: plugin.description ?? null,
-        logo: plugin.logo ?? null,
-        category: plugin.category ?? null,
-      },
-    }
-  )
+  return inventory.plugins.map(plugin => toWegentStoreInstalledPlugin(plugin, inventory.storePath))
 }
 
 /**
@@ -1956,7 +1459,7 @@ export async function listWegentStorePluginsFromDisk(
 ): Promise<InstalledPlugin[]> {
   if (!isElectronRuntime()) return []
   const pending =
-    inflightWegentStoreList ??
+    (requireComplete ? null : inflightWegentStoreList) ??
     requestLocalExecutor<WegentStoreListResult>('executor.plugins.store.list')
       .then(listed => {
         if (!listed || !Array.isArray(listed.plugins))
@@ -1989,66 +1492,54 @@ export async function listWegentStorePluginsFromDisk(
   }
 }
 
-function toInstalledPlugin(
-  marketplace: CodexPluginMarketplaceEntry,
-  plugin: CodexPluginSummary,
-  detail?: CodexPluginDetail | null
-): InstalledPlugin {
-  const components = pluginComponents(detail)
-  const resolvedInterface = resolvePluginInterfaceAssets(marketplace, plugin, detail)
-  const isCreated = isPersonalMarketplaceId(marketplace.name)
-  const source = localMarketplaceSource(marketplace)
-  const skillStates = Object.fromEntries(
-    (detail?.skills ?? []).map(skill => [`skill:${skill.name}`, skill.enabled])
+/** Reads installed local packages without starting either Codex online catalog. */
+export async function listLocalInstalledPluginsFromDisk(): Promise<InstalledPlugin[]> {
+  if (!isElectronRuntime()) return []
+  const [personal, storePlugins, config] = await Promise.all([
+    readPersonalMarketplacePluginsFromDisk(),
+    listWegentStorePluginsFromDisk(true),
+    requestLocalExecutor<LocalCodexLocalConfig>('executor.codex_home.config.read'),
+  ])
+  const enabledKeys = new Set(config.enabledPluginKeys ?? [])
+  const marketplacePath = personal?.marketplacePath || WEWORK_PERSONAL_MARKETPLACE_ID
+  const personalInstalled = (personal?.plugins ?? [])
+    .filter(
+      plugin =>
+        enabledKeys.has(`${plugin.name}@${WEWORK_PERSONAL_MARKETPLACE_ID}`) ||
+        enabledKeys.has(`${plugin.name}@${CODEX_PERSONAL_MARKETPLACE_ID}`)
+    )
+    .map(plugin =>
+      toInstalledPlugin(
+        {
+          name: WEWORK_PERSONAL_MARKETPLACE_ID,
+          path: plugin.marketplacePath || marketplacePath,
+          interface: { displayName: WEWORK_PERSONAL_MARKETPLACE_ID },
+          plugins: [],
+        },
+        {
+          name: plugin.name,
+          id: `${plugin.name}@${WEWORK_PERSONAL_MARKETPLACE_ID}`,
+          source: { source: 'local', path: plugin.pluginPath },
+          installed: true,
+          enabled: true,
+          interface: {
+            displayName: plugin.displayName ?? plugin.name,
+            shortDescription: plugin.description ?? '',
+            logo: plugin.logo ?? null,
+            category: plugin.category ?? null,
+          },
+        }
+      )
+    )
+  const cloudLinks = personal?.marketplacePath
+    ? await readLocalPluginCloudLinks(personal.marketplacePath).catch(
+        () => [] as LocalPluginCloudLink[]
+      )
+    : []
+  return mergeLocalInstalledWithStorePackages(
+    applyPluginCloudLinks(personalInstalled, cloudLinks),
+    storePlugins
   )
-  const pluginId = plugin.id?.trim() || plugin.name
-  return {
-    apiVersion: 'agent.wecode.io/v1',
-    kind: 'InstalledPlugin',
-    metadata: {
-      name: plugin.name,
-      namespace: marketplace.name,
-      labels: { id: pluginId },
-    },
-    spec: {
-      source: {
-        type: isCreated ? 'local' : 'marketplace',
-        providerKey: marketplace.name,
-        pluginKey: plugin.name,
-        catalogItemId: plugin.remotePluginId ?? pluginId,
-        marketplace: marketplace.name,
-      },
-      origin: isCreated ? 'created' : 'market',
-      sourceProvider: source.sourceProvider,
-      sourceLabel: source.sourceLabel,
-      visibility: source.visibility,
-      displayName: pluginDisplayName(plugin),
-      description: pluginDescription(plugin, detail),
-      version: plugin.localVersion ?? null,
-      author: resolvedInterface?.developerName ?? null,
-      installState: plugin.installed ? 'installed' : 'not_installed',
-      enabled: plugin.enabled !== false,
-      componentStates: skillStates,
-      manifest: {
-        name: plugin.name,
-        id: pluginId,
-        source: plugin.source ?? null,
-        installPolicy: plugin.installPolicy ?? null,
-        authPolicy: plugin.authPolicy ?? null,
-        availability: plugin.availability ?? null,
-        disabledReason: plugin.disabledReason ?? null,
-        eligiblePlanTypes: plugin.eligiblePlanTypes ?? null,
-      },
-      components,
-      interface: resolvedInterface,
-      packageRef: null,
-      sourcePayload: {
-        ...sourcePayload(marketplace, plugin),
-        localId: isCreated ? pluginId : null,
-      },
-    },
-    status: { state: plugin.enabled !== false ? 'enabled' : 'disabled' },
-  }
 }
 
 function filteredMarketplaces(
@@ -2330,6 +1821,8 @@ export function applyInstalledPluginsToMarketplaceItems(
   installedPlugins: InstalledPlugin[]
 ): PluginMarketplaceItem[] {
   const installedByIdentity = new Map<string, InstalledPlugin>()
+  const installedByCloudId = new Map<string, InstalledPlugin>()
+  const installedByAccountId = new Map<string, InstalledPlugin>()
   for (const plugin of installedPlugins) {
     const marketplace =
       plugin.spec.source.marketplace ||
@@ -2343,10 +1836,19 @@ export function applyInstalledPluginsToMarketplaceItems(
       marketplaceName
     )
     if (identity) installedByIdentity.set(identity, plugin)
+    const cloudId = plugin.spec.pluginId ?? plugin.spec.sourcePayload?.cloudPluginId
+    if (cloudId != null) installedByCloudId.set(String(cloudId), plugin)
+    const accountId = plugin.spec.sourcePayload?.cloudInstalledPluginId
+    if (accountId != null) installedByAccountId.set(String(accountId), plugin)
   }
 
   return items.map(item => {
-    const installed = installedByIdentity.get(marketplaceItemInstallIdentity(item))
+    const cloudItem = typeof item.id === 'number' && item.latestReleaseId != null
+    const installed =
+      (cloudItem
+        ? (installedByCloudId.get(String(item.id)) ??
+          installedByAccountId.get(String(item.installedPluginId)))
+        : undefined) ?? installedByIdentity.get(marketplaceItemInstallIdentity(item))
     if (!installed) {
       const marketplaceId =
         typeof item.manifest?.marketplaceId === 'string' ? item.manifest.marketplaceId : ''
@@ -2388,7 +1890,9 @@ export function applyInstalledPluginsToMarketplaceItems(
       ...item,
       installed: true,
       installedPluginId:
-        typeof id === 'string' || typeof id === 'number' ? id : item.installedPluginId,
+        item.installedPluginId ??
+        (installed.spec.sourcePayload?.cloudInstalledPluginId as string | number | undefined) ??
+        (typeof id === 'string' || typeof id === 'number' ? id : null),
       installedLocally: item.installedLocally || installedLocally,
       installedVersion: installedVersion || item.installedVersion || null,
       enabled: installed.spec.enabled,
@@ -2403,6 +1907,7 @@ async function readState(
     query?: string
     marketplaceId?: string
     mergeAllMarketplaces?: boolean
+    marketplaceKinds?: Array<'local'>
     refresh?: boolean
     skipPersonalReconcile?: boolean
   } = {}
@@ -2464,6 +1969,7 @@ async function loadReadStateSnapshot(
   params: {
     marketplaceId?: string
     mergeAllMarketplaces?: boolean
+    marketplaceKinds?: Array<'local'>
     refresh?: boolean
     skipPersonalReconcile?: boolean
   },
@@ -2486,6 +1992,7 @@ async function loadReadStateSnapshot(
     featuredPluginIds?: string[]
   }>('plugin/list', {
     cwds: null,
+    ...(params.marketplaceKinds ? { marketplaceKinds: params.marketplaceKinds } : {}),
   })
   const availableMarketplaces = withInitializedBundledMarketplace(availableResponse.marketplaces)
   const featuredIds = featuredPluginIdSet(availableResponse.featuredPluginIds)
@@ -2543,7 +2050,10 @@ async function loadReadStateSnapshot(
     cachedStateParamsKey === paramsKey && readStateMatchesDevice(cachedState, loadedState.deviceId)
       ? cachedState
       : null,
-    loadedState
+    loadedState,
+    {
+      retainRemoteInstalled: params.marketplaceKinds?.includes('local') === true,
+    }
   )
   if (
     generation < cachedStateGeneration &&
@@ -2557,6 +2067,7 @@ async function loadReadStateSnapshot(
     rememberReadStateSnapshot(paramsKey, state, generation)
     rememberSelectedMarketplaceId(selectedId)
   }
+  if (generation < cachedStateGeneration) return state
   if (!params.skipPersonalReconcile) {
     const migrated = await reconcileCodexPersonalPlugins(state)
     if (migrated) {
@@ -2603,19 +2114,6 @@ function pluginNameFromInstalledPlugin(plugin: InstalledPlugin): string {
   }
   if (plugin.spec.source.pluginKey.trim()) return plugin.spec.source.pluginKey.trim()
   return typeof plugin.metadata.name === 'string' ? plugin.metadata.name.trim() : ''
-}
-
-function marketplaceMetaForPluginRead(marketplaceId: string): LocalCodexMarketplace {
-  const peeked =
-    cachedState ??
-    peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true }) ??
-    peekLocalCodexPluginsReadState()
-  const existing = peeked?.marketplaces.find(entry => entry.id === marketplaceId)
-  return {
-    id: marketplaceId,
-    name: existing?.name?.trim() || marketplaceId,
-    path: existing?.path?.trim() || marketplaceId,
-  }
 }
 
 function rememberInstalledPluginDetail(detailed: InstalledPlugin): void {
@@ -2719,6 +2217,11 @@ async function readDetailForInstalledPlugin(plugin: InstalledPlugin): Promise<In
     },
     detail
   )
+  // Detail projection must retain membership ownership and cloud links.
+  detailed.spec.sourcePayload = {
+    ...payload,
+    ...detailed.spec.sourcePayload,
+  }
   // Write connector/localAuth stubs back into the durable peek so the next send
   // can skip plugin/read (v1 durable cache always emptied components).
   rememberInstalledPluginDetail(detailed)
@@ -2774,6 +2277,8 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       if (!isElectronRuntime()) {
         throw new Error('External content import requires the Wework desktop app')
       }
+      await ensureLocalExecutorStarted()
+      await ensureBundledPluginMarketplaceRegistered()
       const imported = await requestLocalExecutor<ExternalContentImportResult>(
         'executor.codex_home.import_external_content',
         { source }
@@ -2922,15 +2427,37 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       if (!isElectronRuntime()) {
         throw new Error('Deleting a personal plugin requires the Wework desktop app')
       }
-      const marketplacePath =
+      const managedMarketplacePath = await resolveWeworkPersonalMarketplacePath().catch(() => null)
+      const sourcePath =
         sourceMarketplacePath && isLocalMarketplacePath(sourceMarketplacePath)
           ? sourceMarketplacePath.trim()
-          : await resolveWeworkPersonalMarketplacePath()
+          : managedMarketplacePath
+      if (!sourcePath) {
+        throw new Error(`The ${WEWORK_PERSONAL_MARKETPLACE_ID} marketplace is unavailable`)
+      }
       try {
-        await requestLocalExecutor('executor.plugins.personal.delete', {
-          marketplacePath,
-          pluginName,
-        })
+        if (managedMarketplacePath) {
+          const commit = await requestLocalExecutor<LocalPluginInstallCommitResult>(
+            'runtime.codex.plugin.uninstall_local',
+            {
+              marketplacePath: codexMarketplaceManifestSource(managedMarketplacePath),
+              pluginName,
+            }
+          )
+          if (!commit.localCommitted) {
+            throw new Error('Plugin did not reach its local uninstall commit')
+          }
+        }
+        const marketplacePaths = new Map<string, string>()
+        for (const path of [sourcePath, managedMarketplacePath]) {
+          if (path) marketplacePaths.set(normalizeMarketplaceSource(path), path)
+        }
+        for (const marketplacePath of marketplacePaths.values()) {
+          await requestLocalExecutor('executor.plugins.personal.delete', {
+            marketplacePath,
+            pluginName,
+          })
+        }
       } catch (error) {
         throw new Error(getErrorMessage(error, 'Failed to delete personal plugin'), {
           cause: error,
@@ -3019,58 +2546,67 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       )
     },
     async importPluginPackage(preview, overwrite) {
-      if (!isElectronRuntime()) {
-        throw new Error('Importing a plugin package requires the Wework desktop app')
-      }
-      if (!preview.valid || !preview.name) {
-        throw new Error('The selected plugin package did not pass validation')
-      }
-      const marketplacePath = await resolveWeworkPersonalMarketplacePath()
-      const imported = await requestLocalExecutor<LocalPluginPackageImportResult>(
-        'executor.plugins.import_package',
-        {
-          archivePath: preview.archivePath,
-          marketplacePath,
-          expectedSha256: preview.sha256,
-          overwrite,
-        }
-      )
-      clearLocalCodexPluginsReadStateCache()
+      const operation = beginOperation('plugin.zip_import')
       try {
-        const commit = await requestLocalExecutor<LocalPluginInstallCommitResult>(
-          'runtime.codex.plugin.install_local_first',
+        if (!isElectronRuntime()) {
+          throw new Error('Importing a plugin package requires the Wework desktop app')
+        }
+        if (!preview.valid || !preview.name) {
+          throw new Error('The selected plugin package did not pass validation')
+        }
+        const marketplacePath = await resolveWeworkPersonalMarketplacePath()
+        const imported = await requestLocalExecutor<LocalPluginPackageImportResult>(
+          'executor.plugins.import_package',
           {
-            marketplacePath: codexMarketplaceManifestSource(marketplacePath),
-            pluginName: imported.pluginName,
+            archivePath: preview.archivePath,
+            marketplacePath,
+            expectedSha256: preview.sha256,
+            overwrite,
           }
         )
-        if (!commit.localCommitted) {
-          throw new Error('Plugin package did not reach its local installation commit')
-        }
-        await requestLocalExecutor('executor.plugins.import_package.finalize', {
-          marketplacePath,
-          rollbackId: imported.rollbackId,
-        }).catch(error => {
-          console.warn('[Wework] failed to clear plugin import backup', error)
-        })
-        return {
-          pluginName: imported.pluginName,
-          displayName: imported.displayName,
-          version: imported.version,
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        const commitMayStillBeRunning =
-          /local_plugin_commit_timeout/i.test(message) ||
-          /runtime\.codex\.plugin\.install_local_first timed out/i.test(message)
-        if (!commitMayStillBeRunning) {
-          await requestLocalExecutor('executor.plugins.import_package.rollback', {
+        clearLocalCodexPluginsReadStateCache()
+        try {
+          const commit = await requestLocalExecutor<LocalPluginInstallCommitResult>(
+            'runtime.codex.plugin.install_local_first',
+            {
+              marketplacePath: codexMarketplaceManifestSource(marketplacePath),
+              pluginName: imported.pluginName,
+            }
+          )
+          if (!commit.localCommitted) {
+            throw new Error('Plugin package did not reach its local installation commit')
+          }
+          resumeBundledPluginUpdates(imported.pluginName)
+          await requestLocalExecutor('executor.plugins.import_package.finalize', {
             marketplacePath,
             rollbackId: imported.rollbackId,
-          }).catch(() => undefined)
+          }).catch(error => {
+            console.warn('[Wework] failed to clear plugin import backup', error)
+          })
+          operation.succeed()
+          return {
+            pluginName: imported.pluginName,
+            displayName: imported.displayName,
+            version: imported.version,
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          const commitMayStillBeRunning =
+            /local_plugin_commit_timeout/i.test(message) ||
+            /runtime\.codex\.plugin\.install_local_first timed out/i.test(message)
+          if (!commitMayStillBeRunning) {
+            await requestLocalExecutor('executor.plugins.import_package.rollback', {
+              marketplacePath,
+              rollbackId: imported.rollbackId,
+            }).catch(() => undefined)
+          }
+          clearLocalCodexPluginsReadStateCache()
+          operation.fail(commitMayStillBeRunning ? 'confirm' : 'request')
+          throw new Error(`Plugin package installation failed: ${message}`, { cause: error })
         }
-        clearLocalCodexPluginsReadStateCache()
-        throw new Error(`Plugin package installation failed: ${message}`, { cause: error })
+      } catch (error) {
+        operation.fail('request')
+        throw error
       }
     },
     savePluginExample(destinationPath) {
@@ -3084,21 +2620,51 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
         query: params.q,
         marketplaceId: params.marketplaceId,
         mergeAllMarketplaces: params.mergeAllMarketplaces,
+        marketplaceKinds: params.marketplaceKinds,
         refresh: params.refresh,
       })
     },
-    async readMarketplacePluginDetail(marketplaceId, pluginName) {
+    async readRemoteCatalog(options = {}) {
+      if (!isDesktopRuntime()) return { items: [], deviceId: '' }
+      const status = await ensureLocalExecutorStarted()
+      // Remote discovery does not own membership or local marketplace reconciliation.
+      // The runtime has no "remote" marketplace kind. Omitting the filter includes
+      // its default remote catalog; keep only the official remote rows below.
+      const response = await codexAppServerRequest<{
+        marketplaces: CodexPluginMarketplaceEntry[]
+        featuredPluginIds?: string[]
+      }>('plugin/list', { cwds: null, forceRefetch: options.forceRefetch === true })
+      if (!Array.isArray(response?.marketplaces)) throw new Error('Invalid remote plugin catalog')
+      const featuredIds = featuredPluginIdSet(response.featuredPluginIds)
+      return {
+        deviceId: status.deviceId?.trim() ?? '',
+        items: response.marketplaces
+          .filter(marketplace => isOpenAiOfficialRemoteMarketplaceId(marketplace.name))
+          .flatMap(marketplace =>
+            marketplace.plugins.map(plugin =>
+              toMarketplaceItem(marketplace, plugin, null, featuredIds)
+            )
+          ),
+      }
+    },
+    async readMarketplacePluginDetail(marketplace, pluginName) {
       if (!isDesktopRuntime()) {
         throw new Error('Reading local plugin detail requires the Wework desktop app')
       }
-      const normalizedMarketplaceId = marketplaceId.trim()
+      const normalizedMarketplaceId = marketplace.id.trim()
       const normalizedPluginName = pluginName.trim()
       if (!normalizedMarketplaceId || !normalizedPluginName) {
         throw new Error('Marketplace id and plugin name are required')
       }
-      // Never wait on plugin/list here. OpenAI catalog paint skips GitHub reconcile;
-      // detail skills/apps come from plugin/read against the known marketplace id.
-      const marketplaceMeta = marketplaceMetaForPluginRead(normalizedMarketplaceId)
+      // The caller owns the inventory source. Never infer local/remote routing
+      // from a separate catalog snapshot or wait on plugin/list here.
+      const marketplaceMeta = { ...marketplace, id: normalizedMarketplaceId }
+      if (
+        !isLocalMarketplacePath(marketplace.path) &&
+        !isOpenAiOfficialRemoteMarketplaceId(normalizedMarketplaceId)
+      ) {
+        throw new Error('Local plugin marketplace path is unavailable')
+      }
       const detail = await readPluginDetail(marketplaceMeta, normalizedPluginName)
       const detailed = toInstalledPlugin(
         {
@@ -3129,17 +2695,35 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
           return { items: peeked.installedPlugins, deviceId: peeked.deviceId }
         }
       }
+      const generation = nextReadStateGeneration++
       const loaded = await loadInstalledPluginsOnly({
-        shareInflight: options?.shareInflight,
+        shareInflight: options?.requireComplete ? false : options?.shareInflight,
         requireComplete: options?.requireComplete,
       })
       const installedPlugins = loaded.installedPlugins
-      if (cachedState) {
+      if (cachedState && generation >= cachedStateGeneration) {
+        // An offline/unreachable OpenAI marketplace vanishes from plugin/installed
+        // entirely. Do not clobber its cached installs with a bundled-only
+        // membership response; an explicit unrestricted refresh reconciles.
+        const hasLiveRemoteInstalled = installedPlugins.some(plugin =>
+          isOpenAiOfficialRemoteMarketplaceId(installedPluginMarketplaceId(plugin))
+        )
+        const retainedRemoteInstalled = hasLiveRemoteInstalled
+          ? []
+          : cachedState.installedPlugins.filter(
+              plugin =>
+                isOpenAiOfficialRemoteMarketplaceId(installedPluginMarketplaceId(plugin)) &&
+                !installedPlugins.some(
+                  candidate =>
+                    installedPluginCacheIdentity(candidate) === installedPluginCacheIdentity(plugin)
+                )
+            )
         cachedState = {
           ...cachedState,
-          installedPlugins,
+          installedPlugins: [...installedPlugins, ...retainedRemoteInstalled],
           deviceId: loaded.deviceId || cachedState.deviceId,
         }
+        cachedStateGeneration = generation
         cachedStateAt = Date.now()
         // Keep the update in memory only. Persisting would write a membership-only
         // snapshot into the 7-day durable cache and can clobber a fuller readState.
@@ -3148,39 +2732,17 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
     },
     async listSkills(params = {}) {
       if (!isDesktopRuntime()) return []
-      const response = await codexAppServerRequest<{ data: CodexSkillsListEntry[] }>(
-        'skills/list',
-        {
+      const response = catalogRecord(
+        await codexAppServerRequest('skills/list', {
           cwds: params.cwds ?? [],
           forceReload: params.forceReload ?? false,
-        }
+        })
       )
-      return response.data.flatMap(entry =>
-        entry.skills.filter(skill => skill.enabled !== false).map(toLocalDeviceSkill)
-      )
+      return decodeCodexComposerSkills(response.data)
     },
     async listApps(params = {}) {
       if (!isDesktopRuntime()) return []
-      const apps: LocalDeviceApp[] = []
-      let cursor: string | null = null
-      do {
-        const response: {
-          data: CodexAppInfo[]
-          nextCursor: string | null
-        } = await codexAppServerRequest<{
-          data: CodexAppInfo[]
-          nextCursor: string | null
-        }>('app/list', {
-          cursor,
-          limit: 100,
-          forceRefetch: params.forceRefetch ?? false,
-        })
-        apps.push(...response.data.map(toLocalDeviceApp))
-        cursor = response.nextCursor
-      } while (cursor)
-      return apps.filter(
-        app => app.isEnabled !== false && (params.includeInaccessible || app.isAccessible !== false)
-      )
+      return listCodexComposerApps(codexAppServerRequest, params)
     },
     async listAvailablePlugins(params = {}) {
       const state = await readState({
@@ -3218,6 +2780,17 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
         installed = findInstalled(loaded.installedPlugins) ?? null
       }
       if (!installed) throw new Error('Codex plugin is not installed')
+      if (installedPluginMarketplaceId(installed) === WEWORK_PERSONAL_MARKETPLACE_ID) {
+        const marketplace =
+          getInitializedBundledPluginMarketplace() ?? (await initializeBundledPluginMarketplace())
+        const name = installed.spec.source.pluginKey
+        if (marketplace.defaultPluginNames?.includes(name)) {
+          await ensureBundledPluginInstalled(name)
+          clearLocalCodexPluginsReadStateCache()
+          installed = findInstalled((await loadInstalledPluginsOnly()).installedPlugins) ?? null
+          if (!installed) throw new Error('Updated bundled plugin was not returned by app-server')
+        }
+      }
       return readDetailForInstalledPlugin(installed)
     },
     async deleteMarketplace(id) {
@@ -3254,37 +2827,39 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       clearLocalCodexPluginsReadStateCache()
       return readState({ marketplaceId: response.marketplaceName, refresh: true })
     },
-    async installAvailablePlugin(pluginId, marketplaceId) {
-      const currentState = await readState({ mergeAllMarketplaces: true })
-      const requestedMarketplaceId = marketplaceId?.trim()
-      const item = currentState.marketplaceItems.find(
-        item =>
-          String(item.id) === String(pluginId) &&
-          (!requestedMarketplaceId || item.manifest?.marketplaceId === requestedMarketplaceId)
-      )
-      if (!item) throw new Error('Codex plugin not found in current marketplace')
+    async installAvailablePlugin(item) {
+      // Install the selected shared-catalog entry. A scoped readState cache may
+      // omit remote rows even though remote discovery already painted this item.
+      const pluginId = item.id
       const itemMarketplaceId =
         typeof item.manifest?.marketplaceId === 'string' ? item.manifest.marketplaceId.trim() : ''
-      const resolvedMarketplaceId = requestedMarketplaceId || itemMarketplaceId
-      if (!resolvedMarketplaceId) throw new Error('Codex plugin marketplace is missing')
-      const marketplace = currentState.marketplaces.find(
-        marketplace => marketplace.id === resolvedMarketplaceId
-      )
-      if (!marketplace) throw new Error('Codex plugin marketplace not found')
+      if (!itemMarketplaceId) throw new Error('Codex plugin marketplace is missing')
+      if (!item.name.trim()) throw new Error('Codex plugin name is missing')
+      const marketplace: LocalCodexMarketplace = {
+        id: itemMarketplaceId,
+        name: itemMarketplaceId,
+        path:
+          (typeof item.manifest?.marketplacePath === 'string' &&
+            item.manifest.marketplacePath.trim()) ||
+          itemMarketplaceId,
+      }
       const localMarketplace = isLocalMarketplacePath(marketplace.path)
       const installNames = localMarketplace
         ? [pluginInstallName(item, true)]
         : await resolveRemoteInstallPluginNames(marketplace, item)
       let installError: unknown = null
+      let installResult: unknown
+      let acceptedPluginName = ''
       for (let index = 0; index < installNames.length; index += 1) {
         const pluginName = installNames[index]
         try {
-          await codexAppServerRequest('plugin/install', {
+          installResult = await codexAppServerRequest('plugin/install', {
             marketplacePath: localMarketplace ? marketplace.path : null,
             remoteMarketplaceName: localMarketplace ? null : marketplace.id,
             pluginName,
           })
           installError = null
+          acceptedPluginName = pluginName
           break
         } catch (error) {
           installError = error
@@ -3296,11 +2871,23 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
         }
       }
       if (installError) throw installError
+      if (marketplace.id === WEWORK_PERSONAL_MARKETPLACE_ID) {
+        resumeBundledPluginUpdates(acceptedPluginName)
+      }
       clearLocalCodexPluginsReadStateCache()
-      const state = await readState({
-        marketplaceId: resolvedMarketplaceId,
-        refresh: true,
-      })
+      if (!localMarketplace) {
+        return remotePluginInstallation(
+          {
+            ...item,
+            remotePluginId: isCodexRemoteInstallPluginName(acceptedPluginName, item.name)
+              ? acceptedPluginName
+              : item.remotePluginId,
+          },
+          installResult
+        )
+      }
+      // Local package installation still verifies its on-device membership.
+      const state = await loadInstalledPluginsOnly({ shareInflight: false, requireComplete: true })
       const installed = state.installedPlugins.find(plugin => {
         if (String(installedPluginId(plugin)) === String(pluginId)) return true
         const marketplaceName =
@@ -3372,7 +2959,12 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       if (requestedId.endsWith(localPersonalSuffix)) {
         const pluginName = requestedId.slice(0, -localPersonalSuffix.length)
         if (pluginName) {
-          const marketplacePath = await resolveWeworkPersonalMarketplacePath()
+          const marketplacePath =
+            getInitializedBundledPluginMarketplace()?.path ||
+            cachedState?.marketplaces.find(
+              marketplace => marketplace.id === WEWORK_PERSONAL_MARKETPLACE_ID
+            )?.path ||
+            undefined
           await uninstallWeworkPersonalPluginLocally(pluginName, marketplacePath)
           return
         }
@@ -3520,33 +3112,22 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
           }
         }
       }
-      const after = await readState({ mergeAllMarketplaces: true, refresh: true })
-      const stillInstalled =
-        after.installedPlugins.some(plugin => {
-          if (plugin.spec.installState !== 'installed') return false
-          const marketplace =
-            plugin.spec.source.marketplace ||
-            plugin.spec.source.providerKey ||
-            (typeof plugin.spec.sourcePayload?.marketplaceName === 'string'
-              ? plugin.spec.sourcePayload.marketplaceName
-              : plugin.metadata.namespace)
-          return (
-            plugin.spec.source.pluginKey === pluginName &&
-            (!marketplaceName ||
-              pluginMarketplaceIdentity(pluginName, String(marketplace || '')) ===
-                pluginMarketplaceIdentity(pluginName, marketplaceName))
-          )
-        }) ||
-        after.marketplaceItems.some(
-          item =>
-            item.installed &&
-            item.name === pluginName &&
-            (!marketplaceName ||
-              pluginMarketplaceIdentity(
-                item.name,
-                typeof item.manifest?.marketplaceId === 'string' ? item.manifest.marketplaceId : ''
-              ) === pluginMarketplaceIdentity(pluginName, marketplaceName))
+      const after = await loadInstalledPluginsOnly({ requireComplete: true })
+      const stillInstalled = after.installedPlugins.some(plugin => {
+        if (plugin.spec.installState !== 'installed') return false
+        const marketplace =
+          plugin.spec.source.marketplace ||
+          plugin.spec.source.providerKey ||
+          (typeof plugin.spec.sourcePayload?.marketplaceName === 'string'
+            ? plugin.spec.sourcePayload.marketplaceName
+            : plugin.metadata.namespace)
+        return (
+          plugin.spec.source.pluginKey === pluginName &&
+          (!marketplaceName ||
+            pluginMarketplaceIdentity(pluginName, String(marketplace || '')) ===
+              pluginMarketplaceIdentity(pluginName, marketplaceName))
         )
+      })
       if (stillInstalled) {
         throw new Error(
           `Plugin "${pluginName}" is still installed after uninstall; tried ids: ${pluginIds.join(', ')}`
@@ -3554,4 +3135,27 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       }
     },
   }
+}
+
+function localMarketplaceSource(marketplace: CodexPluginMarketplaceEntry) {
+  return sharedLocalMarketplaceSource(marketplace, key => i18n.t(key))
+}
+function toInstalledPlugin(
+  marketplace: CodexPluginMarketplaceEntry,
+  plugin: CodexPluginSummary,
+  detail?: CodexPluginDetail | null
+): InstalledPlugin {
+  return sharedToInstalledPlugin(marketplace, plugin, detail, key => i18n.t(key))
+}
+function mergeInstalledPluginSummaries(
+  installed: CodexPluginMarketplaceEntry[],
+  available: CodexPluginMarketplaceEntry[]
+): InstalledPlugin[] {
+  return sharedMergeInstalledPluginSummaries(installed, available, key => i18n.t(key))
+}
+function toWegentStoreInstalledPlugin(
+  plugin: WegentStorePluginSummary,
+  storePath: string
+): InstalledPlugin {
+  return sharedToWegentStoreInstalledPlugin(plugin, storePath, key => i18n.t(key))
 }

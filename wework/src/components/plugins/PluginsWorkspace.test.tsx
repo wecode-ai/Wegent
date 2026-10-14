@@ -15,12 +15,16 @@ import {
 } from '@/features/cloud-connection/localExecutorCloudConnectionStatus'
 import {
   clearPluginMarketplaceCache,
+  pluginMarketplaceCacheKey,
+  getPluginMarketplaceCache,
   setPluginMarketplaceCache,
 } from '@/features/plugins/pluginMarketplaceCache'
 import { resetLocalExecutorStateForTests } from '@/desktop/localExecutor'
 import type { PluginMarketplaceItem, PluginPublicationRequestItem } from '@/types/api'
 import '@/i18n'
 import { PluginsWorkspace } from './PluginsWorkspace'
+import * as refreshReconciliation from '@/features/plugins/pluginRefreshReconciliation'
+import { CodexAuthorizationTimeoutError } from '@/features/plugins/codexConnectorAuthorization'
 
 const telemetryMocks = vi.hoisted(() => ({
   track: vi.fn(),
@@ -57,7 +61,7 @@ vi.mock('@/api/dsh/desktopHost', () => ({
   invokeDesktopHost: desktopHostMock,
 }))
 
-vi.mock('@/telemetry/client', () => telemetryMocks)
+vi.mock('@/telemetry/businessEvents', () => ({ trackPluginEvent: telemetryMocks.track }))
 vi.mock('@/api/cloud/connectorApps', () => ({
   authorizeWegentConnector: vi.fn(),
   listWegentConnectorApps: vi.fn(),
@@ -82,6 +86,10 @@ type CodexPluginMock = {
   availability?: string
   disabledReason?: string | null
   installPolicy?: string
+  connectors?: Array<{
+    slug: string
+    authPolicy: 'on_use'
+  }>
 }
 
 const defaultCodexPlugin: CodexPluginMock = {
@@ -177,6 +185,7 @@ function codexPluginDetail(marketplaceName: string, plugin: CodexPluginMock) {
     ],
     appTemplates: [],
     mcpServers: [],
+    connectors: plugin.connectors ?? [],
   }
 }
 
@@ -213,6 +222,7 @@ function mockCodexAppServerInvoke(
     wegentStorePlugins?: Array<{
       name: string
       packageId: string
+      installedPluginId?: number | null
       marketplace: string
       version?: string | null
       enabled: boolean
@@ -223,6 +233,7 @@ function mockCodexAppServerInvoke(
       pluginPath: string
     }>
     localConnectorAuthHealth?: () => Promise<unknown>
+    localConnectorAuthLogout?: () => Promise<unknown>
     localPluginImport?: {
       archivePath: string
       pluginName: string
@@ -332,6 +343,9 @@ function mockCodexAppServerInvoke(
     }
     if (request.method === 'runtime.local_connector_auth.health') {
       return options.localConnectorAuthHealth?.() ?? Promise.resolve({ status: 'ok' })
+    }
+    if (request.method === 'runtime.local_connector_auth.logout') {
+      return options.localConnectorAuthLogout?.() ?? Promise.resolve({ status: 'ok' })
     }
 
     if (request.method !== 'codex.app_server_request') return Promise.resolve(undefined)
@@ -499,6 +513,7 @@ function mockSystemSkillsFetch(
     marketplaceDisplayName: string
     deviceAutoSyncSucceeds: boolean
     reportDeviceFailures: number
+    reportDeviceGate: Promise<void>
     localVersionEvidence: string
     marketplaceUpdateAvailable: boolean
     marketplaceUpdatePolicy: 'manual' | 'auto'
@@ -515,6 +530,7 @@ function mockSystemSkillsFetch(
   let marketplaceUpdatePolicy = overrides.marketplaceUpdatePolicy ?? 'manual'
   const autoUpdateBatchSizes = [...(overrides.autoUpdateBatchSizes ?? [])]
   let autoUpdateBatchCalls = 0
+  let nextAutoUpdateInstalledPluginId = 101
   let cloudMarketplacePluginInstalled = Boolean(overrides.marketplaceInstalled)
   let marketplaceDeviceState: 'installed' | 'failed' | 'pending' =
     overrides.marketplaceDeviceState ?? 'installed'
@@ -1034,7 +1050,7 @@ function mockSystemSkillsFetch(
           })
         }
         marketplaceDeviceState = 'installed'
-        return Promise.resolve({
+        return (overrides.reportDeviceGate ?? Promise.resolve()).then(() => ({
           ok: true,
           status: 200,
           json: () =>
@@ -1043,10 +1059,15 @@ function mockSystemSkillsFetch(
               acknowledgedCount: 1,
               acknowledgedInstalledPluginIds: [101],
             }),
-        })
+        }))
       }
-      if (requestUrl.pathname === '/api/plugins/installed/sync-device') {
+      if (
+        requestUrl.pathname === '/api/plugins/installed/sync-device' ||
+        /^\/api\/plugins\/installed\/\d+\/sync-device$/.test(requestUrl.pathname)
+      ) {
         syncDeviceCalls += 1
+        const installedPluginId =
+          /\/installed\/(\d+)\/sync-device$/.exec(requestUrl.pathname)?.[1] ?? '101'
         const response = {
           ok: true,
           status: 200,
@@ -1054,14 +1075,30 @@ function mockSystemSkillsFetch(
             Promise.resolve({
               deviceId: requestUrl.searchParams.get('device_id') || 'current-device',
               pendingCount: 1,
+              reconciled: requestUrl.searchParams.get('reconcile') === 'true',
               sync: {
                 success: deviceAutoSyncSucceeds,
                 device_id: 'current-device',
                 mode: 'replace',
                 skills: [],
                 plugins: deviceAutoSyncSucceeds
-                  ? [{ id: '101', status: 'synced' }]
-                  : [{ id: '101', status: 'failed', error: 'still broken' }],
+                  ? [
+                      {
+                        id: installedPluginId,
+                        name: `plugin-${installedPluginId}`,
+                        status: 'synced',
+                      },
+                    ]
+                  : [
+                      {
+                        id: installedPluginId,
+                        name: `plugin-${installedPluginId}`,
+                        status: 'failed',
+                        stage: 'codex_config',
+                        error_code: 'INVALID_CODEX_CONFIG',
+                        error: 'still broken',
+                      },
+                    ],
                 mcps: [],
                 errors: [],
                 synced: deviceAutoSyncSucceeds ? 1 : 0,
@@ -1090,6 +1127,8 @@ function mockSystemSkillsFetch(
         autoUpdateBatchCalls += 1
         const updatedCount = autoUpdateBatchSizes.shift() ?? 0
         const remainingCount = autoUpdateBatchSizes.reduce((total, count) => total + count, 0)
+        const firstInstalledPluginId = nextAutoUpdateInstalledPluginId
+        nextAutoUpdateInstalledPluginId += updatedCount
         if (remainingCount === 0) marketplaceUpdateAvailable = false
         return Promise.resolve({
           ok: true,
@@ -1097,7 +1136,7 @@ function mockSystemSkillsFetch(
           json: () =>
             Promise.resolve({
               updated: Array.from({ length: updatedCount }, (_, index) => ({
-                installedPluginId: index + 101,
+                installedPluginId: firstInstalledPluginId + index,
                 pluginId: index + 201,
                 fromReleaseId: index + 301,
                 toReleaseId: index + 401,
@@ -1341,6 +1380,9 @@ function githubConnectorComponent() {
 function seedDurableOpenAiGithubPeek(options?: {
   includeGmailInstall?: boolean
   includeGithubConnector?: boolean
+  seedInventory?: boolean
+  remoteFetchedAt?: number
+  cacheKey?: string
 }) {
   mockKnownExecutorDevice('local-device')
   const githubComponents = options?.includeGithubConnector
@@ -1441,13 +1483,39 @@ function seedDurableOpenAiGithubPeek(options?: {
       interface: { displayName: 'Gmail' },
     },
   }
+  if (options?.seedInventory) {
+    setPluginMarketplaceCache(
+      {
+        cacheKey: options.cacheKey ?? '|anon',
+        marketplaceItems: (options.includeGmailInstall
+          ? [githubItem, gmailItem]
+          : [githubItem]) as PluginMarketplaceItem[],
+        installedPlugins: options.includeGmailInstall
+          ? [githubInstalled, gmailInstalled]
+          : [githubInstalled],
+        marketplaces: [
+          {
+            key: 'cloud:default',
+            id: 'default',
+            name: 'Wework 云端市场',
+            kind: 'cloud',
+          },
+        ],
+        selectedMarketplaceKey: 'cloud:default',
+        deviceId: 'local-device',
+        fetchedAt: Date.now(),
+        openAiCatalogFetchedAt: options.remoteFetchedAt,
+      },
+      { remoteCatalog: true }
+    )
+  }
   window.localStorage.setItem(
-    'wework.plugins.codexReadState.v2',
+    'wework.plugins.codexCatalog.v1',
     JSON.stringify({
       version: 2,
       entries: {
-        '|all': {
-          paramsKey: '|all',
+        '|all|all-kinds': {
+          paramsKey: '|all|all-kinds',
           cachedAt: Date.now() - 120_000,
           state: {
             marketplaceItems: options?.includeGmailInstall ? [githubItem, gmailItem] : [githubItem],
@@ -1595,6 +1663,27 @@ describe('PluginsWorkspace', () => {
     expect(screen.queryByTestId('plugin-operation-notice')).not.toBeInTheDocument()
   })
 
+  test('clears a stale disconnected notice when the device reconnects', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    setLocalExecutorCloudConnectionStatus({ apiBaseUrl: '/api', connected: false })
+    mockCodexAppServerInvoke({ backendConnected: false })
+
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+
+    await userEvent.click(await screen.findByTestId('plugin-marketplace-install-101'))
+    expect(await screen.findByTestId('plugin-operation-notice')).toHaveTextContent(
+      '当前设备未连接到云端'
+    )
+
+    act(() => {
+      setLocalExecutorCloudConnectionStatus({ apiBaseUrl: '/api', connected: true })
+    })
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('plugin-operation-notice')).not.toBeInTheDocument()
+    )
+  })
+
   test('rechecks the device connection before confirming a cloud install', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
     let backendConnected = true
@@ -1620,6 +1709,32 @@ describe('PluginsWorkspace', () => {
         .mocked(fetch)
         .mock.calls.some(([input]) => String(input).includes('/plugins/marketplace/101/install'))
     ).toBe(false)
+  })
+
+  test('uses the live executor device when plugin state has not loaded its device id', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    mockCodexAppServerInvoke({ backendConnected: true })
+    localExecutorMocks.ensureStarted.mockResolvedValue({
+      running: true,
+      ready: true,
+    })
+
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+
+    await userEvent.click(await screen.findByTestId('plugin-marketplace-install-101'))
+
+    expect(await screen.findByTestId('install-plugin-dialog')).toBeInTheDocument()
+    expect(screen.queryByTestId('plugin-operation-notice')).not.toBeInTheDocument()
+    expect(requestLocalExecutor).toHaveBeenCalledWith('executor.backend.status')
+
+    await userEvent.click(screen.getByTestId('install-plugin-dialog-confirm'))
+
+    await waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/plugins/marketplace/101/install?device_id=current-device',
+        expect.objectContaining({ method: 'POST' })
+      )
+    )
   })
 
   test('renders a Codex-style plugin marketplace page', async () => {
@@ -2021,12 +2136,12 @@ describe('PluginsWorkspace', () => {
   test('shows OpenAI loading while a fresh non-official cache is being completed', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
     window.localStorage.setItem(
-      'wework.plugins.codexReadState.v2',
+      'wework.plugins.codexCatalog.v1',
       JSON.stringify({
         version: 2,
         entries: {
-          '|all': {
-            paramsKey: '|all',
+          '|all|all-kinds': {
+            paramsKey: '|all|all-kinds',
             cachedAt: Date.now(),
             state: {
               marketplaceItems: [
@@ -2154,12 +2269,12 @@ describe('PluginsWorkspace', () => {
       fetchedAt: Date.now(),
     })
     window.localStorage.setItem(
-      'wework.plugins.codexReadState.v2',
+      'wework.plugins.codexCatalog.v1',
       JSON.stringify({
         version: 1,
         entries: {
-          '|all': {
-            paramsKey: '|all',
+          '|all|all-kinds': {
+            paramsKey: '|all|all-kinds',
             // Stale enough to revalidate, but still within the 7-day durable TTL.
             cachedAt: Date.now() - 120_000,
             state: {
@@ -2210,7 +2325,8 @@ describe('PluginsWorkspace', () => {
       })
     )
 
-    let resolveList: ((value: unknown) => void) | null = null
+    let resolveLocalList: ((value: unknown) => void) | null = null
+    let unrestrictedPluginListStarted = false
     vi.mocked(requestLocalExecutor).mockImplementation((command: string, args?: unknown) => {
       if (command === 'local_executor_ensure_started') {
         return Promise.resolve({ running: true, ready: true, deviceId: 'local-device' })
@@ -2221,11 +2337,15 @@ describe('PluginsWorkspace', () => {
       if (command !== 'codex.app_server_request') return Promise.resolve(undefined)
       const request = args as {
         method?: string
-        params?: { method?: string }
+        params?: { marketplaceKinds?: string[] }
       }
       if (request.method === 'plugin/list') {
+        if (request.params?.marketplaceKinds == null) {
+          unrestrictedPluginListStarted = true
+          return new Promise(() => undefined)
+        }
         return new Promise(resolve => {
-          resolveList = resolve
+          resolveLocalList = resolve
         })
       }
       if (request.method === 'plugin/installed') {
@@ -2255,11 +2375,12 @@ describe('PluginsWorkspace', () => {
     await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
     expect(await screen.findByText('Gmail')).toBeInTheDocument()
     expect(screen.queryByTestId('plugins-openai-official-empty')).not.toBeInTheDocument()
-    // Stale durable peek must paint immediately and stay interactive. Warm OpenAI
-    // rows skip GitHub plugin/list so chat send is not blocked on reconcile.
+    // Stale durable rows remain visible while remote discovery is pending.
+    // Opening the official tab requests the default remote catalog separately.
     expect(screen.queryByTestId('plugins-marketplace-loading')).not.toBeInTheDocument()
-    expect(screen.getByTestId('plugins-refresh-button')).not.toBeDisabled()
-    expect(resolveList).toBeNull()
+    expect(screen.getByTestId('plugins-refresh-button')).toBeDisabled()
+    await waitFor(() => expect(resolveLocalList).not.toBeNull())
+    expect(unrestrictedPluginListStarted).toBe(true)
 
     const marketplaceFetchesBeforeFocus = vi
       .mocked(fetch)
@@ -2276,128 +2397,12 @@ describe('PluginsWorkspace', () => {
     // It must update cloud rows without deleting the already-painted official list.
     expect(screen.getByText('Gmail')).toBeInTheDocument()
     expect(screen.queryByTestId('plugins-openai-official-empty')).not.toBeInTheDocument()
-    expect(resolveList).toBeNull()
+    expect(unrestrictedPluginListStarted).toBe(true)
   })
 
-  test('keeps OpenAI official installed strip from durable peek when plugin/installed omits it', async () => {
+  test('replaces canonical inventory membership when live plugin/installed confirms absence', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
-    mockKnownExecutorDevice('local-device')
-    setPluginMarketplaceCache({
-      cacheKey: '|anon',
-      marketplaceItems: [],
-      installedPlugins: [],
-      marketplaces: [
-        {
-          key: 'cloud:default',
-          id: 'default',
-          name: 'Wework 云端市场',
-          kind: 'cloud',
-        },
-      ],
-      selectedMarketplaceKey: 'cloud:default',
-      deviceId: 'local-device',
-      fetchedAt: Date.now(),
-    })
-    window.localStorage.setItem(
-      'wework.plugins.codexReadState.v2',
-      JSON.stringify({
-        version: 2,
-        entries: {
-          '|all': {
-            paramsKey: '|all',
-            cachedAt: Date.now() - 120_000,
-            state: {
-              marketplaceItems: [
-                {
-                  id: 'github@openai-curated-remote',
-                  remotePluginId: 'plugin_connector_1p_github',
-                  name: 'github',
-                  displayName: 'GitHub',
-                  description: 'Connect GitHub',
-                  visibility: 'public',
-                  featured: false,
-                  installed: true,
-                  installedPluginId: 'github@openai-curated-remote',
-                  installedLocally: true,
-                  enabled: true,
-                  sourceType: 'marketplace',
-                  sourceProvider: 'codex',
-                  sourceLabel: 'OpenAI 官方',
-                  components: {
-                    skills: [],
-                    commands: [],
-                    agents: [],
-                    hooks: [],
-                    mcps: [],
-                    lsps: [],
-                    monitors: [],
-                    bins: [],
-                  },
-                  manifest: { marketplaceId: 'openai-curated-remote' },
-                  ownerUserId: 0,
-                  latestReleaseId: null,
-                  interface: {
-                    displayName: 'GitHub',
-                    shortDescription: 'Connect GitHub',
-                    category: 'Developer Tools',
-                  },
-                },
-              ],
-              installedPlugins: [
-                {
-                  apiVersion: 'agent.wecode.io/v1',
-                  kind: 'InstalledPlugin',
-                  metadata: {
-                    name: 'github',
-                    namespace: 'openai-curated-remote',
-                    labels: { id: 'github@openai-curated-remote' },
-                  },
-                  spec: {
-                    source: {
-                      type: 'marketplace',
-                      providerKey: 'openai-curated-remote',
-                      pluginKey: 'github',
-                      catalogItemId: 'plugin_connector_1p_github',
-                      marketplace: 'openai-curated-remote',
-                    },
-                    origin: 'market',
-                    sourceProvider: 'codex',
-                    sourceLabel: 'OpenAI 官方',
-                    visibility: 'public',
-                    displayName: 'GitHub',
-                    description: 'Connect GitHub',
-                    version: '0.1.8',
-                    installState: 'installed',
-                    enabled: true,
-                    componentStates: {},
-                    manifest: {},
-                    components: {
-                      skills: [],
-                      commands: [],
-                      agents: [],
-                      hooks: [],
-                      mcps: [],
-                      lsps: [],
-                      monitors: [],
-                      bins: [],
-                    },
-                    interface: { displayName: 'GitHub' },
-                    packageRef: null,
-                    sourcePayload: { marketplaceName: 'openai-curated-remote' },
-                  },
-                  status: { state: 'enabled' },
-                },
-              ],
-              marketplaces: [{ id: 'openai-curated-remote', name: 'OpenAI', path: null }],
-              selectedMarketplaceId: 'openai-curated-remote',
-              marketplacePath: '',
-              installRegistryPath: '',
-              deviceId: 'local-device',
-            },
-          },
-        },
-      })
-    )
+    seedDurableOpenAiGithubPeek({ seedInventory: true })
 
     vi.mocked(requestLocalExecutor).mockImplementation((command: string, args?: unknown) => {
       if (command === 'local_executor_ensure_started') {
@@ -2440,19 +2445,18 @@ describe('PluginsWorkspace', () => {
 
     await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
     expect(await screen.findByText('GitHub')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('plugins-installed-strip-item-github@openai-curated-remote')
+      ).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('plugins-installed-strip-empty')).toBeInTheDocument()
     expect(
-      await screen.findByTestId('plugins-installed-strip-item-github@openai-curated-remote')
+      screen.getByTestId('plugin-marketplace-install-github@openai-curated-remote')
     ).toBeInTheDocument()
-    expect(screen.queryByTestId('plugins-installed-strip-empty')).not.toBeInTheDocument()
-    expect(
-      screen.getByTestId('plugin-marketplace-actions-github@openai-curated-remote')
-    ).toBeInTheDocument()
-    expect(
-      screen.queryByTestId('plugin-marketplace-install-github@openai-curated-remote')
-    ).not.toBeInTheDocument()
   })
 
-  test('keeps OpenAI official installed strip when live plugin/installed only returns bundled', async () => {
+  test('removes stale OpenAI installed membership when live plugin/installed only returns bundled', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
     setPluginMarketplaceCache({
       cacheKey: '|anon',
@@ -2470,7 +2474,7 @@ describe('PluginsWorkspace', () => {
       deviceId: 'local-device',
       fetchedAt: Date.now(),
     })
-    seedDurableOpenAiGithubPeek()
+    seedDurableOpenAiGithubPeek({ seedInventory: true })
 
     const githubCatalog = officialCodexPluginSummary({
       id: 'github@openai-curated-remote',
@@ -2541,15 +2545,11 @@ describe('PluginsWorkspace', () => {
     await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
     await waitFor(() => {
       expect(
-        screen.getByTestId('plugins-installed-strip-item-github@openai-curated-remote')
-      ).toBeInTheDocument()
-      expect(
-        screen.queryByTestId('plugin-marketplace-install-github@openai-curated-remote')
+        screen.queryByTestId('plugins-installed-strip-item-github@openai-curated-remote')
       ).not.toBeInTheDocument()
     })
-    expect(screen.queryByTestId('plugins-installed-strip-empty')).not.toBeInTheDocument()
     expect(
-      screen.getByTestId('plugin-marketplace-actions-github@openai-curated-remote')
+      screen.getByTestId('plugin-marketplace-install-github@openai-curated-remote')
     ).toBeInTheDocument()
   })
 
@@ -2661,12 +2661,12 @@ describe('PluginsWorkspace', () => {
       fetchedAt: Date.now(),
     })
     window.localStorage.setItem(
-      'wework.plugins.codexReadState.v2',
+      'wework.plugins.codexCatalog.v1',
       JSON.stringify({
         version: 1,
         entries: {
-          '|all': {
-            paramsKey: '|all',
+          '|all|all-kinds': {
+            paramsKey: '|all|all-kinds',
             cachedAt: Date.now() - 120_000,
             state: {
               marketplaceItems: [
@@ -2739,7 +2739,45 @@ describe('PluginsWorkspace', () => {
     await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
     expect(await screen.findByText('Gmail')).toBeInTheDocument()
     expect(screen.queryByTestId('plugins-marketplace-loading')).not.toBeInTheDocument()
-    expect(screen.getByTestId('plugins-refresh-button')).not.toBeDisabled()
+    expect(screen.getByTestId('plugins-refresh-button')).toBeDisabled()
+  })
+
+  test('loads OpenAI independently of personal disk discovery and offers retry after a blocked request', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    mockSystemSkillsFetch()
+    mockCodexAppServerInvoke({ deviceId: 'current-device' })
+    const previousInvoke = vi.mocked(requestLocalExecutor).getMockImplementation()!
+    let remoteReads = 0
+    vi.mocked(requestLocalExecutor).mockImplementation((command, args) => {
+      if (command === 'executor.plugins.personal.list') return new Promise(() => {})
+      const request = args as
+        | { method?: string; params?: { marketplaceKinds?: string[] } }
+        | undefined
+      if (
+        command === 'codex.app_server_request' &&
+        request?.method === 'plugin/list' &&
+        request.params?.marketplaceKinds == null
+      ) {
+        remoteReads += 1
+        return remoteReads === 1
+          ? Promise.reject(new Error('403 Forbidden <html>Cloudflare challenge-secret</html>'))
+          : Promise.resolve({ marketplaces: [] })
+      }
+      return previousInvoke(command, args)
+    })
+    render(<PluginsWorkspace />)
+    await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
+    expect(await screen.findByTestId('plugins-openai-catalog-error')).toHaveTextContent('拦截')
+    expect(screen.queryByText(/challenge-secret/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('plugins-marketplace-loading')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('plugins-openai-official-empty')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('plugins-openai-catalog-retry'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('plugins-openai-catalog-error')).not.toBeInTheDocument()
+    )
+    await waitFor(() => expect(screen.getByTestId('plugins-refresh-button')).not.toBeDisabled())
+    expect(screen.getByTestId('plugin-marketplace-row-101')).toBeInTheDocument()
+    expect(remoteReads).toBe(2)
   })
 
   test('refreshes the selected marketplace from the top bar', async () => {
@@ -2754,6 +2792,66 @@ describe('PluginsWorkspace', () => {
       .mocked(fetch)
       .mock.calls.filter(([url]) => String(url).endsWith('/api/plugins/marketplace'))
     expect(marketplaceFetches.length).toBeGreaterThanOrEqual(2)
+  })
+
+  test('refreshes the OpenAI catalog without running installation reconciliation', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    mockSystemSkillsFetch({ deviceAutoSyncSucceeds: true })
+    mockCodexAppServerInvoke({
+      deviceId: 'current-device',
+      marketplaces: [
+        {
+          name: 'openai-curated-remote',
+          path: 'https://github.com/openai/plugins',
+          displayName: 'OpenAI',
+          plugins: [
+            {
+              id: 'github@openai-curated-remote',
+              name: 'github',
+              displayName: 'GitHub',
+            },
+          ],
+        },
+      ],
+    })
+    const originalInvoke = vi.mocked(requestLocalExecutor).getMockImplementation()!
+    vi.mocked(requestLocalExecutor).mockImplementation((method, params) => {
+      if (method === 'executor.plugins.store.list') {
+        return Promise.resolve({
+          storePath: '/Users/test/.wework/apps/com.weibo.wework/capabilities/store/plugins',
+          supportsPluginReconciliation: true,
+          plugins: [],
+        })
+      }
+      return originalInvoke(method, params)
+    })
+
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+
+    await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
+    const githubRowId = 'plugin-marketplace-row-github@openai-curated-remote'
+    expect(await screen.findByTestId(githubRowId)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('plugins-refresh-button'))
+
+    await waitFor(() => expect(screen.getByTestId('plugins-refresh-button')).not.toBeDisabled())
+    const remoteReads = vi
+      .mocked(requestLocalExecutor)
+      .mock.calls.filter(
+        ([method, args]) =>
+          method === 'codex.app_server_request' &&
+          (args as { method?: string }).method === 'plugin/list' &&
+          (args as { params?: { marketplaceKinds?: string[] } }).params?.marketplaceKinds == null
+      )
+    expect(remoteReads).toHaveLength(2)
+    expect(
+      remoteReads.map(
+        ([, args]) => (args as { params: { forceRefetch: boolean } }).params.forceRefetch
+      )
+    ).toEqual([false, true])
+    expect(screen.queryByTestId('plugin-operation-notice')).not.toBeInTheDocument()
+    expect(screen.getByTestId(githubRowId)).toBeInTheDocument()
+    expect(screen.queryByTestId('plugins-openai-official-empty')).not.toBeInTheDocument()
   })
 
   test('checks cloud plugin updates when the window regains focus', async () => {
@@ -2774,6 +2872,41 @@ describe('PluginsWorkspace', () => {
     )
   })
 
+  test('does not transfer a pending manual reconciliation to a different account', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    mockSystemSkillsFetch()
+    mockCodexAppServerInvoke({ deviceId: 'current-device' })
+    const reconcile = vi
+      .spyOn(refreshReconciliation, 'reconcilePluginRefresh')
+      .mockResolvedValue(undefined)
+    try {
+      const view = render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+      await waitFor(() => expect(screen.getByTestId('plugins-refresh-button')).not.toBeDisabled())
+      const originalFetch = vi.mocked(fetch).getMockImplementation()!
+      let finish: (() => void) | undefined
+      let holdNext = true
+      vi.mocked(fetch).mockImplementation(async (...args) => {
+        if (holdNext && String(args[0]).includes('/plugins/marketplace')) {
+          holdNext = false
+          await new Promise<void>(resolve => {
+            finish = resolve
+          })
+        }
+        return originalFetch(...args)
+      })
+      await userEvent.click(screen.getByTestId('plugins-refresh-button'))
+      await waitFor(() => expect(finish).toBeDefined())
+      view.rerender(
+        <PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="different-account-token" />
+      )
+      await act(async () => finish!())
+      await waitFor(() => expect(screen.getByTestId('plugins-refresh-button')).not.toBeDisabled())
+      expect(reconcile).not.toHaveBeenCalled()
+    } finally {
+      reconcile.mockRestore()
+    }
+  })
+
   test('automatically updates cloud plugins in bounded serial batches', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
     const marketplace = mockSystemSkillsFetch({
@@ -2781,15 +2914,15 @@ describe('PluginsWorkspace', () => {
       marketplaceDeviceState: 'installed',
       marketplaceUpdateAvailable: true,
       marketplaceUpdatePolicy: 'auto',
-      autoUpdateBatchSizes: [5, 1],
+      autoUpdateBatchSizes: [1, 1, 1, 1, 1, 1],
       deviceAutoSyncSucceeds: true,
     })
     mockCodexAppServerInvoke({ deviceId: 'current-device' })
 
     render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
 
-    await waitFor(() => expect(marketplace.getAutoUpdateBatchCalls()).toBe(2))
-    await waitFor(() => expect(marketplace.getSyncDeviceCalls()).toBe(2))
+    await waitFor(() => expect(marketplace.getAutoUpdateBatchCalls()).toBe(6))
+    await waitFor(() => expect(marketplace.getSyncDeviceCalls()).toBe(6))
     expect(screen.getByTestId('plugin-operation-notice')).toHaveTextContent('已自动更新 6 个插件')
     expect(screen.getByTestId('plugin-operation-notice')).toHaveAttribute(
       'data-notice-kind',
@@ -2797,7 +2930,7 @@ describe('PluginsWorkspace', () => {
     )
   })
 
-  test('automatically retries when a newer release follows a failed release', async () => {
+  test('continues isolated plugin updates and shows the real failed stage', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
     const marketplace = mockSystemSkillsFetch({
       marketplaceInstalled: true,
@@ -2811,14 +2944,11 @@ describe('PluginsWorkspace', () => {
 
     render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
 
-    await waitFor(() => expect(marketplace.getAutoUpdateBatchCalls()).toBe(1))
-    await screen.findByText(/插件自动更新失败/)
-
-    marketplace.publishMarketplaceUpdate()
-    fireEvent.focus(window)
-
     await waitFor(() => expect(marketplace.getAutoUpdateBatchCalls()).toBe(2))
     expect(marketplace.getSyncDeviceCalls()).toBe(2)
+    expect(await screen.findByText(/插件自动更新失败/)).toHaveTextContent(
+      'plugin-101 (写入 Codex 配置): still broken'
+    )
   })
 
   test('does not automatically update a marketplace plugin with manual policy', async () => {
@@ -2839,6 +2969,48 @@ describe('PluginsWorkspace', () => {
     expect(await screen.findByTestId('plugin-detail-toggle-101')).toHaveTextContent('更新')
     expect(marketplace.getAutoUpdateBatchCalls()).toBe(0)
     expect(marketplace.getSyncDeviceCalls()).toBe(0)
+  })
+
+  test('commits a manual upgrade to the shared inventory before background readers resume', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    const marketplace = mockSystemSkillsFetch({
+      marketplaceInstalled: true,
+      marketplaceDeviceState: 'installed',
+      marketplaceUpdatePolicy: 'manual',
+    })
+    mockCodexAppServerInvoke({ deviceId: 'current-device' })
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+    await userEvent.click(await screen.findByTestId('plugin-marketplace-row-101'))
+    const before = getPluginMarketplaceCache(pluginMarketplaceCacheKey('/api', 'cloud-token'))
+    expect(before?.installedPlugins[0]?.spec.releaseId).toBe(1001)
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (...args) => {
+      if (String(args[0]).includes('/plugins/installed/101') && args[1]?.method === 'PUT') {
+        const updated = {
+          ...before!.installedPlugins[0],
+          spec: { ...before!.installedPlugins[0].spec, releaseId: 1002, version: '1.1.0' },
+        }
+        return { ok: true, status: 200, json: async () => updated } as Response
+      }
+      return originalFetch(...args)
+    })
+    marketplace.publishMarketplaceUpdate()
+    fireEvent.focus(window)
+    await waitFor(() =>
+      expect(screen.getByTestId('plugin-detail-toggle-101')).toHaveTextContent('更新')
+    )
+    await userEvent.click(screen.getByTestId('plugin-detail-toggle-101'))
+    await userEvent.click(await screen.findByTestId('plugin-update-confirm-button'))
+    await waitFor(() =>
+      expect(
+        getPluginMarketplaceCache(pluginMarketplaceCacheKey('/api', 'cloud-token'))
+          ?.installedPlugins[0]?.spec.releaseId
+      ).toBe(1002)
+    )
+    expect(
+      getPluginMarketplaceCache(pluginMarketplaceCacheKey('/api', 'cloud-token'))?.mutationRevision
+    ).toBeGreaterThan(before?.mutationRevision ?? 0)
+    expect(screen.getByTestId('plugin-detail-actions-101')).toBeInTheDocument()
   })
 
   test('lets users explicitly opt in to automatic marketplace plugin updates', async () => {
@@ -2892,7 +3064,11 @@ describe('PluginsWorkspace', () => {
       '/api/plugins/marketplace/101/install?device_id=current-device',
       expect.objectContaining({ method: 'POST' })
     )
-    expect(telemetryMocks.track).toHaveBeenCalledWith('plugin_installed', { source: 'cloud' })
+    expect(telemetryMocks.track).toHaveBeenCalledWith('plugin_installed', {
+      source: 'cloud',
+      plugin_distribution: 'official',
+      plugin_id: 'default/documents',
+    })
   })
 
   test('installs an account-managed plugin without opening a second local login', async () => {
@@ -3077,8 +3253,42 @@ describe('PluginsWorkspace', () => {
       deviceId: 'local-device',
       fetchedAt: Date.now(),
     })
-    seedDurableOpenAiGithubPeek({ includeGithubConnector: true, includeGmailInstall: true })
-    mockCodexAppServerInvoke({ deviceId: 'local-device' })
+    seedDurableOpenAiGithubPeek({
+      includeGithubConnector: true,
+      includeGmailInstall: true,
+      seedInventory: true,
+    })
+    mockCodexAppServerInvoke({
+      deviceId: 'local-device',
+      marketplaces: [
+        {
+          name: 'openai-curated-remote',
+          path: 'openai-curated-remote',
+          displayName: 'OpenAI',
+          plugins: [
+            {
+              id: 'github@openai-curated-remote',
+              remotePluginId: 'plugin_connector_1p_github',
+              name: 'github',
+              displayName: 'GitHub',
+              description: 'Connect GitHub',
+              category: 'Developer Tools',
+              connectors: [githubConnectorComponent()],
+            },
+            {
+              id: 'gmail@openai-curated-remote',
+              remotePluginId: 'plugin_connector_1p_gmail',
+              name: 'gmail',
+              displayName: 'Gmail',
+              description: 'Connect Gmail',
+              category: 'Communication',
+            },
+          ],
+        },
+      ],
+      installedPluginNames: ['github', 'gmail'],
+      localConnectorAuthHealth: async () => ({ status: 'need_login' }),
+    })
     mockEmptyCloudPluginApis()
     const previousInvoke = vi.mocked(requestLocalExecutor).getMockImplementation()
     vi.mocked(requestLocalExecutor).mockImplementation((command: string, args?: unknown) => {
@@ -3087,7 +3297,7 @@ describe('PluginsWorkspace', () => {
           method?: string
           params?: { method?: string }
         }
-        if (request.method === 'plugin/read' || request.method === 'plugin/list') {
+        if (request.method === 'plugin/list') {
           return new Promise(() => undefined)
         }
       }
@@ -3118,11 +3328,14 @@ describe('PluginsWorkspace', () => {
     )
     await userEvent.click(await screen.findByTestId('plugin-connection-manage-connector:github'))
 
-    expect(await screen.findByTestId('plugin-detail-action-error')).toHaveTextContent(
-      '此插件通过对话授权 GitHub，请在聊天中按提示完成登录。'
-    )
+    expect(await screen.findByTestId('plugin-github-cli-auth-dialog')).toBeInTheDocument()
+    expect(screen.getByTestId('github-cli-login')).toBeInTheDocument()
+    expectCodexAppServerRequestNotCalled('app/list')
     expect(authorizeWegentConnector).not.toHaveBeenCalled()
     expect(listWegentConnectorApps).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByTestId('connector-auth-cancel'))
+    expect(await screen.findByTestId('plugin-detail-action-error')).toHaveTextContent('已取消授权')
 
     await userEvent.click(screen.getByTestId('plugin-detail-back-button'))
     await userEvent.click(
@@ -3132,10 +3345,543 @@ describe('PluginsWorkspace', () => {
 
     await userEvent.click(screen.getByTestId('plugin-detail-back-button'))
     await userEvent.click(screen.getByTestId('plugin-marketplace-row-github@openai-curated-remote'))
-    expect(await screen.findByTestId('plugin-detail-action-error')).toHaveTextContent(
-      '此插件通过对话授权 GitHub，请在聊天中按提示完成登录。'
+    expect(await screen.findByTestId('plugin-detail-action-error')).toHaveTextContent('已取消授权')
+  })
+
+  async function openGithubConnection(
+    health: () => Promise<unknown>,
+    logout?: () => Promise<unknown>,
+    clickManage = true
+  ) {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    mockCodexAppServerInvoke({
+      marketplaces: [
+        {
+          name: 'openai-curated-remote',
+          path: 'openai-curated-remote',
+          plugins: [
+            {
+              id: 'github@openai-curated-remote',
+              name: 'github',
+              displayName: 'GitHub',
+              connectors: [githubConnectorComponent()],
+            },
+          ],
+        },
+      ],
+      installedPluginNames: ['github'],
+      localConnectorAuthHealth: health,
+      localConnectorAuthLogout: logout,
+    })
+    mockEmptyCloudPluginApis()
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+    await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
+    await userEvent.click(
+      await screen.findByTestId('plugin-marketplace-row-github@openai-curated-remote')
+    )
+    if (clickManage)
+      await userEvent.click(await screen.findByTestId('plugin-connection-manage-connector:github'))
+  }
+
+  test('uses the shared logout row for an already connected GitHub CLI account', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const health = vi.fn().mockResolvedValue({ status: 'ok' })
+    await openGithubConnection(health)
+
+    const button = screen.getByTestId('plugin-connection-manage-connector:github')
+    await waitFor(() => expect(button).toHaveTextContent('退出登录'))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('终端中共享的 gh 账号'))
+    expect(screen.queryByTestId('plugin-operation-notice')).not.toBeInTheDocument()
+    expect(requestLocalExecutor).not.toHaveBeenCalledWith(
+      'runtime.local_connector_auth.logout',
+      expect.anything()
+    )
+    expect(screen.queryByTestId('plugin-github-cli-auth-dialog')).not.toBeInTheDocument()
+    expectCodexAppServerRequestNotCalled('app/list')
+    expect(authorizeWegentConnector).not.toHaveBeenCalled()
+    expect(listWegentConnectorApps).not.toHaveBeenCalled()
+    expect(requestLocalExecutor).not.toHaveBeenCalledWith(
+      'runtime.local_connector_auth.start',
+      expect.anything()
+    )
+
+    await userEvent.click(screen.getByTestId('plugin-connection-manage-connector:github'))
+    expect(health).toHaveBeenCalledOnce()
+    health.mockResolvedValue({ status: 'error', errorCode: 'gh_health_failed' })
+    await userEvent.click(screen.getByTestId('plugin-connection-manage-connector:github'))
+    expect(screen.queryByTestId('plugin-detail-action-error')).not.toBeInTheDocument()
+    expect(health).toHaveBeenCalledOnce()
+    expect(screen.queryByTestId('plugin-operation-notice')).not.toBeInTheDocument()
+  })
+
+  test('logs out through the existing local connector flow and then offers login', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const health = vi.fn().mockResolvedValue({ status: 'ok' })
+    const logout = vi.fn().mockImplementation(async () => {
+      health.mockResolvedValue({ status: 'need_login' })
+      return { status: 'ok', connected: false }
+    })
+    await openGithubConnection(health, logout, false)
+    const button = screen.getByTestId('plugin-connection-manage-connector:github')
+    await waitFor(() => expect(button).toHaveTextContent('退出登录'))
+    health.mockRejectedValue(new Error('Network unavailable'))
+    await userEvent.click(button)
+    await waitFor(() => expect(button).toHaveTextContent('登录'))
+    expect(logout).toHaveBeenCalledOnce()
+    expect(requestLocalExecutor).toHaveBeenCalledWith(
+      'runtime.local_connector_auth.logout',
+      expect.objectContaining({ pluginKey: 'github', connectorSlug: 'wework-github-cli' })
+    )
+    expect(screen.queryByTestId('plugin-github-cli-auth-dialog')).not.toBeInTheDocument()
+    await userEvent.click(button)
+    expect(await screen.findByTestId('plugin-github-cli-auth-dialog')).toBeInTheDocument()
+    expect(requestLocalExecutor).not.toHaveBeenCalledWith(
+      'runtime.local_connector_auth.start',
+      expect.anything()
     )
   })
+
+  test.each(['gh_logout_failed', 'gh_logout_env_token'])(
+    'keeps GitHub logout failure %s retryable without clearing its connection',
+    async errorCode => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      const health = vi.fn().mockResolvedValue({ status: 'ok' })
+      const logout = vi.fn().mockResolvedValue({ status: 'error', errorCode })
+      await openGithubConnection(health, logout)
+      expect(await screen.findByTestId('plugin-detail-action-error')).toHaveTextContent(
+        errorCode === 'gh_logout_env_token' ? 'GH_TOKEN 或 GITHUB_TOKEN' : 'GitHub CLI 退出失败'
+      )
+      const button = screen.getByTestId('plugin-connection-manage-connector:github')
+      expect(button).toHaveTextContent('退出登录')
+      expect(button).toBeEnabled()
+      logout.mockImplementation(async () => {
+        health.mockResolvedValue({ status: 'need_login' })
+        return { status: 'ok', connected: false }
+      })
+      await userEvent.click(button)
+      await waitFor(() => expect(button).toHaveTextContent('登录'))
+      expect(screen.queryByTestId('plugin-detail-action-error')).not.toBeInTheDocument()
+    }
+  )
+
+  test('retains logout when gh activates another saved account after removing the active account', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await openGithubConnection(
+      async () => ({ status: 'ok' }),
+      async () => ({ status: 'ok', connected: true })
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('plugin-connection-manage-connector:github')).toHaveTextContent(
+        '退出登录'
+      )
+    )
+    expect(screen.queryByTestId('plugin-github-cli-auth-dialog')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('plugin-detail-action-error')).not.toBeInTheDocument()
+  })
+
+  test('does not let a late initial health probe overwrite successful logout', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    let resolveInitial!: (result: unknown) => void
+    const health = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveInitial = resolve
+          })
+      )
+      .mockResolvedValue({ status: 'ok' })
+    const logout = async () => {
+      health.mockResolvedValue({ status: 'need_login' })
+      return { status: 'ok', connected: false }
+    }
+    await openGithubConnection(health, logout)
+    const button = screen.getByTestId('plugin-connection-manage-connector:github')
+    await waitFor(() => expect(button).toHaveTextContent('登录'))
+    await act(async () => resolveInitial({ status: 'ok' }))
+    expect(button).toHaveTextContent('登录')
+  })
+
+  test.each([
+    ['gh_health_failed', '无法验证 GitHub CLI 登录状态'],
+    ['gh_health_timeout', 'GitHub 登录检查超时'],
+    ['gh_missing', '执行设备未安装 GitHub CLI'],
+    ['unknown_health_error', '无法验证 GitHub CLI 登录状态'],
+  ])(
+    'keeps GitHub CLI health error %s distinct from a missing login',
+    async (errorCode, message) => {
+      await openGithubConnection(async () => ({ status: 'error', errorCode }))
+
+      expect(await screen.findByTestId('plugin-detail-action-error')).toHaveTextContent(message)
+      expect(screen.queryByTestId('plugin-github-cli-auth-dialog')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('plugin-operation-notice')).not.toBeInTheDocument()
+      expect(screen.getByTestId('plugin-connection-manage-connector:github')).toBeEnabled()
+    }
+  )
+
+  test('shows GitHub CLI connected after an explicitly confirmed login succeeds', async () => {
+    const health = vi.fn().mockResolvedValue({ status: 'need_login' })
+    await openGithubConnection(health)
+    expect(await screen.findByTestId('plugin-github-cli-auth-dialog')).toBeInTheDocument()
+    expect(requestLocalExecutor).not.toHaveBeenCalledWith(
+      'runtime.local_connector_auth.start',
+      expect.anything()
+    )
+    const previousInvoke = vi.mocked(requestLocalExecutor).getMockImplementation()
+    vi.mocked(requestLocalExecutor).mockImplementation((method, params) => {
+      if (method === 'runtime.local_connector_auth.start') {
+        health.mockResolvedValue({ status: 'ok' })
+        return Promise.resolve({ status: 'ok' })
+      }
+      return previousInvoke?.(method, params) as Promise<unknown>
+    })
+    await userEvent.click(screen.getByTestId('github-cli-login'))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('plugin-connection-manage-connector:github')).toHaveTextContent(
+        '退出登录'
+      )
+    )
+    expect(screen.queryByTestId('plugin-operation-notice')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('plugin-github-cli-auth-dialog')).not.toBeInTheDocument()
+    expect(screen.getByTestId('plugin-connection-manage-connector:github')).toBeEnabled()
+  })
+
+  test('recovers a failed GitHub CLI health request on the next manage attempt', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const health = vi.fn().mockRejectedValue(new Error('Executor unavailable'))
+    await openGithubConnection(health)
+
+    expect(await screen.findByTestId('plugin-detail-action-error')).toHaveTextContent(
+      'Executor unavailable'
+    )
+    expect(screen.queryByTestId('plugin-github-cli-auth-dialog')).not.toBeInTheDocument()
+    health.mockResolvedValue({ status: 'ok' })
+    await userEvent.click(screen.getByTestId('plugin-connection-manage-connector:github'))
+    await waitFor(() =>
+      expect(screen.getByTestId('plugin-connection-manage-connector:github')).toHaveTextContent(
+        '退出登录'
+      )
+    )
+    expect(screen.queryByTestId('plugin-detail-action-error')).not.toBeInTheDocument()
+  })
+
+  test.each(['ok', 'need_login', 'error'])(
+    'ignores a late GitHub CLI %s health result after leaving its detail',
+    async status => {
+      let resolveHealth!: (result: unknown) => void
+      const health = vi.fn(
+        () =>
+          new Promise(resolve => {
+            resolveHealth = resolve
+          })
+      )
+      await openGithubConnection(health)
+      const button = screen.getByTestId('plugin-connection-manage-connector:github')
+      expect(button).toBeDisabled()
+      await userEvent.click(button)
+      expect(health).toHaveBeenCalledTimes(2)
+      expect(screen.queryByTestId('plugin-github-cli-auth-dialog')).not.toBeInTheDocument()
+      await userEvent.click(screen.getByTestId('plugin-detail-back-button'))
+      await act(async () => {
+        resolveHealth({ status, errorCode: 'gh_health_failed' })
+      })
+
+      expect(screen.queryByTestId('plugin-github-cli-auth-dialog')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('plugin-operation-notice')).not.toBeInTheDocument()
+      await userEvent.click(
+        screen.getByTestId('plugin-marketplace-row-github@openai-curated-remote')
+      )
+      expect(screen.queryByTestId('plugin-detail-action-error')).not.toBeInTheDocument()
+      expect(screen.getByTestId('plugin-connection-manage-connector:github')).toBeEnabled()
+    }
+  )
+
+  test.each(['Figma', 'Finances', 'Gmail'])(
+    'opens the live %s authorization URL and verifies account access separately',
+    async name => {
+      window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+      const slug = name.toLowerCase()
+      const id = `${slug}@openai-curated-remote`
+      const app = {
+        id: `connector_${slug}_account`,
+        name,
+        installUrl: `https://auth.example.test/${slug}?flow=connect`,
+        isAccessible: false,
+        isEnabled: true,
+      }
+      mockCodexAppServerInvoke({
+        marketplaces: [
+          {
+            name: 'openai-curated-remote',
+            path: 'openai-curated-remote',
+            plugins: [
+              {
+                id,
+                name: slug,
+                displayName: name,
+                description: `Connect ${name}`,
+                connectors: [{ slug, authPolicy: 'on_use' }],
+              },
+            ],
+          },
+        ],
+        installedPluginNames: [slug],
+        apps: [
+          app,
+          { id: 'github', name: 'GitHub', installUrl: 'https://auth.example.test/github' },
+        ],
+      })
+      mockEmptyCloudPluginApis()
+      desktopHostMock.mockResolvedValue(undefined)
+      render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+      await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
+      await userEvent.click(await screen.findByTestId(`plugin-marketplace-row-${id}`))
+      await userEvent.click(await screen.findByTestId(`plugin-connection-manage-connector:${slug}`))
+      expect(await screen.findByTestId('plugin-connector-auth-dialog')).toHaveTextContent(
+        `授权 ${name}`
+      )
+      expect(desktopHostMock).toHaveBeenCalledWith('shell.openExternal', { url: app.installUrl })
+      expectCodexAppServerRequest('app/list', { forceRefetch: false })
+      expect(authorizeWegentConnector).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('plugin-detail-action-error')).not.toBeInTheDocument()
+      await userEvent.click(screen.getByTestId('plugin-connector-auth-verify'))
+      expectCodexAppServerRequest('app/list', { forceRefetch: true })
+      expect(
+        await screen.findByText(`尚未确认 ${name} 授权成功。请完成浏览器中的授权后再次验证。`)
+      ).toBeInTheDocument()
+      app.isAccessible = true
+      await userEvent.click(screen.getByTestId('plugin-connector-auth-verify'))
+      await waitFor(() =>
+        expect(screen.queryByTestId('plugin-connector-auth-dialog')).not.toBeInTheDocument()
+      )
+    }
+  )
+
+  test.each([
+    'missing-url',
+    'ambiguous-app',
+    'directory-error',
+    'browser-error',
+    'leave-detail',
+    'timeout',
+  ])('keeps Codex authorization safe and retryable for %s', async failure => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    const app = {
+      id: 'figma-account',
+      name: 'Figma',
+      installUrl: failure === 'missing-url' ? null : 'https://auth.example.test/figma',
+      isAccessible: false,
+      isEnabled: true,
+    }
+    mockCodexAppServerInvoke({
+      marketplaces: [
+        {
+          name: 'openai-curated-remote',
+          path: 'openai-curated-remote',
+          plugins: [
+            {
+              id: 'figma@openai-curated-remote',
+              name: 'figma',
+              displayName: 'Figma',
+              connectors: [{ slug: 'figma', authPolicy: 'on_use' }],
+            },
+          ],
+        },
+      ],
+      installedPluginNames: ['figma'],
+      apps: failure === 'ambiguous-app' ? [app, { ...app, id: 'other-figma' }] : [app],
+    })
+    const original = vi.mocked(requestLocalExecutor).getMockImplementation()!
+    let completeDirectory: (() => void) | undefined
+    vi.mocked(requestLocalExecutor).mockImplementation((command, args) => {
+      if (
+        command === 'codex.app_server_request' &&
+        (args as { method?: string }).method === 'app/list'
+      ) {
+        if (failure === 'directory-error')
+          return Promise.reject(new Error('App directory unavailable'))
+        if (failure === 'timeout') return Promise.reject(new CodexAuthorizationTimeoutError())
+        if (failure === 'leave-detail')
+          return new Promise(resolve => {
+            completeDirectory = () => resolve({ data: [app], nextCursor: null })
+          })
+      }
+      return original(command, args)
+    })
+    mockEmptyCloudPluginApis()
+    desktopHostMock.mockImplementation(command =>
+      command === 'shell.openExternal' && failure === 'browser-error'
+        ? Promise.reject(new Error('Browser unavailable'))
+        : Promise.resolve(undefined)
+    )
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+    await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
+    await userEvent.click(
+      await screen.findByTestId('plugin-marketplace-row-figma@openai-curated-remote')
+    )
+    await userEvent.click(await screen.findByTestId('plugin-connection-manage-connector:figma'))
+    if (failure === 'leave-detail') {
+      expect(screen.getByTestId('plugin-connection-manage-connector:figma')).toBeDisabled()
+      fireEvent.click(screen.getByTestId('plugin-connection-manage-connector:figma'))
+      const appRequests = requestLocalExecutor.mock.calls.filter(
+        ([command, args]) =>
+          command === 'codex.app_server_request' &&
+          (args as { method?: string }).method === 'app/list'
+      )
+      expect(appRequests).toHaveLength(1)
+      await userEvent.click(screen.getByTestId('plugin-detail-back-button'))
+      await act(async () => completeDirectory!())
+    } else {
+      const error = await screen.findByTestId('plugin-detail-action-error')
+      expect(error).not.toHaveTextContent('授权 GitHub')
+      expect(error).toHaveTextContent(
+        failure === 'timeout'
+          ? '查询应用授权入口超时'
+          : failure === 'directory-error'
+            ? '查询应用授权状态失败'
+            : failure === 'browser-error'
+              ? '无法打开 Figma 授权页面'
+              : '授权入口'
+      )
+      expect(screen.getByTestId('plugin-connection-manage-connector:figma')).not.toBeDisabled()
+    }
+    expect(screen.queryByTestId('plugin-connector-auth-dialog')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('plugin-github-cli-auth-dialog')).not.toBeInTheDocument()
+    if (failure !== 'browser-error')
+      expect(desktopHostMock).not.toHaveBeenCalledWith('shell.openExternal', expect.anything())
+  })
+
+  test.each(
+    (['open', 'verify'] as const).flatMap(phase =>
+      [
+        { error: '403 Forbidden', expected: '请求被拒绝（403 或安全验证）' },
+        { error: '401 Unauthorized', expected: '需要有效的 OpenAI 账户登录' },
+        { error: 'Request timed out', expected: '查询应用授权入口超时' },
+        { error: 'Unknown error', expected: '查询应用授权状态失败' },
+      ].map(failure => ({ phase, ...failure }))
+    )
+  )('sanitizes $error during Gmail authorization $phase and permits retry', async failure => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    const app = {
+      id: 'gmail-account',
+      name: 'Gmail',
+      installUrl: 'https://auth.example.test/gmail',
+      isAccessible: false,
+      isEnabled: true,
+    }
+    mockCodexAppServerInvoke({
+      marketplaces: [
+        {
+          name: 'openai-curated-remote',
+          path: 'openai-curated-remote',
+          plugins: [
+            {
+              id: 'gmail@openai-curated-remote',
+              name: 'gmail',
+              displayName: 'Gmail',
+              connectors: [{ slug: 'gmail', authPolicy: 'on_use' }],
+            },
+          ],
+        },
+      ],
+      installedPluginNames: ['gmail'],
+      apps: [app],
+    })
+    mockEmptyCloudPluginApis()
+    desktopHostMock.mockResolvedValue(undefined)
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+    await userEvent.click(await screen.findByTestId('plugins-distribution-tab-official'))
+    await userEvent.click(
+      await screen.findByTestId('plugin-marketplace-row-gmail@openai-curated-remote')
+    )
+    const original = vi.mocked(requestLocalExecutor).getMockImplementation()!
+    let rejectRead = failure.phase === 'open'
+    const rawBody = `<html><svg><path d="${'M31.0064C5.51397'.repeat(2000)}"/></svg>private-response</html>`
+    vi.mocked(requestLocalExecutor).mockImplementation((command, args) => {
+      if (
+        rejectRead &&
+        command === 'codex.app_server_request' &&
+        (args as { method?: string }).method === 'app/list'
+      ) {
+        return Promise.reject(new Error(`${failure.error}: ${rawBody}`))
+      }
+      return original(command, args)
+    })
+    const manage = screen.getByTestId('plugin-connection-manage-connector:gmail')
+    await userEvent.click(manage)
+    if (failure.phase === 'verify') {
+      await screen.findByTestId('plugin-connector-auth-dialog')
+      rejectRead = true
+      await userEvent.click(screen.getByTestId('plugin-connector-auth-verify'))
+    }
+    const errorSurface = await screen.findByTestId(
+      failure.phase === 'open' ? 'plugin-detail-action-error' : 'plugin-connector-auth-dialog'
+    )
+    await waitFor(() => expect(errorSurface).toHaveTextContent(failure.expected))
+    expect(errorSurface).toHaveTextContent('未确认')
+    expect(document.body).not.toHaveTextContent('private-response')
+    expect(document.body).not.toHaveTextContent('M31.0064C5.51397')
+    expect(errorSurface.textContent!.length).toBeLessThan(300)
+    expect(manage).toBeEnabled()
+    if (failure.phase === 'verify') {
+      expect(screen.getByTestId('plugin-connector-auth-cancel')).toBeEnabled()
+      expect(screen.getByTestId('plugin-connector-auth-verify')).toBeEnabled()
+    } else {
+      expect(screen.queryByTestId('plugin-connector-auth-dialog')).not.toBeInTheDocument()
+    }
+    rejectRead = false
+    app.isAccessible = true
+    if (failure.phase === 'open') {
+      await userEvent.click(manage)
+      await screen.findByTestId('plugin-connector-auth-dialog')
+    }
+    await userEvent.click(screen.getByTestId('plugin-connector-auth-verify'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('plugin-connector-auth-dialog')).not.toBeInTheDocument()
+    )
+    expect(screen.queryByTestId('plugin-detail-action-error')).not.toBeInTheDocument()
+  })
+
+  test.each([false, true])(
+    'keeps failed local logout retryable when accountRevoked=%s',
+    async accountRevoked => {
+      window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+      mockSystemSkillsFetch({
+        marketplaceInstalled: true,
+        marketplaceDeviceState: 'installed',
+        marketplaceName: 'weibo-api-wiki',
+        marketplaceConnectorSlug: 'weibo-wiki',
+        marketplaceConnectorLocal: true,
+        marketplaceConnectorAccountAuth: true,
+      })
+      let attempts = 0
+      mockCodexAppServerInvoke({
+        localConnectorAuthLogout: () =>
+          Promise.resolve(
+            ++attempts === 1 ? { status: 'error', accountRevoked } : { status: 'ok' }
+          ),
+      })
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+      try {
+        render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+        await userEvent.click(await screen.findByTestId('plugin-marketplace-row-101'))
+        const button = await screen.findByTestId('plugin-connection-manage-connector:weibo-wiki')
+        await waitFor(() => expect(button).toHaveTextContent('退出登录'))
+        await userEvent.click(button)
+        expect(await screen.findByTestId('plugin-detail-action-error')).toHaveTextContent(
+          accountRevoked ? '账户授权已撤销，但本机登录凭据清理失败' : '退出登录失败'
+        )
+        expect(button).toHaveTextContent('退出登录')
+        await userEvent.click(button)
+        await waitFor(() => expect(button).toHaveTextContent('登录'))
+        expect(screen.queryByTestId('plugin-detail-action-error')).not.toBeInTheDocument()
+        expect(attempts).toBe(2)
+      } finally {
+        confirm.mockRestore()
+      }
+    }
+  )
 
   test('does not route accountAuth-only connectors to the cloud OAuth catalog', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
@@ -3427,12 +4173,79 @@ describe('PluginsWorkspace', () => {
     await waitFor(() => expect(marketplaceMock.getReportDeviceCalls()).toBe(1))
   })
 
-  test('does not auto-sync before live plugin/installed membership returns', async () => {
+  test('does not refresh device inventory after an unmounted status report completes', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    let finishReport!: () => void
+    const reportDeviceGate = new Promise<void>(resolve => {
+      finishReport = resolve
+    })
+    const marketplaceMock = mockSystemSkillsFetch({
+      marketplaceInstalled: true,
+      marketplaceDeviceState: 'pending',
+      marketplaceVisibility: 'workspace',
+      marketplaceSourceProvider: 'wegent',
+      reportDeviceGate,
+    })
+    mockCodexAppServerInvoke({
+      deviceId: 'current-device',
+      marketplaces: [
+        {
+          name: 'wegent',
+          path: '/Users/test/.wework/capabilities/store/plugins',
+          plugins: [defaultCodexPlugin],
+        },
+      ],
+      installedPluginNames: ['documents'],
+    })
+    const view = render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+    await waitFor(() => expect(marketplaceMock.getReportDeviceCalls()).toBe(1))
+    view.unmount()
+
+    // A late response must not use the next page/test's transport and republish old local state.
+    mockSystemSkillsFetch({ marketplaceInstalled: false })
+    await act(async () => {
+      finishReport()
+      await reportDeviceGate
+    })
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+  })
+
+  test('does not refresh device inventory after an unmounted sync completes', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    let finishSync!: () => void
+    const deviceAutoSyncGate = new Promise<void>(resolve => {
+      finishSync = resolve
+    })
     const marketplaceMock = mockSystemSkillsFetch({
       marketplaceInstalled: true,
       marketplaceDeviceState: 'pending',
       deviceAutoSyncSucceeds: true,
+      deviceAutoSyncGate,
+    })
+    mockCodexAppServerInvoke({ deviceId: 'current-device' })
+    const view = render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+    await waitFor(() => expect(marketplaceMock.getSyncDeviceCalls()).toBe(1))
+    view.unmount()
+
+    mockSystemSkillsFetch({ marketplaceInstalled: false })
+    await act(async () => {
+      finishSync()
+      await deviceAutoSyncGate
+    })
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+  })
+
+  test('does not auto-sync before live plugin/installed membership returns', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    let finishSync!: () => void
+    const syncGate = new Promise<void>(resolve => {
+      finishSync = resolve
+    })
+    const marketplaceMock = mockSystemSkillsFetch({
+      marketplaceInstalled: true,
+      marketplaceDeviceState: 'pending',
+      deviceAutoSyncSucceeds: true,
+      deviceAutoSyncGate: syncGate,
     })
     mockCodexAppServerInvoke({ deviceId: 'current-device' })
 
@@ -3458,6 +4271,7 @@ describe('PluginsWorkspace', () => {
 
     expect(await screen.findByText('Documents')).toBeInTheDocument()
     expect(marketplaceMock.getSyncDeviceCalls()).toBe(0)
+    expect(marketplaceMock.getReportDeviceCalls()).toBe(0)
 
     resolveInstalled?.({
       marketplaces: [
@@ -3471,7 +4285,12 @@ describe('PluginsWorkspace', () => {
     })
 
     await waitFor(() => expect(marketplaceMock.getSyncDeviceCalls()).toBe(1))
-    expect(marketplaceMock.getReportDeviceCalls()).toBe(0)
+    // Live membership has returned, so device reports are now valid. The assertions
+    // above enforce the boundary while pendingInstalled remains unresolved.
+    await act(async () => {
+      finishSync()
+      await syncGate
+    })
   })
 
   test('does not auto-sync a pending cloud row when live plugin/installed already has the package', async () => {
@@ -4153,19 +4972,24 @@ describe('PluginsWorkspace', () => {
     const pendingInstalled = new Promise(resolve => {
       resolveInstalled = resolve
     })
-    let pluginListStarted = false
+    let localPluginListStarted = false
+    let unrestrictedPluginListStarted = false
     const previousInvoke = vi.mocked(requestLocalExecutor).getMockImplementation()
     vi.mocked(requestLocalExecutor).mockImplementation((command: string, args?: unknown) => {
       if (command === 'codex.app_server_request') {
         const request = args as {
           method?: string
-          params?: { method?: string }
+          params?: { marketplaceKinds?: string[] }
         }
         if (request.method === 'plugin/installed') {
           return pendingInstalled
         }
         if (request.method === 'plugin/list') {
-          pluginListStarted = true
+          if (request.params?.marketplaceKinds?.includes('local')) {
+            localPluginListStarted = true
+          } else {
+            unrestrictedPluginListStarted = true
+          }
         }
       }
       return previousInvoke?.(command, args) as Promise<unknown>
@@ -4174,7 +4998,8 @@ describe('PluginsWorkspace', () => {
     render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
 
     expect(await screen.findByText('Documents')).toBeInTheDocument()
-    expect(pluginListStarted).toBe(false)
+    expect(localPluginListStarted).toBe(false)
+    expect(unrestrictedPluginListStarted).toBe(false)
     expect(marketplaceMock.getSyncDeviceCalls()).toBe(0)
 
     resolveInstalled?.({
@@ -4188,7 +5013,8 @@ describe('PluginsWorkspace', () => {
       ],
     })
 
-    await waitFor(() => expect(pluginListStarted).toBe(true))
+    await waitFor(() => expect(localPluginListStarted).toBe(true))
+    expect(unrestrictedPluginListStarted).toBe(false)
     expect(marketplaceMock.getSyncDeviceCalls()).toBe(0)
   })
 
@@ -4199,25 +5025,34 @@ describe('PluginsWorkspace', () => {
       marketplaceDeviceState: 'installed',
     })
     mockCodexAppServerInvoke({ deviceId: 'local-device' })
-    seedDurableOpenAiGithubPeek()
+    seedDurableOpenAiGithubPeek({
+      seedInventory: true,
+      remoteFetchedAt: Date.now(),
+      cacheKey: '/api|cloud-token',
+    })
 
     let resolveInstalled: ((value: unknown) => void) | null = null
     const pendingInstalled = new Promise(resolve => {
       resolveInstalled = resolve
     })
-    let pluginListStarted = false
+    let localPluginListStarted = false
+    let unrestrictedPluginListStarted = false
     const previousInvoke = vi.mocked(requestLocalExecutor).getMockImplementation()
     vi.mocked(requestLocalExecutor).mockImplementation((command: string, args?: unknown) => {
       if (command === 'codex.app_server_request') {
         const request = args as {
           method?: string
-          params?: { method?: string }
+          params?: { marketplaceKinds?: string[] }
         }
         if (request.method === 'plugin/installed') {
           return pendingInstalled
         }
         if (request.method === 'plugin/list') {
-          pluginListStarted = true
+          if (request.params?.marketplaceKinds?.includes('local')) {
+            localPluginListStarted = true
+          } else {
+            unrestrictedPluginListStarted = true
+          }
         }
       }
       return previousInvoke?.(command, args) as Promise<unknown>
@@ -4226,7 +5061,8 @@ describe('PluginsWorkspace', () => {
     render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
 
     expect(await screen.findByText('Documents')).toBeInTheDocument()
-    expect(pluginListStarted).toBe(false)
+    expect(localPluginListStarted).toBe(false)
+    expect(unrestrictedPluginListStarted).toBe(false)
 
     resolveInstalled?.({
       marketplaces: [
@@ -4243,11 +5079,55 @@ describe('PluginsWorkspace', () => {
     expect(
       await screen.findByTestId('plugin-marketplace-row-github@openai-curated-remote')
     ).toBeInTheDocument()
-    expect(pluginListStarted).toBe(false)
+    await waitFor(() => expect(localPluginListStarted).toBe(true))
+    expect(unrestrictedPluginListStarted).toBe(false)
     expect(marketplaceMock.getSyncDeviceCalls()).toBe(0)
 
     await userEvent.click(screen.getByTestId('plugins-refresh-button'))
-    await waitFor(() => expect(pluginListStarted).toBe(true))
+    await waitFor(() => expect(unrestrictedPluginListStarted).toBe(true))
+  })
+
+  test('explicit refresh supersedes a pending plugin/installed request', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    mockSystemSkillsFetch({
+      marketplaceInstalled: true,
+      marketplaceDeviceState: 'installed',
+    })
+    mockCodexAppServerInvoke({ deviceId: 'local-device' })
+    seedDurableOpenAiGithubPeek({
+      seedInventory: true,
+      remoteFetchedAt: Date.now(),
+      cacheKey: '/api|cloud-token',
+    })
+
+    let installedRequestCount = 0
+    let resolveFirstInstalled: ((value: unknown) => void) | null = null
+    const previousInvoke = vi.mocked(requestLocalExecutor).getMockImplementation()
+    vi.mocked(requestLocalExecutor).mockImplementation((command: string, args?: unknown) => {
+      if (command === 'codex.app_server_request') {
+        const request = args as { method?: string }
+        if (request.method === 'plugin/installed') {
+          installedRequestCount += 1
+          if (installedRequestCount === 1) {
+            return new Promise(resolve => {
+              resolveFirstInstalled = resolve
+            })
+          }
+        }
+      }
+      return previousInvoke?.(command, args) as Promise<unknown>
+    })
+
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+
+    expect(await screen.findByText('Documents')).toBeInTheDocument()
+    await waitFor(() => expect(installedRequestCount).toBe(1))
+    await waitFor(() => expect(screen.getByTestId('plugins-refresh-button')).not.toBeDisabled())
+
+    await userEvent.click(screen.getByTestId('plugins-refresh-button'))
+
+    await waitFor(() => expect(installedRequestCount).toBe(2))
+    resolveFirstInstalled?.({ marketplaces: [] })
   })
 
   test('does not start plugin/list until personal-created disk listing finishes', async () => {
@@ -4397,48 +5277,154 @@ describe('PluginsWorkspace', () => {
     expect(await screen.findByText('Documents')).toBeInTheDocument()
   })
 
-  test('opens installed marketplace plugin actions and uninstalls from the row menu', async () => {
+  test.each([false, true])(
+    'uninstalls from the row menu with a lost response=%s',
+    async lostResponse => {
+      window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+      mockCodexAppServerInvoke({
+        deviceId: 'current-device',
+        marketplaces: [
+          {
+            name: 'openai-official',
+            displayName: 'OpenAI 官方市场',
+            path: 'https://github.com/openai/plugins',
+          },
+        ],
+      })
+      render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+
+      expect(await screen.findByTestId('plugin-marketplace-install-101')).toBeInTheDocument()
+      await installPluginFromMarketCard('plugin-marketplace-install-101')
+
+      expect(await screen.findByTestId('plugin-marketplace-actions-101')).toBeInTheDocument()
+
+      await userEvent.click(screen.getByTestId('plugin-marketplace-actions-101'))
+
+      expect(screen.getByTestId('plugin-marketplace-actions-menu-101')).toBeInTheDocument()
+      expect(screen.getByTestId('plugin-marketplace-try-101')).toHaveTextContent('立即对话')
+      expect(screen.getByTestId('plugin-marketplace-manage-101')).toHaveTextContent('管理')
+      expect(screen.getByTestId('plugin-marketplace-uninstall-101')).toHaveTextContent('卸载')
+
+      fireEvent.mouseDown(document.body)
+      expect(screen.queryByTestId('plugin-marketplace-actions-menu-101')).not.toBeInTheDocument()
+
+      await userEvent.click(screen.getByTestId('plugin-marketplace-actions-101'))
+      await userEvent.click(screen.getByTestId('plugin-marketplace-uninstall-101'))
+      if (lostResponse) {
+        const originalFetch = vi.mocked(fetch).getMockImplementation()!
+        vi.mocked(fetch).mockImplementation(async (...args) => {
+          const response = await originalFetch(...args)
+          if (args[1]?.method === 'DELETE') throw new TypeError('Failed to fetch')
+          return response
+        })
+      }
+      await userEvent.click(screen.getByTestId('plugin-uninstall-confirm-button'))
+
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/plugins/installed/101?device_id=current-device',
+        expect.objectContaining({ method: 'DELETE' })
+      )
+      await waitFor(() =>
+        expect(screen.getByTestId('plugin-marketplace-install-101')).toHaveTextContent('安装')
+      )
+      expect(screen.queryByTestId('plugin-marketplace-actions-101')).not.toBeInTheDocument()
+      expect(
+        getPluginMarketplaceCache('/api|cloud-token')?.installedPlugins.some(
+          plugin => String(plugin.metadata.labels?.id) === '101'
+        )
+      ).toBe(false)
+      await waitFor(() =>
+        expect(telemetryMocks.track).toHaveBeenCalledWith('plugin_uninstalled', {
+          source: 'cloud',
+          plugin_distribution: 'official',
+          plugin_id: 'default/documents',
+        })
+      )
+    }
+  )
+
+  test('uninstalls a manifest-backed Wegent package through its cloud account record', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    mockSystemSkillsFetch({
+      marketplaceVisibility: 'workspace',
+      marketplaceSourceProvider: 'wegent',
+      marketplaceName: 'weibo-miniapp-h5-develop-agent',
+      marketplaceDisplayName: '微博小程序H5开发助手',
+    })
     mockCodexAppServerInvoke({
       deviceId: 'current-device',
-      marketplaces: [
+      marketplaces: [],
+      wegentStorePlugins: [
         {
-          name: 'openai-official',
-          displayName: 'OpenAI 官方市场',
-          path: 'https://github.com/openai/plugins',
+          name: 'weibo-miniapp-h5-develop-agent',
+          packageId: '101-wegent-weibo-miniapp-h5-develop-agent-2.1.0',
+          installedPluginId: 101,
+          marketplace: 'wegent',
+          version: '2.1.0',
+          enabled: true,
+          displayName: '微博小程序H5开发助手',
+          pluginPath:
+            '/Users/test/.wework/apps/com.weibo.wework/capabilities/store/plugins/101-wegent-weibo-miniapp-h5-develop-agent-2.1.0',
         },
       ],
     })
+    const previousInvoke = vi.mocked(requestLocalExecutor).getMockImplementation()
+    vi.mocked(requestLocalExecutor).mockImplementation((command: string, args?: unknown) => {
+      const cloudUninstallCompleted = vi
+        .mocked(fetch)
+        .mock.calls.some(
+          ([input, init]) =>
+            String(input).includes('/api/plugins/installed/101') && init?.method === 'DELETE'
+        )
+      if (command === 'executor.plugins.store.list' && cloudUninstallCompleted) {
+        return Promise.resolve({
+          storePath: '/Users/test/.wework/apps/com.weibo.wework/capabilities/store/plugins',
+          plugins: [],
+        })
+      }
+      return previousInvoke?.(command, args) as Promise<unknown>
+    })
     render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
 
-    expect(await screen.findByTestId('plugin-marketplace-install-101')).toBeInTheDocument()
-    await installPluginFromMarketCard('plugin-marketplace-install-101')
-
-    expect(await screen.findByTestId('plugin-marketplace-actions-101')).toBeInTheDocument()
-
-    await userEvent.click(screen.getByTestId('plugin-marketplace-actions-101'))
-
-    expect(screen.getByTestId('plugin-marketplace-actions-menu-101')).toBeInTheDocument()
-    expect(screen.getByTestId('plugin-marketplace-try-101')).toHaveTextContent('立即对话')
-    expect(screen.getByTestId('plugin-marketplace-manage-101')).toHaveTextContent('管理')
-    expect(screen.getByTestId('plugin-marketplace-uninstall-101')).toHaveTextContent('卸载')
-
-    fireEvent.mouseDown(document.body)
-    expect(screen.queryByTestId('plugin-marketplace-actions-menu-101')).not.toBeInTheDocument()
-
-    await userEvent.click(screen.getByTestId('plugin-marketplace-actions-101'))
+    expect(await screen.findByText('微博小程序H5开发助手')).toBeInTheDocument()
+    await userEvent.click(await screen.findByTestId('plugin-marketplace-actions-101'))
     await userEvent.click(screen.getByTestId('plugin-marketplace-uninstall-101'))
     await userEvent.click(screen.getByTestId('plugin-uninstall-confirm-button'))
 
-    expect(fetch).toHaveBeenCalledWith(
-      '/api/plugins/installed/101?device_id=current-device',
-      expect.objectContaining({ method: 'DELETE' })
-    )
-    expect(screen.getByTestId('plugin-marketplace-install-101')).toHaveTextContent('安装')
-    expect(screen.queryByTestId('plugin-marketplace-actions-101')).not.toBeInTheDocument()
     await waitFor(() =>
-      expect(telemetryMocks.track).toHaveBeenCalledWith('plugin_uninstalled', { source: 'local' })
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/plugins/installed/101?device_id=current-device',
+        expect.objectContaining({ method: 'DELETE' })
+      )
     )
+    expectCodexAppServerRequestNotCalled('plugin/uninstall')
+    expect(await screen.findByTestId('plugin-marketplace-install-101')).toHaveTextContent('安装')
+  })
+
+  test('ends uninstall loading without removing shared inventory when the outcome is unknown', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    mockSystemSkillsFetch({ marketplaceInstalled: true, marketplaceDeviceState: 'installed' })
+    mockCodexAppServerInvoke({ deviceId: 'current-device' })
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (...args) => {
+      if (args[1]?.method === 'DELETE') throw new TypeError('Failed to fetch')
+      return originalFetch(...args)
+    })
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+    await userEvent.click(await screen.findByTestId('plugin-marketplace-actions-101'))
+    await userEvent.click(screen.getByTestId('plugin-marketplace-uninstall-101'))
+    await userEvent.click(screen.getByTestId('plugin-uninstall-confirm-button'))
+
+    expect(await screen.findByTestId('plugin-operation-notice')).toHaveTextContent(
+      '暂时无法确认卸载结果，请检查网络并刷新插件列表后重试。'
+    )
+    expect(await screen.findByTestId('plugin-marketplace-actions-101')).toBeEnabled()
+    expect(
+      getPluginMarketplaceCache('/api|cloud-token')?.installedPlugins.some(
+        plugin => String(plugin.metadata.labels?.id) === '101'
+      )
+    ).toBe(true)
+    expect(screen.queryByText('正在卸载')).not.toBeInTheDocument()
   })
 
   test('loads grouped connectors when opening a personal installed summary', async () => {
@@ -4528,8 +5514,6 @@ describe('PluginsWorkspace', () => {
     // Bare ids like documents-local-id look like Codex remote plugin ids and must
     // not be probed for local/personal uninstalls.
     expect(requestLocalExecutor).toHaveBeenCalledWith('runtime.codex.plugin.uninstall_local', {
-      marketplacePath:
-        '/Users/test/.wework/capabilities/bundled-marketplaces/wework-personal/.agents/plugins/marketplace.json',
       pluginName: 'documents',
     })
     expectCodexAppServerRequestNotCalled('plugin/uninstall')
@@ -4771,7 +5755,7 @@ describe('PluginsWorkspace', () => {
         {
           name: 'openai-primary-runtime',
           displayName: 'openai-primary-runtime',
-          path: 'openai-primary-runtime',
+          path: '/tmp/openai-primary-runtime',
         },
       ],
     })
@@ -4788,6 +5772,109 @@ describe('PluginsWorkspace', () => {
     expect(await screen.findByRole('heading', { name: /包含能力/ })).toBeInTheDocument()
     expect(screen.getByText('Documents App')).toBeInTheDocument()
   })
+
+  test.each([false, true])(
+    'installed local GitHub detail ignores stale catalog routing and offers recoverable login (failure=%s)',
+    async failFirst => {
+      window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+      seedDurableOpenAiGithubPeek({ seedInventory: true })
+      const staleCatalog = JSON.parse(
+        window.localStorage.getItem('wework.plugins.codexCatalog.v1')!
+      )
+      for (const entry of Object.values(staleCatalog.entries) as Array<{
+        state: { marketplaceItems: unknown[]; installedPlugins: unknown[] }
+      }>) {
+        entry.state.marketplaceItems = []
+        entry.state.installedPlugins = []
+      }
+      window.localStorage.setItem('wework.plugins.codexCatalog.v1', JSON.stringify(staleCatalog))
+      const snapshot = getPluginMarketplaceCache('|anon')!
+      const source = { id: 'openai-official', path: '/tmp/github-marketplace', name: 'OpenAI' }
+      setPluginMarketplaceCache(
+        {
+          ...snapshot,
+          marketplaces: [{ ...source, key: 'local:openai-official', kind: 'local' }],
+          installedPlugins: snapshot.installedPlugins.map(plugin => ({
+            ...plugin,
+            metadata: {
+              ...plugin.metadata,
+              namespace: source.id,
+              labels: { id: `github@${source.id}` },
+            },
+            spec: {
+              ...plugin.spec,
+              source: { ...plugin.spec.source, providerKey: source.id, marketplace: source.id },
+              sourcePayload: {
+                marketplaceName: source.id,
+                marketplacePath: source.path,
+                pluginName: 'github',
+              },
+            },
+          })),
+          marketplaceItems: snapshot.marketplaceItems.map(item => ({
+            ...item,
+            id: `github@${source.id}`,
+            installedPluginId: `github@${source.id}`,
+            manifest: { marketplaceId: source.id },
+          })),
+        },
+        { remoteCatalog: true }
+      )
+      mockCodexAppServerInvoke({
+        deviceId: 'local-device',
+        marketplaces: [
+          {
+            name: source.id,
+            path: source.path,
+            plugins: [{ id: `github@${source.id}`, name: 'github', displayName: 'GitHub' }],
+          },
+        ],
+        installedPluginNames: ['github'],
+        localConnectorAuthHealth: async () => ({ status: 'need_login' }),
+      })
+      const previousInvoke = vi.mocked(requestLocalExecutor).getMockImplementation()
+      let rejected = false
+      vi.mocked(requestLocalExecutor).mockImplementation((command: string, args?: unknown) => {
+        if (command === 'executor.plugins.manifest.read') {
+          return Promise.resolve({ connectors: [{ slug: 'github', authPolicy: 'on_use' }] })
+        }
+        if (command === 'codex.app_server_request') {
+          const request = args as { method?: string; params?: Record<string, unknown> }
+          if (request.method === 'plugin/list') return new Promise(() => undefined)
+          if (request.method === 'plugin/read') {
+            expect(request.params).toMatchObject({
+              marketplacePath: source.path,
+              remoteMarketplaceName: null,
+              pluginName: 'github',
+            })
+            if (failFirst && !rejected) {
+              rejected = true
+              return Promise.reject(new Error('403 <html><svg>upstream response</svg></html>'))
+            }
+          }
+        }
+        return previousInvoke?.(command, args) as Promise<unknown>
+      })
+
+      render(<PluginsWorkspace cloudMarketplaceAvailable={false} />)
+      await userEvent.click(await screen.findByTestId(`plugin-marketplace-row-github@${source.id}`))
+      if (failFirst) {
+        expect(await screen.findByTestId('plugin-detail-action-error')).toHaveTextContent(
+          '插件详情加载失败，请重试。'
+        )
+        expect(screen.queryByText(/upstream response/)).not.toBeInTheDocument()
+        await userEvent.click(screen.getByTestId('plugin-detail-load-retry'))
+      }
+      await waitFor(() =>
+        expect(screen.getByTestId('plugin-connection-manage-connector:github')).toHaveTextContent(
+          '登录'
+        )
+      )
+      expect(screen.queryByTestId('plugin-detail-action-error')).not.toBeInTheDocument()
+      await userEvent.click(screen.getByTestId('plugin-connection-manage-connector:github'))
+      expect(await screen.findByTestId('plugin-github-cli-auth-dialog')).toBeInTheDocument()
+    }
+  )
 
   test('shows OpenAI official plugin skills and apps from plugin/read without plugin/list', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
@@ -5450,6 +6537,54 @@ describe('PluginsWorkspace', () => {
     expect(screen.getByTestId(/^plugin-detail-edit-/)).toHaveTextContent('继续编辑')
     expect(screen.queryByTestId(/^plugin-detail-menu-publish-/)).not.toBeInTheDocument()
     expect(screen.getByTestId(/^plugin-detail-delete-/)).toHaveTextContent('删除插件')
+  })
+
+  test('uninstalling a cloud GitHub leaves the same-name OpenAI installation in shared inventory', async () => {
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    mockSystemSkillsFetch({
+      marketplaceName: 'github',
+      marketplaceDisplayName: 'GitHub',
+      marketplaceInstalled: true,
+      marketplaceVisibility: 'workspace',
+    })
+    mockCodexAppServerInvoke({
+      deviceId: 'current-device',
+      installedPluginNames: ['github'],
+      marketplaces: [
+        {
+          name: 'openai-curated-remote',
+          path: null,
+          plugins: [
+            {
+              id: 'github@openai-curated-remote',
+              name: 'github',
+              installed: true,
+              enabled: true,
+              source: { type: 'remote' },
+              interface: { displayName: 'GitHub' },
+            },
+          ],
+        },
+      ],
+    })
+    render(<PluginsWorkspace cloudApiBaseUrl="/api" cloudToken="cloud-token" />)
+    await waitFor(() =>
+      expect(getPluginMarketplaceCache('/api|cloud-token')?.installedPlugins).toHaveLength(2)
+    )
+    await userEvent.click(await screen.findByTestId('plugin-marketplace-actions-101'))
+    await userEvent.click(screen.getByTestId('plugin-marketplace-uninstall-101'))
+    await userEvent.click(screen.getByTestId('plugin-uninstall-confirm-button'))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('plugin-marketplace-install-101')).toHaveTextContent('安装')
+    )
+    const inventory = getPluginMarketplaceCache('/api|cloud-token')!
+    expect(inventory.installedPlugins.map(plugin => plugin.metadata.labels?.id)).toContain(
+      'github@openai-curated-remote'
+    )
+    expect(
+      inventory.installedPlugins.map(plugin => String(plugin.metadata.labels?.id))
+    ).not.toContain('101')
   })
 
   test('opens installed marketplace plugin actions and uninstalls from the detail menu', async () => {
@@ -6259,12 +7394,12 @@ describe('PluginsWorkspace', () => {
       marketplaceSourceProvider: 'wegent',
     })
     window.localStorage.setItem(
-      'wework.plugins.codexReadState.v2',
+      'wework.plugins.codexCatalog.v1',
       JSON.stringify({
         version: 2,
         entries: {
-          '|all': {
-            paramsKey: '|all',
+          '|all|all-kinds': {
+            paramsKey: '|all|all-kinds',
             cachedAt: Date.now() - 120_000,
             state: {
               marketplaceItems: [
@@ -6531,6 +7666,11 @@ describe('PluginsWorkspace', () => {
 
     // Installed strip must paint from /plugins/installed even before marketplace rows arrive.
     expect(await screen.findByTestId('plugins-installed-strip-item-101')).toBeInTheDocument()
+    expect(getPluginMarketplaceCache('/api|cloud-token')?.installedPlugins).toEqual([
+      expect.objectContaining({
+        metadata: expect.objectContaining({ labels: expect.objectContaining({ id: '101' }) }),
+      }),
+    ])
 
     resolveMarketplace?.({
       ok: true,
@@ -6562,8 +7702,10 @@ describe('PluginsWorkspace', () => {
     const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
     const localPluginApi = createLocalCodexPluginApi()
 
-    await localPluginApi.readState({ refresh: true })
-    await localPluginApi.installAvailablePlugin('local-openai:5715908889684902000')
+    const state = await localPluginApi.readState({ refresh: true })
+    const item = state.marketplaceItems.find(item => item.id === 'local-openai:5715908889684902000')
+    expect(item).toBeDefined()
+    await localPluginApi.installAvailablePlugin(item!)
 
     expectCodexAppServerRequest('plugin/install', {
       pluginName: 'openai-documents',
@@ -6590,8 +7732,10 @@ describe('PluginsWorkspace', () => {
     const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
     const localPluginApi = createLocalCodexPluginApi()
 
-    await localPluginApi.readState({ refresh: true })
-    await localPluginApi.installAvailablePlugin('local-openai:5715908889684902000')
+    const state = await localPluginApi.readState({ refresh: true })
+    const item = state.marketplaceItems.find(item => item.id === 'local-openai:5715908889684902000')
+    expect(item).toBeDefined()
+    await localPluginApi.installAvailablePlugin(item!)
 
     expectCodexAppServerRequest('plugin/install', {
       marketplacePath: '/Users/test/.codex/plugins/marketplaces/openai',
@@ -6625,11 +7769,11 @@ describe('PluginsWorkspace', () => {
     const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
     const localPluginApi = createLocalCodexPluginApi()
 
+    const state = await localPluginApi.readState({ mergeAllMarketplaces: true })
+    const item = state.marketplaceItems.find(item => item.id === 'target-marketplace:target-plugin')
+    expect(item).toBeDefined()
     await localPluginApi.selectMarketplace('other-marketplace')
-    await localPluginApi.installAvailablePlugin(
-      'target-marketplace:target-plugin',
-      'target-marketplace'
-    )
+    await localPluginApi.installAvailablePlugin(item!)
 
     expectCodexAppServerRequest('plugin/install', {
       marketplacePath: '/Users/test/.codex/plugins/marketplaces/target',

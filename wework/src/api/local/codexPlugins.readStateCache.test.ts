@@ -1,5 +1,8 @@
 import { beforeEach, afterEach, describe, expect, test, vi } from 'vitest'
 import type { InstalledPlugin } from '@/types/api'
+// Exported by the bundled runtime: codex app-server generate-json-schema --experimental.
+import pluginListSchema from './fixtures/codex-0.156.1-PluginListParams.json'
+import { subscribeOperationResults, type OperationResult } from '@/telemetry/operationBus'
 import {
   clearLocalCodexPluginsReadStateCache,
   createLocalCodexPluginApi,
@@ -13,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   ensureLocalExecutorStarted: vi.fn(),
   ensureBundledPluginMarketplaceRegistered: vi.fn(),
   getInitializedBundledPluginMarketplace: vi.fn(() => null),
+  pauseBundledUpdates: vi.fn(),
+  resumeBundledUpdates: vi.fn(),
   knownDeviceId: 'local-device' as string | null,
   runtime: {
     desktop: true,
@@ -28,6 +33,17 @@ vi.mock('@/lib/runtime-environment', () => ({
 vi.mock('@/desktop/localExecutor', () => ({
   ensureLocalExecutorStarted: () => mocks.ensureLocalExecutorStarted(),
   ensureBundledPluginMarketplaceRegistered: () => mocks.ensureBundledPluginMarketplaceRegistered(),
+  initializeBundledPluginMarketplace: async () => ({
+    id: 'wework-personal',
+    path: '/tmp/wework-personal',
+    defaultPluginNames: [],
+  }),
+  ensureBundledPluginInstalled: vi.fn().mockResolvedValue(undefined),
+  withBundledPluginUpdatesPaused: (name: string, mutation: () => Promise<unknown>) => {
+    mocks.pauseBundledUpdates(name)
+    return mutation()
+  },
+  resumeBundledPluginUpdates: (name: string) => mocks.resumeBundledUpdates(name),
   getInitializedBundledPluginMarketplace: () => mocks.getInitializedBundledPluginMarketplace(),
   getKnownLocalExecutorDeviceId: () => mocks.knownDeviceId,
   requestLocalExecutor: (...args: unknown[]) => mocks.requestLocalExecutor(...args),
@@ -84,12 +100,23 @@ const createdPlugin: InstalledPlugin = {
 }
 
 describe('local codex plugin readState cache', () => {
+  test('uninstalls an orphaned personal plugin without reading its missing marketplace', async () => {
+    mocks.requestLocalExecutor.mockResolvedValue({ localCommitted: true })
+    await createLocalCodexPluginApi().uninstallInstalledPlugin('orphan@wework-personal')
+    expect(mocks.pauseBundledUpdates).toHaveBeenCalledWith('orphan')
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledExactlyOnceWith(
+      'runtime.codex.plugin.uninstall_local',
+      { pluginName: 'orphan' }
+    )
+  })
   beforeEach(() => {
     clearLocalCodexPluginsReadStateCache()
     mocks.runtime.desktop = true
     mocks.runtime.electron = true
     mocks.knownDeviceId = 'local-device'
     mocks.requestLocalExecutor.mockReset()
+    mocks.pauseBundledUpdates.mockReset()
+    mocks.resumeBundledUpdates.mockReset()
     mocks.ensureLocalExecutorStarted.mockReset()
     mocks.ensureBundledPluginMarketplaceRegistered.mockReset()
     mocks.ensureLocalExecutorStarted.mockResolvedValue({ deviceId: 'local-device' })
@@ -112,6 +139,12 @@ describe('local codex plugin readState cache', () => {
         }
         if (method === 'executor.plugins.links.link') return null
         if (method === 'executor.plugins.links.unlink') return null
+        if (method === 'runtime.codex.plugin.uninstall_local') {
+          return {
+            pluginKey: 'dev-tools@wework-personal',
+            localCommitted: true,
+          }
+        }
         if (method === 'executor.plugins.store.list') {
           return { storePath: '/tmp/store/plugins', plugins: [] }
         }
@@ -130,6 +163,148 @@ describe('local codex plugin readState cache', () => {
     vi.restoreAllMocks()
   })
 
+  test('installs a cold-cached local official plugin without remote catalog authentication', async () => {
+    const marketplacePath = '/tmp/github-marketplace/.agents/plugins/marketplace.json'
+    let installed = false
+    mocks.requestLocalExecutor.mockImplementation(async (method, params) => {
+      if (method === 'executor.plugins.links.list') return []
+      if (method === 'executor.plugins.manifest.read') return {}
+      if (method === 'executor.plugins.store.list') return { storePath: '/tmp/store', plugins: [] }
+      if (method !== 'codex.app_server_request') throw new Error(`Unexpected method ${method}`)
+      if (params.method === 'plugin/list' || params.method === 'plugin/installed') {
+        return {
+          marketplaces: [
+            {
+              name: 'openai-official',
+              path: marketplacePath,
+              plugins: [
+                {
+                  id: 'github@openai-official',
+                  name: 'github',
+                  installed,
+                  enabled: installed,
+                  source: { source: 'local', path: './plugins/github' },
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (params.method === 'plugin/install') {
+        expect(params.params).toEqual({
+          marketplacePath,
+          remoteMarketplaceName: null,
+          pluginName: 'github',
+        })
+        installed = true
+        return {}
+      }
+      if (params.method === 'plugin/read') {
+        expect(params.params.marketplacePath).toBe(marketplacePath)
+        return {
+          plugin: { summary: { name: 'github', version: '1.0.0', description: 'GitHub CLI' } },
+        }
+      }
+      throw new Error(`Unexpected app-server method ${params.method}`)
+    })
+    const api = createLocalCodexPluginApi()
+    await api.readState({ mergeAllMarketplaces: true })
+    const durable = window.localStorage.getItem('wework.plugins.codexCatalog.v1')!
+    clearLocalCodexPluginsReadStateCache()
+    window.localStorage.setItem('wework.plugins.codexCatalog.v1', durable)
+
+    const cached = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })!
+    expect(cached.marketplaceItems[0].manifest.marketplacePath).toBe(marketplacePath)
+    const result = await api.installAvailablePlugin(cached.marketplaceItems[0])
+    expect(result.metadata.name).toBe('github')
+  })
+
+  test('reads remote discovery without membership, disk reconciliation or bundled registration', async () => {
+    mocks.requestLocalExecutor.mockResolvedValue({
+      marketplaces: [personalMarketplace, { name: 'openai-curated-remote', plugins: [] }],
+    })
+    expect(await createLocalCodexPluginApi().readRemoteCatalog()).toEqual({
+      items: [],
+      deviceId: 'local-device',
+    })
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(1)
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledWith('codex.app_server_request', {
+      method: 'plugin/list',
+      params: { cwds: null, forceRefetch: false },
+    })
+    expect(mocks.ensureBundledPluginMarketplaceRegistered).not.toHaveBeenCalled()
+  })
+
+  test.each([false, true])(
+    'emits protocol-supported catalog parameters (forceRefetch=%s)',
+    async forceRefetch => {
+      await createLocalCodexPluginApi().readRemoteCatalog({ forceRefetch })
+      const request = mocks.requestLocalExecutor.mock.calls.find(
+        ([, args]) => args?.method === 'plugin/list'
+      )![1]
+      const params = request.params as Record<string, unknown>
+      expect(params).toEqual({ cwds: null, forceRefetch })
+      const properties = pluginListSchema.properties as Record<string, { type: string | string[] }>
+      for (const [key, value] of Object.entries(params)) {
+        expect(properties).toHaveProperty(key)
+        const types = [properties[key].type].flat()
+        expect(types).toContain(
+          value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
+        )
+      }
+      for (const kind of (params.marketplaceKinds ?? []) as string[]) {
+        expect(pluginListSchema.definitions.PluginListMarketplaceKind.enum).toContain(kind)
+      }
+      expect(pluginListSchema.definitions.PluginListMarketplaceKind.enum).not.toContain('remote')
+    }
+  )
+
+  test('filters local entries out of the default catalog without reading installation inventory', async () => {
+    const plugin = {
+      id: 'github@openai-curated-remote',
+      name: 'github',
+      installed: true,
+      enabled: true,
+    }
+    mocks.requestLocalExecutor.mockResolvedValue({
+      marketplaces: [
+        { ...personalMarketplace, plugins: [{ ...plugin, id: 'local-tool', name: 'local-tool' }] },
+        { name: 'openai-curated-remote', plugins: [plugin] },
+      ],
+    })
+    const result = await createLocalCodexPluginApi().readRemoteCatalog({ forceRefetch: true })
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]).toMatchObject({
+      name: 'github',
+      manifest: { marketplaceId: 'openai-curated-remote' },
+    })
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(1)
+  })
+
+  test('rejects a malformed remote catalog instead of recording a successful empty result', async () => {
+    mocks.requestLocalExecutor.mockResolvedValue({})
+    await expect(createLocalCodexPluginApi().readRemoteCatalog()).rejects.toThrow(
+      'Invalid remote plugin catalog'
+    )
+  })
+
+  test('records remote failure timing and status without logging challenge HTML', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mocks.requestLocalExecutor.mockRejectedValue(
+      new Error('403 Forbidden <html>challenge-secret</html>')
+    )
+    await expect(createLocalCodexPluginApi().readRemoteCatalog()).rejects.toThrow('403')
+    expect(warn).toHaveBeenCalledWith(
+      '[Wework] codex.app_server_request failed',
+      expect.objectContaining({
+        method: 'plugin/list',
+        httpStatus: '403',
+        elapsedMs: expect.any(Number),
+      })
+    )
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('challenge-secret')
+  })
+
   test('strict membership reads reject store failures instead of returning an incomplete list', async () => {
     const original = mocks.requestLocalExecutor.getMockImplementation()!
     mocks.requestLocalExecutor.mockImplementation(async (method, params) => {
@@ -139,6 +314,49 @@ describe('local codex plugin readState cache', () => {
     await expect(
       createLocalCodexPluginApi().listInstalledPlugins({ requireComplete: true })
     ).rejects.toThrow('Store unavailable')
+  })
+
+  test('waits for bundled plugin initialization before replacing imported Codex config', async () => {
+    let finishExecutorStartup: (() => void) | undefined
+    let finishMarketplaceReconciliation: (() => void) | undefined
+    mocks.ensureLocalExecutorStarted.mockReturnValue(
+      new Promise(resolve => {
+        finishExecutorStartup = () => resolve({ deviceId: 'local-device' })
+      })
+    )
+    mocks.ensureBundledPluginMarketplaceRegistered.mockReturnValue(
+      new Promise(resolve => {
+        finishMarketplaceReconciliation = () => resolve(undefined)
+      })
+    )
+    mocks.requestLocalExecutor.mockResolvedValue({
+      source: 'codex',
+      sourcePath: '/home/user/.codex',
+      destinationPath: '/executor/codex',
+      importedEntries: ['config.toml'],
+    })
+
+    const importing = createLocalCodexPluginApi().importExternalContent('codex')
+
+    expect(mocks.ensureLocalExecutorStarted).toHaveBeenCalledOnce()
+    expect(mocks.ensureBundledPluginMarketplaceRegistered).not.toHaveBeenCalled()
+    expect(mocks.requestLocalExecutor).not.toHaveBeenCalled()
+
+    finishExecutorStartup?.()
+    await vi.waitFor(() =>
+      expect(mocks.ensureBundledPluginMarketplaceRegistered).toHaveBeenCalledOnce()
+    )
+    expect(mocks.requestLocalExecutor).not.toHaveBeenCalled()
+
+    finishMarketplaceReconciliation?.()
+    await expect(importing).resolves.toMatchObject({
+      source: 'codex',
+      importedEntries: ['config.toml'],
+    })
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledWith(
+      'executor.codex_home.import_external_content',
+      { source: 'codex' }
+    )
   })
 
   test('membership summaries preserve managed plugins default prompts', async () => {
@@ -241,6 +459,13 @@ describe('local codex plugin readState cache', () => {
 
     await api.deletePersonalPlugin('dev-tools')
 
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledWith(
+      'runtime.codex.plugin.uninstall_local',
+      {
+        marketplacePath: '/tmp/wework-personal/.agents/plugins/marketplace.json',
+        pluginName: 'dev-tools',
+      }
+    )
     expect(mocks.requestLocalExecutor).toHaveBeenCalledWith('executor.plugins.personal.delete', {
       marketplacePath: '/tmp/wework-personal',
       pluginName: 'dev-tools',
@@ -252,8 +477,19 @@ describe('local codex plugin readState cache', () => {
 
     await api.deletePersonalPlugin('quality-gate', '/Users/test/.agents/plugins/marketplace.json')
 
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledWith(
+      'runtime.codex.plugin.uninstall_local',
+      {
+        marketplacePath: '/tmp/wework-personal/.agents/plugins/marketplace.json',
+        pluginName: 'quality-gate',
+      }
+    )
     expect(mocks.requestLocalExecutor).toHaveBeenCalledWith('executor.plugins.personal.delete', {
       marketplacePath: '/Users/test/.agents/plugins/marketplace.json',
+      pluginName: 'quality-gate',
+    })
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledWith('executor.plugins.personal.delete', {
+      marketplacePath: '/tmp/wework-personal',
       pluginName: 'quality-gate',
     })
   })
@@ -337,10 +573,20 @@ describe('local codex plugin readState cache', () => {
       }
     )
     const api = createLocalCodexPluginApi()
+    const operationResults: OperationResult[] = []
+    const unsubscribe = subscribeOperationResults(result => operationResults.push(result))
 
-    await expect(api.importPluginPackage(preview, false)).rejects.toThrow(
-      'Plugin package installation failed: install rejected'
-    )
+    try {
+      await expect(api.importPluginPackage(preview, false)).rejects.toThrow(
+        'Plugin package installation failed: install rejected'
+      )
+    } finally {
+      unsubscribe()
+    }
+    expect(operationResults).toEqual([
+      { failureStage: 'request', key: 'plugin.zip_import', outcome: 'failed' },
+    ])
+    expect(mocks.resumeBundledUpdates).not.toHaveBeenCalled()
     expect(mocks.requestLocalExecutor).toHaveBeenCalledWith(
       'executor.plugins.import_package.rollback',
       {
@@ -399,9 +645,18 @@ describe('local codex plugin readState cache', () => {
     )
 
     const api = createLocalCodexPluginApi()
-    await expect(api.importPluginPackage(preview, false)).rejects.toThrow(
-      'local_plugin_commit_timeout'
-    )
+    const operationResults: OperationResult[] = []
+    const unsubscribe = subscribeOperationResults(result => operationResults.push(result))
+    try {
+      await expect(api.importPluginPackage(preview, false)).rejects.toThrow(
+        'local_plugin_commit_timeout'
+      )
+    } finally {
+      unsubscribe()
+    }
+    expect(operationResults).toEqual([
+      { failureStage: 'confirm', key: 'plugin.zip_import', outcome: 'failed' },
+    ])
     expect(mocks.requestLocalExecutor).not.toHaveBeenCalledWith(
       'executor.plugins.import_package.rollback',
       expect.anything()
@@ -468,6 +723,7 @@ describe('local codex plugin readState cache', () => {
         rollbackId: 'rollback-verify',
       }
     )
+    expect(mocks.resumeBundledUpdates).toHaveBeenCalledWith('example-plugin')
     expect(mocks.requestLocalExecutor).toHaveBeenCalledWith(
       'runtime.codex.plugin.install_local_first',
       {
@@ -809,6 +1065,32 @@ describe('local codex plugin readState cache', () => {
     )
   })
 
+  test('explicit invalidation prevents an in-flight snapshot from reviving stale membership', async () => {
+    let finish: ((value: unknown) => void) | undefined
+    mocks.requestLocalExecutor.mockImplementation(
+      async (method: string, params: { method?: string }) => {
+        if (method === 'codex.app_server_request' && params.method === 'plugin/installed') {
+          return { marketplaces: [personalMarketplace] }
+        }
+        if (method === 'codex.app_server_request' && params.method === 'plugin/list') {
+          return await new Promise(resolve => {
+            finish = resolve
+          })
+        }
+        throw new Error(`Unexpected request ${method}`)
+      }
+    )
+    const pending = createLocalCodexPluginApi().readState({
+      mergeAllMarketplaces: true,
+      refresh: true,
+    })
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    clearLocalCodexPluginsReadStateCache()
+    finish!({ marketplaces: [personalMarketplace] })
+    await pending
+    expect(peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })).toBeNull()
+  })
+
   test('retains the cached OpenAI catalog when a refresh omits that marketplace', async () => {
     const openAiMarketplace = {
       name: 'openai-curated-remote',
@@ -959,7 +1241,7 @@ describe('local codex plugin readState cache', () => {
       'executor.plugins.personal.ensure',
       expect.any(Object)
     )
-    const durable = window.localStorage.getItem('wework.plugins.codexReadState.v2')
+    const durable = window.localStorage.getItem('wework.plugins.codexCatalog.v1')
     expect(durable).toBeTruthy()
     expect(durable).toContain('gmail')
   })
@@ -971,10 +1253,10 @@ describe('local codex plugin readState cache', () => {
     expect(warmed?.deviceId).toBe('local-device')
 
     // Simulate an app restart that loses module memory but keeps localStorage.
-    const raw = window.localStorage.getItem('wework.plugins.codexReadState.v2')
+    const raw = window.localStorage.getItem('wework.plugins.codexCatalog.v1')
     expect(raw).toBeTruthy()
     clearLocalCodexPluginsReadStateCache()
-    window.localStorage.setItem('wework.plugins.codexReadState.v2', raw!)
+    window.localStorage.setItem('wework.plugins.codexCatalog.v1', raw!)
 
     expect(peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.deviceId).toBe(
       'local-device'
@@ -983,10 +1265,10 @@ describe('local codex plugin readState cache', () => {
 
   test('does not hydrate a plugin snapshot from another executor home', async () => {
     await createLocalCodexPluginApi().readState({ mergeAllMarketplaces: true })
-    const raw = window.localStorage.getItem('wework.plugins.codexReadState.v2')
+    const raw = window.localStorage.getItem('wework.plugins.codexCatalog.v1')
     expect(raw).toBeTruthy()
     clearLocalCodexPluginsReadStateCache()
-    window.localStorage.setItem('wework.plugins.codexReadState.v2', raw!)
+    window.localStorage.setItem('wework.plugins.codexCatalog.v1', raw!)
 
     mocks.knownDeviceId = 'other-executor-device'
 
@@ -1006,23 +1288,23 @@ describe('local codex plugin readState cache', () => {
 
   test('does not expose a durable plugin snapshot before the executor scope is known', async () => {
     await createLocalCodexPluginApi().readState({ mergeAllMarketplaces: true })
-    const raw = window.localStorage.getItem('wework.plugins.codexReadState.v2')
+    const raw = window.localStorage.getItem('wework.plugins.codexCatalog.v1')
     expect(raw).toBeTruthy()
     clearLocalCodexPluginsReadStateCache()
-    window.localStorage.setItem('wework.plugins.codexReadState.v2', raw!)
+    window.localStorage.setItem('wework.plugins.codexCatalog.v1', raw!)
 
     mocks.knownDeviceId = null
 
     expect(peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })).toBeNull()
   })
 
-  test('migrates yesterday durable v1 peek into v2 without forcing a cold plugin/list', async () => {
+  test('drops legacy durable plugin snapshots without migration', async () => {
     clearLocalCodexPluginsReadStateCache()
     const legacy = {
       version: 1,
       entries: {
-        '|all': {
-          paramsKey: '|all',
+        '|all|all-kinds': {
+          paramsKey: '|all|all-kinds',
           cachedAt: Date.now(),
           state: {
             marketplaceItems: [
@@ -1061,14 +1343,13 @@ describe('local codex plugin readState cache', () => {
     window.localStorage.setItem('wework.plugins.codexReadState.v1', JSON.stringify(legacy))
 
     const peeked = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })
-    expect(peeked?.marketplaceItems.map(item => item.name)).toEqual(['gmail'])
-    expect(peeked?.deviceId).toBe('local-device')
-    expect(window.localStorage.getItem('wework.plugins.codexReadState.v2')).toBeTruthy()
+    expect(peeked).toBeNull()
+    expect(window.localStorage.getItem('wework.plugins.codexCatalog.v1')).toBeNull()
     expect(window.localStorage.getItem('wework.plugins.codexReadState.v1')).toBeNull()
     expect(mocks.requestLocalExecutor).not.toHaveBeenCalled()
   })
 
-  test('plugin detail writes connector stubs into durable peek for later send preflight', async () => {
+  test('keeps plugin detail out of the durable installed-membership cache', async () => {
     mocks.requestLocalExecutor.mockImplementation(
       async (
         method: string,
@@ -1155,33 +1436,35 @@ describe('local codex plugin readState cache', () => {
     await api.readState({ mergeAllMarketplaces: true })
     await api.readInstalledPluginForTrial('dingtalk')
 
-    const durable = window.localStorage.getItem('wework.plugins.codexReadState.v2')
+    const durable = window.localStorage.getItem('wework.plugins.codexCatalog.v1')
     expect(durable).toBeTruthy()
     // Simulate app restart: drop memory, keep durable localStorage.
     clearLocalCodexPluginsReadStateCache()
-    window.localStorage.setItem('wework.plugins.codexReadState.v2', durable!)
+    window.localStorage.setItem('wework.plugins.codexCatalog.v1', durable!)
 
     const peeked = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })
-    expect(peeked?.installedPlugins[0]?.spec.components.connectors?.[0]?.localAuth).toEqual(
+    expect(peeked?.installedPlugins).toEqual([])
+    expect(peeked?.marketplaceItems[0]?.components.connectors?.[0]?.localAuth).toEqual(
       expect.objectContaining({
         kind: 'browser_oauth',
         health: ['auth', 'health'],
         start: ['auth', 'login'],
       })
     )
-    expect(
-      peeked?.installedPlugins[0]?.spec.components.connectors?.[0]?.authorizationGroup
-    ).toEqual({ id: 'sites', displayName: 'Sites' })
-    expect(peeked?.installedPlugins[0]?.spec.components.connectors?.[0]?.displayName).toBe(
+    expect(peeked?.marketplaceItems[0]?.components.connectors?.[0]?.authorizationGroup).toEqual({
+      id: 'sites',
+      displayName: 'Sites',
+    })
+    expect(peeked?.marketplaceItems[0]?.components.connectors?.[0]?.displayName).toBe(
       'example.test'
     )
-    expect(peeked?.installedPlugins[0]?.spec.components.connectors?.[0]?.accountAuth).toEqual({
+    expect(peeked?.marketplaceItems[0]?.components.connectors?.[0]?.accountAuth).toEqual({
       protocolVersion: 1,
       credentialType: 'oauth2',
       adapter: 'scripts/account-auth.py',
       exportMode: 'exclusive',
     })
-    expect(peeked?.installedPlugins[0]?.spec.components.skills).toEqual([
+    expect(peeked?.marketplaceItems[0]?.components.skills).toEqual([
       { name: 'dingtalk', description: 'skill', path: 'dingtalk' },
     ])
   })
@@ -1295,7 +1578,7 @@ describe('local codex plugin readState cache', () => {
 
     const api = createLocalCodexPluginApi()
     await api.readState({ mergeAllMarketplaces: true })
-    const raw = window.localStorage.getItem('wework.plugins.codexReadState.v2')
+    const raw = window.localStorage.getItem('wework.plugins.codexCatalog.v1')
     expect(raw).toBeTruthy()
     const persisted = JSON.parse(raw!) as {
       entries: Record<string, { state: { marketplaceItems: Array<Record<string, unknown>> } }>
@@ -1321,12 +1604,12 @@ describe('local codex plugin readState cache', () => {
 
   test('readMarketplacePluginDetail uses plugin/read without waiting on plugin/list', async () => {
     window.localStorage.setItem(
-      'wework.plugins.codexReadState.v2',
+      'wework.plugins.codexCatalog.v1',
       JSON.stringify({
         version: 2,
         entries: {
-          '|all': {
-            paramsKey: '|all',
+          '|all|all-kinds': {
+            paramsKey: '|all|all-kinds',
             cachedAt: Date.now(),
             state: {
               marketplaceItems: [],
@@ -1401,7 +1684,10 @@ describe('local codex plugin readState cache', () => {
     )
 
     const api = createLocalCodexPluginApi()
-    const detailed = await api.readMarketplacePluginDetail('openai-curated-remote', 'github')
+    const detailed = await api.readMarketplacePluginDetail(
+      { id: 'openai-curated-remote', name: 'OpenAI', path: 'openai-curated-remote' },
+      'github'
+    )
     expect(pluginListCalls).toBe(0)
     expect(detailed.spec.components.skills.map(skill => skill.name)).toEqual(['Review Follow-up'])
     expect(detailed.spec.components.apps?.map(app => app.name)).toEqual(['GitHub'])
@@ -1450,7 +1736,7 @@ describe('local codex plugin readState cache', () => {
 
     await createLocalCodexPluginApi().readState({ mergeAllMarketplaces: true })
 
-    const raw = window.localStorage.getItem('wework.plugins.codexReadState.v2')
+    const raw = window.localStorage.getItem('wework.plugins.codexCatalog.v1')
     const persisted = JSON.parse(raw!) as {
       entries: Record<
         string,
@@ -1494,7 +1780,7 @@ describe('local codex plugin readState cache', () => {
     )
     const api = createLocalCodexPluginApi()
     await api.readState({ mergeAllMarketplaces: true })
-    const storageKey = 'wework.plugins.codexReadState.v2'
+    const storageKey = 'wework.plugins.codexCatalog.v1'
     const raw = window.localStorage.getItem(storageKey)
     expect(raw).toBeTruthy()
     const heavy = JSON.parse(raw!) as {
@@ -1509,7 +1795,7 @@ describe('local codex plugin readState cache', () => {
         }
       >
     }
-    const item = heavy.entries['|all']?.state.marketplaceItems[0]
+    const item = heavy.entries['|all|all-kinds']?.state.marketplaceItems[0]
     expect(item).toBeTruthy()
     item!.interface = {
       displayName: 'Heavy plugin',
@@ -1536,7 +1822,7 @@ describe('local codex plugin readState cache', () => {
   test('quota fallback preserves the merged catalog used by first paint', async () => {
     const api = createLocalCodexPluginApi()
     await api.readState({ mergeAllMarketplaces: true })
-    const storageKey = 'wework.plugins.codexReadState.v2'
+    const storageKey = 'wework.plugins.codexCatalog.v1'
     const nativeSetItem = Storage.prototype.setItem
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
       if (key === storageKey) {
@@ -1553,24 +1839,24 @@ describe('local codex plugin readState cache', () => {
     const persisted = JSON.parse(window.localStorage.getItem(storageKey) ?? '{}') as {
       entries?: Record<string, unknown>
     }
-    expect(persisted.entries?.['|all']).toBeTruthy()
-    expect(persisted.entries?.['|selected']).toBeUndefined()
+    expect(persisted.entries?.['|all|all-kinds']).toBeTruthy()
+    expect(persisted.entries?.['|selected|all-kinds']).toBeUndefined()
   })
 
   test('migrates a legacy sessionStorage snapshot into localStorage', async () => {
     const api = createLocalCodexPluginApi()
     await api.readState({ mergeAllMarketplaces: true })
-    const raw = window.localStorage.getItem('wework.plugins.codexReadState.v2')
+    const raw = window.localStorage.getItem('wework.plugins.codexCatalog.v1')
     expect(raw).toBeTruthy()
 
     clearLocalCodexPluginsReadStateCache()
-    window.sessionStorage.setItem('wework.plugins.codexReadState.v2', raw!)
+    window.sessionStorage.setItem('wework.plugins.codexCatalog.v1', raw!)
 
     expect(peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.deviceId).toBe(
       'local-device'
     )
-    expect(window.localStorage.getItem('wework.plugins.codexReadState.v2')).toBeTruthy()
-    expect(window.sessionStorage.getItem('wework.plugins.codexReadState.v2')).toBeNull()
+    expect(window.localStorage.getItem('wework.plugins.codexCatalog.v1')).toBeTruthy()
+    expect(window.sessionStorage.getItem('wework.plugins.codexCatalog.v1')).toBeNull()
   })
 
   test('warmLocalCodexPluginsReadState shares the same plugin/list inflight as readState', async () => {
@@ -1727,9 +2013,14 @@ describe('local codex plugin readState cache', () => {
     expect(order).toEqual(['installed-start', 'installed-end', 'list-start'])
   })
 
-  test('listInstalledPlugins can supersede an in-flight membership read', async () => {
+  test('complete membership reads supersede an in-flight membership read', async () => {
+    const api = createLocalCodexPluginApi()
+    await api.readState({ mergeAllMarketplaces: true, refresh: true })
+
     let installedRequestCount = 0
     let resolveFirstInstalled: ((value: unknown) => void) | null = null
+    let storeRequestCount = 0
+    let resolveFirstStore: ((value: unknown) => void) | null = null
     mocks.requestLocalExecutor.mockImplementation(
       async (
         method: string,
@@ -1737,6 +2028,15 @@ describe('local codex plugin readState cache', () => {
           method?: string
         }
       ) => {
+        if (method === 'executor.plugins.store.list') {
+          storeRequestCount += 1
+          if (storeRequestCount === 1) {
+            return await new Promise(resolve => {
+              resolveFirstStore = resolve
+            })
+          }
+          return { storePath: '/tmp/store/plugins', plugins: [] }
+        }
         if (method !== 'codex.app_server_request') {
           throw new Error(`Unexpected executor method ${method}`)
         }
@@ -1768,11 +2068,10 @@ describe('local codex plugin readState cache', () => {
       }
     )
 
-    const api = createLocalCodexPluginApi()
     const superseded = api.listInstalledPlugins({ refresh: true })
     await vi.waitFor(() => expect(installedRequestCount).toBe(1))
 
-    const current = api.listInstalledPlugins({ refresh: true, shareInflight: false })
+    const current = api.listInstalledPlugins({ requireComplete: true })
     await expect(current).resolves.toEqual(
       expect.objectContaining({
         items: [
@@ -1783,9 +2082,20 @@ describe('local codex plugin readState cache', () => {
       })
     )
     expect(installedRequestCount).toBe(2)
+    expect(storeRequestCount).toBe(2)
 
     resolveFirstInstalled?.({ marketplaces: [personalMarketplace] })
+    resolveFirstStore?.({ storePath: '/tmp/store/plugins', plugins: [] })
     await superseded
+    expect(peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })).toEqual(
+      expect.objectContaining({
+        installedPlugins: [
+          expect.objectContaining({
+            metadata: expect.objectContaining({ name: 'current-plugin' }),
+          }),
+        ],
+      })
+    )
   })
 
   test('listInstalledPlugins uses plugin/installed and never waits on plugin/list', async () => {
@@ -2356,7 +2666,7 @@ describe('local codex plugin readState cache', () => {
     const api = createLocalCodexPluginApi()
     await api.readState({ mergeAllMarketplaces: true })
 
-    const durableKey = 'wework.plugins.codexReadState.v2'
+    const durableKey = 'wework.plugins.codexCatalog.v1'
     const durableBefore = window.localStorage.getItem(durableKey)
     expect(durableBefore).toBeTruthy()
 
@@ -2537,10 +2847,13 @@ describe('local codex plugin readState cache', () => {
           params?: Record<string, unknown>
         }
       ) => {
+        if (method === 'executor.plugins.store.list') return { storePath: '/store', plugins: [] }
         if (method !== 'codex.app_server_request') {
           throw new Error(`Unexpected executor method ${method}`)
         }
         if (params.method === 'plugin/list' || params.method === 'plugin/installed') {
+          if (params.method === 'plugin/list' && installCalls.length > 0)
+            throw new Error('An accepted install must not wait on the marketplace catalog')
           const installed = installCalls.length > 0
           const plugin = {
             id: 'gmail@openai-curated-remote',
@@ -2568,7 +2881,7 @@ describe('local codex plugin readState cache', () => {
           if (pluginName !== remotePluginId) {
             throw new Error(`unexpected plugin id ${pluginName}`)
           }
-          return {}
+          return { authPolicy: 'ON_USE', appsNeedingAuth: [] }
         }
         if (params.method === 'plugin/read') {
           return {
@@ -2602,7 +2915,8 @@ describe('local codex plugin readState cache', () => {
     const state = await api.readState({ mergeAllMarketplaces: true })
     const gmail = state.marketplaceItems.find(item => item.name === 'gmail')
     expect(gmail?.remotePluginId).toBe('')
-    await api.installAvailablePlugin(String(gmail?.id), 'openai-curated-remote')
+    expect(gmail).toBeDefined()
+    await api.installAvailablePlugin(gmail!)
 
     expect(installCalls).toEqual([
       {
@@ -2624,6 +2938,7 @@ describe('local codex plugin readState cache', () => {
           params?: Record<string, unknown>
         }
       ) => {
+        if (method === 'executor.plugins.store.list') return { storePath: '/store', plugins: [] }
         if (method !== 'codex.app_server_request') {
           throw new Error(`Unexpected executor method ${method}`)
         }
@@ -2652,7 +2967,7 @@ describe('local codex plugin readState cache', () => {
         }
         if (params.method === 'plugin/install') {
           installCalls.push(String(params.params?.pluginName ?? ''))
-          return {}
+          return { authPolicy: 'ON_USE', appsNeedingAuth: [] }
         }
         if (params.method === 'plugin/read') {
           return {
@@ -2686,7 +3001,8 @@ describe('local codex plugin readState cache', () => {
     const state = await api.readState({ mergeAllMarketplaces: true })
     const github = state.marketplaceItems.find(item => item.name === 'github')
     expect(github?.remotePluginId).toBe(remotePluginId)
-    await api.installAvailablePlugin(String(github?.id), 'openai-curated-remote')
+    expect(github).toBeDefined()
+    await api.installAvailablePlugin(github!)
     expect(installCalls).toEqual([remotePluginId])
   })
 
@@ -2700,6 +3016,9 @@ describe('local codex plugin readState cache', () => {
           params?: Record<string, unknown>
         }
       ) => {
+        if (method === 'executor.plugins.store.list') {
+          return { storePath: '/tmp/store', plugins: [] }
+        }
         if (method !== 'codex.app_server_request') {
           throw new Error(`Unexpected executor method ${method}`)
         }
@@ -2780,7 +3099,6 @@ describe('local codex plugin readState cache', () => {
         }
         if (method === 'runtime.codex.plugin.uninstall_local') {
           expect(params).toEqual({
-            marketplacePath: '/tmp/wework-personal/.agents/plugins/marketplace.json',
             pluginName: 'dev-tools',
           })
           installed = false
@@ -2825,7 +3143,6 @@ describe('local codex plugin readState cache', () => {
     expect(mocks.requestLocalExecutor).toHaveBeenCalledWith(
       'runtime.codex.plugin.uninstall_local',
       {
-        marketplacePath: '/tmp/wework-personal/.agents/plugins/marketplace.json',
         pluginName: 'dev-tools',
       }
     )
@@ -2855,6 +3172,9 @@ describe('local codex plugin readState cache', () => {
           params?: Record<string, unknown>
         }
       ) => {
+        if (method === 'executor.plugins.store.list') {
+          return { storePath: '/tmp/store', plugins: [] }
+        }
         if (method !== 'codex.app_server_request') {
           throw new Error(`Unexpected executor method ${method}`)
         }
@@ -3057,5 +3377,44 @@ describe('local codex plugin readState cache', () => {
       { name: 'github', featured: true },
       { name: 'notion', featured: false },
     ])
+  })
+  test('routes desktop app and skill catalogs through the shared decoders', async () => {
+    mocks.requestLocalExecutor.mockImplementation(async (method, payload) => {
+      expect(method).toBe('codex.app_server_request')
+      if (payload.method === 'app/list')
+        return { data: [{ id: 'app', name: 'App', isAccessible: false }], nextCursor: null }
+      if (payload.method === 'skills/list')
+        return {
+          data: [
+            {
+              skills: [
+                {
+                  name: 'pdf',
+                  path: '/task/pdf',
+                  scope: 'repo',
+                  interface: { shortDescription: 'Read documents' },
+                },
+              ],
+            },
+          ],
+        }
+      throw new Error('Unexpected catalog method')
+    })
+    const api = createLocalCodexPluginApi()
+    expect(await api.listApps({ includeInaccessible: true })).toEqual([
+      expect.objectContaining({ id: 'app', isAccessible: false, source: 'codex-app' }),
+    ])
+    expect(await api.listSkills({ cwds: ['/task'], forceReload: true })).toEqual([
+      expect.objectContaining({
+        name: 'pdf',
+        description: 'Read documents',
+        source: 'codex',
+        scope: 'repo',
+      }),
+    ])
+    expect(mocks.requestLocalExecutor).toHaveBeenLastCalledWith('codex.app_server_request', {
+      method: 'skills/list',
+      params: { cwds: ['/task'], forceReload: true },
+    })
   })
 })

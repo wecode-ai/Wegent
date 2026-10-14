@@ -49,7 +49,7 @@ impl AITableProvider {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_binary(&mut self, binary: PathBuf) {
         self.dws_binary = binary;
     }
@@ -1282,6 +1282,7 @@ fn board_loop_item(
         updated_at: now,
         completed_at: None,
         assignee_agent_id: None,
+        assignee_user_id: None,
         execution_id: None,
         execution_state: None,
     }

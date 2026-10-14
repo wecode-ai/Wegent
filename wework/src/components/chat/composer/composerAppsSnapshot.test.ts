@@ -7,13 +7,14 @@ import {
   getComposerApps,
   publishComposerApps,
   readComposerAppsSnapshot,
-  removeComposerAppsByPluginIdentity,
   replaceComposerApps,
   requestComposerAppsSync,
   resetComposerAppsMemory,
   shouldSuppressComposerAppsSync,
   subscribeComposerApps,
   writeComposerAppsSnapshot,
+  bindComposerAppsSource,
+  notifyComposerAppsListeners,
 } from './composerAppsSnapshot'
 
 const sampleApps: LocalDeviceApp[] = [
@@ -28,23 +29,35 @@ const sampleApps: LocalDeviceApp[] = [
 ]
 
 describe('composerAppsSnapshot', () => {
+  test('reads bound inventory projections and ignores stale picker publications', () => {
+    let inventoryApps = sampleApps
+    const unbind = bindComposerAppsSource(() => inventoryApps)
+    expect(getComposerApps()).toBe(sampleApps)
+    replaceComposerApps([])
+    expect(getComposerApps()).toBe(sampleApps)
+    inventoryApps = []
+    notifyComposerAppsListeners()
+    publishComposerApps(sampleApps)
+    expect(getComposerApps()).toEqual([])
+    unbind()
+    expect(getComposerApps()).toEqual([])
+  })
+
   beforeEach(() => {
     window.localStorage.clear()
     resetComposerAppsMemory()
   })
 
-  test('round-trips composer apps for instant toolbar paint', () => {
+  test('does not persist a second installed-plugin snapshot', () => {
     writeComposerAppsSnapshot(sampleApps)
-    expect(window.localStorage.getItem(COMPOSER_APPS_SNAPSHOT_KEY)).toBeTruthy()
-    expect(readComposerAppsSnapshot()).toEqual(sampleApps)
+    expect(window.localStorage.getItem(COMPOSER_APPS_SNAPSHOT_KEY)).toBeNull()
+    expect(readComposerAppsSnapshot()).toEqual([])
   })
 
-  test('ignores corrupt snapshot payloads', () => {
+  test('drops legacy snapshot payloads without migration', () => {
     window.localStorage.setItem(COMPOSER_APPS_SNAPSHOT_KEY, '{not-json')
     expect(readComposerAppsSnapshot()).toEqual([])
-
-    window.localStorage.setItem(COMPOSER_APPS_SNAPSHOT_KEY, JSON.stringify([{ name: 'x' }]))
-    expect(readComposerAppsSnapshot()).toEqual([])
+    expect(window.localStorage.getItem(COMPOSER_APPS_SNAPSHOT_KEY)).toBeNull()
   })
 
   test('clearComposerAppsSnapshot removes stored apps', () => {
@@ -59,7 +72,7 @@ describe('composerAppsSnapshot', () => {
 
     publishComposerApps(sampleApps)
     expect(getComposerApps()).toEqual(sampleApps)
-    expect(readComposerAppsSnapshot()).toEqual(sampleApps)
+    expect(readComposerAppsSnapshot()).toEqual([])
     expect(listener).toHaveBeenCalledTimes(1)
 
     clearComposerAppsSnapshot()
@@ -80,26 +93,6 @@ describe('composerAppsSnapshot', () => {
 
     expect(shouldSuppressComposerAppsSync()).toBe(false)
     expect(getComposerApps()).toEqual(sampleApps)
-  })
-
-  test('removes an uninstalled plugin by id, key, or display name', () => {
-    publishComposerApps([
-      {
-        id: 'plugin:desktop-e2e-plugin',
-        name: 'Desktop E2E Plugin',
-        pluginKey: 'desktop-e2e-plugin',
-        pluginDisplayNames: ['Desktop E2E Plugin'],
-      },
-      {
-        id: 'plugin:documents',
-        name: 'Documents',
-        pluginKey: 'documents',
-      },
-    ])
-
-    removeComposerAppsByPluginIdentity(['desktop-e2e-plugin'])
-
-    expect(getComposerApps().map(app => app.id)).toEqual(['plugin:documents'])
   })
 
   test('stores composer apps on window so HMR cannot split slash and picker', () => {

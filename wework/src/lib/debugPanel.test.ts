@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { getWorkbenchDebugSnapshot, updateRuntimePaneDebugSnapshot } from './debugPanel'
+import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
+import { EMPTY_CLOUD_WORK_STATUS } from '@/features/workbench/workbenchCloudStatus'
+import { initialWorkbenchState } from '@/features/workbench/workbenchReducer'
+import {
+  getWorkbenchDebugSnapshot,
+  updateRuntimePaneDebugSnapshot,
+  updateWorkbenchDebugSnapshot,
+} from './debugPanel'
 
 type PaneSnapshotInput = Parameters<typeof updateRuntimePaneDebugSnapshot>[0]
 
@@ -67,10 +74,86 @@ function createPaneSnapshot(taskId: string): PaneSnapshotInput {
 }
 
 describe('runtime pane debug snapshot', () => {
+  it('captures lifecycle execution fields without model options or runtime credentials', () => {
+    const address = { deviceId: 'device-1', taskId: 'active-task' }
+    const store = new RuntimeTaskLifecycleStore('debug-snapshot-test')
+    store.syncRuntimeTask(address, {
+      taskId: address.taskId,
+      workspacePath: '/workspace',
+      title: 'Task',
+      runtime: 'codex',
+      status: 'done',
+      running: false,
+      threadStatus: 'idle',
+      turnStatus: 'completed',
+      completedAt: 1234,
+      updatedAt: 1234,
+      runtimeHandle: { apiKey: 'secret-runtime-value' },
+      modelSelection: { modelName: 'test-model', options: { api_key: 'secret-model-value' } },
+    })
+
+    updateWorkbenchDebugSnapshot({
+      state: { ...initialWorkbenchState, currentRuntimeTask: address },
+      lifecycle: store.getSnapshot(),
+      taskReminders: { unreadCount: 0 },
+      cloudWorkStatus: EMPTY_CLOUD_WORK_STATUS,
+    })
+
+    const lifecycle = getWorkbenchDebugSnapshot().workbench?.activeLifecycle
+    expect(lifecycle?.task).toEqual({
+      taskId: 'active-task',
+      status: 'done',
+      running: false,
+      threadStatus: 'idle',
+      turnStatus: 'completed',
+      completedAt: 1234,
+      updatedAt: 1234,
+    })
+    expect(lifecycle?.execution.running).toBe(false)
+    expect(JSON.stringify(lifecycle)).not.toContain('secret-')
+  })
+
   it('keeps the active pane snapshot when an inactive pane updates', () => {
     updateRuntimePaneDebugSnapshot(createPaneSnapshot('active-task'))
     updateRuntimePaneDebugSnapshot(createPaneSnapshot('hidden-task'), { enabled: false })
 
     expect(getWorkbenchDebugSnapshot().pane?.currentRuntimeTask?.taskId).toBe('active-task')
+  })
+
+  it('stores only a summary of the active assistant message', () => {
+    const snapshot = createPaneSnapshot('active-task')
+    snapshot.status = {
+      ...snapshot.status,
+      activeAssistantMessage: {
+        id: 'assistant-1',
+        role: 'assistant',
+        status: 'streaming',
+        content: 'x'.repeat(10_000),
+        createdAt: '2026-09-12T00:00:00.000Z',
+        blocks: [
+          {
+            id: 'tool-1',
+            type: 'tool',
+            toolName: 'shell',
+            toolInput: {},
+            status: 'streaming',
+            createdAt: Date.parse('2026-09-12T00:00:00.000Z'),
+          },
+        ],
+      },
+    }
+
+    updateRuntimePaneDebugSnapshot(snapshot)
+
+    expect(getWorkbenchDebugSnapshot().pane?.status.activeAssistantMessage).toEqual(
+      expect.objectContaining({
+        id: 'assistant-1',
+        contentLength: 10_000,
+        blockCount: 1,
+      })
+    )
+    expect(getWorkbenchDebugSnapshot().pane?.status.activeAssistantMessage).not.toHaveProperty(
+      'content'
+    )
   })
 })

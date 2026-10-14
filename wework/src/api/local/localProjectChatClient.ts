@@ -34,6 +34,7 @@ function commentToMessage(record: LocalCommentRecord): ProjectChatMessage {
   const senderType: ProjectChatMessage['sender']['type'] =
     record.sender_type === 'user' || record.sender_type === 'agent' ? record.sender_type : 'system'
   const status: ProjectChatMessage['status'] =
+    record.status === 'pending' ||
     record.status === 'streaming' ||
     record.status === 'completed' ||
     record.status === 'failed' ||
@@ -72,7 +73,16 @@ function commentToMessage(record: LocalCommentRecord): ProjectChatMessage {
 
 export function createLocalProjectChatClient(
   request: LocalChatRequest,
-  options: { currentUser: Pick<User, 'id' | 'user_name'> }
+  options: {
+    currentUser: Pick<User, 'id' | 'user_name'>
+    prepareExecution?: (input: {
+      projectId: string
+      taskId: string
+      agentId: string
+      text: string
+      runnerSelection?: unknown
+    }) => Promise<Record<string, unknown>>
+  }
 ): ProjectChatClient {
   const currentUserId = String(options.currentUser.id)
   const currentUserName = options.currentUser.user_name
@@ -107,13 +117,12 @@ export function createLocalProjectChatClient(
             !previous ||
             previous.status !== message.status ||
             previous.content !== message.content ||
+            JSON.stringify(previous.metadata) !== JSON.stringify(message.metadata) ||
             previous.updatedAt !== message.updatedAt
           ) {
             onMessage(message)
           }
         }
-      } catch {
-        // Transient IPC errors are retried on the next poll.
       } finally {
         inFlight = false
       }
@@ -123,7 +132,15 @@ export function createLocalProjectChatClient(
     const snapshotMessages = [...knownMessages.values()].sort(
       (left, right) => left.sequenceNumber - right.sequenceNumber
     )
-    const timer = window.setInterval(() => void refresh(), LOCAL_COMMENT_POLL_INTERVAL_MS)
+    const timer = window.setInterval(() => {
+      void refresh().catch(error =>
+        console.error('[local-project-chat] refresh failed', {
+          projectId,
+          taskId,
+          error,
+        })
+      )
+    }, LOCAL_COMMENT_POLL_INTERVAL_MS)
     const unsubscribe = () => {
       stopped = true
       window.clearInterval(timer)
@@ -157,58 +174,87 @@ export function createLocalProjectChatClient(
         reply_to_message_id: input.replyToMessageId ?? null,
       },
     })
-    const agentMention = mentions.find(mention => mention.type === 'agent')
-    if (agentMention) {
-      void request('executions.enqueue', {
-        project_id: input.projectId,
-        task_id: input.taskId ?? '',
-        agent_id: agentMention.id,
-        trigger_message_id: created.message_id,
-        payload: {
-          text: input.text,
-          trigger_message_id: created.message_id,
-          ...(input.localProjectId != null ? { local_project_id: input.localProjectId } : {}),
-        },
-      })
-    }
     return commentToMessage(created)
   }
 
-  const startAgentResponse: ProjectChatClient['startAgentResponse'] = async input => {
-    return {
-      sequenceNumber: 0,
-      messageId: input.triggerMessageId ?? `agent-${input.agentId}`,
-      projectId: input.projectId,
-      taskId: input.taskId ?? null,
-      sender: { type: 'agent', id: input.agentId, name: 'AI' },
-      type: 'agent_status',
-      content: '',
-      metadata: {},
-      status: 'streaming',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+  const executeTaskComment: ProjectChatClient['executeTaskComment'] = async input => {
+    const records = await request<LocalCommentRecord[]>('todos.comment.list', {
+      project_id: input.projectId,
+      task_id: input.taskId,
+      after_sequence: 0,
+    })
+    const trigger = records.find(item => item.message_id === input.triggerMessageId)
+    if (!trigger) throw new Error('Comment is unavailable')
+    const rootId = trigger.thread_root_message_id || trigger.reply_to_message_id
+    const target = trigger.reply_to_message_id
+      ? records
+          .filter(
+            item =>
+              item.sender_type === 'agent' &&
+              (item.thread_root_message_id === rootId || item.message_id === rootId)
+          )
+          .at(-1)
+      : undefined
+    const mentions = (trigger.metadata.mentions ?? []) as Array<{ type: string; id: string }>
+    const agentIds = target
+      ? [target.sender_id]
+      : [...new Set(mentions.filter(item => item.type === 'agent').map(item => item.id))]
+    for (const agentId of agentIds) {
+      if (!options.prepareExecution) throw new Error('Execution configuration is unavailable')
+      const payload =
+        target?.metadata.execution_id != null
+          ? { message: trigger.content }
+          : await options.prepareExecution({
+              projectId: input.projectId,
+              taskId: input.taskId,
+              agentId,
+              text: trigger.content,
+              runnerSelection: input.runnerSelection,
+            })
+      await request('executions.enqueue', {
+        project_id: input.projectId,
+        task_id: input.taskId,
+        agent_id: agentId,
+        trigger_message_id: trigger.message_id,
+        payload,
+      })
     }
+    const updated = await request<LocalCommentRecord[]>('todos.comment.list', {
+      project_id: input.projectId,
+      task_id: input.taskId,
+      after_sequence: trigger.sequence_number,
+    })
+    return updated.map(commentToMessage)
+  }
+
+  const startAgentResponse: ProjectChatClient['startAgentResponse'] = async input => {
+    const created = await request<LocalCommentRecord>('todos.comment.agent.start', {
+      project_id: input.projectId,
+      task_id: input.taskId ?? '',
+      agent_id: input.agentId,
+      trigger_message_id: input.triggerMessageId ?? '',
+      runtime_device_id: input.runtimeDeviceId,
+      runtime_task_id: input.runtimeTaskId,
+      prompt: input.prompt ?? null,
+      model: input.model ?? null,
+    })
+    return commentToMessage(created)
   }
 
   const failAgentResponse: ProjectChatClient['failAgentResponse'] = async input => {
-    return {
-      sequenceNumber: 0,
-      messageId: input.messageId,
-      projectId: input.projectId,
-      taskId: input.taskId ?? null,
-      sender: { type: 'agent', id: 'agent', name: 'AI' },
-      type: 'agent_status',
-      content: '',
-      metadata: { error: input.error ?? '执行失败' },
-      status: 'failed',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
+    const failed = await request<LocalCommentRecord>('todos.comment.agent.fail', {
+      project_id: input.projectId,
+      task_id: input.taskId ?? '',
+      message_id: input.messageId,
+      error: input.error ?? '执行失败',
+    })
+    return commentToMessage(failed)
   }
 
   return {
     subscribe,
     send,
+    ...(options.prepareExecution ? { executeTaskComment } : {}),
     startAgentResponse,
     failAgentResponse,
     dispose: () => {

@@ -1,20 +1,31 @@
+import type { RuntimeConversationClient } from "@wegent/chat-core";
+import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
 
 import type {
   CollaborationAgent,
+  CollaborationAssignment,
   CollaborationAttachment,
   CollaborationBoardSnapshot,
   CollaborationComment,
+  CollaborationExecutionEnvironment,
   CollaborationExecution,
   CollaborationFile,
   CollaborationIssue,
   CollaborationMember,
+  CollaborationOwnedAgent,
+  CollaborationPlatformResources,
   CollaborationPriority,
   CollaborationProject,
+  CollaborationProjectVisibility,
   CollaborationRole,
+  CollaborationWorkspaceRole,
+  CollaborationWorkspaceMember,
   CollaborationUser,
+  CollaborationWorkspace,
+  CollaborationWorkspaceNavigationContext,
 } from "../types";
 
 export interface WorkspacePage<T> {
@@ -23,12 +34,16 @@ export interface WorkspacePage<T> {
 }
 
 export interface WorkspaceProjectCreateInput {
+  workspaceId?: string;
   projectKey?: string;
   name: string;
   description?: string;
   taskProvider?: "local" | "github" | "gitlab" | "dingtalk_aitable";
-  visibility?: "private" | "public";
+  visibility?: CollaborationProjectVisibility;
+  publicAccess?: { role: "Developer" | "Viewer" };
+  defaultIssueSecurity?: "open" | "related";
   providerConfig?: Record<string, unknown>;
+  includeDefaultAgent?: boolean;
 }
 
 export interface WorkspaceProjectUpdateInput {
@@ -36,12 +51,30 @@ export interface WorkspaceProjectUpdateInput {
   name?: string;
   description?: string;
   tags?: string[];
-  visibility?: "private" | "public";
+  visibility?: CollaborationProjectVisibility;
+  publicAccess?: { role: "Developer" | "Viewer" };
+  defaultIssueSecurity?: "open" | "related";
   providerConfig?: Record<string, unknown>;
   boardConfig?: CollaborationProject["board_config"];
   cardDisplay?: CollaborationProject["card_display"];
   pullRequestAutomation?: Record<string, unknown>;
   workflowDefinition?: Record<string, unknown>;
+  collaborationGroups?: import("../types").CollaborationGroup[];
+  automaticProcessingRules?: WorkspaceAutomationRule[];
+  executionEnvironment?: {
+    workspacePolicy?: "git_worktree" | "project";
+    repositories: Array<{
+      name: string;
+      url: string;
+      ref: string;
+      path: string;
+      primary: boolean;
+    }>;
+    setupSteps: Array<{
+      command: string;
+      workingDirectory: string;
+    }>;
+  };
 }
 
 export interface WorkspaceMyWorkItem extends CollaborationIssue {
@@ -82,9 +115,19 @@ export interface WorkspaceTaskBinding {
   taskId: string;
   taskTitle: string | null;
   backendTaskId: number | null;
-  modelSelection?: Record<string, unknown> | null;
-  workflowNodeId?: string | null;
+  modelSelection?: ModelSelectionConfig | null;
+  executionContext?: {
+    runtime?: string | null;
+    threadId?: string | null;
+    workspacePath?: string | null;
+    workspaceKind?: string | null;
+    worktreeId?: string | null;
+  } | null;
   bindingType?: "system" | "user";
+  humanAssignmentId?: string | null;
+  dispatchId?: string | null;
+  dispatchRoundId?: string | null;
+  assignmentId?: string | null;
   linkedAt: string;
 }
 
@@ -97,38 +140,120 @@ export interface WorkspaceIssueCreateInput {
   description?: string;
   status?: string;
   priority?: CollaborationPriority;
+  startAt?: string;
   dueAt?: string;
   parentId?: string | null;
   tags?: string[];
   localProjectId?: number | null;
   localProjectName?: string | null;
-  workflow?: Record<string, unknown> | null;
-  executionConfig?: Record<string, unknown> | null;
-  automationRuleId?: string | null;
+  assigneeUserId?: number | null;
+  assigneeGroupId?: string | null;
+  assigneeAgentId?: string | null;
+  notifyAssignee?: boolean;
 }
 
 export interface WorkspaceIssueUpdateInput {
   version: number;
+  securityLevel?: "open" | "related";
   title?: string;
   description?: string;
   status?: string;
   priority?: CollaborationPriority;
   parentId?: string | null;
   assigneeUserId?: number | null;
+  assigneeGroupId?: string | null;
   assigneeAgentId?: string | null;
   assigneeTeamId?: number | null;
+  startAt?: string | null;
   dueAt?: string | null;
   tags?: string[];
-  workflow?: Record<string, unknown> | null;
-  executionConfig?: Record<string, unknown> | null;
-  automationRuleId?: string | null;
 }
 
 export interface WorkspaceIssueAssignmentInput {
   version: number;
-  assigneeType: "user" | "agent" | "team";
+  assigneeType: "user" | "agent" | "team" | "group";
   assigneeId: string;
   notifyAssignee?: boolean;
+}
+
+export interface WorkspaceAssignmentCreateInput {
+  targetType: "human" | "agent";
+  targetId: string;
+  commentBody?: string;
+  notifyTarget?: boolean;
+}
+
+export interface WorkspaceCreateInput {
+  name: string;
+  description?: string;
+  namespace?: string;
+}
+
+export interface WorkspaceUpdateInput {
+  version: number;
+  name?: string;
+  description?: string;
+  executionEnvironment?: {
+    workspacePolicy?: "git_worktree" | "project";
+    repositories: Array<{
+      name: string;
+      url: string;
+      ref: string;
+      path: string;
+      primary: boolean;
+    }>;
+    setupSteps: Array<{
+      command: string;
+      workingDirectory: string;
+    }>;
+  };
+}
+
+export interface WorkspaceMemberCreateInput {
+  userId: number;
+  role?: Exclude<CollaborationWorkspaceRole, "Owner">;
+}
+
+export interface WorkspaceMemberUpdateInput {
+  role: Exclude<CollaborationWorkspaceRole, "Owner">;
+}
+
+export interface WorkspaceAgentCreateInput {
+  teamId: number;
+}
+
+export interface CollaborationGroupCreateInput {
+  name: string;
+  description?: string;
+  instructions?: string;
+  leader: { kind: "human" | "agent"; id: string; responsibility?: string };
+  members: Array<{
+    kind: "human" | "agent";
+    id: string;
+    responsibility?: string;
+  }>;
+  coordinationMode: "manager";
+  stages?: Array<{
+    id: string;
+    name: string;
+    description?: string;
+    assignee?: {
+      kind: "human" | "agent";
+      id: string;
+      responsibility?: string;
+    } | null;
+  }>;
+  executionRequirements?: {
+    requiredTags: string[];
+  };
+}
+
+export interface CollaborationGroupUpdateInput extends Partial<CollaborationGroupCreateInput> {
+  version: number;
+}
+
+export interface WorkspaceExecutionEnvironmentCreateInput {
+  deviceId: number;
 }
 
 export interface WorkspaceIssueCollaborator {
@@ -140,29 +265,6 @@ export interface WorkspaceIssueCollaborator {
   source: string;
   addedByUserId: number;
   createdAt: string;
-}
-
-export type WorkspaceWorkflowPlanStatus =
-  | "idle"
-  | "planning"
-  | "awaiting_approval"
-  | "dispatching"
-  | "running"
-  | "awaiting_review"
-  | "paused"
-  | "completed"
-  | "failed";
-
-export interface WorkspaceWorkflowPlan {
-  runId: string;
-  issueId: string;
-  stageId: string;
-  planVersion: number;
-  approvalPolicy: "required" | "automatic";
-  status: WorkspaceWorkflowPlanStatus;
-  summary: string;
-  items: Array<Record<string, unknown>>;
-  managerRun?: Record<string, unknown> | null;
 }
 
 export interface WorkspaceDeliveryAsset {
@@ -209,9 +311,39 @@ export interface WorkspaceAutomationRule {
   id: string;
   projectId: string;
   name: string;
+  prompt: string;
+  triggerType: "manual" | "schedule" | "event" | "workflow";
+  eventType: import("../automation/types").AutomationEventType | null;
+  eventConfig: Record<string, unknown>;
+  cronExpression: string | null;
+  timezone: string;
+  runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
+  executionDeviceId: string | null;
+  targetKind: import("../automation/types").AutomationTargetKind;
+  targetId: string;
+  targetName: string;
   enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunStatus: import("../automation/types").AutomationRunStatus | null;
   version: number;
-  [key: string]: unknown;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceAutomationInput {
+  name: string;
+  prompt: string;
+  triggerType: "manual" | "schedule" | "event" | "workflow";
+  eventType: import("../automation/types").AutomationEventType | null;
+  eventConfig: Record<string, unknown>;
+  cronExpression: string | null;
+  timezone: string;
+  runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
+  executionDeviceId: string | null;
+  targetKind: import("../automation/types").AutomationTargetKind;
+  targetId: string;
+  enabled: boolean;
 }
 
 export interface WorkspaceAutomationRun {
@@ -219,6 +351,14 @@ export interface WorkspaceAutomationRun {
   projectId: string;
   automationId: string;
   status: string;
+  trigger?: "scheduled" | "manual" | "event";
+  taskId?: string | null;
+  taskTitle?: string | null;
+  error?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  completedAt?: string | null;
+  retryable?: boolean;
   [key: string]: unknown;
 }
 
@@ -280,11 +420,12 @@ export interface SharedWorkspaceAutomationExecutionCatalogApi {
 
 export interface WorkspaceProjectAgent extends CollaborationAgent {
   status?: string;
+  systemPrompt?: string;
   [key: string]: unknown;
 }
 
 export interface SharedWorkspaceProjectsApi {
-  list(): Promise<CollaborationProject[]>;
+  list(workspaceId?: string): Promise<CollaborationProject[]>;
   get(projectId: string): Promise<CollaborationProject>;
   create(input: WorkspaceProjectCreateInput): Promise<CollaborationProject>;
   update(
@@ -292,10 +433,42 @@ export interface SharedWorkspaceProjectsApi {
     input: WorkspaceProjectUpdateInput,
   ): Promise<CollaborationProject>;
   archive(projectId: string, version: number): Promise<void>;
+  listExecutionEnvironments(
+    projectId: string,
+  ): Promise<CollaborationExecutionEnvironment[]>;
+  addExecutionEnvironment(
+    projectId: string,
+    deviceId: number,
+  ): Promise<CollaborationExecutionEnvironment>;
+  removeExecutionEnvironment(
+    projectId: string,
+    deviceId: number,
+  ): Promise<void>;
+  initializeExecutionEnvironment(
+    projectId: string,
+    input: { deviceId: number; version: number },
+  ): Promise<CollaborationProject>;
   importMessages(
     projectId: string,
     input: WorkspaceMessageImportInput,
   ): Promise<{ issue: CollaborationIssue }>;
+  listCollaborationGroups?(
+    projectId: string,
+  ): Promise<import("../types").CollaborationGroup[]>;
+  addCollaborationGroup?(
+    projectId: string,
+    groupId: string,
+  ): Promise<import("../types").CollaborationGroup>;
+  createCollaborationGroup?(
+    projectId: string,
+    input: CollaborationGroupCreateInput,
+  ): Promise<import("../types").CollaborationGroup>;
+  updateCollaborationGroup?(
+    projectId: string,
+    groupId: string,
+    input: CollaborationGroupUpdateInput,
+  ): Promise<import("../types").CollaborationGroup>;
+  removeCollaborationGroup?(projectId: string, groupId: string): Promise<void>;
 }
 
 export interface SharedWorkspaceMyWorkApi {
@@ -340,16 +513,144 @@ export interface SharedWorkspaceIssuesApi {
     reason?: string,
   ): Promise<CollaborationIssue>;
   archive(issueId: string): Promise<void>;
+  listArchived(
+    projectId: string,
+    input?: { cursor?: string | null; limit?: number },
+  ): Promise<WorkspacePage<CollaborationIssue>>;
+  restore(issueId: string): Promise<CollaborationIssue[]>;
   reorder(
     projectId: string,
     input: { parentId: string | null; status: string; issueIds: string[] },
   ): Promise<CollaborationIssue[]>;
-  markRead(issueId: string): Promise<CollaborationIssue>;
+  markRead(
+    issueId: string,
+    activitySequence?: number,
+  ): Promise<CollaborationIssue>;
 }
 
 export interface SharedWorkspaceCommentsApi {
   list(issueId: string): Promise<CollaborationComment[]>;
   create(issueId: string, body: string): Promise<CollaborationComment>;
+}
+
+export interface SharedWorkspaceAssignmentsApi {
+  list(issueId: string): Promise<CollaborationAssignment[]>;
+  create(
+    issueId: string,
+    input: WorkspaceAssignmentCreateInput,
+  ): Promise<{
+    assignment: CollaborationAssignment;
+    comment: CollaborationComment | null;
+    issue: CollaborationIssue;
+  }>;
+}
+
+export interface SharedCollaborationWorkspacesApi {
+  registerRunner?(
+    workspaceId: string,
+    name: string,
+  ): Promise<{ environment_id: string; device_id: string; token: string }>;
+
+  list(): Promise<CollaborationWorkspace[]>;
+  get(workspaceId: string): Promise<CollaborationWorkspace>;
+  getNavigationContext?(
+    workspaceId: string,
+  ): Promise<CollaborationWorkspaceNavigationContext>;
+  create(input: WorkspaceCreateInput): Promise<CollaborationWorkspace>;
+  update(
+    workspaceId: string,
+    input: WorkspaceUpdateInput,
+  ): Promise<CollaborationWorkspace>;
+  archive(workspaceId: string, version: number): Promise<void>;
+  listMembers(workspaceId: string): Promise<CollaborationWorkspaceMember[]>;
+  addMember(
+    workspaceId: string,
+    input: WorkspaceMemberCreateInput,
+  ): Promise<CollaborationWorkspaceMember>;
+  updateMember(
+    workspaceId: string,
+    userId: number,
+    input: WorkspaceMemberUpdateInput,
+  ): Promise<CollaborationWorkspaceMember>;
+  removeMember(workspaceId: string, userId: number): Promise<void>;
+  listAgents(workspaceId: string): Promise<CollaborationOwnedAgent[]>;
+  addAgent(
+    workspaceId: string,
+    input: WorkspaceAgentCreateInput,
+  ): Promise<CollaborationOwnedAgent>;
+  removeAgent(workspaceId: string, teamId: number): Promise<void>;
+  listCollaborationGroups(
+    workspaceId: string,
+  ): Promise<import("../types").CollaborationGroup[]>;
+  createCollaborationGroup(
+    workspaceId: string,
+    input: CollaborationGroupCreateInput,
+  ): Promise<import("../types").CollaborationGroup>;
+  updateCollaborationGroup(
+    workspaceId: string,
+    groupId: string,
+    input: CollaborationGroupUpdateInput,
+  ): Promise<import("../types").CollaborationGroup>;
+  removeCollaborationGroup(workspaceId: string, groupId: string): Promise<void>;
+  listExecutionEnvironments(
+    workspaceId: string,
+  ): Promise<CollaborationExecutionEnvironment[]>;
+  addExecutionEnvironment(
+    workspaceId: string,
+    input: WorkspaceExecutionEnvironmentCreateInput,
+  ): Promise<CollaborationExecutionEnvironment>;
+  removeExecutionEnvironment(
+    workspaceId: string,
+    deviceId: number,
+  ): Promise<void>;
+  initializeExecutionEnvironment(
+    workspaceId: string,
+    input: { deviceId: number; version: number },
+  ): Promise<CollaborationWorkspace>;
+}
+
+export interface SharedCollaborationResourcesApi {
+  list(): Promise<CollaborationPlatformResources>;
+  // Independent storage sources, not the devices' deployment locations.
+  devices: {
+    local?(): Promise<CollaborationExecutionEnvironment[]>;
+    cloud?(): Promise<CollaborationExecutionEnvironment[]>;
+  };
+  removeAgent?(agent: CollaborationOwnedAgent): Promise<void>;
+}
+
+/**
+ * One repository the signed-in user can clone, as returned by the connected
+ * Git providers. This is the same catalog the conversation repository selector
+ * uses, so both surfaces offer identical choices.
+ */
+export interface WorkspaceGitRepository {
+  id: number;
+  /** Short repository name, for example "wegent". */
+  name: string;
+  /** Provider path, for example "wecode-ai/Wegent". */
+  fullName: string;
+  cloneUrl: string;
+  gitDomain: string;
+  provider: string;
+}
+
+export interface WorkspaceGitBranch {
+  name: string;
+  default: boolean;
+}
+
+/** Identity a provider needs to resolve branches for one repository. */
+export type WorkspaceGitRepositoryRef = Pick<
+  WorkspaceGitRepository,
+  "fullName" | "gitDomain" | "provider"
+>;
+
+export interface SharedWorkspaceGitRepositoriesApi {
+  list(): Promise<WorkspaceGitRepository[]>;
+  listBranches(
+    repository: WorkspaceGitRepositoryRef,
+  ): Promise<WorkspaceGitBranch[]>;
 }
 
 export interface SharedWorkspaceAttachmentsApi {
@@ -376,25 +677,15 @@ export interface SharedWorkspaceCollaboratorsApi {
 
 export interface SharedWorkspaceTaskBindingsApi {
   list(issueId: string, projectId?: string): Promise<WorkspaceTaskBinding[]>;
-}
-
-export interface SharedWorkspaceWorkflowPlansApi {
-  get?(issueId: string): Promise<WorkspaceWorkflowPlan | null>;
-  approve?(issueId: string): Promise<WorkspaceWorkflowPlan>;
-  approveReview?(issueId: string): Promise<WorkspaceWorkflowPlan>;
-  pause?(issueId: string): Promise<WorkspaceWorkflowPlan>;
-  resume?(issueId: string): Promise<WorkspaceWorkflowPlan>;
-  replan?(issueId: string): Promise<WorkspaceWorkflowPlan>;
-  decideNode(
+  bindTask(
     issueId: string,
-    workflowNodeId: string,
-    action: "approve" | "reject" | "force_advance",
-    reason?: string,
-  ): Promise<CollaborationIssue>;
-  getStageContext(
+    task: import("@wegent/chat-core/runtime").RuntimeTaskAddress,
+    title?: string | null,
+  ): Promise<void>;
+  unbindTask(
     issueId: string,
-    workflowNodeId: string,
-  ): Promise<Record<string, unknown> & { compiledTaskInstruction: string }>;
+    task: import("@wegent/chat-core/runtime").RuntimeTaskAddress,
+  ): Promise<void>;
 }
 
 export interface SharedWorkspaceMembersApi {
@@ -463,7 +754,11 @@ export interface SharedWorkspaceDeliveriesApi {
 export interface SharedWorkspaceExecutionsApi {
   list(
     projectId: string,
-    filters?: { agentId?: string; status?: string },
+    filters?: {
+      agentId?: string;
+      status?: string;
+      includeTerminal?: boolean;
+    },
   ): Promise<CollaborationExecution[]>;
   stop(
     projectId: string,
@@ -475,16 +770,16 @@ export interface SharedWorkspaceAutomationsApi {
   list(projectId: string): Promise<WorkspaceAutomationRule[]>;
   create(
     projectId: string,
-    input: Record<string, unknown>,
+    input: WorkspaceAutomationInput,
   ): Promise<WorkspaceAutomationRule>;
   migrateWorkflow(
     projectId: string,
-    input: Record<string, unknown>,
+    input: Record<string, unknown> & { automation: WorkspaceAutomationInput },
   ): Promise<{ automation: WorkspaceAutomationRule; projectVersion: number }>;
   update(
     projectId: string,
     automationId: string,
-    input: Record<string, unknown> & { version: number },
+    input: Partial<WorkspaceAutomationInput> & { version: number },
   ): Promise<WorkspaceAutomationRule>;
   remove(
     projectId: string,
@@ -492,12 +787,6 @@ export interface SharedWorkspaceAutomationsApi {
   ): Promise<{ projectVersion: number; workflowAutomationId: string | null }>;
   runNow(
     projectId: string,
-    automationId: string,
-  ): Promise<WorkspaceAutomationRun>;
-  runWorkflowNode(
-    projectId: string,
-    issueId: string,
-    workflowNodeId: string,
     automationId: string,
   ): Promise<WorkspaceAutomationRun>;
   listRuns(
@@ -577,21 +866,68 @@ export interface SharedWorkspaceAgentsApi {
  * Transport envelopes and casing conversion belong in the host adapter.
  * Electron runtime orchestration does not belong here.
  */
+export type RuntimeDeviceAccess = "allowed" | "app-local-only" | "unavailable";
+
+export interface SharedWorkspaceRuntimeApi extends RuntimeConversationClient {
+  /** Absent for in-process hosts; remote hosts must supply their device policy. */
+  checkDeviceAccess?(
+    deviceIds: string[],
+  ): Promise<Record<string, RuntimeDeviceAccess>>;
+  quickPhrases?: ReturnType<
+    typeof import("@wegent/chat-core/composer-quick-phrases").createQuickPhrasePreferencesStore
+  >;
+  composer?: ReturnType<
+    typeof import("@wegent/chat-core/runtime-composer-api").createRuntimeComposerApi
+  >;
+  executeCommand: import("@wegent/chat-core/runtime-file-changes").RuntimeFileChangesPort["executeCommand"];
+  fileChangesFromError(cause: unknown): unknown;
+  listDevices(): Promise<
+    import("@wegent/chat-core/execution-project").DeviceInfo[]
+  >;
+  subscribeChatStream(
+    handlers: import("@wegent/chat-core/runtime-stream-types").ChatStreamHandlers,
+  ): Promise<() => void>;
+  work: ReturnType<
+    typeof import("@wegent/chat-core/runtime-conversation-api").createRuntimeConversationApi
+  >;
+  listModels(
+    deviceId: string,
+  ): Promise<import("@wegent/chat-core/models").UnifiedModel[]>;
+  uploadAttachment(
+    file: File,
+    onProgress?: (progress: number) => void,
+  ): Promise<import("@wegent/chat-core/runtime").Attachment>;
+  deleteAttachment(id: number): Promise<void>;
+  openModelSettings(): void;
+  readAttachment(id: number): Promise<Blob>;
+  readWorkspaceFile(
+    reference: import("@wegent/chat-core/runtime").RuntimeWorkspaceFileReference,
+    mimeType?: string,
+  ): Promise<Blob>;
+}
+
 export interface SharedWorkspaceApi {
+  /** Device-addressed execution transcripts and live runtime events. */
+  runtime?: SharedWorkspaceRuntimeApi;
+  /** Live project threads, when supported by the host. */
+  activity?: import("@wegent/chat-core").ProjectChatClient;
+  workspaces?: SharedCollaborationWorkspacesApi;
+  resources?: SharedCollaborationResourcesApi;
+  gitRepositories?: SharedWorkspaceGitRepositoriesApi;
   projects: SharedWorkspaceProjectsApi;
   myWork?: SharedWorkspaceMyWorkApi;
   issues: SharedWorkspaceIssuesApi;
   comments: SharedWorkspaceCommentsApi;
+  assignments?: SharedWorkspaceAssignmentsApi;
   attachments: SharedWorkspaceAttachmentsApi;
   collaborators: SharedWorkspaceCollaboratorsApi;
   taskBindings: SharedWorkspaceTaskBindingsApi;
-  workflowPlans: SharedWorkspaceWorkflowPlansApi;
   members: SharedWorkspaceMembersApi;
   files: SharedWorkspaceFilesApi;
   deliveries: SharedWorkspaceDeliveriesApi;
   executions: SharedWorkspaceExecutionsApi;
-  automations: SharedWorkspaceAutomationsApi;
-  incomingHooks: SharedWorkspaceIncomingHooksApi;
+  automations?: SharedWorkspaceAutomationsApi;
+  incomingHooks?: SharedWorkspaceIncomingHooksApi;
   automationExecutionCatalog?: SharedWorkspaceAutomationExecutionCatalogApi;
   runtimeProfiles: SharedWorkspaceRuntimeProfilesApi;
   agents: SharedWorkspaceAgentsApi;
@@ -601,7 +937,8 @@ export interface WorkspaceRuntimeTaskAddress {
   deviceId: string;
   taskId: string;
   backendTaskId?: number | null;
-  modelSelection?: Record<string, unknown> | null;
+  wegentTeamId?: number | null;
+  modelSelection?: ModelSelectionConfig | null;
 }
 
 /** Wework-only bridge between cloud issues and the local desktop runtime. */
@@ -612,13 +949,17 @@ export interface WeworkWorkspaceRuntimePort {
   findCloudContextForTask(task: WorkspaceRuntimeTaskAddress): Promise<{
     project: CollaborationProject;
     issueId: string | null;
-    workflowNodeId?: string | null;
   }>;
   bindTask(
     issueId: string,
     task: WorkspaceRuntimeTaskAddress,
     taskTitle?: string | null,
-    workflowNodeId?: string | null,
+    dispatch?: {
+      humanAssignmentId: string;
+      dispatchId: string;
+      dispatchRoundId: string;
+      assignmentId: string;
+    } | null,
   ): Promise<void>;
   unbindTask(issueId: string, task: WorkspaceRuntimeTaskAddress): Promise<void>;
   unbindCloudContext(task: WorkspaceRuntimeTaskAddress): Promise<void>;
@@ -628,24 +969,10 @@ export interface WeworkWorkspaceRuntimePort {
     title: string,
     description: string,
   ): Promise<{ issue: CollaborationIssue }>;
-  updateTrackedTaskStatus(
-    task: WorkspaceRuntimeTaskAddress,
-    executionStatus:
-      | "queued"
-      | "running"
-      | "succeeded"
-      | "failed"
-      | "cancelled"
-      | "archived",
-  ): Promise<CollaborationIssue | null>;
   updateTrackedTaskTitle(
     task: WorkspaceRuntimeTaskAddress,
     title: string,
   ): Promise<CollaborationIssue | null>;
-  claimNextExecution(input: {
-    executionDeviceId: string;
-    leaseSeconds: number;
-  }): Promise<CollaborationExecution | null>;
   reportExecutionLifecycle(
     projectId: string,
     executionId: number,

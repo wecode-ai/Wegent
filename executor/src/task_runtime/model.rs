@@ -65,6 +65,9 @@ pub struct ProjectUpdate {
     pub card_display: Option<Value>,
     pub pull_request_automation: Option<Value>,
     pub workflow_definition: Option<Value>,
+    pub collaboration_groups: Option<Value>,
+    pub automatic_processing_rules: Option<Value>,
+    pub execution_environment: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -80,6 +83,12 @@ pub struct TaskCreate {
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
+    pub assignee_user_id: Option<i64>,
+    #[serde(default)]
+    pub assignee_agent_id: Option<String>,
+    #[serde(default)]
+    pub assignee_group_id: Option<String>,
+    #[serde(default)]
     pub workflow: Option<Value>,
 }
 
@@ -93,14 +102,43 @@ pub struct TaskUpdate {
     pub parent_id: Option<Option<String>>,
     pub tags: Option<Vec<String>>,
     pub assignee_agent_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_user_id")]
+    pub assignee_user_id: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_optional_group_id")]
+    pub assignee_group_id: Option<Option<String>>,
     pub execution_payload: Option<Value>,
     pub workflow: Option<Option<Value>>,
 }
 
+fn deserialize_optional_user_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<i64>>, D::Error> {
+    Option::<i64>::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_optional_group_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ChatAgentCreate {
+    pub execution_policy: Option<Value>,
+    pub model_policy: Option<Value>,
     pub name: String,
+    pub display_name: Option<String>,
+    pub namespace: Option<String>,
+    #[serde(default = "default_chat_agent_runtime")]
+    pub runtime: String,
     pub model: Option<String>,
+    pub model_type: Option<String>,
+    pub model_namespace: Option<String>,
+    #[serde(default)]
+    pub allowed_models: Option<Vec<Value>>,
+    pub capability_description: Option<String>,
+    #[serde(default)]
+    pub capability_mode: Option<String>,
     pub system_prompt: Option<String>,
     pub visibility: Option<String>,
     pub execution_environment: Option<String>,
@@ -116,13 +154,27 @@ pub struct ChatAgentCreate {
     pub created_by_user_id: Option<i64>,
     #[serde(default)]
     pub plugins: Vec<Value>,
+    #[serde(default)]
+    pub additional_skills: Vec<Value>,
+    #[serde(default = "default_mcp_servers")]
+    pub mcp_servers: Value,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ChatAgentUpdate {
+    pub execution_policy: Option<Value>,
+    pub model_policy: Option<Value>,
     pub version: i64,
     pub name: Option<String>,
+    pub display_name: Option<String>,
+    pub namespace: Option<String>,
+    pub runtime: Option<String>,
     pub model: Option<String>,
+    pub model_type: Option<String>,
+    pub model_namespace: Option<String>,
+    pub allowed_models: Option<Vec<Value>>,
+    pub capability_description: Option<String>,
+    pub capability_mode: Option<String>,
     pub system_prompt: Option<String>,
     pub status: Option<String>,
     pub visibility: Option<String>,
@@ -135,15 +187,26 @@ pub struct ChatAgentUpdate {
     #[serde(default)]
     pub local_project_id: Option<Option<i64>>,
     pub plugins: Option<Vec<Value>>,
+    pub additional_skills: Option<Vec<Value>>,
+    pub mcp_servers: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatAgent {
+    pub execution_policy: Option<Value>,
+    pub model_policy: Option<Value>,
     pub id: String,
     pub project_id: String,
     pub name: String,
+    pub display_name: String,
+    pub namespace: String,
     pub runtime: String,
     pub model: Option<String>,
+    pub model_type: Option<String>,
+    pub model_namespace: String,
+    pub allowed_models: Vec<Value>,
+    pub capability_description: String,
+    pub capability_mode: String,
     pub system_prompt: String,
     pub status: String,
     pub visibility: String,
@@ -154,6 +217,8 @@ pub struct ChatAgent {
     pub workspace_policy: String,
     pub local_project_id: Option<i64>,
     pub plugins: Vec<Value>,
+    pub additional_skills: Vec<Value>,
+    pub mcp_servers: Value,
     pub created_by_user_id: i64,
     pub version: i64,
     pub created_at: String,
@@ -210,13 +275,18 @@ pub struct LocalExecution {
     pub rejected_reason: Option<String>,
     pub runtime_device_id: Option<String>,
     pub runtime_task_id: Option<String>,
+    #[serde(rename = "runtime_payload")]
     pub execution_payload: Option<Value>,
     pub max_retries: i64,
     pub agent_name: String,
     pub agent_system_prompt: String,
     pub agent_model: Option<String>,
+    pub agent_local_project_id: Option<i64>,
     pub agent_max_concurrent_executions: u64,
     pub agent_plugins: Vec<Value>,
+    pub agent_runtime: String,
+    pub agent_additional_skills: Vec<Value>,
+    pub agent_mcp_servers: Value,
     pub version: i64,
     pub created_at: String,
     pub updated_at: String,
@@ -228,6 +298,14 @@ fn default_max_concurrent_executions() -> u64 {
 
 fn default_workspace_policy() -> String {
     "project".to_owned()
+}
+
+fn default_chat_agent_runtime() -> String {
+    "codex".to_owned()
+}
+
+fn default_mcp_servers() -> Value {
+    Value::Object(Default::default())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -263,6 +341,18 @@ pub struct LocalCommentCreate {
     pub content: String,
     pub metadata: Value,
     pub reply_to_message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LocalRuntimeCommentStart<'a> {
+    pub project_id: &'a str,
+    pub task_id: &'a str,
+    pub agent_id: &'a str,
+    pub trigger_message_id: &'a str,
+    pub runtime_device_id: &'a str,
+    pub runtime_task_id: &'a str,
+    pub prompt: Option<&'a str>,
+    pub model: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -313,6 +403,12 @@ pub struct RuntimeTaskAddress {
         skip_serializing_if = "Option::is_none"
     )]
     pub model_selection: Option<Value>,
+    #[serde(
+        default,
+        alias = "executionContext",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub execution_context: Option<Value>,
     #[serde(default, alias = "workflowNodeId")]
     pub workflow_node_id: Option<String>,
 }
@@ -329,6 +425,8 @@ pub struct TaskBinding {
     pub backend_task_id: Option<i64>,
     #[serde(rename = "modelSelection", skip_serializing_if = "Option::is_none")]
     pub model_selection: Option<Value>,
+    #[serde(rename = "executionContext", skip_serializing_if = "Option::is_none")]
+    pub execution_context: Option<Value>,
     pub workflow_node_id: Option<String>,
     #[serde(default)]
     pub workflow_stage_input: Option<Value>,
@@ -451,10 +549,25 @@ pub struct LoopItem {
     pub completed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee_agent_id: Option<String>,
+    #[serde(default)]
+    pub assignee_user_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_state: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ArchivedLoopItem {
+    #[serde(flatten)]
+    pub item: LoopItem,
+    pub archived_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ArchivedLoopItemPage {
+    pub items: Vec<ArchivedLoopItem>,
+    pub next_cursor: Option<String>,
 }
 
 pub fn default_status() -> String {

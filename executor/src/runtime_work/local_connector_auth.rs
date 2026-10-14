@@ -23,6 +23,8 @@ use super::util::string_field;
 use tools::{parse_tool_spec, resolve_auth_tool, LocalAuthToolSpec};
 
 mod diagnostics;
+mod github_cli;
+mod logout;
 mod tools;
 
 #[derive(Debug, Clone)]
@@ -54,6 +56,9 @@ static BROWSER_AUTH_SESSIONS: OnceLock<Mutex<HashMap<String, BrowserAuthSession>
 const DEFAULT_COMMAND_TIMEOUT_SECONDS: u64 = 45;
 
 pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
+    if github_cli::is_target(&payload) {
+        return github_cli::health().await;
+    }
     let (plugin_root, spec) = resolve_request(&payload)?;
     // A source that still owns its credential remains usable without the cloud.
     let local = async {
@@ -78,6 +83,9 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
 }
 
 pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
+    if github_cli::is_target(&payload) {
+        return github_cli::start().await;
+    }
     let (plugin_root, spec) = resolve_request(&payload)?;
     if spec.kind == "browser_oauth" {
         return start_browser_auth(payload, plugin_root, spec).await;
@@ -99,6 +107,9 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
 }
 
 pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
+    if github_cli::is_target(&payload) {
+        return poll_browser_auth(&payload).await;
+    }
     let (plugin_root, spec) = resolve_request(&payload)?;
     if spec.kind == "browser_oauth" {
         return poll_browser_auth(&payload).await;
@@ -123,15 +134,28 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
 }
 
 pub async fn logout(payload: Value) -> Result<Value, AppIpcError> {
+    if github_cli::is_target(&payload) {
+        cancel_connector_sessions("github", "wework-github-cli").await;
+        return github_cli::logout().await;
+    }
     let (plugin_root, spec) = resolve_request(&payload)?;
     let plugin_key = string_field(&payload, "pluginKey")
         .or_else(|| string_field(&payload, "plugin_key"))
         .unwrap_or_default();
+    cancel_connector_sessions(&plugin_key, &spec.connector_slug).await;
+    logout::complete(
+        account_lifecycle(&plugin_root, &spec, "logout"),
+        logout_local(&plugin_root, &spec),
+    )
+    .await
+}
+
+async fn cancel_connector_sessions(plugin_key: &str, connector_slug: &str) {
     let mut sessions = browser_auth_sessions().lock().await;
     let ids: Vec<_> = sessions
         .iter()
         .filter(|(_, session)| {
-            session.plugin_key == plugin_key && session.connector_slug == spec.connector_slug
+            session.plugin_key == plugin_key && session.connector_slug == connector_slug
         })
         .map(|(id, _)| id.clone())
         .collect();
@@ -147,19 +171,21 @@ pub async fn logout(payload: Value) -> Result<Value, AppIpcError> {
     for task in tasks {
         let _ = task.await;
     }
-    account_lifecycle(&plugin_root, &spec, "logout").await?;
+}
+
+async fn logout_local(plugin_root: &Path, spec: &LocalAuthSpec) -> Result<Value, AppIpcError> {
     if spec.logout.is_empty() {
         return Ok(json!({ "status": "ok", "deleted": false }));
     }
     let tool = resolve_auth_tool(spec.tool.as_ref(), false).await?;
     let result = run_plugin_command(
-        &plugin_root,
+        plugin_root,
         &spec.logout,
         tool.as_deref(),
         DEFAULT_COMMAND_TIMEOUT_SECONDS,
     )
     .await?;
-    Ok(normalize_status_response(&result, &spec, None))
+    Ok(normalize_status_response(&result, spec, None))
 }
 
 pub async fn cancel(payload: Value) -> Result<Value, AppIpcError> {
@@ -284,11 +310,20 @@ fn resolve_plugin_root_candidates(
         ));
     }
 
-    let executor_home = resolve_executor_home(
-        env::var_os("WEGENT_EXECUTOR_HOME").map(PathBuf::from),
-        dirs::home_dir(),
-    )?;
+    let executor_home = crate::config::paths::executor_home();
+    let codex_homes = ["CODEX_HOME", "WEGENT_CODEX_HOME"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    installed_plugin_root_candidates(plugin_key, &executor_home, &codex_homes)
+}
 
+fn installed_plugin_root_candidates(
+    plugin_key: &str,
+    executor_home: &Path,
+    codex_homes: &[PathBuf],
+) -> Result<Vec<PathBuf>, AppIpcError> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     let store_plugins = executor_home.join("capabilities/store/plugins");
     if store_plugins.is_dir() {
@@ -303,12 +338,10 @@ fn resolve_plugin_root_candidates(
     }
 
     let mut cache_roots = vec![executor_home.join("codex/plugins/cache")];
-    for env_key in ["CODEX_HOME", "WEGENT_CODEX_HOME"] {
-        if let Some(codex_home) = env::var_os(env_key) {
-            let cache_root = PathBuf::from(codex_home).join("plugins/cache");
-            if !cache_roots.iter().any(|existing| existing == &cache_root) {
-                cache_roots.push(cache_root);
-            }
+    for codex_home in codex_homes {
+        let cache_root = codex_home.join("plugins/cache");
+        if !cache_roots.iter().any(|existing| existing == &cache_root) {
+            cache_roots.push(cache_root);
         }
     }
     for cache_root in &cache_roots {
@@ -330,12 +363,13 @@ fn resolve_plugin_root_candidates(
     Ok(candidates)
 }
 
+#[cfg(test)]
 fn resolve_executor_home(
     configured_executor_home: Option<PathBuf>,
     platform_home: Option<PathBuf>,
 ) -> Result<PathBuf, AppIpcError> {
     configured_executor_home
-        .or_else(|| platform_home.map(|home| home.join(".wegent-executor")))
+        .or_else(|| platform_home.map(|home| home.join(".wegent/workbench/executor")))
         .ok_or_else(|| AppIpcError::new("internal_error", "Home directory is not available"))
 }
 
@@ -1043,14 +1077,6 @@ fn redact_secrets(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard, OnceLock};
-
-    fn env_lock() -> MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
 
     fn write_plugin_manifest(plugin_root: &Path) {
         fs::create_dir_all(plugin_root.join(".codex-plugin")).unwrap();
@@ -1364,36 +1390,16 @@ switch ($Action) {
 
     #[test]
     fn resolve_plugin_root_scans_all_marketplace_caches() {
-        let _guard = env_lock();
         let temp = tempfile::tempdir().unwrap();
         let executor_home = temp.path().join("executor-home");
         let plugin_root = executor_home
             .join("codex/plugins/cache/desktop-e2e-marketplace/desktop-e2e-plugin/0.1.0");
         write_plugin_manifest(&plugin_root);
 
-        let previous_executor_home = env::var_os("WEGENT_EXECUTOR_HOME");
-        let previous_codex_home = env::var_os("CODEX_HOME");
-        let previous_wegent_codex_home = env::var_os("WEGENT_CODEX_HOME");
-        env::set_var("WEGENT_EXECUTOR_HOME", &executor_home);
-        env::remove_var("CODEX_HOME");
-        env::remove_var("WEGENT_CODEX_HOME");
-
         let candidates =
-            resolve_plugin_root_candidates("desktop-e2e-plugin", &json!({})).expect("candidates");
+            installed_plugin_root_candidates("desktop-e2e-plugin", &executor_home, &[])
+                .expect("candidates");
         assert_eq!(candidates, vec![plugin_root]);
-
-        match previous_executor_home {
-            Some(value) => env::set_var("WEGENT_EXECUTOR_HOME", value),
-            None => env::remove_var("WEGENT_EXECUTOR_HOME"),
-        }
-        match previous_codex_home {
-            Some(value) => env::set_var("CODEX_HOME", value),
-            None => env::remove_var("CODEX_HOME"),
-        }
-        match previous_wegent_codex_home {
-            Some(value) => env::set_var("WEGENT_CODEX_HOME", value),
-            None => env::remove_var("WEGENT_CODEX_HOME"),
-        }
     }
 
     #[test]
@@ -1407,7 +1413,6 @@ switch ($Action) {
 
     #[test]
     fn resolve_plugin_root_prefers_newest_version_directory() {
-        let _guard = env_lock();
         let temp = tempfile::tempdir().unwrap();
         let executor_home = temp.path().join("executor-home");
         let older = executor_home.join("codex/plugins/cache/wegent/demo-plugin/0.1.0");
@@ -1415,29 +1420,9 @@ switch ($Action) {
         write_plugin_manifest(&older);
         write_plugin_manifest(&newer);
 
-        let previous_executor_home = env::var_os("WEGENT_EXECUTOR_HOME");
-        let previous_codex_home = env::var_os("CODEX_HOME");
-        let previous_wegent_codex_home = env::var_os("WEGENT_CODEX_HOME");
-        env::set_var("WEGENT_EXECUTOR_HOME", &executor_home);
-        env::remove_var("CODEX_HOME");
-        env::remove_var("WEGENT_CODEX_HOME");
-
-        let candidates =
-            resolve_plugin_root_candidates("demo-plugin", &json!({})).expect("candidates");
+        let candidates = installed_plugin_root_candidates("demo-plugin", &executor_home, &[])
+            .expect("candidates");
         assert_eq!(candidates.first(), Some(&newer));
-
-        match previous_executor_home {
-            Some(value) => env::set_var("WEGENT_EXECUTOR_HOME", value),
-            None => env::remove_var("WEGENT_EXECUTOR_HOME"),
-        }
-        match previous_codex_home {
-            Some(value) => env::set_var("CODEX_HOME", value),
-            None => env::remove_var("CODEX_HOME"),
-        }
-        match previous_wegent_codex_home {
-            Some(value) => env::set_var("WEGENT_CODEX_HOME", value),
-            None => env::remove_var("WEGENT_CODEX_HOME"),
-        }
     }
 
     #[test]

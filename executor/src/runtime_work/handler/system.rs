@@ -6,18 +6,40 @@ use super::codex_config::optional_proxy_url;
 use super::*;
 use ignore::WalkBuilder;
 
+use crate::server::local_decision_proxy::DECISION_PROXY_PROTOCOL_VERSION;
+
 const WORKSPACE_SEARCH_RESULT_LIMIT: usize = 50;
+/// Base path shared with the Executor HTTP router.
+const DECISION_PROXY_ROUTE_PREFIX: &str = "/v1/decision-router";
+/// Fields only Executor-controlled configuration may decide.
+const DECISION_PROXY_REGISTER_FORBIDDEN_FIELDS: &[&str] = &[
+    "upstream",
+    "upstreamUrl",
+    "apiKey",
+    "api_key",
+    "authorization",
+    "credential",
+    "credentialSource",
+    "models",
+    "allowedModels",
+    "defaultModel",
+    "enabled",
+];
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn reconcile_and_resume_persisted_turns(&self) {
+        if self.reconcile_worktrees_once().await {
+            self.resume_persisted_turns().await;
+        }
+    }
+
     pub(super) fn spawn_startup_worktree_reconciliation(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
         let handler = self.clone();
         runtime.spawn(async move {
-            if handler.reconcile_worktrees_once().await {
-                handler.resume_persisted_turns().await;
-            }
+            handler.reconcile_and_resume_persisted_turns().await;
         });
     }
 
@@ -41,26 +63,27 @@ impl RuntimeWorkRpcHandler {
             .clone();
         let worktrees = self.worktrees.clone();
         let store = self.store.clone();
+        let recoverable_goal_task_ids = self
+            .active_goal_turns
+            .lock()
+            .expect("active Goal turn map lock should not be poisoned")
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>();
         let result = tokio::task::spawn_blocking(move || {
             let reconciled = worktrees.reconcile()?;
             let mut failed_task_ids = HashSet::new();
             for outcome in reconciled
                 .into_iter()
-                .filter(|outcome| {
-                    outcome.interrupted_preparation || outcome.interrupted_execution
-                })
+                .filter(|outcome| outcome.interrupted_preparation)
             {
-                let task_id = outcome
-                    .interrupted_execution_task_id
-                    .unwrap_or(outcome.record.worktree_id);
+                let task_id = outcome.record.worktree_id;
+                if recoverable_goal_task_ids.contains(&task_id) {
+                    continue;
+                }
                 let error = outcome.record.last_error.unwrap_or_else(|| {
-                    if outcome.interrupted_execution {
-                        "Executor restarted while the Worktree task was executing; runtime was not resumed"
-                            .to_owned()
-                    } else {
-                        "Executor restarted during Worktree preparation; runtime was not resumed"
-                            .to_owned()
-                    }
+                    "Executor restarted during Worktree preparation; runtime was not resumed"
+                        .to_owned()
                 });
                 let error = AppIpcError::new("executor_restarted", error);
                 if store
@@ -583,6 +606,80 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
+    pub(super) async fn apply_issue_worktree_cleanup(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        if string_field(&payload, "action").as_deref() == Some("retain") {
+            return Ok(json!({"success": true, "released": []}));
+        }
+        let task_ids = payload
+            .get("runtime_task_ids")
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned)
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default();
+        if task_ids.is_empty() {
+            return Ok(json!({"success": true, "released": []}));
+        }
+
+        let tasks = self.store.list_task_summaries(true);
+        if tasks
+            .iter()
+            .any(|task| task_ids.contains(&task.local_task_id) && task.running)
+        {
+            return Err(AppIpcError::new(
+                "workspace_cleanup_busy",
+                "A linked Runtime task is still running",
+            ));
+        }
+        let worktrees = self.worktrees.clone();
+        let listed_tasks = tasks.clone();
+        let entries = tokio::task::spawn_blocking(move || worktrees.list(&listed_tasks))
+            .await
+            .map_err(|error| {
+                AppIpcError::new(
+                    "worktree_list_failed",
+                    format!("Worktree cleanup lookup failed: {error}"),
+                )
+            })?
+            .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
+        let mut released = Vec::new();
+        let mut shared = Vec::new();
+        for (record, linked) in entries.into_iter().filter(|(record, linked)| {
+            task_ids.contains(&record.worktree_id)
+                || linked
+                    .iter()
+                    .any(|task| task_ids.contains(&task.local_task_id))
+        }) {
+            if linked
+                .iter()
+                .any(|task| task.status != "archived" && !task_ids.contains(&task.local_task_id))
+            {
+                shared.push(record.path);
+                continue;
+            }
+            let path = record.path;
+            self.delete_worktree(json!({
+                "path": path,
+                "preserveSnapshot": true,
+            }))
+            .await?;
+            released.push(path);
+        }
+        Ok(json!({
+            "success": true,
+            "released": released,
+            "shared": shared,
+        }))
+    }
+
     pub(super) async fn restore_worktree(&self, payload: Value) -> Result<Value, AppIpcError> {
         let path = string_field(&payload, "path")
             .or_else(|| workspace_path(&payload))
@@ -686,6 +783,78 @@ impl RuntimeWorkRpcHandler {
         Ok(json!({"unregistered": true}))
     }
 
+    /// Registers a local decision route for one Smart App scope.
+    ///
+    /// The upstream URL, the model catalogue, and the credential are Executor
+    /// configuration. A caller may only provide the scope; every other field is
+    /// rejected so a Smart App cannot redirect or widen the route.
+    pub(super) async fn register_decision_proxy(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let loopback = executor_loopback_base_url();
+        self.decision_proxy_launch(payload, loopback.as_deref())
+    }
+
+    /// Test seam: exercises the launch payload without a bound HTTP server.
+    #[cfg(test)]
+    pub(super) fn register_decision_proxy_at(
+        &self,
+        payload: Value,
+        loopback: &str,
+    ) -> Result<Value, AppIpcError> {
+        self.decision_proxy_launch(payload, Some(loopback))
+    }
+
+    fn decision_proxy_launch(
+        &self,
+        payload: Value,
+        loopback: Option<&str>,
+    ) -> Result<Value, AppIpcError> {
+        for forbidden in DECISION_PROXY_REGISTER_FORBIDDEN_FIELDS {
+            if payload.get(*forbidden).is_some() {
+                return Err(AppIpcError::new(
+                    "invalid_request",
+                    format!("{forbidden} must not be provided by the caller"),
+                ));
+            }
+        }
+        let scope = string_field(&payload, "scope")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| AppIpcError::new("invalid_request", "scope is required"))?;
+        if self.decision_proxy.settings().is_none() {
+            return Err(AppIpcError::new(
+                "decision_router_disabled",
+                "decision router is not configured",
+            ));
+        }
+        let Some(loopback) = loopback else {
+            return Err(AppIpcError::new(
+                "runtime_unavailable",
+                "Executor HTTP server is not available",
+            ));
+        };
+        // The route holds the shared connection snapshot; the request path
+        // trades the current login token for the upstream credential.
+        let token = local_decision_proxy::register(&scope, Arc::clone(&self.backend_connection));
+        Ok(json!({
+            "token": token,
+            "baseUrl": format!("{loopback}{DECISION_PROXY_ROUTE_PREFIX}/{token}"),
+            "protocolVersion": DECISION_PROXY_PROTOCOL_VERSION,
+        }))
+    }
+
+    pub(super) async fn unregister_decision_proxy(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let token = string_field(&payload, "token")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| AppIpcError::new("invalid_request", "token is required"))?;
+        local_decision_proxy::unregister(&token);
+        Ok(json!({"unregistered": true}))
+    }
+
     pub(super) async fn write_custom_codex_catalog(
         &self,
         payload: Value,
@@ -723,11 +892,13 @@ impl RuntimeWorkRpcHandler {
             .count();
         let force = bool_field(&payload, "force").unwrap_or(false);
         let if_idle = bool_field(&payload, "ifIdle").unwrap_or(false);
-        if active_task_count > 0 && if_idle && !force {
+        let background_terminal_count = self.background_terminal_count();
+        if (active_task_count > 0 || background_terminal_count > 0) && if_idle && !force {
             return Ok(json!({
                 "restarted": false,
                 "requiresConfirmation": true,
                 "activeTaskCount": active_task_count,
+                "backgroundTerminalCount": background_terminal_count,
                 "pendingRequestCount": 0,
             }));
         }
@@ -738,14 +909,14 @@ impl RuntimeWorkRpcHandler {
                 .map_err(|error| AppIpcError::new("codex_runtime_config_update_failed", error))?;
         }
         if if_idle && !force {
-            match self.codex_app_server.restart_if_no_pending_requests().await {
+            match self.codex_app_server.restart_if_idle().await {
                 Ok(()) => {}
-                Err(count) => {
+                Err((active_turn_count, pending_request_count)) => {
                     return Ok(json!({
                         "restarted": false,
                         "requiresConfirmation": true,
-                        "activeTaskCount": active_task_count,
-                        "pendingRequestCount": count,
+                        "activeTaskCount": active_task_count.max(active_turn_count),
+                        "pendingRequestCount": pending_request_count,
                     }));
                 }
             }
@@ -1033,6 +1204,45 @@ mod tests {
             "worktree_persistent_storage_unverified"
         );
         assert_eq!(prepare_error.code, "worktree_persistent_storage_unverified");
+    }
+
+    #[tokio::test]
+    async fn issue_cleanup_defers_while_a_linked_runtime_task_is_running() {
+        let root = tempfile::tempdir().expect("temporary runtime work directory");
+        let mut handler = RuntimeWorkRpcHandler::new("device-cloud", "/bin/false");
+        handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
+        let mut task = RuntimeTaskLink::new_pending(
+            "runtime-task-1".to_owned(),
+            root.path().join("workspace").display().to_string(),
+            "Running task".to_owned(),
+        );
+        task.running = true;
+        handler.store.upsert_task(task);
+
+        let error = handler
+            .apply_issue_worktree_cleanup(json!({
+                "action": "release",
+                "runtime_task_ids": ["runtime-task-1"],
+            }))
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "workspace_cleanup_busy");
+    }
+
+    #[tokio::test]
+    async fn reopened_issue_cleanup_is_acknowledged_without_touching_worktrees() {
+        let handler = RuntimeWorkRpcHandler::new("device-cloud", "/bin/false");
+
+        let result = handler
+            .apply_issue_worktree_cleanup(json!({
+                "action": "retain",
+                "runtime_task_ids": ["runtime-task-1"],
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(result, json!({"success": true, "released": []}));
     }
 
     #[test]

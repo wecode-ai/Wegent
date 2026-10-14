@@ -30,7 +30,7 @@ from app.core.rate_limit import get_limiter
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
 from app.models.user import User
-from app.schemas.kind import Bot, Task, Team
+from app.schemas.kind import Bot, Task, Team, resolve_model_category
 from app.schemas.openapi_response import (
     ResponseCreateInput,
     ResponseDeletedObject,
@@ -62,6 +62,7 @@ from app.services.openapi.output_builder import (
 from app.services.rag.sources import ExternalRefValidationError
 from app.services.readers.kinds import KindType, kindReader
 from app.stores.tasks import subtask_store, task_access_store, task_store
+from shared.db.capability_reference import resolve_model_kind
 from shared.telemetry.decorators import (
     add_span_event,
     set_span_attribute,
@@ -171,6 +172,7 @@ def _task_to_response_object(
     model_string: str,
     subtasks: list = None,
     previous_response_id: str = None,
+    omit_mcp_binary_output: bool = False,
 ) -> ResponseObject:
     """Convert task dictionary to ResponseObject."""
     task_id = task_dict.get("id")
@@ -185,7 +187,10 @@ def _task_to_response_object(
 
     output = []
     if subtasks:
-        output = build_response_output(subtasks)
+        output = build_response_output(
+            subtasks,
+            omit_mcp_binary_output=omit_mcp_binary_output,
+        )
     pending_user_input, pending_user_input_payload = extract_pending_user_input_state(
         _latest_assistant_subtask(subtasks or [])
     )
@@ -253,11 +258,31 @@ def _exception_message(exc: HTTPException) -> str:
 def _model_category_from_kind(model: Any) -> str:
     """Return the normalized model category stored in a Model CRD."""
     model_json = model.json if model and isinstance(model.json, dict) else {}
-    spec = model_json.get("spec") if isinstance(model_json, dict) else {}
-    if not isinstance(spec, dict):
-        return "llm"
-    model_type = spec.get("modelType") or "llm"
-    return str(getattr(model_type, "value", model_type)).strip().lower()
+    spec = model_json.get("spec") if isinstance(model_json, dict) else None
+    return resolve_model_category(spec)
+
+
+def _resolve_requested_model(
+    db: Session, user_id: int, namespace: str, name: str
+) -> Optional[Any]:
+    """Resolve a requested Model through the caller-visible namespace scope.
+
+    Directly-owned models win; a model shared into the namespace keeps living
+    in its owner's namespace and is resolved through its capability reference.
+
+    A referenced model is only visible to members of the namespace (for the
+    "default" namespace, to the user it was shared with). This keeps group
+    references from leaking to unrelated callers that happen to know the
+    namespace/model name.
+    """
+    from app.services.readers.group_members import groupMemberReader
+
+    model = resolve_model_kind(db, name=name, namespace=namespace, user_id=user_id)
+    if model is None or namespace == "default":
+        return model
+    if not groupMemberReader.is_member(db, namespace, user_id):
+        return None
+    return model
 
 
 def _generation_options(request_body: ResponseCreateInput) -> Any:
@@ -356,6 +381,54 @@ async def _persist_terminal_failure(
     )
 
 
+async def _resolve_continuation_device_id(
+    *,
+    db: Session,
+    user: User,
+    task: TaskResource,
+) -> Optional[str]:
+    """Resolve the device runtime a follow-up response must be dispatched to.
+
+    A conversation started on a device runs through the device Runtime and its
+    assistant subtask carries a ``device-*`` executor name. Reusing that name
+    while dispatching through the Kubernetes executor manager fails with
+    "Executor is deleted. Please create a new session.", so device bound tasks
+    have to be routed back to the device Runtime.
+    """
+    from app.services.chat.task_device_resolution import resolve_task_device_id
+    from app.services.device_service import device_service
+
+    device_id = resolve_task_device_id(db, user_id=user.id, task=task)
+    if not device_id:
+        return None
+
+    online_info = await device_service.get_device_online_info(user.id, device_id)
+    if not online_info:
+        logger.warning(
+            "[OPENAPI] Continuation device is offline: caller_user_id=%s, "
+            "task_id=%s, device_id=%s",
+            user.id,
+            task.id,
+            device_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"Device '{device_id}' is offline. Bring the device online and "
+                "retry, or start a new conversation."
+            ),
+        )
+
+    logger.info(
+        "[OPENAPI] Continuation routed to device: caller_user_id=%s, "
+        "task_id=%s, device_id=%s",
+        user.id,
+        task.id,
+        device_id,
+    )
+    return device_id
+
+
 @router.post("")
 @limiter.limit(settings.RATE_LIMIT_CREATE_RESPONSE)
 @trace_async(
@@ -438,6 +511,7 @@ async def create_response(
     # Determine task_id from previous_response_id if provided
     task_id = None
     previous_task_id = None
+    previous_task = None
     if request_body.previous_response_id:
         # Extract task_id from resp_{task_id} format
         if request_body.previous_response_id.startswith("resp_"):
@@ -462,6 +536,20 @@ async def create_response(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Previous response '{request_body.previous_response_id}' not found",
                 )
+            previous_task = existing_task
+
+    # A follow-up runs on the same runtime as the previous turn. Device
+    # conversations are executed by the device Runtime, so the device recorded
+    # on the task has to reach the dispatcher. Without it the dispatcher falls
+    # back to the executor manager, which cannot host the inherited
+    # ``device-*`` executor.
+    device_id = None
+    if previous_task is not None:
+        device_id = await _resolve_continuation_device_id(
+            db=db,
+            user=current_user,
+            task=previous_task,
+        )
 
     # Verify team exists and user has access
     team = kindReader.get_by_name_and_namespace(
@@ -492,24 +580,21 @@ async def create_response(
         model_name = model_info["model_id"]
         model_namespace = model_info["namespace"]
 
-        model = kindReader.get_by_name_and_namespace(
-            db,
-            current_user.id,
-            KindType.MODEL,
-            model_namespace,
-            model_name,
+        # Resolve direct models first, then capabilities referenced into the
+        # caller-visible namespace (shared personal/group models). A model
+        # shared into the group keeps living in its owner's namespace, so a
+        # plain namespace query would not find it.
+        model = _resolve_requested_model(
+            db, current_user.id, model_namespace, model_name
         )
 
-        # If not found and namespace is not default, try with default namespace
-        # This handles the case where user passes group#group_team#public_model_id
+        # If not found and namespace is not default, fall back to the caller's
+        # default namespace. This preserves the legacy "group#team#model_id"
+        # behavior where the model lives under the caller's own default
+        # namespace, and also resolves models referenced into the caller's
+        # default namespace by another user.
         if not model and model_namespace != "default":
-            model = kindReader.get_by_name_and_namespace(
-                db,
-                current_user.id,
-                KindType.MODEL,
-                "default",
-                model_name,
-            )
+            model = _resolve_requested_model(db, current_user.id, "default", model_name)
 
         if not model:
             raise HTTPException(
@@ -566,10 +651,11 @@ async def create_response(
                     detail=f"Bot '{bot_namespace}/{bot_name}' does not have a valid model configured. Please specify model_id in the request or configure modelRef for the bot.",
                 )
             if member_index == 0:
-                default_model = kindReader.get_by_name_and_namespace(
+                # Resolve the same way as an explicit model_id so that models
+                # referenced into the team namespace are recognized here too.
+                default_model = _resolve_requested_model(
                     db,
                     current_user.id,
-                    KindType.MODEL,
                     model_ref.namespace,
                     model_ref.name,
                 )
@@ -592,6 +678,7 @@ async def create_response(
             task_id=task_id,
             api_key_name=api_key_name,
             auto_delete_executor=auto_delete_executor,
+            device_id=device_id,
         )
     else:
         # Non-streaming mode: background or sync
@@ -607,6 +694,7 @@ async def create_response(
             api_key_name=api_key_name,
             auto_delete_executor=auto_delete_executor,
             background=request_body.background,
+            device_id=device_id,
         )
 
 
@@ -622,6 +710,7 @@ async def _create_non_streaming_response_unified(
     api_key_name: Optional[str] = None,
     auto_delete_executor: Optional[str] = None,
     background: bool = False,
+    device_id: Optional[str] = None,
 ) -> ResponseObject:
     """Create non-streaming response using unified trigger architecture.
 
@@ -653,6 +742,7 @@ async def _create_non_streaming_response_unified(
         api_key_name,
         auto_delete_executor,
         generation_params=_generation_options_dict(request_body),
+        omit_mcp_binary_output=request_body.omit_mcp_binary_output,
     )
 
     response_id = f"resp_{setup.task_id}"
@@ -780,7 +870,11 @@ async def _create_non_streaming_response_unified(
             subtask_id=execution_request.subtask_id,
         )
         dispatch_task = asyncio.create_task(
-            execution_dispatcher.dispatch(execution_request, emitter=emitter)
+            execution_dispatcher.dispatch(
+                execution_request,
+                device_id=device_id,
+                emitter=emitter,
+            )
         )
         accumulated_content, final_event = await emitter.collect()
         dispatch_error = None
@@ -808,8 +902,12 @@ async def _create_non_streaming_response_unified(
         finally:
             query_db.close()
 
-    # Check if SSE mode is supported
-    supports_sse = execution_dispatcher.supports_streaming(execution_request)
+    # Check if SSE mode is supported. Device dispatch always streams its events
+    # through the execution callback channel, never through a direct SSE
+    # connection, so target devices always take the non-SSE path.
+    supports_sse = (
+        execution_dispatcher.supports_streaming(execution_request) and not device_id
+    )
     background = _should_run_in_background(
         requested_background=background,
         execution_request=execution_request,
@@ -819,7 +917,11 @@ async def _create_non_streaming_response_unified(
     if not supports_sse:
         _close_db()
         asyncio.create_task(
-            execution_dispatcher.dispatch(execution_request, emitter=None)
+            execution_dispatcher.dispatch(
+                execution_request,
+                device_id=device_id,
+                emitter=None,
+            )
         )
         logger.info(
             f"[OPENAPI] Dispatched non-SSE task: task_id={task_kind_id}, "
@@ -841,6 +943,7 @@ async def _create_non_streaming_response_unified(
                 subtasks,
                 active_assistant_subtask_id=assistant_subtask_id,
                 active_assistant_status="in_progress",
+                omit_mcp_binary_output=request_body.omit_mcp_binary_output,
             ),
             pending_user_input=pending_user_input or None,
             pending_user_input_payload=pending_user_input_payload,
@@ -889,6 +992,7 @@ async def _create_non_streaming_response_unified(
                 subtasks,
                 active_assistant_subtask_id=assistant_subtask_id,
                 active_assistant_status="in_progress",
+                omit_mcp_binary_output=request_body.omit_mcp_binary_output,
             ),
             pending_user_input=pending_user_input or None,
             pending_user_input_payload=pending_user_input_payload,
@@ -935,6 +1039,7 @@ async def _create_non_streaming_response_unified(
             active_assistant_subtask_id=assistant_subtask_id,
             active_assistant_status="completed",
             active_assistant_content=accumulated_content,
+            omit_mcp_binary_output=request_body.omit_mcp_binary_output,
         ),
         pending_user_input=pending_user_input or None,
         pending_user_input_payload=pending_user_input_payload,
@@ -945,7 +1050,7 @@ async def _create_non_streaming_response_unified(
 @trace_async(
     span_name="openapi.streaming_response",
     tracer_name="backend.openapi",
-    extract_attributes=lambda db, user, team, model_info, request_body, input_text, tool_settings, task_id, api_key_name, auto_delete_executor=None: {
+    extract_attributes=lambda db, user, team, model_info, request_body, input_text, tool_settings, task_id, api_key_name, auto_delete_executor=None, device_id=None: {
         "task.id": str(task_id) if task_id else "new",
         "user.id": str(user.id),
         "team.name": model_info.get("team_name"),
@@ -953,6 +1058,7 @@ async def _create_non_streaming_response_unified(
         "model.id": model_info.get("model_id", "default"),
         "stream.enabled": True,
         "task.auto_delete_executor": auto_delete_executor or "default",
+        "task.device_id": device_id or "",
     },
 )
 async def _create_streaming_response_unified(
@@ -966,6 +1072,7 @@ async def _create_streaming_response_unified(
     task_id: Optional[int] = None,
     api_key_name: Optional[str] = None,
     auto_delete_executor: Optional[str] = None,
+    device_id: Optional[str] = None,
 ) -> StreamingResponse:
     """Create streaming response using unified trigger architecture.
 
@@ -990,6 +1097,7 @@ async def _create_streaming_response_unified(
         api_key_name,
         auto_delete_executor,
         generation_params=_generation_options_dict(request_body),
+        omit_mcp_binary_output=request_body.omit_mcp_binary_output,
     )
 
     # Add trace events for session setup
@@ -1015,6 +1123,7 @@ async def _create_streaming_response_unified(
     # Extract data needed for streaming before closing db
     user_id = user.id
     user_name = user.user_name
+    team_owner_user_id = team.user_id
 
     current_kb_refs = _get_current_knowledge_base_refs(tool_settings)
     inherited_kb_refs = _get_inherited_knowledge_base_refs(
@@ -1121,6 +1230,32 @@ async def _create_streaming_response_unified(
         task_id=task_kind_id,
     )
 
+    if not execution_dispatcher.supports_streaming(execution_request):
+        target = execution_dispatcher.router.route(
+            execution_request, device_id=device_id
+        )
+        shell_type = (
+            execution_request.bot[0].get("shell_type", "Chat")
+            if execution_request.bot
+            else "Chat"
+        )
+        logger.warning(
+            "[OPENAPI] Non-SSE streaming request: "
+            "caller_user_id=%s, caller_username=%s, team_owner_user_id=%s, "
+            "team_namespace=%s, team_name=%s, api_key_name=%s, "
+            "shell_type=%s, route_mode=%s, task_id=%d, subtask_id=%d",
+            user_id,
+            user_name,
+            team_owner_user_id,
+            model_info.get("namespace"),
+            model_info.get("team_name"),
+            api_key_name,
+            shell_type,
+            target.mode.value,
+            task_kind_id,
+            assistant_subtask_id,
+        )
+
     @trace_async_generator(
         span_name="openapi.raw_chat_stream",
         tracer_name="backend.openapi",
@@ -1177,7 +1312,12 @@ async def _create_streaming_response_unified(
                 },
             )
 
-            is_sse = execution_dispatcher.supports_streaming(execution_request)
+            # Device dispatch reports its events through the execution callback
+            # channel, so a device target is never handled by the SSE emitter.
+            is_sse = (
+                execution_dispatcher.supports_streaming(execution_request)
+                and not device_id
+            )
             add_span_event(
                 "sse.mode_determined",
                 {
@@ -1197,7 +1337,11 @@ async def _create_streaming_response_unified(
                     subtask_id=execution_request.subtask_id,
                 )
                 dispatch_task = asyncio.create_task(
-                    execution_dispatcher.dispatch(execution_request, emitter=emitter)
+                    execution_dispatcher.dispatch(
+                        execution_request,
+                        device_id=device_id,
+                        emitter=emitter,
+                    )
                 )
             else:
                 # HTTP+Callback mode (ClaudeCode/Agno/Dify): subscribe to Redis
@@ -1211,7 +1355,11 @@ async def _create_streaming_response_unified(
                     raise RuntimeError("Failed to subscribe to callback stream channel")
                 # Fire-and-forget; executor sends events back via /internal/callback
                 asyncio.create_task(
-                    execution_dispatcher.dispatch(execution_request, emitter=None)
+                    execution_dispatcher.dispatch(
+                        execution_request,
+                        device_id=device_id,
+                        emitter=None,
+                    )
                 )
 
             async def _iter_events():
@@ -1505,7 +1653,7 @@ async def _create_streaming_response_unified(
         finally:
             if pubsub_obj is not None:
                 try:
-                    await pubsub_obj.unsubscribe()
+                    await pubsub_obj.aclose()
                 except Exception:
                     pass
             if pubsub_redis_client is not None:
@@ -1533,6 +1681,7 @@ async def _create_streaming_response_unified(
                 chat_stream=raw_chat_stream(),
                 created_at=created_at,
                 previous_response_id=request_body.previous_response_id,
+                omit_mcp_binary_output=request_body.omit_mcp_binary_output,
                 task_context=(
                     {
                         "task_id": task_kind_id,
@@ -1662,21 +1811,25 @@ async def get_response(
     )
 
     model_string = "unknown"
+    omit_mcp_binary_output = False
     if task_kind and task_kind.json:
         task_crd = Task.model_validate(task_kind.json)
         team_name = task_crd.spec.teamRef.name
         team_namespace = task_crd.spec.teamRef.namespace
-        model_id = (
-            task_crd.metadata.labels.get("modelId")
-            if task_crd.metadata.labels
-            else None
-        )
+        labels = task_crd.metadata.labels or {}
+        model_id = labels.get("modelId")
+        omit_mcp_binary_output = labels.get("omitMcpBinaryOutput") == "true"
         if model_id:
             model_string = f"{team_namespace}#{team_name}#{model_id}"
         else:
             model_string = f"{team_namespace}#{team_name}"
 
-    return _task_to_response_object(task_dict, model_string, subtasks=subtasks)
+    return _task_to_response_object(
+        task_dict,
+        model_string,
+        subtasks=subtasks,
+        omit_mcp_binary_output=omit_mcp_binary_output,
+    )
 
 
 @router.post(
@@ -1863,21 +2016,25 @@ async def cancel_response(
 
     # Reconstruct model string
     model_string = "unknown"
+    omit_mcp_binary_output = False
     if task_kind and task_kind.json:
         task_crd = Task.model_validate(task_kind.json)
         team_name = task_crd.spec.teamRef.name
         team_namespace = task_crd.spec.teamRef.namespace
-        model_id = (
-            task_crd.metadata.labels.get("modelId")
-            if task_crd.metadata.labels
-            else None
-        )
+        labels = task_crd.metadata.labels or {}
+        model_id = labels.get("modelId")
+        omit_mcp_binary_output = labels.get("omitMcpBinaryOutput") == "true"
         if model_id:
             model_string = f"{team_namespace}#{team_name}#{model_id}"
         else:
             model_string = f"{team_namespace}#{team_name}"
 
-    return _task_to_response_object(task_dict, model_string, subtasks=subtasks)
+    return _task_to_response_object(
+        task_dict,
+        model_string,
+        subtasks=subtasks,
+        omit_mcp_binary_output=omit_mcp_binary_output,
+    )
 
 
 @router.delete("/{response_id}", response_model=ResponseDeletedObject)

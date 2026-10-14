@@ -1,8 +1,20 @@
+import { BrowserTaskDrafts } from "./issue-detail/BrowserTaskDrafts";
+import { RuntimeConversationScope } from "./conversation/RuntimeConversationScope";
+import { IssueTaskConversation } from "./issue-detail/IssueTaskConversation";
+import type { SharedIssueDetailTaskBinding } from "./issue-detail/createSharedIssueDetailPort";
+import type { RuntimeExecutionTarget } from "./issue-detail/runtimeExecutionTarget";
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useMemo, useState } from "react";
+import { collaborationTestIds } from "./testIds";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import {
   collaborationMessages,
@@ -15,16 +27,23 @@ import {
   type SharedEditorProject,
 } from "./SharedIssueDetailEditor";
 import { createSharedIssueDetailPort } from "./issue-detail";
+import { IssueActivityPanel } from "./issue-detail";
 import {
   dueDateTimeLocalFromSource,
   dueDateTimeLocalToSource,
 } from "./issue-detail/dateTime";
-import { canEditCollaborationIssue } from "./permissions";
+import { getCollaborationIssueActionPermissions } from "./permissions";
 import type { SharedWorkspaceApi } from "./ports/SharedWorkspaceApi";
-import { collaborationTestIds } from "./testIds";
+import { IssueExecutionDetails } from "./issue-detail/IssueExecutionDetails";
+import { IssueConversationDrawers } from "./issue-detail/IssueConversationDrawers";
 import type {
+  CollaborationAgent,
+  CollaborationAssignment,
   CollaborationComment,
+  CollaborationDefaultAssistant,
+  CollaborationExecution,
   CollaborationIssue,
+  CollaborationMember,
   CollaborationProject,
 } from "./types";
 
@@ -35,14 +54,16 @@ type Messages =
 interface IssueDetailProps {
   api: Pick<
     SharedWorkspaceApi,
+    | "activity"
+    | "runtime"
     | "issues"
     | "attachments"
     | "comments"
+    | "assignments"
     | "members"
     | "agents"
     | "collaborators"
     | "taskBindings"
-    | "workflowPlans"
     | "deliveries"
     | "automations"
   >;
@@ -50,11 +71,20 @@ interface IssueDetailProps {
   issue: CollaborationIssue;
   allIssues: CollaborationIssue[];
   comments: CollaborationComment[];
+  assignments?: CollaborationAssignment[];
+  executions?: CollaborationExecution[];
+  members?: CollaborationMember[];
+  agents?: CollaborationAgent[];
+  defaultAssistant?: CollaborationDefaultAssistant;
   messages: Messages;
   translate?: CollaborationTranslate;
   onClose(): void;
+  /** Present only when the host enables this Issue lifecycle action. */
+  onDelete?(): void;
   onChange(issue: CollaborationIssue): void;
   onCommentsChange(comments: CollaborationComment[]): void;
+  onAssignmentsChange?(assignments: CollaborationAssignment[]): void;
+  onCreateTask?(): void;
   onConflict(): Promise<void>;
   onError(): void;
 }
@@ -65,6 +95,7 @@ interface IssueCreateProps {
   allIssues: CollaborationIssue[];
   messages: Messages;
   translate?: CollaborationTranslate;
+  environmentNotice?: ReactNode;
   onClose(): void;
   onCreated(issue: CollaborationIssue): void | Promise<void>;
   onError(): void;
@@ -72,6 +103,8 @@ interface IssueCreateProps {
 
 const browserDueDateExtensions = {
   dueDateInputType: "datetime-local" as const,
+  startDateFromSource: dueDateTimeLocalFromSource,
+  startDateToSource: dueDateTimeLocalToSource,
   dueDateFromSource: dueDateTimeLocalFromSource,
   dueDateToSource: dueDateTimeLocalToSource,
 };
@@ -91,6 +124,11 @@ function useBrowserIssueDetailPort(
   onError: () => void,
   onConflict?: () => Promise<void>,
 ) {
+  const callbacks = useRef({ onError, onConflict });
+  useLayoutEffect(() => {
+    callbacks.current = { onError, onConflict };
+  }, [onError, onConflict]);
+
   return useMemo(() => {
     const basePort = createSharedIssueDetailPort(api, browserSave);
     return {
@@ -101,7 +139,7 @@ function useBrowserIssueDetailPort(
           try {
             return await basePort.issues.create(...args);
           } catch (error) {
-            onError();
+            callbacks.current.onError();
             throw error;
           }
         },
@@ -110,15 +148,15 @@ function useBrowserIssueDetailPort(
             return await basePort.issues.update(...args);
           } catch (error) {
             if (
-              onConflict &&
+              callbacks.current.onConflict &&
               error &&
               typeof error === "object" &&
               "status" in error &&
               error.status === 409
             ) {
-              await onConflict();
+              await callbacks.current.onConflict();
             } else {
-              onError();
+              callbacks.current.onError();
             }
             throw error;
           }
@@ -127,13 +165,13 @@ function useBrowserIssueDetailPort(
           try {
             return await basePort.issues.assign(...args);
           } catch (error) {
-            onError();
+            callbacks.current.onError();
             throw error;
           }
         },
       },
     };
-  }, [api, onConflict, onError]);
+  }, [api]);
 }
 
 export function IssueCreate({
@@ -142,6 +180,7 @@ export function IssueCreate({
   allIssues,
   messages,
   translate,
+  environmentNotice,
   onClose,
   onCreated,
   onError,
@@ -164,113 +203,203 @@ export function IssueCreate({
         onClose={onClose}
         onCreated={onCreated}
         translate={editorTranslate}
-        extensions={browserDueDateExtensions}
+        extensions={{
+          ...browserDueDateExtensions,
+          ...(environmentNotice
+            ? { renderCreateOptions: () => environmentNotice }
+            : {}),
+        }}
       />
     </div>
   );
 }
 
-export function IssueDetail({
+export function IssueDetail(props: IssueDetailProps) {
+  return props.api.runtime ? (
+    <BrowserTaskDrafts runtime={props.api.runtime}>
+      <RuntimeConversationScope
+        key={props.issue.id}
+        runtime={props.api.runtime}
+      >
+        <BrowserIssueDetail {...props} />
+      </RuntimeConversationScope>
+    </BrowserTaskDrafts>
+  ) : (
+    <BrowserIssueDetail {...props} />
+  );
+}
+
+function BrowserIssueDetail({
   api,
   project,
   issue,
   allIssues,
   comments,
+  assignments = [],
+  executions = [],
+  members = [],
+  agents = [],
+  defaultAssistant,
   messages,
   translate,
   onClose,
+  onDelete,
   onChange,
   onCommentsChange,
+  onCreateTask,
   onConflict,
   onError,
 }: IssueDetailProps) {
-  const [comment, setComment] = useState("");
-  const editable = canEditCollaborationIssue(issue);
+  const [conversationSelection, setConversationSelection] = useState<{
+    issueId: string;
+    binding: SharedIssueDetailTaskBinding;
+  } | null>(null);
+  const selectedConversation =
+    conversationSelection?.issueId === issue.id
+      ? conversationSelection.binding
+      : null;
+  const closeConversation = () => setConversationSelection(null);
+  const [selection, setSelection] = useState<{
+    issueId: string;
+    target: RuntimeExecutionTarget;
+  } | null>(null);
+  const selectedExecution =
+    selection?.issueId === issue.id ? selection.target : null;
+  const closeExecution = () => setSelection(null);
+  const permissions = getCollaborationIssueActionPermissions(project, issue);
   const port = useBrowserIssueDetailPort(api, onError, onConflict);
   const editorTranslate =
     translate ??
     createCollaborationTranslator(
       messages === collaborationMessages.en ? "en" : "zh-CN",
     );
+  const currentAssignment =
+    assignments
+      .filter((assignment) => assignment.status === "active")
+      .sort((left, right) => left.updated_at.localeCompare(right.updated_at))
+      .at(-1) ?? null;
 
   return (
-    <div
-      className="collaboration-dialog-backdrop"
-      data-testid={collaborationTestIds.issueDetail}
-    >
-      <div className="collaboration-issue-detail-shared-host">
-        <SharedIssueDetailEditor
-          port={port}
-          mode="edit"
-          item={issue as SharedEditorIssue}
-          editable={editable}
-          project={project as SharedEditorProject}
-          allItems={allIssues as SharedEditorIssue[]}
-          onClose={onClose}
-          onUpdated={(updated) => onChange(updated)}
-          presentation="workspace-panel"
-          workspacePanelFill
-          showPanelControls
+    <>
+      <IssueConversationDrawers
+        label={editorTranslate("todo.issue_details", "任务详情")}
+        conversation={
+          selectedConversation && api.runtime ? (
+            <IssueTaskConversation
+              projectStore={project.project_store}
+              key={selectedConversation.id}
+              binding={selectedConversation}
+              issueId={issue.id}
+              runtime={api.runtime}
+              translate={editorTranslate}
+              onClose={closeConversation}
+            />
+          ) : null
+        }
+        conversationKey={selectedConversation?.id}
+        onCloseConversation={closeConversation}
+        onClose={selectedExecution ? closeExecution : onClose}
+      >
+        {(closeDrawers) => (
+          <SharedIssueDetailEditor
+            port={port}
+            mode="edit"
+            item={issue as SharedEditorIssue}
+            editable={permissions.canEdit}
+            project={project as SharedEditorProject}
+            allItems={allIssues as SharedEditorIssue[]}
+            onClose={closeDrawers}
+            onEscape={
+              selectedExecution
+                ? closeExecution
+                : selectedConversation
+                  ? closeConversation
+                  : closeDrawers
+            }
+            onDelete={onDelete}
+            deleteLabel={editorTranslate("todo.archive_issue", "归档任务")}
+            onUpdated={(updated) => onChange(updated)}
+            presentation="workspace-panel"
+            workspacePanelFill
+            readFirst
+            showPanelControls
+            showAssignee
+            canAssign={permissions.canAssign}
+            currentAssignment={currentAssignment}
+            canStartWork={permissions.canStartWork}
+            defaultAssistant={defaultAssistant}
+            onCreateTask={onCreateTask}
+            translate={editorTranslate}
+            extensions={{
+              ...browserDueDateExtensions,
+              openAttachment: async (attachmentId) => {
+                const access = await api.attachments.access(attachmentId);
+                window.open(access.url, "_blank", "noopener,noreferrer");
+              },
+              renderActivity: ({ tasks }) => (
+                <IssueActivityPanel
+                  api={api}
+                  issue={issue}
+                  project={project}
+                  onTaskUpdated={onChange}
+                  members={members}
+                  agents={agents}
+                  assignments={assignments}
+                  comments={comments}
+                  executions={executions}
+                  taskBindings={tasks}
+                  onOpenTaskConversation={
+                    api.runtime
+                      ? (binding) =>
+                          setConversationSelection({
+                            issueId: issue.id,
+                            binding,
+                          })
+                      : undefined
+                  }
+                  onOpenExecution={
+                    api.runtime
+                      ? (target) => setSelection({ issueId: issue.id, target })
+                      : undefined
+                  }
+                  onOpenAttachment={(id, filename) => {
+                    void api.attachments
+                      .read(id)
+                      .then((blob) => browserSave(blob, filename))
+                      .catch(onError);
+                  }}
+                  canComment={permissions.canComment}
+                  canAttach={permissions.canEdit}
+                  translate={editorTranslate}
+                  onCommentsChange={onCommentsChange}
+                  onError={onError}
+                />
+              ),
+            }}
+          />
+        )}
+      </IssueConversationDrawers>
+      {selectedExecution && api.runtime ? (
+        <IssueExecutionDetails
+          target={
+            project.project_store === "backend"
+              ? {
+                  ...selectedExecution,
+                  address: {
+                    ...selectedExecution.address,
+                    projectSession: {
+                      projectId: String(project.id),
+                      issueId: issue.id,
+                    },
+                  },
+                }
+              : selectedExecution
+          }
+          runtime={api.runtime}
           translate={editorTranslate}
-          extensions={{
-            ...browserDueDateExtensions,
-            openAttachment: async (attachmentId) => {
-              const access = await api.attachments.access(attachmentId);
-              window.open(access.url, "_blank", "noopener,noreferrer");
-            },
-            renderActivity: () => (
-              <section className="task-detail-comments collaboration-comment">
-                <header className="task-detail-comments-head">
-                  <span className="font-semibold text-text-primary">
-                    {messages.comment}
-                  </span>
-                  <span>{comments.length}</span>
-                </header>
-                <div
-                  className="task-detail-comments-list collaboration-comment-list"
-                  data-testid="collaboration-comments"
-                >
-                  {comments.map((entry) => (
-                    <article key={entry.id}>
-                      <strong>{entry.author}</strong>
-                      <p>{entry.body}</p>
-                    </article>
-                  ))}
-                </div>
-                <div className="collaboration-comment-composer">
-                  <textarea
-                    data-testid={collaborationTestIds.issueComment}
-                    placeholder={messages.commentPlaceholder}
-                    value={comment}
-                    disabled={!editable}
-                    onChange={(event) => setComment(event.target.value)}
-                  />
-                  <button
-                    type="button"
-                    data-testid={collaborationTestIds.issueCommentSubmit}
-                    disabled={!editable || !comment.trim()}
-                    onClick={async () => {
-                      if (!editable) return;
-                      try {
-                        const created = await api.comments.create(
-                          issue.id,
-                          comment.trim(),
-                        );
-                        onCommentsChange([...comments, created]);
-                        setComment("");
-                      } catch {
-                        onError();
-                      }
-                    }}
-                  >
-                    {messages.comment}
-                  </button>
-                </div>
-              </section>
-            ),
-          }}
+          onClose={closeExecution}
         />
-      </div>
-    </div>
+      ) : null}
+    </>
   );
 }

@@ -1,7 +1,7 @@
 import { access } from 'node:fs/promises'
 import { verifyPluginUpgrade } from './plugin-upgrade-flow.mjs'
 import { verifyCreatorAuthenticationToolkit } from './plugin-flows.mjs'
-import { basename } from 'node:path'
+import { basename, dirname } from 'node:path'
 
 import { verifyShortConversationLayout } from './conversation-layout.mjs'
 
@@ -17,6 +17,8 @@ import {
 } from './desktop-build-flows.mjs'
 
 import { WORKTREE_CHECKPOINTS, verifyCloudWorktreeCheckpoint } from './cloud-worktree-flows.mjs'
+import { verifyCloudDeviceLifecycleFlow } from './cloud-device-lifecycle-flow.mjs'
+import { verifyCloudFileAccessOutsideWorkspace } from './workspace-file-access-flow.mjs'
 
 import {
   verifyActiveGoalIdleUnreadLifecycle,
@@ -39,6 +41,7 @@ import {
 import {
   verifyAnthropicEmptyResponseRecovery,
   verifyFollowUpSendRejectionNotice,
+  verifyModelServiceConnectionError,
   verifyRateLimitRecovery,
   verifyReconnectRecovery,
 } from './resilience-flows.mjs'
@@ -51,6 +54,7 @@ import {
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
   DEFAULT_STEP_TIMEOUT_MS,
+  REMOTE_DOCKER_DEVICE_ID,
   SELECTED_DESKTOP_SEGMENT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
@@ -78,6 +82,7 @@ import {
 const CLOUD_CHECKPOINTS = [
   'workspace-tabs',
   'cloud-project-creation',
+  'cloud-device-lifecycle',
   'priority-filter',
   'telemetry-consent',
   'automation-lifecycle',
@@ -124,7 +129,9 @@ async function createCloudProjectFixture(control, workspacePath) {
   await control.command('fill', '[data-testid="standalone-remote-device-select"]', {
     value: CLOUD_DEVICE_ID,
   })
-  await control.command('click', '[data-testid="remote-project-source-existing"]')
+  await control.command('clickWhenEnabled', '[data-testid="remote-project-source-existing"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await waitForControlValue(
     control,
     '[data-testid="device-folder-path-input"]',
@@ -148,14 +155,11 @@ async function createCloudProjectFixture(control, workspacePath) {
     'The cloud checkpoint project was not shown in the sidebar'
   )
   const projectId = projectMenuTestId.slice('project-menu-'.length)
-  await control.command('waitFor', `[data-testid="project-device-status-${projectId}"]`, {
-    stableMs: COMPOSER_READY_STABILITY_MS * 2,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
   const projectRowSelector = `[data-testid="project-row-${projectId}"]`
   await control.command(
     'clickWhenEnabled',
-    `${projectRowSelector} [data-testid="project-new-conversation-button"]`
+    `${projectRowSelector} [data-testid="project-new-conversation-button"]`,
+    { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     stableMs: COMPOSER_READY_STABILITY_MS,
@@ -188,7 +192,9 @@ async function verifyCloudProjectCreationSources(control, workspacePath) {
     await control.command('fill', '[data-testid="standalone-remote-device-select"]', {
       value: CLOUD_DEVICE_ID,
     })
-    await control.command('click', `[data-testid="${sourceTestId}"]`)
+    await control.command('clickWhenEnabled', `[data-testid="${sourceTestId}"]`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
     return previousMenus
   }
 
@@ -586,7 +592,7 @@ async function verifyCloudCheckpoint({
 
   if (checkpoint === 'workspace-tabs') {
     setPhase('cloud-workspace-tab-isolation')
-    await verifyWorkspaceTabIsolation(control)
+    await verifyWorkspaceTabIsolation(control, restartDesktopApp)
     return
   }
 
@@ -604,6 +610,10 @@ async function verifyCloudCheckpoint({
     setPhase('cloud-plugin-auto-update-fixtures')
     await cloudEnvironment.seedPluginAutoUpdateFixtures(6)
     setPhase('cloud-plugin-auto-update-release-push')
+    console.log(
+      '[plugin-auto-update] scheduling',
+      JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).idleTasks
+    )
     const completionDeadline = Date.now() + WORKBENCH_READY_TIMEOUT_MS
     let completionError = null
     while (Date.now() < completionDeadline) {
@@ -617,6 +627,10 @@ async function verifyCloudCheckpoint({
       await new Promise(resolve => setTimeout(resolve, 100))
     }
     if (completionError) {
+      console.log(
+        '[plugin-auto-update] scheduling at failure',
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).idleTasks
+      )
       throw new Error(
         'Published release events did not auto-update plugins outside the plugin page',
         { cause: completionError }
@@ -643,6 +657,12 @@ async function verifyCloudCheckpoint({
     return
   }
 
+  if (checkpoint === 'cloud-device-lifecycle') {
+    setPhase('cloud-device-lifecycle')
+    await verifyCloudDeviceLifecycleFlow(control, cloudEnvironment)
+    return
+  }
+
   const { composerSelector, projectRowSelector } = await createCloudProjectFixture(
     control,
     workspacePath
@@ -656,7 +676,6 @@ async function verifyCloudCheckpoint({
     case 'cloud-worktree-queued-cancel':
     case 'cloud-worktree-tools':
     case 'cloud-worktree-archive-restore':
-    case 'cloud-worktree-device-restart':
       await verifyCloudWorktreeCheckpoint({
         checkpoint,
         cloudEnvironment,
@@ -675,6 +694,12 @@ async function verifyCloudCheckpoint({
       setPhase('cloud-automation-lifecycle')
       await ensureExperimentalFeaturesEnabled(control)
       await verifyCloudAutomationLifecycle(control, CLOUD_DEVICE_ID)
+      setPhase('remote-docker-automation-lifecycle')
+      await verifyCloudAutomationLifecycle(control, REMOTE_DOCKER_DEVICE_ID, {
+        automationSuffix: 'Remote Docker',
+        deviceName: 'Wework E2E Remote Docker Device',
+        expectedCompletionIndex: 2,
+      })
       return
     case 'model-routing':
       setPhase('cloud-model-routing')
@@ -683,6 +708,7 @@ async function verifyCloudCheckpoint({
         composerSelector,
         control,
         newConversationSelector: `${projectRowSelector} [data-testid="project-new-conversation-button"]`,
+        readRuntimeTask: taskId => cloudEnvironment.runtimeTask(taskId),
         screenshotPrefix: 'cloud-model-routing',
         setCodexUpstreamProtocol: protocol => cloudEnvironment.setCodexUpstreamProtocol(protocol),
         workspacePath,
@@ -735,6 +761,8 @@ async function verifyCloudCheckpoint({
       await verifyRetryFailureRestoration(control, composerSelector)
       setPhase('cloud-rate-limit')
       await verifyRateLimitRecovery({ composerSelector, control })
+      setPhase('cloud-model-service-connection-error')
+      await verifyModelServiceConnectionError({ composerSelector, control })
       setPhase('cloud-reconnect')
       await verifyReconnectRecovery({ composerSelector, control })
       setPhase('cloud-anthropic-empty')
@@ -757,6 +785,8 @@ async function verifyCloudCheckpoint({
       return
     }
     case 'workspace-attachments':
+      setPhase('cloud-files-outside-workspace')
+      await verifyCloudFileAccessOutsideWorkspace({ cloudEnvironment, workspacePath })
       setPhase('cloud-attachment-sidebar')
       await verifyAttachmentOnlySidebarLifecycle({
         app,
@@ -764,6 +794,8 @@ async function verifyCloudCheckpoint({
         appIdentifier,
         composerSelector,
         control,
+        runtimeWorkspaceRoot: dirname(workspacePath),
+        workspacePath,
       })
       setPhase('cloud-pasted-zip')
       await verifyPastedZipAttachment({ composerSelector, control })

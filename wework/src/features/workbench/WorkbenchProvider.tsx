@@ -1,3 +1,6 @@
+import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
+import { RunnerSelectionHost } from '@/features/collaboration/RunnerSelectionHost'
+import { createPluginTrialGuide } from '@wegent/chat-core/composer-plugin-trial'
 import {
   useCallback,
   useEffect,
@@ -14,9 +17,17 @@ import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { updateWorkbenchDebugSnapshot, DEBUG_SNAPSHOT_DEBOUNCE_MS } from '@/lib/debugPanel'
 import { navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import { localSkillReference } from '@/lib/local-skill-reference'
+import { createConversationMentionReference } from '@/lib/conversation-mentions'
 import { runtimeContextUsageMetrics } from '@/lib/runtime-context-usage'
 import { normalizeRuntimeWorkspacePath, runtimeProjectUiId } from '@/lib/runtime-project'
-import { resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
+import {
+  runtimeProjectTargetKey,
+  type RuntimeProjectSyncTarget,
+} from '@/lib/runtime-project-identity'
+import {
+  createWorkbenchDeviceResolver,
+  resolveLocalWorkbenchDeviceId,
+} from '@/lib/workbench-device'
 import {
   findActiveRuntimeProjectId,
   getLocalRuntimeStateDeviceId,
@@ -30,25 +41,36 @@ import {
   notifyMainRuntimeWorkChanged,
 } from '@/desktop/runtimeWorkSync'
 import { disposeDesktopListener } from '@/desktop/disposeDesktopListener'
-import { createLocalCodexPluginApi, peekLocalCodexPluginsReadState } from '@/api/local/codexPlugins'
+import {
+  createLocalCodexPluginApi,
+  listLocalInstalledPluginsFromDisk,
+  peekLocalCodexPluginsReadState,
+} from '@/api/local/codexPlugins'
 import { createHttpClient } from '@/api/http'
 import { createPluginApi } from '@/api/plugins'
 import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
-import { startLocalRobotQueueDispatcher } from '@/features/todo/localRobotQueueDispatcher'
 import {
-  getComposerApps,
-  publishComposerApps,
-  replaceComposerApps,
+  bindComposerAppsSource,
+  notifyComposerAppsListeners,
 } from '@/components/chat/composer/composerAppsSnapshot'
 import { AttachmentDownloadProvider } from '@/components/chat/AttachmentDownloadProvider'
 import { WorkspaceFileReaderProvider } from '@/components/chat/WorkspaceFileReaderProvider'
 import { isSystemApplicationConnectorSlug } from '@/features/plugins/builtinPlugins'
-import { overlayMarketplaceLogosOnComposerApps } from '@/features/plugins/composerPluginMetadata'
-import { loadComposerPluginApps } from '@/features/plugins/loadComposerPluginApps'
+import { mergeInstalledPlugins } from '@wegent/chat-core/installed-plugin-merge'
+import { publishPluginInvocationCatalog } from '@/features/plugins/pluginInvocationTelemetry'
+import {
+  loadPluginInventory,
+  selectComposerPluginApps,
+  writePluginInventory,
+  hydratePluginInventoryLogos,
+  samePluginInstallations,
+  pluginInventoryReadIsCurrent,
+} from '@/features/plugins/pluginInventory'
 import {
   getPluginMarketplaceCache,
   pluginMarketplaceCacheKey,
   subscribePluginMarketplaceCache,
+  type PluginMarketplaceCacheSnapshot,
 } from '@/features/plugins/pluginMarketplaceCache'
 import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
 import type {
@@ -56,6 +78,7 @@ import type {
   LocalDeviceApp,
   LocalDeviceSkill,
   ModelCompatibilityDisabledReason,
+  ModelOptions,
   ModelSelectionConfig,
   PluginPathComponent,
   ProjectExecutionMode,
@@ -82,15 +105,14 @@ import { useWorkbenchDataRefresh } from './useWorkbenchDataRefresh'
 import { useStableEvent } from './useStableEvent'
 import { initialWorkbenchState, workbenchReducer } from './workbenchReducer'
 import { useRuntimeTaskReminders } from './runtimeTaskReminders'
+import { CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME } from '@/features/model-settings/codexOfficialModels'
 import { WorkbenchContext, WorkbenchPaneContext } from './useWorkbench'
 import { projectTaskTrackingApi } from './projectTaskTracking'
 import {
-  buildTrialTemplatePrompt,
   consumePluginTrial,
   dismissTrialGuide,
   FOCUS_PLUGIN_TRIAL_COMPOSER_EVENT,
   LOCAL_PLUGIN_SKILLS_CHANGED_EVENT,
-  SHOW_PLUGIN_TRIAL_GUIDE_EVENT,
   PLUGIN_TRIAL_QUEUED_EVENT,
   recordPluginUsageFromInput,
   shouldShowPluginTrialGuide,
@@ -119,14 +141,18 @@ import {
   applyRuntimeConversationGoalContinuation,
   applyRuntimeConversationSubagentActivity,
   applyRuntimeConversationAction,
+  beginRuntimeGoalSnapshot,
+  getRuntimeConversationMetadata,
+  isRuntimeGoalSnapshotCurrent,
   markRuntimeConversationAssistantStarted,
   publishRuntimeTransportReplaced,
+  reconcileRuntimeConversationSnapshot,
   runtimeConversationKey,
-  setRuntimeConversationGoal,
   setRuntimeConversationTaskPlan,
   settleRuntimeConversationAcceptedMessage,
   settleRuntimeConversationSubagents,
   settleRuntimeConversationGuidance,
+  syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
 import {
   applyModelContextWindowOverride,
@@ -159,7 +185,7 @@ import {
   consumeWorkspaceTabTransfer,
   publishWorkspaceTabTransferState,
 } from '@/features/workspace-tabs/workspaceTabTransfer'
-import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { useOptionalWorkspaceTabActivity } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useWorkbenchTelemetry } from './useWorkbenchTelemetry'
 import { useAiGenerationTelemetry } from './useAiGenerationTelemetry'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
@@ -193,10 +219,10 @@ export function WorkbenchProvider({
   lifecycleStore: providedLifecycleStore,
   onStartupReadyChange,
   workspaceTabId,
+  composerAppsSourceActive = true,
   debugSnapshotEnabled = true,
   consumePluginTrials = true,
   loadTaskComposerCatalogs = true,
-  prewarmComposerApps = true,
   publishDebugSnapshots = true,
   syncCoreDshModels = false,
   syncRemoteProjects = true,
@@ -204,9 +230,9 @@ export function WorkbenchProvider({
 }: WorkbenchProviderProps) {
   const { t } = useTranslation('common')
   const cloudConnection = useOptionalCloudConnection()
-  const workspaceTabs = useOptionalWorkspaceTabs()
+  const isWorkspaceTabActive = useOptionalWorkspaceTabActivity()
   const canNavigateWorkspaceTab = useStableEvent(
-    () => !workspaceTabId || !workspaceTabs || workspaceTabs.activeTabId === workspaceTabId
+    () => !workspaceTabId || !isWorkspaceTabActive || isWorkspaceTabActive(workspaceTabId)
   )
   // Preferences can change while a turn is running. Runtime transports only
   // need the account identity, so keep their service graph stable across those
@@ -247,10 +273,6 @@ export function WorkbenchProvider({
   const executorClient = useMemo(() => {
     return createExecutorClientForWorkbenchServices(resolvedServices)
   }, [resolvedServices])
-  useEffect(() => {
-    if (!resolvedServices.localLoopItemExecutionApi) return
-    return startLocalRobotQueueDispatcher(resolvedServices)
-  }, [resolvedServices])
   const sharedLifecycleStore = useMemo(
     () => providedLifecycleStore ?? new RuntimeTaskLifecycleStore(user.id),
     [providedLifecycleStore, user.id]
@@ -287,7 +309,15 @@ export function WorkbenchProvider({
   }, [dispatch, state.user?.id, workbenchIdentity])
   const remoteProjectSyncSignatureRef = useRef('')
   const remoteProjectSyncRevisionRef = useRef(0)
-  const removedRemoteProjectPathsRef = useRef(new Set<string>())
+  const remoteProjectSyncAttemptRef = useRef<{
+    signature: string
+    queued: boolean
+    activationRevision: number
+  } | null>(null)
+  const remoteProjectSyncActiveRef = useRef(syncRemoteProjects)
+  const remoteProjectSyncActivationRevisionRef = useRef(0)
+  const [remoteProjectSyncRetryRevision, setRemoteProjectSyncRetryRevision] = useState(0)
+  const removedRemoteProjectsRef = useRef<RuntimeProjectSyncTarget[]>([])
   const remoteProjectMutationQueueRef = useRef<Promise<void>>(Promise.resolve())
   const projectWorkPreferenceMutationQueueRef = useRef<Promise<void>>(Promise.resolve())
   const modelSelectionMutationQueueRef = useRef<Promise<void>>(Promise.resolve())
@@ -303,7 +333,6 @@ export function WorkbenchProvider({
   const localSkillsCacheRef = useRef<
     Map<string, { expiresAt: number; skills: LocalDeviceSkill[] }>
   >(new Map())
-  const localAppsCacheRef = useRef<{ expiresAt: number; apps: LocalDeviceApp[] } | null>(null)
   const localAppsInflightRef = useRef<Promise<LocalDeviceApp[]> | null>(null)
   const localAppsLoadGenerationRef = useRef(0)
   const localAppsRefreshTimerRef = useRef<number | null>(null)
@@ -323,8 +352,10 @@ export function WorkbenchProvider({
   }, [cloudConnection.apiBaseUrl, cloudConnection.token])
   const isOptionsLocked = Boolean(state.currentRuntimeTask)
   useLayoutEffect(() => {
+    syncRuntimeConversationDeviceAliases(state.devices)
+    lifecycleStore.syncDevices(state.devices)
     lifecycleStore.syncRuntimeWork(state.runtimeWork)
-  }, [lifecycleStore, state.runtimeWork])
+  }, [lifecycleStore, state.devices, state.runtimeWork])
   useLayoutEffect(() => {
     lifecycleStore.setCurrentTask(state.currentRuntimeTask)
   }, [lifecycleStore, state.currentRuntimeTask, syncRuntimeTaskLifecycle])
@@ -365,6 +396,25 @@ export function WorkbenchProvider({
   useLayoutEffect(() => {
     latestUserPreferencesRef.current = currentUser.preferences
   }, [currentUser.preferences])
+  const updateUserPreferences = useCallback(
+    async (patch: UserPreferences): Promise<UserPreferences> => {
+      const userApi = resolvedServices.userApi
+      if (!userApi) {
+        throw new Error('User preferences are unavailable')
+      }
+      const previousPreferences = latestUserPreferencesRef.current ?? {}
+      const updatedUser = await userApi.updateCurrentUser({ preferences: patch })
+      const preferences = {
+        ...previousPreferences,
+        ...patch,
+        ...(updatedUser.preferences ?? {}),
+      }
+      latestUserPreferencesRef.current = preferences
+      dispatch({ type: 'user_preferences_updated', preferences })
+      return preferences
+    },
+    [resolvedServices.userApi]
+  )
   useWorkbenchTelemetry({
     currentProject: state.currentProject,
     devices: state.devices,
@@ -400,54 +450,19 @@ export function WorkbenchProvider({
   const trialTemplates = trialTemplatesByScope[projectChatScopeKey] ?? EMPTY_PLUGIN_TRIAL_TEMPLATES
   const trialPluginName = trialPluginNameByScope[projectChatScopeKey] ?? ''
   const trialPluginApp = trialPluginAppByScope[projectChatScopeKey]
-  useEffect(() => {
-    const showGuide = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{
-          pluginName?: unknown
-          templates?: unknown
-          app?: unknown
-        }>
-      ).detail
-      if (typeof detail?.pluginName !== 'string' || !Array.isArray(detail.templates)) return
-      const templates = detail.templates.filter(
-        (template): template is PluginPathComponent =>
-          Boolean(template) &&
-          typeof template === 'object' &&
-          typeof (template as PluginPathComponent).name === 'string' &&
-          typeof (template as PluginPathComponent).path === 'string'
-      )
-      if (templates.length === 0) return
+  const showTrialGuide = useCallback(
+    (title: string, app: LocalDeviceApp) => {
+      const guide = createPluginTrialGuide(title, app.trialTemplates, app)
+      if (!guide) return
       setTrialPluginNameByScope(current => ({
         ...current,
-        [projectChatScopeKey]: detail.pluginName as string,
+        [projectChatScopeKey]: guide.pluginName,
       }))
-      setTrialTemplatesByScope(current => ({
-        ...current,
-        [projectChatScopeKey]: templates.slice(0, 6),
-      }))
-      if (
-        detail.app &&
-        typeof detail.app === 'object' &&
-        typeof (detail.app as LocalDeviceApp).id === 'string' &&
-        typeof (detail.app as LocalDeviceApp).name === 'string'
-      ) {
-        setTrialPluginAppByScope(current => ({
-          ...current,
-          [projectChatScopeKey]: detail.app as LocalDeviceApp,
-        }))
-      } else {
-        setTrialPluginAppByScope(current => {
-          if (!current[projectChatScopeKey]) return current
-          const next = { ...current }
-          delete next[projectChatScopeKey]
-          return next
-        })
-      }
-    }
-    window.addEventListener(SHOW_PLUGIN_TRIAL_GUIDE_EVENT, showGuide)
-    return () => window.removeEventListener(SHOW_PLUGIN_TRIAL_GUIDE_EVENT, showGuide)
-  }, [projectChatScopeKey])
+      setTrialTemplatesByScope(current => ({ ...current, [projectChatScopeKey]: guide.templates }))
+      setTrialPluginAppByScope(current => ({ ...current, [projectChatScopeKey]: app }))
+    },
+    [projectChatScopeKey]
+  )
   const setDraftInputForScope = useCallback((scopeKey: string, value: string) => {
     setDraftInputByScope(current => {
       if ((current[scopeKey] ?? '') === value) return current
@@ -523,12 +538,6 @@ export function WorkbenchProvider({
       return next
     })
   }, [projectChatScopeKey, trialPluginName])
-  const applyTrialTemplate = useCallback(
-    (template: PluginPathComponent) => {
-      setDraftInput(buildTrialTemplatePrompt(draftInput, template))
-    },
-    [draftInput, setDraftInput]
-  )
   const applyQueuedPluginTrial = useCallback(
     (scopeKey: string, trial: NonNullable<ReturnType<typeof consumePluginTrial>>) => {
       setDraftInputByScope(current => ({ ...current, [scopeKey]: trial.input }))
@@ -881,7 +890,8 @@ export function WorkbenchProvider({
     })
   }, [])
   const [taskComposerCatalogsRequested, setTaskComposerCatalogsRequested] = useState(false)
-  const taskComposerCatalogsEnabled = loadTaskComposerCatalogs || taskComposerCatalogsRequested
+  const taskComposerCatalogsEnabled =
+    taskComposerCatalogsRequested || (loadTaskComposerCatalogs && state.runtimeWork !== null)
   const requestTaskComposerCatalogs = useCallback(() => {
     setTaskComposerCatalogsRequested(true)
   }, [])
@@ -898,12 +908,119 @@ export function WorkbenchProvider({
     onSelectionChange: persistNewChatModelSelection,
     onSelectionBlocked: handleBlockedModelSelection,
   })
-  const activeModel = useMemo(
-    () =>
-      state.currentRuntimeTask
-        ? findModelForSelection(modelSelection.models, modelSelectionConfig)
-        : null,
-    [modelSelection.models, modelSelectionConfig, state.currentRuntimeTask]
+  const { refreshModels } = modelSelection
+  const handleModelSelectorOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) refreshModels()
+    },
+    [refreshModels]
+  )
+  const activeModel = useMemo(() => {
+    if (!state.currentRuntimeTask) return null
+    const configuredModel = findModelForSelection(modelSelection.models, modelSelectionConfig)
+    if (configuredModel) return configuredModel
+    if (
+      !modelSelection.isConfiguredModelUnavailable ||
+      modelSelectionConfig?.modelType !== 'runtime'
+    ) {
+      return null
+    }
+    return (
+      modelSelection.models.find(model => model.name === CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME) ??
+      null
+    )
+  }, [
+    modelSelection.isConfiguredModelUnavailable,
+    modelSelection.models,
+    modelSelectionConfig,
+    state.currentRuntimeTask,
+  ])
+  const selectModelAndOptions = modelSelection.setSelectedModelAndOptions
+  const selectModelForScope = modelSelection.setSelectionForScope
+  const continueInNewConversation = useCallback(
+    (
+      model: UnifiedModel,
+      options: ModelOptions = {},
+      source?: {
+        address?: RuntimeTaskAddress
+        draft?: string
+      }
+    ) => {
+      const sourceTask = source?.address ?? state.currentRuntimeTask
+      if (!sourceTask) {
+        selectModelAndOptions(model, options)
+        return
+      }
+
+      const nextStandaloneChatKey = state.standaloneChatKey + 1
+      const nextChatScopeKey = getProjectChatScopeKey({
+        currentRuntimeTask: null,
+        standaloneChatKey: nextStandaloneChatKey,
+      })
+      const nextModelScopeKey = getModelSelectionScopeKey({
+        userId: currentUser.id,
+        currentProjectId: state.currentProject?.id ?? null,
+        currentRuntimeTask: null,
+        standaloneChatKey: nextStandaloneChatKey,
+      })
+      const sourceTitle =
+        findRuntimeTask(state.runtimeWork, sourceTask)?.title.trim() || sourceTask.taskId
+      const reference = createConversationMentionReference(sourceTitle, sourceTask)
+      const currentDraft = (source?.draft ?? draftInputByScope[projectChatScopeKey] ?? '').trim()
+      const nextDraft = currentDraft
+        ? `${reference}\n\n${currentDraft}`
+        : `${reference}\n\n${t(
+            'workbench.model_switch_new_conversation_prompt',
+            'Continue from the referenced conversation.'
+          )}`
+
+      selectModelForScope(
+        nextModelScopeKey,
+        model,
+        options,
+        projectModelSelection ?? undefined,
+        projectModelSelection === null
+      )
+      setDraftInputForScope(nextChatScopeKey, nextDraft)
+
+      if (state.currentProject) {
+        writeLastProjectId(currentUser.id, state.currentProject.id)
+        dispatch({
+          type: 'project_workspace_selected',
+          project: state.currentProject,
+          deviceWorkspaceId: state.selectedDeviceWorkspaceId,
+          startFreshChat: true,
+        })
+      } else {
+        writeLastProjectId(currentUser.id, null)
+        dispatch({
+          type: 'project_cleared',
+          standaloneDeviceId: sourceTask.deviceId || state.standaloneDeviceId,
+          standaloneWorkspacePath:
+            sourceTask.workspacePath ?? state.standaloneWorkspacePath ?? null,
+          startFreshChat: true,
+        })
+      }
+      navigateTo('/')
+      requestNewChatComposerFocus()
+    },
+    [
+      currentUser.id,
+      draftInputByScope,
+      selectModelAndOptions,
+      selectModelForScope,
+      projectChatScopeKey,
+      projectModelSelection,
+      setDraftInputForScope,
+      state.currentProject,
+      state.currentRuntimeTask,
+      state.runtimeWork,
+      state.selectedDeviceWorkspaceId,
+      state.standaloneChatKey,
+      state.standaloneDeviceId,
+      state.standaloneWorkspacePath,
+      t,
+    ]
   )
   const {
     resolveRuntimeTaskModelSelection,
@@ -978,33 +1095,42 @@ export function WorkbenchProvider({
     []
   )
 
-  const invalidateRemoteProjectSync = useCallback((workspacePath: string) => {
-    removedRemoteProjectPathsRef.current.add(normalizeRuntimeWorkspacePath(workspacePath))
+  const invalidateRemoteProjectSync = useCallback((target: RuntimeProjectSyncTarget) => {
+    removedRemoteProjectsRef.current.push(target)
     remoteProjectSyncRevisionRef.current += 1
   }, [])
 
-  const clearRemoteProjectSyncRemoval = useCallback((workspacePath: string) => {
-    removedRemoteProjectPathsRef.current.delete(normalizeRuntimeWorkspacePath(workspacePath))
-    remoteProjectSyncSignatureRef.current = ''
-  }, [])
+  const clearRemoteProjectSyncRemoval = useCallback(
+    (target: RuntimeProjectSyncTarget) => {
+      const devices = createWorkbenchDeviceResolver(state.devices)
+      const key = runtimeProjectTargetKey(target.deviceId, target.projectKey, devices)
+      removedRemoteProjectsRef.current = removedRemoteProjectsRef.current.filter(
+        removed => runtimeProjectTargetKey(removed.deviceId, removed.projectKey, devices) !== key
+      )
+      remoteProjectSyncSignatureRef.current = ''
+    },
+    [state.devices]
+  )
 
   useEffect(() => {
+    if (syncRemoteProjects && !remoteProjectSyncActiveRef.current) {
+      remoteProjectSyncActivationRevisionRef.current += 1
+    }
+    remoteProjectSyncActiveRef.current = syncRemoteProjects
     if (!syncRemoteProjects) {
       remoteProjectSyncRevisionRef.current += 1
-      remoteProjectSyncSignatureRef.current = ''
+      const attempt = remoteProjectSyncAttemptRef.current
+      if (attempt?.queued && remoteProjectSyncSignatureRef.current === attempt.signature) {
+        remoteProjectSyncSignatureRef.current = ''
+        remoteProjectSyncAttemptRef.current = null
+      }
       return
     }
     const projects = getRuntimeRemoteProjectRegistrations(
       state.runtimeWork,
-      localRuntimeStateDeviceId
-    )
-      .filter(
-        project =>
-          !removedRemoteProjectPathsRef.current.has(
-            normalizeRuntimeWorkspacePath(project.remotePath)
-          )
-      )
-      .sort((left, right) => left.id.localeCompare(right.id))
+      localRuntimeStateDeviceId,
+      { devices: state.devices, excludedTargets: removedRemoteProjectsRef.current }
+    ).sort((left, right) => left.id.localeCompare(right.id))
     if (!localRuntimeStateDeviceId || projects.length === 0) {
       remoteProjectSyncSignatureRef.current = ''
       return
@@ -1013,16 +1139,48 @@ export function WorkbenchProvider({
     if (remoteProjectSyncSignatureRef.current === signature) return
     remoteProjectSyncSignatureRef.current = signature
     const revision = remoteProjectSyncRevisionRef.current
-    void enqueueRemoteProjectStateMutation(() =>
-      revision !== remoteProjectSyncRevisionRef.current ||
-      remoteProjectSyncSignatureRef.current !== signature
-        ? Promise.resolve()
-        : executorClient.runtime
-            .syncRuntimeRemoteProjects({ deviceId: localRuntimeStateDeviceId, projects })
-            .then(() => refreshWorkLists())
-    ).catch(error => {
-      if (remoteProjectSyncSignatureRef.current === signature) {
+    const attempt = {
+      signature,
+      queued: true,
+      activationRevision: remoteProjectSyncActivationRevisionRef.current,
+    }
+    remoteProjectSyncAttemptRef.current = attempt
+    void enqueueRemoteProjectStateMutation(() => {
+      if (
+        remoteProjectSyncAttemptRef.current !== attempt ||
+        revision !== remoteProjectSyncRevisionRef.current ||
+        remoteProjectSyncSignatureRef.current !== signature
+      ) {
+        if (remoteProjectSyncAttemptRef.current === attempt) {
+          remoteProjectSyncAttemptRef.current = null
+          if (remoteProjectSyncSignatureRef.current === signature) {
+            remoteProjectSyncSignatureRef.current = ''
+          }
+        }
+        return Promise.resolve()
+      }
+      attempt.queued = false
+      return executorClient.runtime
+        .syncRuntimeRemoteProjects({ deviceId: localRuntimeStateDeviceId, projects })
+        .then(response => {
+          if (!response.accepted) {
+            throw new Error(response.error || 'Failed to sync remote projects')
+          }
+          return refreshWorkLists()
+        })
+    }).catch(error => {
+      if (
+        remoteProjectSyncAttemptRef.current === attempt &&
+        remoteProjectSyncSignatureRef.current === signature
+      ) {
         remoteProjectSyncSignatureRef.current = ''
+        remoteProjectSyncAttemptRef.current = null
+        if (
+          remoteProjectSyncActiveRef.current &&
+          remoteProjectSyncActivationRevisionRef.current > attempt.activationRevision
+        ) {
+          setRemoteProjectSyncRetryRevision(revision => revision + 1)
+        }
       }
       console.warn('[Wework] Failed to sync remote projects into Codex global state', error)
     })
@@ -1031,7 +1189,9 @@ export function WorkbenchProvider({
     executorClient,
     localRuntimeStateDeviceId,
     refreshWorkLists,
+    remoteProjectSyncRetryRevision,
     state.runtimeWork,
+    state.devices,
     syncRemoteProjects,
   ])
 
@@ -1076,7 +1236,8 @@ export function WorkbenchProvider({
     const activation = getRuntimeProjectActivation(
       state.runtimeWork,
       state.currentProject?.id,
-      localRuntimeStateDeviceId
+      localRuntimeStateDeviceId,
+      state.devices
     )
     if (!activation) {
       projectActivationSignatureRef.current = ''
@@ -1095,6 +1256,7 @@ export function WorkbenchProvider({
     state.currentProject?.id,
     state.currentRuntimeTask,
     state.runtimeWork,
+    state.devices,
   ])
 
   useEffect(() => {
@@ -1271,7 +1433,10 @@ export function WorkbenchProvider({
         if (!response.accepted) {
           throw new Error(response.error || 'Failed to register local project')
         }
-        response.roots.forEach(clearRemoteProjectSyncRemoval)
+        clearRemoteProjectSyncRemoval({
+          deviceId: response.deviceId,
+          projectKey: response.projectKey,
+        })
         writeLastProjectId(
           user.id,
           runtimeProjectUiId({
@@ -1304,7 +1469,10 @@ export function WorkbenchProvider({
         throw new Error(response.error || 'Failed to register runtime workspace')
       }
       const openedWorkspacePath = response.workspacePath || normalizedWorkspacePath
-      clearRemoteProjectSyncRemoval(openedWorkspacePath)
+      clearRemoteProjectSyncRemoval({
+        deviceId: response.deviceId?.trim() || requestDeviceId,
+        projectKey: normalizeRuntimeWorkspacePath(openedWorkspacePath),
+      })
       const openedDeviceId =
         resolveLocalWorkbenchDeviceId(
           devicesForResolution,
@@ -1555,6 +1723,7 @@ export function WorkbenchProvider({
     lifecycleStore,
     markRuntimeTasksArchived,
     refreshWorkLists,
+    setComposerErrorForScope,
     canNavigate: canNavigateWorkspaceTab,
   })
 
@@ -1656,7 +1825,9 @@ export function WorkbenchProvider({
     executorClient,
     services: resolvedServices,
     runtimeTasks,
-    lifecycleStore,
+    // Explicit sends own their lifecycle even if navigation hides this provider
+    // while workspace preparation or the executor request is still in flight.
+    lifecycleStore: sharedLifecycleStore,
     projectExecutionMode,
     projectWorktreeBranch,
     isOptionsLocked,
@@ -1844,6 +2015,7 @@ export function WorkbenchProvider({
                 refresh: true,
               })
               if (runtimeTaskSettleSyncGenerationRef.current.get(key) !== generation) return
+              reconcileRuntimeConversationSnapshot(address, transcript.turns)
               lifecycleStore.syncTranscript(address, transcript)
               if (lifecycleStore.getTask(address)?.execution.phase === 'idle') return
               continue
@@ -1885,16 +2057,21 @@ export function WorkbenchProvider({
   )
   const syncRuntimeGoalSnapshot = useStableEvent((address: RuntimeTaskAddress) => {
     const expectedGoalStatus = lifecycleStore.getTask(address)?.goalStatus
-    if (expectedGoalStatus === null || expectedGoalStatus === undefined) return
+    const conversationGoal = getRuntimeConversationMetadata(address).goal
+    if (
+      (expectedGoalStatus === null || expectedGoalStatus === undefined) &&
+      conversationGoal === null
+    ) {
+      return
+    }
 
+    const snapshotVersion = beginRuntimeGoalSnapshot(address)
     void runtimeTasks
       .getRuntimeGoal(address)
       .then(response => {
-        if (!response.accepted) return
-        const goal = response.goal
-        if (!goal) return
-        setRuntimeConversationGoal(address, goal)
-        lifecycleStore.goalStatusReceived(address, goal.status)
+        if (!response.accepted || !isRuntimeGoalSnapshotCurrent(address, snapshotVersion)) return
+        const goal = response.goal ?? null
+        syncRuntimeGoal(lifecycleStore, address, goal)
       })
       .catch(error => {
         console.warn('[Wework] Runtime Goal snapshot sync failed', {
@@ -1983,13 +2160,11 @@ export function WorkbenchProvider({
           },
           onRuntimeGoalUpdated: (address, payload) => {
             const goal = payload.goal ?? null
-            setRuntimeConversationGoal(address, goal)
-            lifecycleStore.goalStatusReceived(address, goal?.status ?? null)
+            syncRuntimeGoal(lifecycleStore, address, goal)
             syncRuntimeTaskSnapshot(address)
           },
           onRuntimeGoalCleared: address => {
-            setRuntimeConversationGoal(address, null)
-            lifecycleStore.goalStatusReceived(address, null)
+            syncRuntimeGoal(lifecycleStore, address, null)
             syncRuntimeTaskSnapshot(address)
           },
           onRuntimeSupervisorUpdated: (address, payload) => {
@@ -2164,195 +2339,180 @@ export function WorkbenchProvider({
   }, [projectPluginNames])
 
   const listLocalApps = useCallback(
-    async (options?: { allowEmptySnapshot?: boolean; supersedeInstalledRequest?: boolean }) => {
+    async (options?: { supersedeInstalledRequest?: boolean }) => {
       localAppsRequestedRef.current = true
-      const cached = localAppsCacheRef.current
-      if (cached && cached.expiresAt > Date.now()) {
-        return cached.apps
+      const cacheKey = pluginMarketplaceCacheKey(cloudConnection.apiBaseUrl, cloudConnection.token)
+      const projectSnapshot = (snapshot: PluginMarketplaceCacheSnapshot | null) => {
+        if (snapshot)
+          publishPluginInvocationCatalog(snapshot.deviceId, snapshot.installedPlugins, [])
+        const apps = snapshot
+          ? selectComposerPluginApps(snapshot, projectPluginNamesRef.current ?? undefined)
+          : []
+        notifyComposerAppsListeners()
+        return apps
       }
-      if (localAppsInflightRef.current) {
-        return localAppsInflightRef.current
-      }
+      const cached = getPluginMarketplaceCache(cacheKey)
+      if (localAppsInflightRef.current) return localAppsInflightRef.current
 
-      const loadGeneration = localAppsLoadGenerationRef.current
-      const visiblePluginKeys = projectPluginNamesRef.current
-        ? new Set(projectPluginNamesRef.current)
-        : undefined
-      const isCurrentLoad = () => loadGeneration === localAppsLoadGenerationRef.current
-      const publishCurrentComposerApps = (apps: LocalDeviceApp[]) => {
-        if (!isCurrentLoad() || apps.length === 0) return
-        publishComposerApps(apps)
-      }
+      const generation = localAppsLoadGenerationRef.current
+      const isCurrent = () => generation === localAppsLoadGenerationRef.current
       const loadPromise = (async () => {
-        // Composer only needs installed membership. Never await Codex plugin/list
-        // here — it reconciles for ~10s and stalls turns on the shared app-server
-        // (regression vs fix/wework stop-blocking-send-on-plugin-prep).
-        let currentComposerDeviceId: string | null = null
-        const composerPluginSources = {
-          // Retain inaccessible Codex apps while merging installed plugins so an
-          // unlinked connector cannot be reintroduced as an accessible skill-only app.
-          listCodexApps: () => localPluginApi.listApps({ includeInaccessible: true }),
-          readLocalInstalledPlugins: async () => {
-            currentComposerDeviceId =
-              peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.deviceId ||
-              peekLocalCodexPluginsReadState()?.deviceId ||
-              null
-            if (!currentComposerDeviceId) {
-              try {
-                const status = await ensureLocalExecutorStarted()
-                currentComposerDeviceId = status.deviceId?.trim() || null
-              } catch {
-                currentComposerDeviceId = null
-              }
-            }
-            try {
-              const response = await localPluginApi.listInstalledPlugins({
-                shareInflight: !options?.supersedeInstalledRequest,
-              })
-              currentComposerDeviceId =
-                peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.deviceId ||
-                peekLocalCodexPluginsReadState()?.deviceId ||
-                currentComposerDeviceId
-              return response.items
-            } catch {
-              return []
-            }
-          },
-          readLocalInstalledPluginDetail: (plugin: InstalledPlugin) => {
-            const labels = plugin.metadata.labels
-            const id =
-              labels && typeof labels === 'object' ? (labels as Record<string, unknown>).id : null
-            return localPluginApi.readInstalledPluginForTrial(
-              typeof id === 'string' || typeof id === 'number' ? id : String(plugin.metadata.name)
-            )
-          },
-          listCloudInstalledPlugins: () =>
-            cloudPluginApi
-              .listInstalledPlugins(currentComposerDeviceId ?? undefined)
-              .then(response => response.items),
-        }
-
-        const marketplaceCache = getPluginMarketplaceCache(
-          pluginMarketplaceCacheKey(cloudConnection.apiBaseUrl, cloudConnection.token)
-        )
-        const marketplaceItems = marketplaceCache?.marketplaceItems ?? []
-
-        // Paint installed plugins before connector sync / relative-logo detail reads.
-        let apps = await loadComposerPluginApps(composerPluginSources, {
-          marketplaceItems,
-          visiblePluginKeys,
-        })
-        publishCurrentComposerApps(apps)
-
-        if (cloudConnection.isConnected && cloudConnection.apiBaseUrl && cloudConnection.token) {
-          try {
-            const installedConnectors = await listWegentInstalledConnectorApps(
-              cloudConnection.apiBaseUrl,
-              cloudConnection.token
-            )
-            const connectedApps = installedConnectors.apps.filter(
-              app => app.enabled && app.callable
-            )
-            const synced = await requestLocalExecutor<{
-              apps: Array<{ slug: string; skillPath: string }>
-            }>('runtime.connectors.apps.sync', {
-              apps: connectedApps.map(app => ({
-                slug: app.slug,
-                name: app.runtime_name ?? app.slug,
-                description: app.description ?? '',
-                tools: app.tool_summaries ?? [],
-              })),
-            })
-            const skillPathBySlug = new Map(synced.apps.map(app => [app.slug, app.skillPath]))
-            // Sync every connected connector to MCP; only surface non-system ones in
-            // the composer plugin picker (Sites / Mini Program enter via Applications).
-            const connectorApps: LocalDeviceApp[] = connectedApps
-              .filter(app => !isSystemApplicationConnectorSlug(app.slug))
-              .map(app => ({
-                id: `wegent:${app.slug}`,
-                name: app.runtime_name ?? app.slug,
-                description: app.description ?? '',
-                logoUrl: app.icon_url ?? null,
-                isAccessible: true,
-                isEnabled: true,
-                pluginDisplayNames: ['Wegent Cloud'],
-                source: 'wegent-connector',
-                skillPath: skillPathBySlug.get(app.slug) ?? null,
-              }))
-            const existingIds = new Set(apps.map(app => app.id))
-            apps = [...apps, ...connectorApps.filter(app => !existingIds.has(app.id))]
-            publishCurrentComposerApps(apps)
-          } catch (error) {
-            console.warn('[Wework] Failed to load Wegent connector apps.', error)
-          }
-        }
-
-        // Best-effort package logo hydration after the picker is already usable.
-        if (isCurrentLoad()) {
-          void loadComposerPluginApps(
-            {
-              ...composerPluginSources,
-              // Reuse the warm snapshot; logo hydration must not issue another app/list.
-              listCodexApps: async () => apps,
-            },
-            {
-              enrichRelativeLogos: true,
-              marketplaceItems,
-              visiblePluginKeys,
-            }
+        const deviceId =
+          peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.deviceId?.trim() ||
+          peekLocalCodexPluginsReadState()?.deviceId?.trim() ||
+          (await ensureLocalExecutorStarted()).deviceId?.trim()
+        if (!deviceId) throw new Error('Composer plugin inventory requires a device ID')
+        if (!isCurrent()) return []
+        const hasFreshInventory =
+          !options?.supersedeInstalledRequest &&
+          cached?.deviceId === deviceId &&
+          (cached.installedPluginsFetchedAt ?? 0) + LOCAL_SKILLS_CACHE_TTL_MS > Date.now() &&
+          [...(projectPluginNamesRef.current ?? [])].every(name =>
+            cached.installedPlugins.some(plugin => plugin.spec.source.pluginKey === name)
           )
-            .then(enriched => {
-              if (!isCurrentLoad() || enriched.length === 0) {
-                return
-              }
-              const byId = new Map(apps.map(app => [app.id, app]))
-              for (const app of enriched) byId.set(app.id, app)
-              const merged = [...byId.values()]
-              publishComposerApps(merged)
-              localAppsCacheRef.current = {
-                expiresAt: Date.now() + LOCAL_SKILLS_CACHE_TTL_MS,
-                apps: merged,
-              }
-            })
-            .catch(error => {
-              console.warn('[Wework] Failed to enrich composer plugin logos.', error)
-            })
-        }
+        const cloudInstalled =
+          !hasFreshInventory && cloudConnection.isConnected
+            ? cloudPluginApi.listInstalledPlugins(deviceId).then(response => response.items)
+            : Promise.resolve([] as InstalledPlugin[])
+        // Disk membership is cheap and can change outside this renderer (ZIP
+        // import, CLI, restart). Presentation freshness never replaces this read.
+        const snapshot = await loadPluginInventory({
+          cacheKey,
+          deviceId,
+          readLocalInstalledPlugins: listLocalInstalledPluginsFromDisk,
+          listCloudInstalledPlugins: () => cloudInstalled,
+          isCurrent,
+          partial: true,
+          cloudMembershipAuthoritative: cloudConnection.isConnected,
+        })
+        if (!snapshot || !isCurrent()) return []
+        const apps = projectSnapshot(snapshot)
 
-        const isCurrentGeneration = isCurrentLoad()
-        if (apps.length > 0) {
-          if (isCurrentGeneration) {
-            publishComposerApps(apps)
-            localAppsCacheRef.current = {
-              expiresAt: Date.now() + LOCAL_SKILLS_CACHE_TTL_MS,
-              apps,
-            }
+        // Enrich the same domain cache asynchronously. Remote catalogs must not
+        // block locally installed plugins or overwrite a newer installation.
+        window.setTimeout(() => {
+          if (!isCurrent()) return
+          const installedAtStart = snapshot.installedPlugins
+          if (
+            options?.supersedeInstalledRequest ||
+            !snapshot.appsFetchedAt ||
+            snapshot.appsFetchedAt + LOCAL_SKILLS_CACHE_TTL_MS <= Date.now()
+          )
+            void localPluginApi
+              .listApps({ includeInaccessible: true })
+              .then(remoteApps => {
+                if (!isCurrent() || !pluginInventoryReadIsCurrent(cacheKey, snapshot)) return
+                const current = getPluginMarketplaceCache(cacheKey)
+                if (!current || current.deviceId !== deviceId) return
+                writePluginInventory(cacheKey, deviceId, {
+                  apps: remoteApps,
+                })
+              })
+              .catch(error => {
+                if (isCurrent())
+                  console.warn('[Wework] Failed to enrich composer plugins from Codex apps.', error)
+              })
+
+          if (!hasFreshInventory)
+            void Promise.all([
+              localPluginApi.listInstalledPlugins({
+                shareInflight: !options?.supersedeInstalledRequest,
+                requireComplete: true,
+              }),
+              cloudInstalled,
+            ])
+              .then(([local, cloud]) => {
+                if (!isCurrent() || !pluginInventoryReadIsCurrent(cacheKey, snapshot)) return
+                const current = getPluginMarketplaceCache(cacheKey)
+                if (!current || current.deviceId !== deviceId) return
+                if (!samePluginInstallations(current.installedPlugins, installedAtStart)) return
+                writePluginInventory(cacheKey, deviceId, {
+                  installedPluginsFetchedAt: Date.now(),
+                  installedPlugins: mergeInstalledPlugins(
+                    cloud,
+                    local.items,
+                    deviceId,
+                    cloudConnection.isConnected
+                  ),
+                })
+              })
+              .catch(error => {
+                if (isCurrent())
+                  console.warn('[Wework] Failed to refresh complete plugin inventory.', error)
+              })
+
+          void hydratePluginInventoryLogos(
+            cacheKey,
+            snapshot,
+            plugin => {
+              const labels = plugin.metadata.labels
+              const id =
+                labels && typeof labels === 'object' ? (labels as Record<string, unknown>).id : null
+              return localPluginApi.readInstalledPluginForTrial(
+                typeof id === 'string' || typeof id === 'number' ? id : String(plugin.metadata.name)
+              )
+            },
+            isCurrent
+          ).catch(error => {
+            if (isCurrent()) console.warn('[Wework] Failed to enrich composer plugin logos.', error)
+          })
+
+          if (
+            cloudConnection.isConnected &&
+            cloudConnection.apiBaseUrl &&
+            cloudConnection.token &&
+            (options?.supersedeInstalledRequest ||
+              !snapshot.connectorAppsFetchedAt ||
+              snapshot.connectorAppsFetchedAt + LOCAL_SKILLS_CACHE_TTL_MS <= Date.now())
+          ) {
+            void listWegentInstalledConnectorApps(cloudConnection.apiBaseUrl, cloudConnection.token)
+              .then(async installedConnectors => {
+                if (!isCurrent() || !pluginInventoryReadIsCurrent(cacheKey, snapshot)) return
+                const connected = installedConnectors.apps.filter(
+                  app => app.enabled && app.callable
+                )
+                const synced = await requestLocalExecutor<{
+                  apps: Array<{ slug: string; skillPath: string }>
+                }>('runtime.connectors.apps.sync', {
+                  apps: connected.map(app => ({
+                    slug: app.slug,
+                    name: app.runtime_name ?? app.slug,
+                    description: app.description ?? '',
+                    tools: app.tool_summaries ?? [],
+                  })),
+                })
+                if (!isCurrent() || !pluginInventoryReadIsCurrent(cacheKey, snapshot)) return
+                const paths = new Map(synced.apps.map(app => [app.slug, app.skillPath]))
+                if (getPluginMarketplaceCache(cacheKey)?.deviceId !== deviceId) return
+                writePluginInventory(cacheKey, deviceId, {
+                  connectorApps: connected
+                    .filter(app => !isSystemApplicationConnectorSlug(app.slug))
+                    .map(app => ({
+                      id: `wegent:${app.slug}`,
+                      name: app.runtime_name ?? app.slug,
+                      description: app.description ?? '',
+                      logoUrl: app.icon_url ?? null,
+                      isAccessible: true,
+                      isEnabled: true,
+                      pluginDisplayNames: ['Wegent Cloud'],
+                      source: 'wegent-connector',
+                      skillPath: paths.get(app.slug) ?? null,
+                    })),
+                })
+              })
+              .catch(error => {
+                if (isCurrent())
+                  console.warn('[Wework] Failed to load Wegent connector apps.', error)
+              })
           }
-          return apps
-        }
-
-        if (options?.allowEmptySnapshot && isCurrentGeneration) {
-          replaceComposerApps([])
-          return apps
-        }
-
-        // Never pin an empty TTL cache, and never wipe the shared last-known list on a
-        // transient []. Slash keeps React state; returning/keeping getComposerApps()
-        // is what stops the toolbar picker from saying no plugins are installed.
-        if (isCurrentGeneration) {
-          localAppsCacheRef.current = null
-        }
-        const kept = getComposerApps()
-        return kept.length > 0 ? kept : apps
+        }, 0)
+        return apps
       })()
-
       localAppsInflightRef.current = loadPromise
       try {
         return await loadPromise
       } finally {
-        if (localAppsInflightRef.current === loadPromise) {
-          localAppsInflightRef.current = null
-        }
+        if (localAppsInflightRef.current === loadPromise) localAppsInflightRef.current = null
       }
     },
     [
@@ -2364,67 +2524,61 @@ export function WorkbenchProvider({
     ]
   )
 
-  const localAppsPrewarmSourceRef = useRef<typeof listLocalApps | null>(null)
-
-  const previousProjectPluginNamesKeyRef = useRef(projectPluginNamesKey)
+  // The shared inventory owns membership, enablement, metadata and authorization.
+  // Project scope is a view projection and never mutates that shared snapshot.
   useEffect(() => {
-    if (previousProjectPluginNamesKeyRef.current === projectPluginNamesKey) return
-    previousProjectPluginNamesKeyRef.current = projectPluginNamesKey
-    const shouldRefreshApps = localAppsRequestedRef.current
-    if (localAppsRefreshTimerRef.current !== null) {
-      window.clearTimeout(localAppsRefreshTimerRef.current)
-      localAppsRefreshTimerRef.current = null
-    }
-    localAppsCacheRef.current = null
-    localAppsInflightRef.current = null
-    localAppsLoadGenerationRef.current += 1
-    if (!shouldRefreshApps) return
-    void listLocalApps({
-      allowEmptySnapshot: true,
-      supersedeInstalledRequest: true,
+    const cacheKey = pluginMarketplaceCacheKey(cloudConnection.apiBaseUrl, cloudConnection.token)
+    let previous: PluginMarketplaceCacheSnapshot | null | undefined
+    let projected: LocalDeviceApp[] = []
+    const unbind = composerAppsSourceActive
+      ? bindComposerAppsSource(() => {
+          if (!localAppsRequestedRef.current) return projected
+          const snapshot = getPluginMarketplaceCache(cacheKey)
+          if (snapshot !== previous) {
+            previous = snapshot
+            projected = snapshot
+              ? selectComposerPluginApps(snapshot, projectPluginNamesRef.current ?? undefined)
+              : []
+          }
+          return projected
+        })
+      : () => undefined
+    const unsubscribe = subscribePluginMarketplaceCache(snapshot => {
+      if (snapshot && snapshot.cacheKey !== cacheKey) return
+      if (snapshot) publishPluginInvocationCatalog(snapshot.deviceId, snapshot.installedPlugins, [])
+      notifyComposerAppsListeners()
     })
-  }, [listLocalApps, projectPluginNamesKey])
-
-  // Warm the shared composer app cache once the startup project context is
-  // stable. Composer controls consume this snapshot instead of issuing their
-  // own mount requests.
-  useEffect(() => {
-    if (
-      prewarmComposerApps &&
-      isWorkbenchShellReady &&
-      localAppsPrewarmSourceRef.current !== listLocalApps
-    ) {
-      localAppsPrewarmSourceRef.current = listLocalApps
-      if (localAppsRefreshTimerRef.current !== null) {
-        window.clearTimeout(localAppsRefreshTimerRef.current)
-        localAppsRefreshTimerRef.current = null
-      }
-      localSkillsCacheRef.current.clear()
-      localAppsCacheRef.current = null
-      localAppsInflightRef.current = null
-      localAppsLoadGenerationRef.current += 1
-      void listLocalApps()
+    return () => {
+      unsubscribe()
+      unbind()
     }
+  }, [
+    cloudConnection.apiBaseUrl,
+    cloudConnection.token,
+    composerAppsSourceActive,
+    projectPluginNamesKey,
+  ])
 
-    const clearLocalSkillCache = () => {
-      const shouldRefreshApps = localAppsRequestedRef.current
-      localSkillsCacheRef.current.clear()
-      localAppsCacheRef.current = null
+  useEffect(() => {
+    return () => {
       localAppsLoadGenerationRef.current += 1
-      if (!shouldRefreshApps) return
-      // Keep the composer apps snapshot until a current-generation load replaces
-      // or clears it. Clearing here races install→notify and blanks the picker
-      // while the refresh is still in flight.
-      if (localAppsRefreshTimerRef.current !== null) {
+      localAppsInflightRef.current = null
+    }
+  }, [cloudConnection.apiBaseUrl, cloudConnection.token, cloudConnection.isConnected])
+
+  useEffect(() => {
+    const clearLocalSkillCache = () => {
+      localSkillsCacheRef.current.clear()
+      localAppsLoadGenerationRef.current += 1
+      localAppsInflightRef.current = null
+      if (!localAppsRequestedRef.current) return
+      if (localAppsRefreshTimerRef.current !== null)
         window.clearTimeout(localAppsRefreshTimerRef.current)
-      }
       localAppsRefreshTimerRef.current = window.setTimeout(() => {
         localAppsRefreshTimerRef.current = null
-        localAppsInflightRef.current = null
-        void listLocalApps({
-          allowEmptySnapshot: true,
-          supersedeInstalledRequest: true,
-        })
+        void listLocalApps({ supersedeInstalledRequest: true }).catch(error =>
+          console.error('[Wework] Failed to refresh composer plugins.', error)
+        )
       }, LOCAL_PLUGIN_SKILLS_REFRESH_DEBOUNCE_MS)
     }
     window.addEventListener(LOCAL_PLUGIN_SKILLS_CHANGED_EVENT, clearLocalSkillCache)
@@ -2435,30 +2589,7 @@ export function WorkbenchProvider({
         localAppsRefreshTimerRef.current = null
       }
     }
-  }, [isWorkbenchShellReady, listLocalApps, prewarmComposerApps])
-
-  // Plugin market UI resolves package logos into the catalog cache; overlay those
-  // onto composer apps when the cache arrives after the warm path.
-  useEffect(() => {
-    const cacheKey = pluginMarketplaceCacheKey(cloudConnection.apiBaseUrl, cloudConnection.token)
-    return subscribePluginMarketplaceCache(snapshot => {
-      if (!snapshot || snapshot.cacheKey !== cacheKey) return
-      const current = getComposerApps()
-      if (current.length === 0) return
-      const overlayed = overlayMarketplaceLogosOnComposerApps(current, snapshot.marketplaceItems)
-      if (overlayed === current) return
-      const changed = overlayed.some(
-        (app, index) =>
-          app.logoUrl !== current[index]?.logoUrl || app.logoUrlDark !== current[index]?.logoUrlDark
-      )
-      if (!changed) return
-      publishComposerApps(overlayed)
-      const cached = localAppsCacheRef.current
-      if (cached) {
-        localAppsCacheRef.current = { ...cached, apps: overlayed }
-      }
-    })
-  }, [cloudConnection.apiBaseUrl, cloudConnection.token])
+  }, [listLocalApps])
 
   const workspaceFileApi = useMemo(
     () => ({
@@ -2506,6 +2637,7 @@ export function WorkbenchProvider({
       activeModel,
       selectedModelOptions: modelSelection.selectedModelOptions,
       isModelSelectionReady: modelSelection.isSelectionReady,
+      onModelSelectorOpenChange: handleModelSelectorOpenChange,
       input: draftInput,
       composerError,
       composerErrorByScope,
@@ -2514,7 +2646,7 @@ export function WorkbenchProvider({
       trialPluginApp,
       hasConversationContext: Boolean(state.currentRuntimeTask),
       dismissTrialGuide: dismissTrialGuideForScope,
-      applyTrialTemplate,
+      showTrialGuide,
       selectedSkills: skillSelection.selectedSkills,
       attachmentStateByScope: attachmentSelection.stateByScope,
       attachments: attachmentSelection.attachments,
@@ -2525,6 +2657,7 @@ export function WorkbenchProvider({
       isAttachmentReadyToSend: attachmentSelection.isAttachmentReadyToSend,
       setSelectedModel: modelSelection.setSelectedModel,
       setSelectedModelAndOptions: modelSelection.setSelectedModelAndOptions,
+      continueInNewConversation,
       setSelectedModelOption: modelSelection.setSelectedModelOption,
       getSelectedModel: modelSelection.getSelectedModel,
       getSelectedModelOptions: modelSelection.getSelectedModelOptions,
@@ -2576,19 +2709,21 @@ export function WorkbenchProvider({
       trialPluginApp,
       state.currentRuntimeTask,
       dismissTrialGuideForScope,
-      applyTrialTemplate,
+      showTrialGuide,
       handleBlockedModelSelect,
       currentContextUsage,
       isOptionsLocked,
       listLocalSkills,
       listLocalApps,
       modelSelection.isSelectionReady,
+      handleModelSelectorOpenChange,
       conversationModels,
       activeModel,
       modelSelection.selectedModel,
       modelSelection.selectedModelOptions,
       modelSelection.setSelectedModel,
       modelSelection.setSelectedModelAndOptions,
+      continueInNewConversation,
       modelSelection.setSelectedModelOption,
       modelSelection.getSelectedModel,
       modelSelection.getSelectedModelOptions,
@@ -2607,206 +2742,10 @@ export function WorkbenchProvider({
     ]
   )
   const paneProjectChatValue = useMemo(
-    () => ({
-      scopeKey: projectChatScopeKey,
-      inputByScope: draftInputByScope,
-      models: conversationModels,
-      skills: skillSelection.skills,
-      selectedModel: modelSelection.selectedModel,
-      activeModel,
-      selectedModelOptions: modelSelection.selectedModelOptions,
-      isModelSelectionReady: modelSelection.isSelectionReady,
-      input: draftInput,
-      composerError,
-      composerErrorByScope,
-      trialTemplates,
-      trialPluginName,
-      trialPluginApp,
-      hasConversationContext: Boolean(state.currentRuntimeTask),
-      dismissTrialGuide: dismissTrialGuideForScope,
-      applyTrialTemplate,
-      selectedSkills: skillSelection.selectedSkills,
-      attachmentStateByScope: attachmentSelection.stateByScope,
-      attachments: attachmentSelection.attachments,
-      uploadingFiles: attachmentSelection.uploadingFiles,
-      errors: attachmentSelection.errors,
-      contextUsage: currentContextUsage,
-      isOptionsLocked: false,
-      isAttachmentReadyToSend: attachmentSelection.isAttachmentReadyToSend,
-      setSelectedModel: modelSelection.setSelectedModel,
-      setSelectedModelAndOptions: modelSelection.setSelectedModelAndOptions,
-      setSelectedModelOption: modelSelection.setSelectedModelOption,
-      getSelectedModel: modelSelection.getSelectedModel,
-      getSelectedModelOptions: modelSelection.getSelectedModelOptions,
-      resolveRuntimeTaskModelSelection,
-      setRuntimeTaskSelectedModel,
-      setRuntimeTaskSelectedModelAndOptions,
-      setRuntimeTaskSelectedModelOption,
-      onBlockedModelSelect: handleBlockedModelSelect,
-      setInput: setDraftInput,
-      setInputForScope: setDraftInputForScope,
-      setComposerError,
-      setComposerErrorForScope,
-      setSelectedSkills: skillSelection.setSelectedSkills,
-      toggleSkill: skillSelection.toggleSkill,
-      handleFileSelect: attachmentSelection.handleFileSelect,
-      handleFileSelectForScope: attachmentSelection.handleFileSelectForScope,
-      addExistingAttachment: attachmentSelection.addExistingAttachment,
-      addExistingAttachmentForScope: attachmentSelection.addExistingAttachmentForScope,
-      removeAttachment: attachmentSelection.removeAttachment,
-      removeAttachmentForScope: attachmentSelection.removeAttachmentForScope,
-      resetAttachments: attachmentSelection.resetAttachments,
-      resetAttachmentsForScope: attachmentSelection.resetAttachmentsForScope,
-      listLocalSkills,
-      listLocalApps,
-      requestCatalogs: requestTaskComposerCatalogs,
-    }),
-    [
-      attachmentSelection.addExistingAttachment,
-      attachmentSelection.addExistingAttachmentForScope,
-      attachmentSelection.attachments,
-      attachmentSelection.errors,
-      attachmentSelection.handleFileSelect,
-      attachmentSelection.handleFileSelectForScope,
-      attachmentSelection.isAttachmentReadyToSend,
-      attachmentSelection.removeAttachment,
-      attachmentSelection.removeAttachmentForScope,
-      attachmentSelection.resetAttachments,
-      attachmentSelection.resetAttachmentsForScope,
-      attachmentSelection.stateByScope,
-      attachmentSelection.uploadingFiles,
-      projectChatScopeKey,
-      requestTaskComposerCatalogs,
-      draftInput,
-      draftInputByScope,
-      composerError,
-      composerErrorByScope,
-      trialTemplates,
-      trialPluginName,
-      trialPluginApp,
-      state.currentRuntimeTask,
-      dismissTrialGuideForScope,
-      applyTrialTemplate,
-      handleBlockedModelSelect,
-      currentContextUsage,
-      listLocalSkills,
-      listLocalApps,
-      modelSelection.isSelectionReady,
-      conversationModels,
-      activeModel,
-      modelSelection.selectedModel,
-      modelSelection.selectedModelOptions,
-      modelSelection.setSelectedModel,
-      modelSelection.setSelectedModelAndOptions,
-      modelSelection.setSelectedModelOption,
-      modelSelection.getSelectedModel,
-      modelSelection.getSelectedModelOptions,
-      resolveRuntimeTaskModelSelection,
-      setRuntimeTaskSelectedModel,
-      setRuntimeTaskSelectedModelAndOptions,
-      setRuntimeTaskSelectedModelOption,
-      setDraftInput,
-      setDraftInputForScope,
-      setComposerError,
-      setComposerErrorForScope,
-      skillSelection.selectedSkills,
-      skillSelection.setSelectedSkills,
-      skillSelection.skills,
-      skillSelection.toggleSkill,
-    ]
+    () => ({ ...projectChatValue, isOptionsLocked: false }),
+    [projectChatValue]
   )
 
-  const value: WorkbenchContextValue = {
-    services: resolvedServices,
-    workspaceTabId,
-    state,
-    isStartupReady,
-    workspaceFileApi,
-    runtimeTaskReminders,
-    cloudWorkStatus,
-    upgradingDevices,
-    projectExecutionMode,
-    setProjectExecutionMode: selectProjectExecutionMode,
-    setWorkbenchError,
-    projectWorktreeBranch,
-    setProjectWorktreeBranch,
-    projectChat: projectChatValue,
-    selectProject,
-    selectProjectWorkspace,
-    selectStandaloneDevice,
-    openStandaloneWorkspace,
-    startNewChat,
-    startNewSkillChat,
-    startStandaloneChat,
-    startNewProjectChat,
-    openRuntimeTask: runtimeTasks.openRuntimeTask,
-    cancelRuntimeTask: stableCancelRuntimeTask,
-    forceStartRuntimeTask: stableForceStartRuntimeTask,
-    reorderQueuedRuntimeTask: stableReorderQueuedRuntimeTask,
-    searchRuntimeWork: runtimeTasks.searchRuntimeWork,
-    loadRuntimeTranscriptForPane: runtimeTasks.loadRuntimeTranscriptForPane,
-    subscribeRuntimeTaskStream: stableSubscribeRuntimeTaskStream,
-    renameRuntimeTask: runtimeTasks.renameRuntimeTask,
-    archiveRuntimeTask: runtimeTasks.archiveRuntimeTask,
-    archiveProjectConversations: runtimeTasks.archiveProjectConversations,
-    archiveProjectsConversations: runtimeTasks.archiveProjectsConversations,
-    archiveChatConversations: runtimeTasks.archiveChatConversations,
-    forkCurrentRuntimeTask: runtimeTasks.forkCurrentRuntimeTask,
-    getRuntimeGoal: runtimeTasks.getRuntimeGoal,
-    setRuntimeGoal: runtimeTasks.setRuntimeGoal,
-    clearRuntimeGoal: runtimeTasks.clearRuntimeGoal,
-    listImPrivateSessions,
-    bindRuntimeTaskToImSessions,
-    getImNotificationSettings,
-    updateGlobalImNotification,
-    subscribeRuntimeTaskNotifications,
-    unsubscribeRuntimeTaskNotifications,
-    refreshWorkLists,
-    refreshDevices,
-    getRemoteDeviceStartupCommand,
-    upgradeDevice,
-    createProject: projectActions.createProject,
-    createLocalRuntimeProject: projectActions.createLocalRuntimeProject,
-    createGitWorkspaceProject: projectActions.createGitWorkspaceProject,
-    prepareDeviceWorkspace: projectActions.prepareDeviceWorkspace,
-    deleteDeviceWorkspace: projectActions.deleteDeviceWorkspace,
-    listGitRepositories: projectActions.listGitRepositories,
-    listGitBranches: projectActions.listGitBranches,
-    updateProjectName: projectActions.updateProjectName,
-    updateLocalRuntimeProject: projectActions.updateLocalRuntimeProject,
-    removeProject: projectActions.removeProject,
-    reorderRuntimeProjects: projectActions.reorderRuntimeProjects,
-    setRuntimeProjectPinned: projectActions.setRuntimeProjectPinned,
-    setRuntimeProjectAppearance: projectActions.setRuntimeProjectAppearance,
-    reorderRuntimeProjectTasks: projectActions.reorderRuntimeProjectTasks,
-    setRuntimeTaskPinned: projectActions.setRuntimeTaskPinned,
-    getDeviceHomeDirectory: projectActions.getDeviceHomeDirectory,
-    getProjectWorkspaceRoot: projectActions.getProjectWorkspaceRoot,
-    listDeviceDirectories: projectActions.listDeviceDirectories,
-    createDeviceDirectory: projectActions.createDeviceDirectory,
-    cloneGitRepository: projectActions.cloneGitRepository,
-    loadEnvironmentInfo: projectActions.loadEnvironmentInfo,
-    loadEnvironmentDiff: projectActions.loadEnvironmentDiff,
-    commitEnvironmentChanges: projectActions.commitEnvironmentChanges,
-    commitAndPushEnvironmentChanges: projectActions.commitAndPushEnvironmentChanges,
-    pushEnvironmentChanges: projectActions.pushEnvironmentChanges,
-    listEnvironmentBranches: projectActions.listEnvironmentBranches,
-    checkoutEnvironmentBranch: projectActions.checkoutEnvironmentBranch,
-    createEnvironmentBranch: projectActions.createEnvironmentBranch,
-    sendRuntimePaneMessage: runtimeMessaging.sendRuntimePaneMessage,
-    interruptAndSendRuntimePaneMessage: runtimeMessaging.interruptAndSendRuntimePaneMessage,
-    sendRuntimePaneGuidance: runtimeMessaging.sendRuntimePaneGuidance,
-    compactRuntimePaneTask: runtimeMessaging.compactRuntimePaneTask,
-    editLastUserMessage: runtimeMessaging.editLastUserMessage,
-    cancelRuntimePaneTask: runtimeMessaging.cancelRuntimePaneTask,
-    sendCurrentInput: runtimeMessaging.sendCurrentInput,
-    createTemporaryRuntimeTask: runtimeMessaging.createTemporaryRuntimeTask,
-    createEphemeralRuntimeTask: runtimeMessaging.createEphemeralRuntimeTask,
-    createProjectRuntimeTask: runtimeMessaging.createProjectRuntimeTask,
-    pauseCurrentResponse: runtimeMessaging.pauseCurrentResponse,
-    loadTurnFileChangesDiff: runtimeMessaging.loadTurnFileChangesDiff,
-    revertTurnFileChanges: runtimeMessaging.revertTurnFileChanges,
-  }
   const paneValue: WorkbenchPaneContextValue = useMemo(
     () => ({
       services: resolvedServices,
@@ -2988,6 +2927,20 @@ export function WorkbenchProvider({
     ]
   )
 
+  // The pane context already owns stable action wrappers. Reuse them so
+  // activation-only provider props do not broadcast a new workbench value.
+  const value: WorkbenchContextValue = useMemo(
+    () => ({
+      ...paneValue,
+      workspaceTabId,
+      state,
+      cloudWorkStatus,
+      projectChat: projectChatValue,
+      updateUserPreferences,
+    }),
+    [paneValue, workspaceTabId, state, cloudWorkStatus, projectChatValue, updateUserPreferences]
+  )
+
   return (
     <RuntimeTaskLifecycleProvider store={sharedLifecycleStore} writerStore={lifecycleStore}>
       <AttachmentDownloadProvider
@@ -3003,6 +2956,7 @@ export function WorkbenchProvider({
                 models={conversationModels}
                 services={resolvedServices}
               />
+              <RunnerSelectionHost />
               {children}
             </WorkbenchPaneContext.Provider>
           </WorkbenchContext.Provider>

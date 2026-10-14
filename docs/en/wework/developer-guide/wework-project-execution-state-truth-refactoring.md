@@ -108,6 +108,8 @@ flowchart LR
 
 The direction is one-way: Execution → Message/Automation/Workflow projections. A message, `metadata.ai_state`, board lane, or UI cannot decide Execution state.
 
+Executor pulls first probe for this Runtime's unconfirmed claim without locks, then lock and revalidate an existing claim by primary key. An empty probe proceeds directly to normal claiming without locking a queue range, avoiding deadlocks with the Issue-first claim lock order.
+
 `D` has one configuration source. Occupancy is neither the sum nor the maximum of two unrelated counters. It is merged by Runtime task identity: `O = Runtime active + durable capacity rows whose runtime_task_id is absent from active_task_ids`. A robot process visible to both layers is counted once, while manual Runtime work and claimed work not yet seen by Runtime are both retained. Runtime remains the hard physical limit for chat, robots, and automations together. “Run now” can only move a queued task to the front; it cannot start task D+1.
 
 Capacity is live Runtime state and is never persisted into Device Kind as fact. Local claim reads it through App IPC. Cloud Runtime reports `limit/active/active_task_ids/queued/runtimeInstanceId` into the existing Redis online record under its TTL. Every active count must have one unique non-empty task ID. Missing, expired, incomplete, or mismatched observations stop claim. Claim APIs reject caller-supplied `deviceCapacity` and have no fixed-constant fallback.
@@ -216,6 +218,8 @@ An RPC transport failure is distinct from an explicit `emitted=false`. After the
 
 ## 6. Local/App startup sequence
 
+After registration, the executor sends a liveness heartbeat and reads its real capacity asynchronously. Once the read completes, it immediately publishes a heartbeat carrying that capacity for App-originated cloud project claims, without waiting for the next 30-second interval. A slow capacity read must not block liveness.
+
 ```mermaid
 sequenceDiagram
   participant APP as Wework Dispatcher
@@ -228,21 +232,31 @@ sequenceDiagram
   R-->>IPC: limit/active/active_task_ids/queued
   IPC->>SQL: inject trusted capacity + runtime_instance_id
   SQL->>SQL: check O < D, agent < R, scope free<br/>CAS queued → claimed
-  APP->>SQL: executions.start_requested
-  APP->>API: createRuntimeTask(codex-queue-{id})
-  alt Create response proves acceptance
-    API-->>APP: accepted
-    APP->>SQL: executions.runtime_start<br/>observed=accepted
-    R->>SQL: active-turn callback<br/>status/observed=running
-  else Outcome is ambiguous after Start
-    API--xAPP: lost response / exception
-    APP->>SQL: executions.dispatch_unknown
-    Note over SQL: keep claimed + stale + unknown
-  else Preflight fails before Start
+  APP->>API: createRuntimeTask(taskId, beforeDispatch)
+  API->>API: prepare workspace, model identity and execution payload
+  alt Preparation fails
+    API--xAPP: definite configuration error
     APP->>SQL: executions.dispatch_failed
-    Note over SQL: this is the only safe local dispatch failure
+    Note over SQL: no Start fence exists, safe to fail
+  else Preparation succeeds
+    API->>APP: await beforeDispatch()
+    APP->>SQL: executions.start_requested
+    SQL-->>APP: fence confirmed
+    APP-->>API: allow delivery
+    API->>R: runtime.tasks.create
+    alt Create response proves acceptance
+      API-->>APP: accepted
+      APP->>SQL: executions.runtime_start<br/>observed=accepted
+      R->>SQL: active-turn callback<br/>status/observed=running
+    else Outcome is ambiguous after Start
+      API--xAPP: lost response / exception
+      APP->>SQL: executions.dispatch_unknown
+      Note over SQL: keep claimed + stale + unknown
+    end
   end
 ```
+
+The adapter that sends the request invokes `beforeDispatch` after preparation; the Hybrid layer forwards the callback. Cloud projects executed locally follow the same sequence, persisting the fence and failure state in the backend. Cloud models must include the namespace and resource owner returned by the catalog. Missing identity is a pre-dispatch failure, not an unknown delivery outcome.
 
 App IPC no longer exposes dispatcher-callable `executions.complete` or `executions.fail`. Local Executor turn outcomes write terminal state.
 

@@ -5,9 +5,53 @@
 use super::tasks::{forked_task_link, mark_runtime_model_switch, runtime_model_selection_changed};
 use super::turns::{read_runtime_turn_queue, write_runtime_turn_queue};
 use super::*;
+use crate::runtime_work::codex_transcript_page::CodexTranscriptNavigationTurn;
+
+#[path = "local_history_tests.rs"]
+mod local_history_tests;
 
 #[path = "execution_timestamp_tests.rs"]
 mod execution_timestamp_tests;
+
+#[path = "task_lookup_tests.rs"]
+mod task_lookup_tests;
+
+/// Restores one environment variable when a test finishes.
+struct ScalarEnv {
+    key: &'static str,
+    previous: Option<String>,
+}
+
+impl ScalarEnv {
+    fn set(key: &'static str, value: &str) -> Self {
+        let previous = std::env::var(key).ok();
+        std::env::set_var(key, value);
+        Self { key, previous }
+    }
+
+    fn remove(key: &'static str) -> Self {
+        let previous = std::env::var(key).ok();
+        std::env::remove_var(key);
+        Self { key, previous }
+    }
+}
+
+impl Drop for ScalarEnv {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => std::env::set_var(self.key, value),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+#[path = "task_project_move_tests.rs"]
+mod task_project_move_tests;
+
+#[path = "message_presentation_tests.rs"]
+mod message_presentation_tests;
+
+#[path = "project_preparation_tests.rs"]
+mod project_preparation_tests;
 
 #[test]
 fn codex_runtime_proxy_defaults_to_initialized_without_proxy() {
@@ -15,6 +59,57 @@ fn codex_runtime_proxy_defaults_to_initialized_without_proxy() {
 
     assert!(config.initialized);
     assert_eq!(config.proxy_url, None);
+}
+
+#[test]
+fn runtime_proxy_configuration_precedes_persisted_turn_recovery() {
+    assert!(!should_resume_persisted_turns_before_rpc(
+        "runtime.codex.runtime_config.update"
+    ));
+    assert!(should_resume_persisted_turns_before_rpc(
+        "runtime.codex.ensure_started"
+    ));
+    assert!(should_resume_persisted_turns_before_rpc(
+        "runtime.codex.models.list"
+    ));
+}
+
+#[test]
+fn runtime_proxy_configuration_releases_deferred_startup_recovery() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (event_tx, _) = broadcast::channel(1);
+            let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+                "device-1",
+                "/bin/false",
+                event_tx,
+            );
+            assert!(handler.startup_recovery_deferred.load(Ordering::Acquire));
+
+            handler
+                .dispatch(
+                    "runtime.codex.runtime_config.update",
+                    json!({"proxyUrl": "http://127.0.0.1:7890"}),
+                )
+                .await
+                .expect("runtime proxy configuration should succeed before recovery");
+
+            let config = handler.codex_runtime_proxy_config.lock().await;
+            assert!(config.initialized);
+            assert_eq!(config.proxy_url.as_deref(), Some("http://127.0.0.1:7890"));
+            drop(config);
+            assert!(
+                handler.worktree_reconciliation_state.lock().await.completed,
+                "successful runtime proxy configuration should release deferred recovery"
+            );
+            assert!(!handler.startup_recovery_deferred.load(Ordering::Acquire));
+        });
 }
 
 #[test]
@@ -39,14 +134,11 @@ fn running_task_count_uses_process_local_execution_state() {
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     let (first_cancel, _first_cancel_rx) = oneshot::channel();
     let (_first_stopped, first_stopped_rx) = oneshot::channel();
-    let first_execution = handler
-        .start_local_task_execution("task-1".to_owned(), None, first_cancel, first_stopped_rx)
-        .expect("first local execution should start");
+    let first_execution =
+        handler.start_local_task_execution("task-1".to_owned(), first_cancel, first_stopped_rx);
     let (second_cancel, _second_cancel_rx) = oneshot::channel();
     let (_second_stopped, second_stopped_rx) = oneshot::channel();
-    handler
-        .start_local_task_execution("task-2".to_owned(), None, second_cancel, second_stopped_rx)
-        .expect("second local execution should start");
+    handler.start_local_task_execution("task-2".to_owned(), second_cancel, second_stopped_rx);
 
     assert_eq!(handler.running_task_count()["runningCount"], 2);
     assert!(handler.finish_local_task_execution("task-1", first_execution));
@@ -68,6 +160,7 @@ async fn runtime_capacity_rpc_reports_scheduler_truth() {
             local_task_id: "queued-1".to_owned(),
             runtime: "codex".to_owned(),
             request: ExecutionRequest::default(),
+            send_payload: None,
             direct_thread_id: None,
             fork_thread_id: None,
             fork_thread_path: None,
@@ -91,6 +184,60 @@ async fn runtime_capacity_rpc_reports_scheduler_truth() {
         .filter_map(Value::as_str)
         .collect::<HashSet<_>>();
     assert_eq!(active_task_ids, HashSet::from(["active-1", "active-2"]));
+}
+
+#[tokio::test]
+async fn create_task_persists_collaboration_member_runtime_profiles() {
+    let (handler, root) = isolated_runtime_work_handler("collaboration-member-profiles");
+    {
+        let mut scheduler = handler
+            .turn_scheduler
+            .lock()
+            .expect("runtime turn scheduler lock should not be poisoned");
+        scheduler.max_concurrent_tasks = 1;
+        scheduler.active_tasks = 1;
+    }
+    let profiles = json!([{
+        "memberIds": ["agent-2"],
+        "runtimePayload": {
+            "taskId": "member-template",
+            "runtime": "codex"
+        }
+    }]);
+    let request = ExecutionRequest {
+        task_id: "manager-task-1".to_owned(),
+        subtask_id: "manager-task-1-initial".to_owned(),
+        prompt: Value::String("Manage the Issue".to_owned()),
+        project_workspace_path: Some("/tmp/project".to_owned()),
+        ..ExecutionRequest::default()
+    };
+
+    let response = handler
+        .create_task(json!({
+            "schemaVersion": 1,
+            "taskId": "manager-task-1",
+            "runtime": "codex",
+            "title": "Issue manager",
+            "workspacePath": "/tmp/project",
+            "executionRequest": request,
+            "runtimeHandle": {
+                "collaborationManagerContext": "Issue context",
+                "collaborationDispatchTaskId": "dispatch-task-1",
+                "collaborationMemberRuntimeProfiles": profiles,
+            }
+        }))
+        .await
+        .expect("manager task should be accepted");
+
+    assert_eq!(response["accepted"], true);
+    assert_eq!(
+        handler
+            .local_task_link("manager-task-1")
+            .expect("manager task should be persisted")
+            .runtime_handle["collaborationMemberRuntimeProfiles"],
+        profiles
+    );
+    let _ = fs::remove_dir_all(root);
 }
 
 #[tokio::test]
@@ -134,6 +281,7 @@ fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
         local_task_id: "task-1".to_owned(),
         runtime: "codex".to_owned(),
         request: ExecutionRequest::default(),
+        send_payload: None,
         direct_thread_id: None,
         fork_thread_id: None,
         fork_thread_path: None,
@@ -167,6 +315,7 @@ async fn archive_stop_waits_for_worktree_preparation_ack() {
         local_task_id: "task-1".to_owned(),
         runtime: "codex".to_owned(),
         request: ExecutionRequest::default(),
+        send_payload: None,
         direct_thread_id: None,
         fork_thread_id: None,
         fork_thread_path: None,
@@ -204,11 +353,11 @@ async fn cancelled_deferred_worktree_is_removed_before_runtime_start() {
     let root =
         temp_runtime_work_index_path("cancelled-worktree-cleanup").with_extension("directory");
     let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
+    let managed_root = root.join("workspace").join("worktrees");
     initialize_test_repository(&source);
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
-    handler.worktrees = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.worktrees = WorktreeManager::new(root.join("runtime-work").join("worktrees.json"));
     handler
         .worktrees
         .update_settings(WorktreeSettingsPatch {
@@ -233,6 +382,7 @@ async fn cancelled_deferred_worktree_is_removed_before_runtime_start() {
         local_task_id: "task-1".to_owned(),
         runtime: "codex".to_owned(),
         request,
+        send_payload: None,
         direct_thread_id: None,
         fork_thread_id: None,
         fork_thread_path: None,
@@ -278,7 +428,7 @@ async fn cancelled_deferred_worktree_is_removed_before_runtime_start() {
 async fn archive_waits_for_runtime_stopped_ack_before_marking_task_archived() {
     let root = temp_runtime_work_index_path("archive-stopped-ack").with_extension("directory");
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     handler.upsert_local_task(RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         "/tmp/project".to_owned(),
@@ -286,9 +436,7 @@ async fn archive_waits_for_runtime_stopped_ack_before_marking_task_archived() {
     ));
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let (stopped_tx, stopped_rx) = oneshot::channel();
-    handler
-        .start_local_task_execution("task-1".to_owned(), None, cancel_tx, stopped_rx)
-        .expect("local execution should start");
+    handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
 
     let archive = {
         let handler = handler.clone();
@@ -328,11 +476,11 @@ async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
     let root =
         temp_runtime_work_index_path("archive-stop-timeout-retry").with_extension("directory");
     let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
+    let managed_root = root.join("workspace").join("worktrees");
     initialize_test_repository(&source);
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
-    handler.worktrees = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.worktrees = WorktreeManager::new(root.join("runtime-work").join("worktrees.json"));
     handler
         .worktrees
         .update_settings(WorktreeSettingsPatch {
@@ -354,9 +502,8 @@ async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
     handler.upsert_local_task(link);
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let (stopped_tx, stopped_rx) = oneshot::channel();
-    let execution_id = handler
-        .start_local_task_execution("task-1".to_owned(), None, cancel_tx, stopped_rx)
-        .expect("local execution should start");
+    let execution_id =
+        handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
 
     assert!(
         !handler
@@ -374,16 +521,6 @@ async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
         handler.finish_local_task_execution("task-1", execution_id),
         "a terminal runtime result must settle the execution when stop acknowledgement is lost"
     );
-    let active_state = serde_json::from_slice::<Value>(
-        &fs::read(root.join("runtime-work/worktrees.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        active_state["records"][normalize_workspace_path(&worktree.path)]["executionLease"],
-        Value::Null,
-        "terminal completion must clear durable execution evidence"
-    );
-
     let retry = {
         let handler = handler.clone();
         tokio::spawn(async move {
@@ -405,20 +542,10 @@ async fn terminal_completion_after_stop_timeout_unblocks_archive_retry() {
     assert_eq!(response["accepted"], true);
     assert_eq!(handler.store.get_task("task-1").unwrap().status, "archived");
     assert!(!handler.is_active_local_task("task-1"));
-    let archived_worktree = handler
+    handler
         .worktrees
         .delete(Path::new(&worktree.path), true)
         .expect("snapshot-preserving cleanup should succeed");
-    assert!(archived_worktree.execution_lease.is_none());
-    let restarted = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
-    assert!(
-        restarted
-            .reconcile()
-            .expect("restart reconciliation should succeed")
-            .iter()
-            .all(|outcome| !outcome.interrupted_execution),
-        "a stopped and archived task must not retain interrupted execution evidence"
-    );
     let _ = fs::remove_dir_all(root);
 }
 
@@ -427,9 +554,7 @@ async fn closed_stopped_channel_does_not_count_as_a_stop_acknowledgement() {
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let (stopped_tx, stopped_rx) = oneshot::channel();
-    handler
-        .start_local_task_execution("task-1".to_owned(), None, cancel_tx, stopped_rx)
-        .expect("local execution should start");
+    handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
     drop(stopped_tx);
 
     assert!(
@@ -458,9 +583,7 @@ async fn cancel_timeout_force_settles_task_and_returns_success() {
     ));
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let (stopped_tx, stopped_rx) = oneshot::channel();
-    handler
-        .start_local_task_execution("task-1".to_owned(), None, cancel_tx, stopped_rx)
-        .expect("local execution should start");
+    handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
 
     let response = handler
         .cancel_task_with_timeout(
@@ -507,11 +630,11 @@ async fn runtime_terminal_cancellation_settles_execution_after_stop_request_time
     let root =
         temp_runtime_work_index_path("stopped-turn-final-consistency").with_extension("directory");
     let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
+    let managed_root = root.join("workspace").join("worktrees");
     initialize_test_repository(&source);
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
-    handler.worktrees = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.worktrees = WorktreeManager::new(root.join("runtime-work").join("worktrees.json"));
     handler
         .worktrees
         .update_settings(WorktreeSettingsPatch {
@@ -530,14 +653,8 @@ async fn runtime_terminal_cancellation_settles_execution_after_stop_request_time
     ));
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let (stopped_tx, stopped_rx) = oneshot::channel();
-    let execution_id = handler
-        .start_local_task_execution(
-            "task-1".to_owned(),
-            Some(&worktree.path),
-            cancel_tx,
-            stopped_rx,
-        )
-        .expect("local execution should start");
+    let execution_id =
+        handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
     let _stopped_sender = stopped_tx;
 
     assert!(
@@ -565,15 +682,6 @@ async fn runtime_terminal_cancellation_settles_execution_after_stop_request_time
     assert_eq!(task.status, "cancelled");
     assert!(!task.running);
     assert!(task.completed_at.is_some());
-    let restarted = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
-    assert!(
-        restarted
-            .reconcile()
-            .expect("restart reconciliation should succeed")
-            .iter()
-            .all(|outcome| !outcome.interrupted_execution),
-        "the runtime terminal result must clear durable execution evidence"
-    );
     let _ = fs::remove_dir_all(root);
 }
 
@@ -582,11 +690,11 @@ async fn unarchive_restores_managed_worktree_before_reactivating_task() {
     let root =
         temp_runtime_work_index_path("unarchive-worktree-restore").with_extension("directory");
     let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
+    let managed_root = root.join("workspace").join("worktrees");
     initialize_test_repository(&source);
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
-    handler.worktrees = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.worktrees = WorktreeManager::new(root.join("runtime-work").join("worktrees.json"));
     handler
         .worktrees
         .update_settings(WorktreeSettingsPatch {
@@ -635,11 +743,11 @@ async fn unarchive_restore_failure_is_an_action_failure_and_keeps_task_archived(
     let root =
         temp_runtime_work_index_path("unarchive-worktree-failure").with_extension("directory");
     let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
-    let worktree_state_path = root.join("runtime-work/worktrees.json");
+    let managed_root = root.join("workspace").join("worktrees");
+    let worktree_state_path = root.join("runtime-work").join("worktrees.json");
     initialize_test_repository(&source);
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     handler.worktrees = WorktreeManager::new(worktree_state_path.clone());
     handler
         .worktrees
@@ -755,11 +863,11 @@ fn worktree_restore_helper_keeps_the_async_runtime_responsive() {
 async fn automatic_prune_removes_old_archived_worktree_and_preserves_snapshot() {
     let root = temp_runtime_work_index_path("automatic-worktree-prune").with_extension("directory");
     let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
+    let managed_root = root.join("workspace").join("worktrees");
     initialize_test_repository(&source);
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
-    handler.worktrees = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
+    handler.worktrees = WorktreeManager::new(root.join("runtime-work").join("worktrees.json"));
     handler
         .worktrees
         .update_settings(WorktreeSettingsPatch {
@@ -807,11 +915,11 @@ async fn restart_reconciliation_fails_interrupted_task_without_starting_runtime(
     let root =
         temp_runtime_work_index_path("restart-worktree-reconciliation").with_extension("directory");
     let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
-    let state_path = root.join("runtime-work/worktrees.json");
+    let managed_root = root.join("workspace").join("worktrees");
+    let state_path = root.join("runtime-work").join("worktrees.json");
     initialize_test_repository(&source);
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work").join("index.json"));
     handler.worktrees = WorktreeManager::new(state_path.clone());
     handler
         .worktrees
@@ -828,7 +936,7 @@ async fn restart_reconciliation_fails_interrupted_task_without_starting_runtime(
     state["records"]
         .as_object_mut()
         .unwrap()
-        .get_mut(&record.path)
+        .get_mut(&record.path.replace('\\', "/"))
         .expect("prepared record should be persisted")["state"] = json!("preparing");
     fs::write(&state_path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
     let mut link =
@@ -867,208 +975,15 @@ async fn restart_reconciliation_fails_interrupted_task_without_starting_runtime(
 }
 
 #[tokio::test]
-async fn restart_reconciliation_fails_only_explicitly_interrupted_execution() {
-    let root = temp_runtime_work_index_path("restart-active-execution").with_extension("directory");
-    let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
-    let index_path = root.join("runtime-work/index.json");
-    let state_path = root.join("runtime-work/worktrees.json");
-    initialize_test_repository(&source);
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(index_path.clone());
-    handler.worktrees = WorktreeManager::new(state_path.clone());
-    handler
-        .worktrees
-        .update_settings(WorktreeSettingsPatch {
-            worktree_root: Some(managed_root.display().to_string()),
-            ..WorktreeSettingsPatch::default()
-        })
-        .unwrap();
-    let record = handler
-        .worktrees
-        .prepare(&source, "task-source", None, false)
-        .unwrap();
-    let mut source_link = RuntimeTaskLink::new_pending(
-        "task-source".to_owned(),
-        record.path.clone(),
-        "Source Worktree".to_owned(),
-    );
-    source_link.updated_at = 1_780_000_000_000;
-    handler.upsert_local_task(source_link);
-    let mut fork_link = RuntimeTaskLink::new_pending(
-        "task-fork".to_owned(),
-        record.path.clone(),
-        "Forked Worktree".to_owned(),
-    );
-    fork_link.updated_at = 1_780_000_000_000;
-    handler.upsert_local_task(fork_link);
-    handler
-        .worktrees
-        .begin_execution(Path::new(&record.path), "task-fork", 7)
-        .expect("a forked task should be able to execute in its source worktree");
-    assert!(
-        handler
-            .worktrees
-            .begin_execution(Path::new(&record.path), "task-source", 8)
-            .unwrap_err()
-            .contains("already executing task task-fork"),
-        "a second task must not execute concurrently in the shared worktree"
-    );
-
-    handler.store = RuntimeWorkStore::new(index_path);
-    handler.worktrees = WorktreeManager::new(state_path.clone());
-    assert!(handler.reconcile_worktrees_once().await);
-
-    let task = handler
-        .store
-        .get_task("task-fork")
-        .expect("interrupted fork task should remain diagnosable");
-    assert_eq!(task.status, "failed");
-    assert!(!task.running);
-    assert!(task.runtime_handle["lastError"]
-        .as_str()
-        .unwrap()
-        .contains("was executing"));
-    assert_eq!(
-        handler.store.get_task("task-source").unwrap().status,
-        "active",
-        "restart reconciliation must not fail the worktree creator when its fork was executing"
-    );
-    let state = serde_json::from_slice::<Value>(&fs::read(state_path).unwrap()).unwrap();
-    assert_eq!(
-        state["records"][normalize_workspace_path(&record.path)]["executionLease"],
-        Value::Null
-    );
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn active_execution_evidence_survives_listing_and_clears_on_finish() {
-    let root = temp_runtime_work_index_path("active-execution-lease").with_extension("directory");
-    let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
-    let state_path = root.join("runtime-work/worktrees.json");
-    initialize_test_repository(&source);
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
-    handler.worktrees = WorktreeManager::new(state_path.clone());
-    handler
-        .worktrees
-        .update_settings(WorktreeSettingsPatch {
-            worktree_root: Some(managed_root.display().to_string()),
-            ..WorktreeSettingsPatch::default()
-        })
-        .unwrap();
-    let record = handler
-        .worktrees
-        .prepare(&source, "task-executing", None, false)
-        .unwrap();
-    let (cancel, _cancelled) = oneshot::channel();
-    let (_stopped, stopped) = oneshot::channel();
-    let execution_id = handler
-        .start_local_task_execution(
-            "task-executing".to_owned(),
-            Some(&record.path),
-            cancel,
-            stopped,
-        )
-        .expect("execution should start");
-
-    let reconciled = handler
-        .worktrees
-        .reconcile()
-        .expect("listing should succeed");
-    assert!(
-        reconciled.is_empty(),
-        "startup reconciliation must not consume this process's live lease"
-    );
-    let active_state = serde_json::from_slice::<Value>(&fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(
-        active_state["records"][normalize_workspace_path(&record.path)]["executionLease"]
-            ["executionId"],
-        execution_id
-    );
-
-    assert!(handler.finish_local_task_execution("task-executing", execution_id));
-    let finished_state = serde_json::from_slice::<Value>(&fs::read(state_path).unwrap()).unwrap();
-    assert_eq!(
-        finished_state["records"][normalize_workspace_path(&record.path)]["executionLease"],
-        Value::Null
-    );
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn execution_finish_is_idempotent_after_reconciliation_clears_lease() {
-    let root = temp_runtime_work_index_path("active-execution-idempotent-finish")
-        .with_extension("directory");
-    let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
-    let state_path = root.join("runtime-work/worktrees.json");
-    initialize_test_repository(&source);
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
-    handler.worktrees = WorktreeManager::new(state_path);
-    handler
-        .worktrees
-        .update_settings(WorktreeSettingsPatch {
-            worktree_root: Some(managed_root.display().to_string()),
-            ..WorktreeSettingsPatch::default()
-        })
-        .unwrap();
-    let record = handler
-        .worktrees
-        .prepare(&source, "task-executing", None, false)
-        .unwrap();
-    handler.upsert_local_task(RuntimeTaskLink::new_pending(
-        "task-executing".to_owned(),
-        record.path.clone(),
-        "Task".to_owned(),
-    ));
-    let (cancel, _cancelled) = oneshot::channel();
-    let (_stopped, stopped) = oneshot::channel();
-    let execution_id = handler
-        .start_local_task_execution(
-            "task-executing".to_owned(),
-            Some(&record.path),
-            cancel,
-            stopped,
-        )
-        .expect("execution should start");
-
-    assert!(handler
-        .worktrees
-        .finish_execution(Path::new(&record.path), "task-executing", execution_id)
-        .expect("simulated reconciliation should clear the lease"));
-    assert!(
-        handler.finish_local_task(
-            "task-executing",
-            execution_id,
-            Some("thread-1".to_owned()),
-            "done",
-        ),
-        "terminal completion should treat an already-cleared lease as settled"
-    );
-
-    let task = handler
-        .local_task_link("task-executing")
-        .expect("task should remain stored");
-    assert_eq!(task.status, "done");
-    assert!(!task.running);
-    assert!(!handler.is_active_local_task("task-executing"));
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn restart_reconciliation_leaves_history_without_execution_evidence_unchanged() {
+async fn restart_reconciliation_leaves_active_history_unchanged() {
     let root = temp_runtime_work_index_path("restart-active-worktree").with_extension("directory");
     let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
+    let managed_root = root.join("workspace").join("worktrees");
     initialize_test_repository(&source);
-    let index_path = root.join("runtime-work/index.json");
+    let index_path = root.join("runtime-work").join("index.json");
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(index_path.clone());
-    handler.worktrees = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
+    handler.worktrees = WorktreeManager::new(root.join("runtime-work").join("worktrees.json"));
     handler
         .worktrees
         .update_settings(WorktreeSettingsPatch {
@@ -1111,13 +1026,13 @@ async fn restart_reconciliation_leaves_history_without_execution_evidence_unchan
 async fn restart_reconciliation_leaves_queued_worktree_idle_without_failure() {
     let root = temp_runtime_work_index_path("restart-queued-worktree").with_extension("directory");
     let source = root.join("source");
-    let managed_root = root.join("workspace/worktrees");
-    let index_path = root.join("runtime-work/index.json");
-    let queue_path = root.join("runtime-work/turn-queue.json");
+    let managed_root = root.join("workspace").join("worktrees");
+    let index_path = root.join("runtime-work").join("index.json");
+    let queue_path = root.join("runtime-work").join("turn-queue.json");
     initialize_test_repository(&source);
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(index_path.clone());
-    handler.worktrees = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
+    handler.worktrees = WorktreeManager::new(root.join("runtime-work").join("worktrees.json"));
     handler.turn_queue_path = Arc::new(queue_path.clone());
     handler
         .worktrees
@@ -1155,6 +1070,7 @@ async fn restart_reconciliation_leaves_queued_worktree_idle_without_failure() {
         local_task_id: "task-queued".to_owned(),
         runtime: "codex".to_owned(),
         request,
+        send_payload: None,
         direct_thread_id: None,
         fork_thread_id: None,
         fork_thread_path: None,
@@ -1219,9 +1135,7 @@ async fn failed_worktree_reconciliation_remains_retryable() {
 fn start_test_execution(handler: &RuntimeWorkRpcHandler, local_task_id: &str) -> u64 {
     let (cancel, _cancelled) = oneshot::channel();
     let (_stopped, stopped) = oneshot::channel();
-    handler
-        .start_local_task_execution(local_task_id.to_owned(), None, cancel, stopped)
-        .expect("test execution should start")
+    handler.start_local_task_execution(local_task_id.to_owned(), cancel, stopped)
 }
 
 fn isolated_runtime_work_handler(label: &str) -> (RuntimeWorkRpcHandler, PathBuf) {
@@ -1239,6 +1153,9 @@ fn isolated_runtime_work_handler(label: &str) -> (RuntimeWorkRpcHandler, PathBuf
         .clear();
     (handler, root)
 }
+
+#[path = "background_terminal_tests.rs"]
+mod background_terminal_tests;
 
 #[test]
 fn applies_backend_connection_from_the_shared_snapshot() {
@@ -1308,6 +1225,49 @@ fn skips_backend_connection_without_a_configured_connection() {
 }
 
 #[test]
+fn rewrites_loopback_gateway_from_the_payload_backend_url() {
+    let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    let mut request = ExecutionRequest {
+        backend_url: Some("http://backend.example.com:8000".to_owned()),
+        ..ExecutionRequest::default()
+    };
+    request.model_config = json!({
+        "base_url": "http://localhost:8000/api/runtime-work/llm-responses-proxy",
+    });
+
+    handler.apply_backend_connection(&mut request);
+
+    assert_eq!(
+        request.model_config["base_url"],
+        json!("http://backend.example.com:8000/api/runtime-work/llm-responses-proxy")
+    );
+}
+
+#[test]
+fn rewrites_loopback_gateway_when_no_connection_snapshot_exists() {
+    let _lock = crate::test_env::lock();
+    let _backend = ScalarEnv::remove("WEGENT_BACKEND_URL");
+    let _mode = ScalarEnv::set("EXECUTOR_MODE", "local");
+    let snapshot: Arc<Mutex<Option<ConnectionConfig>>> = Arc::new(Mutex::new(None));
+    let handler =
+        RuntimeWorkRpcHandler::new("device-1", "/bin/false").with_backend_connection(snapshot);
+    let mut request = ExecutionRequest {
+        backend_url: Some("http://backend.example.com:8000".to_owned()),
+        ..ExecutionRequest::default()
+    };
+    request.model_config = json!({
+        "baseUrl": "http://127.0.0.1:8000/api/runtime-work/llm-responses-proxy"
+    });
+
+    handler.apply_backend_connection(&mut request);
+
+    assert_eq!(
+        request.model_config["baseUrl"],
+        json!("http://backend.example.com:8000/api/runtime-work/llm-responses-proxy")
+    );
+}
+
+#[test]
 fn codex_cached_transcripts_never_expose_offset_pagination() {
     let pagination = transcript_pagination(
         "codex",
@@ -1323,6 +1283,39 @@ fn codex_cached_transcripts_never_expose_offset_pagination() {
             after_cursor: None
         }
     ));
+}
+
+#[tokio::test]
+async fn running_codex_older_page_bypasses_live_cache() {
+    let (handler, root) = isolated_runtime_work_handler("running-older-page");
+    let mut link = RuntimeTaskLink::new_pending(
+        "task-1".to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    );
+    link.thread_id = Some("thread-1".to_owned());
+    set_transcript_snapshot_messages(
+        &mut link.runtime_handle,
+        "thread-1",
+        vec![json!({
+            "id": "latest", "role": "assistant", "content": "Cached output"
+        })],
+        Some("native-before".to_owned()),
+        None,
+    );
+    handler.upsert_local_task(link);
+    start_test_execution(&handler, "task-1");
+    let result = handler.handle_runtime_rpc(json!({
+        "method": "runtime.tasks.transcript",
+        "payload": {"taskId": "task-1", "workspacePath": "/tmp/project", "beforeCursor": "native-before"}
+    })).await;
+    // /bin/false cannot provide older records: returning cached latest records
+    // would incorrectly hide this provider read failure.
+    assert!(
+        result.is_err(),
+        "older pages must be read from native history"
+    );
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1541,6 +1534,115 @@ fn active_codex_items_replace_stale_paginated_items() {
 }
 
 #[test]
+fn live_codex_items_do_not_mark_partial_history_complete() {
+    let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-1",
+        &json!({
+            "method": "item/completed",
+            "params": {"turnId": "turn-1", "item": {
+                "id": "latest", "type": "agentMessage", "text": "Latest output"
+            }}
+        }),
+    );
+    for view in ["summary", "notLoaded", "full"] {
+        let mut thread = json!({"turns": [{
+            "id": "turn-1", "itemsView": view, "items": []
+        }]});
+        handler.merge_active_codex_transcript("task-1", &mut thread);
+        assert_eq!(thread["turns"][0]["itemsView"], view);
+        assert_eq!(thread["turns"][0]["items"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn active_codex_plan_deltas_restore_complete_streaming_content() {
+    let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-1",
+        &json!({
+            "method": "item/plan/delta",
+            "params": {
+                "threadId": "thread-1",
+                "turnId": "turn-1",
+                "itemId": "plan-1",
+                "delta": "# Plan\n"
+            }
+        }),
+    );
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-1",
+        &json!({
+            "method": "item/plan/delta",
+            "params": {
+                "threadId": "thread-1",
+                "turnId": "turn-1",
+                "itemId": "plan-1",
+                "delta": "\n- Inspect the repo."
+            }
+        }),
+    );
+
+    let messages = handler.active_codex_transcript_messages("task-1");
+
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["status"], "streaming");
+    assert_eq!(messages[0]["blocks"][0]["id"], "plan-plan-1");
+    assert_eq!(messages[0]["blocks"][0]["type"], "plan");
+    assert_eq!(
+        messages[0]["blocks"][0]["content"],
+        "# Plan\n\n- Inspect the repo."
+    );
+    assert_eq!(messages[0]["blocks"][0]["status"], "streaming");
+}
+
+#[test]
+fn completed_codex_plan_replaces_active_delta_snapshot() {
+    let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-1",
+        &json!({
+            "method": "item/plan/delta",
+            "params": {
+                "itemId": "plan-1",
+                "delta": "# Plan\n"
+            }
+        }),
+    );
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-1",
+        &json!({
+            "method": "item/completed",
+            "params": {
+                "item": {
+                    "id": "plan-1",
+                    "type": "plan",
+                    "text": "# Plan\n\n- Inspect the repo."
+                }
+            }
+        }),
+    );
+
+    let messages = handler.active_codex_transcript_messages("task-1");
+
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["blocks"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        messages[0]["blocks"][0]["content"],
+        "# Plan\n\n- Inspect the repo."
+    );
+    assert_eq!(messages[0]["blocks"][0]["status"], "done");
+}
+
+#[test]
 fn late_codex_items_do_not_recreate_cleared_active_transcript() {
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
@@ -1625,6 +1727,8 @@ async fn running_codex_transcript_uses_live_cache_without_provider_read() {
                 "createdAt": 1_779_999_999_500_i64,
             }),
         ],
+        Some("native-before".to_owned()),
+        None,
     );
     set_runtime_handle_messages(
         &mut link.runtime_handle,
@@ -1672,6 +1776,32 @@ async fn running_codex_transcript_uses_live_cache_without_provider_read() {
             }
         }),
     );
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-live",
+        &json!({
+            "method": "item/plan/delta",
+            "params": {
+                "threadId": "thread-1",
+                "turnId": "turn-live",
+                "itemId": "plan-live",
+                "delta": "# Quicksort plan\n"
+            }
+        }),
+    );
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-live",
+        &json!({
+            "method": "item/plan/delta",
+            "params": {
+                "threadId": "thread-1",
+                "turnId": "turn-live",
+                "itemId": "plan-live",
+                "delta": "\n- Partition the input."
+            }
+        }),
+    );
 
     let transcript = handler
         .handle_runtime_rpc(json!({
@@ -1685,6 +1815,8 @@ async fn running_codex_transcript_uses_live_cache_without_provider_read() {
         .expect("running transcript should use the live cache");
 
     assert_eq!(transcript["running"], true);
+    assert_eq!(transcript["hasMoreBefore"], true);
+    assert_eq!(transcript["beforeCursor"], "native-before");
     assert_eq!(transcript["messages"].as_array().unwrap().len(), 5);
     assert_eq!(transcript["messages"][0]["content"], "Explain the approach");
     assert_eq!(
@@ -1700,6 +1832,19 @@ async fn running_codex_transcript_uses_live_cache_without_provider_read() {
         transcript["messages"][4]["blocks"][0]["content"],
         "Writing quicksort"
     );
+    let plan = transcript["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["blocks"].as_array().into_iter().flatten())
+        .find(|block| block["id"] == "plan-plan-live")
+        .expect("running transcript should include the active plan");
+    assert_eq!(plan["type"], "plan");
+    assert_eq!(
+        plan["content"],
+        "# Quicksort plan\n\n- Partition the input."
+    );
+    assert_eq!(plan["status"], "streaming");
     let _ = fs::remove_dir_all(root);
 }
 
@@ -1712,6 +1857,8 @@ async fn running_codex_transcript_deduplicates_cached_and_live_user_aliases() {
         "Task".to_owned(),
     );
     link.thread_id = Some("thread-1".to_owned());
+    // Native history was loaded before the subsequent notification-only updates.
+    set_transcript_snapshot_messages(&mut link.runtime_handle, "thread-1", Vec::new(), None, None);
     set_runtime_handle_messages(
         &mut link.runtime_handle,
         vec![json!({
@@ -1792,6 +1939,8 @@ async fn running_codex_transcript_binds_same_second_presentations_to_provider_tu
         "Task".to_owned(),
     );
     link.thread_id = Some("thread-1".to_owned());
+    // Native history was loaded before the subsequent notification-only updates.
+    set_transcript_snapshot_messages(&mut link.runtime_handle, "thread-1", Vec::new(), None, None);
     for (index, content) in [
         "First instruction",
         "Second instruction",
@@ -1913,6 +2062,8 @@ async fn completed_codex_turn_is_cached_before_automatic_continuation_finishes()
         "Task".to_owned(),
     );
     link.thread_id = Some("thread-1".to_owned());
+    // Native history was loaded before the subsequent notification-only updates.
+    set_transcript_snapshot_messages(&mut link.runtime_handle, "thread-1", Vec::new(), None, None);
     set_runtime_handle_messages(
         &mut link.runtime_handle,
         vec![json!({
@@ -2007,6 +2158,8 @@ fn recording_a_new_provider_thread_clears_completed_transcript_cache() {
         &mut link.runtime_handle,
         "thread-1",
         vec![json!({"id": "snapshot-message-1", "role": "assistant"})],
+        Some("native-before".to_owned()),
+        None,
     );
     handler.upsert_local_task(link);
 
@@ -2083,6 +2236,18 @@ fn forked_task_inherits_project_routing_metadata() {
     );
     source.runtime_project_key = Some("project-1".to_owned());
     source.runtime_workspace_roots = vec!["/tmp/project".to_owned(), "/tmp/project/api".to_owned()];
+    source.runtime_handle = json!({
+        "executionRequest": {
+            "model_config": {
+                "model": "openai",
+                "model_id": "gpt-5.6-sol",
+            },
+        },
+        "modelSelection": {
+            "modelName": "gpt-5.6-sol",
+            "modelType": "codex-official",
+        },
+    });
 
     let forked = forked_task_link(
         &source,
@@ -2099,6 +2264,14 @@ fn forked_task_inherits_project_routing_metadata() {
     );
     assert_eq!(forked.workspace_path, source.workspace_path);
     assert_eq!(forked.runtime, source.runtime);
+    assert_eq!(
+        forked.runtime_handle["executionRequest"],
+        source.runtime_handle["executionRequest"]
+    );
+    assert_eq!(
+        forked.runtime_handle["modelSelection"],
+        source.runtime_handle["modelSelection"]
+    );
 }
 
 #[test]
@@ -2161,6 +2334,9 @@ fn turn_result_persists_observed_goal_status_before_settling_task() {
             response_value_origin: crate::agents::CodexResponseValueOrigin::Final,
             goal_status: Some("complete".to_owned()),
             goal_status_observed: true,
+            started_at_ms: None,
+            completed_at_ms: None,
+            duration_ms: None,
         }),
     );
 
@@ -2262,6 +2438,9 @@ fn stale_terminal_result_cannot_emit_or_finish_replacement_execution() {
             response_value_origin: crate::agents::CodexResponseValueOrigin::Final,
             goal_status: None,
             goal_status_observed: false,
+            started_at_ms: None,
+            completed_at_ms: None,
+            duration_ms: None,
         }),
     );
 
@@ -2397,37 +2576,44 @@ fn finishing_execution_removes_its_codex_turn_context() {
     assert!(handler.active_codex_turn("task-1").is_none());
 }
 
-#[tokio::test]
-async fn side_source_waits_for_the_running_source_turn_before_forking() {
-    let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    let mut source = RuntimeTaskLink::new_pending(
-        "source-task".to_owned(),
-        "/tmp/project".to_owned(),
-        "Source task".to_owned(),
-    );
-    source.thread_id = Some("source-thread".to_owned());
-    handler.upsert_local_task(source);
-    let execution_id = start_test_execution(&handler, "source-task");
-    let waiting_handler = handler.clone();
-    let wait = tokio::spawn(async move {
-        waiting_handler
-            .wait_for_running_side_source_turn("source-thread")
-            .await;
-    });
+#[test]
+fn side_source_waits_for_the_running_source_turn_before_forking() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _executor_home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _workbench_home = ScalarEnv::set("WEGENT_WORKBENCH_HOME", root.path().to_str().unwrap());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+            // Keep the source index private even when other handlers use default storage.
+            handler.store = RuntimeWorkStore::new(root.path().join("source").join("index.json"));
+            let mut source = RuntimeTaskLink::new_pending(
+                "source-task".to_owned(),
+                root.path().join("project").to_string_lossy().into_owned(),
+                "Source task".to_owned(),
+            );
+            source.thread_id = Some("source-thread".to_owned());
+            handler.upsert_local_task(source);
+            let execution_id = start_test_execution(&handler, "source-task");
+            let wait = handler.wait_for_running_side_source_turn("source-thread");
+            tokio::pin!(wait);
 
-    tokio::task::yield_now().await;
-    assert!(!wait.is_finished());
-    handler.record_active_codex_turn(
-        "source-task",
-        execution_id,
-        "source-thread".to_owned(),
-        "source-turn".to_owned(),
-    );
+            // Poll the wait itself so the assertion cannot pass before it starts.
+            assert!(futures_util::poll!(wait.as_mut()).is_pending());
+            handler.record_active_codex_turn(
+                "source-task",
+                execution_id,
+                "source-thread".to_owned(),
+                "source-turn".to_owned(),
+            );
 
-    tokio::time::timeout(Duration::from_secs(1), wait)
-        .await
-        .expect("side source readiness should unblock after turn/start")
-        .expect("side source readiness task should not panic");
+            tokio::time::timeout(Duration::from_secs(1), wait)
+                .await
+                .expect("side source readiness should unblock after turn/start");
+        });
 }
 
 #[test]
@@ -2991,6 +3177,9 @@ fn completed_responses_use_the_active_codex_turn_id() {
                 response_value_origin: value_origin,
                 goal_status: None,
                 goal_status_observed: false,
+                started_at_ms: Some(1_780_000_000_000),
+                completed_at_ms: Some(1_780_000_018_250),
+                duration_ms: Some(18_250),
             }),
         );
 
@@ -3000,6 +3189,7 @@ fn completed_responses_use_the_active_codex_turn_id() {
         assert_eq!(event["event"], "response.completed", "{case}");
         assert_eq!(event["payload"]["subtaskId"], "turn-1", "{case}");
         assert_eq!(event["payload"]["data"]["turnId"], "turn-1", "{case}");
+        assert_eq!(event["payload"]["data"]["durationMs"], 18_250, "{case}");
         assert_eq!(
             event["payload"]["data"]["valueOrigin"],
             value_origin.as_str(),
@@ -3013,6 +3203,60 @@ fn completed_responses_use_the_active_codex_turn_id() {
 
         let _ = fs::remove_file(index_path);
     }
+}
+
+#[test]
+fn failed_responses_emit_runtime_turn_duration() {
+    let (event_tx, mut event_rx) = broadcast::channel(1);
+    let index_path = temp_runtime_work_index_path("failed-turn-duration");
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender("device-1", "/bin/false", event_tx);
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let local_task_id = "task-failed-duration";
+    let request = ExecutionRequest {
+        task_id: local_task_id.to_owned(),
+        subtask_id: "subtask-failed-duration".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    handler.upsert_local_task(RuntimeTaskLink::new_pending(
+        local_task_id.to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    ));
+    let execution_id = start_test_execution(&handler, local_task_id);
+
+    handler.handle_turn_result(
+        local_task_id,
+        execution_id,
+        &request,
+        Some(&ActiveCodexTurn {
+            execution_id,
+            thread_id: "thread-failed-duration".to_owned(),
+            turn_id: "turn-failed-duration".to_owned(),
+        }),
+        Ok(crate::agents::CodexAppServerTurn {
+            thread_id: "thread-failed-duration".to_owned(),
+            outcome: ExecutionOutcome::Failed {
+                message: "upstream failed".to_owned(),
+            },
+            response_item_id: None,
+            response_value_origin: crate::agents::CodexResponseValueOrigin::Empty,
+            goal_status: None,
+            goal_status_observed: false,
+            started_at_ms: Some(1_780_000_000_000),
+            completed_at_ms: Some(1_780_000_002_500),
+            duration_ms: Some(2_500),
+        }),
+    );
+
+    let event = event_rx
+        .try_recv()
+        .expect("failed response should be emitted");
+    assert_eq!(event["event"], "response.failed");
+    assert_eq!(event["payload"]["subtaskId"], "turn-failed-duration");
+    assert_eq!(event["payload"]["data"]["startedAt"], 1_780_000_000_000_i64);
+    assert_eq!(event["payload"]["data"]["durationMs"], 2_500);
+
+    let _ = fs::remove_file(index_path);
 }
 
 #[tokio::test]
@@ -3143,6 +3387,54 @@ fn cached_user_message_preserves_attachment_only_messages() {
     assert_eq!(message["clientUserMessageId"], "runtime-local-pane-1");
     assert_eq!(message["attachments"][0]["filename"], "pasted-feedback.zip");
     assert_eq!(message["attachments"][0]["status"], "ready");
+}
+
+#[test]
+fn user_message_presentation_matches_shared_reference_fixtures() {
+    let fixtures: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../packages/chat-core/test-fixtures/prompt-mentions.json"
+    )))
+    .unwrap();
+    for fixture in fixtures {
+        let presentation = user_message_presentation(&json!({
+            "clientUserMessageId": "shared-reference",
+            "message": fixture["reference"],
+        }))
+        .unwrap();
+        let expected = match fixture["kind"].as_str() {
+            Some("skill" | "app") => json!([{
+                "token": format!("${}", fixture["name"].as_str().unwrap()),
+                "href": fixture["href"],
+            }]),
+            Some("plugin") => json!([{
+                "token": format!("@{}", fixture["name"].as_str().unwrap()),
+                "href": fixture["href"],
+            }]),
+            _ => json!([]),
+        };
+        assert_eq!(presentation["content"], fixture["reference"]);
+        assert_eq!(presentation["references"], expected, "{fixture}");
+    }
+}
+
+#[test]
+fn user_message_presentation_preserves_home_relative_skill_references() {
+    let content = "Use [$test-skill](~/.agents/skills/test-skill/SKILL.md)";
+    let presentation = user_message_presentation(&json!({
+        "clientUserMessageId": "home-relative-skill",
+        "message": content,
+    }))
+    .expect("home-relative skills should produce presentation metadata");
+
+    assert_eq!(presentation["content"], content);
+    assert_eq!(
+        presentation["references"],
+        json!([{
+            "token": "$test-skill",
+            "href": "~/.agents/skills/test-skill/SKILL.md",
+        }])
+    );
 }
 
 #[test]
@@ -3497,6 +3789,39 @@ fn transcript_restores_a_missing_supervisor_generated_user_message() {
 }
 
 #[test]
+fn transcript_restores_missing_historical_turns_in_chronological_order() {
+    let mut messages = vec![json!({
+        "id": "latest-answer", "turnId": "latest-turn", "role": "assistant",
+        "content": "Latest response", "createdAt": 300
+    })];
+    let presentations = vec![
+        json!({
+            "clientUserMessageId": "old-user-2", "turnId": "old-turn-2",
+            "content": "Second historical instruction", "createdAt": 200,
+            "ensureVisible": true
+        }),
+        json!({
+            "clientUserMessageId": "old-user-1", "turnId": "old-turn-1",
+            "content": "First historical instruction", "createdAt": 100,
+            "ensureVisible": true
+        }),
+    ];
+    attach_user_message_presentations(&mut messages, presentations.clone());
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["old-user-1", "old-user-2", "latest-answer"]
+    );
+    assert_eq!(messages[0]["turnId"], "old-turn-1");
+    assert_eq!(messages[1]["turnId"], "old-turn-2");
+    let before = messages.clone();
+    attach_user_message_presentations(&mut messages, presentations);
+    assert_eq!(messages, before);
+}
+
+#[test]
 fn transcript_restores_a_missing_user_message_before_an_equal_timestamp_response() {
     let mut provider_messages = vec![json!({
         "id": "assistant-1",
@@ -3720,19 +4045,172 @@ fn transcript_presentation_matches_a_complete_reference_token() {
 
 #[test]
 fn transcript_navigation_uses_client_user_message_id_for_live_message_matching() {
-    let navigation = transcript_turn_navigation(
-        &[json!({
-            "id": "provider-user",
-            "clientUserMessageId": "runtime-local-pane-1",
-            "role": "user",
-            "content": "# Files mentioned by the user:\n\n## image.png: /tmp/image.png\n\n## My request for Codex:\n<application_context>\n[wework.terminal.current]\nterminal state\n</application_context>\n\nFix the sidebar"
-        })],
-        false,
-    );
+    let navigation = transcript_turn_navigation(&[json!({
+        "id": "provider-user",
+        "clientUserMessageId": "runtime-local-pane-1",
+        "role": "user",
+        "content": "# Files mentioned by the user:\n\n## image.png: /tmp/image.png\n\n## My request for Codex:\n<application_context>\n[wework.terminal.current]\nterminal state\n</application_context>\n\nFix the sidebar"
+    })]);
 
     assert_eq!(navigation.len(), 1);
     assert_eq!(navigation[0]["id"], "runtime-local-pane-1");
     assert_eq!(navigation[0]["promptPreview"], "Fix the sidebar");
+}
+
+#[test]
+fn codex_transcript_navigation_uses_lightweight_turn_skeletons() {
+    let navigation = transcript_navigation_from_codex_turns(CodexTranscriptNavigation {
+        turns: vec![
+            CodexTranscriptNavigationTurn {
+                turn_id: "turn-old".to_owned(),
+                cursor: Some("opaque-old".to_owned()),
+            },
+            CodexTranscriptNavigationTurn {
+                turn_id: "turn-new".to_owned(),
+                cursor: Some("opaque-new".to_owned()),
+            },
+        ],
+        complete: true,
+    });
+
+    assert_eq!(
+        Value::Array(navigation),
+        json!([
+            {
+                "id": "turn-old",
+                "turnId": "turn-old",
+                "turnIndex": 0,
+                "messageIndex": 0,
+                "promptPreview": "",
+                "responsePreview": "",
+                "cursor": "opaque-old",
+            },
+            {
+                "id": "turn-new",
+                "turnId": "turn-new",
+                "turnIndex": 1,
+                "messageIndex": 1,
+                "promptPreview": "",
+                "responsePreview": "",
+                "cursor": "opaque-new",
+            },
+        ])
+    );
+}
+
+#[test]
+fn incomplete_codex_transcript_navigation_is_hidden() {
+    let navigation = transcript_navigation_from_codex_turns(CodexTranscriptNavigation {
+        turns: vec![CodexTranscriptNavigationTurn {
+            turn_id: "turn-1".to_owned(),
+            cursor: Some("opaque".to_owned()),
+        }],
+        complete: false,
+    });
+
+    assert!(navigation.is_empty());
+}
+
+#[test]
+fn transcript_navigation_is_not_limited_to_the_visible_message_page() {
+    let messages = vec![
+        json!({
+            "id": "user-old",
+            "turnId": "turn-old",
+            "role": "user",
+            "content": "old prompt",
+        }),
+        json!({
+            "id": "assistant-old",
+            "turnId": "turn-old",
+            "role": "assistant",
+            "content": "old answer",
+        }),
+        json!({
+            "id": "user-new",
+            "turnId": "turn-new",
+            "role": "user",
+            "content": "new prompt",
+        }),
+        json!({
+            "id": "assistant-new",
+            "turnId": "turn-new",
+            "role": "assistant",
+            "content": "new answer",
+        }),
+    ];
+    let turn_navigation = transcript_turn_navigation(&messages);
+
+    let response = transcript_response(TranscriptResponseInput {
+        local_task_id: "task-1".to_owned(),
+        workspace_path: "/tmp/project".to_owned(),
+        runtime: "claude_code".to_owned(),
+        messages,
+        context_usage: None,
+        running: false,
+        pagination: TranscriptPagination::Offset {
+            limit: Some(2),
+            before_cursor: None,
+            after_cursor: None,
+        },
+        full_content: false,
+        conversation_context_only: false,
+        turn_item_source: TranscriptTurnItemSource::CachedMessages,
+        turn_navigation,
+    });
+
+    assert_eq!(response["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(response["messages"][0]["content"], "new prompt");
+    assert_eq!(response["turnNavigation"].as_array().unwrap().len(), 2);
+    assert_eq!(response["turnNavigation"][0]["promptPreview"], "old prompt");
+    assert_eq!(response["turnNavigation"][1]["promptPreview"], "new prompt");
+}
+
+#[test]
+fn conversation_context_transcript_omits_process_payloads() {
+    let messages = vec![
+        json!({
+            "id": "user-1",
+            "turnId": "turn-1",
+            "role": "user",
+            "content": "Investigate",
+            "attachments": [{"localPath": "/tmp/secret"}],
+        }),
+        json!({
+            "id": "assistant-1",
+            "turnId": "turn-1",
+            "role": "assistant",
+            "content": "Fixed",
+            "status": "done",
+            "blocks": [{"type": "tool", "toolOutput": "x".repeat(1_000_000)}],
+            "runtimeItems": [{"type": "command_execution", "output": "large"}],
+        }),
+    ];
+
+    let response = transcript_response(TranscriptResponseInput {
+        local_task_id: "task-1".to_owned(),
+        workspace_path: "/tmp/project".to_owned(),
+        runtime: "codex".to_owned(),
+        messages,
+        context_usage: None,
+        running: false,
+        pagination: TranscriptPagination::Opaque {
+            before_cursor: None,
+            after_cursor: None,
+        },
+        full_content: true,
+        conversation_context_only: true,
+        turn_item_source: TranscriptTurnItemSource::CodexItems,
+        turn_navigation: Vec::new(),
+    });
+
+    assert_eq!(response["messages"][0]["content"], "Investigate");
+    assert!(response["messages"][0].get("attachments").is_none());
+    assert_eq!(response["messages"][1]["content"], "Fixed");
+    assert!(response["messages"][1].get("blocks").is_none());
+    assert!(response["messages"][1].get("runtimeItems").is_none());
+    assert_eq!(response["turns"][0]["items"][1]["type"], "assistant_text");
+    assert_eq!(response["turns"][0]["items"][1]["content"], "Fixed");
 }
 
 #[test]
@@ -4032,6 +4510,198 @@ async fn transcript_without_runtime_link_returns_empty_local_transcript() {
     assert_eq!(result["taskId"], "optimistic-local-task");
     assert_eq!(result["workspacePath"], "/tmp/project");
     assert_eq!(result["messages"].as_array().unwrap().len(), 0);
+    assert!(
+        result.get("running").is_none(),
+        "An unknown task must not report an authoritative idle execution"
+    );
+}
+
+#[tokio::test]
+async fn transcript_without_session_preserves_known_terminal_state() {
+    let index_path = temp_runtime_work_index_path("transcript-terminal-without-session");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let mut link = RuntimeTaskLink::new_pending(
+        "failed-before-session".to_owned(),
+        "/tmp/project".to_owned(),
+        "Failed task".to_owned(),
+    );
+    link.status = "failed".to_owned();
+    link.running = false;
+    link.completed_at = Some(1_780_000_000_000);
+    handler.upsert_local_task(link);
+
+    let result = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.transcript",
+            "payload": { "taskId": "failed-before-session", "workspacePath": "/tmp/project" }
+        }))
+        .await
+        .expect("terminal task without a session should return its known state");
+
+    assert_eq!(result["running"], false);
+    assert_eq!(result["messages"], json!([]));
+    let _ = std::fs::remove_file(index_path);
+}
+
+#[tokio::test]
+async fn completed_transcript_uses_persisted_snapshot_when_provider_session_is_not_ready() {
+    let index_path = temp_runtime_work_index_path("completed-transcript-provider-not-ready");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let mut link = RuntimeTaskLink::new_pending(
+        "completed-task".to_owned(),
+        "/tmp/project".to_owned(),
+        "Completed task".to_owned(),
+    );
+    link.thread_id = Some("thread-1".to_owned());
+    link.status = "done".to_owned();
+    link.running = false;
+    link.completed_at = Some(1_780_000_000_000);
+    append_completed_transcript_messages(
+        &mut link.runtime_handle,
+        "thread-1",
+        vec![json!({
+            "id": "assistant-turn-1",
+            "role": "assistant",
+            "content": "Persisted final answer",
+            "status": "done",
+            "turnId": "turn-1",
+            "subtaskId": "turn-1",
+        })],
+    );
+    handler.upsert_local_task(link);
+
+    let result = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.transcript",
+            "payload": {
+                "taskId": "completed-task",
+                "workspacePath": "/tmp/project"
+            }
+        }))
+        .await
+        .expect("completed transcript should remain readable before the provider session is ready");
+
+    assert_eq!(result["success"], true);
+    assert_eq!(result["running"], false);
+    assert_eq!(result["messages"][0]["content"], "Persisted final answer");
+    assert_eq!(
+        result["turns"][0]["items"][0]["content"],
+        "Persisted final answer"
+    );
+    let _ = std::fs::remove_file(index_path);
+}
+
+#[tokio::test]
+async fn unmaterialized_provider_transcript_returns_local_presentation() {
+    let index_path = temp_runtime_work_index_path("unmaterialized-provider-transcript");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let mut link = RuntimeTaskLink::new_pending(
+        "local-task-1".to_owned(),
+        "/tmp/project".to_owned(),
+        "Pending task".to_owned(),
+    );
+    link.thread_id = Some("01a0d200-cdaa-75b1-a55c-090a89171c79".to_owned());
+    append_runtime_handle_user_message_presentation(
+        &mut link.runtime_handle,
+        json!({
+            "clientUserMessageId": "runtime-local-pane-1",
+            "content": "nihao",
+            "createdAt": 1790229662977_i64,
+            "ensureVisible": true,
+            "attachments": [],
+            "references": [],
+        }),
+    );
+    handler.upsert_local_task(link);
+
+    let result = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.transcript",
+            "payload": {
+                "taskId": "local-task-1",
+                "workspacePath": "/tmp/project",
+                "runtimeHandle": {
+                    "threadId": "01a0d200-cdaa-75b1-a55c-090a89171c79"
+                }
+            }
+        }))
+        .await
+        .expect("unmaterialized provider thread should use the local presentation");
+
+    assert_eq!(result["success"], true);
+    assert_eq!(result["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(result["messages"][0]["role"], "user");
+    assert_eq!(result["messages"][0]["content"], "nihao");
+
+    let navigation = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.transcript",
+            "payload": {
+                "taskId": "local-task-1",
+                "runtimeHandle": {
+                    "threadId": "01a0d200-cdaa-75b1-a55c-090a89171c79"
+                },
+                "navigationOnly": true
+            }
+        }))
+        .await
+        .expect("unmaterialized provider navigation should be empty");
+
+    assert_eq!(navigation["success"], true);
+    assert_eq!(navigation["turnNavigation"], json!([]));
+
+    let _ = fs::remove_file(index_path);
+}
+
+#[tokio::test]
+async fn direct_thread_override_bypasses_unmaterialized_local_transcript() {
+    for navigation_only in [false, true] {
+        let index_path = temp_runtime_work_index_path(if navigation_only {
+            "direct-thread-override-navigation"
+        } else {
+            "direct-thread-override-transcript"
+        });
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::new(index_path.clone());
+        let mut link = RuntimeTaskLink::new_pending(
+            "local-task-1".to_owned(),
+            "/tmp/project".to_owned(),
+            "Pending task".to_owned(),
+        );
+        link.thread_id = Some("linked-thread".to_owned());
+        append_runtime_handle_user_message_presentation(
+            &mut link.runtime_handle,
+            json!({
+                "clientUserMessageId": "runtime-local-pane-1",
+                "content": "local presentation",
+                "createdAt": 1790229662977_i64,
+                "ensureVisible": true,
+                "attachments": [],
+                "references": [],
+            }),
+        );
+        handler.upsert_local_task(link);
+
+        let error = handler
+            .handle_runtime_rpc(json!({
+                "method": "runtime.tasks.transcript",
+                "payload": {
+                    "taskId": "local-task-1",
+                    "runtimeHandle": {
+                        "threadId": "requested-thread"
+                    },
+                    "navigationOnly": navigation_only
+                }
+            }))
+            .await
+            .expect_err("an explicit thread override should read the requested provider thread");
+
+        assert_eq!(error.code, "codex_error");
+        let _ = fs::remove_file(index_path);
+    }
 }
 
 #[test]
@@ -4299,6 +4969,366 @@ fn spawned_child_thread_inherits_parent_event_route_and_mapper() {
 }
 
 #[test]
+fn spawned_child_notifications_wait_for_parent_route_registration() {
+    let (event_tx, mut event_rx) = broadcast::channel(8);
+    let index_path = temp_runtime_work_index_path("pending-spawned-child-thread-route");
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender("device-1", "/bin/false", event_tx);
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let local_task_id = "runtime-task-1";
+    let request = ExecutionRequest {
+        task_id: local_task_id.to_owned(),
+        subtask_id: "turn-root".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    let mut link = RuntimeTaskLink::new_pending(
+        local_task_id.to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    );
+    link.thread_id = Some("thread-root".to_owned());
+    handler.upsert_local_task(link);
+    handler.register_thread_event_route("thread-root", local_task_id.to_owned(), request, false);
+
+    handler.route_codex_notification(json!({
+        "method": "item/started",
+        "params": {
+            "threadId": "thread-child",
+            "turnId": "turn-child",
+            "item": {
+                "id": "child-message",
+                "type": "agentMessage",
+                "phase": "final_answer",
+                "text": ""
+            }
+        }
+    }));
+    handler.route_codex_notification(json!({
+        "method": "item/agentMessage/delta",
+        "params": {
+            "threadId": "thread-child",
+            "turnId": "turn-child",
+            "itemId": "child-message",
+            "delta": "child output before parent spawn completion"
+        }
+    }));
+
+    assert!(!handler.thread_event_route_exists("thread-child"));
+    assert!(event_rx.try_recv().is_err());
+
+    handler.route_codex_notification(json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": "thread-root",
+            "turnId": "turn-root",
+            "item": {
+                "id": "spawn-call",
+                "type": "collabAgentToolCall",
+                "tool": "spawnAgent",
+                "prompt": "Inspect the child route",
+                "receiverThreadIds": ["thread-child"],
+                "agentsStates": {
+                    "thread-child": {
+                        "status": "pendingInit",
+                        "message": null
+                    }
+                },
+                "status": "completed"
+            }
+        }
+    }));
+
+    assert!(handler.thread_event_route_exists("thread-child"));
+    assert_eq!(
+        event_rx.try_recv().unwrap()["event"],
+        "response.subagent.activity"
+    );
+    assert_eq!(
+        event_rx.try_recv().unwrap()["event"],
+        "response.block.created"
+    );
+    let child_event = event_rx
+        .try_recv()
+        .expect("pending child output should replay through the inherited route");
+    assert_eq!(child_event["event"], "response.block.created");
+    assert_eq!(child_event["payload"]["taskId"], local_task_id);
+    assert_eq!(child_event["payload"]["subtaskId"], "turn-root");
+    assert_eq!(
+        child_event["payload"]["data"]["block"]["parent_tool_use_id"],
+        "subagent-thread-child"
+    );
+    assert_eq!(
+        child_event["payload"]["data"]["block"]["content"],
+        "child output before parent spawn completion"
+    );
+
+    let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn subagent_activity_routes_pending_native_child_notifications() {
+    let (event_tx, mut event_rx) = broadcast::channel(8);
+    let index_path = temp_runtime_work_index_path("pending-native-child-thread-route");
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender("device-1", "/bin/false", event_tx);
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let local_task_id = "runtime-task-1";
+    let request = ExecutionRequest {
+        task_id: local_task_id.to_owned(),
+        subtask_id: "turn-root".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    let mut link = RuntimeTaskLink::new_pending(
+        local_task_id.to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    );
+    link.thread_id = Some("thread-root".to_owned());
+    handler.upsert_local_task(link);
+    handler.register_thread_event_route("thread-root", local_task_id.to_owned(), request, false);
+
+    handler.route_codex_notification(json!({
+        "method": "item/started",
+        "params": {
+            "threadId": "thread-child",
+            "turnId": "turn-child",
+            "item": {
+                "id": "child-message",
+                "type": "agentMessage",
+                "phase": "final_answer",
+                "text": ""
+            }
+        }
+    }));
+    handler.route_codex_notification(json!({
+        "method": "item/agentMessage/delta",
+        "params": {
+            "threadId": "thread-child",
+            "turnId": "turn-child",
+            "itemId": "child-message",
+            "delta": "native child output"
+        }
+    }));
+
+    assert!(!handler.thread_event_route_exists("thread-child"));
+    assert!(event_rx.try_recv().is_err());
+
+    handler.route_codex_notification(json!({
+        "method": "item/started",
+        "params": {
+            "threadId": "thread-root",
+            "turnId": "turn-root",
+            "item": {
+                "type": "subAgentActivity",
+                "agentPath": "/root/native-child",
+                "agentThreadId": "thread-child",
+                "kind": "started"
+            }
+        }
+    }));
+
+    assert!(handler.thread_event_route_exists("thread-child"));
+    assert_eq!(
+        event_rx.try_recv().unwrap()["event"],
+        "response.subagent.activity"
+    );
+    assert_eq!(
+        event_rx.try_recv().unwrap()["event"],
+        "response.block.created"
+    );
+    let child_event = event_rx
+        .try_recv()
+        .expect("pending native child output should replay through the inherited route");
+    assert_eq!(child_event["event"], "response.block.created");
+    assert_eq!(child_event["payload"]["taskId"], local_task_id);
+    assert_eq!(child_event["payload"]["subtaskId"], "turn-root");
+    assert_eq!(
+        child_event["payload"]["data"]["block"]["parent_tool_use_id"],
+        "subagent-thread-child"
+    );
+    assert_eq!(
+        child_event["payload"]["data"]["block"]["content"],
+        "native child output"
+    );
+
+    let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn child_notifications_remain_ordered_while_pending_notifications_replay() {
+    let (event_tx, mut event_rx) = broadcast::channel(8);
+    let index_path = temp_runtime_work_index_path("replaying-spawned-child-thread-route");
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender("device-1", "/bin/false", event_tx);
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let local_task_id = "runtime-task-1";
+    let request = ExecutionRequest {
+        task_id: local_task_id.to_owned(),
+        subtask_id: "turn-root".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    let mut link = RuntimeTaskLink::new_pending(
+        local_task_id.to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    );
+    link.thread_id = Some("thread-root".to_owned());
+    handler.upsert_local_task(link);
+    handler.register_thread_event_route("thread-root", local_task_id.to_owned(), request, false);
+    handler.route_codex_notification(json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": "thread-root",
+            "turnId": "turn-root",
+            "item": {
+                "id": "spawn-call",
+                "type": "collabAgentToolCall",
+                "tool": "spawnAgent",
+                "receiverThreadIds": ["thread-child"],
+                "status": "completed"
+            }
+        }
+    }));
+    while event_rx.try_recv().is_ok() {}
+
+    let child_started = json!({
+        "method": "item/started",
+        "params": {
+            "threadId": "thread-child",
+            "turnId": "turn-child",
+            "item": {
+                "id": "child-message",
+                "type": "agentMessage",
+                "phase": "final_answer",
+                "text": ""
+            }
+        }
+    });
+    let pending_replay = {
+        let mut routing = handler
+            .thread_event_routing
+            .lock()
+            .expect("thread event routing lock should not be poisoned");
+        let generation = routing
+            .routes
+            .get("thread-child")
+            .expect("child route should exist")
+            .generation;
+        assert!(routing
+            .replaying_route_generations
+            .insert("thread-child".to_owned(), generation)
+            .is_none());
+        Some(PendingCodexNotificationReplay {
+            route_generations: HashMap::from([("thread-child".to_owned(), generation)]),
+            notifications: vec![PendingCodexNotification {
+                thread_id: "thread-child".to_owned(),
+                message: child_started,
+            }],
+        })
+    };
+
+    handler.route_codex_notification(json!({
+        "method": "item/agentMessage/delta",
+        "params": {
+            "threadId": "thread-child",
+            "turnId": "turn-child",
+            "itemId": "child-message",
+            "delta": "ordered child output"
+        }
+    }));
+    assert!(event_rx.try_recv().is_err());
+
+    handler.replay_codex_notifications(pending_replay);
+
+    let child_event = event_rx
+        .try_recv()
+        .expect("child delta should follow its pending start notification");
+    assert_eq!(child_event["event"], "response.block.created");
+    assert_eq!(
+        child_event["payload"]["data"]["block"]["content"],
+        "ordered child output"
+    );
+    assert!(event_rx.try_recv().is_err());
+
+    let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn pending_notifications_do_not_cross_thread_route_generations() {
+    let (event_tx, mut event_rx) = broadcast::channel(8);
+    let index_path = temp_runtime_work_index_path("replaced-child-thread-route");
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender("device-1", "/bin/false", event_tx);
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let old_task_id = "runtime-task-old";
+    let new_task_id = "runtime-task-new";
+    for local_task_id in [old_task_id, new_task_id] {
+        let mut link = RuntimeTaskLink::new_pending(
+            local_task_id.to_owned(),
+            "/tmp/project".to_owned(),
+            "Task".to_owned(),
+        );
+        link.thread_id = Some("thread-child".to_owned());
+        handler.upsert_local_task(link);
+    }
+    handler.register_thread_event_route(
+        "thread-child",
+        old_task_id.to_owned(),
+        ExecutionRequest {
+            task_id: old_task_id.to_owned(),
+            subtask_id: "turn-old".to_owned(),
+            ..ExecutionRequest::default()
+        },
+        false,
+    );
+
+    let old_replay = {
+        let mut routing = handler
+            .thread_event_routing
+            .lock()
+            .expect("thread event routing lock should not be poisoned");
+        let generation = routing
+            .routes
+            .get("thread-child")
+            .expect("old route should exist")
+            .generation;
+        routing
+            .replaying_route_generations
+            .insert("thread-child".to_owned(), generation);
+        Some(PendingCodexNotificationReplay {
+            route_generations: HashMap::from([("thread-child".to_owned(), generation)]),
+            notifications: vec![PendingCodexNotification {
+                thread_id: "thread-child".to_owned(),
+                message: json!({
+                    "method": "item/agentMessage/delta",
+                    "params": {
+                        "threadId": "thread-child",
+                        "turnId": "turn-old",
+                        "itemId": "child-message",
+                        "delta": "stale child output"
+                    }
+                }),
+            }],
+        })
+    };
+
+    handler.register_thread_event_route(
+        "thread-child",
+        new_task_id.to_owned(),
+        ExecutionRequest {
+            task_id: new_task_id.to_owned(),
+            subtask_id: "turn-new".to_owned(),
+            ..ExecutionRequest::default()
+        },
+        false,
+    );
+    handler.replay_codex_notifications(old_replay);
+
+    assert!(
+        event_rx.try_recv().is_err(),
+        "old replay must not reach the replacement route"
+    );
+
+    let _ = fs::remove_file(index_path);
+}
+
+#[test]
 fn active_parent_registers_child_route_before_skipping_its_own_notification() {
     let (event_tx, mut event_rx) = broadcast::channel(8);
     let index_path = temp_runtime_work_index_path("active-spawned-child-thread-route");
@@ -4420,6 +5450,87 @@ fn cached_codex_link_stays_visible_until_provider_thread_is_discovered() {
 
     let discovered_thread_ids = HashSet::from(["thread-1".to_owned()]);
     assert!(is_cached_codex_link_hidden(&link, &discovered_thread_ids));
+}
+
+#[tokio::test]
+async fn cached_task_list_uses_the_existing_runtime_work_store() {
+    let (handler, root) = isolated_runtime_work_handler("cached-task-list");
+    let project_index = CodexGlobalProjectIndex::from_test_payload(
+        json!({ "electron-saved-workspace-roots": ["/tmp/cached-project"] })
+            .as_object()
+            .unwrap(),
+    );
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "local-task-1".to_owned(),
+        runtime: "claude".to_owned(),
+        workspace_path: "/tmp/Codex/cached-task".to_owned(),
+        title: "Cached task".to_owned(),
+        status: "active".to_owned(),
+        ..RuntimeTaskLink::default()
+    });
+
+    let response = handler
+        .list_tasks_with_project_index(
+            &json!({ "preferCached": true }),
+            &project_index,
+            Instant::now(),
+        )
+        .await
+        .expect("cached task list should be available");
+    let tasks = response["workspaces"]
+        .as_array()
+        .expect("workspaces should be an array")
+        .iter()
+        .filter_map(|workspace| workspace["tasks"].as_array())
+        .flatten()
+        .collect::<Vec<_>>();
+
+    assert!(tasks
+        .iter()
+        .any(|task| { task["taskId"] == "local-task-1" && task["title"] == "Cached task" }));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn cached_task_list_keeps_tasks_linked_to_cloud_issues() {
+    let (handler, root) = isolated_runtime_work_handler("cached-cloud-issue-task-list");
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "cloud-issue-task-1".to_owned(),
+        runtime: "claude".to_owned(),
+        workspace_path: "/tmp/Codex/cloud-issue-task".to_owned(),
+        title: "Cloud issue task".to_owned(),
+        status: "active".to_owned(),
+        runtime_handle: json!({
+            "cloudProjectId": "project-1",
+            "origin": {
+                "type": "board_comment",
+                "cloudProjectId": "project-1",
+                "loopItemId": "issue-1"
+            }
+        }),
+        ..RuntimeTaskLink::default()
+    });
+
+    let response = handler
+        .list_tasks(&json!({ "preferCached": true }))
+        .await
+        .expect("cached task list should keep cloud issue tasks");
+    let tasks = response["workspaces"]
+        .as_array()
+        .expect("workspaces should be an array")
+        .iter()
+        .filter_map(|workspace| workspace["tasks"].as_array())
+        .flatten()
+        .collect::<Vec<_>>();
+
+    assert!(tasks.iter().any(|task| {
+        task["taskId"] == "cloud-issue-task-1"
+            && task["runtimeHandle"]["cloudProjectId"] == "project-1"
+            && task["runtimeHandle"]["origin"]["loopItemId"] == "issue-1"
+    }));
+
+    let _ = fs::remove_dir_all(root);
 }
 
 #[tokio::test]
@@ -4977,6 +6088,86 @@ async fn execution_mapper_does_not_rebind_queued_notification_to_new_active_turn
 }
 
 #[tokio::test]
+async fn execution_mapper_persists_request_user_input_without_settling_execution() {
+    let (event_tx, mut event_rx) = broadcast::channel(8);
+    let index_path = temp_runtime_work_index_path("execution-mapper-request-user-input");
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender("device-1", "/bin/false", event_tx);
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let local_task_id = "runtime-task-waiting";
+    let request = ExecutionRequest {
+        task_id: local_task_id.to_owned(),
+        subtask_id: "runtime-subtask-waiting".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    let mut link = RuntimeTaskLink::new_pending(
+        local_task_id.to_owned(),
+        "/tmp/project".to_owned(),
+        "Waiting task".to_owned(),
+    );
+    link.thread_id = Some("thread-waiting".to_owned());
+    handler.upsert_local_task(link);
+    let execution_id = start_test_execution(&handler, local_task_id);
+    handler.record_active_codex_turn(
+        local_task_id,
+        execution_id,
+        "thread-waiting".to_owned(),
+        "turn-waiting".to_owned(),
+    );
+    let active_turn = handler
+        .active_codex_turn(local_task_id)
+        .expect("request user input turn should be active");
+    let message = json!({
+        "id": 42,
+        "method": "item/tool/requestUserInput",
+        "params": {
+            "threadId": "thread-waiting",
+            "turnId": "turn-waiting",
+            "itemId": "question-1",
+            "questions": [{
+                "id": "choice",
+                "question": "Continue?",
+                "options": [{"label": "Yes", "description": "Continue"}]
+            }]
+        }
+    });
+
+    let mut event_mapper = CodexNotificationEventMapper::default();
+    handler
+        .map_execution_codex_notification(
+            local_task_id,
+            execution_id,
+            &request,
+            Some(active_turn),
+            &mut event_mapper,
+            message,
+        )
+        .await;
+
+    let link = handler
+        .local_task_link(local_task_id)
+        .expect("waiting task should remain persisted");
+    assert_eq!(
+        link.interaction_status.as_deref(),
+        Some(INTERACTION_WAITING_FOR_USER_INPUT)
+    );
+    assert!(
+        handler.is_active_local_task(local_task_id),
+        "waiting for input must not settle the active execution"
+    );
+
+    let events = std::iter::from_fn(|| event_rx.try_recv().ok()).collect::<Vec<_>>();
+    assert!(events.iter().any(|event| {
+        event["event"] == "response.block.created"
+            && event["payload"]["data"]["block"]["tool_name"] == "request_user_input"
+    }));
+    assert!(events
+        .iter()
+        .any(|event| event["event"] == "runtime.work.changed"));
+
+    let _ = fs::remove_file(index_path);
+}
+
+#[tokio::test]
 async fn execution_mapper_drops_notifications_after_stop_is_requested() {
     let (event_tx, mut event_rx) = broadcast::channel(8);
     let index_path = temp_runtime_work_index_path("execution-mapper-cancel-race");
@@ -5035,6 +6226,161 @@ async fn execution_mapper_drops_notifications_after_stop_is_requested() {
             .is_empty(),
         "notifications arriving after cancellation must not enter the transcript"
     );
+
+    let _ = fs::remove_file(index_path);
+}
+
+#[tokio::test]
+async fn async_question_state_survives_completion_and_clears_on_next_send() {
+    let index_path = temp_runtime_work_index_path("async-question-interaction");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let local_task_id = "async-question-task";
+    let mut link = RuntimeTaskLink::new_pending(
+        local_task_id.to_owned(),
+        "/tmp/project".to_owned(),
+        "Async question".to_owned(),
+    );
+    link.thread_id = Some("thread-async".to_owned());
+    handler.upsert_local_task(link);
+    let execution_id = start_test_execution(&handler, local_task_id);
+    let request = ExecutionRequest {
+        task_id: local_task_id.to_owned(),
+        subtask_id: "turn-async".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    handler
+        .map_execution_codex_notification(
+            local_task_id,
+            execution_id,
+            &request,
+            None,
+            &mut CodexNotificationEventMapper::default(),
+            json!({
+                "method": "item/completed",
+                "params": {"item": {
+                    "id": "question-async", "type": "agentMessage",
+                    "questions": [{"title": "Continue?", "options": ["Yes", "No"]}]
+                }}
+            }),
+        )
+        .await;
+    assert_eq!(
+        handler
+            .local_task_link(local_task_id)
+            .unwrap()
+            .interaction_status
+            .as_deref(),
+        Some(INTERACTION_AWAITING_USER_REPLY)
+    );
+    assert!(handler.finish_local_task(local_task_id, execution_id, None, "done"));
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    assert_eq!(
+        handler
+            .local_task_link(local_task_id)
+            .unwrap()
+            .interaction_status
+            .as_deref(),
+        Some(INTERACTION_AWAITING_USER_REPLY)
+    );
+    assert!(!handler.is_active_local_task(local_task_id));
+    handler.mark_task_running_for_send(
+        local_task_id,
+        "thread-async",
+        "/tmp/project",
+        &request,
+        &json!({"message": "Yes"}),
+    );
+    assert!(handler
+        .local_task_link(local_task_id)
+        .unwrap()
+        .interaction_status
+        .is_none());
+    let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn unsuccessful_execution_clears_pending_async_question() {
+    for status in ["failed", "cancelled"] {
+        let index_path = temp_runtime_work_index_path(status);
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::new(index_path.clone());
+        let mut link = RuntimeTaskLink::new_pending(
+            "async-failed-task".to_owned(),
+            "/tmp/project".to_owned(),
+            "Async question".to_owned(),
+        );
+        link.interaction_status = Some(INTERACTION_AWAITING_USER_REPLY.to_owned());
+        handler.upsert_local_task(link);
+        let execution_id = start_test_execution(&handler, "async-failed-task");
+        assert!(handler.finish_local_task("async-failed-task", execution_id, None, status));
+        assert!(handler
+            .local_task_link("async-failed-task")
+            .unwrap()
+            .interaction_status
+            .is_none());
+        let _ = fs::remove_file(index_path);
+    }
+}
+
+#[tokio::test]
+async fn execution_mapper_keeps_same_turn_subagent_text_out_of_root_conversation() {
+    let (event_tx, mut event_rx) = broadcast::channel(8);
+    let index_path = temp_runtime_work_index_path("execution-mapper-subagent-text");
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender("device-1", "/bin/false", event_tx);
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let local_task_id = "runtime-task-1";
+    let request = ExecutionRequest {
+        task_id: local_task_id.to_owned(),
+        subtask_id: "runtime-subtask-1".to_owned(),
+        ..ExecutionRequest::default()
+    };
+    handler.upsert_local_task(RuntimeTaskLink::new_pending(
+        local_task_id.to_owned(),
+        "/tmp/project".to_owned(),
+        "Task".to_owned(),
+    ));
+    let execution_id = start_test_execution(&handler, local_task_id);
+    handler.begin_active_codex_transcript(local_task_id, "thread-root", "turn-1");
+    let active_turn = ActiveCodexTurn {
+        execution_id,
+        thread_id: "thread-root".to_owned(),
+        turn_id: "turn-1".to_owned(),
+    };
+    let mut execution_mapper = CodexNotificationEventMapper::default();
+
+    handler
+        .map_execution_codex_notification(
+            local_task_id,
+            execution_id,
+            &request,
+            Some(active_turn),
+            &mut execution_mapper,
+            json!({
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "threadId": "thread-child",
+                    "turnId": "turn-1",
+                    "itemId": "message-child",
+                    "delta": "Child agent output"
+                }
+            }),
+        )
+        .await;
+
+    let event = event_rx
+        .try_recv()
+        .expect("the child message should be emitted as a nested block");
+    assert_eq!(event["event"], "response.block.created");
+    assert_eq!(
+        event["payload"]["data"]["block"]["parent_tool_use_id"],
+        "subagent-thread-child"
+    );
+    assert_eq!(
+        event["payload"]["data"]["block"]["content"],
+        "Child agent output"
+    );
+    assert!(event_rx.try_recv().is_err());
 
     let _ = fs::remove_file(index_path);
 }
@@ -5212,15 +6558,15 @@ fn thread_read_repairs_legacy_activity_time_pollution() {
 fn archived_cleanup_targets_include_managed_worktree_and_local_attachment() {
     let root =
         temp_runtime_work_index_path("archived-cleanup-managed-root").with_extension("directory");
-    let managed_root = root.join("workspace/worktrees");
-    let manager = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
+    let managed_root = root.join("workspace").join("worktrees");
+    let manager = WorktreeManager::new(root.join("runtime-work").join("worktrees.json"));
     manager
         .update_settings(WorktreeSettingsPatch {
             worktree_root: Some(managed_root.display().to_string()),
             ..WorktreeSettingsPatch::default()
         })
         .unwrap();
-    let worktree_path = managed_root.join("task-1/Wegent");
+    let worktree_path = managed_root.join("task-1").join("Wegent");
     let mut link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         worktree_path.display().to_string(),
@@ -5245,9 +6591,9 @@ fn archived_cleanup_targets_include_managed_worktree_and_local_attachment() {
         .collect::<Vec<_>>();
 
     assert!(target_paths.contains(&worktree_path.display().to_string()));
-    assert!(target_paths.contains(
-        &"/Users/me/.wegent-executor/workspace/attachments/draft/1/photo.png".to_owned()
-    ));
+    assert!(target_paths.contains(&normalize_workspace_path(
+        "/Users/me/.wegent-executor/workspace/attachments/draft/1/photo.png"
+    )));
     let _ = fs::remove_dir_all(root);
 }
 
@@ -5316,9 +6662,19 @@ fn codex_guidance_turn_mismatch_exposes_the_actual_turn_id() {
 
 #[test]
 fn archived_cleanup_targets_do_not_delete_regular_project_root() {
+    let _lock = crate::test_env::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let _workspace = ScalarEnv::set(
+        "WORKSPACE_ROOT",
+        temp.path().join("workspace").to_str().unwrap(),
+    );
+    let _home = ScalarEnv::set(
+        "WEGENT_EXECUTOR_HOME",
+        temp.path().join("executor").to_str().unwrap(),
+    );
     let root =
         temp_runtime_work_index_path("archived-cleanup-regular-root").with_extension("directory");
-    let manager = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
+    let manager = WorktreeManager::new(root.join("runtime-work").join("worktrees.json"));
     let link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         "/Users/me/project".to_owned(),
@@ -5332,8 +6688,36 @@ fn archived_cleanup_targets_do_not_delete_regular_project_root() {
         .collect::<Vec<_>>();
 
     assert!(!target_paths.contains(&"/Users/me/project".to_owned()));
-    assert!(target_paths.contains(&"/Users/me/project/.wegent/attachments/task-1".to_owned()));
-    assert!(target_paths.contains(&"/Users/me/project/task-1:executor:attachments".to_owned()));
+    assert!(target_paths.contains(
+        &temp
+            .path()
+            .join("workspace")
+            .join("task-1")
+            .join("attachments")
+            .to_string_lossy()
+            .to_string()
+    ));
+    assert!(target_paths.iter().any(|path| {
+        path.ends_with("/workspace/attachments/runtime/task-1")
+            || path.ends_with("\\workspace\\attachments\\runtime\\task-1")
+    }));
+    let project = PathBuf::from(normalize_workspace_path("/Users/me/project"));
+    assert!(target_paths
+        .iter()
+        .any(|path| normalize_workspace_path(path)
+            == normalize_workspace_path(
+                &project
+                    .join(".wegent")
+                    .join("attachments")
+                    .join("task-1")
+                    .to_string_lossy()
+            )));
+    assert!(target_paths.contains(
+        &project
+            .join("task-1:executor:attachments")
+            .to_string_lossy()
+            .to_string()
+    ));
     let _ = fs::remove_dir_all(root);
 }
 
@@ -5375,4 +6759,241 @@ fn run_test_git(path: &Path, args: &[&str]) {
         args.join(" "),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn local_project_execution_never_inherits_backend_credentials() {
+    let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false").with_backend_connection(
+        Arc::new(Mutex::new(Some(ConnectionConfig {
+            backend_url: "https://backend.example.com".into(),
+            socket_url: String::new(),
+            auth_token: "cloud-token".into(),
+            runtime_auth_token: "runtime-token".into(),
+        }))),
+    );
+    let mut request = ExecutionRequest {
+        backend_url: Some("https://stale-backend.example.com".into()),
+        auth_token: Some("stale-token".into()),
+        runtime_auth_token: Some("stale-runtime-token".into()),
+        skill_identity_token: Some("stale-skill-token".into()),
+        ..Default::default()
+    };
+    request
+        .extra
+        .insert("origin".into(), json!({"projectStore":"local"}));
+    handler.apply_backend_connection(&mut request);
+    assert!(request.backend_url.is_none());
+    assert!(request.auth_token.is_none());
+    assert!(request.runtime_auth_token.is_none());
+    assert!(request.skill_identity_token.is_none());
+}
+
+#[test]
+fn context_compaction_cache_preserves_started_and_completed_outcomes() {
+    for completed in [false, true] {
+        let (handler, root) = isolated_runtime_work_handler("context-compaction-cache");
+        let mut link = RuntimeTaskLink::new_pending(
+            "task-1".to_owned(),
+            "/tmp/project".to_owned(),
+            "Task".to_owned(),
+        );
+        link.thread_id = Some("thread-1".to_owned());
+        handler.upsert_local_task(link);
+        handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
+        for method in if completed {
+            vec!["item/started", "item/completed"]
+        } else {
+            vec!["item/started"]
+        } {
+            handler.record_active_codex_transcript_item(
+                "task-1",
+                "turn-1",
+                &json!({
+                    "method": method,
+                    "params": {"item": {"id": "compact-1", "type": "contextCompaction"}}
+                }),
+            );
+        }
+        let active = handler.active_codex_transcript_messages("task-1");
+        assert_eq!(
+            active[0]["blocks"][0]["status"],
+            if completed { "done" } else { "pending" }
+        );
+
+        handler.persist_and_clear_active_codex_transcript("task-1", "interrupted");
+        let link = handler.local_task_link("task-1").unwrap();
+        let persisted = completed_transcript_messages(&link);
+        assert_eq!(persisted[0]["status"], "cancelled");
+        assert_eq!(
+            persisted[0]["blocks"][0]["status"],
+            if completed { "done" } else { "error" }
+        );
+        assert!(handler
+            .active_codex_transcript_messages("task-1")
+            .is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+fn decision_proxy_handler(
+    config: crate::server::local_decision_proxy::DecisionProxyConfig,
+) -> RuntimeWorkRpcHandler {
+    let (event_tx, _) = broadcast::channel(1);
+    RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+        "device-1",
+        "/bin/false",
+        event_tx,
+    )
+    .with_decision_proxy_config(Arc::new(config))
+}
+
+fn decision_proxy_config() -> crate::server::local_decision_proxy::DecisionProxyConfig {
+    crate::server::local_decision_proxy::DecisionProxyConfig::Enabled(
+        crate::server::local_decision_proxy::DecisionProxySettings {
+            upstream_url: url::Url::parse("https://decision-upstream.example.com/v1/decisions")
+                .expect("upstream url"),
+            default_model: "model-a".to_owned(),
+            models: vec![crate::server::local_decision_proxy::DecisionModel {
+                id: "model-a".to_owned(),
+                display_name: "Model A".to_owned(),
+            }],
+        },
+    )
+}
+
+#[tokio::test]
+async fn decision_proxy_register_requires_a_scope() {
+    let handler = decision_proxy_handler(
+        crate::server::local_decision_proxy::DecisionProxyConfig::Unconfigured,
+    );
+    for payload in [json!({}), json!({"scope": "   "}), json!({"scope": 7})] {
+        let error = handler
+            .dispatch("runtime.decision_proxy.register", payload.clone())
+            .await
+            .expect_err("scope must be required");
+        assert_eq!(error.code, "invalid_request", "payload={payload}");
+    }
+}
+
+#[tokio::test]
+async fn decision_proxy_register_reports_a_disabled_router() {
+    let handler = decision_proxy_handler(
+        crate::server::local_decision_proxy::DecisionProxyConfig::Unconfigured,
+    );
+    let error = handler
+        .register_decision_proxy_at(
+            json!({"scope": "smart-app:install-1:abc"}),
+            "http://127.0.0.1:4567",
+        )
+        .expect_err("disabled router must refuse registration");
+    assert_eq!(error.code, "decision_router_disabled");
+}
+
+#[tokio::test]
+async fn decision_proxy_register_rejects_client_supplied_configuration() {
+    let handler = decision_proxy_handler(decision_proxy_config());
+    for field in [
+        "upstream",
+        "upstreamUrl",
+        "apiKey",
+        "models",
+        "allowedModels",
+        "defaultModel",
+        "credential",
+    ] {
+        let mut payload = serde_json::Map::new();
+        payload.insert("scope".to_owned(), json!("smart-app:install-1:abc"));
+        payload.insert(field.to_owned(), json!("attacker value"));
+        let error = handler
+            .register_decision_proxy_at(Value::Object(payload), "http://127.0.0.1:4567")
+            .expect_err("client supplied configuration must be rejected");
+        assert_eq!(error.code, "invalid_request", "field={field}");
+    }
+}
+
+#[tokio::test]
+async fn decision_proxy_register_returns_a_loopback_launch() {
+    let handler = decision_proxy_handler(decision_proxy_config());
+    let launch = handler
+        .register_decision_proxy_at(
+            json!({"scope": "smart-app:install-2:launch"}),
+            "http://127.0.0.1:4567",
+        )
+        .expect("registration should succeed");
+    let token = launch["token"].as_str().expect("token").to_owned();
+    assert!(token.starts_with("decision-"));
+    assert_eq!(
+        launch["baseUrl"].as_str(),
+        Some(format!("http://127.0.0.1:4567/v1/decision-router/{token}").as_str())
+    );
+    assert_eq!(launch["protocolVersion"], 1);
+
+    let serialized = launch.to_string();
+    for leaked in [
+        "decision-upstream.example.com",
+        "model-a",
+        "apiKey",
+        "upstream",
+    ] {
+        assert!(!serialized.contains(leaked), "launch leaked {leaked}");
+    }
+}
+
+#[tokio::test]
+async fn decision_proxy_register_needs_a_running_http_server() {
+    let handler = decision_proxy_handler(decision_proxy_config());
+    let error = handler
+        .dispatch(
+            "runtime.decision_proxy.register",
+            json!({"scope": "smart-app:install-3:no-server"}),
+        )
+        .await
+        .expect_err("registration needs a bound loopback address");
+    assert_eq!(error.code, "runtime_unavailable");
+}
+
+#[tokio::test]
+async fn registration_binds_the_shared_connection_snapshot() {
+    let handler = decision_proxy_handler(decision_proxy_config());
+    let launch = handler
+        .register_decision_proxy_at(
+            json!({"scope": "smart-app:install-4:login"}),
+            "http://127.0.0.1:4567",
+        )
+        .expect("registration should succeed");
+    let token = launch["token"].as_str().expect("token").to_owned();
+    let route =
+        crate::server::local_decision_proxy::lookup_route(&token).expect("registered route");
+    let snapshot = route.snapshot();
+    assert!(
+        Arc::ptr_eq(&snapshot, &handler.backend_connection),
+        "routes must share the handler connection snapshot"
+    );
+    crate::server::local_decision_proxy::unregister(&token);
+}
+
+#[tokio::test]
+async fn decision_proxy_unregister_is_idempotent() {
+    let handler = decision_proxy_handler(decision_proxy_config());
+    let error = handler
+        .dispatch("runtime.decision_proxy.unregister", json!({}))
+        .await
+        .expect_err("token must be required");
+    assert_eq!(error.code, "invalid_request");
+
+    let launch = handler
+        .register_decision_proxy_at(
+            json!({"scope": "smart-app:install-6:stop"}),
+            "http://127.0.0.1:4567",
+        )
+        .expect("registration should succeed");
+    let token = launch["token"].as_str().expect("token").to_owned();
+    for _ in 0..2 {
+        let result = handler
+            .dispatch("runtime.decision_proxy.unregister", json!({"token": token}))
+            .await
+            .expect("unregister should be idempotent");
+        assert_eq!(result["unregistered"], true);
+    }
+    assert!(crate::server::local_decision_proxy::lookup_route(&token).is_none());
 }

@@ -1,5 +1,13 @@
+import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
+import {
+  transcriptRangeFromPage,
+  mergeTranscriptRanges,
+  runtimeTurnNavigationLoadOptions,
+} from '@wegent/chat-core/runtime-transcript-page'
+export { runtimeTurnNavigationLoadOptions } from '@wegent/chat-core/runtime-transcript-page'
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import i18n from '@/i18n'
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import {
   compareMessageStyles,
@@ -13,6 +21,7 @@ import { appendBufferedRuntimePaneMessageAction } from '@/features/workbench/run
 import {
   deriveRuntimePaneStatus,
   isRuntimeTaskBusyError,
+  resolveRuntimePaneLifecycleAddress,
 } from '@/features/workbench/runtimePaneStatus'
 import {
   consumeRuntimeTaskLifecycleBlock,
@@ -34,6 +43,8 @@ import { persistAttachmentReferences } from '@/lib/attachments'
 import { localRuntimeAttachments, remoteAttachmentIds } from '@/lib/runtime-attachments'
 import {
   applyRequestUserInputResponseToBlock,
+  findRequestUserInputPayload,
+  isAsyncRequestUserInputPayload,
   requestUserInputPayloadKey,
   requestUserInputResponseKey,
   requestUserInputResponseText,
@@ -42,6 +53,7 @@ import type { RequestUserInputPayload } from '@/components/chat/RequestUserInput
 import { debugComposerEvent, textMetrics } from '@/components/chat/composer/composerDebug'
 import {
   projectRuntimeGoalContinuing,
+  projectRuntimeGoalContinuationActive,
   runtimeGoalCreateInput,
   shouldReconcileActiveRuntimeGoalTranscript,
   visibleRuntimeGoal,
@@ -72,6 +84,7 @@ import type {
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import type {
   GuidanceWorkbenchMessage,
+  RuntimeConversationTurn,
   RuntimePaneQueuedMessage,
   RuntimePaneTranscript,
   RuntimeSubagentStatus,
@@ -89,15 +102,18 @@ import {
   applyRuntimeConversationAction,
   appendOptimisticRuntimeConversationGuidance,
   beginRuntimeConversationHydration,
+  beginRuntimeGoalSnapshot,
   cacheRuntimeConversationQueuedMessagesByKey,
   cacheRuntimeConversationQueuePausedByKey,
   clearInterruptedRuntimeConversationGuidanceExcept,
   completeRuntimeConversationHydration,
   getRuntimeConversationMessages,
+  getRuntimeConversationTurns,
   getRuntimeConversationMetadata,
   getRuntimeConversationQueuedMessagesByKey,
   getRuntimeConversationQueuePausedByKey,
   getRuntimeConversationTurnIds,
+  isRuntimeGoalSnapshotCurrent,
   markRuntimeConversationGuidanceInterrupted,
   optimisticallyInterruptRuntimeConversation,
   removeOptimisticRuntimeConversationGuidance,
@@ -106,9 +122,9 @@ import {
   replaceRuntimeConversationFromUserMessage,
   runtimeConversationMessageHasStartedTurn,
   runtimeConversationSnapshotSettlesLatestTurn,
+  runtimeConversationHydrationHasUpdates,
   runtimeConversationKey,
   restoreOptimisticallyInterruptedRuntimeConversation,
-  setRuntimeConversationGoal,
   settleRuntimeConversationAcceptedMessage,
   subscribeRuntimeConversation,
   subscribeRuntimeTransportReplaced,
@@ -178,7 +194,7 @@ interface PendingRuntimeGoalState {
 }
 
 const runtimePaneGoalSeeds = new Map<string, PendingRuntimeGoalState>()
-const DEFAULT_RUNTIME_TRANSCRIPT_PAGE_SIZE = 50
+const DEFAULT_RUNTIME_TRANSCRIPT_PAGE_SIZE = 5
 const MAX_CACHED_RUNTIME_PANE_GOALS = 3
 export { RUNTIME_RETRY_CONTINUATION_PROMPT } from './runtimeRetry'
 const EMPTY_ATTACHMENT_STATE = {
@@ -252,10 +268,10 @@ export function useWorkbenchPaneSession({
     : projectChat.scopeKey
   const attachmentState =
     projectChat.attachmentStateByScope[inputScopeKey] ?? EMPTY_ATTACHMENT_STATE
+  const addExistingAttachmentForScope = projectChat.addExistingAttachmentForScope
   const addExistingAttachment = useCallback(
-    (attachment: Attachment) =>
-      projectChat.addExistingAttachmentForScope(inputScopeKey, attachment),
-    [inputScopeKey, projectChat]
+    (attachment: Attachment) => addExistingAttachmentForScope(inputScopeKey, attachment),
+    [addExistingAttachmentForScope, inputScopeKey]
   )
   const handleFileSelect = useCallback(
     (files: File | File[]) => projectChat.handleFileSelectForScope(inputScopeKey, files),
@@ -330,13 +346,16 @@ export function useWorkbenchPaneSession({
   const [answeredRequestUserInputIds, setAnsweredRequestUserInputIds] = useState<
     ReadonlySet<string>
   >(() => new Set())
-  const [transcriptLoading, setTranscriptLoading] = useState(() => Boolean(currentRuntimeTask))
+  const [transcriptLoadingKey, setTranscriptLoadingKey] = useState<string | null>(() =>
+    currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null
+  )
   const [transcriptError, setTranscriptError] = useState<string | null>(null)
   const [transcriptReloadVersion, setTranscriptReloadVersion] = useState(0)
   const [transcriptHasMoreBefore, setTranscriptHasMoreBefore] = useState(false)
   const [transcriptBeforeCursor, setTranscriptBeforeCursor] = useState<string | null>(null)
-  const [transcriptLoadingMoreBefore, setTranscriptLoadingMoreBefore] = useState(false)
-  const [transcriptLoadingFullContent, setTranscriptLoadingFullContent] = useState(false)
+  const [transcriptLoadingMoreBeforeKey, setTranscriptLoadingMoreBeforeKey] = useState<
+    string | null
+  >(null)
   const [transcriptFullContent, setTranscriptFullContent] = useState(false)
   const [loadedTranscriptRanges, setLoadedTranscriptRanges] = useState<LoadedTranscriptRange[]>([])
   const [turnNavigation, setTurnNavigation] = useState<RuntimeTurnNavigationItem[]>([])
@@ -383,8 +402,15 @@ export function useWorkbenchPaneSession({
       currentRuntimeTask ? runtimeTaskLoadTargetFromAddress(currentRuntimeTask) : null
     )
   const runtimeTaskLoadTarget = retainedRuntimeTaskLoadTarget
+  const transcriptLoading =
+    runtimeTaskLoadTarget !== null && transcriptLoadingKey === runtimeTaskLoadTarget.key
+  const transcriptLoadingMoreBefore =
+    runtimeTaskLoadTarget !== null && transcriptLoadingMoreBeforeKey === runtimeTaskLoadTarget.key
   const [messages, setMessages] = useState<WorkbenchMessage[]>(() =>
     currentRuntimeTask ? getRuntimeConversationMessages(currentRuntimeTask) : []
+  )
+  const [turns, setTurns] = useState<RuntimeConversationTurn[]>(() =>
+    currentRuntimeTask ? getRuntimeConversationTurns(currentRuntimeTask) : []
   )
   const messagesRef = useRef<WorkbenchMessage[]>(messages)
   const applyMessageActions = useCallback((actions: RuntimePaneMessageAction[]) => {
@@ -445,9 +471,13 @@ export function useWorkbenchPaneSession({
     },
     [applyMessageActions, flushPendingMessageActions]
   )
-  const lifecycleAddress = runtimeTaskLoadTarget?.address ?? currentRuntimeTask
+  const lifecycleAddress = resolveRuntimePaneLifecycleAddress(
+    currentRuntimeTask,
+    runtimeTaskLoadTarget?.address
+  )
   const taskLifecycle = useRuntimeTaskLifecycle(lifecycleAddress)
   const taskGoalStatus = taskLifecycle?.goalStatus ?? null
+  const goalExecutionStatus = taskLifecycle?.task?.goalExecutionStatus ?? null
   const currentRuntime =
     currentRuntimeTask?.runtime ??
     findRuntimeTask(workbenchState.runtimeWork, currentRuntimeTask)?.runtime ??
@@ -468,6 +498,27 @@ export function useWorkbenchPaneSession({
         : paneStatus.isBusy,
     [currentRuntimeTask, lifecycleStore, paneStatus.isBusy]
   )
+  const diagnosticTaskId = lifecycleAddress?.taskId
+  const diagnosticDeviceId = lifecycleAddress?.deviceId
+  const diagnosticHasActiveAssistant = Boolean(paneStatus.activeAssistantMessage)
+  useEffect(() => {
+    if (!diagnosticTaskId) return
+    logRuntimeTaskCreateStage('pane-waiting-state', {
+      taskId: diagnosticTaskId,
+      deviceId: diagnosticDeviceId,
+      sendPhase: paneStatus.sendPhase,
+      running: paneStatus.taskExecution.running,
+      waiting: paneStatus.isWaitingForAssistantIndicator,
+      hasActiveAssistant: diagnosticHasActiveAssistant,
+    })
+  }, [
+    diagnosticTaskId,
+    diagnosticDeviceId,
+    paneStatus.sendPhase,
+    paneStatus.taskExecution.running,
+    paneStatus.isWaitingForAssistantIndicator,
+    diagnosticHasActiveAssistant,
+  ])
   const activeAssistantMessage = paneStatus.activeAssistantMessage
   const goal = useMemo(() => {
     let resolvedGoal: RuntimeGoal | null
@@ -562,6 +613,7 @@ export function useWorkbenchPaneSession({
   useEffect(() => {
     if (!runtimeTaskLoadTarget) {
       setMessages([])
+      setTurns([])
       setSubagentStatuses([])
       setTaskPlan(null)
       return
@@ -569,7 +621,14 @@ export function useWorkbenchPaneSession({
     const { address } = runtimeTaskLoadTarget
     const syncConversationState = () => {
       const metadata = getRuntimeConversationMetadata(address)
+      if (metadata.goal && metadata.goal.threadId !== 'pending') {
+        clearRuntimePaneGoalSeed(address)
+        setPendingGoalState(current =>
+          current && isPendingGoalVisibleForRuntimeTarget(current, address) ? null : current
+        )
+      }
       setMessages(getRuntimeConversationMessages(address))
+      setTurns(getRuntimeConversationTurns(address))
       setSubagentStatuses(metadata.subagentStatuses)
       setTaskPlan(metadata.taskPlan)
       setGoalContinuation(metadata.goalContinuation)
@@ -622,14 +681,19 @@ export function useWorkbenchPaneSession({
     }
 
     let cancelled = false
+    const snapshotVersion = beginRuntimeGoalSnapshot(runtimeTaskLoadTarget.address)
     void getRuntimeGoal(runtimeTaskLoadTarget.address)
       .then(response => {
-        if (!cancelled) {
-          const loadedGoal = response.accepted ? response.goal : null
+        if (
+          !cancelled &&
+          response.accepted &&
+          isRuntimeGoalSnapshotCurrent(runtimeTaskLoadTarget.address, snapshotVersion)
+        ) {
+          const loadedGoal = response.goal ?? null
           const resolvedGoal = resolveHydratedRuntimeGoal(
             runtimeTaskLoadTarget.address,
             loadedGoal,
-            seededGoal?.goal ?? null
+            seededGoal
           )
           if (import.meta.env.VITE_WEWORK_RUNTIME_DEBUG === '1') {
             console.info('[Wework] Runtime goal hydration resolved', {
@@ -638,23 +702,16 @@ export function useWorkbenchPaneSession({
               goalStatus: loadedGoal?.status ?? null,
             })
           }
-          setRuntimeConversationGoal(runtimeTaskLoadTarget.address, resolvedGoal)
-          lifecycleStore.goalStatusReceived(
-            runtimeTaskLoadTarget.address,
-            resolvedGoal?.status ?? null
-          )
+          syncRuntimeGoal(lifecycleStore, runtimeTaskLoadTarget.address, resolvedGoal)
           if (loadedGoal?.status === 'active') {
             void refreshWorkListsRef.current().catch(() => undefined)
           }
-          if (loadedGoal) {
-            clearRuntimePaneGoalSeed(runtimeTaskLoadTarget.address)
-            setPendingGoalState(current =>
-              current &&
-              isPendingGoalVisibleForRuntimeTarget(current, runtimeTaskLoadTarget.address)
-                ? null
-                : current
-            )
-          }
+          clearRuntimePaneGoalSeed(runtimeTaskLoadTarget.address)
+          setPendingGoalState(current =>
+            current && isPendingGoalVisibleForRuntimeTarget(current, runtimeTaskLoadTarget.address)
+              ? null
+              : current
+          )
         }
       })
       .catch(error => {
@@ -673,9 +730,9 @@ export function useWorkbenchPaneSession({
 
   useEffect(() => {
     if (!runtimeTaskLoadTarget) {
-      setTranscriptLoading(false)
+      setTranscriptLoadingKey(null)
       setTranscriptError(null)
-      setTranscriptLoadingMoreBefore(false)
+      setTranscriptLoadingMoreBeforeKey(null)
       return
     }
 
@@ -684,10 +741,12 @@ export function useWorkbenchPaneSession({
       loadedRuntimeTranscriptKeyRef.current === loadKey &&
       displayedTranscriptIdentityRef.current === runtimeTaskLoadTarget.identityKey
     ) {
+      setTranscriptLoadingKey(current => (current === loadKey ? null : current))
       return
     }
 
     let cancelled = false
+    let cancelNavigationLoad = () => {}
     const hydrationToken = beginRuntimeConversationHydration(address)
     rebuildingTranscriptRef.current = true
     rebuildingTranscriptIdentityRef.current = runtimeTaskLoadTarget.identityKey
@@ -706,15 +765,15 @@ export function useWorkbenchPaneSession({
       seededMessages: summarizeWorkbenchMessages(seededMessages),
     })
     dispatchMessages({ type: 'reset', messages: seededMessages })
-    setTranscriptLoading(true)
+    setTranscriptLoadingKey(loadKey)
     setTranscriptError(null)
     setTranscriptHasMoreBefore(false)
     setTranscriptBeforeCursor(null)
-    setTranscriptLoadingMoreBefore(false)
-    setTranscriptLoadingFullContent(false)
+    setTranscriptLoadingMoreBeforeKey(null)
     setTranscriptFullContent(false)
     setLoadedTranscriptRanges([])
     setTurnNavigation([])
+    const turnsAtLoadStart = getRuntimeConversationTurns(address)
     void Promise.resolve()
       .then(() =>
         loadRuntimeTranscriptForPaneRef.current(address, {
@@ -722,8 +781,17 @@ export function useWorkbenchPaneSession({
         })
       )
       .then(transcript => {
+        logRuntimeTaskCreateStage('pane-transcript-received', {
+          taskId: address.taskId,
+          deviceId: address.deviceId,
+          cancelled,
+          messageCount: transcript.messages.length,
+          turnCount: transcript.turns.length,
+        })
         if (!cancelled) {
           const preserveActiveTurn =
+            (runtimeConversationHydrationHasUpdates(address, hydrationToken) ||
+              getRuntimeConversationTurns(address) !== turnsAtLoadStart) &&
             (lifecycleStore.getTask(address)?.derived.isRunning ?? false) &&
             !runtimeConversationSnapshotSettlesLatestTurn(address, transcript.turns)
           lifecycleStore.syncTranscript(address, transcript, { preserveActiveTurn })
@@ -750,6 +818,30 @@ export function useWorkbenchPaneSession({
             type: 'reset',
             messages: nextMessages,
           })
+          if (
+            transcript.runtime === 'codex' &&
+            transcript.fullContent !== true &&
+            runtimeTranscriptHasMoreBefore(transcript) &&
+            (!transcript.turnNavigation || transcript.turnNavigation.length === 0)
+          ) {
+            cancelNavigationLoad = scheduleRuntimeTurnNavigationLoad(() => {
+              void loadRuntimeTranscriptForPaneRef
+                .current(address, { navigationOnly: true })
+                .then(navigationTranscript => {
+                  if (!cancelled && navigationTranscript.turnNavigation) {
+                    setTurnNavigation(navigationTranscript.turnNavigation)
+                  }
+                })
+                .catch(error => {
+                  if (!cancelled) {
+                    console.error('[Wework] Runtime turn navigation load failed', {
+                      address,
+                      error,
+                    })
+                  }
+                })
+            })
+          }
           rebuildingTranscriptRef.current = false
           rebuildingTranscriptIdentityRef.current = null
         }
@@ -775,12 +867,13 @@ export function useWorkbenchPaneSession({
       })
       .finally(() => {
         if (!cancelled) {
-          setTranscriptLoading(false)
+          setTranscriptLoadingKey(current => (current === loadKey ? null : current))
         }
       })
 
     return () => {
       cancelled = true
+      cancelNavigationLoad()
       abortRuntimeConversationHydration(address, hydrationToken)
       if (rebuildingTranscriptIdentityRef.current === runtimeTaskLoadTarget.identityKey) {
         rebuildingTranscriptRef.current = false
@@ -840,6 +933,7 @@ export function useWorkbenchPaneSession({
             transcript.turns
           )
           loadedRuntimeTranscriptKeyRef.current = target.key
+          setTranscriptError(null)
           setTranscriptFullContent(transcript.fullContent === true)
           setTranscriptHasMoreBefore(runtimeTranscriptHasMoreBefore(transcript))
           setTranscriptBeforeCursor(transcript.beforeCursor ?? null)
@@ -857,6 +951,7 @@ export function useWorkbenchPaneSession({
         .catch(error => {
           abortRuntimeConversationHydration(address, hydrationToken)
           if (runtimeTaskLoadTargetRef.current?.identityKey !== identityKey) return
+          setTranscriptError(error instanceof Error ? error.message : String(error))
           console.error('[Wework] Runtime replacement transcript recovery failed', {
             address: runtimeAddressDebug(address),
             error,
@@ -881,12 +976,14 @@ export function useWorkbenchPaneSession({
 
     const { key: loadKey, address } = runtimeTaskLoadTarget
     const beforeCursor = transcriptBeforeCursor
-    setTranscriptLoadingMoreBefore(true)
+    setTranscriptLoadingMoreBeforeKey(loadKey)
     try {
       const transcript = await loadRuntimeTranscriptForPaneRef.current(address, {
         limit: runtimeTranscriptPageSize,
         beforeCursor,
       })
+      if (runtimeTaskLoadTargetRef.current?.key !== loadKey) return
+      setTranscriptError(null)
       const nextMessages = reconcileRuntimeConversationSnapshot(address, transcript.turns)
       const nextRanges = mergeTranscriptRanges(
         loadedTranscriptRangesRef.current,
@@ -902,6 +999,8 @@ export function useWorkbenchPaneSession({
       )
       dispatchMessages({ type: 'reset', messages: nextMessages })
     } catch (error) {
+      if (runtimeTaskLoadTargetRef.current?.key !== loadKey) return
+      setTranscriptError(error instanceof Error ? error.message : String(error))
       console.error('[Wework] Runtime pane older transcript load failed', {
         key: loadKey,
         address,
@@ -909,7 +1008,7 @@ export function useWorkbenchPaneSession({
         error,
       })
     } finally {
-      setTranscriptLoadingMoreBefore(false)
+      setTranscriptLoadingMoreBeforeKey(current => (current === loadKey ? null : current))
     }
   }, [
     dispatchMessages,
@@ -932,13 +1031,14 @@ export function useWorkbenchPaneSession({
         return
       }
 
-      const { address } = runtimeTaskLoadTarget
+      const { key: loadKey, address } = runtimeTaskLoadTarget
       const loadOptions = runtimeTurnNavigationLoadOptions(
         item,
         loadedTranscriptRangesRef.current,
         runtimeTranscriptPageSize
       )
       const transcript = await loadRuntimeTranscriptForPaneRef.current(address, loadOptions)
+      if (runtimeTaskLoadTargetRef.current?.key !== loadKey) return
       const nextHasMoreBefore =
         loadOptions.beforeCursor === undefined
           ? transcriptHasMoreBefore
@@ -976,13 +1076,14 @@ export function useWorkbenchPaneSession({
     async (gap: LoadedTranscriptRange) => {
       if (!runtimeTaskLoadTarget || transcriptFullContent || gap.end <= gap.start) return
 
-      const { address } = runtimeTaskLoadTarget
+      const { key: loadKey, address } = runtimeTaskLoadTarget
       const limit = Math.min(runtimeTranscriptPageSize, gap.end - gap.start)
       const loadOptions = {
         limit,
         afterCursor: `offset:${gap.start}`,
       }
       const transcript = await loadRuntimeTranscriptForPaneRef.current(address, loadOptions)
+      if (runtimeTaskLoadTargetRef.current?.key !== loadKey) return
       const nextMessages = reconcileRuntimeConversationSnapshot(address, transcript.turns)
       const nextRanges = mergeTranscriptRanges(
         loadedTranscriptRangesRef.current,
@@ -998,38 +1099,6 @@ export function useWorkbenchPaneSession({
     },
     [dispatchMessages, runtimeTaskLoadTarget, runtimeTranscriptPageSize, transcriptFullContent]
   )
-
-  const loadFullTranscript = useCallback(async () => {
-    if (!runtimeTaskLoadTarget || transcriptLoadingFullContent || transcriptFullContent) return
-
-    const { address } = runtimeTaskLoadTarget
-    setTranscriptLoadingFullContent(true)
-    try {
-      const transcript = await loadRuntimeTranscriptForPaneRef.current(address, {
-        includeFullContent: true,
-        refresh: true,
-      })
-      const nextMessages = reconcileRuntimeConversationSnapshot(address, transcript.turns)
-      setTranscriptFullContent(transcript.fullContent === true)
-      setTranscriptHasMoreBefore(false)
-      setTranscriptBeforeCursor(null)
-      setLoadedTranscriptRanges(transcriptRangeFromPage(transcript))
-      setTurnNavigation(current =>
-        transcript.turnNavigation && transcript.turnNavigation.length > 0
-          ? transcript.turnNavigation
-          : current
-      )
-      dispatchMessages({ type: 'reset', messages: nextMessages })
-    } catch (error) {
-      console.error('[Wework] Runtime pane full transcript load failed', {
-        address,
-        error,
-      })
-      throw error
-    } finally {
-      setTranscriptLoadingFullContent(false)
-    }
-  }, [dispatchMessages, runtimeTaskLoadTarget, transcriptFullContent, transcriptLoadingFullContent])
 
   const getRuntimeModelFields = useCallback(
     (modelOptionsOverride?: ModelOptions) => {
@@ -1133,6 +1202,8 @@ export function useWorkbenchPaneSession({
           ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(Object.keys(additionalContext).length > 0 ? { additionalContext } : {}),
+          ...(message.cloudProjectId ? { cloudProjectId: message.cloudProjectId } : {}),
+          ...(message.origin ? { origin: message.origin } : {}),
         },
         {
           onError: options.onError ?? setError,
@@ -1249,6 +1320,8 @@ export function useWorkbenchPaneSession({
           ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(Object.keys(additionalContext).length > 0 ? { additionalContext } : {}),
+          ...(message.cloudProjectId ? { cloudProjectId: message.cloudProjectId } : {}),
+          ...(message.origin ? { origin: message.origin } : {}),
         },
         { onError: setError }
       )
@@ -1357,72 +1430,6 @@ export function useWorkbenchPaneSession({
       retainRuntimeQueuedMessage,
       sendRuntimeMessage,
       setError,
-    ]
-  )
-
-  const sendRequestUserInputResponse = useCallback(
-    async (
-      response: RequestUserInputResponse,
-      options: SendRequestUserInputResponseOptions = {}
-    ): Promise<boolean> => {
-      if (!currentRuntimeTask) return false
-
-      const message = requestUserInputResponseText(response)
-      const requestUserInputKey = requestUserInputResponseKey(response)
-      const runtimeModelOverride = options.forceDefaultCollaborationMode
-        ? { collaborationMode: 'default' }
-        : undefined
-      if (options.forceDefaultCollaborationMode) {
-        projectChat.setSelectedModelOption('collaborationMode', 'default')
-      }
-      const appendedUserMessage = options.appendUserMessage
-        ? createRuntimeUserMessage(message)
-        : null
-      if (appendedUserMessage) {
-        dispatchMessages({ type: 'user_added', message: appendedUserMessage })
-      }
-      if (requestUserInputKey) {
-        setAnsweredRequestUserInputIds(current => {
-          if (current.has(requestUserInputKey)) return current
-          const next = new Set(current)
-          next.add(requestUserInputKey)
-          return next
-        })
-      }
-      applyLocalRequestUserInputResponse(response)
-      const runtimeModelFields = options.appendUserMessage
-        ? getRuntimeModelFields(runtimeModelOverride)
-        : {}
-      const additionalContext = readRuntimeTerminalAdditionalContext(currentRuntimeTask)
-      const sent = await sendRuntimePaneMessage({
-        address: currentRuntimeTask,
-        message,
-        ...(appendedUserMessage ? { clientUserMessageId: appendedUserMessage.id } : {}),
-        ...runtimeModelFields,
-        ...(options.appendUserMessage ? {} : { requestUserInputResponse: response }),
-        ...(additionalContext ? { additionalContext } : {}),
-      })
-      if (sent) {
-        markRuntimeTerminalAdditionalContextDelivered(additionalContext)
-      } else {
-        if (requestUserInputKey) {
-          setAnsweredRequestUserInputIds(current => {
-            if (!current.has(requestUserInputKey)) return current
-            const next = new Set(current)
-            next.delete(requestUserInputKey)
-            return next
-          })
-        }
-      }
-      return sent
-    },
-    [
-      applyLocalRequestUserInputResponse,
-      currentRuntimeTask,
-      dispatchMessages,
-      getRuntimeModelFields,
-      projectChat,
-      sendRuntimePaneMessage,
     ]
   )
 
@@ -1770,7 +1777,7 @@ export function useWorkbenchPaneSession({
   }, [runtimeTaskLoadTarget])
 
   const sendQueuedMessageAsGuidance = useCallback(
-    async (queuedMessage: RuntimePaneQueuedMessage, forceActiveTurn = false) => {
+    async (queuedMessage: RuntimePaneQueuedMessage, forceActiveTurn = false): Promise<boolean> => {
       const id = queuedMessage.id
       queuedMessageBusyBlockSnapshotsRef.current.delete(id)
       if (!currentRuntimeTask) {
@@ -1781,11 +1788,11 @@ export function useWorkbenchPaneSession({
               : message
           )
         )
-        return
+        return false
       }
-      if (currentRuntimeTask.runtime && currentRuntimeTask.runtime !== 'codex') return
+      if (currentRuntimeTask.runtime && currentRuntimeTask.runtime !== 'codex') return false
 
-      if (queuedMessage.status === 'sending') return
+      if (queuedMessage.status === 'sending') return false
 
       setError(null)
       if (!readCurrentPaneBusy() && !forceActiveTurn) {
@@ -1800,7 +1807,7 @@ export function useWorkbenchPaneSession({
           const result = await sendRuntimeMessage(queuedMessage)
           if (result.queued) {
             retainRuntimeQueuedMessage(queuedMessage, result.queuePosition)
-            return
+            return true
           }
           setQueuedMessages(messages =>
             result.accepted
@@ -1811,6 +1818,7 @@ export function useWorkbenchPaneSession({
                     : message
                 )
           )
+          return result.accepted
         } catch (error) {
           console.error('[Wework] Queued runtime message send failed', {
             id,
@@ -1823,8 +1831,8 @@ export function useWorkbenchPaneSession({
                 : message
             )
           )
+          return false
         }
-        return
       }
 
       try {
@@ -1869,32 +1877,32 @@ export function useWorkbenchPaneSession({
               queuedMessage
             )
           }
+          return true
         }
-        if (!result.sent) {
-          removeOptimisticRuntimeConversationGuidance(currentRuntimeTask, id)
-          if (takeInterruptedRuntimeConversationGuidance(currentRuntimeTask, id)) {
-            setQueuedMessages(messages => messages.filter(message => message.id !== id))
-            return
-          }
-          setQueuedMessages(messages =>
-            messages.map(message =>
-              message.id === id
-                ? {
-                    ...message,
-                    status: 'failed',
-                    awaitingGuidanceAcceptance: undefined,
-                    notice: undefined,
-                    error: '引导发送失败',
-                  }
-                : message
-            )
+        removeOptimisticRuntimeConversationGuidance(currentRuntimeTask, id)
+        if (takeInterruptedRuntimeConversationGuidance(currentRuntimeTask, id)) {
+          setQueuedMessages(messages => messages.filter(message => message.id !== id))
+          return true
+        }
+        setQueuedMessages(messages =>
+          messages.map(message =>
+            message.id === id
+              ? {
+                  ...message,
+                  status: 'failed',
+                  awaitingGuidanceAcceptance: undefined,
+                  notice: undefined,
+                  error: '引导发送失败',
+                }
+              : message
           )
-        }
+        )
+        return false
       } catch (error) {
         removeOptimisticRuntimeConversationGuidance(currentRuntimeTask, id)
         if (takeInterruptedRuntimeConversationGuidance(currentRuntimeTask, id)) {
           setQueuedMessages(messages => messages.filter(message => message.id !== id))
-          return
+          return true
         }
         console.error('[Wework] Queued guidance send failed', {
           id,
@@ -1913,6 +1921,7 @@ export function useWorkbenchPaneSession({
               : message
           )
         )
+        return false
       }
     },
     [
@@ -1922,6 +1931,76 @@ export function useWorkbenchPaneSession({
       sendRuntimeMessage,
       sendRuntimePaneGuidance,
       setError,
+      setQueuedMessages,
+    ]
+  )
+
+  const sendRequestUserInputResponse = useCallback(
+    async (
+      response: RequestUserInputResponse,
+      options: SendRequestUserInputResponseOptions = {}
+    ): Promise<boolean> => {
+      if (!currentRuntimeTask) return false
+
+      const message = requestUserInputResponseText(response)
+      const requestUserInputKey = requestUserInputResponseKey(response)
+      const runtimeModelOverride = options.forceDefaultCollaborationMode
+        ? { collaborationMode: 'default' }
+        : undefined
+      if (options.forceDefaultCollaborationMode) {
+        projectChat.setSelectedModelOption('collaborationMode', 'default')
+      }
+      // A question that is answered by the next user message - a non-blocking
+      // Codex question or an implementation-plan confirmation - is delivered like
+      // any other user message. Codex then steers the running turn while the model
+      // is still working and starts a new turn once it has stopped, instead of
+      // rejecting the answer for arriving mid-turn.
+      const answerIsUserMessage =
+        options.appendUserMessage ||
+        isAsyncRequestUserInputPayload(
+          findRequestUserInputPayload(messagesRef.current, requestUserInputKey)
+        )
+      if (answerIsUserMessage) {
+        const answerMessage: RuntimePaneQueuedMessage = {
+          id: `queued-runtime-pane-${Date.now()}-${queuedMessages.length}`,
+          content: message,
+          status: 'queued',
+          createdAt: new Date().toISOString(),
+          ...getRuntimeModelFields(runtimeModelOverride),
+        }
+        setQueuedMessages(messages => [...messages, answerMessage])
+        if (!(await sendQueuedMessageAsGuidance(answerMessage))) return false
+      } else {
+        const additionalContext = readRuntimeTerminalAdditionalContext(currentRuntimeTask)
+        const sent = await sendRuntimePaneMessage({
+          address: currentRuntimeTask,
+          message,
+          requestUserInputResponse: response,
+          ...(additionalContext ? { additionalContext } : {}),
+        })
+        if (!sent) return false
+        markRuntimeTerminalAdditionalContextDelivered(additionalContext)
+      }
+      if (requestUserInputKey) {
+        setAnsweredRequestUserInputIds(current => {
+          if (current.has(requestUserInputKey)) return current
+          const next = new Set(current)
+          next.add(requestUserInputKey)
+          return next
+        })
+      }
+      applyLocalRequestUserInputResponse(response)
+      return true
+    },
+    [
+      applyLocalRequestUserInputResponse,
+      currentRuntimeTask,
+      getRuntimeModelFields,
+      projectChat,
+      queuedMessages.length,
+      sendQueuedMessageAsGuidance,
+      sendRuntimePaneMessage,
+      setAnsweredRequestUserInputIds,
       setQueuedMessages,
     ]
   )
@@ -1971,6 +2050,8 @@ export function useWorkbenchPaneSession({
               attachments: persistAttachmentReferences(currentAttachments),
               runtimeGoalRequest: true,
               additionalContext: options.additionalContext,
+              cloudProjectId: options.cloudProjectId,
+              origin: options.origin,
               ...getRuntimeModelFields(),
             }
 
@@ -1987,8 +2068,7 @@ export function useWorkbenchPaneSession({
                 return false
               }
               setInput('')
-              setRuntimeConversationGoal(currentRuntimeTask, response.goal)
-              lifecycleStore.goalStatusReceived(currentRuntimeTask, response.goal.status)
+              syncRuntimeGoal(lifecycleStore, currentRuntimeTask, response.goal)
               setGoalDraftActive(false)
               setQueuedMessages(messages => [...messages, baseMessage])
               await sendQueuedMessageAsGuidance(baseMessage, true)
@@ -2001,8 +2081,7 @@ export function useWorkbenchPaneSession({
             }
             if (paneIsBusy) {
               setInput('')
-              setRuntimeConversationGoal(currentRuntimeTask, draftGoal)
-              lifecycleStore.goalStatusReceived(currentRuntimeTask, draftGoal.status)
+              syncRuntimeGoal(lifecycleStore, currentRuntimeTask, draftGoal)
               setGoalDraftActive(false)
               setQueuedMessages(messages => [...messages, queuedMessage])
               return true
@@ -2020,8 +2099,7 @@ export function useWorkbenchPaneSession({
             }
             if (result.accepted) {
               setInput('')
-              setRuntimeConversationGoal(currentRuntimeTask, draftGoal)
-              lifecycleStore.goalStatusReceived(currentRuntimeTask, draftGoal.status)
+              syncRuntimeGoal(lifecycleStore, currentRuntimeTask, draftGoal)
               setGoalDraftActive(false)
               setCodeCommentContexts([])
             } else {
@@ -2046,6 +2124,7 @@ export function useWorkbenchPaneSession({
             initialGoal,
             additionalContext: options.additionalContext,
             cloudProjectId: options.cloudProjectId,
+            origin: options.origin,
             initialSupervisor: options.initialSupervisor,
             ...(options.runtime ? { runtime: options.runtime } : {}),
             ...(options.runtimeExecutablePath
@@ -2179,7 +2258,9 @@ export function useWorkbenchPaneSession({
           (hasCodeComments ? i18n.t('workbench.code_comment_fallback') : '')
         if (!currentRuntimeTask) {
           setInput('')
+          resetAttachments()
           let errorScopeKey = inputScopeKey
+          let submissionScopeKey = inputScopeKey
           const optimisticMessage = createRuntimeUserMessage(
             visibleSubmittedInput,
             currentAttachments,
@@ -2188,52 +2269,68 @@ export function useWorkbenchPaneSession({
               codeComments: codeCommentContexts,
             }
           )
-          const sent = await sendCurrentInput(visibleSubmittedInput, {
-            optimisticUserMessage: optimisticMessage,
-            codeCommentContexts,
-            initialGoal: pendingInitialGoal,
-            additionalContext: resolvedAdditionalContext,
-            cloudProjectId: options.cloudProjectId,
-            origin: options.origin,
-            initialSupervisor: options.initialSupervisor,
-            ...(options.runtime ? { runtime: options.runtime } : {}),
-            ...(options.runtimeExecutablePath
-              ? { runtimeExecutablePath: options.runtimeExecutablePath }
-              : {}),
-            ...(options.runtimePermissionMode
-              ? { runtimePermissionMode: options.runtimePermissionMode }
-              : {}),
-            ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-            ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
-              ? { modelSelection: options.modelSelection }
-              : {}),
-            onError: nextError => setErrorForScope(errorScopeKey, nextError),
-            onRuntimeTaskOptimisticOpen: (address, context) => {
-              errorScopeKey = getRuntimeTaskChatScopeKey(address)
-              options.onRuntimeTaskCreated?.(address)
-              if (pendingInitialGoal) {
-                setPendingGoalState(current =>
-                  current
-                    ? {
-                        ...current,
-                        targetKey: runtimeTranscriptPaneKey(address),
-                        targetIdentityKey: runtimeTranscriptPaneIdentityKey(address),
-                      }
-                    : current
-                )
-              }
-              if (pendingInitialGoal && pendingGoalState) {
-                seedRuntimePaneGoal(address, pendingGoalState.goal)
-              }
-              debugRuntimePaneMessageFlow('seed-optimistic-open', {
-                address: runtimeAddressDebug(address),
-                previousAddress: context?.previousAddress
-                  ? runtimeAddressDebug(context.previousAddress)
-                  : null,
-                seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
-              })
-            },
-          })
+          let sent: boolean | RuntimeTaskAddress
+          try {
+            sent = await sendCurrentInput(visibleSubmittedInput, {
+              attachments: currentAttachments,
+              preserveAttachments: true,
+              optimisticUserMessage: optimisticMessage,
+              codeCommentContexts,
+              initialGoal: pendingInitialGoal,
+              additionalContext: resolvedAdditionalContext,
+              cloudProjectId: options.cloudProjectId,
+              origin: options.origin,
+              initialSupervisor: options.initialSupervisor,
+              ...(options.runtime ? { runtime: options.runtime } : {}),
+              ...(options.runtimeExecutablePath
+                ? { runtimeExecutablePath: options.runtimeExecutablePath }
+                : {}),
+              ...(options.runtimePermissionMode
+                ? { runtimePermissionMode: options.runtimePermissionMode }
+                : {}),
+              ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
+              ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
+                ? { modelSelection: options.modelSelection }
+                : {}),
+              onError: nextError => setErrorForScope(errorScopeKey, nextError),
+              onRuntimeTaskOptimisticOpen: (address, context) => {
+                errorScopeKey = getRuntimeTaskChatScopeKey(address)
+                submissionScopeKey = errorScopeKey
+                options.onRuntimeTaskCreated?.(address)
+                if (pendingInitialGoal) {
+                  setPendingGoalState(current =>
+                    current
+                      ? {
+                          ...current,
+                          targetKey: runtimeTranscriptPaneKey(address),
+                          targetIdentityKey: runtimeTranscriptPaneIdentityKey(address),
+                        }
+                      : current
+                  )
+                }
+                if (pendingInitialGoal && pendingGoalState) {
+                  seedRuntimePaneGoal(address, pendingGoalState.goal)
+                }
+                debugRuntimePaneMessageFlow('seed-optimistic-open', {
+                  address: runtimeAddressDebug(address),
+                  previousAddress: context?.previousAddress
+                    ? runtimeAddressDebug(context.previousAddress)
+                    : null,
+                  seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
+                })
+              },
+              onRuntimeTaskOptimisticRemoved: () => {
+                errorScopeKey = inputScopeKey
+                submissionScopeKey = inputScopeKey
+              },
+            })
+          } catch (error) {
+            setInputForScope(submissionScopeKey, visibleSubmittedInput)
+            currentAttachments.forEach(attachment =>
+              addExistingAttachmentForScope(submissionScopeKey, attachment)
+            )
+            throw error
+          }
           if (sent) {
             if (!isRuntimeTaskAddress(sent)) {
               appendLocalUserMessage(visibleSubmittedInput, currentAttachments, {
@@ -2257,10 +2354,12 @@ export function useWorkbenchPaneSession({
             if (isRuntimeTaskAddress(sent)) {
               dispatchMessages({ type: 'reset', messages: [] })
             }
-            resetAttachments()
             clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
           } else {
-            restoreInputAfterFailure(visibleSubmittedInput)
+            setInputForScope(submissionScopeKey, visibleSubmittedInput)
+            currentAttachments.forEach(attachment =>
+              addExistingAttachmentForScope(submissionScopeKey, attachment)
+            )
           }
           return Boolean(sent)
         }
@@ -2275,12 +2374,13 @@ export function useWorkbenchPaneSession({
             createdAt: new Date().toISOString(),
             attachments: persistAttachmentReferences(currentAttachments),
             additionalContext: resolvedAdditionalContext,
+            cloudProjectId: options.cloudProjectId,
+            origin: options.origin,
             ...getRuntimeModelFields(),
           }
 
           if (paneIsBusy) {
             resetAttachments()
-            setCodeCommentContexts([])
             if (options.interruptWhenBusy) {
               const sent = await interruptAndSendQueuedMessage(queuedMessage)
               if (!sent) {
@@ -2288,11 +2388,16 @@ export function useWorkbenchPaneSession({
                 setCodeCommentContexts(codeCommentContexts)
               } else {
                 setInput('')
+                clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
               }
               return sent
             }
             setQueuedMessages(messages => [...messages, queuedMessage])
             setInput('')
+            clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+            if (options.guideWhenBusy) {
+              await sendQueuedMessageAsGuidance(queuedMessage, true)
+            }
             return true
           }
 
@@ -2324,7 +2429,7 @@ export function useWorkbenchPaneSession({
             setQueuedMessages(messages => [...messages, queuedMessage])
             setInput('')
             resetAttachments()
-            setCodeCommentContexts([])
+            clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
           } else {
             setError(sendError ?? i18n.t('workbench.project_chat_send_failed'))
           }
@@ -2338,6 +2443,8 @@ export function useWorkbenchPaneSession({
           createdAt: new Date().toISOString(),
           attachments: persistAttachmentReferences(currentAttachments),
           additionalContext: resolvedAdditionalContext,
+          cloudProjectId: options.cloudProjectId,
+          origin: options.origin,
           ...getRuntimeModelFields(),
         }
 
@@ -2409,6 +2516,7 @@ export function useWorkbenchPaneSession({
         lifecycleStore,
         loadRuntimeTranscriptForPane,
         pendingGoalState,
+        addExistingAttachmentForScope,
         queuedMessages.length,
         readCurrentPaneBusy,
         retainRuntimeQueuedMessage,
@@ -2420,6 +2528,7 @@ export function useWorkbenchPaneSession({
         setErrorForScope,
         setError,
         setInput,
+        setInputForScope,
         setQueuedMessages,
         setRuntimeGoal,
       ]
@@ -2748,8 +2857,7 @@ export function useWorkbenchPaneSession({
         })
         if (!response.accepted) return false
 
-        setRuntimeConversationGoal(currentRuntimeTask, response.goal)
-        lifecycleStore.goalStatusReceived(currentRuntimeTask, response.goal.status)
+        syncRuntimeGoal(lifecycleStore, currentRuntimeTask, response.goal)
         if (response.goal.status === 'active') {
           await refreshWorkLists()
         }
@@ -2872,8 +2980,7 @@ export function useWorkbenchPaneSession({
       const response = await clearRuntimeGoal(currentRuntimeTask)
       if (!response.accepted) return false
 
-      setRuntimeConversationGoal(currentRuntimeTask, null)
-      lifecycleStore.goalStatusReceived(currentRuntimeTask, null)
+      syncRuntimeGoal(lifecycleStore, currentRuntimeTask, null)
       await refreshWorkLists()
       return true
     } catch (error) {
@@ -2886,17 +2993,19 @@ export function useWorkbenchPaneSession({
   }, [clearRuntimeGoal, currentRuntimeTask, goal, lifecycleStore, refreshWorkLists])
 
   const cancelGuidanceMessage = useCallback(() => undefined, [])
-  const goalContinuing = projectRuntimeGoalContinuing({
+  const goalProjectionInput = {
     goal,
     continuation: goalContinuation,
     taskRunning: paneStatus.taskExecution.running,
     messages,
     activeAssistantMessage,
-  })
+  }
+  const goalContinuing = projectRuntimeGoalContinuing(goalProjectionInput)
+  const goalContinuationActive = projectRuntimeGoalContinuationActive(goalProjectionInput)
 
   useEffect(() => {
     const shouldReconcile = shouldReconcileActiveRuntimeGoalTranscript({
-      goalContinuing,
+      goalContinuing: goalContinuationActive,
       messages,
       activeAssistantMessage,
     })
@@ -3002,7 +3111,7 @@ export function useWorkbenchPaneSession({
   }, [
     activeAssistantMessage,
     dispatchMessages,
-    goalContinuing,
+    goalContinuationActive,
     lifecycleStore,
     messages,
     runtimeTaskLoadTarget,
@@ -3074,7 +3183,6 @@ export function useWorkbenchPaneSession({
     transcriptLoading,
     transcriptError,
     reloadRuntimeTranscript,
-    transcriptLoadingFullContent,
     transcriptLoadingMoreBefore,
     turnNavigation.length,
   ])
@@ -3087,6 +3195,7 @@ export function useWorkbenchPaneSession({
     handleFileSelect,
     removeAttachment,
     messages,
+    turns,
     queuedMessages,
     queuedMessagesPaused,
     guidanceMessages,
@@ -3095,6 +3204,7 @@ export function useWorkbenchPaneSession({
     input,
     setInput,
     error,
+    setError,
     clearError,
     status: paneStatus,
     sending: paneStatus.isSubmitting,
@@ -3105,17 +3215,16 @@ export function useWorkbenchPaneSession({
     reloadRuntimeTranscript,
     transcriptHasMoreBefore,
     transcriptLoadingMoreBefore,
-    transcriptLoadingFullContent,
     transcriptFullContent,
     loadedTranscriptRanges,
     turnNavigation,
     subagentStatuses,
     goal,
     goalContinuing,
+    goalExecutionStatus,
     taskPlan,
     goalDraftActive,
     loadMoreTranscriptBefore,
-    loadFullTranscript,
     loadFullTranscriptForExport,
     loadTranscriptTurnNavigationItem,
     loadTranscriptGap,
@@ -3205,6 +3314,7 @@ function runtimeTaskLoadAddressKey(address: RuntimeTaskAddress): string {
 
   return JSON.stringify({
     route: getRuntimeTaskRouteKey(address),
+    projectSession: address.projectSession ?? null,
     runtime: address.runtime ?? null,
     threadId: address.threadId?.trim() || runtimeHandleThreadId || null,
     workspaceKind: address.workspaceKind ?? null,
@@ -3262,7 +3372,7 @@ function clearRuntimePaneGoalSeed(address: RuntimeTaskAddress) {
 function resolveHydratedRuntimeGoal(
   address: RuntimeTaskAddress,
   loadedGoal: RuntimeGoal | null,
-  seededGoal: RuntimeGoal | null
+  seededGoal: PendingRuntimeGoalState | null
 ): RuntimeGoal | null {
   if (loadedGoal) return loadedGoal
 
@@ -3277,7 +3387,11 @@ function resolveHydratedRuntimeGoal(
     if (optimisticGoal) return optimisticGoal
   }
 
-  return seededGoal
+  if (seededGoal?.goal.threadId === 'pending' && getRuntimePaneGoalSeed(address) === seededGoal) {
+    return seededGoal.goal
+  }
+
+  return null
 }
 
 function runtimeAddressDebug(address: RuntimeTaskAddress): Record<string, unknown> {
@@ -3362,89 +3476,13 @@ function setLruMapValue<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number)
   }
 }
 
-function transcriptRangeFromPage(transcript: RuntimePaneTranscript): LoadedTranscriptRange[] {
-  const indexedRange = transcriptRangeFromMessageIndexes(transcript.messages)
-  const rangeStart =
-    numericValue(transcript.rangeStart) ??
-    cursorOffset(transcript.beforeCursor) ??
-    indexedRange?.start ??
-    (transcript.hasMoreBefore ? null : 0)
-  const rangeEnd =
-    numericValue(transcript.rangeEnd) ??
-    cursorOffset(transcript.afterCursor) ??
-    indexedRange?.end ??
-    (rangeStart === null ? null : rangeStart + transcript.messages.length)
-
-  if (rangeStart === null || rangeEnd === null || rangeEnd < rangeStart) return []
-  return [{ start: rangeStart, end: rangeEnd }]
-}
-
-function transcriptRangeFromMessageIndexes(
-  messages: WorkbenchMessage[]
-): LoadedTranscriptRange | null {
-  const indexes = messages
-    .map(message =>
-      typeof message.runtimeMessageIndex === 'number' &&
-      Number.isFinite(message.runtimeMessageIndex)
-        ? message.runtimeMessageIndex
-        : null
-    )
-    .filter((index): index is number => index !== null)
-  if (indexes.length === 0) return null
-  return {
-    start: Math.min(...indexes),
-    end: Math.max(...indexes) + 1,
+export function scheduleRuntimeTurnNavigationLoad(callback: () => void): () => void {
+  if (typeof window.requestIdleCallback === 'function') {
+    const requestId = window.requestIdleCallback(callback, { timeout: 2000 })
+    return () => window.cancelIdleCallback(requestId)
   }
-}
-
-function mergeTranscriptRanges(
-  currentRanges: LoadedTranscriptRange[],
-  incomingRanges: LoadedTranscriptRange[]
-): LoadedTranscriptRange[] {
-  const ranges = [...currentRanges, ...incomingRanges]
-    .filter(range => range.end > range.start)
-    .sort((left, right) => left.start - right.start)
-
-  const merged: LoadedTranscriptRange[] = []
-  for (const range of ranges) {
-    const previous = merged[merged.length - 1]
-    if (!previous || range.start > previous.end) {
-      merged.push({ ...range })
-      continue
-    }
-    previous.end = Math.max(previous.end, range.end)
-  }
-  return merged
-}
-
-function numericValue(value: number | null | undefined): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-function cursorOffset(cursor: string | null | undefined): number | null {
-  if (!cursor) return null
-  const match = /^offset:(\d+)$/.exec(cursor.trim())
-  if (!match) return null
-  return Number.parseInt(match[1], 10)
-}
-
-function runtimeTurnNavigationLoadOptions(
-  item: RuntimeTurnNavigationItem,
-  loadedRanges: LoadedTranscriptRange[],
-  pageSize: number
-) {
-  const messageIndex = Number.isFinite(item.messageIndex) ? Math.max(0, item.messageIndex) : 0
-  const sortedRanges = mergeTranscriptRanges(loadedRanges, [])
-  const nextLoadedRange = sortedRanges.find(range => range.start > messageIndex)
-  const pageEnd = Math.max(
-    messageIndex + 1,
-    Math.min(nextLoadedRange?.start ?? messageIndex + pageSize, messageIndex + pageSize)
-  )
-
-  return {
-    limit: pageSize,
-    beforeCursor: `offset:${pageEnd}`,
-  }
+  const timeoutId = window.setTimeout(callback, 0)
+  return () => window.clearTimeout(timeoutId)
 }
 
 function hasUnsettledRuntimePaneState(messages: WorkbenchMessage[]): boolean {

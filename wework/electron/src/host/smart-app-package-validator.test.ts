@@ -17,7 +17,8 @@ import {
 const roots: string[] = []
 
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
+  for (const root of roots.splice(0).sort((left, right) => right.length - left.length))
+    await rm(root, { recursive: true, force: true })
 })
 
 describe('Smart App package validator', () => {
@@ -39,6 +40,22 @@ describe('Smart App package validator', () => {
         entry: { installPackage: '../outside', profile: 'fixture' },
       })
     ).toThrowError(expect.objectContaining({ code: 'SA-MANIFEST-ENTRY' }))
+
+    expect(() =>
+      validateSmartAppManifest({
+        ...validManifest(),
+        entry: { installPackage: 'app', profile: '../escape' },
+      })
+    ).toThrowError(expect.objectContaining({ code: 'SA-MANIFEST-ENTRY' }))
+
+    for (const profile of ['CON', 'com1', 'LPT1']) {
+      expect(() =>
+        validateSmartAppManifest({
+          ...validManifest(),
+          entry: { installPackage: 'app', profile },
+        })
+      ).toThrowError(expect.objectContaining({ code: 'SA-MANIFEST-ENTRY' }))
+    }
 
     expect(() =>
       validateSmartAppManifest({
@@ -147,6 +164,36 @@ describe('Smart App package validator', () => {
     await expect(findSmartAppManifestRoot(extracted)).rejects.toMatchObject({
       code: 'SA-PACKAGE-MANIFEST-COUNT',
     })
+  })
+
+  test('validates optional capability declarations', () => {
+    expect(validateSmartAppManifest(validManifest()).capabilities).toBeUndefined()
+    expect(
+      validateSmartAppManifest({ ...validManifest(), capabilities: { decisionModel: true } })
+        .capabilities
+    ).toEqual({ decisionModel: true })
+    expect(
+      validateSmartAppManifest({ ...validManifest(), capabilities: { decisionModel: false } })
+        .capabilities
+    ).toEqual({ decisionModel: false })
+    expect(validateSmartAppManifest({ ...validManifest(), capabilities: {} }).capabilities).toEqual(
+      {}
+    )
+
+    const rejected: unknown[] = [
+      true,
+      'decisionModel',
+      [],
+      { decisionModel: 'yes' },
+      { decisionModel: 1 },
+      { decisionModel: null },
+      { decisionModel: true, unknownCapability: true },
+    ]
+    for (const capabilities of rejected) {
+      expect(() => validateSmartAppManifest({ ...validManifest(), capabilities })).toThrowError(
+        expect.objectContaining({ code: 'SA-MANIFEST-CAPABILITIES' })
+      )
+    }
   })
 })
 

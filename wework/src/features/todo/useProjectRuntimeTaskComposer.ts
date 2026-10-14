@@ -12,6 +12,7 @@ import type {
 interface UseProjectRuntimeTaskComposerOptions {
   project: ProjectWithTasks | null
   deviceWorkspaceId?: number | null
+  workspaceExecution?: RuntimeTaskCreateRequest['execution'] | null
   workspaceSource?: RuntimeTaskAddress | null
   taskRequest?: RuntimeTaskCreateRequest | null
   runtimeContext: Pick<RuntimeSendRequest, 'cloudProjectId' | 'origin' | 'additionalContext'>
@@ -21,13 +22,15 @@ interface UseProjectRuntimeTaskComposerOptions {
   ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
   onTaskCreated?: (
     address: RuntimeTaskAddress,
-    project: ProjectWithTasks | null
+    project: ProjectWithTasks | null,
+    deviceWorkspaceId: number | null
   ) => Promise<void> | void
 }
 
 export function useProjectRuntimeTaskComposer({
   project,
   deviceWorkspaceId,
+  workspaceExecution,
   workspaceSource,
   taskRequest,
   runtimeContext,
@@ -41,8 +44,9 @@ export function useProjectRuntimeTaskComposer({
       const address = await createProjectRuntimeTask(message, {
         project,
         deviceWorkspaceId,
+        ...(workspaceExecution !== undefined ? { workspaceExecution } : {}),
         workspaceSource,
-        taskRequest,
+        ...(taskRequest !== undefined ? { taskRequest } : {}),
         runtime: 'codex',
         attachments: options.attachments,
         ...(options.initialGoal ? { initialGoal: options.initialGoal } : {}),
@@ -55,7 +59,7 @@ export function useProjectRuntimeTaskComposer({
         onRuntimeTaskOptimisticOpen: options.onRuntimeTaskOptimisticOpen,
       })
       if (address) {
-        await onTaskCreated?.(address, project)
+        await onTaskCreated?.(address, project, deviceWorkspaceId ?? null)
       }
       return address
     },
@@ -67,6 +71,7 @@ export function useProjectRuntimeTaskComposer({
       project,
       runtimeContext,
       taskRequest,
+      workspaceExecution,
       workspaceSource,
     ]
   )

@@ -1,29 +1,66 @@
 import assert from 'node:assert/strict'
-import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
-import { waitForSnapshot } from '../modules/conversation-layout.mjs'
+
+import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   assistantMessage,
+  codexRequestKind,
   createSse,
   mcpToolRequestEvents,
   namespacedFunctionCall,
+  readRequestBody,
   requestContainsToolOutput,
   responseCompleted,
   responseCreated,
   selectMcpTool,
 } from '../modules/response-protocol.mjs'
+import {
+  DEFAULT_MODEL_ID,
+  DEFAULT_MODEL_LABEL,
+  REMOTE_DOCKER_DEVICE_ID,
+  selectE2EModel,
+} from '../modules/shared.mjs'
+import {
+  inCollaborationSidebar,
+  inProjectCreateDialog,
+  configureFirstProjectExecutionEnvironment,
+  selectCollaborationDomain,
+} from '../modules/workspace-flows.mjs'
 
-const PROJECT_NAME = '任务分配通知验收'
-const ASSIGNER_NAME = 'desktop-e2e-assigner'
-const ASSIGNER_PASSWORD = 'desktop-e2e-assigner-password'
-const ASSIGNED_TASK_TITLE = '准备项目周报'
-const SELF_ASSIGNED_TASK_TITLE = '负责人自分配任务'
-const NOTIFICATION_PROMPT = '给我发个通知，说你好'
-const NOTIFICATION_COMPLETION = 'WEWORK_GENERAL_NOTIFICATION_SENT'
-const NOTIFICATION_CALL_ID = 'send-general-notification'
-const NOTIFICATION_SEARCH_ID = 'search-general-notification'
-const CLICK_PROMPT = '给我发个你好的通知，然后点击打开看板页面'
-const CLICK_COMPLETION = 'WEWORK_CLICK_NOTIFICATION_SENT'
-const MULTI_TURN_RESPONSE_TIMEOUT_MS = 30_000
+const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
+const MODEL = 'desktop-e2e-cloud-responses'
+const MODEL_LABEL = 'gpt-6-astra'
+const WORKSPACE = `直接分人空间-${process.pid}`
+const PROJECT = `直接分人项目-${process.pid}`
+const ISSUE = `人工验收项目周报-${process.pid}`
+const MANUAL_ISSUE = `人工复核项目周报-${process.pid}`
+const MARKER = `DIRECT_HUMAN_DISPATCH_${process.pid}`
+const COMPLETION = `${MARKER}_DELIVERED`
+const MANUAL_RESULT = `${MARKER}：已人工核对周报。`
+const REVISED_RESULT = `${MANUAL_RESULT} 已补充验收证据。`
+const RETURN_REASON = '请补充验收证据'
+const CALLS = {
+  createSearch: `${MARKER}-create-search`,
+  create: `${MARKER}-create`,
+  finalizeSearch: `${MARKER}-finalize-search`,
+  finalize: `${MARKER}-finalize`,
+}
+
+function scoped(selector) {
+  return `${CONTENT} ${selector}`
+}
+
+async function setExecutionDetailsExpanded(control, expanded) {
+  const toggle = scoped('[data-testid="cloud-todo-toggle-tasks"]')
+  await control.command('scrollIntoView', toggle)
+  const current = await control.command('getAttribute', toggle, { value: 'aria-expanded' })
+  if (current !== String(expanded)) await control.command('click', toggle, { visible: true })
+  await control.command('waitFor', `${toggle}[aria-expanded="${expanded}"]`, { visible: true })
+}
+
+function writeEvents(response, responseId, events) {
+  response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+  response.end(createSse([responseCreated(responseId), ...events, responseCompleted(responseId)]))
+}
 
 async function requestJson(baseUrl, token, pathname, options = {}) {
   const response = await fetch(`${baseUrl}${pathname}`, {
@@ -44,411 +81,770 @@ async function requestJson(baseUrl, token, pathname, options = {}) {
   return body
 }
 
-async function systemNotifications(control) {
-  return JSON.parse(await control.command('getSystemNotifications', 'body'))
+function directMcpToolName(body, suffix) {
+  return (body.tools ?? [])
+    .map(tool => tool.name ?? tool.function?.name)
+    .find(name => name?.endsWith(`__${suffix}`))
 }
 
-async function waitForNotification(control, predicate, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let notifications = []
-  while (Date.now() < deadline) {
-    notifications = await systemNotifications(control)
-    if (notifications.some(predicate)) return notifications
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
+function findToolOutput(value, callId) {
+  if (Array.isArray(value)) {
+    for (const candidate of value) {
+      const output = findToolOutput(candidate, callId)
+      if (output !== undefined) return output
+    }
+    return undefined
   }
-  assert.fail(`Expected system notification was not received: ${JSON.stringify(notifications)}`)
-}
-
-async function assertNoNotification(control, message, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const notifications = await systemNotifications(control)
-    assert.equal(notifications.length, 0, message)
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
+  if (!value || typeof value !== 'object') return undefined
+  if (
+    ['function_call_output', 'custom_tool_call_output'].includes(value.type) &&
+    value.call_id === callId
+  ) {
+    return value.output
   }
+  for (const candidate of Object.values(value)) {
+    const output = findToolOutput(candidate, callId)
+    if (output !== undefined) return output
+  }
+  return undefined
 }
 
-export function createDesktopScenario({ uiTimeoutMs, captureScreenshot, workspacePath }) {
+function findDeliveryDraft(value) {
+  if (typeof value === 'string') {
+    try {
+      return findDeliveryDraft(JSON.parse(value))
+    } catch {
+      return null
+    }
+  }
+  if (Array.isArray(value)) {
+    for (const candidate of value) {
+      const delivery = findDeliveryDraft(candidate)
+      if (delivery) return delivery
+    }
+    return null
+  }
+  if (!value || typeof value !== 'object') return null
+  if (value.id && value.status === 'draft') return value
+  for (const candidate of Object.values(value)) {
+    const delivery = findDeliveryDraft(candidate)
+    if (delivery) return delivery
+  }
+  return null
+}
+
+async function waitForValue(load, predicate, message, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  let latest = null
+  while (Date.now() < deadline) {
+    latest = await load()
+    const result = predicate(latest)
+    if (result) return result === true ? latest : result
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(`${message}: ${JSON.stringify(latest)}`)
+}
+
+async function verifyCanonicalDeviceCatalog(control, request, timeoutMs) {
+  const resources = await waitForValue(
+    () => request('/api/v1/resources'),
+    value =>
+      value.execution_environments.some(
+        device => device.device_key.startsWith('app-record-') && device.status === 'online'
+      ),
+    'The desktop Runtime did not register its canonical device resource',
+    timeoutMs
+  )
+  await control.command(
+    'click',
+    inCollaborationSidebar('[data-testid="collaboration-primary-devices"]')
+  )
+  for (const device of resources.execution_environments) {
+    await control.command(
+      'waitFor',
+      scoped(`[data-testid="collaboration-devices-row-${device.id}"]`),
+      {
+        timeoutMs,
+      }
+    )
+  }
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        scoped('[data-testid^="collaboration-devices-row-"]')
+      )
+    ),
+    resources.execution_environments.length,
+    'The device page must show each registered resource once without a second local placeholder'
+  )
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        scoped('[data-testid^="collaboration-devices-row-device:"]')
+      )
+    ),
+    0,
+    'The registered local Runtime was duplicated by a Local Executor placeholder'
+  )
+  await control.command(
+    'click',
+    inCollaborationSidebar('[data-testid="collaboration-primary-home"]')
+  )
+}
+
+async function createWorkspaceAndProject(control, request, uiTimeoutMs) {
+  await control.command('click', scoped('[data-testid="collaboration-workspace-create"]'))
+  await control.command('fill', scoped('[data-testid="collaboration-workspace-name-input"]'), {
+    value: WORKSPACE,
+  })
+  await control.command(
+    'clickWhenEnabled',
+    scoped('[data-testid="collaboration-workspace-create-confirm"]'),
+    { timeoutMs: uiTimeoutMs }
+  )
+  const workspace = await waitForValue(
+    async () => (await request('/api/v1/workspaces')).items,
+    items => items.find(item => item.name === WORKSPACE),
+    '端上创建 Workspace 未持久化',
+    uiTimeoutMs
+  )
+
+  await control.command(
+    'waitFor',
+    scoped('[data-testid="collaboration-workspace-project-create"]'),
+    {
+      timeoutMs: uiTimeoutMs,
+    }
+  )
+  await control.command('click', scoped('[data-testid="collaboration-workspace-project-create"]'))
+  await control.command('click', '[data-testid="collaboration-workspace-project-create-blank"]')
+  await control.command(
+    'fill',
+    inProjectCreateDialog('[data-testid="collaboration-project-name-input"]'),
+    {
+      value: PROJECT,
+    }
+  )
+  await control.command(
+    'click',
+    inProjectCreateDialog('[data-testid="collaboration-project-create-advanced"]')
+  )
+  await control.command(
+    'click',
+    inProjectCreateDialog('[data-testid="cloud-project-task-provider-local"]')
+  )
+  await control.command(
+    'clickWhenEnabled',
+    inProjectCreateDialog('[data-testid="collaboration-project-create-confirm"]'),
+    { timeoutMs: uiTimeoutMs }
+  )
+  const project = await waitForValue(
+    async () => (await request(`/api/v1/workspaces/${workspace.id}/projects`)).items,
+    items => items.find(item => item.name === PROJECT),
+    '端上创建 Project 未持久化',
+    uiTimeoutMs
+  )
+  assert.equal(project.task_provider, 'local')
+  return project
+}
+
+async function createIssue(control, projectId, request, owner, uiTimeoutMs, title = ISSUE) {
+  await control.command('waitFor', scoped('[data-testid="collaboration-tab-board"]'), {
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('click', scoped('[data-testid="collaboration-tab-board"]'))
+  await control.command('click', scoped('[data-testid="collaboration-issue-create"]'))
+  await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), { value: title })
+  await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
+    value:
+      title === ISSUE
+        ? `${MARKER}。处理人可请 AI 起草周报，检查后亲自提交处理结果。`
+        : `${MARKER}。处理人亲自核对周报并提交处理结果。`,
+  })
+  await control.command('click', scoped('[data-testid="cloud-todo-create-assignee"]'))
+  await control.command(
+    'click',
+    `[data-testid="cloud-todo-create-assignee-option-user:${owner.id}"]`
+  )
+  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-confirm"]'), {
+    timeoutMs: uiTimeoutMs,
+  })
+  return waitForValue(
+    async () => (await request(`/api/v1/cloud-projects/${projectId}/loop-items`)).items,
+    items => items.find(item => item.title === title),
+    '端上创建 Issue 未持久化',
+    uiTimeoutMs
+  )
+}
+
+async function verifyIssueTags(control, request, issue, uiTimeoutMs) {
+  const tag = `验收标签-${process.pid}`
+  const temporaryTag = `临时标签-${process.pid}`
+  const trigger = scoped('[data-testid="cloud-todo-more-properties"]')
+  const popover = '[data-testid="cloud-todo-more-properties-popover"]'
+  const input = `${popover} [data-testid="cloud-todo-detail-tag-input"]`
+  const chip = `${popover} [data-testid="cloud-todo-detail-tag-tag-${tag}"]`
+  const assertDismissed = async () => {
+    await waitForValue(
+      () => control.command('getElementCount', popover),
+      value => Number(value) === 0,
+      'More properties did not dismiss',
+      uiTimeoutMs
+    )
+    assert.equal(
+      await control.command('getAttribute', trigger, { value: 'aria-expanded' }),
+      'false'
+    )
+    assert.equal(
+      Number(
+        await control.command('getElementCount', scoped('[data-testid="cloud-todo-detail-title"]'))
+      ),
+      1
+    )
+  }
+  await control.command('click', trigger)
+  assert.equal(
+    await control.command('getComputedStyleValue', input, { value: 'opacity' }),
+    '1',
+    'Issue tag text and caret must not be hidden by a transparent input overlay'
+  )
+  await control.command('fill', input, { value: tag })
+  assert.equal(await control.command('getValue', input), tag)
+  await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
+  await assertDismissed()
+  await control.command('click', trigger)
+  await control.command('waitFor', chip, { visible: true, timeoutMs: uiTimeoutMs })
+  await control.command('fill', input, { value: tag })
+  await control.command('press', input, { key: 'Enter' })
+  assert.equal(Number(await control.command('getElementCount', chip)), 1)
+  await control.command('fill', input, { value: temporaryTag })
+  await control.command('press', input, { key: 'Enter' })
+  await control.command(
+    'click',
+    `${popover} [data-testid="cloud-todo-detail-tag-tag-remove-${temporaryTag}"]`
+  )
+  await control.command('press', input, { key: 'Escape' })
+  await assertDismissed()
+  await control.command('click', trigger)
+  await control.command('waitFor', chip, { visible: true, timeoutMs: uiTimeoutMs })
+  await control.command('pointerClick', scoped('[data-testid="cloud-todo-save"]'))
+  await assertDismissed()
+  const updated = await waitForValue(
+    () => request(`/api/v1/loop-items/${issue.id}`),
+    value => value.tags?.length === 1 && value.tags[0] === tag,
+    'Issue tags were not persisted after adding, deduplicating and removing tags',
+    uiTimeoutMs
+  )
+  await control.command('click', trigger)
+  await control.command('waitFor', chip, { visible: true, timeoutMs: uiTimeoutMs })
+  await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
+  await assertDismissed()
+  return updated
+}
+
+async function verifyManualReviewCycle(control, request, projectId, owner, uiTimeoutMs, capture) {
+  await control.command('click', '[data-testid="cloud-todo-detail-close"]')
+  const manualIssue = await createIssue(
+    control,
+    projectId,
+    request,
+    owner,
+    uiTimeoutMs,
+    MANUAL_ISSUE
+  )
+  const notification = await waitForValue(
+    () => request('/api/v1/wework-notifications?category=collaboration'),
+    value =>
+      value.items?.find(
+        item =>
+          item.kind === 'issue_dispatch_assignment' &&
+          item.payload?.itemId === manualIssue.id &&
+          item.payload?.action === 'open_issue'
+      ),
+    '纯人工 Issue 没有创建协作通知',
+    uiTimeoutMs
+  )
+  await control.command('click', '[data-testid="wework-notifications-button"]')
+  await control.command('click', '[data-testid="wework-notifications-refresh"]')
+  await control.command('click', '[data-testid="wework-notifications-category-collaboration"]')
+  await control.command('click', `[data-testid="wework-notification-${notification.id}"]`)
+  await control.command('clickElementWithText', '[data-testid="human-issue-start"]', {
+    text: '接手处理',
+    timeoutMs: uiTimeoutMs,
+    visible: true,
+  })
+  const resultSelector = scoped('[data-testid="human-issue-result"]')
+  await control.command('waitFor', resultSelector, { timeoutMs: uiTimeoutMs, visible: true })
+  assert.equal(Number(await control.command('getElementCount', '[data-testid="ai-chat-modal"]')), 0)
+  await control.command('fill', resultSelector, { value: MANUAL_RESULT })
+  await control.command('click', '[data-testid="human-issue-submit"]', { visible: true })
+  await control.command('click', '[data-testid="human-issue-work-cancel"]', { visible: true })
+  assert.equal((await request(`/api/v1/loop-items/${manualIssue.id}`)).status, 'in_progress')
+  assert.equal(await control.command('getValue', resultSelector), MANUAL_RESULT)
+  await control.command('click', '[data-testid="human-issue-submit"]', { visible: true })
+  await control.command('click', '[data-testid="human-issue-work-confirm"]', { visible: true })
+  await waitForValue(
+    () => request(`/api/v1/loop-items/${manualIssue.id}`),
+    value => value.status === 'in_review' && value.human_work?.state === 'submitted',
+    '纯人工结果没有进入待确认',
+    uiTimeoutMs
+  )
+  await control.command('waitFor', '[data-testid="human-issue-request-changes"]', {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('click', '[data-testid="human-issue-request-changes"]', {
+    visible: true,
+  })
+  await control.command('waitFor', '[data-testid="human-issue-work-dialog"]', {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  assert.equal(
+    await control.command('getAttribute', '[data-testid="human-issue-work-confirm"]', {
+      value: 'disabled',
+    }),
+    ''
+  )
+  await control.command('fill', '[data-testid="human-issue-return-reason-input"]', {
+    value: RETURN_REASON,
+  })
+  await control.command('click', '[data-testid="human-issue-work-confirm"]', { visible: true })
+  await waitForValue(
+    () => request(`/api/v1/loop-items/${manualIssue.id}`),
+    value =>
+      value.status === 'in_progress' &&
+      value.human_work?.state === 'changes_requested' &&
+      value.human_work?.return_reason === RETURN_REASON,
+    '验收退回没有恢复到人工处理中',
+    uiTimeoutMs
+  )
+  await control.command('waitFor', '[data-testid="human-issue-return-reason"]', {
+    text: RETURN_REASON,
+    timeoutMs: uiTimeoutMs,
+  })
+  assert.equal(await control.command('getValue', resultSelector), MANUAL_RESULT)
+  await capture('assignment-06-manual-changes-requested.png', CONTENT)
+  await control.command('fill', resultSelector, { value: REVISED_RESULT })
+  await control.command('click', '[data-testid="human-issue-submit"]', { visible: true })
+  await control.command('click', '[data-testid="human-issue-work-confirm"]', { visible: true })
+  await waitForValue(
+    () => request(`/api/v1/loop-items/${manualIssue.id}`),
+    value =>
+      value.status === 'in_review' &&
+      value.human_work?.state === 'submitted' &&
+      value.human_work?.result === REVISED_RESULT,
+    '修改后的纯人工结果没有重新提交',
+    uiTimeoutMs
+  )
+  await control.command('waitFor', '[data-testid="human-issue-accept"]', {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('click', '[data-testid="human-issue-accept"]', { visible: true })
+  await waitForValue(
+    () => request(`/api/v1/loop-items/${manualIssue.id}`),
+    value => value.status === 'completed' && value.human_work?.state === 'accepted',
+    '退回重提后的人工 Issue 未完成验收',
+    uiTimeoutMs
+  )
+  assert.deepEqual(await request(`/api/v1/loop-items/${manualIssue.id}/tasks`), [])
+  await capture('assignment-07-manual-resubmitted-accepted.png', CONTENT)
+
+  // Establish a new assignment without changing the completed Issue's status.
+  const acceptedIssue = await request(`/api/v1/loop-items/${manualIssue.id}`)
+  const unassigned = await request(`/api/v1/loop-items/${manualIssue.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ version: acceptedIssue.version, assignee_user_id: null }),
+  })
+  assert.equal(unassigned.status, 'completed')
+  const reassigned = await request(
+    `/api/v1/cloud-projects/${projectId}/loop-items/${manualIssue.id}/assign`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        version: unassigned.version,
+        assignee_type: 'user',
+        assignee_id: String(owner.id),
+      }),
+    }
+  )
+  assert.equal(reassigned.status, 'completed')
+  assert.equal(reassigned.human_work?.state, 'none')
+  assert.equal(reassigned.human_work?.can_start, true)
+  await control.command('waitFor', '[data-testid="human-issue-start"]', {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('click', '[data-testid="human-issue-start"]', { visible: true })
+  await waitForValue(
+    () => request(`/api/v1/loop-items/${manualIssue.id}`),
+    value => value.status === 'in_progress',
+    '重新指派后的显式接手没有进入进行中',
+    uiTimeoutMs
+  )
+  assert.deepEqual(await request(`/api/v1/loop-items/${manualIssue.id}/tasks`), [])
+  await capture('assignment-08-reassigned-human-work-started.png', CONTENT)
+}
+
+export function createDesktopScenario({
+  captureScreenshot,
+  modelResponseTimeoutMs,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+}) {
   let backendUrl = ''
+  let cloudEnvironment = null
   let ownerToken = ''
   let owner = null
-  let assigner = null
-  let assignerToken = ''
   let project = null
-  let assignedTask = null
-  let selfAssignedTask = null
+  let issue = null
+  let notification = null
+  let delivery = null
   let modelRequestCount = 0
-  let clickRequested = false
-  const modelRequests = []
+  let runtimeTaskId = ''
 
   const ownerRequest = (pathname, options) => requestJson(backendUrl, ownerToken, pathname, options)
-  const assignerRequest = (pathname, options) =>
-    requestJson(backendUrl, assignerToken, pathname, options)
 
   return {
     requiresCloudEnvironment: true,
-
-    async handleHttp(request, response, url) {
-      if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
-        return false
-      const chunks = []
-      for await (const chunk of request) chunks.push(chunk)
-      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-      modelRequests.push({
-        model: payload.model,
-        toolNames: (payload.tools ?? []).map(tool => tool.name ?? tool.type),
-        metadata: payload.metadata,
-      })
-      const responseId = `wework-notification-${++modelRequestCount}`
-      // Codex can send its first prewarm before tools or request metadata exist.
-      if (
-        JSON.stringify(payload).includes('"request_kind":"prewarm"') ||
-        (modelRequestCount === 1 && !payload.tools?.length)
-      ) {
-        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-        response.end(createSse([responseCreated(responseId), responseCompleted(responseId)]))
-        return true
-      }
-      const withClick = clickRequested
-      assert.ok(JSON.stringify(payload).includes(withClick ? CLICK_PROMPT : NOTIFICATION_PROMPT))
-      const callId = withClick ? 'send-click-notification' : NOTIFICATION_CALL_ID
-      const searchId = withClick ? 'search-click-notification' : NOTIFICATION_SEARCH_ID
-      const args = withClick
-        ? { title: '点击打开看板', body: '你好', url: 'wework://boards' }
-        : { title: 'Wework 通知', body: '你好' }
-      let events
-      if (requestContainsToolOutput(payload, callId)) {
-        const inbox = await ownerRequest('/api/v1/wework-notifications')
-        assert.ok(inbox.items.some(item => item.title === args.title && item.body === args.body))
-        events = [assistantMessage(withClick ? CLICK_COMPLETION : NOTIFICATION_COMPLETION)]
-      } else if (requestContainsToolOutput(payload, searchId)) {
-        const tool = selectMcpTool(payload, 'wework_space', 'send_notification', args)
-        events = namespacedFunctionCall(callId, tool.namespace, tool.name, tool.arguments)
-      } else {
-        const directToolName = (payload.tools ?? [])
-          .map(tool => tool.name ?? tool.function?.name)
-          .find(name => name?.endsWith('__send_notification'))
-        events = mcpToolRequestEvents(payload, {
-          toolName: 'send_notification',
-          argumentsValue: args,
-          directToolName,
-          searchCallId: searchId,
-          toolCallId: callId,
-        }).events
-      }
-      response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-      response.end(
-        createSse([responseCreated(responseId), ...events, responseCompleted(responseId)])
-      )
-      return true
-    },
 
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
       ownerToken = cloud.authToken
       owner = await ownerRequest('/api/users/me')
-      assigner = await ownerRequest('/api/admin/users', {
-        method: 'POST',
-        body: JSON.stringify({
-          user_name: ASSIGNER_NAME,
-          password: ASSIGNER_PASSWORD,
-          role: 'user',
-          auth_source: 'password',
-        }),
-      })
-      const login = await requestJson(backendUrl, null, '/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          user_name: ASSIGNER_NAME,
-          password: ASSIGNER_PASSWORD,
-        }),
-      })
-      assignerToken = login.access_token
-      project = await ownerRequest('/api/v1/cloud-projects', {
-        method: 'POST',
-        body: JSON.stringify({
-          projectKey: 'NOTIFY',
-          name: PROJECT_NAME,
-          description: 'Desktop E2E project assignment notification',
-          taskProvider: 'local',
-          providerConfig: {},
-          visibility: 'private',
-        }),
-      })
-      await ownerRequest(`/api/v1/cloud-projects/${project.id}/members`, {
-        method: 'POST',
-        body: JSON.stringify({
-          user_id: assigner.id,
-          role: 'Maintainer',
-          capability_description: 'Assign project tasks during desktop E2E',
-        }),
-      })
-      assignedTask = await assignerRequest(`/api/v1/cloud-projects/${project.id}/loop-items`, {
-        method: 'POST',
-        body: JSON.stringify({ title: ASSIGNED_TASK_TITLE }),
-      })
-      selfAssignedTask = await ownerRequest(`/api/v1/cloud-projects/${project.id}/loop-items`, {
-        method: 'POST',
-        body: JSON.stringify({ title: SELF_ASSIGNED_TASK_TITLE }),
+      // A provider proxy must never intercept device-to-backend model traffic.
+      await ownerRequest('/api/users/me/proxy-config', {
+        method: 'PUT',
+        body: JSON.stringify({ proxy_url: 'http://127.0.0.1:1' }),
       })
     },
 
+    setCloudEnvironment(environment) {
+      cloudEnvironment = environment
+    },
+
+    async handleHttp(requestMessage, response, url) {
+      if (
+        requestMessage.method !== 'POST' ||
+        !['/responses', '/v1/responses'].includes(url.pathname)
+      ) {
+        return false
+      }
+      const body = await readRequestBody(requestMessage)
+      const serialized = JSON.stringify(body)
+      const responseId = `direct-human-${++modelRequestCount}`
+      const kind = codexRequestKind(body)
+      if (kind === 'prewarm' || kind === 'compaction') {
+        writeEvents(response, responseId, [assistantMessage('Ready')])
+        return true
+      }
+      if (!serialized.includes(MARKER)) {
+        writeEvents(response, responseId, [])
+        return true
+      }
+
+      let events
+      if (requestContainsToolOutput(body, CALLS.finalize)) {
+        delivery = await waitForValue(
+          () => ownerRequest(`/api/v1/loop-items/${issue.id}/deliveries`),
+          value => value.items?.find(item => item.status === 'delivered'),
+          '个人 Runtime Task 没有完成 Delivery finalize',
+          modelResponseTimeoutMs
+        )
+        events = [assistantMessage(COMPLETION)]
+      } else if (requestContainsToolOutput(body, CALLS.finalizeSearch)) {
+        const tool = selectMcpTool(body, 'wework_space', 'finalize_delivery', {
+          delivery_id: delivery.id,
+          fulfillments: [],
+        })
+        events = namespacedFunctionCall(CALLS.finalize, tool.namespace, tool.name, tool.arguments)
+      } else if (requestContainsToolOutput(body, CALLS.create)) {
+        delivery = findDeliveryDraft(findToolOutput(body.input ?? [], CALLS.create))
+        assert.ok(delivery, 'create_delivery 没有返回持久化的 Delivery 草稿')
+        events = mcpToolRequestEvents(body, {
+          toolName: 'finalize_delivery',
+          argumentsValue: {
+            delivery_id: delivery.id,
+            fulfillments: [],
+          },
+          directToolName: directMcpToolName(body, 'finalize_delivery'),
+          searchCallId: CALLS.finalizeSearch,
+          toolCallId: CALLS.finalize,
+        }).events
+      } else if (requestContainsToolOutput(body, CALLS.createSearch)) {
+        const tool = selectMcpTool(body, 'wework_space', 'create_delivery', {
+          markdown: `# ${ISSUE}\n\n${MARKER}：项目周报已经整理完成。`,
+        })
+        events = namespacedFunctionCall(CALLS.create, tool.namespace, tool.name, tool.arguments)
+      } else {
+        events = mcpToolRequestEvents(body, {
+          toolName: 'create_delivery',
+          argumentsValue: {
+            markdown: `# ${ISSUE}\n\n${MARKER}：项目周报已经整理完成。`,
+          },
+          directToolName: directMcpToolName(body, 'create_delivery'),
+          searchCallId: CALLS.createSearch,
+          toolCallId: CALLS.create,
+        }).events
+      }
+      writeEvents(response, responseId, events)
+      return true
+    },
+
     async verify(control) {
-      assert.ok(owner?.id, 'Notification recipient fixture is missing')
-      assert.ok(assigner?.id, 'Notification assigner fixture is missing')
-      assert.ok(project?.id, 'Notification project fixture is missing')
-      assert.ok(assignedTask?.id, 'Assigned task fixture is missing')
-      assert.ok(selfAssignedTask?.id, 'Self-assigned task fixture is missing')
-
-      await control.command('waitFor', '[data-testid="workspace-tab-add"]', {
-        timeoutMs: uiTimeoutMs,
-      })
+      assert.ok(owner?.id, '当前登录用户 fixture 缺失')
+      await ensureExperimentalFeaturesEnabled(control)
       await control.command('clearSystemNotifications', 'body')
-
-      await createSingleRootLocalProject(control, workspacePath, 'general-notification')
-      await selectE2EModel(control)
-      const activeSurface = '[data-workspace-tab-content][aria-hidden="false"]'
-      const composer = `${activeSurface} [data-testid="chat-message-input"]`
-      await control.command('waitFor', composer, { timeoutMs: uiTimeoutMs })
-      await control.command('fill', composer, { value: NOTIFICATION_PROMPT })
-      await control.command('press', composer, { key: 'Enter' })
-      await control.command('waitFor', `${activeSurface} [data-testid="message-assistant"]`, {
-        text: NOTIFICATION_COMPLETION,
-        timeoutMs: Math.max(uiTimeoutMs, MULTI_TURN_RESPONSE_TIMEOUT_MS),
+      await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]', {
+        timeoutMs: workbenchReadyTimeoutMs,
       })
-      const sentInbox = await ownerRequest('/api/v1/wework-notifications')
-      const general = sentInbox.items.find(
-        item => item.title === 'Wework 通知' && item.body === '你好'
-      )
-      assert.ok(general, 'Ordinary chat must invoke the real MCP tool and persist the notification')
-      assert.equal(general.url, null, 'General notifications must not invent a board target')
-      const otherInbox = await assignerRequest('/api/v1/wework-notifications')
-      assert.equal(
-        otherInbox.items.some(item => item.id === general.id),
-        false
-      )
-      await control.command('click', '[data-testid="wework-notifications-button"]')
-      await control.command('click', '[data-testid="wework-notifications-refresh"]')
-      await control.command('waitFor', `[data-testid="wework-notification-${general.id}"]`, {
-        text: '你好',
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command('waitFor', scoped('[data-testid="collaboration-platform-root"]'), {
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('click', `[data-testid="wework-notification-${general.id}"]`)
-      await waitForSnapshot(
+      await selectCollaborationDomain(control, CONTENT, 'cloud')
+      await verifyCanonicalDeviceCatalog(control, ownerRequest, uiTimeoutMs)
+
+      project = await createWorkspaceAndProject(control, ownerRequest, uiTimeoutMs)
+      assert.equal(Object.keys(project.execution_environment?.devices ?? {}).length, 0)
+      issue = await createIssue(control, project.id, ownerRequest, owner, uiTimeoutMs)
+      assert.equal(String(issue.assignee_user_id), String(owner.id))
+      issue = await verifyIssueTags(control, ownerRequest, issue, uiTimeoutMs)
+      await captureScreenshot(control, 'assignment-00-created-without-environment.png', CONTENT)
+      await control.command('click', '[data-testid="cloud-todo-detail-close"]')
+      const remoteDevice = await cloudEnvironment.waitForDeviceType(
+        REMOTE_DOCKER_DEVICE_ID,
+        'remote'
+      )
+      const currentApp = await cloudEnvironment.waitForConnectedAppDevice()
+      assert.ok(remoteDevice?.id, 'The real remote Docker Executor device is unavailable')
+      await configureFirstProjectExecutionEnvironment(
         control,
-        snapshot =>
-          snapshot.testIds.includes(`wework-notification-${general.id}`) &&
-          !snapshot.testIds.includes('wework-notifications-unread'),
-        'General notification did not stay visible with its saved read state',
+        CONTENT,
+        modelResponseTimeoutMs,
+        remoteDevice.id
+      )
+      notification = await waitForValue(
+        () => ownerRequest('/api/v1/wework-notifications?category=collaboration'),
+        value =>
+          value.items?.find(
+            item =>
+              item.kind === 'issue_dispatch_assignment' &&
+              item.payload?.itemId === issue.id &&
+              item.payload?.action === 'open_issue'
+          ),
+        '直接分人通知没有写入 Wework 协作收件箱',
         uiTimeoutMs
       )
-      const generalInbox = await ownerRequest('/api/v1/wework-notifications')
-      assert.ok(generalInbox.items.find(item => item.id === general.id)?.read_at)
-      await captureScreenshot(control, 'wework-general-notification.png')
-      await control.command('click', '[data-testid="wework-notifications-button"]')
-      clickRequested = true
-      await control.command('fill', composer, { value: CLICK_PROMPT })
-      await control.command('press', composer, { key: 'Enter' })
-      await control.command('waitFor', `${activeSurface} [data-testid="message-assistant"]`, {
-        text: CLICK_COMPLETION,
-        timeoutMs: Math.max(uiTimeoutMs, MULTI_TURN_RESPONSE_TIMEOUT_MS),
-      })
-      const clickInbox = await ownerRequest('/api/v1/wework-notifications')
-      const clickable = clickInbox.items.find(item => item.title === '点击打开看板')
-      assert.ok(clickable, 'The real MCP must persist the requested click target')
-      assert.equal(clickable.url, 'wework://boards')
-      // The conversation remains active until the user clicks the notification.
-      await control.command('waitFor', composer)
+      assert.equal(notification.payload.roundId, 'direct')
+      assert.equal(notification.payload.taskTitle, ISSUE)
+      assert.match(notification.payload.instructions, new RegExp(MARKER))
+      assert.match(notification.payload.dispatchId, /^direct-human:/)
+      assert.ok(notification.payload.assignmentId)
+      assert.ok(notification.payload.humanAssignmentId)
+      await captureScreenshot(control, 'assignment-01-direct-human-notification.png', CONTENT)
+
+      const beforeItems = await ownerRequest(`/api/v1/cloud-projects/${project.id}/loop-items`)
+      assert.deepEqual(
+        beforeItems.items.map(item => item.id),
+        [issue.id],
+        '直接分人错误创建了人工子 Issue'
+      )
+
       await control.command('click', '[data-testid="wework-notifications-button"]')
       await control.command('click', '[data-testid="wework-notifications-refresh"]')
-      await control.command('waitFor', `[data-testid="wework-notification-${clickable.id}"]`)
-      await control.command('click', `[data-testid="wework-notification-${clickable.id}"]`)
-      await control.command('waitFor', `${activeSurface} [data-testid="cloud-todo-workspace"]`)
-      const afterClick = await ownerRequest('/api/v1/wework-notifications')
-      assert.ok(afterClick.items.find(item => item.id === clickable.id)?.read_at)
-      await captureScreenshot(control, 'wework-notification-board-home.png')
-      await control.command('clearSystemNotifications', 'body')
+      await control.command('click', '[data-testid="wework-notifications-category-collaboration"]')
+      const notificationRow = `[data-testid="wework-notification-${notification.id}"]`
+      await control.command('waitFor', notificationRow, {
+        text: ISSUE,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', notificationRow)
+      await control.command('clickElementWithText', '[data-testid="human-issue-start"]', {
+        text: '接手处理',
+        timeoutMs: uiTimeoutMs,
+        visible: true,
+      })
+      await control.command('waitFor', '[data-testid="human-issue-result"]', {
+        timeoutMs: uiTimeoutMs,
+        visible: true,
+      })
+      await captureScreenshot(control, 'assignment-02-human-work-started.png', CONTENT)
+      await control.command('clickElementWithText', '[data-testid="human-issue-ai-assist"]', {
+        text: 'AI 辅助',
+        timeoutMs: uiTimeoutMs,
+        visible: true,
+      })
+      await control.command('waitFor', '[data-testid="ai-chat-modal"]', {
+        timeoutMs: uiTimeoutMs,
+        visible: true,
+      })
+      const taskPanel = '[data-testid="work-item-new-task-chat-panel"]'
+      const composer = `${taskPanel} [data-testid="chat-message-input"]`
+      await control.command('waitFor', composer, { timeoutMs: uiTimeoutMs, visible: true })
+      assert.match(await control.command('getValue', composer), new RegExp(MARKER))
+      await captureScreenshot(control, 'assignment-03-ai-panel-open.png', CONTENT)
+      await control.command('waitFor', `${taskPanel} [data-testid="model-selector-button"]`, {
+        timeoutMs: uiTimeoutMs,
+        visible: true,
+      })
+      await selectE2EModel(control, MODEL, MODEL_LABEL, taskPanel)
+      await captureScreenshot(control, 'assignment-03-optional-ai-draft.png', CONTENT)
+      await control.command('press', composer, { key: 'Enter' })
 
-      assignedTask = await assignerRequest(
-        `/api/v1/cloud-projects/${project.id}/loop-items/${assignedTask.id}/assign`,
+      const binding = await waitForValue(
+        () => ownerRequest(`/api/v1/loop-items/${issue.id}/tasks`),
+        values =>
+          values.find(
+            value => value.human_assignment_id === notification.payload.humanAssignmentId
+          ),
+        '通知创建的个人 Runtime Task 没有绑定回原 Issue',
+        modelResponseTimeoutMs
+      )
+      runtimeTaskId = binding.task_id
+      assert.equal(
+        binding.device_id,
+        currentApp.app_device_id ?? currentApp.device_id,
+        'Human AI assistance must run on the current computer even when the project environment is remote'
+      )
+      assert.equal(binding.assignment_id, notification.payload.assignmentId)
+      assert.equal(binding.task_title, ISSUE)
+      await control.command(
+        'waitFor',
+        '[data-testid="ai-chat-modal"] [data-testid="message-assistant"]',
         {
-          method: 'POST',
-          body: JSON.stringify({
-            version: assignedTask.version,
-            assignee_type: 'user',
-            assignee_id: String(owner.id),
-          }),
+          text: COMPLETION,
+          timeoutMs: modelResponseTimeoutMs,
         }
       )
-      const notifications = await waitForNotification(
-        control,
-        notification =>
-          notification.title === '你有一个新的看板任务' &&
-          notification.body.includes(ASSIGNER_NAME) &&
-          notification.body.includes(ASSIGNED_TASK_TITLE) &&
-          notification.body.includes(PROJECT_NAME),
-        uiTimeoutMs
-      )
-      console.log(
-        '[notification-e2e] notifications after assignment:',
-        JSON.stringify(notifications)
+      await waitForValue(
+        () => ownerRequest(`/api/v1/loop-items/${issue.id}`),
+        value =>
+          value.status === 'in_progress' && value.human_work?.ai_draft_delivery_id === delivery.id,
+        'AI 草稿不应替处理人提交原 Issue',
+        modelResponseTimeoutMs
       )
       assert.equal(
-        notifications.filter(notification => notification.title === '你有一个新的看板任务').length,
+        delivery.source_task_snapshot.humanAssignmentId,
+        notification.payload.humanAssignmentId
+      )
+      assert.equal(delivery.source_task_snapshot.assignmentId, notification.payload.assignmentId)
+
+      const afterItems = await ownerRequest(`/api/v1/cloud-projects/${project.id}/loop-items`)
+      assert.deepEqual(
+        afterItems.items.map(item => item.id),
+        [issue.id],
+        '完成个人任务后错误创建了人工子 Issue'
+      )
+      const bindingsAfterDelivery = await ownerRequest(`/api/v1/loop-items/${issue.id}/tasks`)
+      assert.equal(
+        bindingsAfterDelivery.filter(
+          value => value.human_assignment_id === notification.payload.humanAssignmentId
+        ).length,
         1,
-        `One assignment produced duplicate notifications: ${JSON.stringify(notifications)}`
+        '同一人工 assignment 创建了重复 Task binding'
       )
+      await captureScreenshot(control, 'assignment-04-ai-draft-attached-to-issue.png', CONTENT)
 
-      const inbox = await ownerRequest('/api/v1/wework-notifications')
-      const saved = inbox.items.find(item => item.payload.itemId === assignedTask.id)
-      assert.ok(saved, 'Assignment must persist in the Backend inbox')
-      assert.equal(
-        saved.url,
-        `wework://boards/${project.id}/issues/${encodeURIComponent(assignedTask.id)}`
-      )
-      assert.equal(saved.read_at, null)
-      await control.command('click', '[data-testid="wework-notifications-button"]')
-      await control.command('waitFor', `[data-testid="wework-notification-${saved.id}"]`, {
+      await control.command('click', '[data-testid="ai-chat-modal-close"]', { visible: true })
+      assert.equal(binding.modelSelection?.modelName, MODEL)
+      // Change the new-chat default without sending, then reopen the bound personal
+      // task through the Issue drawer. Its model must come from the binding.
+      await control.command('click', '[data-testid="cloud-todo-create-task"]', { visible: true })
+      await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL, taskPanel)
+      await control.command('click', '[data-testid="ai-chat-modal-close"]', { visible: true })
+      await setExecutionDetailsExpanded(control, true)
+      const boundTask = scoped(`[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`)
+      await control.command('waitFor', boundTask)
+      await control.command('scrollIntoView', boundTask)
+      await control.command('waitFor', boundTask, { visible: true })
+      await control.command('click', boundTask, { visible: true })
+      const boundModelSelector =
+        '[data-testid="work-item-task-chat-panel"] [data-testid="model-selector-button"]'
+      await control.command('waitFor', boundModelSelector, {
+        text: MODEL_LABEL,
         timeoutMs: uiTimeoutMs,
+        visible: true,
       })
-      await control.command('click', `[data-testid="wework-notification-${saved.id}"]`)
-      await control.command(
-        'waitFor',
-        '[data-workspace-tab-content][aria-hidden="false"] [data-testid="cloud-todo-detail-title"]',
-        {
-          timeoutMs: uiTimeoutMs,
-        }
-      )
       assert.equal(
-        await control.command(
-          'getValue',
-          '[data-workspace-tab-content][aria-hidden="false"] [data-testid="cloud-todo-detail-title"]'
+        (await control.command('getText', boundModelSelector, { visible: true })).includes(
+          DEFAULT_MODEL_LABEL
         ),
-        ASSIGNED_TASK_TITLE
+        false,
+        'The bound personal task inherited the unrelated new-chat default'
       )
-      const readInbox = await ownerRequest('/api/v1/wework-notifications')
-      assert.ok(
-        readInbox.items.find(item => item.id === saved.id)?.read_at,
-        'Opening a notification must persist its read state'
-      )
-      const forbiddenRead = await fetch(
-        `${backendUrl}/api/v1/wework-notifications/${saved.id}/read`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${assignerToken}` },
-        }
-      )
-      assert.equal(forbiddenRead.status, 404, 'Another user must not read the recipient inbox')
-
-      await control.command('clearSystemNotifications', 'body')
-      assignedTask = await assignerRequest(
-        `/api/v1/cloud-projects/${project.id}/loop-items/${assignedTask.id}/assign`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            version: assignedTask.version,
-            assignee_type: 'user',
-            assignee_id: String(owner.id),
-          }),
-        }
-      )
-      await assertNoNotification(
-        control,
-        'Repeated assignment to the same person produced a notification',
+      await captureScreenshot(control, 'assignment-04-bound-task-model-preserved.png', CONTENT)
+      await control.command('click', '[data-testid="ai-chat-modal-close"]', { visible: true })
+      await setExecutionDetailsExpanded(control, false)
+      await control.command('scrollIntoView', scoped('[data-testid="human-issue-use-ai-draft"]'))
+      await control.command('waitFor', '[data-testid="human-issue-use-ai-draft"]', {
+        timeoutMs: uiTimeoutMs,
+        visible: true,
+      })
+      await control.command('click', '[data-testid="human-issue-use-ai-draft"]', { visible: true })
+      await waitForValue(
+        () => control.command('getValue', scoped('[data-testid="human-issue-result"]')),
+        value => value.includes(MARKER),
+        'AI 草稿没有填入处理结果',
         uiTimeoutMs
       )
-
-      await control.command('clearSystemNotifications', 'body')
-      await ownerRequest(
-        `/api/v1/cloud-projects/${project.id}/loop-items/${selfAssignedTask.id}/assign`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            version: selfAssignedTask.version,
-            assignee_type: 'user',
-            assignee_id: String(owner.id),
-          }),
-        }
+      await control.command('click', '[data-testid="human-issue-submit"]', { visible: true })
+      await control.command('click', '[data-testid="human-issue-work-confirm"]', { visible: true })
+      await waitForValue(
+        () => ownerRequest(`/api/v1/loop-items/${issue.id}`),
+        value => value.status === 'in_review' && value.human_work?.state === 'submitted',
+        '处理人没有亲自提交结果进入待确认',
+        uiTimeoutMs
       )
-      await assertNoNotification(control, 'Self-assignment produced a notification', uiTimeoutMs)
-
-      const silent = await assignerRequest(`/api/v1/cloud-projects/${project.id}/loop-items`, {
-        method: 'POST',
-        body: JSON.stringify({ title: 'Silent assignment' }),
+      await control.command('waitFor', '[data-testid="human-issue-accept"]', {
+        timeoutMs: uiTimeoutMs,
+        visible: true,
       })
-      await assignerRequest(`/api/v1/cloud-projects/${project.id}/loop-items/${silent.id}/assign`, {
-        method: 'POST',
-        body: JSON.stringify({
-          version: silent.version,
-          assigneeType: 'user',
-          assigneeId: String(owner.id),
-          notifyAssignee: false,
-        }),
-      })
-      const finalInbox = await ownerRequest('/api/v1/wework-notifications')
-      assert.equal(
-        finalInbox.items.filter(item => item.payload.itemId === assignedTask.id).length,
-        1
+      await control.command('click', '[data-testid="human-issue-accept"]', { visible: true })
+      await waitForValue(
+        () => ownerRequest(`/api/v1/loop-items/${issue.id}`),
+        value => value.status === 'completed' && value.human_work?.state === 'accepted',
+        '验收通过没有完成原 Issue',
+        uiTimeoutMs
       )
-      assert.equal(
-        finalInbox.items.some(item => item.payload.itemId === silent.id),
-        false
-      )
-      await control.command('openWeworkScheme', 'body', {
-        value: `wework://boards/${project.id}/issues/${selfAssignedTask.id}`,
-      })
-      await control.command(
-        'waitFor',
-        '[data-workspace-tab-content][aria-hidden="false"] [data-testid="cloud-todo-detail-title"]',
-        {
-          timeoutMs: uiTimeoutMs,
-        }
-      )
-      await control.command(
-        'waitFor',
-        '[data-workspace-tab-content][aria-hidden="false"] [data-testid="cloud-todo-detail-title"]',
-        {
-          text: SELF_ASSIGNED_TASK_TITLE,
-          timeoutMs: uiTimeoutMs,
-        }
-      )
-      assert.equal(
-        await control.command(
-          'getValue',
-          '[data-workspace-tab-content][aria-hidden="false"] [data-testid="cloud-todo-detail-title"]'
-        ),
-        SELF_ASSIGNED_TASK_TITLE
-      )
-      const custom = await ownerRequest('/api/v1/wework-notifications', {
-        method: 'POST',
-        body: JSON.stringify({
-          project_id: project.id,
-          item_id: assignedTask.id,
-          title: 'Review failed',
-          body: 'Please review the blocked Issue',
-        }),
-      })
+      await captureScreenshot(control, 'assignment-05-human-accepted.png', CONTENT)
       await control.command('click', '[data-testid="wework-notifications-button"]')
       await control.command('click', '[data-testid="wework-notifications-refresh"]')
-      await control.command('waitFor', `[data-testid="wework-notification-${custom.id}"]`, {
+      await control.command('click', '[data-testid="wework-notifications-category-collaboration"]')
+      await control.command('click', notificationRow)
+      await control.command('waitFor', '[data-testid="cloud-todo-detail"]', {
         timeoutMs: uiTimeoutMs,
       })
-      await captureScreenshot(control, 'wework-notifications-inbox.png')
-      await control.command('click', '[data-testid="wework-notifications-read-all"]')
-      await control.command('waitFor', '[data-testid="wework-notifications-popover"]', {
-        timeoutMs: uiTimeoutMs,
-      })
+      assert.equal(
+        Number(await control.command('getElementCount', '[data-testid="ai-chat-modal"]')),
+        0,
+        '重复点击通知错误打开了 AI 任务'
+      )
+      const bindingsAfterReopen = await ownerRequest(`/api/v1/loop-items/${issue.id}/tasks`)
+      assert.equal(bindingsAfterReopen.length, bindingsAfterDelivery.length)
+      const modelRequestsBeforeManualWork = modelRequestCount
+      await verifyManualReviewCycle(
+        control,
+        ownerRequest,
+        project.id,
+        owner,
+        uiTimeoutMs,
+        filename => captureScreenshot(control, filename, CONTENT)
+      )
+      assert.equal(modelRequestCount, modelRequestsBeforeManualWork, '纯人工分支触发了 AI 模型请求')
     },
 
     diagnostics() {
       return {
+        deliveryId: delivery?.id ?? null,
+        humanAssignmentId: notification?.payload?.humanAssignmentId ?? null,
+        issueId: issue?.id ?? null,
         modelRequestCount,
-        modelRequests,
-        assignerId: assigner?.id ?? null,
-        assignedTaskId: assignedTask?.id ?? null,
-        ownerId: owner?.id ?? null,
         projectId: project?.id ?? null,
-        selfAssignedTaskId: selfAssignedTask?.id ?? null,
+        runtimeTaskId: runtimeTaskId || null,
       }
     },
   }

@@ -5,15 +5,82 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  mapCollaborationAssignmentDto,
+  mapCollaborationExecutionEnvironmentDto,
   mapCollaborationExecutionDto,
+  mapCollaborationOwnedAgentDto,
   mapWorkspaceDeliveryDto,
   mapWorkspaceIssueCollaboratorDto,
   mapWorkspaceTaskBindingDto,
-  mapWorkspaceWorkflowPlanDto,
-  mapWorkspaceWorkflowStageContextDto,
 } from "./workspaceDtoMappers";
 
 describe("workspace DTO mappers", () => {
+  it("uses resource identifiers instead of authorization binding identifiers", () => {
+    expect(
+      mapCollaborationOwnedAgentDto({
+        id: "binding-1",
+        team_id: "12",
+        name: "Codex",
+        owner_type: "user",
+        owner_id: "7",
+        owner_name: "李明",
+        status: "available",
+        execution_environment_ids: ["22"],
+      }),
+    ).toMatchObject({
+      id: "12",
+      team_id: 12,
+      owner_type: "user",
+      execution_environment_ids: ["22"],
+    });
+    expect(
+      mapCollaborationExecutionEnvironmentDto({
+        id: "binding-2",
+        device_id: "22",
+        device_key: "device-cloud-runner",
+        name: "Cloud Runner",
+        kind: "cloud_host",
+        coding_tools: ["claude_code", "codex"],
+        owner_type: "workspace",
+        owner_id: "workspace-1",
+        owner_name: "研发空间",
+        status: "online",
+        updated_at: "2026-09-11T00:00:00Z",
+      }),
+    ).toMatchObject({
+      id: "22",
+      device_id: 22,
+      device_key: "device-cloud-runner",
+      kind: "cloud_host",
+      coding_tools: ["claude_code", "codex"],
+      owner_type: "workspace",
+    });
+  });
+
+  it("maps assignment API responses", () => {
+    expect(
+      mapCollaborationAssignmentDto({
+        id: "comment-9",
+        issue_id: "issue-1",
+        target_type: "agent",
+        target_id: "12",
+        target_name: "Codex",
+        body: "请实现接口",
+        comment_id: "comment-9",
+        created_by_user_id: 7,
+        created_at: "2026-09-12T00:00:00Z",
+      }),
+    ).toMatchObject({
+      id: "comment-9",
+      comment_id: "comment-9",
+      issue_id: "issue-1",
+      target_type: "agent",
+      target_id: "12",
+      body: "请实现接口",
+      status: "active",
+    });
+  });
+
   it("normalizes task bindings and uses the request project context when needed", () => {
     expect(
       mapWorkspaceTaskBindingDto(
@@ -25,8 +92,14 @@ describe("workspace DTO mappers", () => {
           task_id: "task-1",
           task_title: "Task",
           backend_task_id: "99",
-          modelSelection: { model: "gpt" },
-          workflow_node_id: "node-1",
+          modelSelection: {
+            modelName: "gpt-5.6-sol",
+            modelType: "runtime",
+          },
+          execution_context: {
+            runtime: "codex",
+            workspacePath: "/workspace/task-1",
+          },
           binding_type: "user",
           linked_at: "2026-09-10T00:00:00Z",
         },
@@ -41,8 +114,18 @@ describe("workspace DTO mappers", () => {
       taskId: "task-1",
       taskTitle: "Task",
       backendTaskId: 99,
-      modelSelection: { model: "gpt" },
-      workflowNodeId: "node-1",
+      humanAssignmentId: null,
+      dispatchId: null,
+      dispatchRoundId: null,
+      assignmentId: null,
+      modelSelection: {
+        modelName: "gpt-5.6-sol",
+        modelType: "runtime",
+      },
+      executionContext: {
+        runtime: "codex",
+        workspacePath: "/workspace/task-1",
+      },
       bindingType: "user",
       linkedAt: "2026-09-10T00:00:00Z",
     });
@@ -51,27 +134,7 @@ describe("workspace DTO mappers", () => {
     );
   });
 
-  it("normalizes workflow plans and collaborators without sharing transport types", () => {
-    expect(
-      mapWorkspaceWorkflowPlanDto({
-        run_id: "run-1",
-        issue_id: "issue-1",
-        stage_id: "stage-1",
-        plan_version: 2,
-        approval_policy: "automatic",
-        status: "running",
-        summary: "Plan",
-        items: [{ id: "item-1" }],
-        manager_run: { id: "manager-1" },
-      }),
-    ).toMatchObject({
-      runId: "run-1",
-      issueId: "issue-1",
-      stageId: "stage-1",
-      planVersion: 2,
-      approvalPolicy: "automatic",
-      status: "running",
-    });
+  it("normalizes collaborators without sharing transport types", () => {
     expect(
       mapWorkspaceIssueCollaboratorDto({
         id: 5,
@@ -93,32 +156,6 @@ describe("workspace DTO mappers", () => {
       addedByUserId: 1,
       createdAt: "2026-09-10T00:00:00Z",
     });
-  });
-
-  it("normalizes workflow stage context instruction casing", () => {
-    expect(
-      mapWorkspaceWorkflowStageContextDto({
-        compiled_task_instruction: "Run the deployment",
-        source: "delivery",
-      }),
-    ).toEqual({
-      compiledTaskInstruction: "Run the deployment",
-      source: "delivery",
-    });
-    expect(
-      mapWorkspaceWorkflowStageContextDto({
-        compiledTaskInstruction: "Already normalized",
-        source: "shared",
-      }),
-    ).toEqual({
-      compiledTaskInstruction: "Already normalized",
-      source: "shared",
-    });
-    expect(() =>
-      mapWorkspaceWorkflowStageContextDto({ source: "delivery" }),
-    ).toThrow(
-      "Workspace workflow stage context is missing compiled_task_instruction",
-    );
   });
 
   it("normalizes delivery details and nested assets", () => {
@@ -159,6 +196,12 @@ describe("workspace DTO mappers", () => {
       loopItemId: "issue-1",
       cloudProjectId: "project-1",
       taskTitle: "Issue",
+      backendTaskId: "81",
+      executionEnvironment: "local",
+      executionDeviceId: "requested-device",
+      runtimeInstanceId: "runtime-1",
+      runtimeDeviceId: "actual-device",
+      runtimeTaskId: "conversation-1",
       status: "waiting_runtime",
       displayState: "waiting_runtime",
       canSelectRuntime: true,
@@ -169,6 +212,12 @@ describe("workspace DTO mappers", () => {
       loop_item_id: "issue-1",
       cloud_project_id: "project-1",
       task_title: "Issue",
+      backend_task_id: "81",
+      execution_environment: "local",
+      execution_device_id: "requested-device",
+      runtime_instance_id: "runtime-1",
+      runtime_device_id: "actual-device",
+      runtime_task_id: "conversation-1",
       status: "waiting_runtime",
       display_state: "waiting_runtime",
       can_select_runtime: true,
@@ -178,11 +227,25 @@ describe("workspace DTO mappers", () => {
     expect(camel).toEqual(snake);
     expect(camel).toMatchObject({
       id: 7,
+      backend_task_id: 81,
+      execution_environment: "local",
+      execution_device_id: "requested-device",
+      runtime_instance_id: "runtime-1",
+      runtime_device_id: "actual-device",
+      runtime_task_id: "conversation-1",
       executor_type: "project_robot",
       observed_state: "unconfirmed",
       sync_state: "pending",
       can_select_runtime: true,
       version: 2,
+    });
+  });
+  it("does not substitute execution identity for an unbound runtime conversation", () => {
+    expect(mapCollaborationExecutionDto({ id: 7 })).toMatchObject({
+      id: 7,
+      backend_task_id: null,
+      runtime_device_id: null,
+      runtime_task_id: null,
     });
   });
 });

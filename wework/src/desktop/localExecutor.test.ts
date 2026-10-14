@@ -1,18 +1,25 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { createLocalAppServices } from '@/api/local/localServices'
 import {
   DshExecutorTransportError,
   describeDshExecutor,
   requestDshExecutor,
   subscribeDshExecutorEvents,
 } from '@/api/dsh/executorTransport'
-import { saveLocalProxyUrl } from '@/features/model-settings/localProxySettings'
+import {
+  saveLocalProxyConfig,
+  saveLocalProxyUrl,
+} from '@/features/model-settings/localProxySettings'
 import {
   connectLocalExecutorToBackend,
   disconnectLocalExecutorFromBackend,
   ensureBundledPluginInstalled,
+  withBundledPluginUpdatesPaused,
+  resumeBundledPluginUpdates,
   ensureLocalExecutorAvailable,
   ensureLocalExecutorStarted,
   getInitializedBundledPluginMarketplace,
+  getBundledPluginUpdateState,
   getKnownLocalExecutorDeviceId,
   getLocalExecutorStatus,
   readLocalExecutorLog,
@@ -55,6 +62,9 @@ function mockStartup(): void {
       return { ready: true, started: true, initializeElapsedMs: 37 }
     }
     if (method === 'executor.plugins.initialize_bundled_marketplace') return marketplace
+    if (method === 'runtime.codex.plugin.reconcile_bundled_marketplace')
+      return { marketplaceName: marketplace.id, action: 'unchanged' }
+    if (method === 'runtime.codex.plugin.sync_bundled') return { status: 'ready', updated: false }
     return {}
   })
 }
@@ -62,11 +72,25 @@ function mockStartup(): void {
 describe('localExecutor', () => {
   beforeEach(() => {
     localStorage.clear()
+    delete window.weworkElectronNetwork
     resetLocalExecutorStateForTests()
     describeDshExecutorMock.mockReset()
     requestDshExecutorMock.mockReset()
     subscribeDshExecutorEventsMock.mockReset()
+    subscribeDshExecutorEventsMock.mockReturnValue(() => undefined)
     mockStartup()
+  })
+
+  test('negotiates bounded transcript transport while accepting an older executor response', async () => {
+    const transcript = { messages: [], turns: [], fullContent: false }
+    requestDshExecutorMock.mockResolvedValue(transcript)
+    expect(await requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' })).toBe(
+      transcript
+    )
+    expect(requestDshExecutorMock).toHaveBeenCalledExactlyOnceWith('runtime.tasks.transcript', {
+      taskId: 'task-1',
+      transcriptProtocolVersion: 2,
+    })
   })
 
   test('reports executor availability without starting Codex or copying plugins', async () => {
@@ -93,6 +117,7 @@ describe('localExecutor', () => {
       codexInitializeElapsedMs: 37,
       version: '1.8.6',
     })
+    await ensureBundledPluginInstalled('smart-app-builder')
     expect(getInitializedBundledPluginMarketplace()).toEqual(marketplace)
     expect(requestDshExecutorMock.mock.calls.slice(0, 3)).toEqual([
       ['runtime.codex.runtime_config.update', { proxyUrl: null }],
@@ -111,17 +136,48 @@ describe('localExecutor', () => {
     })
   })
 
+  test('passes the system proxy into the startup barrier when no local proxy is configured', async () => {
+    window.weworkElectronNetwork = {
+      resolveProxy: vi.fn().mockResolvedValue('http://127.0.0.1:7891'),
+    }
+
+    await ensureLocalExecutorStarted()
+
+    expect(requestDshExecutorMock).toHaveBeenCalledWith('runtime.codex.runtime_config.update', {
+      proxyUrl: 'http://127.0.0.1:7891',
+    })
+  })
+
+  test('passes no proxy into the startup barrier in direct mode', async () => {
+    const resolveProxy = vi.fn().mockResolvedValue('http://127.0.0.1:7891')
+    window.weworkElectronNetwork = { resolveProxy }
+    saveLocalProxyConfig('direct')
+
+    await ensureLocalExecutorStarted()
+
+    expect(requestDshExecutorMock).toHaveBeenCalledWith('runtime.codex.runtime_config.update', {
+      proxyUrl: null,
+    })
+    expect(resolveProxy).not.toHaveBeenCalled()
+  })
+
   test('reuses the initialized executor status for repeated startup checks', async () => {
     const first = await ensureLocalExecutorStarted()
 
     await expect(getLocalExecutorStatus()).resolves.toEqual(first)
 
     expect(describeDshExecutorMock).toHaveBeenCalledOnce()
-    expect(requestDshExecutorMock).toHaveBeenCalledTimes(3)
+    // Startup also reconciles the bundled marketplace into Codex (local RPC).
+    expect(
+      requestDshExecutorMock.mock.calls.filter(
+        ([method]) => method === 'runtime.codex.ensure_started'
+      )
+    ).toHaveLength(1)
   })
 
   test('invalidates the initialized status after an executor request failure', async () => {
     await ensureLocalExecutorStarted()
+    await ensureBundledPluginInstalled('smart-app-builder')
     requestDshExecutorMock.mockRejectedValueOnce(new Error('executor unavailable'))
 
     await expect(requestLocalExecutor('runtime.tasks.list')).rejects.toThrow('executor unavailable')
@@ -133,6 +189,7 @@ describe('localExecutor', () => {
 
   test('keeps the initialized status after an executor business error', async () => {
     await ensureLocalExecutorStarted()
+    await ensureBundledPluginInstalled('smart-app-builder')
     requestDshExecutorMock.mockRejectedValueOnce(
       new DshExecutorTransportError(
         'connector_cloud_disconnected',
@@ -146,43 +203,324 @@ describe('localExecutor', () => {
     await ensureLocalExecutorStarted()
 
     expect(describeDshExecutorMock).toHaveBeenCalledOnce()
-    expect(requestDshExecutorMock).toHaveBeenCalledTimes(4)
+    expect(
+      requestDshExecutorMock.mock.calls.filter(
+        ([method]) => method === 'runtime.codex.ensure_started'
+      )
+    ).toHaveLength(1)
   })
 
-  test('installs a declared bundled plugin through Codex app-server', async () => {
-    requestDshExecutorMock.mockImplementation(async (method, params) => {
-      if (method === 'runtime.codex.ensure_started') {
-        return { ready: true, started: true, initializeElapsedMs: 37 }
-      }
-      if (method === 'executor.plugins.initialize_bundled_marketplace') return marketplace
-      if (method === 'runtime.codex.plugin.reconcile_bundled_marketplace') {
-        return { marketplaceName: marketplace.id, action: 'added' }
-      }
-      if (method !== 'codex.app_server_request') return {}
-      const request = params as { method?: string }
-      if (request.method === 'config/read') return { config: { plugins: {} } }
-      if (request.method === 'plugin/install') return {}
-      throw new Error(`Unexpected request: ${request.method}`)
-    })
-
-    await ensureBundledPluginInstalled('smart-app-builder')
-
-    expect(requestDshExecutorMock).toHaveBeenCalledWith(
-      'runtime.codex.plugin.reconcile_bundled_marketplace',
-      {
-        marketplaceId: marketplace.id,
-        source: marketplace.path,
-      }
+  test('retains validated installation identity while disconnected and replaces it on reconnect', async () => {
+    const services = createLocalAppServices({ subscribe: () => () => undefined })
+    await services.deviceApi.listDevices()
+    const disconnected = new DshExecutorTransportError(
+      'executor_disconnected',
+      'IPC disconnected',
+      true
     )
+    requestDshExecutorMock.mockRejectedValueOnce(disconnected)
+    await expect(requestLocalExecutor('runtime.tasks.list')).rejects.toThrow('IPC disconnected')
+    describeDshExecutorMock.mockRejectedValueOnce(disconnected)
 
-    expect(requestDshExecutorMock).toHaveBeenCalledWith('codex.app_server_request', {
-      method: 'plugin/install',
-      params: {
-        marketplacePath: `${marketplace.path}/.agents/plugins/marketplace.json`,
-        remoteMarketplaceName: null,
-        pluginName: 'smart-app-builder',
-      },
+    await expect(getLocalExecutorStatus()).resolves.toMatchObject({
+      running: false,
+      ready: false,
+      deviceId: 'electron-device',
+      runtimeInstanceId: 'electron-runtime',
+      error: 'IPC disconnected',
     })
+    expect(getKnownLocalExecutorDeviceId()).toBe('electron-device')
+    describeDshExecutorMock.mockRejectedValueOnce(disconnected)
+    await expect(services.deviceApi.listDevices()).resolves.toEqual([
+      expect.objectContaining({
+        status: 'offline',
+        device_id: 'electron-device',
+        runtime_instance_id: 'electron-runtime',
+      }),
+    ])
+    describeDshExecutorMock.mockResolvedValueOnce({
+      protocol_version: 1,
+      device_id: 'electron-device',
+      runtime_instance_id: 'replacement-runtime',
+      capabilities: [],
+      renderer_methods: [],
+      transports: [],
+    })
+    await expect(getLocalExecutorStatus()).resolves.toMatchObject({
+      running: true,
+      runtimeInstanceId: 'replacement-runtime',
+    })
+  })
+
+  test('revokes cached installation identity when the IPC protocol is invalid', async () => {
+    await ensureLocalExecutorAvailable()
+    const mismatch = new DshExecutorTransportError('protocol_mismatch', 'Invalid Runtime identity')
+    requestDshExecutorMock.mockRejectedValueOnce(mismatch)
+    await expect(requestLocalExecutor('runtime.tasks.list')).rejects.toThrow(
+      'Invalid Runtime identity'
+    )
+    describeDshExecutorMock.mockRejectedValueOnce(mismatch)
+
+    await expect(getLocalExecutorStatus()).rejects.toThrow('Invalid Runtime identity')
+    expect(getKnownLocalExecutorDeviceId()).toBeNull()
+  })
+
+  test('a pending description cannot restore identity revoked by a protocol error', async () => {
+    const originalDescription = await describeDshExecutorMock()
+    await ensureLocalExecutorAvailable()
+    requestDshExecutorMock.mockRejectedValueOnce(
+      new DshExecutorTransportError('transport_disconnected', 'Executor disconnected', true)
+    )
+    await expect(requestLocalExecutor('runtime.tasks.list')).rejects.toThrow(
+      'Executor disconnected'
+    )
+    let finish!: (value: typeof originalDescription) => void
+    describeDshExecutorMock.mockReturnValueOnce(
+      new Promise(resolve => {
+        finish = resolve
+      })
+    )
+    const pendingStatus = getLocalExecutorStatus()
+    requestDshExecutorMock.mockRejectedValueOnce(
+      new DshExecutorTransportError('protocol_mismatch', 'Invalid Runtime identity')
+    )
+    await expect(requestLocalExecutor('runtime.tasks.list')).rejects.toThrow(
+      'Invalid Runtime identity'
+    )
+    expect(getKnownLocalExecutorDeviceId()).toBeNull()
+
+    const rejectedStatus = expect(pendingStatus).rejects.toMatchObject({
+      code: 'protocol_mismatch',
+    })
+    finish(originalDescription)
+    await rejectedStatus
+    expect(getKnownLocalExecutorDeviceId()).toBeNull()
+    await expect(getLocalExecutorStatus()).resolves.toMatchObject({
+      running: true,
+      runtimeInstanceId: 'electron-runtime',
+    })
+  })
+
+  test('a pending startup cannot restore identity revoked by a protocol error', async () => {
+    let finish!: (value: { ready: boolean }) => void
+    const pending = new Promise<{ ready: boolean }>(resolve => {
+      finish = resolve
+    })
+    const original = requestDshExecutorMock.getMockImplementation()!
+    requestDshExecutorMock.mockImplementation((method, params) =>
+      method === 'runtime.codex.ensure_started' ? pending : original(method, params)
+    )
+    const pendingStartup = ensureLocalExecutorStarted()
+    await vi.waitFor(() =>
+      expect(requestDshExecutorMock).toHaveBeenCalledWith('runtime.codex.ensure_started')
+    )
+    requestDshExecutorMock.mockRejectedValueOnce(
+      new DshExecutorTransportError('protocol_mismatch', 'Invalid Runtime identity')
+    )
+    await expect(requestLocalExecutor('runtime.tasks.list')).rejects.toThrow(
+      'Invalid Runtime identity'
+    )
+    expect(getKnownLocalExecutorDeviceId()).toBeNull()
+
+    const rejectedStartup = expect(pendingStartup).rejects.toMatchObject({
+      code: 'protocol_mismatch',
+    })
+    finish({ ready: true })
+    await rejectedStartup
+    expect(getKnownLocalExecutorDeviceId()).toBeNull()
+    mockStartup()
+    await expect(ensureLocalExecutorStarted()).resolves.toMatchObject({
+      running: true,
+      runtimeInstanceId: 'electron-runtime',
+    })
+  })
+
+  test('synchronizes declared bundled plugins even when already configured', async () => {
+    await ensureBundledPluginInstalled('smart-app-builder')
+    expect(requestDshExecutorMock).toHaveBeenCalledWith('runtime.codex.plugin.sync_bundled', {
+      marketplacePath: `${marketplace.path}/.agents/plugins/marketplace.json`,
+      pluginName: 'smart-app-builder',
+    })
+    expect(getBundledPluginUpdateState('smart-app-builder')).toEqual({ status: 'ready' })
+  })
+
+  test('startup becomes ready while bundled marketplace initialization is pending', async () => {
+    let finish!: (value: typeof marketplace) => void
+    const pending = new Promise<typeof marketplace>(resolve => {
+      finish = resolve
+    })
+    const original = requestDshExecutorMock.getMockImplementation()!
+    requestDshExecutorMock.mockImplementation((method, params) =>
+      method === 'executor.plugins.initialize_bundled_marketplace'
+        ? pending
+        : original(method, params)
+    )
+    await expect(ensureLocalExecutorStarted()).resolves.toMatchObject({ ready: true })
+    expect(getInitializedBundledPluginMarketplace()).toBeNull()
+    finish(marketplace)
+    await ensureBundledPluginInstalled('smart-app-builder')
+    expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+  })
+
+  test('concurrent uses share one pending plugin update', async () => {
+    let finish!: (value: { status: 'ready'; updated: boolean }) => void
+    const pending = new Promise<{ status: 'ready'; updated: boolean }>(resolve => {
+      finish = resolve
+    })
+    const original = requestDshExecutorMock.getMockImplementation()!
+    requestDshExecutorMock.mockImplementation((method, params) =>
+      method === 'runtime.codex.plugin.sync_bundled' ? pending : original(method, params)
+    )
+    const first = ensureBundledPluginInstalled('smart-app-builder')
+    const second = ensureBundledPluginInstalled('smart-app-builder')
+    await vi.waitFor(() =>
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('updating')
+    )
+    finish({ status: 'ready', updated: true })
+    await Promise.all([first, second])
+    expect(
+      requestDshExecutorMock.mock.calls.filter(
+        ([method]) => method === 'runtime.codex.plugin.sync_bundled'
+      )
+    ).toHaveLength(1)
+  })
+
+  test('busy updates defer usage and resume only after work finishes', async () => {
+    vi.useFakeTimers()
+    try {
+      let busy = true
+      const original = requestDshExecutorMock.getMockImplementation()!
+      requestDshExecutorMock.mockImplementation((method, params) =>
+        method === 'runtime.codex.plugin.sync_bundled'
+          ? Promise.resolve({ status: busy ? 'deferred' : 'ready', updated: !busy })
+          : original(method, params)
+      )
+      await expect(ensureBundledPluginInstalled('smart-app-builder')).rejects.toMatchObject({
+        code: 'bundled_plugin_update_deferred',
+      })
+      busy = false
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('uninstall cancels deferred retries until an explicit reinstall', async () => {
+    vi.useFakeTimers()
+    try {
+      const original = requestDshExecutorMock.getMockImplementation()!
+      requestDshExecutorMock.mockImplementation((method, params) =>
+        method === 'runtime.codex.plugin.sync_bundled'
+          ? Promise.resolve({ status: 'deferred', updated: false })
+          : original(method, params)
+      )
+      await expect(ensureBundledPluginInstalled('smart-app-builder')).rejects.toMatchObject({
+        code: 'bundled_plugin_update_deferred',
+      })
+      const uninstall = vi.fn().mockResolvedValue(undefined)
+      await withBundledPluginUpdatesPaused('smart-app-builder', uninstall)
+      const syncCount = requestDshExecutorMock.mock.calls.length
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(requestDshExecutorMock.mock.calls).toHaveLength(syncCount)
+      expect(getBundledPluginUpdateState('smart-app-builder')).toBeUndefined()
+      await expect(ensureBundledPluginInstalled('smart-app-builder')).rejects.toMatchObject({
+        code: 'bundled_plugin_uninstalled',
+      })
+      resumeBundledPluginUpdates('smart-app-builder')
+      mockStartup()
+      await ensureBundledPluginInstalled('smart-app-builder')
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test.each(['ready', 'deferred'] as const)(
+    'uninstall waits for an in-flight %s result and ignores its state',
+    async status => {
+      let finish!: (result: { status: typeof status; updated: boolean }) => void
+      const pending = new Promise<{ status: typeof status; updated: boolean }>(resolve => {
+        finish = resolve
+      })
+      const original = requestDshExecutorMock.getMockImplementation()!
+      requestDshExecutorMock.mockImplementation((method, params) =>
+        method === 'runtime.codex.plugin.sync_bundled' ? pending : original(method, params)
+      )
+      const use = ensureBundledPluginInstalled('smart-app-builder')
+      const rejectedUse = expect(use).rejects.toMatchObject({ code: 'bundled_plugin_uninstalled' })
+      await vi.waitFor(() =>
+        expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('updating')
+      )
+      const uninstall = vi.fn().mockResolvedValue(undefined)
+      const completion = withBundledPluginUpdatesPaused('smart-app-builder', uninstall)
+      expect(uninstall).not.toHaveBeenCalled()
+      finish({ status, updated: status === 'ready' })
+      await completion
+      await rejectedUse
+      expect(uninstall).toHaveBeenCalledOnce()
+      expect(getBundledPluginUpdateState('smart-app-builder')).toBeUndefined()
+    }
+  )
+
+  test('failed uninstall restores deferred upgrade recovery', async () => {
+    vi.useFakeTimers()
+    try {
+      await ensureBundledPluginInstalled('smart-app-builder')
+      await expect(
+        withBundledPluginUpdatesPaused('smart-app-builder', async () => {
+          throw new Error('uninstall failed')
+        })
+      ).rejects.toThrow('uninstall failed')
+      await vi.advanceTimersByTimeAsync(2_000)
+      await ensureBundledPluginInstalled('smart-app-builder')
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a failed plugin does not block other default plugins', async () => {
+    const original = requestDshExecutorMock.getMockImplementation()!
+    requestDshExecutorMock.mockImplementation((method, params) => {
+      if (method === 'executor.plugins.initialize_bundled_marketplace')
+        return Promise.resolve({
+          ...marketplace,
+          defaultPluginNames: ['smart-app-builder', 'wework-space'],
+        })
+      if (
+        method === 'runtime.codex.plugin.sync_bundled' &&
+        (params as { pluginName: string }).pluginName === 'wework-space'
+      )
+        return Promise.reject(
+          new DshExecutorTransportError('bundled_plugin_update_failed', 'cache locked')
+        )
+      return original(method, params)
+    })
+    await ensureBundledPluginInstalled('smart-app-builder')
+    expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    expect(getBundledPluginUpdateState('wework-space')?.status).toBe('failed')
+  })
+
+  test('a previous runtime update cannot overwrite a new runtime state', async () => {
+    let finish!: (result: { status: 'deferred'; updated: boolean }) => void
+    const pending = new Promise<{ status: 'deferred'; updated: boolean }>(resolve => {
+      finish = resolve
+    })
+    const original = requestDshExecutorMock.getMockImplementation()!
+    requestDshExecutorMock.mockImplementation((method, params) =>
+      method === 'runtime.codex.plugin.sync_bundled' ? pending : original(method, params)
+    )
+    const oldUse = ensureBundledPluginInstalled('smart-app-builder')
+    await vi.waitFor(() =>
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('updating')
+    )
+    resetLocalExecutorStateForTests()
+    mockStartup()
+    await ensureBundledPluginInstalled('smart-app-builder')
+    finish({ status: 'deferred', updated: false })
+    await oldUse
+    expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
   })
 
   test('rejects a plugin that is not installed by default', async () => {

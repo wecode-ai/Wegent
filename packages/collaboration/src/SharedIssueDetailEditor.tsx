@@ -1,3 +1,6 @@
+import { collaborationIssueCardPriorityClasses as priorityBadgeClasses } from "./issue-card/priorityBadgeClasses";
+import { persistIssueDetailFields } from "./issue-detail/persistIssueDetailFields";
+import * as Popover from "@radix-ui/react-popover";
 import {
   useCallback,
   useEffect,
@@ -23,27 +26,34 @@ import {
   Flag,
   Folder,
   History,
+  Eye,
   Link2,
   ListTodo,
   Maximize2,
   Minimize2,
   Package,
+  Play,
   Plus,
   Tag,
   Trash2,
+  UserPlus,
+  UsersRound,
   Waypoints,
   X,
 } from "lucide-react";
 import {
-  IssueDetailAssigneeSelect,
   IssueDetailAttachments,
   IssueDetailPrioritySelect,
+  IssueDetailSearchableSelect,
   IssueDetailStatusSelect,
-  IssueWorkflowPlanSection,
+  IssueStatusHistoryList,
+  issueExecutionElapsedMinutes,
+  isScheduleRangeInvalid,
+  isExecutionActive as isTaskExecutionActive,
+  Tooltip,
   issueAssigneeTarget,
   parseIssueAssigneeTarget,
   persistIssueDetailDraft,
-  sharedIssueDetailWorkflowPlanView,
   useIssueDetailDraft,
   type DueDateSourceContext,
   type IssueDetailAttachment,
@@ -55,37 +65,39 @@ import {
   type SharedIssueDetailDeliveryDetail,
   type SharedIssueDetailPort,
   type SharedIssueDetailTaskBinding,
-  type SharedIssueDetailWorkflowPlan,
+  type SharedIssueDetailTaskExecutionState,
 } from "./issue-detail";
-import { IssueWorkflowDag, type SharedWorkflowNode } from "./issue-detail";
 import "./issue-detail/issue-detail.css";
+import { issueDraftFromText } from "./issueDraft";
+import {
+  canAssignCollaborationIssue,
+  canManageCollaborationIssueSecurity,
+} from "./permissions";
 import type {
+  CollaborationAssignment,
   CollaborationAttachment,
+  CollaborationDefaultAssistant,
+  CollaborationGroup,
   CollaborationIssue,
   CollaborationMember,
-  CollaborationPriority,
   CollaborationProject,
   CollaborationStatus,
 } from "./types";
 import { markdownAttachmentRows } from "./issue-detail/attachmentMarkdown";
 import { TagEditor } from "./issue-detail/TagEditor";
-import "./issue-detail/task-detail-layout.css";
+import { IssuePropertiesPopover } from "./issue-detail/IssuePropertiesPopover";
 import { localizeStandardStatuses } from "./i18n";
+import { ExecutionConfigurationNotice } from "./runtime-profile/ExecutionConfigurationNotice";
+import { useCollaborationPortalTheme } from "./theme";
 
 function cn(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(" ");
 }
 
-export interface SharedIssueWorkflow {
-  advancement_policy?: "manual" | "ai";
-  orchestration_status?: SharedIssueDetailWorkflowPlan["status"];
-  nodes?: unknown[];
-}
-
 export interface SharedEditorIssue extends CollaborationIssue {
   assignment_history?: Array<{
     by_user_id: number;
-    to_type: "user" | "agent" | "team" | null;
+    to_type: "user" | "agent" | "team" | "group" | null;
     to_id: string | null;
     to_name?: string | null;
     action: "assign" | "reassign" | "unassign";
@@ -101,7 +113,6 @@ export interface SharedEditorIssue extends CollaborationIssue {
     at: string;
   }>;
   automation?: { trigger?: string } | null;
-  workflow?: SharedIssueWorkflow | null;
   execution_error?: string | null;
   source_record_id?: string | null;
   source_cells?: Record<string, unknown>;
@@ -112,6 +123,7 @@ export interface SharedEditorProject extends CollaborationProject {
     group_by: "status" | "priority" | "assignee" | "tag";
     processing_start_status_id: string | null;
     statuses: CollaborationStatus[];
+    schedule_view?: import("./types").CollaborationScheduleViewConfig;
   };
 }
 
@@ -128,33 +140,41 @@ export interface SharedIssueDetailExtensionContext {
   editable: boolean;
   tasks: SharedIssueDetailTaskBinding[];
   deliveries: SharedIssueDetailDelivery[];
+  members: CollaborationMember[];
+  agents: SharedIssueDetailAgent[];
   selectedTaskId?: string | null;
-  workflowManagerRunId?: string;
-  onTaskBindingsChange(): Promise<void>;
+  onExecutionArtifactsChange(): Promise<void>;
   onItemChange(item: SharedEditorIssue): void;
-  onOpenManagerExecutionChange(action: (() => void) | null): void;
-  onWorkflowManagerFinished(): void;
 }
 
 export interface SharedIssueDetailExtensions {
   normalizeDescription?(value: string): string;
   dueDateInputType?: "date" | "datetime-local";
+  startDateFromSource?(value: string | null): string;
+  startDateToSource?(value: string, context: DueDateSourceContext): string;
   dueDateFromSource?(value: string | null): string;
   dueDateToSource?(value: string, context: DueDateSourceContext): string;
   isExecutionActive?(item: SharedEditorIssue): boolean;
-  reconcileWorkflow?(
-    workflow: SharedIssueWorkflow,
-    tasks: SharedIssueDetailTaskBinding[],
-  ): SharedIssueWorkflow;
-  openAttachment?(attachmentId: string, filename: string): Promise<void>;
+  openAttachment?(
+    attachmentId: string,
+    filename: string,
+    contentType: string | null,
+    sizeBytes: number,
+  ): Promise<void>;
   renderDescriptionEditor?(context: {
     value: string;
     editable: boolean;
     onChange(value: string): void;
-    onPasteFiles(files: File[]): void;
+    onPasteFiles(files: File[]): Promise<string | null>;
     readAttachment(attachmentId: string): Promise<Blob>;
+    onInlineAttachmentIdsChange(attachmentIds: string[]): void;
   }): ReactNode;
   renderActivity?(context: SharedIssueDetailExtensionContext): ReactNode;
+  renderHumanWork?(context: {
+    item: SharedEditorIssue;
+    onItemChange(item: SharedEditorIssue): void;
+    onCreateTask?: () => void;
+  }): ReactNode;
   renderAITableFields?(context: {
     item: SharedEditorIssue;
     project: SharedEditorProject;
@@ -172,6 +192,11 @@ export interface SharedIssueDetailExtensions {
     onClose(): void;
   }): ReactNode;
   renderCreateOptions?(context: { saving: boolean }): ReactNode;
+  renderPersonalTaskAction?(context: {
+    item: SharedEditorIssue;
+    tasks: SharedIssueDetailTaskBinding[];
+    onCreateTask(): void;
+  }): ReactNode;
 }
 
 type TodoEditorPort = SharedIssueDetailPort;
@@ -182,19 +207,8 @@ type CloudProject = SharedEditorProject;
 type CloudProjectMember = CollaborationMember;
 type Delivery = SharedIssueDetailDelivery;
 type DeliveryDetail = SharedIssueDetailDeliveryDetail;
-type IssueWorkflowInstance = SharedIssueWorkflow;
 type LoopItemTaskBinding = SharedIssueDetailTaskBinding;
-type WorkflowPlan = SharedIssueDetailWorkflowPlan;
 type TodoEditorAgent = SharedIssueDetailAgent;
-
-type WorkflowPlanAction =
-  | "approveWorkflowPlan"
-  | "approveWorkflowReview"
-  | "pauseWorkflowPlan"
-  | "resumeWorkflowPlan"
-  | "replanWorkflowPlan";
-
-type WorkflowPlanMethod = (itemId: string) => Promise<WorkflowPlan>;
 
 const columns = [
   { status: "inbox", label: "收集箱" },
@@ -210,13 +224,6 @@ const columnDotClasses: Record<string, string> = {
   in_review: "bg-violet-500",
   completed: "bg-emerald-500",
 };
-const priorityBadgeClasses: Record<CollaborationPriority, string> = {
-  none: "bg-muted text-text-secondary",
-  low: "bg-muted text-text-secondary",
-  medium: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  high: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  urgent: "bg-red-500/10 text-red-600 dark:text-red-400",
-};
 const memberAvatarClasses = [
   "bg-gradient-to-br from-indigo-400 to-indigo-500",
   "bg-gradient-to-br from-emerald-400 to-emerald-500",
@@ -230,24 +237,9 @@ function memberNameById(
   return members.find((member) => member.user_id === userId)?.user_name ?? null;
 }
 
-function workflowPlanMethod(
-  port: TodoEditorPort,
-  action: WorkflowPlanAction,
-): WorkflowPlanMethod | null {
-  return (
-    {
-      approveWorkflowPlan: port.workflowPlans.approve,
-      approveWorkflowReview: port.workflowPlans.approveReview,
-      pauseWorkflowPlan: port.workflowPlans.pause,
-      resumeWorkflowPlan: port.workflowPlans.resume,
-      replanWorkflowPlan: port.workflowPlans.replan,
-    }[action] ?? null
-  );
-}
-
 type AttachmentRow = Pick<
   CloudLoopItemAttachment,
-  "id" | "display_name" | "size_bytes"
+  "id" | "display_name" | "content_type" | "size_bytes"
 >;
 
 type TodoDraft = {
@@ -255,7 +247,10 @@ type TodoDraft = {
   markdown: string;
   priority: CloudLoopItem["priority"];
   parentId: string;
+  startDate: string;
   dueDate: string;
+  assigneeTarget: IssueAssigneeTarget;
+  notifyAssignee: boolean;
   tags: string[];
 };
 
@@ -271,6 +266,23 @@ const todoDraftPriorities: CloudLoopItem["priority"][] = [
 // draft. File objects cannot be serialized, so staged attachments live in
 // module memory under the same key.
 const draftAttachmentStore = new Map<string, File[]>();
+
+function mergeCollaborationGroups(
+  ...sources: ReadonlyArray<readonly CollaborationGroup[]>
+): CollaborationGroup[] {
+  return Array.from(
+    new Map(
+      sources.flatMap((groups) => groups).map((group) => [group.id, group]),
+    ).values(),
+  );
+}
+
+function isIssueAssigneeTarget(value: unknown): value is IssueAssigneeTarget {
+  if (value === "") return true;
+  if (typeof value !== "string") return false;
+  if (/^user:\d+$/.test(value) || /^team:\d+$/.test(value)) return true;
+  return /^(agent|group):.+$/.test(value);
+}
 
 function todoDraftKey(
   projectId: CloudProject["id"],
@@ -293,7 +305,15 @@ function readTodoDraft(key: string): TodoDraft | null {
         ? (parsed.priority as CloudLoopItem["priority"])
         : "none",
       parentId: typeof parsed.parentId === "string" ? parsed.parentId : "",
+      startDate: typeof parsed.startDate === "string" ? parsed.startDate : "",
       dueDate: typeof parsed.dueDate === "string" ? parsed.dueDate : "",
+      assigneeTarget: isIssueAssigneeTarget(parsed.assigneeTarget)
+        ? parsed.assigneeTarget
+        : "",
+      notifyAssignee:
+        typeof parsed.notifyAssignee === "boolean"
+          ? parsed.notifyAssignee
+          : true,
       tags: Array.isArray(parsed.tags)
         ? parsed.tags.filter((tag): tag is string => typeof tag === "string")
         : [],
@@ -318,14 +338,6 @@ function descendantIds(items: CloudLoopItem[], itemId: string): Set<string> {
   return result;
 }
 
-function appendAttachmentMarkdown(
-  description: string,
-  markdown: string,
-): string {
-  if (!markdown) return description;
-  return `${description.trimEnd()}\n\n${markdown}`.trim();
-}
-
 function todoDueDateFromSource(dueAt: string | null): string {
   return dueAt?.slice(0, 10) ?? "";
 }
@@ -341,6 +353,123 @@ const avatarPalette = [
   "bg-zinc-600",
   "bg-rose-500",
 ];
+
+function scheduleRangeLabel(
+  startDate: string,
+  dueDate: string,
+  notSetLabel: string,
+): string {
+  const compact = (value: string) => value.replace("T", " ").slice(5);
+  if (startDate && dueDate) {
+    return `${compact(startDate)} → ${compact(dueDate)}`;
+  }
+  if (startDate) return `${compact(startDate)} →`;
+  if (dueDate) return `→ ${compact(dueDate)}`;
+  return notSetLabel;
+}
+
+function ScheduleRangeControl({
+  startDate,
+  dueDate,
+  inputType,
+  editable,
+  invalid,
+  triggerClassName,
+  startTestId,
+  dueTestId,
+  onStartDateChange,
+  onDueDateChange,
+  translate,
+}: {
+  startDate: string;
+  dueDate: string;
+  inputType: "date" | "datetime-local";
+  editable: boolean;
+  invalid: boolean;
+  triggerClassName: string;
+  startTestId: string;
+  dueTestId: string;
+  onStartDateChange(value: string): void;
+  onDueDateChange(value: string): void;
+  translate: NonNullable<TodoEditorProps["translate"]>;
+}) {
+  const portalTheme = useCollaborationPortalTheme();
+  const notSetLabel = translate("todo.add_date", "添加时间");
+  const label = scheduleRangeLabel(startDate, dueDate, notSetLabel);
+
+  return (
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          className={triggerClassName}
+          disabled={!editable}
+          aria-label={translate("todo.schedule_range", "时间范围")}
+        >
+          <Calendar className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+          <span className="text-text-muted">
+            {translate("todo.schedule_range", "时间范围")}
+          </span>
+          <span
+            className={cn(
+              "max-w-64 truncate text-text-primary",
+              !startDate && !dueDate && "text-text-muted",
+              invalid && "text-destructive",
+            )}
+          >
+            {label}
+          </span>
+          {editable ? (
+            <ChevronDown className="h-3 w-3 shrink-0 text-text-muted" />
+          ) : null}
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          {...portalTheme}
+          sideOffset={4}
+          collisionPadding={8}
+          align="start"
+          className={`z-critical w-80 rounded-xl border border-border bg-popover p-3 shadow-xl outline-none ${portalTheme.className}`}
+          style={portalTheme.style}
+        >
+          <div className="grid gap-3">
+            <label className="grid gap-1.5 text-xs text-text-muted">
+              {translate("todo.start_date", "开始时间")}
+              <input
+                data-testid={startTestId}
+                type={inputType}
+                value={startDate}
+                onClick={(event) => event.currentTarget.showPicker?.()}
+                onChange={(event) => onStartDateChange(event.target.value)}
+                className="h-9 rounded-lg border border-border bg-background px-3 text-sm text-text-primary outline-none focus:border-text-muted"
+              />
+            </label>
+            <label className="grid gap-1.5 text-xs text-text-muted">
+              {translate("todo.due_date", "结束时间")}
+              <input
+                data-testid={dueTestId}
+                type={inputType}
+                value={dueDate}
+                onClick={(event) => event.currentTarget.showPicker?.()}
+                onChange={(event) => onDueDateChange(event.target.value)}
+                className="h-9 rounded-lg border border-border bg-background px-3 text-sm text-text-primary outline-none focus:border-text-muted"
+              />
+            </label>
+            {invalid ? (
+              <p className="text-xs text-destructive">
+                {translate(
+                  "todo.schedule_range_invalid",
+                  "开始时间不能晚于结束时间",
+                )}
+              </p>
+            ) : null}
+          </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
 
 function sourceCellText(
   cells: Record<string, unknown> | undefined,
@@ -400,6 +529,7 @@ function RailProp({
   testId,
   clickable = Boolean(control),
   valueClassName,
+  wrapValue = false,
 }: {
   label: string;
   children: ReactNode;
@@ -407,6 +537,7 @@ function RailProp({
   testId?: string;
   clickable?: boolean;
   valueClassName?: string;
+  wrapValue?: boolean;
 }) {
   return (
     <span
@@ -418,7 +549,8 @@ function RailProp({
       </span>
       <span
         className={cn(
-          "task-detail-rail-value flex min-w-0 flex-1 items-center gap-1.5 truncate text-sm font-medium leading-5 text-text-primary",
+          "task-detail-rail-value flex min-w-0 flex-1 items-center gap-1.5 text-sm font-medium leading-5 text-text-primary",
+          wrapValue ? "overflow-visible" : "truncate",
           clickable && "group relative",
           valueClassName,
         )}
@@ -426,7 +558,12 @@ function RailProp({
         {clickable ? (
           <span className="pointer-events-none absolute -inset-x-1.5 -inset-y-[3px] rounded-md transition group-hover:bg-muted" />
         ) : null}
-        <span className="task-detail-rail-value-content relative flex min-w-0 items-center gap-1.5 truncate">
+        <span
+          className={cn(
+            "task-detail-rail-value-content relative flex min-w-0 items-center gap-1.5",
+            wrapValue ? "w-full overflow-visible" : "truncate",
+          )}
+        >
           {children}
         </span>
         {control}
@@ -441,8 +578,10 @@ function TodoAttachmentSection({
   error,
   editable,
   compactRail = false,
+  totalCount,
   downloadingId,
   onAdd,
+  onReadPreview,
   onOpen,
   onDownload,
   onRemove,
@@ -453,8 +592,10 @@ function TodoAttachmentSection({
   error: string | null;
   editable: boolean;
   compactRail?: boolean;
+  totalCount?: number;
   downloadingId?: string | null;
   onAdd: (files: FileList | null) => Promise<void>;
+  onReadPreview?: (attachmentId: string) => Promise<Blob>;
   onOpen?: (attachment: AttachmentRow) => Promise<void>;
   onDownload?: (attachment: AttachmentRow) => Promise<void>;
   onRemove: (attachment: AttachmentRow) => Promise<void>;
@@ -468,6 +609,7 @@ function TodoAttachmentSection({
     (attachment) => ({
       id: attachment.id,
       displayName: attachment.display_name,
+      contentType: attachment.content_type,
       sizeBytes: attachment.size_bytes,
     }),
   );
@@ -481,6 +623,7 @@ function TodoAttachmentSection({
       error={error}
       editable={editable}
       compact={compactRail}
+      totalCount={totalCount}
       downloadingId={downloadingId}
       labels={{
         title: translate("todo.attachment", "附件"),
@@ -492,6 +635,10 @@ function TodoAttachmentSection({
           "点击上传或拖拽文件到这里",
         ),
         downloading: translate("todo.file_downloading", "下载中…"),
+        open: (name) =>
+          translate("todo.preview_task_attachment", "预览任务附件 {{name}}", {
+            name,
+          }),
         expand: (count) =>
           translate("todo.view_all_count", "查看全部 {{count}} 个", {
             count,
@@ -508,6 +655,7 @@ function TodoAttachmentSection({
         remove: <Trash2 className="icon" />,
       }}
       onAdd={onAdd}
+      loadPreview={onReadPreview}
       onOpen={
         onOpen
           ? async (attachment) => {
@@ -517,7 +665,7 @@ function TodoAttachmentSection({
           : undefined
       }
       onDownload={
-        onDownload
+        !compactRail && onDownload
           ? async (attachment) => {
               const original = byId.get(attachment.id);
               if (original) await onDownload(original);
@@ -566,21 +714,100 @@ export type TodoEditorProps = {
   ) => string;
   loadTeams?: () => Promise<SharedEditorTeam[]>;
   currentUserId?: string | number;
+  currentAssignment?: CollaborationAssignment | null;
   allItems: CloudLoopItem[];
   onClose: () => void;
+  onEscape?: () => void;
   presentation?: "modal" | "workspace-panel";
   workspacePanelFill?: boolean;
+  readFirst?: boolean;
   showPanelControls?: boolean;
+  showFullscreenControl?: boolean;
   showChildren?: boolean;
   showCurrentTaskOnly?: boolean;
+  showAssignee?: boolean;
+  canAssign?: boolean;
+  onAddAssigneeMember?: () => void;
+  onAddAssigneeAgent?: () => void;
+  /**
+   * Starting work is independent from editing the Issue. A visible Issue may
+   * start a host execution even when its content is read-only.
+   */
+  canStartWork?: boolean;
+  defaultAssistant?: CollaborationDefaultAssistant;
   taskRefreshKey?: string | number;
+  initialTaskBindings?: SharedIssueDetailTaskBinding[];
+  /** Live execution states keyed by the stable task-binding id. */
+  taskExecutionStates?: Readonly<
+    Record<string, SharedIssueDetailTaskExecutionState>
+  >;
+  /** Device display names keyed by the device ID stored in task bindings. */
+  deviceNamesById?: Readonly<Record<string, string>>;
   headerActions?: ReactNode;
+  /** Render the host-provided destructive or lifecycle action in the menu. */
+  onDelete?: () => void;
+  deleteLabel?: string;
   selectedTaskId?: string | null;
-  onCreateTask?: (workflowNodeId?: string) => void;
+  onCreateTask?: () => void;
   onOpenTaskConversation?: (task: SharedIssueDetailTaskBinding) => void;
   onOpenChildTask?: (task: CloudLoopItem) => void;
   onWorkflowPlanChanged?: () => void | Promise<void>;
 } & (TodoEditorCreateProps | TodoEditorEditProps);
+
+function taskDeviceLabel(
+  task: SharedIssueDetailTaskBinding,
+  deviceNamesById: Readonly<Record<string, string>> | undefined,
+) {
+  return deviceNamesById?.[task.device_id]?.trim() || task.device_id;
+}
+
+function taskExecutionStatusLabel(
+  status: SharedIssueDetailTaskExecutionState["status"],
+  translate: (
+    key: string,
+    fallback?: string,
+    options?: Record<string, string | number>,
+  ) => string,
+): string {
+  const labels: Record<
+    SharedIssueDetailTaskExecutionState["status"],
+    [string, string]
+  > = {
+    waiting_approval: ["todo.execution_waiting_approval", "等待审批"],
+    queued: ["todo.execution_queued", "排队中"],
+    starting: ["todo.execution_starting", "启动中"],
+    waiting_runtime: ["todo.execution_waiting_runtime", "等待执行环境"],
+    running: ["todo.execution_running", "执行中"],
+    cancelling: ["todo.execution_cancelling", "取消中"],
+    succeeded: ["todo.execution_succeeded", "已完成"],
+    failed: ["todo.execution_failed", "失败"],
+    cancelled: ["todo.execution_cancelled", "已取消"],
+    skipped: ["todo.execution_skipped", "已跳过"],
+    unknown: ["todo.execution_unknown", "状态待同步"],
+  };
+  const [key, fallback] = labels[status];
+  return translate(key, fallback);
+}
+
+function taskExecutionDotClass(
+  status: SharedIssueDetailTaskExecutionState["status"] | undefined,
+): string {
+  if (status === "running") return "is-running";
+  if (status === "succeeded" || status === "skipped") return "is-success";
+  if (status === "failed" || status === "cancelled") return "is-failed";
+  if (
+    status === "waiting_approval" ||
+    status === "queued" ||
+    status === "starting" ||
+    status === "waiting_runtime" ||
+    status === "cancelling"
+  ) {
+    return "is-queued";
+  }
+  return "is-idle";
+}
+
+const COLLAPSED_EXECUTION_TASK_LIMIT = 2;
 
 // Single panel for creating, viewing, and editing a todo. Create mode keeps a
 // local draft and stages attachments until the item exists; edit mode loads the
@@ -591,25 +818,20 @@ export function TodoEditor(props: TodoEditorProps) {
   const editorPort = props.port;
   const extensions = props.extensions;
   const t = props.translate ?? ((_key: string, fallback = _key) => fallback);
-  const workflowTranslate = useCallback(
-    (
-      key: string,
-      fallbackOrOptions?: string | Record<string, string | number>,
-      options?: Record<string, string | number>,
-    ) =>
-      typeof fallbackOrOptions === "string"
-        ? t(key, fallbackOrOptions, options)
-        : t(key, undefined, fallbackOrOptions),
-    [t],
-  );
   const showChildren = props.showChildren !== false;
+  const showAssignee = props.showAssignee !== false;
   const createProps = props.mode === "create" ? props : null;
   const editProps = props.mode === "edit" ? props : null;
   const isCreate = createProps !== null;
+  const canStartWork =
+    !isCreate && props.canStartWork !== false && Boolean(props.onCreateTask);
   const editable = isCreate || editProps?.editable === true;
   const workspacePanel = props.presentation === "workspace-panel";
+  const readFirst = workspacePanel && props.readFirst === true && !isCreate;
   const showPanelControls = props.showPanelControls !== false;
+  const showFullscreenControl = props.showFullscreenControl !== false;
   const item = editProps?.item ?? null;
+  const [securityBusy, setSecurityBusy] = useState(false);
   const isAITableEdit =
     item !== null && editProps?.project?.task_provider === "dingtalk_aitable";
   const project = createProps?.project ?? editProps?.project;
@@ -625,12 +847,14 @@ export function TodoEditor(props: TodoEditorProps) {
     ? todoDraftKey(createProps.project.id, createProps.initialStatus)
     : null;
   const [draft] = useState(() => (draftKey ? readTodoDraft(draftKey) : null));
+  const [editingContent, setEditingContent] = useState(!readFirst);
 
   const {
     draft: issueDraft,
+    setDraft: setIssueDraft,
     setField: setIssueDraftField,
     dirty,
-  } = useIssueDetailDraft<IssueWorkflowInstance>({
+  } = useIssueDetailDraft({
     source: item,
     initial: {
       title: createProps?.initialTitle ?? draft?.title ?? "",
@@ -638,10 +862,14 @@ export function TodoEditor(props: TodoEditorProps) {
       status: createProps?.initialStatus ?? "inbox",
       priority: draft?.priority ?? "none",
       parentId: draft?.parentId ?? createProps?.initialParent?.id ?? "",
+      startDate: draft?.startDate ?? "",
       dueDate: draft?.dueDate ?? "",
+      assigneeTarget: draft?.assigneeTarget ?? "",
       tags: draft?.tags ?? [],
     },
     normalizeDescription: extensions?.normalizeDescription,
+    startDateFromSource:
+      extensions?.startDateFromSource ?? todoDueDateFromSource,
     dueDateFromSource: extensions?.dueDateFromSource ?? todoDueDateFromSource,
   });
   const {
@@ -650,30 +878,48 @@ export function TodoEditor(props: TodoEditorProps) {
     status,
     priority,
     parentId,
+    startDate,
     dueDate,
     assigneeTarget,
     tags,
-    workflow: workflowDraft,
   } = issueDraft;
   const setTitle = (value: SetStateAction<string>) =>
     setIssueDraftField("title", value);
   const setDescription = (value: SetStateAction<string>) =>
     setIssueDraftField("description", value);
-  const setStatus = (value: SetStateAction<CloudLoopItem["status"]>) =>
+  const setStatus = (value: SetStateAction<CloudLoopItem["status"]>) => {
     setIssueDraftField("status", value);
-  const setPriority = (value: SetStateAction<CloudLoopItem["priority"]>) =>
+    if (readFirst) setEditingContent(true);
+  };
+  const setPriority = (value: SetStateAction<CloudLoopItem["priority"]>) => {
     setIssueDraftField("priority", value);
+    if (readFirst) setEditingContent(true);
+  };
   const setParentId = useCallback(
-    (value: SetStateAction<string>) => setIssueDraftField("parentId", value),
-    [setIssueDraftField],
+    (value: SetStateAction<string>) => {
+      setIssueDraftField("parentId", value);
+      if (readFirst) setEditingContent(true);
+    },
+    [readFirst, setIssueDraftField],
   );
-  const setDueDate = (value: SetStateAction<string>) =>
+  const setDueDate = (value: SetStateAction<string>) => {
     setIssueDraftField("dueDate", value);
+    if (readFirst) setEditingContent(true);
+  };
+  const setStartDate = (value: SetStateAction<string>) => {
+    setIssueDraftField("startDate", value);
+    if (readFirst) setEditingContent(true);
+  };
+  const scheduleRangeInvalid = isScheduleRangeInvalid(startDate, dueDate);
   const setAssigneeTarget = (value: SetStateAction<IssueAssigneeTarget>) =>
     setIssueDraftField("assigneeTarget", value);
-  const setTags = (value: SetStateAction<string[]>) =>
+  const setTags = (value: SetStateAction<string[]>) => {
     setIssueDraftField("tags", value);
-  const [notifyAssignee, setNotifyAssignee] = useState(true);
+    if (readFirst) setEditingContent(true);
+  };
+  const [notifyAssignee, setNotifyAssignee] = useState(
+    draft?.notifyAssignee ?? true,
+  );
   const [notificationChoiceOpen, setNotificationChoiceOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
   // A create draft or initial parent can reference a task that was archived
@@ -699,8 +945,13 @@ export function TodoEditor(props: TodoEditorProps) {
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [selectedDelivery, setSelectedDelivery] =
     useState<DeliveryDetail | null>(null);
-  const [tasks, setTasks] = useState<LoopItemTaskBinding[]>([]);
+  const [tasks, setTasks] = useState<LoopItemTaskBinding[]>(
+    () => props.initialTaskBindings ?? [],
+  );
   const [attachments, setAttachments] = useState<CloudLoopItemAttachment[]>([]);
+  const [inlinePreviewAttachmentIds, setInlinePreviewAttachmentIds] = useState<
+    Set<string>
+  >(new Set());
   const [collaborators, setCollaborators] = useState<
     CloudLoopItemCollaborator[]
   >([]);
@@ -708,19 +959,10 @@ export function TodoEditor(props: TodoEditorProps) {
     [],
   );
   const [projectAgents, setProjectAgents] = useState<TodoEditorAgent[]>([]);
+  const [projectGroups, setProjectGroups] = useState<CollaborationGroup[]>(
+    () => project?.collaboration_groups ?? [],
+  );
   const [wegentTeams, setWegentTeams] = useState<SharedEditorTeam[]>([]);
-  const [workflowPlanState, setWorkflowPlanState] = useState<{
-    itemId: string;
-    plan: WorkflowPlan | null;
-  } | null>(null);
-  const workflowPlanRequestIdRef = useRef(0);
-  const [workflowPlanBusy, setWorkflowPlanBusy] = useState(false);
-  const [openWorkflowManagerExecution, setOpenWorkflowManagerExecution] =
-    useState<(() => void) | null>(null);
-  const [workflowPlanErrorState, setWorkflowPlanErrorState] = useState<{
-    itemId: string;
-    error: string | null;
-  } | null>(null);
   const [addingCollaborator, setAddingCollaborator] = useState(false);
   const [selectedCollaboratorId, setSelectedCollaboratorId] = useState<
     number | null
@@ -741,50 +983,190 @@ export function TodoEditor(props: TodoEditorProps) {
   >({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [tasksExpanded, setTasksExpanded] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
   const [assignmentChainOpen, setAssignmentChainOpen] = useState(false);
   const assignmentChainTriggerRef = useRef<HTMLButtonElement>(null);
   const [statusHistoryOpen, setStatusHistoryOpen] = useState(false);
   const statusHistoryTriggerRef = useRef<HTMLButtonElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
   const descriptionCollapseRef = useRef<HTMLDivElement>(null);
+
+  const beginContentEditing = useCallback(
+    (target: "title" | "description") => {
+      if (!readFirst || !editable || editingContent) return;
+      setDescriptionExpanded(true);
+      setEditingContent(true);
+      window.requestAnimationFrame(() => {
+        if (target === "title") {
+          const titleElement = titleRef.current;
+          if (!titleElement) return;
+          titleElement.focus();
+          titleElement.setSelectionRange(title.length, title.length);
+          return;
+        }
+        const editorElement =
+          descriptionCollapseRef.current?.querySelector<HTMLElement>(
+            '[contenteditable="true"], textarea',
+          );
+        editorElement?.focus();
+      });
+    },
+    [editable, editingContent, readFirst, title],
+  );
 
   const editItemId = item?.id ?? null;
   const editProjectId = item?.cloud_project_id ?? null;
   const createProjectId = createProps?.project.id ?? null;
-  const workflowPlan =
-    workflowPlanState?.itemId === editItemId ? workflowPlanState.plan : null;
-  const workflowPlanError =
-    workflowPlanErrorState?.itemId === editItemId
-      ? workflowPlanErrorState.error
-      : null;
   const loadedEditItemIdRef = useRef(editItemId);
-  const visibleAttachments = useMemo(() => {
+  const loadedGroupProjectIdRef = useRef(editProjectId);
+  const itemLoadGenerationRef = useRef(0);
+  const initialTaskBindingsRef = useRef(props.initialTaskBindings);
+  initialTaskBindingsRef.current = props.initialTaskBindings;
+  const taskBindingsRequestIdRef = useRef(0);
+  const deliveriesRequestIdRef = useRef(0);
+  const currentDeliveryRequestIdRef = useRef(0);
+  const selectedDeliveryRequestIdRef = useRef(0);
+  const attachmentsRequestIdRef = useRef(0);
+  const allAttachments = useMemo(() => {
     const merged = new Map<string, AttachmentRow>();
     markdownAttachmentRows(description).forEach((attachment) =>
-      merged.set(attachment.id, attachment),
+      merged.set(attachment.id, { ...attachment, content_type: null }),
     );
     attachments.forEach((attachment) => merged.set(attachment.id, attachment));
     return Array.from(merged.values());
   }, [attachments, description]);
-  const displayedWorkflow = useMemo(
-    () =>
-      workflowDraft
-        ? (extensions?.reconcileWorkflow?.(workflowDraft, tasks) ??
-          workflowDraft)
-        : null,
-    [extensions, workflowDraft, tasks],
-  );
+  const visibleAttachments = useMemo(() => {
+    const inlineAttachmentIds = new Set(
+      markdownAttachmentRows(description).map((attachment) => attachment.id),
+    );
+    return allAttachments.filter(
+      (attachment) =>
+        !inlineAttachmentIds.has(attachment.id) ||
+        !inlinePreviewAttachmentIds.has(attachment.id),
+    );
+  }, [allAttachments, description, inlinePreviewAttachmentIds]);
+  const effectiveTasks = useMemo(() => {
+    if (!props.initialTaskBindings) return tasks;
+    const initialTaskIds = new Set(
+      props.initialTaskBindings.map((task) => String(task.id)),
+    );
+    return [
+      ...props.initialTaskBindings,
+      ...tasks.filter((task) => !initialTaskIds.has(String(task.id))),
+    ];
+  }, [props.initialTaskBindings, tasks]);
   const refreshTaskBindings = useCallback(async () => {
     if (editItemId == null) return;
-    setTasks(await editorPort.taskBindings.list(editItemId, editProjectId));
+    const requestId = ++taskBindingsRequestIdRef.current;
+    try {
+      const nextTasks = await editorPort.taskBindings.list(
+        editItemId,
+        editProjectId,
+      );
+      if (
+        requestId !== taskBindingsRequestIdRef.current ||
+        loadedEditItemIdRef.current !== editItemId
+      )
+        return;
+      setTasks(
+        nextTasks.length > 0
+          ? nextTasks
+          : (initialTaskBindingsRef.current ?? nextTasks),
+      );
+    } catch {
+      // Independent detail sources fail closed without hiding available data.
+    }
   }, [editItemId, editProjectId, editorPort]);
+  const refreshAttachments = useCallback(async () => {
+    if (editItemId == null) return;
+    const requestId = ++attachmentsRequestIdRef.current;
+    try {
+      const nextAttachments = await editorPort.attachments.list(editItemId);
+      if (
+        requestId !== attachmentsRequestIdRef.current ||
+        loadedEditItemIdRef.current !== editItemId
+      )
+        return;
+      setAttachments(nextAttachments);
+    } catch {
+      // Independent detail sources fail closed without hiding available data.
+    }
+  }, [editItemId, editorPort]);
+  const refreshDeliveries = useCallback(async () => {
+    if (editItemId == null) return;
+    const requestId = ++deliveriesRequestIdRef.current;
+    try {
+      const nextDeliveries = await editorPort.deliveries.list(editItemId);
+      if (
+        requestId !== deliveriesRequestIdRef.current ||
+        loadedEditItemIdRef.current !== editItemId
+      )
+        return;
+      setDeliveries(nextDeliveries);
+    } catch {
+      // Independent detail sources fail closed without hiding available data.
+    }
+  }, [editItemId, editorPort]);
+  const refreshExecutionArtifacts = useCallback(async () => {
+    await Promise.all([refreshTaskBindings(), refreshDeliveries()]);
+  }, [refreshDeliveries, refreshTaskBindings]);
+  const openDelivery = useCallback(
+    async (deliveryId: string) => {
+      if (editItemId == null) return;
+      const requestId = ++selectedDeliveryRequestIdRef.current;
+      try {
+        const delivery = await editorPort.deliveries.get(deliveryId);
+        if (
+          requestId !== selectedDeliveryRequestIdRef.current ||
+          loadedEditItemIdRef.current !== editItemId
+        )
+          return;
+        setSelectedDelivery(delivery);
+      } catch {
+        // Keep the current Issue visible when an individual delivery is unavailable.
+      }
+    },
+    [editItemId, editorPort],
+  );
 
   useEffect(() => {
     const node = detailScrollRef.current;
     if (!node) return;
     node.scrollTop = 0;
   }, [editItemId, isCreate]);
+
+  useLayoutEffect(() => {
+    const textarea = titleRef.current;
+    if (!textarea) return;
+
+    const resize = () => {
+      textarea.style.height = "auto";
+      if (textarea.scrollHeight > 0) {
+        textarea.style.height = `${textarea.scrollHeight}px`;
+      }
+    };
+    resize();
+
+    let observedWidth = textarea.parentElement?.clientWidth ?? 0;
+    const resizeObserver =
+      typeof ResizeObserver === "undefined" || !textarea.parentElement
+        ? null
+        : new ResizeObserver((entries) => {
+            const width = entries[0]?.contentRect.width ?? 0;
+            if (width === observedWidth) return;
+            observedWidth = width;
+            resize();
+          });
+    if (textarea.parentElement) resizeObserver?.observe(textarea.parentElement);
+    window.addEventListener("resize", resize);
+
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener("resize", resize);
+    };
+  }, [editItemId, editingContent, fullScreen, title, workspacePanel]);
 
   useEffect(() => {
     if (!workspacePanel || descriptionExpanded) return;
@@ -797,12 +1179,19 @@ export function TodoEditor(props: TodoEditorProps) {
       frameId = window.requestAnimationFrame(() => {
         frameId = null;
         const editor = container.querySelector<HTMLElement>(".bn-editor");
+        const textarea =
+          container.querySelector<HTMLTextAreaElement>("textarea");
         const editorBottom = editor?.getBoundingClientRect().bottom ?? 0;
-        const overflowing = Array.from(
-          editor?.querySelectorAll<HTMLElement>(".bn-block-outer") ?? [],
-        ).some(
-          (block) => block.getBoundingClientRect().bottom > editorBottom + 1,
-        );
+        const overflowing = editor
+          ? Array.from(
+              editor.querySelectorAll<HTMLElement>(".bn-block-outer"),
+            ).some(
+              (block) =>
+                block.getBoundingClientRect().bottom > editorBottom + 1,
+            )
+          : Boolean(
+              textarea && textarea.scrollHeight > textarea.clientHeight + 1,
+            );
         setDescriptionOverflowing((current) =>
           current === overflowing ? current : overflowing,
         );
@@ -827,24 +1216,50 @@ export function TodoEditor(props: TodoEditorProps) {
       mutationObserver.disconnect();
       resizeObserver?.disconnect();
     };
-  }, [descriptionExpanded, editItemId, workspacePanel]);
+  }, [description, descriptionExpanded, editItemId, workspacePanel]);
 
   useLayoutEffect(() => {
     if (loadedEditItemIdRef.current === editItemId) return;
     loadedEditItemIdRef.current = editItemId;
+    itemLoadGenerationRef.current += 1;
+    taskBindingsRequestIdRef.current += 1;
+    deliveriesRequestIdRef.current += 1;
+    currentDeliveryRequestIdRef.current += 1;
+    selectedDeliveryRequestIdRef.current += 1;
+    attachmentsRequestIdRef.current += 1;
     setDeliveries([]);
     setSelectedDelivery(null);
-    setTasks([]);
+    setTasks(initialTaskBindingsRef.current ?? []);
     setAttachments([]);
     setCollaborators([]);
     setDownloadingAttachmentId(null);
+    setAttachmentBusy(false);
     setAttachmentError(null);
-  }, [editItemId]);
+    setEditingContent(!readFirst);
+    setTasksExpanded(false);
+  }, [editItemId, readFirst]);
+
+  useLayoutEffect(() => {
+    if (loadedEditItemIdRef.current !== editItemId) return;
+    if (!props.initialTaskBindings?.length) return;
+    setTasks((current) =>
+      current.length > 0 ? current : props.initialTaskBindings!,
+    );
+  }, [editItemId, props.initialTaskBindings]);
 
   // Edit mode loads everything tied to the item id.
   useEffect(() => {
     if (editItemId == null || editProjectId == null) return;
     let active = true;
+    const configuredGroups = project?.collaboration_groups ?? [];
+    if (loadedGroupProjectIdRef.current !== editProjectId) {
+      loadedGroupProjectIdRef.current = editProjectId;
+      setProjectGroups(configuredGroups);
+    } else if (configuredGroups.length > 0) {
+      setProjectGroups((current) =>
+        mergeCollaborationGroups(current, configuredGroups),
+      );
+    }
     const applyResult = <T,>(
       request: Promise<T>,
       apply: (value: T) => void,
@@ -857,16 +1272,16 @@ export function TodoEditor(props: TodoEditorProps) {
       );
     };
 
-    applyResult(editorPort.deliveries.list(editItemId), setDeliveries);
-    applyResult(
-      editorPort.taskBindings.list(editItemId, editProjectId),
-      setTasks,
-    );
-    applyResult(editorPort.attachments.list(editItemId), setAttachments);
+    void refreshDeliveries();
+    void refreshTaskBindings();
+    void refreshAttachments();
     applyResult(editorPort.collaborators.list(editItemId), setCollaborators);
     applyResult(editorPort.members.list(editProjectId), setProjectMembers);
     applyResult(editorPort.agents.list(String(editProjectId)), (agents) =>
       setProjectAgents(agents.filter((agent) => agent.status !== "inactive")),
+    );
+    applyResult(editorPort.collaborationGroups.list(editProjectId), (groups) =>
+      setProjectGroups(mergeCollaborationGroups(configuredGroups, groups)),
     );
     applyResult(props.loadTeams?.() ?? Promise.resolve([]), (teams) =>
       setWegentTeams(teams.filter((team) => team.is_active !== false)),
@@ -879,34 +1294,37 @@ export function TodoEditor(props: TodoEditorProps) {
     editorPort,
     editItemId,
     editProjectId,
+    project?.collaboration_groups,
     props.loadTeams,
     props.taskRefreshKey,
+    refreshAttachments,
+    refreshDeliveries,
+    refreshTaskBindings,
   ]);
 
-  const refreshWorkflowPlan = useCallback(() => {
-    if (editItemId == null || item?.workflow?.advancement_policy !== "ai")
-      return;
-    const getWorkflowPlan = editorPort.workflowPlans.get;
-    if (!getWorkflowPlan) return;
-    const requestId = ++workflowPlanRequestIdRef.current;
-    void getWorkflowPlan(editItemId)
-      .then((plan) => {
-        if (requestId !== workflowPlanRequestIdRef.current) return;
-        setWorkflowPlanState({ itemId: editItemId, plan });
-        setWorkflowPlanErrorState({ itemId: editItemId, error: null });
-      })
-      .catch((error) => {
-        if (requestId !== workflowPlanRequestIdRef.current) return;
-        setWorkflowPlanErrorState({
-          itemId: editItemId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-  }, [editItemId, editorPort, item?.workflow?.advancement_policy]);
-
   useEffect(() => {
-    refreshWorkflowPlan();
-  }, [props.taskRefreshKey, refreshWorkflowPlan]);
+    const requestId = ++currentDeliveryRequestIdRef.current;
+    const currentDeliveryId = item?.current_delivery_id;
+    if (editItemId == null || !currentDeliveryId) return;
+
+    void editorPort.deliveries
+      .get(currentDeliveryId)
+      .then((currentDelivery) => {
+        if (
+          requestId !== currentDeliveryRequestIdRef.current ||
+          loadedEditItemIdRef.current !== editItemId
+        )
+          return;
+        deliveriesRequestIdRef.current += 1;
+        setDeliveries((existing) => [
+          currentDelivery,
+          ...existing.filter((delivery) => delivery.id !== currentDelivery.id),
+        ]);
+      })
+      .catch(() => {
+        // The regular delivery list remains authoritative if hydration fails.
+      });
+  }, [editItemId, editorPort, item?.current_delivery_id]);
 
   // Assignee sources are independent: one unavailable directory must not hide
   // otherwise valid members, robots, or Wegent Teams.
@@ -915,13 +1333,22 @@ export function TodoEditor(props: TodoEditorProps) {
     void Promise.allSettled([
       editorPort.members.list(createProjectId),
       editorPort.agents.list(String(createProjectId)),
+      editorPort.collaborationGroups.list(createProjectId),
       props.loadTeams?.() ?? Promise.resolve([]),
-    ]).then(([memberResult, agentResult, teamResult]) => {
+    ]).then(([memberResult, agentResult, groupResult, teamResult]) => {
       if (memberResult.status === "fulfilled")
         setProjectMembers(memberResult.value);
       if (agentResult.status === "fulfilled") {
         setProjectAgents(
           agentResult.value.filter((agent) => agent.status !== "inactive"),
+        );
+      }
+      if (groupResult.status === "fulfilled") {
+        setProjectGroups(
+          mergeCollaborationGroups(
+            project?.collaboration_groups ?? [],
+            groupResult.value,
+          ),
         );
       }
       if (teamResult.status === "fulfilled") {
@@ -930,9 +1357,14 @@ export function TodoEditor(props: TodoEditorProps) {
         );
       }
     });
-  }, [createProjectId, editorPort, props.loadTeams]);
+  }, [
+    createProjectId,
+    editorPort,
+    project?.collaboration_groups,
+    props.loadTeams,
+  ]);
 
-  // Persist the text draft on every edit; a fully cleared form removes it.
+  // Persist the create draft on every edit; a fully cleared form removes it.
   useEffect(() => {
     if (!draftKey) return;
     if (
@@ -940,7 +1372,9 @@ export function TodoEditor(props: TodoEditorProps) {
       !description &&
       priority === "none" &&
       !parentId &&
+      !startDate &&
       !dueDate &&
+      !assigneeTarget &&
       !tags.length
     ) {
       localStorage.removeItem(draftKey);
@@ -951,11 +1385,25 @@ export function TodoEditor(props: TodoEditorProps) {
       markdown: description,
       priority,
       parentId,
+      startDate,
       dueDate,
+      assigneeTarget,
+      notifyAssignee,
       tags,
     };
     localStorage.setItem(draftKey, JSON.stringify(snapshot));
-  }, [draftKey, title, description, priority, parentId, dueDate, tags]);
+  }, [
+    assigneeTarget,
+    description,
+    draftKey,
+    dueDate,
+    notifyAssignee,
+    parentId,
+    priority,
+    startDate,
+    tags,
+    title,
+  ]);
 
   useEffect(() => {
     if (!draftKey) return;
@@ -985,26 +1433,69 @@ export function TodoEditor(props: TodoEditorProps) {
     : false;
   const displayedTasks = props.showCurrentTaskOnly
     ? itemHasActiveTask
-      ? tasks.slice(0, 1)
+      ? effectiveTasks.slice(0, 1)
       : []
-    : tasks;
+    : effectiveTasks;
+  const activeDisplayedTasks = displayedTasks.filter((task) =>
+    isTaskExecutionActive(props.taskExecutionStates?.[String(task.id)]?.status),
+  );
+  const activeDisplayedTaskIds = new Set(
+    activeDisplayedTasks.map((task) => String(task.id)),
+  );
+  const recentInactiveTasks = displayedTasks
+    .filter((task) => !activeDisplayedTaskIds.has(String(task.id)))
+    .slice()
+    .sort(
+      (left, right) =>
+        Date.parse(right.linked_at ?? "") - Date.parse(left.linked_at ?? ""),
+    );
+  const collapsedDisplayedTasks = [
+    ...activeDisplayedTasks,
+    ...recentInactiveTasks.slice(
+      0,
+      Math.max(0, COLLAPSED_EXECUTION_TASK_LIMIT - activeDisplayedTasks.length),
+    ),
+  ];
+  const orderedDisplayedTasks = [
+    ...activeDisplayedTasks,
+    ...recentInactiveTasks,
+  ];
+  const visibleDisplayedTasks = tasksExpanded
+    ? orderedDisplayedTasks
+    : collapsedDisplayedTasks;
   const executionChildItems = showChildren ? [] : childItems;
   const executionTaskCount = executionChildItems.length + displayedTasks.length;
-  const workflowPlanStatus =
-    workflowPlan?.status ?? item?.workflow?.orchestration_status ?? "idle";
-  const registerWorkflowManagerExecution = useCallback(
-    (action: (() => void) | null) => {
-      setOpenWorkflowManagerExecution(() => action);
-    },
-    [],
-  );
-  const workflowDirty =
-    JSON.stringify(workflowDraft) !== JSON.stringify(item?.workflow ?? null);
+  const canToggleExecutionDetails =
+    displayedTasks.length > collapsedDisplayedTasks.length ||
+    executionChildItems.length > COLLAPSED_EXECUTION_TASK_LIMIT ||
+    deliveries.length > 0;
+  const hasExecutionDetails =
+    executionTaskCount > 0 ||
+    deliveries.length > 0 ||
+    (showChildren && childItems.length > 0);
+  const executionElapsedMinutes = issueExecutionElapsedMinutes(item?.ai_state);
+  const executionElapsedLabel =
+    executionElapsedMinutes === null
+      ? t("todo.not_started", "未开始")
+      : executionElapsedMinutes < 60
+        ? t("todo.elapsed_minutes", "{{count}} 分钟", {
+            count: executionElapsedMinutes,
+          })
+        : executionElapsedMinutes < 1440
+          ? t("todo.elapsed_hours", "{{count}} 小时", {
+              count: Math.floor(executionElapsedMinutes / 60),
+            })
+          : t("todo.elapsed_days", "{{count}} 天", {
+              count: Math.floor(executionElapsedMinutes / 1440),
+            });
   const hasDraftContent = Boolean(
     title ||
     description ||
     priority !== "none" ||
+    parentId ||
+    startDate ||
     dueDate ||
+    assigneeTarget ||
     tags.length > 0 ||
     pendingFiles.length > 0,
   );
@@ -1012,6 +1503,7 @@ export function TodoEditor(props: TodoEditorProps) {
     (file, index) => ({
       id: `pending-${index}`,
       display_name: file.name,
+      content_type: file.type || null,
       size_bytes: file.size,
     }),
   );
@@ -1021,7 +1513,9 @@ export function TodoEditor(props: TodoEditorProps) {
   const visibleRailChildren = childRailExpanded
     ? childItems
     : childItems.slice(0, 2);
-  const visibleRailTasks = executionRailExpanded ? tasks : tasks.slice(0, 2);
+  const visibleRailTasks = executionRailExpanded
+    ? effectiveTasks
+    : effectiveTasks.slice(0, 2);
   const visibleRailDeliveries = deliveryRailExpanded
     ? deliveries
     : deliveries.slice(0, 2);
@@ -1046,9 +1540,36 @@ export function TodoEditor(props: TodoEditorProps) {
   const assigneeTeam = wegentTeams.find(
     (team) => assigneeTarget === `team:${team.id}`,
   );
-  const canAssign = project
-    ? project.access_role === "Owner" || project.access_role === "Maintainer"
-    : false;
+  const assigneeGroup = projectGroups.find(
+    (group) => assigneeTarget === `group:${group.id}`,
+  );
+  const assigneeName =
+    assigneeGroup?.name ||
+    assigneeTeam?.displayName ||
+    assigneeTeam?.name ||
+    assigneeAgent?.name ||
+    assignee?.user_name ||
+    (item && assigneeTarget && assigneeTarget === issueAssigneeTarget(item)
+      ? assigneeTarget.startsWith("group:")
+        ? item.assignee_group_name
+        : assigneeTarget.startsWith("team:")
+          ? item.assignee_team_name
+          : assigneeTarget.startsWith("agent:")
+            ? item.assignee_agent_name
+            : item.assignee_name
+      : null) ||
+    (assigneeTarget
+      ? assigneeTarget.slice(assigneeTarget.indexOf(":") + 1)
+      : null);
+  const canAssign =
+    props.canAssign ??
+    (project !== undefined &&
+      (item === null || item.can_view_detail !== false) &&
+      canAssignCollaborationIssue(project, item ?? undefined));
+  const canManageIssueSecurity =
+    project !== undefined && canManageCollaborationIssueSecurity(project);
+  const assigneeChanged =
+    item !== null && assigneeTarget !== issueAssigneeTarget(item);
   const creator =
     item?.created_by_user_name ||
     (item && item.created_by_user_id === editProps?.project?.current_user_id
@@ -1056,40 +1577,31 @@ export function TodoEditor(props: TodoEditorProps) {
       : item
         ? memberNameById(projectMembers, item.created_by_user_id)
         : null);
-
-  async function mutateWorkflowPlan(action: WorkflowPlanAction) {
-    if (!editable || !item || workflowPlanBusy) return;
-    const method = workflowPlanMethod(editorPort, action);
-    if (!method) return;
-    workflowPlanRequestIdRef.current += 1;
-    setWorkflowPlanBusy(true);
-    setWorkflowPlanErrorState({ itemId: item.id, error: null });
-    try {
-      const plan = await method(item.id);
-      setWorkflowPlanState({ itemId: item.id, plan });
-      await props.onWorkflowPlanChanged?.();
-      editProps?.onUpdated(await editorPort.issues.get(item.id));
-    } catch (error) {
-      setWorkflowPlanErrorState({
-        itemId: item.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      setWorkflowPlanBusy(false);
-    }
-  }
+  const createTitle = title.trim() || issueDraftFromText(description).title;
 
   async function submitCreate() {
-    if (props.mode !== "create" || !title.trim() || saving) return;
+    if (
+      props.mode !== "create" ||
+      !createTitle ||
+      saving ||
+      scheduleRangeInvalid
+    )
+      return;
     setSaving(true);
     setSaveError(null);
     const createInput: SharedIssueDetailCreateInput = {
-      title: title.trim(),
+      title: createTitle,
       description,
       priority,
       status,
       tags,
     };
+    const startAt = startDate
+      ? (extensions?.startDateToSource?.(startDate, {
+          sourceValue: null,
+          sourceInputValue: "",
+        }) ?? startDate)
+      : "";
     const dueAt = dueDate
       ? (extensions?.dueDateToSource?.(dueDate, {
           sourceValue: null,
@@ -1099,10 +1611,19 @@ export function TodoEditor(props: TodoEditorProps) {
     const creatorName =
       props.project.current_user_name ||
       memberNameById(projectMembers, props.project.current_user_id ?? null);
+    const createAssignee = parseIssueAssigneeTarget(assigneeTarget);
+    const hasHumanAssignee = assigneeTarget.startsWith("user:");
     Object.assign(createInput, {
       ...(parentId ? { parent_id: parentId } : {}),
+      ...(startAt ? { start_at: startAt } : {}),
       ...(dueAt ? { due_at: dueAt } : {}),
       ...(creatorName ? { creator_name: creatorName } : {}),
+      ...(hasHumanAssignee
+        ? {
+            assignee_user_id: createAssignee.assigneeUserId,
+            notify_assignee: notifyAssignee,
+          }
+        : {}),
     });
     const create = async (
       overrides: Partial<SharedIssueDetailCreateInput> = {},
@@ -1111,26 +1632,25 @@ export function TodoEditor(props: TodoEditorProps) {
         ...createInput,
         ...overrides,
       });
-      // The create API intentionally does not assign. Assigning after creation
-      // records the assignment chain and applies notification policy once.
-      if (assigneeTarget) {
-        created = await editorPort.issues.assign(props.project.id, created.id, {
-          version: created.version,
-          assigneeType: assigneeTarget.split(":", 1)[0] as
-            | "user"
-            | "agent"
-            | "team",
-          assigneeId: assigneeTarget.slice(assigneeTarget.indexOf(":") + 1),
-          ...(assigneeTarget.startsWith("user:") ? { notifyAssignee } : {}),
-        });
+      // Human ownership must be part of creation so task.created automation
+      // cannot start AI work before a follow-up assignment reaches the server.
+      if (assigneeTarget && !hasHumanAssignee) {
+        created = assigneeTarget.startsWith("group:")
+          ? await editorPort.issues.update(created.id, {
+              version: created.version,
+              assignee_group_id: assigneeTarget.slice(6),
+            })
+          : await editorPort.issues.assign(props.project.id, created.id, {
+              version: created.version,
+              assigneeType: assigneeTarget.split(":", 1)[0] as
+                | "user"
+                | "agent"
+                | "team",
+              assigneeId: assigneeTarget.slice(assigneeTarget.indexOf(":") + 1),
+              ...(assigneeTarget.startsWith("user:") ? { notifyAssignee } : {}),
+            });
       }
-      const uploaded = await uploadAttachments(created.id, pendingFiles);
-      if (uploaded.markdown) {
-        created = await editorPort.issues.update(created.id, {
-          version: created.version,
-          description: appendAttachmentMarkdown(description, uploaded.markdown),
-        });
-      }
+      await uploadAttachments(created.id, pendingFiles);
       if (draftKey) {
         localStorage.removeItem(draftKey);
         draftAttachmentStore.delete(draftKey);
@@ -1164,16 +1684,81 @@ export function TodoEditor(props: TodoEditorProps) {
     }
   }
 
+  async function persistAssignee(
+    source: CloudLoopItem,
+    target: IssueAssigneeTarget,
+    shouldNotify: boolean,
+  ): Promise<CloudLoopItem> {
+    if (!target)
+      return editorPort.issues.update(source.id, {
+        version: source.version,
+        assignee_user_id: null,
+        assignee_agent_id: null,
+        assignee_team_id: null,
+        ...(source.assignee_group_id ? { assignee_group_id: null } : {}),
+      });
+    if (target.startsWith("group:")) {
+      return editorPort.issues.update(source.id, {
+        version: source.version,
+        assignee_group_id: target.slice(6),
+      });
+    }
+    if (project) {
+      return editorPort.issues.assign(project.id, source.id, {
+        version: source.version,
+        assigneeType: target.slice(0, target.indexOf(":")) as
+          | "user"
+          | "agent"
+          | "team",
+        assigneeId: target.slice(target.indexOf(":") + 1),
+        ...(target.startsWith("user:") ? { notifyAssignee: shouldNotify } : {}),
+      });
+    }
+    const assignment = parseIssueAssigneeTarget(target);
+    return editorPort.issues.update(source.id, {
+      version: source.version,
+      assignee_user_id: assignment.assigneeUserId,
+      assignee_agent_id: assignment.assigneeAgentId,
+      assignee_team_id: assignment.assigneeTeamId,
+    });
+  }
+
   async function saveDetails() {
-    if (props.mode !== "edit" || !editable || !dirty || !title.trim() || saving)
+    if (
+      props.mode !== "edit" ||
+      (!editable && !canAssign) ||
+      !dirty ||
+      !title.trim() ||
+      scheduleRangeInvalid ||
+      saving
+    )
       return;
     const current = props.item;
+    if (!editable && assigneeTarget === issueAssigneeTarget(current)) return;
     setSaving(true);
     setSaveError(null);
     try {
+      if (!editable) {
+        const updated = await persistAssignee(
+          current,
+          assigneeTarget,
+          notifyAssignee,
+        );
+        props.onUpdated(updated);
+        return;
+      }
       const sourceDueDate = (
         extensions?.dueDateFromSource ?? todoDueDateFromSource
       )(current.due_at);
+      const sourceStartDate = (
+        extensions?.startDateFromSource ?? todoDueDateFromSource
+      )(current.start_at ?? null);
+      const startAt = startDate
+        ? (extensions?.startDateToSource?.(startDate, {
+            sourceValue: current.start_at ?? null,
+            sourceInputValue: sourceStartDate,
+          }) ?? startDate)
+        : null;
       const dueAt = dueDate
         ? (extensions?.dueDateToSource?.(dueDate, {
             sourceValue: current.due_at,
@@ -1187,24 +1772,20 @@ export function TodoEditor(props: TodoEditorProps) {
         {
           getAssigneeTarget: issueAssigneeTarget,
           update: (source, values) =>
-            editorPort.issues.update(source.id, {
-              version: source.version,
-              title: values.title.trim(),
-              description: values.description,
-              status: values.status,
-              priority: values.priority,
-              parent_id: values.parentId || null,
-              due_at: dueAt,
-              tags: values.tags,
-              ...(workflowDirty
-                ? {
-                    workflow: values.workflow as unknown as Record<
-                      string,
-                      unknown
-                    > | null,
-                  }
-                : {}),
-            }),
+            persistIssueDetailFields(
+              source,
+              {
+                title: values.title.trim(),
+                description: values.description,
+                status: values.status,
+                priority: values.priority,
+                parent_id: values.parentId || null,
+                start_at: startAt,
+                due_at: dueAt,
+                tags: values.tags,
+              },
+              editorPort.issues,
+            ),
           clearAssignment: (source) =>
             editorPort.issues.update(source.id, {
               version: source.version,
@@ -1212,31 +1793,14 @@ export function TodoEditor(props: TodoEditorProps) {
               assignee_agent_id: null,
               assignee_team_id: null,
             }),
-          assign: (source, target, shouldNotify) => {
-            if (project) {
-              return editorPort.issues.assign(project.id, source.id, {
-                version: source.version,
-                assigneeType: target.slice(0, target.indexOf(":")) as
-                  | "user"
-                  | "agent"
-                  | "team",
-                assigneeId: target.slice(target.indexOf(":") + 1),
-                ...(target.startsWith("user:")
-                  ? { notifyAssignee: shouldNotify }
-                  : {}),
-              });
-            }
-            const assignment = parseIssueAssigneeTarget(target);
-            return editorPort.issues.update(source.id, {
-              version: source.version,
-              assignee_user_id: assignment.assigneeUserId,
-              assignee_agent_id: assignment.assigneeAgentId,
-              assignee_team_id: assignment.assigneeTeamId,
-            });
-          },
+          assign: persistAssignee,
         },
       );
       props.onUpdated(updated);
+      if (readFirst) {
+        setEditingContent(false);
+        setDescriptionExpanded(false);
+      }
     } catch (cause) {
       setSaveError(
         cause instanceof Error
@@ -1246,6 +1810,32 @@ export function TodoEditor(props: TodoEditorProps) {
     } finally {
       setSaving(false);
     }
+  }
+
+  function cancelContentEditing() {
+    if (!item) return;
+    setIssueDraft({
+      title: item.title ?? "",
+      description: (extensions?.normalizeDescription ?? ((value) => value))(
+        item.description ?? "",
+      ),
+      status: item.status,
+      priority: item.priority,
+      parentId: item.parent_id ?? "",
+      startDate: (extensions?.startDateFromSource ?? todoDueDateFromSource)(
+        item.start_at ?? null,
+      ),
+      dueDate: (extensions?.dueDateFromSource ?? todoDueDateFromSource)(
+        item.due_at,
+      ),
+      tags: item.tags ?? [],
+      assigneeTarget: issueAssigneeTarget(item),
+      workflow: null,
+    });
+    setTagDraft("");
+    setSaveError(null);
+    setEditingContent(false);
+    setDescriptionExpanded(false);
   }
 
   async function addCollaborator() {
@@ -1303,24 +1893,38 @@ export function TodoEditor(props: TodoEditorProps) {
     );
   }
 
+  function isCurrentItemLoad(itemId: string, itemLoadGeneration: number) {
+    return (
+      loadedEditItemIdRef.current === itemId &&
+      itemLoadGenerationRef.current === itemLoadGeneration
+    );
+  }
+
   async function addAttachments(files: FileList | null) {
     if (!editable || !editItemId || !files?.length || attachmentBusy) return;
+    const itemId = editItemId;
+    const itemLoadGeneration = itemLoadGenerationRef.current;
+    attachmentsRequestIdRef.current += 1;
     setAttachmentBusy(true);
     setAttachmentError(null);
     try {
-      const result = await uploadAttachments(editItemId, Array.from(files));
+      const result = await uploadAttachments(itemId, Array.from(files));
+      if (!isCurrentItemLoad(itemId, itemLoadGeneration)) return;
+      attachmentsRequestIdRef.current += 1;
       setAttachments((current) => [
         ...result.attachments.reverse(),
         ...current,
       ]);
     } catch (cause) {
+      if (!isCurrentItemLoad(itemId, itemLoadGeneration)) return;
       setAttachmentError(
         cause instanceof Error
           ? cause.message
           : t("todo.attachment_upload_failed", "附件上传失败"),
       );
     } finally {
-      setAttachmentBusy(false);
+      if (isCurrentItemLoad(itemId, itemLoadGeneration))
+        setAttachmentBusy(false);
     }
   }
 
@@ -1337,32 +1941,38 @@ export function TodoEditor(props: TodoEditorProps) {
     };
   }
 
-  function pasteAttachments(files: File[]) {
+  async function pasteAttachments(files: File[]): Promise<string | null> {
     if (isCreate) {
       setPendingFiles((current) => [...current, ...files]);
-      return;
+      return null;
     }
-    if (!editable || !editItemId || attachmentBusy) return;
+    if (!editable || !editItemId || attachmentBusy) return null;
+    const itemId = editItemId;
+    const itemLoadGeneration = itemLoadGenerationRef.current;
+    attachmentsRequestIdRef.current += 1;
     setAttachmentBusy(true);
     setAttachmentError(null);
-    void uploadAttachments(editItemId, files)
-      .then((result) => {
-        setAttachments((current) => [
-          ...result.attachments.reverse(),
-          ...current,
-        ]);
-        setDescription((current) =>
-          appendAttachmentMarkdown(current, result.markdown),
-        );
-      })
-      .catch((cause) => {
-        setAttachmentError(
-          cause instanceof Error
-            ? cause.message
-            : t("todo.attachment_upload_failed", "附件上传失败"),
-        );
-      })
-      .finally(() => setAttachmentBusy(false));
+    try {
+      const result = await uploadAttachments(itemId, files);
+      if (!isCurrentItemLoad(itemId, itemLoadGeneration)) return null;
+      attachmentsRequestIdRef.current += 1;
+      setAttachments((current) => [
+        ...result.attachments.reverse(),
+        ...current,
+      ]);
+      return result.markdown || null;
+    } catch (cause) {
+      if (!isCurrentItemLoad(itemId, itemLoadGeneration)) return null;
+      setAttachmentError(
+        cause instanceof Error
+          ? cause.message
+          : t("todo.attachment_upload_failed", "附件上传失败"),
+      );
+      return null;
+    } finally {
+      if (isCurrentItemLoad(itemId, itemLoadGeneration))
+        setAttachmentBusy(false);
+    }
   }
 
   async function openAttachment(attachment: AttachmentRow) {
@@ -1371,7 +1981,12 @@ export function TodoEditor(props: TodoEditorProps) {
     setAttachmentError(null);
     try {
       if (extensions?.openAttachment) {
-        await extensions.openAttachment(attachment.id, attachment.display_name);
+        await extensions.openAttachment(
+          attachment.id,
+          attachment.display_name,
+          attachment.content_type,
+          attachment.size_bytes,
+        );
       } else {
         await editorPort.attachments.download(
           attachment.id,
@@ -1410,29 +2025,37 @@ export function TodoEditor(props: TodoEditorProps) {
   }
 
   async function removeAttachment(attachment: AttachmentRow) {
-    if (!editable) return;
+    if (!editable || !editItemId) return;
+    const itemId = editItemId;
+    const itemLoadGeneration = itemLoadGenerationRef.current;
+    attachmentsRequestIdRef.current += 1;
     setAttachmentBusy(true);
     setAttachmentError(null);
     try {
       await editorPort.attachments.remove(attachment.id);
+      if (!isCurrentItemLoad(itemId, itemLoadGeneration)) return;
+      attachmentsRequestIdRef.current += 1;
       setAttachments((current) =>
         current.filter((entry) => entry.id !== attachment.id),
       );
     } catch (cause) {
+      if (!isCurrentItemLoad(itemId, itemLoadGeneration)) return;
       setAttachmentError(
         cause instanceof Error
           ? cause.message
           : t("todo.attachment_delete_failed", "附件删除失败"),
       );
     } finally {
-      setAttachmentBusy(false);
+      if (isCurrentItemLoad(itemId, itemLoadGeneration))
+        setAttachmentBusy(false);
     }
   }
 
   function handleKeyDown(event: ReactKeyboardEvent) {
+    if (event.defaultPrevented) return;
     if (event.key === "Escape") {
       event.stopPropagation();
-      onClose();
+      (props.onEscape ?? onClose)();
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -1521,21 +2144,13 @@ export function TodoEditor(props: TodoEditorProps) {
           item,
           project: editProps.project,
           editable,
-          tasks,
+          tasks: effectiveTasks,
           deliveries,
+          members: projectMembers,
+          agents: projectAgents,
           selectedTaskId: props.selectedTaskId,
-          workflowManagerRunId:
-            typeof workflowPlan?.manager_run === "object" &&
-            workflowPlan.manager_run
-              ? String(
-                  (workflowPlan.manager_run as Record<string, unknown>).id ??
-                    "",
-                )
-              : undefined,
-          onTaskBindingsChange: refreshTaskBindings,
+          onExecutionArtifactsChange: refreshExecutionArtifacts,
           onItemChange: editProps.onUpdated,
-          onOpenManagerExecutionChange: registerWorkflowManagerExecution,
-          onWorkflowManagerFinished: refreshWorkflowPlan,
         })
       : null;
   const twoColumn = item !== null && editProps?.project !== undefined;
@@ -1543,7 +2158,11 @@ export function TodoEditor(props: TodoEditorProps) {
   // Property controls, shared by the single-column chip row and the
   // two-column Xiaohongshu-style rail cells. The overlay select/input keeps
   // every cell editable in place regardless of where it is rendered.
-  const statusSelect = (
+  const statusSelect = item?.human_work ? (
+    <span data-testid="cloud-todo-detail-status" className="sr-only">
+      {statusLabel}
+    </span>
+  ) : (
     <IssueDetailStatusSelect
       testId={
         isCreate ? "cloud-todo-create-status" : "cloud-todo-detail-status"
@@ -1617,7 +2236,7 @@ export function TodoEditor(props: TodoEditorProps) {
           </section>
         </div>
       ) : null}
-      <IssueDetailAssigneeSelect
+      <IssueDetailSearchableSelect
         testId={
           isCreate ? "cloud-todo-create-assignee" : "cloud-todo-detail-assignee"
         }
@@ -1633,54 +2252,140 @@ export function TodoEditor(props: TodoEditorProps) {
             setNotificationChoiceOpen(true);
           }
         }}
-        disabled={!editable || !canAssign}
+        disabled={!canAssign || saving}
         className={overlayControlClass}
-        members={projectMembers}
-        agents={projectAgents}
-        teams={wegentTeams}
-        labels={{
-          empty: t("todo.add_assignee", "添加负责人"),
-          members: t("todo.members", "成员"),
-          agents: t("todo.agents", "机器人"),
-          teams: t("todo.agent_teams", "Wegent 智能体"),
-        }}
+        searchPlaceholder={t("todo.search_assignee", "搜索负责人")}
+        emptyLabel={t("todo.no_matching_assignee", "没有匹配的负责人")}
+        actions={
+          isCreate && canAssign
+            ? [
+                ...(props.onAddAssigneeMember
+                  ? [
+                      {
+                        label: t("todo.assignee_add_member", "添加人员"),
+                        icon: <UserPlus className="h-4 w-4" />,
+                        testId: "cloud-todo-create-assignee-add-member",
+                        onSelect: props.onAddAssigneeMember,
+                      },
+                    ]
+                  : []),
+                ...(props.onAddAssigneeAgent
+                  ? [
+                      {
+                        label: t("todo.assignee_add_agent", "添加智能体"),
+                        icon: <Bot className="h-4 w-4" />,
+                        testId: "cloud-todo-create-assignee-add-agent",
+                        onSelect: props.onAddAssigneeAgent,
+                      },
+                    ]
+                  : []),
+              ]
+            : undefined
+        }
+        groupLimit={5}
+        showAllLabel={(_group, count) =>
+          t("todo.view_all_count", "查看全部 {{count}} 个", { count })
+        }
+        options={[
+          {
+            value: "",
+            label: t("todo.unassigned", "未指派"),
+          },
+          ...projectGroups.map((group) => ({
+            value: `group:${group.id}` as IssueAssigneeTarget,
+            label: group.name,
+            group: t("issue_creation.group", "协作小组"),
+          })),
+          ...(item?.assignee_group_id &&
+          !projectGroups.some((group) => group.id === item.assignee_group_id)
+            ? [
+                {
+                  value:
+                    `group:${item.assignee_group_id}` as IssueAssigneeTarget,
+                  label: item.assignee_group_name || item.assignee_group_id,
+                  group: t("issue_creation.group", "协作小组"),
+                },
+              ]
+            : []),
+          ...projectMembers.map((member) => ({
+            value: `user:${member.user_id}` as IssueAssigneeTarget,
+            label: member.user_name,
+            group: t("todo.members", "成员"),
+          })),
+          ...projectAgents.map((agent) => ({
+            value: `agent:${agent.id}` as IssueAssigneeTarget,
+            label: agent.name,
+            group: t("todo.agents", "机器人"),
+          })),
+          ...wegentTeams.map((team) => ({
+            value: `team:${team.id}` as IssueAssigneeTarget,
+            label: team.displayName || team.name,
+            group: t("todo.agent_teams", "Wegent 智能体"),
+          })),
+        ]}
       />
     </>
   );
+  const assigneeSaveButton =
+    assigneeChanged && (editable || canAssign) ? (
+      <button
+        type="button"
+        data-testid="cloud-todo-save"
+        disabled={!title.trim() || saving}
+        onClick={() => void saveDetails()}
+        className="task-detail-assignment-save"
+      >
+        {saving
+          ? t("todo.saving", "保存中…")
+          : t("todo.save_assignment", "保存分配")}
+      </button>
+    ) : null;
   const parentSelect = (
-    <select
-      data-testid={
+    <IssueDetailSearchableSelect
+      testId={
         isCreate ? "cloud-todo-create-parent" : "cloud-todo-detail-parent"
       }
-      aria-label={t("todo.parent_issue", "父任务")}
+      accessibleLabel={t("todo.parent_issue", "父任务")}
       value={parentId}
-      onChange={(event) => setParentId(event.target.value)}
+      onChange={setParentId}
       disabled={!editable}
       className={overlayControlClass}
-    >
-      <option value="">
-        {isCreate
-          ? t("todo.top_level_issue", "顶层任务")
-          : t("todo.no_parent_issue", "无父任务")}
-      </option>
-      {parentOptions.map((candidate) => (
-        <option key={candidate.id} value={candidate.id}>
-          {candidate.id} · {candidate.title}
-        </option>
-      ))}
-    </select>
+      searchPlaceholder={t("todo.search_parent_issue", "搜索父任务")}
+      emptyLabel={t("todo.no_matching_parent_issue", "没有匹配的父任务")}
+      options={[
+        {
+          value: "",
+          label: isCreate
+            ? t("todo.top_level_issue", "顶层任务")
+            : t("todo.no_parent_issue", "无父任务"),
+        },
+        ...parentOptions.map((candidate) => ({
+          value: candidate.id,
+          label: `${candidate.id} · ${candidate.title}`,
+          searchText: `${candidate.id} ${candidate.title}`,
+        })),
+      ]}
+    />
   );
-  const dueInput = (
-    <input
-      data-testid={
+  const scheduleRangeControl = (triggerClassName: string) => (
+    <ScheduleRangeControl
+      startDate={startDate}
+      dueDate={dueDate}
+      inputType={extensions?.dueDateInputType ?? "date"}
+      editable={editable}
+      invalid={scheduleRangeInvalid}
+      triggerClassName={triggerClassName}
+      startTestId={
+        isCreate
+          ? "cloud-todo-create-start-date"
+          : "cloud-todo-detail-start-date"
+      }
+      dueTestId={
         isCreate ? "cloud-todo-create-due-date" : "cloud-todo-detail-due-date"
       }
-      aria-label={t("todo.due_date", "截止时间")}
-      type={extensions?.dueDateInputType ?? "date"}
-      value={dueDate}
-      onChange={(event) => setDueDate(event.target.value)}
-      disabled={!editable}
-      className={overlayControlClass}
+      onStartDateChange={setStartDate}
+      onDueDateChange={setDueDate}
+      translate={t}
     />
   );
   const statusValue = (
@@ -1694,6 +2399,11 @@ export function TodoEditor(props: TodoEditorProps) {
       {statusLabel}
     </>
   );
+  const assigneeDisplayName = assigneeName ?? t("todo.unassigned", "未指派");
+  const issueSecurityLabel =
+    item?.security_level === "related"
+      ? t("todo.issue_security_related", "仅相关人员可见")
+      : t("todo.issue_security_open", "项目可访问者可见");
   const priorityValue = (
     <span
       className={cn(
@@ -1725,24 +2435,27 @@ export function TodoEditor(props: TodoEditorProps) {
       <Circle className="h-3.5 w-3.5 text-text-muted" />
       <span className="text-text-muted">{t("todo.issue_status", "状态")}</span>
       {statusValue}
-      <ChevronDown className="h-3 w-3 text-text-muted" />
+      {!item?.human_work ? (
+        <ChevronDown className="h-3 w-3 text-text-muted" />
+      ) : null}
       {statusSelect}
     </span>
   );
-  const statusHistoryTrigger = item?.status_history?.length ? (
-    <button
-      ref={statusHistoryTriggerRef}
-      type="button"
-      data-testid="cloud-todo-status-history-trigger"
-      aria-label={t("todo.status_history_trigger", "查看状态历史")}
-      aria-expanded={statusHistoryOpen}
-      title={t("todo.status_history_trigger", "查看状态历史")}
-      onClick={() => setStatusHistoryOpen((current) => !current)}
-      className="relative z-10 ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-text-muted transition hover:bg-muted hover:text-text-primary"
-    >
-      <History className="h-3.5 w-3.5" />
-    </button>
-  ) : null;
+  const statusHistoryTrigger =
+    !workspacePanel && item?.status_history?.length ? (
+      <button
+        ref={statusHistoryTriggerRef}
+        type="button"
+        data-testid="cloud-todo-status-history-trigger"
+        aria-label={t("todo.status_history_trigger", "查看状态历史")}
+        aria-expanded={statusHistoryOpen}
+        title={t("todo.status_history_trigger", "查看状态历史")}
+        onClick={() => setStatusHistoryOpen((current) => !current)}
+        className="relative z-10 ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-text-muted transition hover:bg-muted hover:text-text-primary"
+      >
+        <History className="h-3.5 w-3.5" />
+      </button>
+    ) : null;
   const priorityChip = (
     <span className={propChipClass}>
       <Flag className="h-3.5 w-3.5 text-text-muted" />
@@ -1810,26 +2523,24 @@ export function TodoEditor(props: TodoEditorProps) {
       {statusChip}
       {statusHistoryTrigger}
       {priorityChip}
-      <span
-        className={cn(
-          propChipClass,
-          !assignee && !assigneeAgent && !assigneeTeam && "text-text-muted",
-        )}
-      >
-        {assigneeAgent || assigneeTeam ? (
-          <Bot className="h-3.5 w-3.5 text-violet-600" />
-        ) : (
-          <CircleUserRound className="h-3.5 w-3.5 text-text-muted" />
-        )}
-        <span className="text-text-muted">{t("todo.assignee", "负责人")}</span>
-        {assigneeTeam?.displayName ??
-          assigneeTeam?.name ??
-          assigneeAgent?.name ??
-          assignee?.user_name ??
-          t("common.add", "添加")}
-        <ChevronDown className="h-3 w-3 text-text-muted" />
-        {assigneeSelect}
-      </span>
+      {showAssignee ? (
+        <span className={cn(propChipClass, !assigneeName && "text-text-muted")}>
+          {assigneeGroup ? (
+            <UsersRound className="h-3.5 w-3.5 text-text-muted" />
+          ) : assigneeAgent || assigneeTeam ? (
+            <Bot className="h-3.5 w-3.5 text-violet-600" />
+          ) : (
+            <CircleUserRound className="h-3.5 w-3.5 text-text-muted" />
+          )}
+          <span className="text-text-muted">
+            {t("todo.assignee", "负责人")}
+          </span>
+          {assigneeName ?? t("todo.unassigned", "未指派")}
+          <ChevronDown className="h-3 w-3 text-text-muted" />
+          {assigneeSelect}
+        </span>
+      ) : null}
+      {!twoColumn ? assigneeSaveButton : null}
       {item && (
         <span
           data-testid="cloud-todo-detail-creator"
@@ -1860,14 +2571,9 @@ export function TodoEditor(props: TodoEditorProps) {
         <ChevronDown className="h-3 w-3 text-text-muted" />
         {parentSelect}
       </span>
-      <span className={cn(propChipClass, !dueDate && "text-text-muted")}>
-        <Calendar className="h-3.5 w-3.5 text-text-muted" />
-        <span className="text-text-muted">
-          {t("todo.due_date", "截止时间")}
-        </span>
-        {dueDate ? dueDate.slice(5) : t("todo.add_date", "添加日期")}
-        {dueInput}
-      </span>
+      {scheduleRangeControl(
+        cn(propChipClass, !startDate && !dueDate && "text-text-muted"),
+      )}
     </>
   );
   // Two-column layout keeps secondary metadata in the expandable rail.
@@ -1984,18 +2690,88 @@ export function TodoEditor(props: TodoEditorProps) {
   const completedChildCount = childItems.filter(
     (child) => child.status === "completed",
   ).length;
+  const workspaceProperties =
+    workspacePanel && item ? (
+      <section
+        className="task-detail-workspace-properties"
+        data-testid="cloud-todo-current-assignment"
+      >
+        <h3 className="task-detail-workspace-properties-title">
+          {t("todo.more_properties", "更多信息")}
+        </h3>
+        <div className="task-detail-workspace-properties-grid">
+          <RailProp
+            label={t("todo.issue_priority", "优先级")}
+            control={prioritySelect}
+          >
+            <span className="task-detail-workspace-tag">
+              {priority === "none"
+                ? t("todo.priority_medium", "普通")
+                : t(`todo.priority_${priority}`, priority)}
+              <ChevronDown className="h-3 w-3" />
+            </span>
+          </RailProp>
+          <RailProp
+            label={t("todo.project_tags", "标签")}
+            clickable={false}
+            wrapValue
+          >
+            <span className="task-detail-workspace-tags w-full">
+              <TagEditor
+                testIdPrefix="cloud-todo-detail-tag"
+                tags={tags}
+                onChange={setTags}
+                disabled={!editable}
+                suggestions={tagSuggestions}
+                placeholder={t("todo.add_tag", "添加标签")}
+                removeLabel={(tag) =>
+                  t("todo.remove_name", "删除 {{name}}", { name: tag })
+                }
+              />
+            </span>
+          </RailProp>
+          {railProps}
+          {showAssignee ? (
+            <RailProp label={t("todo.assignment", "指派")} clickable={false}>
+              {item.assignment_history?.length ? (
+                <button
+                  ref={assignmentChainTriggerRef}
+                  type="button"
+                  data-testid="cloud-todo-assignment-chain-trigger"
+                  aria-label={t(
+                    "todo.assignment_chain_trigger",
+                    "查看指派详情",
+                  )}
+                  aria-expanded={assignmentChainOpen}
+                  onClick={() => setAssignmentChainOpen((current) => !current)}
+                  className="task-detail-workspace-prop-link"
+                >
+                  {t("todo.assignment_chain_trigger", "查看指派详情")}
+                </button>
+              ) : (
+                <span className="text-text-muted">
+                  {t("todo.none", "暂无")}
+                </span>
+              )}
+            </RailProp>
+          ) : null}
+        </div>
+      </section>
+    ) : null;
 
   return (
     <div
       className={cn(
         "flex items-start justify-center",
-        fullScreen
-          ? "fixed inset-0 z-modal bg-black/35 p-3 backdrop-blur-sm"
-          : workspacePanel
-            ? cn(
-                "task-detail-workspace-panel-shell relative z-10 h-full min-h-0 shrink-0",
-                props.workspacePanelFill && "w-full min-w-0",
-              )
+        workspacePanel
+          ? cn(
+              "task-detail-workspace-panel-shell relative z-10 h-full min-h-0 shrink-0",
+              props.workspacePanelFill &&
+                "task-detail-workspace-panel-fill w-full min-w-0",
+              fullScreen && "is-expanded",
+            )
+          : fullScreen
+            ? "fixed inset-0 z-modal bg-black/35 p-3 backdrop-blur-sm"
             : twoColumn
               ? "fixed bottom-0 right-0 top-[38px] z-modal w-[min(760px,calc(100vw-48px))]"
               : "fixed inset-0 z-modal bg-black/35 px-6 pb-6 pt-[6vh] backdrop-blur-sm",
@@ -2008,10 +2784,10 @@ export function TodoEditor(props: TodoEditorProps) {
         data-testid={isCreate ? "cloud-todo-create-panel" : "cloud-todo-detail"}
         className={cn(
           "flex flex-col overflow-hidden rounded-2xl bg-background shadow-2xl",
-          fullScreen
-            ? "h-full w-full"
-            : workspacePanel
-              ? "todo-floating-panel-surface h-full w-full max-w-none"
+          workspacePanel
+            ? "todo-floating-panel-surface h-full w-full max-w-none"
+            : fullScreen
+              ? "h-full w-full"
               : cn(
                   "max-w-[calc(100vw-48px)]",
                   twoColumn
@@ -2066,20 +2842,34 @@ export function TodoEditor(props: TodoEditorProps) {
           )}
           <span className="flex-1" />
           {props.headerActions}
-          {twoColumn && !isCreate ? (
+          {workspacePanel && item ? (
+            <IssuePropertiesPopover
+              label={t("todo.more_properties", "更多信息")}
+            >
+              {workspaceProperties}
+              {editable && props.onDelete ? (
+                <button
+                  className="task-detail-more-menu-danger"
+                  data-testid="cloud-todo-detail-delete"
+                  onClick={props.onDelete}
+                  type="button"
+                >
+                  {props.deleteLabel ?? t("todo.delete_issue", "删除任务")}
+                </button>
+              ) : null}
+            </IssuePropertiesPopover>
+          ) : null}
+          {twoColumn && !isCreate && !workspacePanel ? (
             <>
-              {editable && (dirty || saving) ? (
+              {(editable || canAssign) &&
+              (dirty || saving) &&
+              !assigneeChanged ? (
                 <button
                   type="button"
                   data-testid="cloud-todo-save"
                   disabled={!title.trim() || saving}
                   onClick={() => void saveDetails()}
-                  className={cn(
-                    "mr-2 bg-text-primary px-3 font-medium text-background transition hover:opacity-90 disabled:opacity-50",
-                    workspacePanel
-                      ? "task-detail-workspace-save"
-                      : "h-8 rounded-lg text-sm",
-                  )}
+                  className="mr-2 h-8 rounded-lg bg-text-primary px-3 text-sm font-medium text-background transition hover:opacity-90 disabled:opacity-50"
                 >
                   {saving
                     ? t("todo.saving", "保存中…")
@@ -2090,27 +2880,41 @@ export function TodoEditor(props: TodoEditorProps) {
           ) : null}
           {showPanelControls ? (
             <>
-              <button
-                type="button"
-                data-testid={
-                  isCreate
-                    ? "cloud-todo-create-fullscreen"
-                    : "cloud-todo-detail-fullscreen"
-                }
-                onClick={() => setFullScreen((current) => !current)}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-text-secondary transition hover:bg-muted hover:text-text-primary"
-                aria-label={
-                  fullScreen
-                    ? t("todo.exit_full_screen", "退出全屏")
-                    : t("todo.full_screen", "全屏显示")
-                }
-              >
-                {fullScreen ? (
-                  <Minimize2 className="h-4 w-4" />
-                ) : (
-                  <Maximize2 className="h-4 w-4" />
-                )}
-              </button>
+              {showFullscreenControl ? (
+                <button
+                  type="button"
+                  data-testid={
+                    isCreate
+                      ? "cloud-todo-create-fullscreen"
+                      : "cloud-todo-detail-fullscreen"
+                  }
+                  onClick={() =>
+                    setFullScreen((current) => {
+                      const expanded = !current;
+                      if (expanded && workspacePanel) {
+                        setDescriptionExpanded(true);
+                      }
+                      return expanded;
+                    })
+                  }
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-text-secondary transition hover:bg-muted hover:text-text-primary"
+                  aria-label={
+                    fullScreen
+                      ? workspacePanel
+                        ? t("todo.restore_issue_sidebar", "还原侧边栏")
+                        : t("todo.exit_full_screen", "退出全屏显示")
+                      : workspacePanel
+                        ? t("todo.expand_issue_detail", "展开详情")
+                        : t("todo.full_screen", "全屏显示")
+                  }
+                >
+                  {fullScreen ? (
+                    <Minimize2 className="h-4 w-4" />
+                  ) : (
+                    <Maximize2 className="h-4 w-4" />
+                  )}
+                </button>
+              ) : null}
               <button
                 type="button"
                 data-testid={
@@ -2137,7 +2941,7 @@ export function TodoEditor(props: TodoEditorProps) {
             "min-h-0 flex-1",
             twoColumn
               ? workspacePanel
-                ? "grid grid-cols-1 overflow-hidden bg-background"
+                ? "task-detail-workspace-layout grid overflow-hidden bg-background"
                 : "grid grid-cols-1 overflow-y-auto bg-background md:grid-cols-[minmax(0,1fr)_320px] md:overflow-hidden"
               : "overflow-y-auto",
           )}
@@ -2170,39 +2974,8 @@ export function TodoEditor(props: TodoEditorProps) {
                   ) : null}
                 </div>
               ) : null}
-              {workspacePanel && item ? (
-                <div className="task-detail-workspace-meta-row">
-                  <span className="task-detail-workspace-meta-pill relative">
-                    {assigneeAgent || assigneeTeam ? (
-                      <Bot className="h-3.5 w-3.5 text-violet-600" />
-                    ) : (
-                      <span className="task-detail-workspace-mini-avatar">
-                        {(assignee?.user_name ?? "?").slice(0, 1).toUpperCase()}
-                      </span>
-                    )}
-                    <span>{t("todo.assignee", "负责人")}</span>
-                    <span className="text-text-primary">
-                      {assignee?.user_name ??
-                        assigneeTeam?.displayName ??
-                        assigneeTeam?.name ??
-                        assigneeAgent?.name ??
-                        t("todo.unassigned", "未指派")}
-                    </span>
-                    <ChevronDown className="h-3 w-3" />
-                    {assigneeSelect}
-                  </span>
-                  <span className="task-detail-workspace-meta-pill relative">
-                    <Calendar className="h-3.5 w-3.5" />
-                    <span>{t("todo.due_date", "截止时间")}</span>
-                    <span className="text-text-primary">
-                      {dueDate ? dueDate.slice(5) : t("todo.not_set", "未设置")}
-                    </span>
-                    <ChevronDown className="h-3 w-3" />
-                    {dueInput}
-                  </span>
-                </div>
-              ) : null}
               <textarea
+                ref={titleRef}
                 data-testid={
                   isCreate ? "cloud-todo-title" : "cloud-todo-detail-title"
                 }
@@ -2210,7 +2983,8 @@ export function TodoEditor(props: TodoEditorProps) {
                 autoFocus={isCreate}
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
-                readOnly={!editable}
+                onClick={() => beginContentEditing("title")}
+                readOnly={!editable || (readFirst && !editingContent)}
                 rows={1}
                 maxLength={255}
                 placeholder={t(
@@ -2220,6 +2994,13 @@ export function TodoEditor(props: TodoEditorProps) {
                 className={cn(
                   "block w-full resize-none overflow-hidden border-0 bg-transparent font-bold tracking-tight text-text-primary outline-none placeholder:text-text-muted",
                   twoColumn ? "task-detail-title" : "py-1.5 text-heading-lg",
+                  readFirst &&
+                    !editingContent &&
+                    "task-detail-content-readonly",
+                  readFirst &&
+                    editable &&
+                    !editingContent &&
+                    "task-detail-content-clickable",
                 )}
               />
               {!workspacePanel ? (
@@ -2229,7 +3010,11 @@ export function TodoEditor(props: TodoEditorProps) {
                     twoColumn ? "task-detail-pill-row" : "mt-3",
                   )}
                 >
-                  {twoColumn ? (
+                  {twoColumn &&
+                  (!readFirst ||
+                    editingContent ||
+                    descriptionOverflowing ||
+                    descriptionExpanded) ? (
                     <>
                       {statusChip}
                       {statusHistoryTrigger}
@@ -2258,68 +3043,89 @@ export function TodoEditor(props: TodoEditorProps) {
                     onChange={setTags}
                     disabled={!editable}
                     suggestions={tagSuggestions}
+                    placeholder={t("todo.add_tag", "添加标签")}
+                    removeLabel={(tag) =>
+                      t("todo.remove_name", "删除 {{name}}", { name: tag })
+                    }
                   />
                 </div>
               ) : null}
 
               {twoColumn && !workspacePanel ? (
                 <div className="task-detail-meta-line">
-                  <span className="task-detail-meta-item relative cursor-pointer">
-                    {assigneeAgent || assigneeTeam ? (
-                      <Bot className="h-3.5 w-3.5 text-violet-600" />
-                    ) : (
-                      <CircleUserRound className="h-3.5 w-3.5" />
-                    )}
-                    {t("todo.assignee", "负责人")}
-                    <span className="text-text-primary">
-                      {assignee?.user_name ??
-                        assigneeTeam?.displayName ??
-                        assigneeTeam?.name ??
-                        assigneeAgent?.name ??
-                        t("todo.unassigned", "未指派")}
+                  {showAssignee ? (
+                    <span className="task-detail-meta-item relative cursor-pointer">
+                      {assigneeGroup ? (
+                        <UsersRound className="h-3.5 w-3.5" />
+                      ) : assigneeAgent || assigneeTeam ? (
+                        <Bot className="h-3.5 w-3.5 text-violet-600" />
+                      ) : (
+                        <CircleUserRound className="h-3.5 w-3.5" />
+                      )}
+                      {t("todo.assignee", "负责人")}
+                      <span className="text-text-primary">
+                        {assigneeName ?? t("todo.unassigned", "未指派")}
+                      </span>
+                      <ChevronDown className="h-3 w-3" />
+                      {assigneeSelect}
+                      {item?.assignment_history?.length ? (
+                        <button
+                          ref={assignmentChainTriggerRef}
+                          type="button"
+                          data-testid="cloud-todo-assignment-chain-trigger"
+                          aria-label={t(
+                            "todo.assignment_chain_trigger",
+                            "查看指派详情",
+                          )}
+                          aria-expanded={assignmentChainOpen}
+                          title={t(
+                            "todo.assignment_chain_trigger",
+                            "查看指派详情",
+                          )}
+                          onClick={() =>
+                            setAssignmentChainOpen((current) => !current)
+                          }
+                          className="relative z-10 flex h-4 w-4 shrink-0 items-center justify-center rounded text-text-muted transition hover:bg-muted hover:text-text-primary"
+                        >
+                          <Waypoints className="h-3.5 w-3.5" />
+                        </button>
+                      ) : null}
                     </span>
-                    <ChevronDown className="h-3 w-3" />
-                    {assigneeSelect}
-                    {item?.assignment_history?.length ? (
-                      <button
-                        ref={assignmentChainTriggerRef}
-                        type="button"
-                        data-testid="cloud-todo-assignment-chain-trigger"
-                        aria-label={t(
-                          "todo.assignment_chain_trigger",
-                          "查看指派详情",
-                        )}
-                        aria-expanded={assignmentChainOpen}
-                        title={t(
-                          "todo.assignment_chain_trigger",
-                          "查看指派详情",
-                        )}
-                        onClick={() =>
-                          setAssignmentChainOpen((current) => !current)
-                        }
-                        className="relative z-10 flex h-4 w-4 shrink-0 items-center justify-center rounded text-text-muted transition hover:bg-muted hover:text-text-primary"
-                      >
-                        <Waypoints className="h-3.5 w-3.5" />
-                      </button>
-                    ) : null}
-                  </span>
-                  <span className="task-detail-meta-item relative cursor-pointer">
-                    <Calendar className="h-3.5 w-3.5" />
-                    {t("todo.due_date", "截止时间")}
-                    <span className="text-text-primary">
-                      {dueDate ? dueDate.slice(5) : t("todo.not_set", "未设置")}
-                    </span>
-                    <ChevronDown className="h-3 w-3" />
-                    {dueInput}
-                  </span>
+                  ) : null}
+                  {assigneeSaveButton}
+                  {scheduleRangeControl(
+                    "task-detail-meta-item relative cursor-pointer",
+                  )}
                 </div>
               ) : null}
 
-              {!isAITableEdit ? (
+              {!isAITableEdit &&
+              !(
+                workspacePanel &&
+                readFirst &&
+                !editingContent &&
+                !description.trim()
+              ) ? (
                 <div
+                  onClick={(event) => {
+                    if (
+                      event.target instanceof Element &&
+                      event.target.closest("button, a")
+                    ) {
+                      return;
+                    }
+                    beginContentEditing("description");
+                  }}
                   className={cn(
                     twoColumn ? "mt-0" : "mt-3 min-h-[240px]",
                     workspacePanel && "task-detail-workspace-description",
+                    readFirst &&
+                      !editingContent &&
+                      "task-detail-content-readonly",
+                    readFirst &&
+                      editable &&
+                      !editingContent &&
+                      "task-detail-content-clickable",
                   )}
                 >
                   <div
@@ -2327,326 +3133,405 @@ export function TodoEditor(props: TodoEditorProps) {
                     data-overflowing={descriptionOverflowing ? "true" : "false"}
                     className={cn(
                       twoColumn && "task-detail-desc",
-                      twoColumn && !descriptionExpanded && "is-collapsed",
+                      twoColumn &&
+                        !editingContent &&
+                        !descriptionExpanded &&
+                        "is-collapsed",
                     )}
                   >
                     {extensions?.renderDescriptionEditor?.({
                       value: description,
-                      editable,
+                      editable: editable && (!readFirst || editingContent),
                       onChange: setDescription,
                       onPasteFiles: pasteAttachments,
                       readAttachment: (attachmentId) =>
                         editorPort.attachments.read(attachmentId),
+                      onInlineAttachmentIdsChange: (attachmentIds) =>
+                        setInlinePreviewAttachmentIds(new Set(attachmentIds)),
                     }) ?? (
                       <textarea
                         data-testid="cloud-todo-detail-description"
                         aria-label={t("todo.issue_description", "任务描述")}
                         value={description}
                         onChange={(event) => setDescription(event.target.value)}
-                        readOnly={!editable}
+                        readOnly={!editable || (readFirst && !editingContent)}
                         onPaste={(event) => {
                           if (!editable) return;
                           const files = Array.from(event.clipboardData.files);
                           if (files.length > 0) pasteAttachments(files);
                         }}
-                        className="min-h-[240px] w-full resize-y rounded-lg border border-border bg-transparent p-3 text-sm text-text-primary outline-none focus:border-text-muted"
+                        className={cn(
+                          "min-h-[240px] w-full resize-y rounded-lg border border-border bg-transparent p-3 text-sm text-text-primary outline-none focus:border-text-muted",
+                          readFirst &&
+                            !editingContent &&
+                            "task-detail-description-readonly",
+                        )}
                       />
                     )}
                   </div>
-                  {twoColumn ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDescriptionExpanded((current) => !current)
-                      }
-                      className="task-detail-desc-toggle"
+                  <div className="task-detail-desc-footer">
+                    {twoColumn &&
+                    !editingContent &&
+                    (descriptionOverflowing || descriptionExpanded) ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDescriptionExpanded((current) => !current)
+                        }
+                        className="task-detail-desc-toggle"
+                      >
+                        <span>
+                          {descriptionExpanded
+                            ? t("todo.collapse", "收起")
+                            : t("todo.expand_description", "展开描述")}
+                        </span>
+                        <ChevronDown
+                          className={cn(
+                            "h-3.5 w-3.5 transition-transform",
+                            descriptionExpanded && "rotate-180",
+                          )}
+                        />
+                      </button>
+                    ) : null}
+                    <p
+                      className={cn(
+                        "text-xs text-text-muted",
+                        twoColumn && !workspacePanel && "hidden",
+                        workspacePanel && "task-detail-desc-hint",
+                      )}
                     >
-                      <span>
-                        {descriptionExpanded
-                          ? t("todo.collapse", "收起")
-                          : t("todo.expand_description", "展开描述")}
+                      支持 Markdown，可拖拽文件到编辑器添加附件
+                    </p>
+                    {workspacePanel && editingContent ? (
+                      <span
+                        className="task-detail-desc-actions"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          data-testid="cloud-todo-cancel-content-edit"
+                          disabled={saving}
+                          onClick={cancelContentEditing}
+                        >
+                          {t("common.cancel", "取消")}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="cloud-todo-save"
+                          disabled={
+                            !dirty ||
+                            !title.trim() ||
+                            saving ||
+                            scheduleRangeInvalid
+                          }
+                          onClick={() => void saveDetails()}
+                        >
+                          {saving
+                            ? t("todo.saving", "保存中…")
+                            : t("common.save", "保存")}
+                        </button>
                       </span>
-                      <ChevronDown
-                        className={cn(
-                          "h-3.5 w-3.5 transition-transform",
-                          descriptionExpanded && "rotate-180",
-                        )}
-                      />
-                    </button>
-                  ) : null}
-                  <p
-                    className={cn(
-                      "mt-2.5 text-xs text-text-muted",
-                      twoColumn && !workspacePanel && "hidden",
-                      workspacePanel && "task-detail-desc-hint",
-                    )}
-                  >
-                    支持 Markdown，可拖拽文件到编辑器添加附件
-                  </p>
+                    ) : null}
+                  </div>
                 </div>
               ) : null}
+              {item && editProps
+                ? extensions?.renderHumanWork?.({
+                    item,
+                    onItemChange: editProps.onUpdated,
+                    onCreateTask: props.onCreateTask,
+                  })
+                : null}
               {saveError && (
                 <p className="mt-2 text-xs text-destructive">{saveError}</p>
               )}
-
               {workspacePanel && item ? (
                 <>
-                  {item.workflow?.advancement_policy === "ai" ? (
-                    <IssueWorkflowPlanSection
-                      plan={sharedIssueDetailWorkflowPlanView(workflowPlan)}
-                      fallbackStatus={workflowPlanStatus}
-                      error={workflowPlanError}
-                      busy={workflowPlanBusy}
-                      availableActions={{
-                        approve:
-                          editable &&
-                          Boolean(
-                            workflowPlanMethod(
-                              editorPort,
-                              "approveWorkflowPlan",
-                            ),
-                          ),
-                        approveReview:
-                          editable &&
-                          Boolean(
-                            workflowPlanMethod(
-                              editorPort,
-                              "approveWorkflowReview",
-                            ),
-                          ),
-                        pause:
-                          editable &&
-                          Boolean(
-                            workflowPlanMethod(editorPort, "pauseWorkflowPlan"),
-                          ),
-                        resume:
-                          editable &&
-                          Boolean(
-                            workflowPlanMethod(
-                              editorPort,
-                              "resumeWorkflowPlan",
-                            ),
-                          ),
-                        replan:
-                          editable &&
-                          Boolean(
-                            workflowPlanMethod(
-                              editorPort,
-                              "replanWorkflowPlan",
-                            ),
-                          ),
-                      }}
-                      labels={{
-                        title: t("todo.workflow_plan_title", "AI 编排方案"),
-                        status: {
-                          idle: t("todo.workflow_plan_idle", "等待触发"),
-                          planning: t(
-                            "todo.workflow_plan_planning",
-                            "AI 正在生成方案",
-                          ),
-                          awaiting_approval: t(
-                            "todo.workflow_plan_awaiting_approval",
-                            "等待人工确认",
-                          ),
-                          dispatching: t(
-                            "todo.workflow_plan_dispatching",
-                            "正在创建并分配任务",
-                          ),
-                          running: t(
-                            "todo.workflow_plan_running",
-                            "子任务执行中",
-                          ),
-                          awaiting_review: t(
-                            "todo.workflow_plan_awaiting_review",
-                            "等待统一验收",
-                          ),
-                          paused: t("todo.workflow_plan_paused", "已暂停"),
-                          completed: t(
-                            "todo.workflow_plan_completed",
-                            "已完成",
-                          ),
-                          failed: t(
-                            "todo.workflow_plan_failed",
-                            "生成方案失败",
-                          ),
-                        },
-                        failed: t("todo.workflow_plan_failed", "生成方案失败"),
-                        retry: t("todo.workflow_plan_retry", "重新生成"),
-                        replan: t("todo.workflow_plan_replan", "要求重规划"),
-                        approve: t("todo.workflow_plan_approve", "确认并执行"),
-                        approveReview: t(
-                          "todo.workflow_plan_review",
-                          "验收并完成",
-                        ),
-                        resume: t("todo.workflow_plan_resume", "继续执行"),
-                        pause: t("todo.workflow_plan_pause", "暂停"),
-                        rerun: t("todo.workflow_plan_rerun", "再次执行"),
-                        manager: t("todo.workflow_manager"),
-                        managerEnteringQueue: t(
-                          "todo.workflow_manager_entering_queue",
-                        ),
-                        openExecution: t(
-                          "workbench.task_activity_view_execution",
-                        ),
-                        outcomePassed: t("todo.workflow_outcome_passed"),
-                        outcomeNeedsRework: t(
-                          "todo.workflow_outcome_needs_rework",
-                        ),
-                        taskPendingCreation: t(
-                          "todo.workflow_task_pending_creation",
-                        ),
-                        openTask: t("todo.workflow_open_task"),
-                        error: {
-                          timeout: t("todo.workflow_error_timeout"),
-                          offline: t("todo.workflow_error_offline"),
-                          assignee: t("todo.workflow_error_assignee"),
-                          model: t("todo.workflow_error_model"),
-                          generic: t("todo.workflow_error_generic"),
-                        },
-                      }}
-                      statusName={(taskStatus) =>
-                        statusOptions.find((option) => option.id === taskStatus)
-                          ?.name ?? taskStatus
-                      }
-                      onAction={(action) =>
-                        mutateWorkflowPlan(
-                          {
-                            approve: "approveWorkflowPlan",
-                            approveReview: "approveWorkflowReview",
-                            pause: "pauseWorkflowPlan",
-                            resume: "resumeWorkflowPlan",
-                            replan: "replanWorkflowPlan",
-                          }[action] as WorkflowPlanAction,
-                        )
-                      }
-                      onOpenManagerExecution={openWorkflowManagerExecution}
-                      onOpenTask={(taskId) => {
-                        const child = childItems.find(
-                          (candidate) => candidate.id === taskId,
-                        );
-                        if (child) props.onOpenChildTask?.(child);
-                      }}
-                    />
-                  ) : null}
-                  <section
-                    className="task-detail-workspace-section"
-                    data-testid="cloud-todo-tasks"
-                  >
-                    <div className="task-detail-workspace-section-head">
-                      <h3 className="task-detail-workspace-section-title">
-                        {displayedWorkflow?.nodes?.length
-                          ? t("todo.workflow_runtime_title")
-                          : props.showCurrentTaskOnly
-                            ? t("todo.current_running_task")
-                            : t("todo.execution_tasks")}
-                      </h3>
-                      <span
-                        className="task-detail-workspace-count"
-                        data-testid="cloud-todo-execution-task-count"
-                      >
-                        {displayedWorkflow?.nodes?.length ?? executionTaskCount}
-                      </span>
-                      {editable &&
-                      props.onCreateTask &&
-                      !displayedWorkflow?.nodes?.length ? (
-                        <button
-                          type="button"
-                          data-testid="cloud-todo-create-task"
-                          onClick={() => props.onCreateTask?.()}
-                          className="task-detail-workspace-ghost-action"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          {t("todo.new_task")}
-                        </button>
-                      ) : null}
-                    </div>
-                    {displayedWorkflow?.nodes?.length ? (
-                      <IssueWorkflowDag
-                        translate={workflowTranslate}
-                        nodes={displayedWorkflow.nodes as SharedWorkflowNode[]}
-                        tasks={tasks}
-                        deliveries={deliveries}
-                        executionError={item.execution_error}
-                        selectedTaskId={props.selectedTaskId}
-                        onOpenDelivery={(delivery) =>
-                          void editorPort.deliveries
-                            .get(delivery.id)
-                            .then(setSelectedDelivery)
-                        }
-                        onCreateTask={editable ? props.onCreateTask : undefined}
-                        onRunAutomation={
-                          editable
-                            ? async (workflowNodeId, automationRuleId) => {
-                                const updated =
-                                  await editorPort.workflowNodes.run(
-                                    String(item.cloud_project_id),
-                                    item.id,
-                                    workflowNodeId,
-                                    automationRuleId,
-                                  );
-                                editProps?.onUpdated(updated);
-                              }
+                  {visibleAttachments.length > 0 || editingContent ? (
+                    <section
+                      className="task-detail-context-attachments"
+                      data-testid="cloud-todo-attachment-footer"
+                    >
+                      <TodoAttachmentSection
+                        attachments={visibleAttachments}
+                        busy={attachmentBusy}
+                        error={attachmentError}
+                        editable={editable && editingContent}
+                        compactRail
+                        totalCount={visibleAttachments.length}
+                        downloadingId={downloadingAttachmentId}
+                        onAdd={addAttachments}
+                        onReadPreview={editorPort.attachments.read}
+                        onOpen={openAttachment}
+                        onDownload={
+                          extensions?.openAttachment
+                            ? downloadAttachment
                             : undefined
                         }
-                        onOpenTask={props.onOpenTaskConversation}
-                        onCompleteStage={
-                          editable
-                            ? async (
-                                workflowNodeId,
-                                action,
-                                reason,
-                                values,
-                              ) => {
-                                const stage = (
-                                  displayedWorkflow.nodes as SharedWorkflowNode[]
-                                ).find(
-                                  (candidate) =>
-                                    candidate.id === workflowNodeId,
-                                );
-                                if (!stage) return;
-                                const updated =
-                                  await editorPort.workflowNodes.complete(
-                                    item.id,
-                                    stage,
-                                    tasks,
-                                    action,
-                                    reason,
-                                    values,
-                                  );
-                                editProps?.onUpdated(updated);
-                                void editorPort.deliveries
-                                  .list(item.id)
-                                  .then(setDeliveries);
-                              }
-                            : undefined
-                        }
-                        onDecide={
-                          editable
-                            ? async (workflowNodeId, action, reason) => {
-                                const updated =
-                                  await editorPort.workflowNodes.decide(
-                                    item.id,
-                                    workflowNodeId,
-                                    action,
-                                    reason,
-                                  );
-                                editProps?.onUpdated(updated);
-                              }
-                            : undefined
-                        }
+                        onRemove={removeAttachment}
+                        translate={t}
                       />
-                    ) : executionTaskCount === 0 ? (
-                      <p className="task-detail-workspace-empty">
-                        {props.showCurrentTaskOnly
-                          ? t("todo.no_running_task")
-                          : t("todo.no_linked_task")}
-                      </p>
-                    ) : (
+                    </section>
+                  ) : null}
+
+                  {canStartWork &&
+                  props.defaultAssistant &&
+                  !hasExecutionDetails ? (
+                    <section
+                      className="task-detail-default-assistant"
+                      data-testid="cloud-todo-default-assistant"
+                    >
+                      <span
+                        className="task-detail-default-assistant-icon"
+                        aria-hidden="true"
+                      >
+                        <Bot size={18} />
+                      </span>
+                      <span className="task-detail-default-assistant-copy">
+                        <strong>{props.defaultAssistant.name}</strong>
+                        <small>{props.defaultAssistant.description}</small>
+                        {props.defaultAssistant.capabilitySummary ? (
+                          <span>
+                            {props.defaultAssistant.capabilitySummary}
+                          </span>
+                        ) : null}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="cloud-todo-start-default-assistant"
+                        onClick={() => props.onCreateTask?.()}
+                      >
+                        {t("todo.handoff_to_assistant", "交给{{name}}", {
+                          name: props.defaultAssistant.name,
+                        })}
+                      </button>
+                    </section>
+                  ) : null}
+
+                  <section
+                    className="task-detail-state-line"
+                    data-testid="cloud-todo-state-summary"
+                    data-status={status}
+                    aria-label={t("todo.current_state", "当前状态")}
+                  >
+                    <span className="task-detail-state-leading">
+                      <Tooltip
+                        label={t(
+                          "todo.issue_status_help",
+                          "状态：{{value}}。表示 Issue 当前所处的处理阶段。",
+                          { value: statusLabel },
+                        )}
+                        side="bottom"
+                        align="start"
+                      >
+                        <span className="task-detail-state-primary relative">
+                          {statusValue}
+                          {editable && !item?.human_work ? (
+                            <ChevronDown aria-hidden="true" size={13} />
+                          ) : null}
+                          {statusSelect}
+                        </span>
+                      </Tooltip>
+                      {showAssignee ? (
+                        <Tooltip
+                          label={t(
+                            "todo.assignee_help",
+                            "负责人：{{value}}。负责推进并跟进这个 Issue。",
+                            { value: assigneeDisplayName },
+                          )}
+                          side="bottom"
+                          align="start"
+                        >
+                          <span
+                            className="task-detail-state-assignee"
+                            data-testid="cloud-todo-state-assignee"
+                          >
+                            {assigneeTarget.startsWith("group:") ? (
+                              <UsersRound aria-hidden="true" size={15} />
+                            ) : assigneeTarget.startsWith("agent:") ||
+                              assigneeTarget.startsWith("team:") ? (
+                              <Bot aria-hidden="true" size={15} />
+                            ) : (
+                              <CircleUserRound aria-hidden="true" size={15} />
+                            )}
+                            <strong>{assigneeDisplayName}</strong>
+                            {canAssign ? (
+                              <ChevronDown aria-hidden="true" size={13} />
+                            ) : null}
+                            {assigneeSelect}
+                          </span>
+                        </Tooltip>
+                      ) : null}
+                      {assigneeSaveButton}
+                      {scheduleRangeControl("task-detail-state-due relative")}
+                      {item &&
+                      project?.project_store === "backend" &&
+                      canManageIssueSecurity ? (
+                        <Tooltip
+                          label={t(
+                            "todo.issue_security_help",
+                            "可见范围：{{value}}。控制谁可以查看这个 Issue 的详情。",
+                            { value: issueSecurityLabel },
+                          )}
+                          side="bottom"
+                          align="start"
+                        >
+                          <span className="task-detail-state-security">
+                            <Eye aria-hidden="true" size={15} />
+                            <strong>{issueSecurityLabel}</strong>
+                            <ChevronDown aria-hidden="true" size={13} />
+                            <select
+                              data-testid="cloud-issue-security-level"
+                              aria-label={t(
+                                "todo.issue_security",
+                                "任务可见范围",
+                              )}
+                              className={overlayControlClass}
+                              value={item.security_level ?? "open"}
+                              disabled={securityBusy}
+                              onChange={async (event) => {
+                                if (!editProps) return;
+                                setSecurityBusy(true);
+                                setSaveError(null);
+                                try {
+                                  const updated =
+                                    await editorPort.issues.update(item.id, {
+                                      version: item.version,
+                                      security_level: event.target.value as
+                                        | "open"
+                                        | "related",
+                                    });
+                                  editProps.onUpdated(updated);
+                                } catch (cause) {
+                                  setSaveError(
+                                    cause instanceof Error
+                                      ? cause.message
+                                      : t(
+                                          "todo.save_issue_failed",
+                                          "保存任务失败",
+                                        ),
+                                  );
+                                } finally {
+                                  setSecurityBusy(false);
+                                }
+                              }}
+                            >
+                              <option value="open">
+                                {t(
+                                  "todo.issue_security_open",
+                                  "项目可访问者可见",
+                                )}
+                              </option>
+                              <option value="related">
+                                {t(
+                                  "todo.issue_security_related",
+                                  "仅相关人员可见",
+                                )}
+                              </option>
+                            </select>
+                          </span>
+                        </Tooltip>
+                      ) : null}
+                    </span>
+                    {executionElapsedMinutes !== null ? (
+                      <span className="task-detail-state-metrics">
+                        {executionElapsedMinutes !== null ? (
+                          <Tooltip
+                            label={t(
+                              "todo.execution_duration_help",
+                              "执行时长：{{duration}}。从本轮执行开始后持续计时。",
+                              { duration: executionElapsedLabel },
+                            )}
+                            side="bottom"
+                          >
+                            <span className="task-detail-state-metric">
+                              <History aria-hidden="true" size={15} />
+                              <strong data-testid="cloud-todo-execution-duration">
+                                {executionElapsedLabel}
+                              </strong>
+                            </span>
+                          </Tooltip>
+                        ) : null}
+                      </span>
+                    ) : null}
+                    {hasExecutionDetails && canToggleExecutionDetails ? (
+                      <button
+                        type="button"
+                        data-testid="cloud-todo-toggle-tasks"
+                        aria-expanded={tasksExpanded}
+                        onClick={() => setTasksExpanded((current) => !current)}
+                        className="task-detail-state-action"
+                      >
+                        {tasksExpanded
+                          ? t("todo.collapse_execution_details", "收起")
+                          : t("todo.expand_execution_details", "展开")}
+                      </button>
+                    ) : canStartWork && !props.defaultAssistant ? (
+                      <button
+                        type="button"
+                        data-testid="cloud-todo-create-task"
+                        onClick={() => props.onCreateTask?.()}
+                        className="task-detail-state-action task-detail-state-action-primary"
+                      >
+                        <Play aria-hidden="true" size={14} />
+                        {t("todo.start_work", "开始处理")}
+                      </button>
+                    ) : null}
+                  </section>
+
+                  {props.onCreateTask
+                    ? extensions?.renderPersonalTaskAction?.({
+                        item,
+                        tasks: effectiveTasks,
+                        onCreateTask: props.onCreateTask,
+                      })
+                    : null}
+
+                  <ExecutionConfigurationNotice
+                    key={item.id}
+                    issue={item}
+                    translate={t}
+                  />
+                  {!isCreate && executionTaskCount > 0 ? (
+                    <section
+                      className="task-detail-workspace-section"
+                      data-testid="cloud-todo-tasks"
+                    >
+                      <div className="task-detail-workspace-section-head">
+                        <h3 className="task-detail-workspace-section-title">
+                          {props.showCurrentTaskOnly
+                            ? t("todo.current_running_task")
+                            : t("todo.linked_tasks", "关联任务")}
+                        </h3>
+                        <span
+                          className="task-detail-workspace-count"
+                          data-testid="cloud-todo-execution-task-count"
+                        >
+                          {executionTaskCount}
+                        </span>
+                        {props.onCreateTask ? (
+                          <button
+                            type="button"
+                            data-testid="cloud-todo-create-task"
+                            onClick={() => props.onCreateTask?.()}
+                            className="task-detail-workspace-ghost-action"
+                          >
+                            <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                            {t("todo.new_task", "新建任务")}
+                          </button>
+                        ) : null}
+                      </div>
                       <div
                         data-testid="cloud-todo-task-list"
                         className="task-detail-flat-task-list"
                       >
-                        {executionChildItems.map((child) => {
+                        {(tasksExpanded
+                          ? executionChildItems
+                          : executionChildItems.slice(
+                              0,
+                              COLLAPSED_EXECUTION_TASK_LIMIT,
+                            )
+                        ).map((child) => {
                           const assignee =
                             child.assignee_agent_name ??
                             child.assignee_team_name ??
@@ -2689,9 +3574,18 @@ export function TodoEditor(props: TodoEditorProps) {
                             </button>
                           );
                         })}
-                        {displayedTasks.map((task) => {
+                        {visibleDisplayedTasks.map((task) => {
                           const selected =
                             props.selectedTaskId === task.task_id;
+                          const executionState =
+                            props.taskExecutionStates?.[String(task.id)];
+                          const executionStatusLabel = executionState
+                            ? taskExecutionStatusLabel(executionState.status, t)
+                            : null;
+                          const deviceLabel = taskDeviceLabel(
+                            task,
+                            props.deviceNamesById,
+                          );
                           return (
                             <button
                               key={task.id}
@@ -2706,7 +3600,13 @@ export function TodoEditor(props: TodoEditorProps) {
                               <span
                                 className={cn(
                                   "task-detail-flat-task-dot",
-                                  selected ? "is-selected" : "is-idle",
+                                  executionState
+                                    ? taskExecutionDotClass(
+                                        executionState.status,
+                                      )
+                                    : selected
+                                      ? "is-selected"
+                                      : "is-idle",
                                 )}
                               />
                               <span className="min-w-0 flex-1">
@@ -2716,8 +3616,11 @@ export function TodoEditor(props: TodoEditorProps) {
                                 >
                                   {task.task_title || task.task_id}
                                 </span>
-                                <span className="mt-0.5 block truncate text-xs text-text-muted">
-                                  {task.device_id} ·{" "}
+                                <span
+                                  className="mt-0.5 block truncate text-xs text-text-muted"
+                                  title={deviceLabel}
+                                >
+                                  {deviceLabel} ·{" "}
                                   {selected
                                     ? t("todo.current_conversation", "当前会话")
                                     : t(
@@ -2726,186 +3629,31 @@ export function TodoEditor(props: TodoEditorProps) {
                                       )}
                                 </span>
                               </span>
+                              {executionState && executionStatusLabel ? (
+                                <span
+                                  className="task-detail-flat-task-status"
+                                  data-status={executionState.status}
+                                  data-testid={`cloud-todo-task-status-${task.id}`}
+                                >
+                                  <span
+                                    className="task-detail-flat-task-status-dot"
+                                    aria-hidden="true"
+                                  />
+                                  {executionStatusLabel}
+                                </span>
+                              ) : null}
                               <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" />
                             </button>
                           );
                         })}
                       </div>
-                    )}
-                  </section>
-
-                  {showChildren ? (
-                    <section
-                      className="task-detail-workspace-section"
-                      data-testid="cloud-todo-children"
-                    >
-                      <div className="task-detail-workspace-section-head">
-                        <h3 className="task-detail-workspace-section-title">
-                          子 Issue
-                        </h3>
-                        <span className="task-detail-workspace-count">
-                          {childItems.length > 0
-                            ? `${completedChildCount}/${childItems.length}`
-                            : childItems.length}
-                        </span>
-                        {editable && editProps?.onAddChild ? (
-                          <button
-                            type="button"
-                            data-testid="cloud-todo-detail-add-child"
-                            onClick={editProps.onAddChild}
-                            className="task-detail-workspace-ghost-action"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            添加
-                          </button>
-                        ) : null}
-                      </div>
-                      {childItems.length > 0 ? (
-                        <div>
-                          {childItems.map((child) => (
-                            <div
-                              key={child.id}
-                              className={cn(
-                                "task-detail-workspace-sub-row",
-                                child.status === "completed" && "is-completed",
-                              )}
-                            >
-                              <span
-                                className={cn(
-                                  "h-2 w-2 shrink-0 rounded-full",
-                                  columnDotClasses[child.status],
-                                )}
-                              />
-                              <span className="min-w-0 flex-1 truncate">
-                                {child.title}
-                              </span>
-                              <span className="shrink-0 text-xs text-text-muted">
-                                {
-                                  statusOptions.find(
-                                    (option) => option.id === child.status,
-                                  )?.name
-                                }
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
                     </section>
                   ) : null}
-
-                  <details className="task-detail-workspace-properties" open>
-                    <summary className="task-detail-workspace-properties-toggle">
-                      更多属性
-                      <ChevronDown className="ml-auto h-4 w-4" />
-                    </summary>
-                    <div className="task-detail-workspace-properties-grid">
-                      <RailProp
-                        label={t("todo.issue_status", "状态")}
-                        control={statusSelect}
-                      >
-                        {statusValue}
-                        {statusHistoryTrigger}
-                      </RailProp>
-                      <RailProp
-                        label={t("todo.issue_priority", "优先级")}
-                        control={prioritySelect}
-                      >
-                        <span className="task-detail-workspace-tag">
-                          {priority === "none"
-                            ? t("todo.priority_medium", "普通")
-                            : t(`todo.priority_${priority}`, priority)}
-                          <ChevronDown className="h-3 w-3" />
-                        </span>
-                      </RailProp>
-                      <RailProp
-                        label={t("todo.project_tags", "标签")}
-                        clickable={false}
-                        valueClassName="overflow-visible"
-                      >
-                        <span className="task-detail-workspace-tags">
-                          {tags.map((tag) => (
-                            <span
-                              key={tag}
-                              data-testid={`cloud-todo-detail-tag-tag-${tag}`}
-                              className="task-detail-workspace-tag"
-                            >
-                              {tag}
-                              {editable ? (
-                                <button
-                                  type="button"
-                                  aria-label={`移除标签 ${tag}`}
-                                  data-testid={`cloud-todo-detail-tag-tag-remove-${tag}`}
-                                  onClick={() =>
-                                    setTags((current) =>
-                                      current.filter(
-                                        (candidate) => candidate !== tag,
-                                      ),
-                                    )
-                                  }
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              ) : null}
-                            </span>
-                          ))}
-                          {editable ? (
-                            <label className="task-detail-workspace-tag-add">
-                              <Plus className="h-3 w-3" />
-                              <span>{t("todo.add_tag", "添加标签")}</span>
-                              <input
-                                data-testid="cloud-todo-detail-tag-input"
-                                value={tagDraft}
-                                onChange={(event) =>
-                                  setTagDraft(event.target.value)
-                                }
-                                onBlur={commitTagDraft}
-                                onKeyDown={(event) => {
-                                  if (
-                                    event.key === "Enter" ||
-                                    event.key === ","
-                                  ) {
-                                    event.preventDefault();
-                                    commitTagDraft();
-                                  }
-                                }}
-                              />
-                            </label>
-                          ) : null}
-                        </span>
-                      </RailProp>
-                      {railProps}
-                      <RailProp
-                        label={t("todo.assignment", "指派")}
-                        clickable={false}
-                      >
-                        {item.assignment_history?.length ? (
-                          <button
-                            ref={assignmentChainTriggerRef}
-                            type="button"
-                            data-testid="cloud-todo-assignment-chain-trigger"
-                            aria-label={t(
-                              "todo.assignment_chain_trigger",
-                              "查看指派详情",
-                            )}
-                            aria-expanded={assignmentChainOpen}
-                            onClick={() =>
-                              setAssignmentChainOpen((current) => !current)
-                            }
-                            className="task-detail-workspace-prop-link"
-                          >
-                            {t("todo.assignment_chain_trigger", "查看指派详情")}
-                          </button>
-                        ) : (
-                          <span className="text-text-muted">
-                            {t("todo.none", "暂无")}
-                          </span>
-                        )}
-                      </RailProp>
-                    </div>
-                  </details>
-
-                  {deliveries.length > 0 ? (
-                    <section className="task-detail-workspace-section">
+                  {tasksExpanded && deliveries.length > 0 ? (
+                    <section
+                      className="task-detail-workspace-section"
+                      data-testid="todo-detail-deliveries"
+                    >
                       <div className="task-detail-workspace-section-head">
                         <h3 className="task-detail-workspace-section-title">
                           交付
@@ -2919,11 +3667,7 @@ export function TodoEditor(props: TodoEditorProps) {
                           <button
                             key={delivery.id}
                             type="button"
-                            onClick={() =>
-                              void editorPort.deliveries
-                                .get(delivery.id)
-                                .then(setSelectedDelivery)
-                            }
+                            onClick={() => void openDelivery(delivery.id)}
                             className="task-detail-workspace-sub-row w-full text-left"
                           >
                             <Package className="h-4 w-4 shrink-0 text-text-muted" />
@@ -2962,6 +3706,42 @@ export function TodoEditor(props: TodoEditorProps) {
                         </span>
                       </header>
                       <div className="task-detail-comments-list text-sm text-text-muted">
+                        {workspacePanel &&
+                          item.status_history?.map((entry, index) => (
+                            <div
+                              key={`${entry.at}-${index}`}
+                              data-testid={`cloud-task-status-event-${index}`}
+                              className="border-b border-border/60 px-3 py-3"
+                            >
+                              <IssueStatusHistoryList
+                                entries={[entry]}
+                                startIndex={index}
+                                memberName={(userId) =>
+                                  memberNameById(projectMembers, userId)
+                                }
+                                labels={{
+                                  system: t(
+                                    "todo.status_history_system",
+                                    "系统/机器人",
+                                  ),
+                                  unset: t(
+                                    "todo.status_history_unset",
+                                    "未设置",
+                                  ),
+                                  initial: t(
+                                    "todo.status_history_initial",
+                                    "初始状态",
+                                  ),
+                                  accept: t(
+                                    "todo.status_action_accept",
+                                    "验收",
+                                  ),
+                                  action: (trigger) =>
+                                    t(`todo.status_action_${trigger}`, trigger),
+                                }}
+                              />
+                            </div>
+                          ))}
                         {t("todo.activity_unavailable", "动态服务当前不可用")}
                       </div>
                     </section>
@@ -2986,8 +3766,16 @@ export function TodoEditor(props: TodoEditorProps) {
                     busy={attachmentBusy}
                     error={attachmentError}
                     editable={editable}
+                    totalCount={
+                      isCreate
+                        ? pendingAttachmentRows.length
+                        : allAttachments.length
+                    }
                     downloadingId={downloadingAttachmentId}
                     onAdd={isCreate ? stageFiles : addAttachments}
+                    onReadPreview={
+                      isCreate ? undefined : editorPort.attachments.read
+                    }
                     onOpen={isCreate ? undefined : openAttachment}
                     onDownload={
                       !isCreate && extensions?.openAttachment
@@ -3201,13 +3989,13 @@ export function TodoEditor(props: TodoEditorProps) {
                         <h3 className="flex h-8 items-center text-sm font-semibold">
                           {t("todo.execution_history", "执行记录")}
                         </h3>
-                        {tasks.length === 0 ? (
+                        {effectiveTasks.length === 0 ? (
                           <p className="rounded-xl border border-dashed border-border px-3 py-4 text-center text-xs text-text-muted">
                             {t("todo.no_local_task", "尚未关联本地任务")}
                           </p>
                         ) : (
                           <div className="mt-1">
-                            {tasks.map((task) => (
+                            {effectiveTasks.map((task) => (
                               <div
                                 key={task.id}
                                 className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-colors hover:bg-muted/60"
@@ -3220,7 +4008,7 @@ export function TodoEditor(props: TodoEditorProps) {
                                   {task.task_title || task.task_id}
                                 </span>
                                 <span className="shrink-0 text-text-muted">
-                                  {task.device_id}
+                                  {taskDeviceLabel(task, props.deviceNamesById)}
                                 </span>
                               </div>
                             ))}
@@ -3236,11 +4024,7 @@ export function TodoEditor(props: TodoEditorProps) {
                             <button
                               key={delivery.id}
                               type="button"
-                              onClick={() =>
-                                void editorPort.deliveries
-                                  .get(delivery.id)
-                                  .then(setSelectedDelivery)
-                              }
+                              onClick={() => void openDelivery(delivery.id)}
                               className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2.5 text-left text-xs transition-colors hover:bg-muted/60"
                             >
                               <FileText className="h-4 w-4 shrink-0 text-text-muted" />
@@ -3371,8 +4155,10 @@ export function TodoEditor(props: TodoEditorProps) {
                     error={attachmentError}
                     editable={editable}
                     compactRail
+                    totalCount={allAttachments.length}
                     downloadingId={downloadingAttachmentId}
                     onAdd={addAttachments}
+                    onReadPreview={editorPort.attachments.read}
                     onOpen={openAttachment}
                     onDownload={
                       extensions?.openAttachment
@@ -3388,9 +4174,9 @@ export function TodoEditor(props: TodoEditorProps) {
                         <Link2 className="icon" />
                         {t("todo.execution_history", "执行记录")}
                       </h3>
-                      <span className="count">{tasks.length}</span>
+                      <span className="count">{effectiveTasks.length}</span>
                     </div>
-                    {tasks.length === 0 ? (
+                    {effectiveTasks.length === 0 ? (
                       <p className="task-detail-rail-empty">
                         {t("todo.no_local_task", "尚未关联本地任务")}
                       </p>
@@ -3423,7 +4209,12 @@ export function TodoEditor(props: TodoEditorProps) {
                                   {task.task_title || task.task_id}
                                 </span>
                                 <span className="task-detail-rail-detail">
-                                  <span>{task.device_id}</span>
+                                  <span>
+                                    {taskDeviceLabel(
+                                      task,
+                                      props.deviceNamesById,
+                                    )}
+                                  </span>
                                   <span>{t("todo.linked", "已关联")}</span>
                                 </span>
                               </span>
@@ -3439,7 +4230,7 @@ export function TodoEditor(props: TodoEditorProps) {
                             </button>
                           ))}
                         </div>
-                        {tasks.length > 2 && (
+                        {effectiveTasks.length > 2 && (
                           <button
                             type="button"
                             className="task-detail-rail-more"
@@ -3450,7 +4241,7 @@ export function TodoEditor(props: TodoEditorProps) {
                               : t(
                                   "todo.view_all_count",
                                   "查看全部 {{count}} 个",
-                                  { count: tasks.length },
+                                  { count: effectiveTasks.length },
                                 )}
                           </button>
                         )}
@@ -3530,29 +4321,6 @@ export function TodoEditor(props: TodoEditorProps) {
           ) : null}
         </div>
 
-        {workspacePanel && item ? (
-          <div
-            data-testid="cloud-todo-attachment-footer"
-            className="task-detail-workspace-attachments task-detail-rail-sections"
-          >
-            <TodoAttachmentSection
-              attachments={visibleAttachments}
-              busy={attachmentBusy}
-              error={attachmentError}
-              editable={editable}
-              compactRail
-              downloadingId={downloadingAttachmentId}
-              onAdd={addAttachments}
-              onOpen={openAttachment}
-              onDownload={
-                extensions?.openAttachment ? downloadAttachment : undefined
-              }
-              onRemove={removeAttachment}
-              translate={t}
-            />
-          </div>
-        ) : null}
-
         {!twoColumn ? (
           <>
             {isCreate && extensions?.renderCreateOptions ? (
@@ -3580,7 +4348,7 @@ export function TodoEditor(props: TodoEditorProps) {
                   <button
                     type="button"
                     data-testid="cloud-todo-create-confirm"
-                    disabled={!title.trim() || saving}
+                    disabled={!createTitle || saving || scheduleRangeInvalid}
                     onClick={() => void submitCreate()}
                     className="h-8 rounded-lg bg-text-primary px-3.5 text-sm font-medium text-background transition hover:opacity-90 disabled:opacity-50"
                   >
@@ -3591,11 +4359,11 @@ export function TodoEditor(props: TodoEditorProps) {
                 </>
               ) : (
                 <>
-                  {editable && dirty && (
+                  {(editable || canAssign) && dirty && !assigneeChanged && (
                     <button
                       type="button"
                       data-testid="cloud-todo-save"
-                      disabled={!title.trim() || saving}
+                      disabled={!title.trim() || saving || scheduleRangeInvalid}
                       onClick={() => void saveDetails()}
                       className="h-8 rounded-lg bg-text-primary px-3.5 text-sm font-medium text-background transition hover:opacity-90 disabled:opacity-50"
                     >

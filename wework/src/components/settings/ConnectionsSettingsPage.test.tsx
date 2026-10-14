@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { ConnectionsSettingsPage } from './ConnectionsSettingsPage'
@@ -24,7 +24,6 @@ import {
 } from '@/features/cloud-connection/CloudConnectionContext'
 import type { CloudConnectionContextValue } from '@/features/cloud-connection/CloudConnectionContext'
 import { createDefaultLocalModelCatalogEntry } from '@/features/model-settings/localModelCatalog'
-import { saveLocalModelConfig } from '@/features/model-settings/localModelSettings'
 import { openExternalUrl } from '@/lib/external-links'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import { preloadDefaultDshUiTestModules } from '@/test/setup'
@@ -45,9 +44,10 @@ const localCodexPluginApiMock = vi.hoisted(() => ({
   readCodexLocalConfig: vi.fn(),
   updateCodexLocalConfig: vi.fn(),
 }))
-const cloudDesktopExtensionMock = vi.hoisted(() => ({
+const deviceSurfaceExtensionMock = vi.hoisted(() => ({
   available: true,
   DeviceAction: vi.fn(),
+  supportsDevice: vi.fn((device: { device_type: string }) => device.device_type === 'cloud'),
   isInternalPageUrl: vi.fn(() => false),
   open: vi.fn(),
 }))
@@ -60,8 +60,8 @@ vi.mock('@/features/experimental-features/useExperimentalFeaturesEnabled', () =>
   useExperimentalFeaturesEnabled: () => experimentalFeatures.enabled,
 }))
 
-vi.mock('@extensions/cloud-desktop', () => ({
-  cloudDesktopExtension: cloudDesktopExtensionMock,
+vi.mock('@extensions/device-surface', () => ({
+  deviceSurfaceExtension: deviceSurfaceExtensionMock,
 }))
 
 vi.mock('@extensions/remote-device-onboarding', () => ({
@@ -221,6 +221,7 @@ describe('ConnectionsSettingsPage', () => {
     createDockerRemoteDeviceCommand: vi.fn(),
     renameDevice: vi.fn(),
     restartCloudDevice: vi.fn(),
+    upgradeDevice: vi.fn(),
     deleteCloudDevice: vi.fn(),
     deleteDevice: vi.fn(),
     getMetrics: vi.fn(),
@@ -295,6 +296,7 @@ describe('ConnectionsSettingsPage', () => {
     })
     cancelLocalCodexLoginMock.mockResolvedValue(undefined)
     localStorage.clear()
+    delete window.weworkElectronNetwork
     delete window.__WEWORK_RUNTIME_CONFIG__
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -311,16 +313,16 @@ describe('ConnectionsSettingsPage', () => {
     }
     window.history.pushState({}, '', '/settings/connections')
     openExternalUrlMock.mockResolvedValue(true)
-    cloudDesktopExtensionMock.available = true
-    cloudDesktopExtensionMock.DeviceAction.mockImplementation(
+    deviceSurfaceExtensionMock.available = true
+    deviceSurfaceExtensionMock.DeviceAction.mockImplementation(
       ({ deviceId, disabled, onOpened }) => (
         <button
           type="button"
-          data-testid={`connection-cloud-desktop-button-${deviceId}`}
+          data-testid={`connection-device-surface-button-${deviceId}`}
           disabled={disabled}
           onClick={onOpened}
         >
-          桌面
+          设备界面
         </button>
       )
     )
@@ -659,16 +661,11 @@ describe('ConnectionsSettingsPage', () => {
     await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
 
     expect(await screen.findByTestId('model-settings-page')).toBeInTheDocument()
-    expect(screen.getByTestId('model-interface-settings')).toHaveTextContent('模型接口')
-    expect(
-      within(screen.getByTestId('model-interface-settings')).queryByRole('heading', {
-        name: '本机接口',
-      })
-    ).not.toBeInTheDocument()
-    expect(screen.getByTestId('codex-auth-settings')).toHaveTextContent('Codex 设置')
-    expect(screen.getByTestId('codex-auth-settings')).toHaveTextContent('认证信息')
-    expect(screen.getByTestId('codex-auth-settings')).toHaveTextContent('模型')
-    expect(screen.getByTestId('local-codex-model-row')).toHaveTextContent('Codex 账号')
+    expect(screen.getByTestId('cloud-models-section')).toHaveTextContent('云端模型')
+    expect(screen.getByTestId('codex-auth-settings')).toHaveTextContent('Codex 订阅')
+    expect(screen.queryByTestId('local-codex-model-row')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('codex-account-details-toggle'))
+    expect(await screen.findByTestId('local-codex-model-row')).toHaveTextContent('Codex 账号')
     expect(await screen.findByTestId('runtime-config-status')).toHaveTextContent('认证已保存')
     expect(screen.getByText('Codex 认证同步')).toBeInTheDocument()
     expect(
@@ -739,6 +736,7 @@ describe('ConnectionsSettingsPage', () => {
     render(<ConnectionsSettingsPage onBack={vi.fn()} />)
 
     await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
+    await userEvent.click(await screen.findByTestId('codex-account-details-toggle'))
     const loginButton = await screen.findByTestId('local-codex-login-button')
     expect(loginButton).toHaveTextContent('登录')
     expect(screen.getByTestId('local-codex-model-row')).toHaveTextContent(
@@ -777,6 +775,7 @@ describe('ConnectionsSettingsPage', () => {
     render(<ConnectionsSettingsPage onBack={vi.fn()} />)
 
     await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
+    await userEvent.click(await screen.findByTestId('codex-account-details-toggle'))
     await userEvent.click(await screen.findByTestId('local-codex-login-button'))
 
     await waitFor(() => expect(cancelLocalCodexLoginMock).toHaveBeenCalledWith('login-1'))
@@ -813,6 +812,7 @@ describe('ConnectionsSettingsPage', () => {
     render(<ConnectionsSettingsPage onBack={vi.fn()} />)
 
     await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
+    await userEvent.click(await screen.findByTestId('codex-account-details-toggle'))
     await userEvent.click(await screen.findByTestId('local-codex-account-switch-account-2'))
 
     await waitFor(() => expect(switchLocalCodexAccountMock).toHaveBeenCalledWith('account-2'))
@@ -834,6 +834,7 @@ describe('ConnectionsSettingsPage', () => {
     render(<ConnectionsSettingsPage onBack={vi.fn()} />)
 
     await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
+    await userEvent.click(await screen.findByTestId('codex-account-details-toggle'))
     await screen.findByTestId('runtime-config-status')
 
     await userEvent.selectOptions(
@@ -911,6 +912,7 @@ describe('ConnectionsSettingsPage', () => {
 
     render(<ConnectionsSettingsPage onBack={vi.fn()} />)
     await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
+    await userEvent.click(await screen.findByTestId('codex-models-details-toggle'))
     await userEvent.click(await screen.findByTestId('codex-model-provider-toggle-openai'))
     const editButton = await screen.findByTestId('codex-catalog-edit-openai-gpt-5.6-sol')
     await waitFor(() => expect(editButton).toBeEnabled())
@@ -944,674 +946,6 @@ describe('ConnectionsSettingsPage', () => {
     )
   })
 
-  test('waits for a provider selection before showing model fields', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-
-    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-    await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-    await screen.findByTestId('model-settings-page')
-    await userEvent.click(screen.getByTestId('local-model-add-button'))
-
-    expect(screen.getByTestId('local-model-provider-select')).toHaveValue('')
-    expect(screen.queryByTestId('local-model-api-format-select')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('local-model-save-button')).not.toBeInTheDocument()
-
-    await userEvent.selectOptions(screen.getByTestId('local-model-provider-select'), 'custom')
-
-    expect(screen.getByTestId('local-model-api-format-select')).toBeInTheDocument()
-    expect(screen.getByTestId('local-model-save-button')).toBeInTheDocument()
-    expect(screen.queryByTestId('local-model-catalog-json-input')).not.toBeInTheDocument()
-    expect(screen.getAllByTestId('local-model-context-window-input')).toHaveLength(1)
-  })
-
-  test('offers image-capable local models as vision proxies', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-    const catalogEntry = createDefaultLocalModelCatalogEntry({
-      id: 'vision',
-      displayName: 'Vision Model',
-      toolProfile: 'custom',
-    })
-    catalogEntry.input_modalities = ['text', 'image']
-    saveLocalModelConfig({
-      id: 'vision',
-      providerProfileId: 'custom',
-      displayName: 'Vision Model',
-      modelId: 'vision-model',
-      baseUrl: 'https://vision.example/v1',
-      catalogEntry,
-      enabled: true,
-    })
-
-    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-    await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-    await screen.findByTestId('model-settings-page')
-    await userEvent.click(screen.getByTestId('local-model-add-button'))
-    await userEvent.selectOptions(screen.getByTestId('local-model-provider-select'), 'deepseek')
-
-    const visionSelect = screen.getByTestId('local-model-vision-proxy-select')
-    expect(visionSelect).toHaveTextContent('Vision Model')
-    await userEvent.selectOptions(visionSelect, 'vision')
-    expect(visionSelect).toHaveValue('vision')
-  })
-
-  test('persists custom catalog capabilities and silently restarts Codex when idle', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-    vi.mocked(requestLocalExecutor).mockImplementation(async method =>
-      method === 'runtime.codex.catalog.custom.write'
-        ? { saved: true, modelCount: 1 }
-        : { restarted: true, requiresConfirmation: false, activeTaskCount: 0 }
-    )
-
-    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-    await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-    await screen.findByTestId('model-settings-page')
-    await userEvent.click(screen.getByTestId('local-model-add-button'))
-    await userEvent.selectOptions(screen.getByTestId('local-model-provider-select'), 'custom')
-    expect(
-      (screen.getByTestId('local-model-base-instructions-input') as HTMLTextAreaElement).value
-    ).toContain('# Working with the user')
-    await userEvent.clear(screen.getByTestId('local-model-context-window-input'))
-    await userEvent.type(screen.getByTestId('local-model-context-window-input'), '131072')
-    await userEvent.click(screen.getByTestId('local-model-parallel-tools-select'))
-    await userEvent.click(screen.getByTestId('local-model-input-modality-image'))
-    await userEvent.click(screen.getByTestId('local-model-image-generation-checkbox'))
-    await userEvent.click(screen.getByTestId('local-model-reasoning-level-high'))
-    const defaultReasoningSelect = screen.getByTestId('local-model-default-reasoning-input')
-    expect(
-      within(defaultReasoningSelect).getByRole('option', {
-        name: '高',
-      })
-    ).toHaveAttribute('value', 'high')
-    expect(within(defaultReasoningSelect).queryByRole('option', { name: 'high' })).toBeNull()
-    await userEvent.selectOptions(defaultReasoningSelect, 'high')
-    await userEvent.click(screen.getByTestId('local-model-advanced-capabilities-toggle'))
-    expect(screen.getByTestId('local-model-codex-tool-compatibility-select')).toHaveValue('native')
-    await userEvent.selectOptions(
-      screen.getByTestId('local-model-codex-tool-compatibility-select'),
-      'standard'
-    )
-    await userEvent.click(screen.getByTestId('local-model-advanced-section-metadata'))
-    await userEvent.type(screen.getByTestId('local-model-speed-tiers-input'), 'fast')
-    await userEvent.click(screen.getByTestId('local-model-speed-tiers-add'))
-    await userEvent.click(screen.getByTestId('local-model-service-tiers-add'))
-    await userEvent.type(screen.getByTestId('local-model-service-tiers-0-id'), 'priority')
-    await userEvent.type(screen.getByTestId('local-model-service-tiers-0-name'), 'Priority')
-    await userEvent.type(
-      screen.getByTestId('local-model-service-tiers-0-description'),
-      'Faster requests'
-    )
-    expect(screen.getByTestId('local-model-service-tiers-0-delete').closest('label')).toBeNull()
-    await userEvent.selectOptions(
-      screen.getByTestId('local-model-default-service-tier-input'),
-      'priority'
-    )
-    await userEvent.click(screen.getByTestId('local-model-advanced-capabilities-close'))
-    await userEvent.type(screen.getByTestId('local-model-id-input'), 'custom-coder')
-    await userEvent.type(screen.getByTestId('local-model-url-input'), 'http://localhost:11434/v1')
-    await userEvent.click(screen.getByTestId('local-model-save-button'))
-
-    await waitFor(() =>
-      expect(requestLocalExecutor).toHaveBeenCalledWith(
-        'runtime.codex.catalog.custom.write',
-        expect.objectContaining({ models: expect.any(Array) })
-      )
-    )
-    expect(requestLocalExecutor).toHaveBeenCalledWith('runtime.codex.app_server.restart', {
-      ifIdle: true,
-    })
-    const stored = JSON.parse(localStorage.getItem('wework.localModelSettings.v1') ?? '[]')
-    expect(stored[0]).toMatchObject({
-      modelId: 'custom-coder',
-      codexCatalogModelId: expect.stringMatching(/^wework-custom-/),
-      codexToolCompatibility: 'standard',
-      catalogReady: true,
-      imageGenerationEnabled: true,
-    })
-    expect(stored[0].catalogEntry.base_instructions).toContain('# Rules for getting work done')
-    expect(stored[0].catalogEntry).toMatchObject({
-      context_window: 131072,
-      max_context_window: 131072,
-      supports_parallel_tool_calls: true,
-      input_modalities: ['text', 'image'],
-      supported_reasoning_levels: [{ effort: 'high', description: 'Deep reasoning' }],
-      default_reasoning_level: 'high',
-      service_tiers: [{ id: 'priority', name: 'Priority', description: 'Faster requests' }],
-      additional_speed_tiers: ['fast'],
-      default_service_tier: 'priority',
-    })
-  }, 15_000)
-
-  test('keeps a custom model pending when active tasks prevent a silent restart', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-    vi.mocked(requestLocalExecutor)
-      .mockResolvedValueOnce({ saved: true, modelCount: 1 })
-      .mockResolvedValueOnce({
-        restarted: false,
-        requiresConfirmation: true,
-        activeTaskCount: 1,
-      })
-
-    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-    await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-    await screen.findByTestId('model-settings-page')
-    await userEvent.click(screen.getByTestId('local-model-add-button'))
-    await userEvent.selectOptions(screen.getByTestId('local-model-provider-select'), 'custom')
-    await userEvent.type(screen.getByTestId('local-model-id-input'), 'pending-coder')
-    await userEvent.type(screen.getByTestId('local-model-url-input'), 'http://localhost:11434/v1')
-    await userEvent.click(screen.getByTestId('local-model-save-button'))
-
-    expect(await screen.findByTestId('local-model-catalog-restart-dialog')).toBeInTheDocument()
-    await userEvent.click(screen.getByTestId('local-model-catalog-restart-later-button'))
-    expect(screen.getByTestId('local-model-settings')).toHaveTextContent('等待重启执行器')
-    const stored = JSON.parse(localStorage.getItem('wework.localModelSettings.v1') ?? '[]')
-    expect(stored[0].catalogReady).toBe(false)
-  })
-
-  test('uses the built-in K3 catalog profile and verified model defaults', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-    const originalFetch = globalThis.fetch
-    Object.defineProperty(globalThis, 'fetch', {
-      configurable: true,
-      value: vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ data: [{ id: 'k3' }] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      ),
-    })
-
-    try {
-      render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-      await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-      await screen.findByTestId('model-settings-page')
-      await userEvent.click(screen.getByTestId('local-model-add-button'))
-      await userEvent.selectOptions(
-        screen.getByTestId('local-model-provider-select'),
-        'kimi-coding'
-      )
-      const groupInput = screen.getByTestId('local-model-group-input')
-      expect(groupInput).toHaveValue('Kimi')
-      await userEvent.clear(groupInput)
-      await userEvent.type(groupInput, '月之暗面')
-      await userEvent.type(screen.getByTestId('local-model-api-key-input'), 'test-key')
-      await userEvent.click(screen.getByTestId('local-model-load-provider-models-button'))
-      await waitFor(() =>
-        expect(screen.getByTestId('local-model-provider-model-select')).toHaveValue('k3')
-      )
-      await userEvent.click(screen.getByTestId('local-model-save-button'))
-
-      const stored = JSON.parse(localStorage.getItem('wework.localModelSettings.v1') ?? '[]')
-      expect(stored[0]).toMatchObject({
-        providerProfileId: 'kimi-coding',
-        group: '月之暗面',
-        modelId: 'k3',
-        contextWindow: 262_144,
-        codexCatalogModelId: 'wework-kimi-k3',
-        catalogReady: true,
-      })
-      expect(requestLocalExecutor).not.toHaveBeenCalled()
-    } finally {
-      Object.defineProperty(globalThis, 'fetch', {
-        configurable: true,
-        value: originalFetch,
-      })
-    }
-  })
-
-  test('adds multiple models from the same provider in one configuration flow', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-    const originalFetch = globalThis.fetch
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            data: [{ id: 'k3' }, { id: 'kimi-for-coding-highspeed' }],
-          }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  tool_calls: [{ function: { name: 'wework_capability_probe', arguments: '{}' } }],
-                },
-              },
-            ],
-          }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        )
-      )
-    Object.defineProperty(globalThis, 'fetch', {
-      configurable: true,
-      value: fetchMock,
-    })
-
-    try {
-      render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-      await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-      await screen.findByTestId('model-settings-page')
-      await userEvent.click(screen.getByTestId('local-model-add-button'))
-      await userEvent.selectOptions(
-        screen.getByTestId('local-model-provider-select'),
-        'kimi-coding'
-      )
-      await userEvent.type(screen.getByTestId('local-model-api-key-input'), 'shared-key')
-      await userEvent.click(screen.getByTestId('local-model-load-provider-models-button'))
-      await waitFor(() =>
-        expect(screen.getByTestId('local-model-provider-model-select')).toBeInTheDocument()
-      )
-      await userEvent.selectOptions(screen.getByTestId('local-model-provider-model-select'), 'k3')
-      await userEvent.click(screen.getByTestId('local-model-provider-model-add-button'))
-      await userEvent.selectOptions(
-        screen.getByTestId('local-model-provider-model-select-1'),
-        'kimi-for-coding-highspeed'
-      )
-      await userEvent.click(screen.getByTestId('local-model-test-button-1'))
-      expect(await screen.findByTestId('local-model-test-result-1')).toHaveTextContent(
-        '模型连接正常'
-      )
-      expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
-        model: 'kimi-for-coding-highspeed',
-      })
-      await userEvent.click(screen.getByTestId('local-model-save-button'))
-
-      const stored = JSON.parse(localStorage.getItem('wework.localModelSettings.v1') ?? '[]')
-      expect(stored).toHaveLength(2)
-      expect(stored).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            providerProfileId: 'kimi-coding',
-            modelId: 'k3',
-            apiKey: 'shared-key',
-            codexCatalogModelId: 'wework-kimi-k3',
-          }),
-          expect.objectContaining({
-            providerProfileId: 'kimi-coding',
-            modelId: 'kimi-for-coding-highspeed',
-            apiKey: 'shared-key',
-            codexCatalogModelId: 'wework-kimi-k2-7',
-          }),
-        ])
-      )
-      expect(new Set(stored.map((model: { id: string }) => model.id)).size).toBe(2)
-      expect(screen.getByTestId('local-model-settings')).toHaveTextContent('k3')
-      expect(screen.getByTestId('local-model-settings')).toHaveTextContent(
-        'kimi-for-coding-highspeed'
-      )
-    } finally {
-      Object.defineProperty(globalThis, 'fetch', {
-        configurable: true,
-        value: originalFetch,
-      })
-    }
-  })
-
-  test('adds another model while editing an existing provider configuration', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-    saveLocalModelConfig({
-      id: 'deepseek-flash',
-      providerProfileId: 'deepseek',
-      displayName: 'DeepSeek Flash',
-      modelId: 'deepseek-v4-flash',
-      baseUrl: 'https://api.deepseek.com',
-      apiKey: 'shared-key',
-      enabled: true,
-    })
-    const originalFetch = globalThis.fetch
-    Object.defineProperty(globalThis, 'fetch', {
-      configurable: true,
-      value: vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            data: [{ id: 'deepseek-v4-flash' }, { id: 'deepseek-v4-pro' }],
-          }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        )
-      ),
-    })
-
-    try {
-      render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-      await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-      await screen.findByTestId('model-settings-page')
-      await userEvent.click(screen.getByTestId('local-model-edit-deepseek-flash'))
-      await userEvent.click(screen.getByTestId('local-model-provider-model-add-button'))
-      await waitFor(() =>
-        expect(screen.getByTestId('local-model-provider-model-select-1')).toBeInTheDocument()
-      )
-      await userEvent.selectOptions(
-        screen.getByTestId('local-model-provider-model-select-1'),
-        'deepseek-v4-pro'
-      )
-      await userEvent.click(screen.getByTestId('local-model-save-button'))
-
-      const stored = JSON.parse(localStorage.getItem('wework.localModelSettings.v1') ?? '[]')
-      expect(stored).toHaveLength(2)
-      expect(stored).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            id: 'deepseek-flash',
-            providerProfileId: 'deepseek',
-            modelId: 'deepseek-v4-flash',
-            apiKey: 'shared-key',
-          }),
-          expect.objectContaining({
-            providerProfileId: 'deepseek',
-            modelId: 'deepseek-v4-pro',
-            apiKey: 'shared-key',
-          }),
-        ])
-      )
-    } finally {
-      Object.defineProperty(globalThis, 'fetch', {
-        configurable: true,
-        value: originalFetch,
-      })
-    }
-  })
-
-  test.each([
-    ['minimax', 'https://api.minimaxi.com/anthropic', 'https://api.minimaxi.com'],
-    ['minimax-global', 'https://api.minimax.io/anthropic', 'https://api.minimax.io'],
-  ] as const)(
-    'configures %s through the managed Anthropic-compatible profile',
-    async (providerProfileId, baseUrl, modelsBaseUrl) => {
-      api.getAllDevices.mockResolvedValue([localDevice()])
-      const originalFetch = globalThis.fetch
-      const fetchMock = vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ data: [{ id: 'MiniMax-M2.7' }] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      )
-      Object.defineProperty(globalThis, 'fetch', {
-        configurable: true,
-        value: fetchMock,
-      })
-
-      try {
-        render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-        await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-        await screen.findByTestId('model-settings-page')
-        await userEvent.click(screen.getByTestId('local-model-add-button'))
-        await userEvent.selectOptions(
-          screen.getByTestId('local-model-provider-select'),
-          providerProfileId
-        )
-        expect(screen.getByTestId('local-model-group-input')).toHaveValue('MiniMax')
-        await userEvent.type(screen.getByTestId('local-model-api-key-input'), 'test-key')
-        await userEvent.click(screen.getByTestId('local-model-load-provider-models-button'))
-        await waitFor(() =>
-          expect(screen.getByTestId('local-model-provider-model-select')).toHaveValue(
-            'MiniMax-M2.7'
-          )
-        )
-        await userEvent.click(screen.getByTestId('local-model-save-button'))
-
-        expect(fetchMock).toHaveBeenCalledWith(
-          `${modelsBaseUrl}/v1/models`,
-          expect.objectContaining({ headers: { Authorization: 'Bearer test-key' } })
-        )
-        const stored = JSON.parse(localStorage.getItem('wework.localModelSettings.v1') ?? '[]')
-        expect(stored[0]).toMatchObject({
-          providerProfileId,
-          group: 'MiniMax',
-          modelId: 'MiniMax-M2.7',
-          baseUrl,
-          apiFormat: 'anthropic-messages',
-          requestPath: '/v1/messages',
-          toolProfile: 'function',
-          contextWindow: 204_800,
-          catalogReady: true,
-        })
-        expect(requestLocalExecutor).not.toHaveBeenCalled()
-      } finally {
-        Object.defineProperty(globalThis, 'fetch', {
-          configurable: true,
-          value: originalFetch,
-        })
-      }
-    }
-  )
-
-  test('tests a model before saving it', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-    const originalFetch = globalThis.fetch
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          id: 'resp_1',
-          output: [
-            {
-              type: 'custom_tool_call',
-              name: 'apply_patch',
-              input:
-                '*** Begin Patch\n*** Add File: wework-capability-probe.txt\n+PING\n*** End Patch\n',
-            },
-          ],
-        }),
-        {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }
-      )
-    )
-    Object.defineProperty(globalThis, 'fetch', {
-      configurable: true,
-      value: fetchMock,
-    })
-
-    try {
-      render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-      await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-      await screen.findByTestId('model-settings-page')
-      await userEvent.click(screen.getByTestId('local-model-add-button'))
-      await userEvent.selectOptions(screen.getByTestId('local-model-provider-select'), 'custom')
-      expect(screen.getByTestId('local-model-request-url')).toHaveTextContent(
-        '填写模型基础地址和请求路径；粘贴完整地址时会自动拆分'
-      )
-      const urlInput = screen.getByTestId('local-model-url-input')
-      urlInput.focus()
-      await userEvent.paste('http://localhost:11434/v1/responses')
-      expect(screen.getByTestId('local-model-url-input')).toHaveValue('http://localhost:11434/v1')
-      expect(screen.getByTestId('local-model-request-path-input')).toHaveValue('/responses')
-      expect(screen.getByTestId('local-model-request-url')).toHaveTextContent(
-        '请求地址：http://localhost:11434/v1/responses'
-      )
-      await userEvent.type(screen.getByTestId('local-model-id-input'), 'gpt-oss:20b')
-      await userEvent.type(screen.getByTestId('local-model-api-key-input'), 'local-secret')
-      await userEvent.click(screen.getByTestId('local-model-test-button'))
-
-      expect(await screen.findByTestId('local-model-test-result')).toHaveTextContent('模型连接正常')
-      expect(fetchMock).toHaveBeenCalledWith(
-        'http://localhost:11434/v1/responses',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            Authorization: 'Bearer local-secret',
-          }),
-        })
-      )
-    } finally {
-      Object.defineProperty(globalThis, 'fetch', {
-        configurable: true,
-        value: originalFetch,
-      })
-    }
-  })
-
-  test('switches the endpoint and test payload for Chat Completions models', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-    const originalFetch = globalThis.fetch
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          choices: [
-            {
-              message: {
-                tool_calls: [{ function: { name: 'wework_capability_probe', arguments: '{}' } }],
-              },
-            },
-          ],
-        }),
-        {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }
-      )
-    )
-    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: fetchMock })
-
-    try {
-      render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-      await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-      await screen.findByTestId('model-settings-page')
-      await userEvent.click(screen.getByTestId('local-model-add-button'))
-      await userEvent.selectOptions(screen.getByTestId('local-model-provider-select'), 'custom')
-      await userEvent.selectOptions(
-        screen.getByTestId('local-model-api-format-select'),
-        'openai-chat-completions'
-      )
-      expect(screen.getByTestId('local-model-request-path-input')).toHaveValue('/chat/completions')
-      await userEvent.type(
-        screen.getByTestId('local-model-url-input'),
-        'https://api.kimi.com/coding/v1'
-      )
-      await userEvent.type(screen.getByTestId('local-model-id-input'), 'kimi-for-coding')
-      await userEvent.click(screen.getByTestId('local-model-test-button'))
-
-      expect(await screen.findByTestId('local-model-test-result')).toHaveTextContent('模型连接正常')
-      expect(fetchMock).toHaveBeenCalledWith(
-        'https://api.kimi.com/coding/v1/chat/completions',
-        expect.any(Object)
-      )
-      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
-        messages: [{ role: 'user', content: 'Call the capability probe with value PING.' }],
-        stream: false,
-      })
-    } finally {
-      Object.defineProperty(globalThis, 'fetch', {
-        configurable: true,
-        value: originalFetch,
-      })
-    }
-  })
-
-  test('switches the endpoint, headers, and test payload for Anthropic Messages models', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-    const originalFetch = globalThis.fetch
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          content: [{ type: 'tool_use', name: 'wework_capability_probe', id: 'tool_1', input: {} }],
-        }),
-        {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }
-      )
-    )
-    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: fetchMock })
-
-    try {
-      render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-      await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-      await screen.findByTestId('model-settings-page')
-      await userEvent.click(screen.getByTestId('local-model-add-button'))
-      await userEvent.selectOptions(screen.getByTestId('local-model-provider-select'), 'custom')
-      await userEvent.selectOptions(
-        screen.getByTestId('local-model-api-format-select'),
-        'anthropic-messages'
-      )
-      expect(screen.getByTestId('local-model-request-path-input')).toHaveValue('/v1/messages')
-      fireEvent.change(screen.getByTestId('local-model-url-input'), {
-        target: { value: 'https://api.kimi.com/coding/' },
-      })
-      fireEvent.change(screen.getByTestId('local-model-id-input'), {
-        target: { value: 'kimi-for-coding' },
-      })
-      fireEvent.change(screen.getByTestId('local-model-api-key-input'), {
-        target: { value: 'local-secret' },
-      })
-      await userEvent.click(screen.getByTestId('local-model-test-button'))
-
-      expect(await screen.findByTestId('local-model-test-result')).toHaveTextContent('模型连接正常')
-      expect(fetchMock).toHaveBeenCalledWith(
-        'https://api.kimi.com/coding/v1/messages',
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            'x-api-key': 'local-secret',
-            'anthropic-version': '2023-06-01',
-          }),
-        })
-      )
-      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
-        messages: [{ role: 'user', content: 'Call the capability probe with value PING.' }],
-        stream: false,
-      })
-    } finally {
-      Object.defineProperty(globalThis, 'fetch', {
-        configurable: true,
-        value: originalFetch,
-      })
-    }
-  })
-
-  test('prompts before discarding an unsaved local model form', async () => {
-    api.getAllDevices.mockResolvedValue([localDevice()])
-
-    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
-
-    await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
-    await screen.findByTestId('model-settings-page')
-    await userEvent.click(screen.getByTestId('local-model-add-button'))
-    await userEvent.selectOptions(screen.getByTestId('local-model-provider-select'), 'custom')
-    await userEvent.type(screen.getByTestId('local-model-url-input'), 'http://localhost:11434/v1')
-
-    await userEvent.click(screen.getByTestId('local-model-add-button'))
-
-    expect(screen.getByTestId('local-model-discard-changes-dialog')).toHaveTextContent(
-      '放弃未保存的模型配置？'
-    )
-    expect(screen.getByTestId('local-model-url-input')).toHaveValue('http://localhost:11434/v1')
-
-    await userEvent.click(screen.getByTestId('local-model-discard-changes-cancel-button'))
-
-    expect(screen.queryByTestId('local-model-discard-changes-dialog')).not.toBeInTheDocument()
-    expect(screen.getByTestId('local-model-url-input')).toHaveValue('http://localhost:11434/v1')
-
-    await userEvent.click(screen.getByTestId('local-model-add-button'))
-    await userEvent.click(screen.getByTestId('local-model-discard-changes-confirm-button'))
-
-    expect(screen.queryByTestId('local-model-discard-changes-dialog')).not.toBeInTheDocument()
-    expect(screen.getByTestId('local-model-provider-select')).toHaveValue('')
-    expect(screen.queryByTestId('local-model-url-input')).not.toBeInTheDocument()
-  })
-
   test('keeps cloud auth sync controls unavailable when cloud is disconnected', async () => {
     const disconnectedConnection: CloudConnectionContextValue = {
       ...DISCONNECTED_STATE,
@@ -1632,38 +966,18 @@ describe('ConnectionsSettingsPage', () => {
     await userEvent.click(screen.getByTestId('settings-nav-model-settings'))
 
     expect(await screen.findByTestId('model-settings-page')).toBeInTheDocument()
-    expect(screen.getByTestId('local-codex-model-row')).toHaveTextContent('Codex 账号')
-    const cloudSyncSection = screen.getByTestId('runtime-config-cloud-sync')
-    expect(cloudSyncSection).toHaveClass('bg-background')
-    expect(screen.getByTestId('runtime-config-shared-auth-unavailable')).toHaveClass(
-      'border-dashed'
-    )
-    expect(
-      within(screen.getByTestId('model-interface-settings')).getByText('模型接口')
-    ).toBeInTheDocument()
-    expect(
-      within(screen.getByTestId('cloud-models-section')).getByText('云端模型')
-    ).toBeInTheDocument()
-    expect(screen.getByTestId('cloud-models-configure-button')).toHaveTextContent('连接云端后可用')
-    expect(screen.getByTestId('codex-auth-settings')).toHaveTextContent('Codex 设置')
-    expect(screen.getByTestId('runtime-config-cloud-required')).toHaveTextContent('未连接云端')
+    expect(screen.queryByTestId('local-codex-model-row')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '云端模型' })).toBeInTheDocument()
+    expect(screen.getByTestId('cloud-models-configure-button')).toHaveTextContent('去连接')
     expect(screen.queryByTestId('runtime-config-toggle')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('runtime-config-proxy-toggle')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('runtime-config-import-device-select')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('runtime-config-import-button')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('runtime-config-upload-button')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('runtime-config-cloud-configure-button')).not.toBeInTheDocument()
-    expect(screen.getByTestId('runtime-config-sync-source-select')).toBeDisabled()
-    expect(screen.getByTestId('runtime-config-sync-auth-button')).toHaveTextContent(
-      '连接云端后可用'
-    )
-    expect(screen.getByTestId('runtime-config-sync-auth-button')).not.toBeDisabled()
+    expect(screen.queryByTestId('runtime-config-sync-source-select')).not.toBeInTheDocument()
     expect(userApi.getRuntimeConfig).not.toHaveBeenCalled()
 
-    await userEvent.click(screen.getByTestId('runtime-config-sync-auth-button'))
-
+    await userEvent.click(screen.getByTestId('codex-account-details-toggle'))
+    expect(await screen.findByTestId('local-codex-model-row')).toHaveTextContent('Codex 账号')
+    expect(screen.queryByTestId('runtime-config-sync-auth-button')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('cloud-models-configure-button'))
     expect(screen.getByRole('heading', { name: '云端连接' })).toBeInTheDocument()
-    expect(screen.getByTestId('settings-cloud-connect-button')).toHaveTextContent('连接云端')
     expect(window.location.pathname).toBe('/settings/connections')
   })
 
@@ -1716,6 +1030,7 @@ describe('ConnectionsSettingsPage', () => {
       '本地设备代理'
     )
     expect(screen.getByTestId('proxy-config-cloud-required')).toHaveTextContent('云端设备代理')
+    await userEvent.click(screen.getByTestId('local-proxy-mode-custom'))
     await userEvent.type(
       screen.getByTestId('local-proxy-config-url-input'),
       'http://127.0.0.1:7890'
@@ -1723,7 +1038,9 @@ describe('ConnectionsSettingsPage', () => {
     await userEvent.click(screen.getByTestId('local-proxy-config-save-button'))
 
     expect(requestLocalExecutor).not.toHaveBeenCalled()
-    expect(screen.getByTestId('local-proxy-config-notice')).toHaveTextContent('本地设备代理已保存')
+    expect(screen.getByTestId('local-proxy-config-notice')).toHaveTextContent(
+      '本地设备网络设置已保存'
+    )
     const restartCodexButton = screen.getByTestId('local-proxy-config-restart-codex-button')
     expect(restartCodexButton).toHaveTextContent('重启 Codex')
     await userEvent.click(restartCodexButton)
@@ -1733,11 +1050,108 @@ describe('ConnectionsSettingsPage', () => {
       })
     )
     expect(screen.getByTestId('local-proxy-config-notice')).toHaveTextContent('Codex 已重启')
-    expect(screen.getByTestId('proxy-config-local-device-section')).toHaveTextContent(
-      'http://127.0.0.1:7890'
+    expect(screen.getByTestId('local-proxy-config-status')).toHaveTextContent('自定义代理')
+    expect(screen.getByTestId('local-proxy-effective-url')).toHaveTextContent(
+      'http://127.0.0.1:7890（自定义代理）'
     )
     expect(userApi.getProxyConfig).not.toHaveBeenCalled()
     expect(userApi.updateProxyConfig).not.toHaveBeenCalled()
+  })
+
+  test('forces direct local Codex connections without resolving the system proxy', async () => {
+    const disconnectedConnection: CloudConnectionContextValue = {
+      ...DISCONNECTED_STATE,
+      isConnected: false,
+      serviceKey: 'disconnected',
+      connectWithAuthorization: vi.fn(),
+      refreshUser: vi.fn(),
+      disconnect: vi.fn(),
+    }
+    const resolveProxy = vi.fn().mockResolvedValue('http://system-proxy.example.com:7890')
+    window.weworkElectronNetwork = { resolveProxy }
+    api.getAllDevices.mockResolvedValue([localDevice()])
+
+    render(
+      <CloudConnectionContext.Provider value={disconnectedConnection}>
+        <ConnectionsSettingsPage onBack={vi.fn()} />
+      </CloudConnectionContext.Provider>
+    )
+
+    await userEvent.click(screen.getByTestId('settings-nav-proxy'))
+    expect(await screen.findByTestId('local-proxy-config-status')).toHaveTextContent('跟随系统')
+
+    await userEvent.click(screen.getByTestId('local-proxy-mode-direct'))
+    await userEvent.click(screen.getByTestId('local-proxy-config-save-button'))
+
+    expect(screen.getByTestId('local-proxy-config-status')).toHaveTextContent('强制直连')
+    expect(screen.getByTestId('local-proxy-effective-url')).toHaveTextContent(
+      '直连（已忽略系统代理）'
+    )
+    const restartCodexButton = screen.getByTestId('local-proxy-config-restart-codex-button')
+    await userEvent.click(restartCodexButton)
+
+    await waitFor(() =>
+      expect(requestLocalExecutor).toHaveBeenCalledWith('runtime.codex.app_server.restart', {
+        proxyUrl: null,
+      })
+    )
+    expect(resolveProxy).toHaveBeenCalledTimes(1)
+  })
+
+  test('shows the effective system proxy used by local Codex', async () => {
+    const disconnectedConnection: CloudConnectionContextValue = {
+      ...DISCONNECTED_STATE,
+      isConnected: false,
+      serviceKey: 'disconnected',
+      connectWithAuthorization: vi.fn(),
+      refreshUser: vi.fn(),
+      disconnect: vi.fn(),
+    }
+    window.weworkElectronNetwork = {
+      resolveProxy: vi.fn().mockResolvedValue('http://system-proxy.example.com:7890'),
+    }
+    api.getAllDevices.mockResolvedValue([localDevice()])
+
+    render(
+      <CloudConnectionContext.Provider value={disconnectedConnection}>
+        <ConnectionsSettingsPage onBack={vi.fn()} />
+      </CloudConnectionContext.Provider>
+    )
+
+    await userEvent.click(screen.getByTestId('settings-nav-proxy'))
+
+    expect(await screen.findByTestId('local-proxy-config-status')).toHaveTextContent('跟随系统')
+    expect(screen.getByTestId('local-proxy-effective-url')).toHaveTextContent(
+      'http://system-proxy.example.com:7890（系统代理）'
+    )
+  })
+
+  test('explains when system proxy rules choose a direct connection', async () => {
+    const disconnectedConnection: CloudConnectionContextValue = {
+      ...DISCONNECTED_STATE,
+      isConnected: false,
+      serviceKey: 'disconnected',
+      connectWithAuthorization: vi.fn(),
+      refreshUser: vi.fn(),
+      disconnect: vi.fn(),
+    }
+    window.weworkElectronNetwork = {
+      resolveProxy: vi.fn().mockResolvedValue(null),
+    }
+    api.getAllDevices.mockResolvedValue([localDevice()])
+
+    render(
+      <CloudConnectionContext.Provider value={disconnectedConnection}>
+        <ConnectionsSettingsPage onBack={vi.fn()} />
+      </CloudConnectionContext.Provider>
+    )
+
+    await userEvent.click(screen.getByTestId('settings-nav-proxy'))
+
+    expect(await screen.findByTestId('local-proxy-config-status')).toHaveTextContent('跟随系统')
+    expect(screen.getByTestId('local-proxy-effective-url')).toHaveTextContent(
+      '直连（系统未使用代理）'
+    )
   })
 
   test('updates the local Codex remote apps setting from plugin settings', async () => {
@@ -1778,7 +1192,9 @@ describe('ConnectionsSettingsPage', () => {
   })
 
   test('keeps uncommon cloud device actions in a compact more menu with confirmation', async () => {
-    api.getAllDevices.mockResolvedValue([cloudDevice()])
+    api.getAllDevices
+      .mockResolvedValueOnce([cloudDevice({ status: 'offline' })])
+      .mockResolvedValue([cloudDevice()])
     api.restartCloudDevice.mockResolvedValue({ message: 'restart sent' })
     api.deleteCloudDevice.mockResolvedValue({ message: 'deleted' })
 
@@ -1793,6 +1209,7 @@ describe('ConnectionsSettingsPage', () => {
     expect(moreButton).toHaveAccessibleName('更多操作')
 
     await userEvent.click(moreButton)
+    expect(screen.getByTestId('connection-more-menu-device-1')).toBeInTheDocument()
     const restartMenuItem = screen.getByTestId('connection-restart-menu-item-device-1')
     const deleteMenuItem = screen.getByTestId('connection-delete-menu-item-device-1')
     expect(restartMenuItem).toHaveTextContent('重启设备')
@@ -1807,6 +1224,8 @@ describe('ConnectionsSettingsPage', () => {
     expect(restartConfirmButton).toHaveClass('bg-text-primary', 'text-background')
     await userEvent.click(restartConfirmButton)
 
+    await screen.findByText('设备已重新在线。')
+
     await userEvent.click(moreButton)
     await userEvent.click(screen.getByTestId('connection-delete-menu-item-device-1'))
     expect(api.deleteCloudDevice).not.toHaveBeenCalled()
@@ -1816,14 +1235,187 @@ describe('ConnectionsSettingsPage', () => {
     expect(api.deleteCloudDevice).toHaveBeenCalledWith('device-1')
   })
 
-  test('keeps connection settings open after the cloud desktop extension opens', async () => {
+  test('warns about active work and disables sessions while a cloud device restarts', async () => {
+    api.getAllDevices.mockResolvedValue([cloudDevice({ slot_used: 1 })])
+    api.restartCloudDevice.mockResolvedValue({ message: 'restart sent' })
+
+    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+    await screen.findByTestId('connection-device-device-1')
+    await userEvent.click(screen.getByTestId('connection-more-button-device-1'))
+    await userEvent.click(screen.getByTestId('connection-restart-menu-item-device-1'))
+
+    expect(screen.getByTestId('confirm-restart-device-dialog')).toHaveTextContent('当前有任务运行')
+    expect(screen.getByTestId('confirm-restart-device-dialog')).toHaveTextContent(
+      '终端、IDE 等设备连接不可用'
+    )
+
+    await userEvent.click(screen.getByTestId('confirm-restart-device-button'))
+
+    const notice = await screen.findByTestId('connection-device-restart-status-device-1')
+    expect(notice).toHaveTextContent('设备将短暂离线')
+    expect(screen.getByTestId('connection-terminal-button-device-1')).toBeDisabled()
+    expect(screen.getByTestId('connection-code-server-button-device-1')).toBeDisabled()
+    expect(screen.getByTestId('connection-device-surface-button-device-1')).toBeDisabled()
+    expect(screen.getByTestId('connection-more-button-device-1')).toBeDisabled()
+    expect(
+      within(screen.getByTestId('connection-device-device-1')).getByText('重启中')
+    ).toBeVisible()
+  })
+
+  test('shows a retryable inline error without presenting the device as offline', async () => {
+    api.getAllDevices.mockResolvedValue([cloudDevice()])
+    api.restartCloudDevice.mockRejectedValue(new Error('restart rejected'))
+
+    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+    await screen.findByTestId('connection-device-device-1')
+    await userEvent.click(screen.getByTestId('connection-more-button-device-1'))
+    await userEvent.click(screen.getByTestId('connection-restart-menu-item-device-1'))
+    await userEvent.click(screen.getByTestId('confirm-restart-device-button'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('restart rejected')
+    expect(screen.getByTestId('connection-device-restart-retry-device-1')).toBeEnabled()
+    expect(within(screen.getByTestId('connection-device-device-1')).getByText('在线')).toBeVisible()
+  })
+
+  test('upgrades an available cloud device through the restart-aligned flow', async () => {
+    api.getAllDevices.mockResolvedValue([
+      cloudDevice({
+        executor_version: '1.8.5',
+        latest_version: '1.9.0',
+        slot_used: 1,
+        update_available: true,
+      }),
+    ])
+    api.restartCloudDevice.mockResolvedValue({ message: 'restart sent' })
+
+    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+    const upgradeBadge = await screen.findByTestId('connection-upgrade-badge-device-1')
+    expect(upgradeBadge).toHaveAccessibleName('当前版本：v1.8.5 · 最新版本：v1.9.0 · 点击升级')
+    await userEvent.click(screen.getByTestId('connection-more-button-device-1'))
+    expect(screen.getByTestId('connection-upgrade-menu-item-device-1')).toBeEnabled()
+    await userEvent.click(screen.getByTestId('connection-more-button-device-1'))
+    await userEvent.click(upgradeBadge)
+
+    const dialog = screen.getByTestId('confirm-upgrade-device-dialog')
+    expect(dialog).toHaveTextContent('当前有任务运行')
+    expect(dialog).toHaveTextContent('v1.8.5')
+    expect(dialog).toHaveTextContent('v1.9.0')
+    expect(api.restartCloudDevice).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByTestId('confirm-upgrade-device-button'))
+
+    expect(api.restartCloudDevice).toHaveBeenCalledWith('device-1')
+    expect(api.upgradeDevice).not.toHaveBeenCalled()
+    expect(
+      await screen.findByTestId('connection-device-upgrade-status-device-1')
+    ).toHaveTextContent('设备将短暂离线')
+    expect(screen.getByTestId('connection-terminal-button-device-1')).toBeDisabled()
+    expect(screen.getByTestId('connection-more-button-device-1')).toBeDisabled()
+    const status = within(screen.getByTestId('connection-device-device-1')).getByTestId(
+      'connection-device-status'
+    )
+    expect(status).toHaveTextContent('升级中')
+    expect(status).toHaveClass('shrink-0', 'whitespace-nowrap')
+  })
+
+  test('allows restart-backed upgrades for old executors', async () => {
+    api.getAllDevices.mockResolvedValue([
+      cloudDevice({
+        executor_version: '1.6.4',
+        latest_version: '1.9.0',
+        update_available: true,
+      }),
+    ])
+
+    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+    const upgradeBadge = await screen.findByTestId('connection-upgrade-badge-device-1')
+    expect(upgradeBadge).toBeEnabled()
+    expect(upgradeBadge).toHaveAccessibleName('当前版本：v1.6.4 · 最新版本：v1.9.0 · 点击升级')
+
+    await userEvent.click(screen.getByTestId('connection-more-button-device-1'))
+    expect(screen.getByTestId('connection-upgrade-menu-item-device-1')).toBeEnabled()
+    await userEvent.click(screen.getByTestId('connection-more-button-device-1'))
+    await userEvent.click(upgradeBadge)
+    expect(screen.getByTestId('confirm-upgrade-device-dialog')).toBeVisible()
+  })
+
+  test('refreshes once when the backend is still resolving latest version information', async () => {
+    api.getAllDevices
+      .mockResolvedValueOnce([
+        cloudDevice({
+          executor_version: '1.8.5',
+          latest_version: null,
+          update_available: false,
+        }),
+      ])
+      .mockResolvedValueOnce([
+        cloudDevice({
+          executor_version: '1.8.5',
+          latest_version: '1.9.0',
+          update_available: true,
+        }),
+      ])
+
+    vi.useFakeTimers()
+    try {
+      render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(api.getAllDevices).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500)
+      })
+      expect(api.getAllDevices).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId('connection-upgrade-badge-device-1')).toBeVisible()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('refreshes device version information when the window regains focus', async () => {
+    api.getAllDevices
+      .mockResolvedValueOnce([
+        cloudDevice({
+          executor_version: '1.8.5',
+          latest_version: '1.8.5',
+          update_available: false,
+        }),
+      ])
+      .mockResolvedValueOnce([
+        cloudDevice({
+          executor_version: '1.8.5',
+          latest_version: '1.9.0',
+          update_available: true,
+        }),
+      ])
+
+    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+    await waitFor(() => expect(api.getAllDevices).toHaveBeenCalledTimes(1))
+    expect(screen.queryByTestId('connection-upgrade-badge-device-1')).not.toBeInTheDocument()
+
+    fireEvent.focus(window)
+
+    await waitFor(() => expect(api.getAllDevices).toHaveBeenCalledTimes(2))
+    expect(await screen.findByTestId('connection-upgrade-badge-device-1')).toBeVisible()
+  })
+
+  test('keeps connection settings open after the device surface extension opens', async () => {
     const onBack = vi.fn()
     api.getAllDevices.mockResolvedValue([cloudDevice()])
 
     render(<ConnectionsSettingsPage onBack={onBack} />)
 
-    const button = await screen.findByTestId('connection-cloud-desktop-button-device-1')
-    expect(cloudDesktopExtensionMock.DeviceAction).toHaveBeenCalledWith(
+    const button = await screen.findByTestId('connection-device-surface-button-device-1')
+    expect(deviceSurfaceExtensionMock.DeviceAction).toHaveBeenCalledWith(
       expect.objectContaining({
         deviceId: 'device-1',
         disabled: false,
@@ -1836,23 +1428,40 @@ describe('ConnectionsSettingsPage', () => {
     expect(onBack).not.toHaveBeenCalled()
   })
 
-  test('does not render a cloud desktop action when the extension is unavailable', async () => {
-    cloudDesktopExtensionMock.available = false
+  test('does not render a device surface action for an unsupported remote device', async () => {
+    api.getAllDevices.mockResolvedValue([remoteDevice()])
+
+    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+    await screen.findByTestId('connection-device-remote-device')
+    expect(
+      screen.queryByTestId('connection-device-surface-button-remote-device')
+    ).not.toBeInTheDocument()
+  })
+
+  test('does not render a device surface action when the extension is unavailable', async () => {
+    deviceSurfaceExtensionMock.available = false
     api.getAllDevices.mockResolvedValue([cloudDevice()])
 
     render(<ConnectionsSettingsPage onBack={vi.fn()} />)
 
     await screen.findByTestId('connection-device-device-1')
-    expect(screen.queryByTestId('connection-cloud-desktop-button-device-1')).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('connection-device-surface-button-device-1')
+    ).not.toBeInTheDocument()
   })
 
-  test('passes an offline device as disabled to the cloud desktop action', async () => {
-    api.getAllDevices.mockResolvedValue([cloudDevice({ status: 'offline' })])
+  test('passes an offline device as disabled to the device surface action', async () => {
+    api.getAllDevices.mockResolvedValue([
+      cloudDevice({
+        status: 'offline',
+      }),
+    ])
 
     render(<ConnectionsSettingsPage onBack={vi.fn()} />)
 
-    expect(await screen.findByTestId('connection-cloud-desktop-button-device-1')).toBeDisabled()
-    expect(cloudDesktopExtensionMock.DeviceAction).toHaveBeenCalledWith(
+    expect(await screen.findByTestId('connection-device-surface-button-device-1')).toBeDisabled()
+    expect(deviceSurfaceExtensionMock.DeviceAction).toHaveBeenCalledWith(
       expect.objectContaining({ deviceId: 'device-1', disabled: true }),
       undefined
     )
@@ -2261,7 +1870,77 @@ describe('ConnectionsSettingsPage', () => {
     expect(openSpy).not.toHaveBeenCalled()
   })
 
-  test('shows the actual IDE target before opening a remote device session', async () => {
+  test.each([
+    ['cloud', cloudDevice(), 'device-1'],
+    ['remote Docker', remoteDevice(), 'remote-device'],
+  ])('opens a %s device IDE directly in the system browser', async (_label, device, deviceId) => {
+    api.getAllDevices.mockResolvedValue([device])
+    api.startCodeServer.mockResolvedValue({
+      session_id: 'code-server-1',
+      device_id: deviceId,
+      type: 'code-server',
+      path: '/home/wegent/.wecode/wegent-executor/workspace',
+      url: 'http://10.20.30.40:17888/session/code-server-1?token=secret',
+      transport: 'http',
+    })
+
+    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+    await userEvent.click(await screen.findByTestId(`connection-code-server-button-${deviceId}`))
+    await waitFor(() => {
+      expect(openExternalUrlMock).toHaveBeenCalledWith(
+        'http://10.20.30.40:17888/session/code-server-1?token=secret',
+        { target: 'system' }
+      )
+    })
+    expect(screen.queryByTestId(`connection-ide-target-${deviceId}`)).not.toBeInTheDocument()
+    expect(screen.queryByTestId(`connection-ide-confirm-${deviceId}`)).not.toBeInTheDocument()
+    expect(screen.queryByTestId(`connection-ide-cancel-${deviceId}`)).not.toBeInTheDocument()
+  })
+
+  test('reports a missing IDE URL instead of silently doing nothing', async () => {
+    api.getAllDevices.mockResolvedValue([remoteDevice()])
+    api.startCodeServer.mockResolvedValue({
+      session_id: 'code-server-1',
+      device_id: 'remote-device',
+      type: 'code-server',
+      path: '/home/wegent/.wecode/wegent-executor/workspace',
+      url: '',
+      transport: 'http',
+    })
+
+    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+    await userEvent.click(await screen.findByTestId('connection-code-server-button-remote-device'))
+
+    expect(await screen.findByTestId('connection-session-error-remote-device')).toHaveTextContent(
+      '设备未返回 IDE 地址，请重试'
+    )
+    expect(openExternalUrlMock).not.toHaveBeenCalled()
+  })
+
+  test('reports invalid IDE URLs returned by the external URL helper', async () => {
+    api.getAllDevices.mockResolvedValue([remoteDevice()])
+    api.startCodeServer.mockResolvedValue({
+      session_id: 'code-server-1',
+      device_id: 'remote-device',
+      type: 'code-server',
+      path: '/home/wegent/.wecode/wegent-executor/workspace',
+      url: 'not-a-valid-url',
+      transport: 'http',
+    })
+    openExternalUrlMock.mockResolvedValue(false)
+
+    render(<ConnectionsSettingsPage onBack={vi.fn()} />)
+
+    await userEvent.click(await screen.findByTestId('connection-code-server-button-remote-device'))
+
+    expect(await screen.findByTestId('connection-session-error-remote-device')).toHaveTextContent(
+      '无法使用系统默认浏览器打开 IDE，请重试'
+    )
+  })
+
+  test('allows retrying after the system browser fails to open the IDE', async () => {
     api.getAllDevices.mockResolvedValue([remoteDevice()])
     api.startCodeServer.mockResolvedValue({
       session_id: 'code-server-1',
@@ -2271,21 +1950,22 @@ describe('ConnectionsSettingsPage', () => {
       url: 'http://10.20.30.40:17888/session/code-server-1?token=secret',
       transport: 'http',
     })
+    openExternalUrlMock
+      .mockRejectedValueOnce(new Error('System browser unavailable'))
+      .mockResolvedValueOnce(true)
 
     render(<ConnectionsSettingsPage onBack={vi.fn()} />)
 
-    await userEvent.click(await screen.findByTestId('connection-code-server-button-remote-device'))
-    const target = await screen.findByTestId('connection-ide-target-remote-device')
-    expect(target).toHaveTextContent('http://10.20.30.40:17888')
-    expect(target).not.toHaveTextContent('token=secret')
-    expect(openExternalUrlMock).not.toHaveBeenCalled()
+    const ideButton = await screen.findByTestId('connection-code-server-button-remote-device')
+    await userEvent.click(ideButton)
+    expect(await screen.findByTestId('connection-session-error-remote-device')).toHaveTextContent(
+      '无法使用系统默认浏览器打开 IDE，请重试'
+    )
 
-    await userEvent.click(screen.getByTestId('connection-ide-confirm-remote-device'))
-    await waitFor(() => {
-      expect(openExternalUrlMock).toHaveBeenCalledWith(
-        'http://10.20.30.40:17888/session/code-server-1?token=secret'
-      )
-    })
+    await userEvent.click(ideButton)
+    await waitFor(() => expect(openExternalUrlMock).toHaveBeenCalledTimes(2))
+    expect(api.startCodeServer).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('connection-session-error-remote-device')).not.toBeInTheDocument()
   })
 
   test('allows deleting offline remote device registrations', async () => {

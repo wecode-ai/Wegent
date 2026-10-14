@@ -10,8 +10,6 @@ import type {
 } from '@/api/deliveries'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { Tooltip } from '@/components/ui/tooltip'
-import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration/weworkSharedWorkspaceApi'
-import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { track } from '@/telemetry/client'
 import type {
@@ -28,7 +26,6 @@ import type { BoardCardDisplaySettings } from './CloudTodoBoardCard'
 import { waitForDwsAuthentication } from './dwsAuth'
 import { parseDingTalkAITableLink } from './projectProviderConfig'
 
-type DeliveryApi = NonNullable<WorkbenchServices['deliveryApi']>
 type CloudManageWorkspaceApi = SharedProjectManageWorkspaceApi
 
 function configText(project: CloudProject, key: string): string {
@@ -147,15 +144,19 @@ export function CloudProjectManageView({
   api,
   aitableApi,
   dwsApi,
+  embedded = false,
   project,
   boardCardDisplay,
+  section = 'all',
   onProjectUpdated,
 }: {
   api: CloudManageWorkspaceApi
   aitableApi?: AITableApi
   dwsApi?: DwsApi
+  embedded?: boolean
   project: CloudProject
   boardCardDisplay?: BoardCardDisplaySettings
+  section?: 'all' | 'overview' | 'members' | 'agents' | 'board'
   onProjectUpdated?: (project: CloudProject) => void
 }) {
   const { t } = useTranslation('common')
@@ -218,19 +219,13 @@ export function CloudProjectManageView({
   return (
     <ProjectManageView
       api={manageApi}
+      embedded={embedded}
       host={host}
       project={project}
       boardCardDisplay={boardCardDisplay}
+      section={section}
       renderProviderSettings={renderProviderSettings}
       onProjectUpdated={onProjectUpdated}
     />
   )
-}
-
-export function LocalProjectManageView({
-  api,
-  ...props
-}: Omit<Parameters<typeof CloudProjectManageView>[0], 'api'> & { api: DeliveryApi }) {
-  const workspaceApi = useMemo(() => createWeworkDeliverySharedWorkspaceApi(api), [api])
-  return <CloudProjectManageView {...props} api={workspaceApi} />
 }

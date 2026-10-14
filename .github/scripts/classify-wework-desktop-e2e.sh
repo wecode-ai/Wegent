@@ -6,20 +6,35 @@ core_segments=(
   remote-device-onboarding
   workspace-tabs
   collaboration-shared-core
+  collaboration-issue-task-discovery
+  collaboration-app-queue-identity
+  collaboration-issue-archive
+  collaboration-first-use
+  collaboration-worktree-policy
+  collaboration-group-onboarding
+  collaboration-local-agent-dispatch
+  collaboration-remote-agent-dispatch
+  collaboration-local-group-coordinate
+  collaboration-remote-group-coordinate
+  collaboration-remote-group-planning-details
+  collaboration-human-round-resume
+  collaboration-local-group-cancellation
+  collaboration-issue-comment-mention
+  collaboration-issue-comment-notification
   cloud-space-mention
   priority-filter
   external-content-import
   automation-lifecycle
   project-automation
-  project-event-sources
   project-assignment-notification
   offline-local-project-space
-  board-focus-view
   cloud-context-resilience
+  cloud-login-proxy
   core-dsh-plugin-management
   plugin-development
   project-ai-settings
   model-routing
+  fork-provider-preservation
   codex-account-login
   plugin-capabilities
   permission-modes
@@ -27,17 +42,23 @@ core_segments=(
   computer-use
   task-status-sync
   task-board-association
+  task-board-bulk-actions
   core-task-flow
   task-attachments
+  drawing-attachment
   window-lifecycle
   goal-lifecycle
+  goal-state-sync
   supervisor-lifecycle
   resilience
   runtime-task-queue
-  runtime-terminal-convergence
+  codex-invalid-launch-cwd
   running-conversation-history
+  running-plan-history
+  running-sidebar-state
   codex-notification-isolation
   executor-stream-recovery
+  model-overload-recovery
   transcript-sync
   context-compaction
   split-workbench
@@ -48,10 +69,17 @@ core_segments=(
   renderer-storage
   tray-lifecycle
   conversation-state
+  send-key-preference
+  reply-predictions
+  model-settings
+  codex-native-catalog
+  system-proxy
+  system-pac
   environment-panel-scroll
   temporary-chat
   workspace-attachments
   rendering-extensions
+  background-terminals
   change-request-status
   claude-runtime
   local-file-preview
@@ -68,12 +96,12 @@ plugin_segments=(
   core-dsh-ui-plugin-composition
   plugin-marketplace-lifecycle
   plugin-lifecycle
+  plugin-composer-network-isolation
   skill-mention-rendering
   sites-plugin-auto-install
 )
 formal_release_segments=(
-  app-update-baseline
-  app-update-differential
+  app-update-full
 )
 cloud_worktree_segments=(
   cloud-worktree-capability
@@ -81,10 +109,13 @@ cloud_worktree_segments=(
   cloud-worktree-queued-cancel
   cloud-worktree-tools
   cloud-worktree-archive-restore
-  cloud-worktree-device-restart
 )
 cloud_segments=(
+  cloud-model-recovery
+  task-model-deletion
+  cloud-model-presets
   cloud-project-creation
+  cloud-device-lifecycle
   core-task-flow
   "${cloud_worktree_segments[@]}"
   model-routing
@@ -104,6 +135,8 @@ cloud_segments=(
   project-automation
   plugin-auto-update
   plugin-account-auth
+  plugin-uninstall-resilience
+  plugin-composer-long-list
   plugin-workspace-publication
 )
 # Group checkpoints by observed Cloud CI duration so every serial shard stays
@@ -112,7 +145,7 @@ cloud_segments=(
 # shellcheck disable=SC2054 # Each element is one comma-joined shard.
 cloud_shards=(
   core-task-flow
-  embedded-browser,cloud-worktree-device-restart,cloud-project-creation
+  embedded-browser,cloud-project-creation
   goal-lifecycle,cloud-worktree-archive-restore
   rendering-extensions
   project-automation
@@ -122,8 +155,8 @@ cloud_shards=(
   cloud-worktree-create,automation-lifecycle,browser-multi-tabs
   workspace-tabs,cloud-worktree-capability
   supervisor-lifecycle,conversation-state
-  model-routing
-  plugin-account-auth
+  model-routing,cloud-model-recovery,cloud-model-presets,task-model-deletion
+  plugin-account-auth,cloud-device-lifecycle,plugin-uninstall-resilience,plugin-composer-long-list
   cloud-worktree-queued-cancel
   plugin-auto-update,plugin-workspace-publication,workspace-attachments
 )
@@ -133,22 +166,23 @@ cloud_shards=(
 # shellcheck disable=SC2054 # Each element is one comma-joined shard.
 core_shards=(
   harness-apps,browser-annotation-design
-  supervisor-lifecycle,remote-device-onboarding
-  temporary-chat,local-file-preview
-  goal-lifecycle,embedded-browser,browser-annotation-core,permission-modes,tray-lifecycle,dsh-owner-capture
-  conversation-state,project-ai-settings,offline-local-project-space,cloud-context-resilience,cloud-space-mention,collaboration-shared-core
+  supervisor-lifecycle,remote-device-onboarding,core-task-flow
+  temporary-chat,local-file-preview,conversation-state,reply-predictions,model-settings,codex-native-catalog
+  goal-lifecycle,goal-state-sync,embedded-browser,browser-annotation-core,permission-modes,tray-lifecycle,dsh-owner-capture
+  send-key-preference,system-proxy,system-pac,project-ai-settings,offline-local-project-space,cloud-context-resilience,cloud-space-mention
   claude-runtime,workspace-tabs,task-attachments
-  task-status-sync,task-board-association,core-task-flow,change-request-status,context-compaction
-  window-lifecycle,runtime-terminal-convergence,browser-toolbar-actions,browser-annotation-anchors
-  project-automation
-  resilience,environment-panel-scroll
-  workspace-attachments,automation-lifecycle
-  project-assignment-notification,split-workbench,priority-filter,project-event-sources,board-focus-view
-  rendering-extensions
-  runtime-task-queue,release-package-startup,component-update,native-window-startup,renderer-storage,external-content-import
-  local-harness,running-conversation-history,native-window-chrome
-  codex-notification-isolation,core-dsh-plugin-management,plugin-development,workbench-mode,executor-stream-recovery,transcript-sync
-  model-routing,computer-use,codex-account-login,plugin-capabilities
+  task-status-sync,task-board-association,task-board-bulk-actions,change-request-status,context-compaction
+  window-lifecycle,browser-toolbar-actions,browser-annotation-anchors
+  project-automation,collaboration-first-use,collaboration-worktree-policy,collaboration-group-onboarding,collaboration-local-agent-dispatch,collaboration-local-group-coordinate,collaboration-human-round-resume
+  resilience,environment-panel-scroll,collaboration-shared-core,collaboration-issue-task-discovery,collaboration-app-queue-identity,collaboration-issue-archive,collaboration-local-group-cancellation
+  workspace-attachments,automation-lifecycle,drawing-attachment
+  project-assignment-notification,split-workbench,priority-filter,collaboration-issue-comment-mention
+  rendering-extensions,transcript-sync,background-terminals
+  runtime-task-queue,codex-invalid-launch-cwd,release-package-startup,component-update,native-window-startup,renderer-storage,external-content-import
+  local-harness,running-conversation-history,running-plan-history,running-sidebar-state,native-window-chrome,collaboration-issue-comment-notification
+  codex-notification-isolation,core-dsh-plugin-management,plugin-development,workbench-mode,executor-stream-recovery,model-overload-recovery
+  model-routing,fork-provider-preservation,computer-use,codex-account-login,cloud-login-proxy,plugin-capabilities
+  collaboration-remote-agent-dispatch,collaboration-remote-group-coordinate,collaboration-remote-group-planning-details
 )
 
 validate_core_shards() {
@@ -283,6 +317,18 @@ select_cloud_worktree_checkpoints() {
   done
 }
 
+select_collaboration_dispatch_checkpoints() {
+  select_target "core:collaboration-worktree-policy"
+  select_target "core:project-assignment-notification"
+  select_target "core:collaboration-local-agent-dispatch"
+  select_target "core:collaboration-remote-agent-dispatch"
+  select_target "core:collaboration-local-group-coordinate"
+  select_target "core:collaboration-remote-group-coordinate"
+  select_target "core:collaboration-remote-group-planning-details"
+  select_target "core:collaboration-human-round-resume"
+  select_target "core:collaboration-local-group-cancellation"
+}
+
 select_all_desktop_suites() {
   select_target "core:all"
   select_target "plugins:all"
@@ -294,10 +340,50 @@ classify_wework_path() {
   local path="$1"
 
   case "$path" in
+    wework/src/features/workbench/runtimeConversationCache* | \
+      wework/src/components/layout/useWorkbenchPaneSession* | \
+      wework/src/features/workbench/WorkbenchProvider* | \
+      wework/src/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleStreamCoordinator*)
+      select_target "core:goal-state-sync"
+      ;;
+  esac
+
+  case "$path" in
+    wework/src/components/chat/composer/Drawing* | \
+      wework/src/components/chat/composer/useComposerDrawing* | \
+      wework/src/components/chat/composer/drawing-canvas.css | \
+      wework/vite/excalidrawAssets* | \
+      wework/e2e/desktop/scenarios/drawing-attachment.scenario.mjs)
+      select_target "core:drawing-attachment"
+      return
+      ;;
+    # System proxy resolution spans Electron, local runtime request routing,
+    # and the proxy settings surface.
+    wework/electron/src/host/system-proxy* | \
+      wework/src/components/settings/ProxySettingsPage* | \
+      wework/src/desktop/systemProxy* | \
+      wework/src/api/local/runtimeModelProxy* | \
+      wework/src/api/local/codexProviderProxy* | \
+      wework/e2e/desktop/scenarios/system-pac.scenario.mjs | \
+      wework/e2e/desktop/scenarios/system-proxy.scenario.mjs)
+      select_target "core:system-proxy"
+      select_target "core:system-pac"
+      return
+      ;;
+    # Cloud device restart and upgrade actions require the managed Nevis fixture.
+    wework/src/components/settings/ConnectionsSettingsPage* | \
+      wework/src/components/settings/DeviceVersionBadge* | \
+      wework/src/features/cloud-devices/* | \
+      wework/e2e/desktop/modules/cloud-device-lifecycle-flow.mjs)
+      select_target "cloud:cloud-device-lifecycle"
+      return
+      ;;
     wework/src/components/plugins/PluginAccountConnections* | \
       wework/src/api/cloud/pluginAccountConnections* | \
       wework/e2e/desktop/modules/dws-account-auth.mjs | \
       wework/e2e/desktop/modules/account-auth-command.mjs | \
+      wework/e2e/desktop/modules/github-manage-connection.mjs | \
+      wework/e2e/desktop/modules/plugin-conversation-auth.mjs | \
       wework/e2e/desktop/fixtures/dws-account-auth.py | \
       wework/e2e/desktop/fixtures/dws-store/* | \
       wework/e2e/desktop/scenarios/plugin-account-auth.scenario.mjs)
@@ -309,7 +395,6 @@ classify_wework_path() {
       return
       ;;
     wework/src/components/plugins/capabilities/* | \
-      wework/src/components/plugins/PluginsWorkspace* | \
       wework/e2e/desktop/scenarios/plugin-capabilities.scenario.mjs)
       select_target "core:plugin-capabilities"
       return
@@ -318,6 +403,17 @@ classify_wework_path() {
       select_target "core:codex-account-login"
       return
       ;;
+
+    # Desktop sign-in travels through the operating system proxy, so the main
+    # process and the renderer must share one network path.
+    wework/electron/src/host/cloud-http* | \
+      wework/electron/src/host/cloud-credential-service* | \
+      wework/e2e/desktop/modules/cloud-login-proxy-fixtures.mjs | \
+      wework/e2e/desktop/scenarios/cloud-login-proxy.scenario.mjs)
+      select_target "core:cloud-login-proxy"
+      return
+      ;;
+
     # Documentation does not change the packaged desktop application.
     wework/*.md)
       return
@@ -340,13 +436,28 @@ classify_wework_path() {
       desktop_runner_changed=true
       return
       ;;
-    wework/e2e/utils/mcp-elicitation-server.mjs)
+    wework/e2e/utils/mcp-elicitation-server.mjs | \
+      wework/scripts/mcp-elicitation-server.test.mjs)
       select_target "core:permission-modes"
       return
       ;;
 
-    # Workbench mode owns the managed Git plugin state and settings flow.
+    # Workbench mode covers Home migration before the managed Git/settings flow.
     wework/e2e/desktop/scenarios/workbench-mode.scenario.mjs | \
+      wework/e2e/desktop/modules/custom-model-output-budget.mjs | \
+      wework/e2e/desktop/modules/native-agent-mcp.mjs | \
+      wework/e2e/desktop/modules/workbench-home-migration.mjs | \
+      wework/e2e/desktop/modules/workbench-schema-compatibility.mjs | \
+      wework/e2e/desktop/modules/workbench-desktop-startup.mjs | \
+      wework/e2e/desktop/modules/workbench-component-publication.mjs | \
+      wework/electron/src/runtime/immutable-directory* | \
+      wework/electron/src/runtime/workbench-environment* | \
+      wework/electron/src/runtime/development-isolation* | \
+      wework/electron/src/runtime/workbench-executor-schema* | \
+      wework/electron/src/runtime/workbench-codex-migration* | \
+      wework/electron/src/runtime/workbench-migration-lock* | \
+      wework/electron/src/runtime/workbench-desktop-startup* | \
+      wework/electron/src/runtime/workbench-home-migration* | \
       wework/electron/src/runtime/workbench-mode* | \
       wework/src/features/workbench-mode/*)
       select_target "core:workbench-mode"
@@ -355,15 +466,26 @@ classify_wework_path() {
 
     # External content import crosses the settings UI and local Executor IPC.
     wework/src/api/local/codexPlugins.ts | \
+      wework/src/api/local/codexPlugins.install.test.ts | \
+      wework/src/api/local/codexPluginInstallation.ts | \
       wework/src/components/settings/ExternalContentImportDialog.tsx | \
       wework/e2e/desktop/scenarios/external-content-import.scenario.mjs)
       select_target "core:external-content-import"
+      if [[ "$path" == wework/src/api/local/codexPlugin* ]]; then
+        select_target "plugins:plugin-lifecycle"
+        select_target "core:project-ai-settings"
+      fi
       return
       ;;
 
     # Plugin development verifies the installed Codex guide, generated local
     # project, conditional conversation sidebar, isolated Wework, and HMR.
     wework/dsh/plugin-developer/* | \
+      wework/e2e/desktop/modules/bundled-plugin-upgrades.mjs | \
+      executor/src/local/plugin_cache.rs | \
+      executor/src/runtime_work/handler/plugin_install.rs | \
+      wework/src/desktop/localExecutor* | \
+      wework/src/components/plugins/BundledPluginUpdateNotice* | \
       wework/e2e/desktop/scenarios/plugin-development.scenario.mjs | \
       wework/electron/src/runtime/plugin-development-manager* | \
       wework/resources/bundled-plugins/wework-personal/plugins/wework-plugin-developer/* | \
@@ -376,6 +498,7 @@ classify_wework_path() {
       fi
       if [[ "$path" == wework/src/components/layout/workspace-panels/RightWorkspacePanel.tsx ]]; then
         select_target "core:temporary-chat"
+        select_target "core:background-terminals"
       fi
       return
       ;;
@@ -406,6 +529,27 @@ classify_wework_path() {
       return
       ;;
 
+    # Conversation authorization requires real managed membership and local auth.
+    wework/src/features/plugins/localConnectorAuthGate* | \
+      wework/src/features/plugins/codexConnectorAuthorization* | \
+      wework/src/components/plugins/GithubCliAuthDialog* | \
+      wework/src/components/plugins/PluginConnectorSection* | \
+      wework/src/components/plugins/LocalConnectorAuthDialog* | \
+      wework/src/components/plugins/PluginsWorkspace* | \
+      wework/src/components/layout/DesktopEmptyTaskLauncher* | \
+      wework/src/features/plugins/useLocalConnectorAuthGate* | \
+      wework/src/features/plugins/prefetchLocalConnectorAuth* | \
+      wework/src/components/chat/ConnectorAuthCard* | \
+      wework/src/features/plugins/useLocalConnectorAuthSession* | \
+      wework/src/features/plugins/githubCliAuthGate* | \
+      wework/src/api/local/githubCli* | \
+      wework/src/api/local/localConnectorAuth*)
+      select_target "cloud:plugin-account-auth"
+      select_target "plugins:plugin-lifecycle"
+      select_target "core:project-ai-settings"
+      return
+      ;;
+
     # Plugin features have independently bootstrapped desktop segments.
     wework/src/components/plugins/* | \
       wework/src/features/plugins/* | \
@@ -424,6 +568,31 @@ classify_wework_path() {
       wework/src/components/chat/composer/composerMentionCandidates*)
       select_target "plugins:skill-mention-rendering"
       select_target "core:core-task-flow"
+      return
+      ;;
+
+    wework/e2e/desktop/scenarios/task-model-deletion.scenario.mjs)
+      select_target "cloud:task-model-deletion"
+      return
+      ;;
+
+    wework/e2e/desktop/scenarios/cloud-model-presets.scenario.mjs)
+      select_target "cloud:cloud-model-presets"
+      return
+      ;;
+
+    wework/src/api/hybrid/cloudModelCatalog* | \
+      wework/e2e/desktop/modules/cloud-model-recovery.mjs | \
+      wework/e2e/desktop/scenarios/cloud-model-recovery.scenario.mjs)
+      select_target "cloud:cloud-model-recovery"
+      return
+      ;;
+
+    # The cloud suite covers VNC-related desktop changes.
+    wework/src/components/vnc/* | \
+      wework/src/pages/DeviceDesktopPage* | \
+      wework/src/pages/deviceDesktopRoute.ts)
+      select_target "cloud:all"
       return
       ;;
 
@@ -455,6 +624,12 @@ classify_wework_path() {
       return
       ;;
 
+    wework/e2e/desktop/scenarios/goal-state-sync.scenario.mjs | \
+      wework/src/features/workbench/runtimeTaskLifecycle/goalSynchronization*)
+      select_target "core:goal-state-sync"
+      return
+      ;;
+
     # Goal creation, idle continuation, and restart recovery.
     wework/src/lib/runtime-goal* | \
       wework/src/components/chat/composer/Goal* | \
@@ -474,8 +649,8 @@ classify_wework_path() {
       select_target "cloud:all"
       return
       ;;
-    wework/e2e/desktop/scenarios/project-event-sources.scenario.mjs)
-      select_target "core:project-event-sources"
+    wework/e2e/desktop/scenarios/project-assignment-notification.scenario.mjs)
+      select_target "core:project-assignment-notification"
       return
       ;;
     wework/e2e/desktop/scenarios/cloud-space-mention.scenario.mjs)
@@ -486,8 +661,77 @@ classify_wework_path() {
       select_target "core:collaboration-shared-core"
       return
       ;;
-    wework/e2e/desktop/scenarios/board-focus-view.scenario.mjs)
-      select_target "core:board-focus-view"
+    wework/e2e/desktop/scenarios/collaboration-issue-task-discovery.scenario.mjs)
+      select_target "core:collaboration-issue-task-discovery"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-app-queue-identity.scenario.mjs)
+      select_target "core:collaboration-app-queue-identity"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-issue-archive.scenario.mjs)
+      select_target "core:collaboration-issue-archive"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-worktree-policy.scenario.mjs)
+      select_target "core:collaboration-worktree-policy"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-first-use.scenario.mjs)
+      select_target "core:collaboration-first-use"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-group-onboarding.scenario.mjs)
+      select_target "core:collaboration-group-onboarding"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-local-agent-dispatch.scenario.mjs)
+      select_target "core:collaboration-local-agent-dispatch"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-remote-agent-dispatch.scenario.mjs)
+      select_target "core:collaboration-remote-agent-dispatch"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-local-group-coordinate.scenario.mjs)
+      select_target "core:collaboration-local-group-coordinate"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-remote-group-coordinate.scenario.mjs)
+      select_target "core:collaboration-remote-group-coordinate"
+      select_target "core:collaboration-remote-group-planning-details"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-remote-group-planning-details.scenario.mjs)
+      select_target "core:collaboration-remote-group-planning-details"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-human-round-resume.scenario.mjs)
+      select_target "core:collaboration-human-round-resume"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-local-group-cancellation.scenario.mjs)
+      select_target "core:collaboration-local-group-cancellation"
+      return
+      ;;
+    wework/src/components/layout/DesktopWorkbenchLayout.tsx)
+      select_all_desktop_suites
+      return
+      ;;
+    # Issue comment/reply mention wiring lives in the shared composers and in
+    # the Wework collaboration render path.
+    wework/e2e/desktop/scenarios/collaboration-issue-comment-mention.scenario.mjs)
+      select_target "core:collaboration-issue-comment-mention"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/collaboration-issue-comment-notification.scenario.mjs)
+      select_target "core:collaboration-issue-comment-notification"
+      return
+      ;;
+    wework/src/features/todo/TaskBoardView* | \
+      wework/src/features/workbench/runtimeTaskArchive* | \
+      wework/e2e/desktop/scenarios/task-board-bulk-actions.scenario.mjs)
+      select_target "core:task-board-bulk-actions"
       return
       ;;
     wework/src/features/todo/ProjectAutomation* | \
@@ -511,6 +755,15 @@ classify_wework_path() {
       wework/src/features/todo/WorkItemComposerGuide*)
       select_target "core:task-status-sync"
       select_target "core:task-board-association"
+      if [[ "$path" == wework/src/api/local/localDelivery* ]]; then
+        select_target "core:collaboration-human-round-resume"
+        select_target "core:collaboration-local-group-coordinate"
+        select_target "core:task-board-bulk-actions"
+      fi
+      if [[ "$path" == wework/src/features/todo/CloudTodoWorkspace* || \
+        "$path" == wework/src/features/todo/WorkItemComposerGuide* ]]; then
+        select_target "core:collaboration-first-use"
+      fi
       if [[ "$path" == wework/src/components/layout/useWorkbenchCloudProjectContext* ]]; then
         select_target "core:cloud-context-resilience"
       fi
@@ -519,6 +772,9 @@ classify_wework_path() {
     wework/src/features/workbench/projectTaskTracking* | \
       wework/src/features/workbench/workbenchContextTypes*)
       select_target "core:task-status-sync"
+      if [[ "$path" == wework/src/features/workbench/workbenchContextTypes* ]]; then
+        select_target "core:send-key-preference"
+      fi
       return
       ;;
     # The main sidebar also owns project creation, chats, and attachments.
@@ -554,9 +810,17 @@ classify_wework_path() {
         "$path" == wework/src/features/workbench/WorkbenchProvider* ]]; then
         select_target "core:project-ai-settings"
       fi
+      if [[ "$path" == wework/src/api/local/localServices* || \
+        "$path" == wework/src/api/hybrid/hybridServices* ]]; then
+        select_target "core:background-terminals"
+      fi
+      if [[ "$path" == wework/src/features/workbench/WorkbenchProvider* ]]; then
+        select_target "core:send-key-preference"
+      fi
       if [[ "$path" == wework/src/features/workbench/useWorkbenchRuntimeTasks* ]]; then
         select_target "core:runtime-task-queue"
         select_target "core:task-status-sync"
+        select_target "core:task-board-bulk-actions"
       fi
       return
       ;;
@@ -571,6 +835,7 @@ classify_wework_path() {
     wework/src/features/workbench/runtimeTaskLifecycle/*)
       select_target "core:supervisor-lifecycle"
       select_target "core:resilience"
+      select_target "core:running-sidebar-state"
       return
       ;;
 
@@ -603,6 +868,7 @@ classify_wework_path() {
       wework/src/components/layout/DesktopWorkbenchLayout.test.tsx)
       select_target "core:environment-panel-scroll"
       if [[ "$path" == wework/src/components/layout/DesktopWorkbenchMain.tsx ]]; then
+        select_target "core:background-terminals"
         select_target "core:temporary-chat"
         select_target "core:cloud-context-resilience"
         select_target "core:task-board-association"
@@ -612,8 +878,7 @@ classify_wework_path() {
 
     # Right-workspace temporary chats have an independently bootstrapped
     # ephemeral-thread scenario.
-    wework/src/components/layout/workspace-panels/RightWorkspacePanel.tsx | \
-      wework/src/components/layout/workspace-panels/TemporaryChatPanel.tsx | \
+    wework/src/components/layout/workspace-panels/TemporaryChatPanel.tsx | \
       wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs)
       select_target "core:temporary-chat"
       return
@@ -684,6 +949,20 @@ classify_wework_path() {
       return
       ;;
 
+    wework/e2e/desktop/modules/shared-skill-runtime.mjs)
+      select_target "core:claude-runtime"
+      return
+      ;;
+
+    wework/src/components/layout/BackgroundTerminalsSummary* | \
+      wework/src/components/layout/backgroundTerminals* | \
+      wework/src/components/layout/workspace-panels/BackgroundTerminalPanel* | \
+      wework/src/api/runtimeBackgroundTerminals.ts | \
+      wework/e2e/desktop/scenarios/background-terminals.scenario.mjs)
+      select_target "core:background-terminals"
+      return
+      ;;
+
     # Local PTY-backed coding harnesses have dedicated desktop scenarios.
     wework/electron/src/host/local-terminal* | \
       wework/src/lib/local-harness* | \
@@ -718,12 +997,24 @@ classify_wework_path() {
       select_target "core:runtime-task-queue"
       return
       ;;
+    wework/e2e/desktop/scenarios/codex-invalid-launch-cwd.scenario.mjs)
+      select_target "core:codex-invalid-launch-cwd"
+      return
+      ;;
     wework/e2e/desktop/scenarios/codex-notification-isolation.scenario.mjs)
       select_target "core:codex-notification-isolation"
       return
       ;;
     wework/e2e/desktop/scenarios/executor-stream-recovery.scenario.mjs)
       select_target "core:executor-stream-recovery"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/model-overload-recovery.scenario.mjs)
+      select_target "core:model-overload-recovery"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/send-key-preference.scenario.mjs)
+      select_target "core:send-key-preference"
       return
       ;;
     wework/dsh/transcript-sync/* | \
@@ -744,6 +1035,22 @@ classify_wework_path() {
       return
       ;;
 
+    wework/e2e/desktop/scenarios/codex-native-catalog.scenario.mjs)
+      select_target "core:codex-native-catalog"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/model-settings.scenario.mjs | \
+      wework/src/components/settings/ProviderSettingsSection* | \
+      wework/src/components/settings/ProviderEditor* | \
+      wework/src/components/settings/ProviderModelFields* | \
+      wework/src/components/settings/ModelSettingsPage* | \
+      wework/src/features/model-settings/provider*)
+      select_target "core:model-settings"
+      select_target "core:codex-account-login"
+      select_target "core:model-routing"
+      return
+      ;;
+
     # Assistant/tool rendering and desktop extension surfaces.
     wework/src/components/chat/blocks/* | \
       wework/src/components/chat/AttachmentImagePreview* | \
@@ -761,6 +1068,11 @@ classify_wework_path() {
       select_target "core:core-task-flow"
       select_target "core:project-ai-settings"
       select_target "core:model-routing"
+      if [[ "$path" == wework/src/components/chat/composer/ComposerToolbar* || \
+        "$path" == wework/src/components/chat/composer/ComposerTextarea* || \
+        "$path" == wework/src/components/chat/composer/CompactChatComposer* ]]; then
+        select_target "core:drawing-attachment"
+      fi
       return
       ;;
 
@@ -777,11 +1089,119 @@ classify_path() {
   local path="$1"
 
   case "$path" in
+    wework/src/components/plugins/PluginsWorkspace*)
+      select_target "core:plugin-capabilities"
+      ;;
+  esac
+
+  case "$path" in
+    packages/collaboration/src/controls/ModelSelector* | \
+      packages/collaboration/src/controls/ModelPowerSlider* | \
+      packages/collaboration/src/controls/model-selector-utils*)
+      select_target "cloud:cloud-model-presets"
+      ;;
+  esac
+  case "$path" in
+    packages/collaboration/src/conversation/McpUrlAuthorizationCard* | \
+      packages/collaboration/src/conversation/RequestUserInputCard* | \
+      wework/src/components/chat/RequestUserInputCard*)
+      select_target "core:permission-modes"
+      ;;
+  esac
+  case "$path" in
+    backend/app/api/endpoints/installed_plugins.py | \
+      backend/app/api/ws/device_namespace.py | \
+      backend/app/services/device/plugin_removal_sync.py | \
+      backend/app/services/plugin_device_installation_service.py | \
+      backend/app/services/plugin_marketplace_service.py | \
+      wework/src/api/pluginUninstall* | wework/src/api/plugins.ts | \
+      wework/src/features/plugins/pluginInventory* | \
+      wework/src/features/plugins/pluginMarketplaceCache* | \
+      wework/src/components/plugins/PluginsWorkspace* | \
+      wework/src/components/plugins/PluginManagementWorkspace* | \
+      packages/chat-core/src/installed-plugin-merge.ts)
+      select_target "cloud:plugin-uninstall-resilience"
+      ;;
+  esac
+  case "$path" in
+    wework/src/features/plugins/useOpenAiPluginCatalog* | \
+      wework/src/features/plugins/remotePluginError* | \
+      wework/src/api/local/codexPlugins* | \
+      wework/e2e/desktop/modules/plugin-flows.mjs)
+      select_target "plugins:plugin-composer-network-isolation"
+      ;;
+  esac
+  case "$path" in
+    packages/collaboration/src/composer/PluginPickerMenu.tsx | \
+      wework/src/components/chat/composer/PluginPickerMenu* | \
+      wework/src/components/chat/composer/composerAppsSnapshot* | \
+      wework/src/components/plugins/PluginManagementWorkspace* | \
+      wework/src/features/plugins/pluginInventory*)
+      select_target "cloud:plugin-composer-long-list"
+      ;;
+    wework/e2e/desktop/scenarios/plugin-uninstall-resilience.scenario.mjs | \
+      wework/scripts/plugin-fault-proxy.test.mjs | \
+      wework/e2e/desktop/modules/plugin-fault-proxy*)
+      select_target "cloud:plugin-uninstall-resilience"
+      return
+      ;;
+    wework/e2e/desktop/scenarios/plugin-composer-long-list.scenario.mjs | \
+      wework/e2e/desktop/modules/plugin-inventory-state.mjs)
+      select_target "cloud:plugin-composer-long-list"
+      return
+      ;;
+    wework/e2e/desktop/modules/plugin-regression-fixture.mjs)
+      select_target "cloud:plugin-uninstall-resilience"
+      select_target "cloud:plugin-composer-long-list"
+      return
+      ;;
+  esac
+
+  case "$path" in
     sdk/plugin-creator/* | sdk/plugin-auth/* | executor/src/local/plugin_creator.rs | \
       wework/src/components/plugins/PluginCreateWorkspace* | \
       wework/e2e/desktop/modules/plugin-flows.mjs)
       select_target "plugins:plugin-marketplace-lifecycle"
+      if [[ "$path" == wework/e2e/desktop/modules/plugin-flows.mjs ]]; then
+        select_target "plugins:plugin-lifecycle"
+      fi
       select_target "cloud:plugin-workspace-publication"
+      ;;
+    backend/app/schemas/issue_workflow.py | \
+      backend/app/schemas/project_chat.py | \
+      backend/app/schemas/runtime_work.py | \
+      backend/app/services/cloud_projects/service.py | \
+      backend/app/services/issue_execution_configuration.py | \
+      backend/app/services/loop_item_executions/* | \
+      backend/app/api/endpoints/issue_dispatches.py | \
+      backend/app/schemas/issue_dispatch.py | \
+      backend/app/services/issue_dispatch*.py | \
+      backend/tests/api/test_issue_dispatches_api.py | \
+      backend/tests/services/test_issue_dispatch*.py | \
+      backend/app/services/project_automation_* | \
+      backend/app/services/project_automations.py | \
+      backend/app/services/project_chat/* | \
+      backend/app/services/project_workflow_projection.py | \
+      backend/app/services/runtime_work_service.py | \
+      backend/tests/api/test_cloud_projects_api.py | \
+      backend/tests/schemas/test_issue_workflow.py | \
+      backend/tests/services/test_coordinator_configuration.py | \
+      backend/tests/services/test_loop_item_executions.py | \
+      backend/tests/services/test_project_automations.py | \
+      backend/tests/services/test_project_chat_service.py | \
+      backend/tests/services/test_project_workflow_projection.py | \
+      backend/tests/services/test_runtime_work_service.py | \
+      executor/src/agents/claude_code.rs | \
+      executor/src/agents/mod.rs | \
+      executor/src/agents/runtime_capabilities.rs | \
+      executor/src/runtime_work/events.rs | \
+      executor/src/runtime_work/handler.rs | \
+      executor/src/runtime_work/handler/claude_turns.rs | \
+      executor/src/runtime_work/util.rs | \
+      executor/src/services/skill_deployer.rs | \
+      executor/src/task_runtime/model.rs | \
+      executor/src/task_runtime/store.rs)
+      select_collaboration_dispatch_checkpoints
       ;;
   esac
 
@@ -838,14 +1258,47 @@ classify_path() {
       docker/device/Dockerfile)
       select_cloud_worktree_checkpoints
       ;;
-    packages/collaboration/*)
+    packages/collaboration/src/platform/WorkspaceResourceConfiguration* | \
+      packages/collaboration/src/project-agent-config/* | \
+      packages/collaboration/src/http-api/createSharedWorkspaceHttpApi* | \
+      packages/collaboration/src/ports/SharedWorkspaceApi* | \
+      packages/collaboration/src/dto-mappers/workspaceDtoMappers*)
+      select_target "core:remote-device-onboarding"
       select_target "core:collaboration-shared-core"
+      select_target "core:collaboration-issue-archive"
+      select_target "core:collaboration-first-use"
+      select_target "core:collaboration-group-onboarding"
+      select_collaboration_dispatch_checkpoints
+      select_target "cloud:cloud-device-lifecycle"
+      ;;
+    packages/collaboration/*)
+      if [[ "$path" == packages/collaboration/src/composer/* ]]; then
+        select_target "core:drawing-attachment"
+      fi
+      select_target "core:collaboration-shared-core"
+      select_target "core:collaboration-issue-archive"
+      select_target "core:collaboration-first-use"
+      select_target "core:collaboration-group-onboarding"
+      select_collaboration_dispatch_checkpoints
+      select_target "core:collaboration-issue-comment-mention"
+      select_target "core:collaboration-issue-comment-notification"
+      ;;
+    executor/src/server/codex_model_catalog*.rs)
+      select_target "core:codex-native-catalog"
       ;;
     executor/* | packages/chat-core/* | package.json | pnpm-lock.yaml | pnpm-workspace.yaml)
       select_all_desktop_suites
       ;;
+    backend-rs/* | backend-rs/** | \
+      wework/e2e/desktop/modules/cloud-environment.mjs | \
+      wework/e2e/desktop/modules/task-flow-main.mjs | \
+      wework/e2e/desktop/support/mysql-helper.py)
+      select_all_desktop_suites
+      ;;
     .github/workflows/wework-e2e.yml | \
+      .github/actions/build-wework-core-e2e/* | \
       docker/wework-e2e/* | \
+      .github/scripts/download-actions-artifact.sh | \
       .github/scripts/archive-wework-core-e2e-build.sh | \
       .github/scripts/classify-ci-changes.sh | \
       .github/scripts/classify-wework-desktop-e2e.sh | \

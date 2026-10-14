@@ -22,10 +22,43 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.db.timezone import database_datetime_now
 from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
 from app.schemas.knowledge import DocumentProcessingError, DocumentProcessingStage
+from app.services.knowledge.external_refresh_snapshot import (
+    advance_external_refresh_snapshot,
+    capture_external_refresh_snapshot,
+    finalize_external_refresh_snapshot,
+    restore_external_refresh_snapshot,
+)
 from app.services.knowledge.processing_errors import generic_processing_error
+from shared.knowledge_module import (
+    CONVERSION_COMPLETE_STATUSES,
+    IndexStateSnapshot,
+    active_index_stale_reason,
+    decide_conversion_started,
+    decide_index_transition,
+)
+from shared.knowledge_module.index_state import (
+    ACTIVE_INDEX_STATUSES as ACTIVE_INDEX_STATUS_VALUES,
+)
 from shared.telemetry.decorators import add_span_event, set_span_attribute, trace_sync
+
+
+def conversion_complete_statuses() -> list[DocumentIndexStatus]:
+    """The statuses a completed conversion callback may still replace.
+
+    The module owns the rule; the callback endpoint and the state transition
+    both read it here so their pre-check and their update can never disagree.
+    """
+    return [
+        DocumentIndexStatus(value) for value in sorted(CONVERSION_COMPLETE_STATUSES)
+    ]
+
+
+def _status_value(status: DocumentIndexStatus | str | None) -> str | None:
+    """Return the stored status string for the module's pure decision rules."""
+    return getattr(status, "value", status)
 
 
 @dataclass(frozen=True)
@@ -56,16 +89,18 @@ class ExternalImportAttemptDecision:
 
 
 ACTIVE_INDEX_STATUSES = {
-    DocumentIndexStatus.QUEUED,
-    DocumentIndexStatus.PENDING_CONVERSION,
-    DocumentIndexStatus.CONVERTING,
-    DocumentIndexStatus.INDEXING,
+    DocumentIndexStatus(value) for value in ACTIVE_INDEX_STATUS_VALUES
 }
 
 
-def _utcnow() -> datetime:
-    """Return a timezone-naive UTC timestamp for DB comparisons."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+def _index_snapshot(document: KnowledgeDocument | None) -> IndexStateSnapshot | None:
+    """Supply primitive state to the module while the caller holds the row lock."""
+    if document is None:
+        return None
+    return IndexStateSnapshot(
+        status=_status_value(document.index_status) or "not_indexed",
+        generation=document.index_generation or 0,
+    )
 
 
 def _get_active_index_stale_reason(
@@ -86,35 +121,20 @@ def _get_active_index_stale_reason_for(
     Accepts raw values instead of ORM object so callers can use
     lightweight column queries without loading full KnowledgeDocument rows.
     """
-    if updated_at is None:
-        return None
-
-    age_seconds = (_utcnow() - updated_at).total_seconds()
-    if (
-        index_status == DocumentIndexStatus.QUEUED
-        and age_seconds >= settings.KNOWLEDGE_INDEX_STALE_QUEUED_SECONDS
-    ):
-        return "stale_queued"
-
-    if (
-        index_status == DocumentIndexStatus.PENDING_CONVERSION
-        and age_seconds >= settings.KNOWLEDGE_INDEX_STALE_PENDING_CONVERSION_SECONDS
-    ):
-        return "stale_pending_conversion"
-
-    if (
-        index_status == DocumentIndexStatus.INDEXING
-        and age_seconds >= settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS
-    ):
-        return "stale_indexing"
-
-    if (
-        index_status == DocumentIndexStatus.CONVERTING
-        and age_seconds >= settings.KNOWLEDGE_INDEX_STALE_CONVERTING_SECONDS
-    ):
-        return "stale_converting"
-
-    return None
+    return active_index_stale_reason(
+        _status_value(index_status),
+        age_seconds=(
+            (database_datetime_now() - updated_at).total_seconds()
+            if updated_at is not None
+            else None
+        ),
+        thresholds={
+            "queued": settings.KNOWLEDGE_INDEX_STALE_QUEUED_SECONDS,
+            "pending_conversion": settings.KNOWLEDGE_INDEX_STALE_PENDING_CONVERSION_SECONDS,
+            "indexing": settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS,
+            "converting": settings.KNOWLEDGE_INDEX_STALE_CONVERTING_SECONDS,
+        },
+    )
 
 
 def get_document_index_lock_name(document_id: int) -> str:
@@ -148,26 +168,26 @@ def _record_transition(
 @trace_sync(
     span_name="knowledge.prepare_document_index_enqueue",
     tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, allow_if_success=False, replace_active=False, expected_generation=None: {
+    extract_attributes=lambda db, document_id, allow_if_success=False, replace_active=False, expected_generation=None, capture_refresh_snapshot=False: {
         "knowledge.document_id": document_id,
         "knowledge.allow_if_success": allow_if_success,
         "knowledge.replace_active": replace_active,
     },
 )
-def prepare_document_index_enqueue(
+def _prepare_document_index_enqueue(
     db: Session,
     document_id: int,
     *,
     allow_if_success: bool = False,
     replace_active: bool = False,
     expected_generation: Optional[int] = None,
+    capture_refresh_snapshot: bool = False,
 ) -> IndexEnqueueDecision:
     """
-    Prepare a document for a new indexing generation.
+    Implement the atomic transition into a new indexing generation.
 
-    This function is called before sending a Celery task. It updates the
-    business state in the database so later duplicate requests can be skipped.
-    A guarded handoff may only advance the generation it already owns.
+    Public callers use one of the preparation functions below so the external
+    refresh snapshot policy stays out of the generic enqueue interface.
     """
     document = (
         db.query(KnowledgeDocument)
@@ -176,112 +196,104 @@ def prepare_document_index_enqueue(
         .populate_existing()
         .first()
     )
-    if document is None:
+    current_status = (
+        (document.index_status or DocumentIndexStatus.NOT_INDEXED) if document else None
+    )
+    decision = decide_index_transition(
+        _index_snapshot(document),
+        event="enqueue",
+        expected_generation=expected_generation,
+        allow_if_success=allow_if_success,
+        replace_active=replace_active,
+        stale=bool(document and _get_active_index_stale_reason(document)),
+    )
+    if not decision.accepted:
         db.rollback()
         _record_transition(
             "knowledge.index.enqueue.skipped",
             document_id=document_id,
-            generation=None,
-            reason="document_not_found",
-        )
-        return IndexEnqueueDecision(
-            should_enqueue=False,
-            generation=None,
-            reason="document_not_found",
-        )
-
-    current_status = document.index_status or DocumentIndexStatus.NOT_INDEXED
-    if (
-        expected_generation is not None
-        and document.index_generation != expected_generation
-    ):
-        db.rollback()
-        _record_transition(
-            "knowledge.index.enqueue.skipped",
-            document_id=document_id,
-            generation=expected_generation,
-            reason="stale_generation",
-        )
-        return IndexEnqueueDecision(
-            should_enqueue=False,
-            generation=expected_generation,
-            reason="stale_generation",
-            previous_status=current_status,
-        )
-
-    if current_status in ACTIVE_INDEX_STATUSES and not replace_active:
-        stale_reason = _get_active_index_stale_reason(document)
-        if stale_reason is None:
-            db.rollback()
-            _record_transition(
-                "knowledge.index.enqueue.skipped",
-                document_id=document_id,
-                generation=document.index_generation,
-                reason="already_in_progress",
-                previous_status=current_status,
-            )
-            return IndexEnqueueDecision(
-                should_enqueue=False,
-                generation=document.index_generation,
-                reason="already_in_progress",
-                previous_status=current_status,
-            )
-
-        next_generation = (document.index_generation or 0) + 1
-        document.index_generation = next_generation
-        document.index_status = DocumentIndexStatus.QUEUED
-        document.clear_processing_error_payload()
-        db.commit()
-        _record_transition(
-            "knowledge.index.enqueue.scheduled",
-            document_id=document_id,
-            generation=next_generation,
-            reason="scheduled_after_stale_recovery",
-            previous_status=current_status,
-        )
-
-        return IndexEnqueueDecision(
-            should_enqueue=True,
-            generation=next_generation,
-            reason="scheduled_after_stale_recovery",
-            previous_status=current_status,
-        )
-
-    if current_status == DocumentIndexStatus.SUCCESS and not allow_if_success:
-        db.rollback()
-        _record_transition(
-            "knowledge.index.enqueue.skipped",
-            document_id=document_id,
-            generation=document.index_generation,
-            reason="already_indexed",
+            generation=decision.generation,
+            reason=decision.reason,
             previous_status=current_status,
         )
         return IndexEnqueueDecision(
-            should_enqueue=False,
-            generation=document.index_generation,
-            reason="already_indexed",
-            previous_status=current_status,
+            False, decision.generation, decision.reason, current_status
         )
 
-    next_generation = (document.index_generation or 0) + 1
-    document.index_generation = next_generation
-    document.index_status = DocumentIndexStatus.QUEUED
+    superseded_attachment_ids = None
+    previous_snapshot_status = current_status
+    if decision.reason == "scheduled_after_stale_recovery" and capture_refresh_snapshot:
+        superseded_attachment_ids = restore_external_refresh_snapshot(
+            document, generation=document.index_generation
+        )
+        previous_snapshot_status = (
+            document.index_status
+            if superseded_attachment_ids is not None
+            else DocumentIndexStatus.FAILED
+        )
+    if capture_refresh_snapshot:
+        capture_external_refresh_snapshot(
+            document,
+            generation=decision.generation,
+            previous_index_status=previous_snapshot_status,
+        )
+    document.index_generation = decision.generation
+    document.index_status = DocumentIndexStatus(decision.next_status)
     document.clear_processing_error_payload()
-
     db.commit()
+    if superseded_attachment_ids:
+        _cleanup_external_refresh_attachments(
+            db, owner_user_id=document.user_id, attachment_ids=superseded_attachment_ids
+        )
     _record_transition(
         "knowledge.index.enqueue.scheduled",
         document_id=document_id,
-        generation=next_generation,
-        reason="scheduled",
+        generation=decision.generation,
+        reason=decision.reason,
         previous_status=current_status,
     )
-
     return IndexEnqueueDecision(
-        should_enqueue=True,
-        generation=next_generation,
-        reason="scheduled",
-        previous_status=current_status,
+        True, decision.generation, decision.reason, current_status
+    )
+
+
+def prepare_document_index_enqueue(
+    db: Session,
+    document_id: int,
+    *,
+    allow_if_success: bool = False,
+    replace_active: bool = False,
+    expected_generation: Optional[int] = None,
+) -> IndexEnqueueDecision:
+    """Prepare an ordinary document for a new indexing generation."""
+    return _prepare_document_index_enqueue(
+        db,
+        document_id,
+        allow_if_success=allow_if_success,
+        replace_active=replace_active,
+        expected_generation=expected_generation,
+        capture_refresh_snapshot=False,
+    )
+
+
+def prepare_external_refresh_enqueue(
+    db: Session,
+    document_id: int,
+    *,
+    expected_generation: Optional[int] = None,
+) -> IndexEnqueueDecision:
+    """Atomically preserve the live body and queue a synchronized refresh.
+
+    Snapshot capture and stale-attempt recovery run while the document row is
+    locked by the same transaction that advances ``index_generation``. This
+    keeps callers from having to coordinate snapshot ordering themselves.
+    """
+    return _prepare_document_index_enqueue(
+        db,
+        document_id,
+        allow_if_success=True,
+        expected_generation=expected_generation,
+        capture_refresh_snapshot=True,
     )
 
 
@@ -299,6 +311,7 @@ def mark_document_index_enqueue_failed(
     generation: int,
     *,
     error: Optional[DocumentProcessingError] = None,
+    preserve_active_sync_index: bool = False,
 ) -> bool:
     """Mark a queued generation as failed when broker dispatch fails."""
     return mark_document_index_failed(
@@ -310,6 +323,7 @@ def mark_document_index_enqueue_failed(
             generation=generation,
             stage=DocumentProcessingStage.DISPATCH,
         ),
+        preserve_active_sync_index=preserve_active_sync_index,
     )
 
 
@@ -333,77 +347,24 @@ def mark_document_index_started(
         .with_for_update()
         .first()
     )
-    if document is None:
+    current_status = (
+        (document.index_status or DocumentIndexStatus.NOT_INDEXED) if document else None
+    )
+    decision = decide_index_transition(
+        _index_snapshot(document), event="start", generation=generation
+    )
+    if not decision.accepted:
         db.rollback()
         _record_transition(
             "knowledge.index.start.skipped",
             document_id=document_id,
             generation=generation,
-            reason="document_not_found",
-        )
-        return IndexExecutionDecision(
-            should_execute=False,
-            reason="document_not_found",
-        )
-
-    if document.index_generation != generation:
-        db.rollback()
-        _record_transition(
-            "knowledge.index.start.skipped",
-            document_id=document_id,
-            generation=generation,
-            reason="stale_generation",
-            previous_status=document.index_status,
-        )
-        return IndexExecutionDecision(
-            should_execute=False,
-            reason="stale_generation",
-        )
-
-    current_status = document.index_status or DocumentIndexStatus.NOT_INDEXED
-    if current_status == DocumentIndexStatus.SUCCESS:
-        db.rollback()
-        _record_transition(
-            "knowledge.index.start.skipped",
-            document_id=document_id,
-            generation=generation,
-            reason="already_completed",
+            reason=decision.reason,
             previous_status=current_status,
         )
-        return IndexExecutionDecision(
-            should_execute=False,
-            reason="already_completed",
-        )
+        return IndexExecutionDecision(False, decision.reason)
 
-    if current_status == DocumentIndexStatus.NOT_INDEXED:
-        db.rollback()
-        _record_transition(
-            "knowledge.index.start.skipped",
-            document_id=document_id,
-            generation=generation,
-            reason="not_scheduled",
-            previous_status=current_status,
-        )
-        return IndexExecutionDecision(
-            should_execute=False,
-            reason="not_scheduled",
-        )
-
-    if current_status == DocumentIndexStatus.FAILED:
-        db.rollback()
-        _record_transition(
-            "knowledge.index.start.skipped",
-            document_id=document_id,
-            generation=generation,
-            reason="already_failed",
-            previous_status=current_status,
-        )
-        return IndexExecutionDecision(
-            should_execute=False,
-            reason="already_failed",
-        )
-
-    document.index_status = DocumentIndexStatus.INDEXING
+    document.index_status = DocumentIndexStatus(decision.next_status)
     db.commit()
     _record_transition(
         "knowledge.index.start.accepted",
@@ -419,22 +380,51 @@ def mark_document_index_started(
     )
 
 
-_INDEX_SUCCEEDED_ALLOWED_STATUSES = {
-    DocumentIndexStatus.QUEUED,
-    DocumentIndexStatus.INDEXING,
-}
-
-
 def _finalize_external_source_on_success(
     document: KnowledgeDocument,
 ) -> None:
-    """Record import completion without inferring source health from indexing."""
+    """Record when the copy last imported and which body that success served.
+
+    Source health is never inferred from indexing here.
+    """
     if not document.has_external_identity:
         return
 
-    document.update_external_source_config(
-        last_success_at=datetime.now(timezone.utc).isoformat(),
+    external = document.external_source_config
+    sync = external.get("sync")
+    updates: dict[str, object] = {
+        "last_success_at": datetime.now(timezone.utc).isoformat(),
+        "last_success_attachment_id": document.attachment_id,
+    }
+    if isinstance(sync, dict) and sync.get("enabled"):
+        sync = dict(sync)
+        sync["indexed_version"] = sync.get("content_version")
+        sync["last_synced_at"] = datetime.now(timezone.utc).isoformat()
+        sync.pop("last_error_code", None)
+        sync.pop("last_error_retryable", None)
+        sync.pop("failed_version", None)
+        updates["sync"] = sync
+    document.update_external_source_config(**updates)
+
+
+def _cleanup_external_refresh_attachments(
+    db: Session,
+    *,
+    owner_user_id: int,
+    attachment_ids: set[int],
+) -> None:
+    """Best-effort cleanup after a refresh snapshot reaches a terminal state."""
+    from app.services.knowledge.attachment_cleanup import (
+        delete_attachment_best_effort,
     )
+
+    for attachment_id in attachment_ids:
+        delete_attachment_best_effort(
+            db,
+            owner_user_id,
+            attachment_id,
+            retry_orphan_cleanup=True,
+        )
 
 
 @trace_sync(
@@ -465,7 +455,10 @@ def mark_document_index_succeeded(
         .with_for_update()
         .first()
     )
-    if document is None:
+    decision = decide_index_transition(
+        _index_snapshot(document), event="success", generation=generation
+    )
+    if not decision.accepted:
         db.rollback()
         _record_transition(
             "knowledge.index.finalize.success",
@@ -475,30 +468,34 @@ def mark_document_index_succeeded(
         )
         return False
 
-    current_status = document.index_status or DocumentIndexStatus.NOT_INDEXED
-    if (
-        document.index_generation != generation
-        or current_status not in _INDEX_SUCCEEDED_ALLOWED_STATUSES
-    ):
-        db.rollback()
-        _record_transition(
-            "knowledge.index.finalize.success",
-            document_id=document_id,
-            generation=generation,
-            reason="stale_or_already_finalized",
-        )
-        return False
-
-    document.index_status = DocumentIndexStatus.SUCCESS
+    cleanup_attachment_ids = finalize_external_refresh_snapshot(
+        document,
+        generation=generation,
+    )
+    document.index_status = DocumentIndexStatus(decision.next_status)
     document.is_active = True
     document.status = DocumentStatus.ENABLED
     if chunk_storage_enabled:
         document.chunks = chunks
-    document.updated_at = _utcnow()
-
+    else:
+        document.chunks = (
+            {
+                field: chunks[field]
+                for field in ("splitter_subtype", "qa_pair_count")
+                if field in chunks
+            }
+            if chunks
+            else None
+        )
     _finalize_external_source_on_success(document)
 
     db.commit()
+    if cleanup_attachment_ids:
+        _cleanup_external_refresh_attachments(
+            db,
+            owner_user_id=document.user_id,
+            attachment_ids=cleanup_attachment_ids,
+        )
     _record_transition(
         "knowledge.index.finalize.success",
         document_id=document_id,
@@ -508,25 +505,14 @@ def mark_document_index_succeeded(
     return True
 
 
-@trace_sync(
-    span_name="knowledge.mark_document_index_failed",
-    tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, generation: {
-        "knowledge.document_id": document_id,
-        "knowledge.index_generation": generation,
-    },
-)
-def mark_document_index_failed(
-    db: Session,
-    document_id: int,
-    generation: int,
-    *,
-    error: Optional[DocumentProcessingError] = None,
-) -> bool:
-    """Persist a failed indexing result for the active generation.
+def _load_active_index_attempt(
+    db: Session, document_id: int, generation: int
+) -> Optional[KnowledgeDocument]:
+    """Lock the document when this attempt still owns the active generation.
 
-    The document itself is never deleted by a failure, so the user can retry
-    the initial import on the same record.
+    Returns ``None`` after rolling back when the attempt lost its write right
+    (the document is gone, or a newer generation took over), so no caller ever
+    finalizes a state it no longer owns.
     """
     document = (
         db.query(KnowledgeDocument)
@@ -535,22 +521,31 @@ def mark_document_index_failed(
         .populate_existing()
         .first()
     )
-    if document is None:
-        db.rollback()
-        return False
-
-    current_status = document.index_status or DocumentIndexStatus.NOT_INDEXED
-    if (
-        document.index_generation != generation
-        or current_status not in ACTIVE_INDEX_STATUSES
-    ):
-        db.rollback()
-        return False
-
-    candidate = error or generic_processing_error(
-        generation=generation,
-        stage=DocumentProcessingStage.SYSTEM,
+    decision = decide_index_transition(
+        _index_snapshot(document), event="failure", generation=generation
     )
+    if not decision.accepted:
+        db.rollback()
+        return None
+    return document
+
+
+def _persist_attempt_failure(
+    document: KnowledgeDocument,
+    generation: int,
+    candidate: DocumentProcessingError,
+) -> DocumentProcessingError:
+    """Store the attempt's failure for the user and return what was stored."""
+    persisted_error = _normalize_processing_error(candidate, generation)
+    document.set_processing_error_payload(persisted_error.model_dump(mode="json"))
+    return persisted_error
+
+
+def _normalize_processing_error(
+    candidate: DocumentProcessingError,
+    generation: int,
+) -> DocumentProcessingError:
+    """Stamp a failure with this attempt's identity, falling back when unusable."""
     try:
         persisted_error = DocumentProcessingError.model_validate(
             {
@@ -564,24 +559,148 @@ def mark_document_index_failed(
             generation=generation,
             stage=DocumentProcessingStage.SYSTEM,
         )
+    return persisted_error
 
-    document.set_processing_error_payload(persisted_error.model_dump(mode="json"))
-    document.index_status = DocumentIndexStatus.FAILED
-    document.updated_at = _utcnow()
-    if (
-        document.has_external_identity
-        and persisted_error.code == "external_source_unavailable"
+
+def _serves_previously_indexed_body(document: KnowledgeDocument) -> bool:
+    """Whether the copy still holds the body its last successful import indexed.
+
+    A refresh only replaces the attached body once the new one lands, so an
+    attempt that failed before that leaves the attachment the last successful
+    import indexed in place, and only that body's index is still in service.
+    Legacy copies record their served attachment before a refresh begins, so
+    a timestamp alone never makes an unindexed replacement look successful.
+    """
+    external = document.external_source_config
+    if not document.attachment_id or not external:
+        return False
+    indexed_attachment_id = external.get("last_success_attachment_id")
+    return (
+        indexed_attachment_id is not None
+        and indexed_attachment_id == document.attachment_id
+    )
+
+
+@trace_sync(
+    span_name="knowledge.mark_document_index_failed",
+    tracer_name="knowledge.state_machine",
+    extract_attributes=lambda db, document_id, generation, **_: {
+        "knowledge.document_id": document_id,
+        "knowledge.index_generation": generation,
+    },
+)
+def mark_document_index_failed(
+    db: Session,
+    document_id: int,
+    generation: int,
+    *,
+    error: Optional[DocumentProcessingError] = None,
+    preserve_active_sync_index: bool = False,
+    require_stale: bool = False,
+) -> bool:
+    """Persist a failed processing result for the active generation.
+
+    The document itself is never deleted by a failure, so the user can retry
+    the initial import on the same record. A copy that still serves a body
+    keeps serving it: a synchronized refresh restores the body it replaced,
+    and a copy whose last successful body is still attached keeps that body's
+    index while only the source's own health moves.
+    """
+    document = _load_active_index_attempt(db, document_id, generation)
+    if document is None:
+        return False
+    # A scanner's snapshot may expire before a worker advances this attempt.
+    # Recheck the current timeout while holding the existing document row lock.
+    if require_stale and _get_active_index_stale_reason(document) is None:
+        db.rollback()
+        return False
+
+    candidate = error or generic_processing_error(
+        generation=generation,
+        stage=DocumentProcessingStage.SYSTEM,
+    )
+    cleanup_attachment_ids = restore_external_refresh_snapshot(
+        document,
+        generation=generation,
+    )
+    snapshot_restored = cleanup_attachment_ids is not None
+    external = document.external_source_config
+    sync = external.get("sync")
+    has_active_sync_index = bool(
+        not snapshot_restored
+        and preserve_active_sync_index
+        and document.is_active
+        and document.attachment_id
+        and isinstance(sync, dict)
+        and sync.get("enabled")
+        and sync.get("indexed_version")
+    )
+    # A copy imported before a synchronized version was recorded still serves
+    # the body its last successful import indexed, so an attempt that fetched
+    # no replacement leaves that body and its index in service and reports the
+    # failure on the source instead.
+    keeps_served_body = bool(
+        not snapshot_restored
+        and preserve_active_sync_index
+        and not has_active_sync_index
+        and _serves_previously_indexed_body(document)
+    )
+    if snapshot_restored:
+        # The restored snapshot already carries the previous body's outcome;
+        # this attempt only reports what it learned about the source.
+        persisted_error = _normalize_processing_error(candidate, generation)
+    else:
+        persisted_error = _persist_attempt_failure(document, generation, candidate)
+        if has_active_sync_index:
+            document.clear_processing_error_payload()
+            document.index_status = DocumentIndexStatus.SUCCESS
+        elif keeps_served_body:
+            document.index_status = DocumentIndexStatus.SUCCESS
+            document.is_active = True
+        else:
+            document.index_status = DocumentIndexStatus.FAILED
+    if document.has_external_identity and (
+        snapshot_restored
+        or has_active_sync_index
+        or keeps_served_body
+        or persisted_error.code
+        in {"external_source_unavailable", "external_source_missing"}
     ):
-        document.update_external_source_config(
-            status="inaccessible", last_error=persisted_error.message
-        )
+        updates: dict[str, object] = {
+            "status": (
+                "inaccessible"
+                if persisted_error.code
+                in {"external_source_unavailable", "external_source_missing"}
+                else "sync_error"
+            ),
+            "last_error": persisted_error.message,
+        }
+        if isinstance(sync, dict) and sync.get("enabled"):
+            sync = dict(sync)
+            sync["last_error_code"] = persisted_error.code
+            updates["sync"] = sync
+        document.update_external_source_config(**updates)
 
     db.commit()
+    if cleanup_attachment_ids:
+        _cleanup_external_refresh_attachments(
+            db,
+            owner_user_id=document.user_id,
+            attachment_ids=cleanup_attachment_ids,
+        )
+    if snapshot_restored:
+        reason = "external_refresh_snapshot_restored"
+    elif keeps_served_body:
+        reason = "served_body_kept"
+    elif has_active_sync_index:
+        reason = "source_unavailable_active_index_preserved"
+    else:
+        reason = "finalized"
     _record_transition(
         "knowledge.index.finalize.failed",
         document_id=document_id,
         generation=generation,
-        reason="finalized",
+        reason=reason,
     )
     return True
 
@@ -660,6 +779,11 @@ def begin_external_import_attempt(
         return _skip_import_attempt(document_id, expected_generation, "not_queued")
 
     next_generation = expected_generation + 1
+    advance_external_refresh_snapshot(
+        document,
+        expected_generation=expected_generation,
+        next_generation=next_generation,
+    )
     document.index_generation = next_generation
     document.index_status = DocumentIndexStatus.QUEUED
     document.clear_processing_error_payload()
@@ -706,37 +830,27 @@ def mark_document_conversion_started(
         )
         return IndexExecutionDecision(should_execute=False, reason="document_not_found")
 
-    if document.index_generation != generation:
-        db.rollback()
-        _record_transition(
-            "knowledge.conversion.start.skipped",
-            document_id=document_id,
-            generation=generation,
-            reason="stale_generation",
-            previous_status=document.index_status,
-        )
-        return IndexExecutionDecision(should_execute=False, reason="stale_generation")
-
     current_status = document.index_status or DocumentIndexStatus.NOT_INDEXED
-    if current_status not in (
-        DocumentIndexStatus.QUEUED,
-        DocumentIndexStatus.PENDING_CONVERSION,
-    ):
+    decision = decide_conversion_started(
+        generation=generation,
+        current_generation=document.index_generation,
+        status=_status_value(current_status),
+    )
+    if not decision.should_execute:
         db.rollback()
         _record_transition(
             "knowledge.conversion.start.skipped",
             document_id=document_id,
             generation=generation,
-            reason=f"unexpected_status_{current_status.value}",
+            reason=decision.reason,
             previous_status=current_status,
         )
         return IndexExecutionDecision(
             should_execute=False,
-            reason=f"unexpected_status_{current_status.value}",
+            reason=decision.reason,
         )
 
     document.index_status = DocumentIndexStatus.CONVERTING
-    document.updated_at = _utcnow()
     db.commit()
     _record_transition(
         "knowledge.conversion.start.accepted",
@@ -776,7 +890,6 @@ def mark_document_conversion_succeeded(
     """
     update_payload = {
         KnowledgeDocument.index_status: DocumentIndexStatus.QUEUED,
-        KnowledgeDocument.updated_at: _utcnow(),
     }
     # No longer update file_extension / name / file_size.
     # These fields keep their original file values so users can download the source document.
@@ -787,12 +900,7 @@ def mark_document_conversion_succeeded(
         .filter(
             KnowledgeDocument.id == document_id,
             KnowledgeDocument.index_generation == generation,
-            KnowledgeDocument.index_status.in_(
-                [
-                    DocumentIndexStatus.CONVERTING,
-                    DocumentIndexStatus.PENDING_CONVERSION,
-                ]
-            ),
+            KnowledgeDocument.index_status.in_(conversion_complete_statuses()),
         )
         .update(update_payload, synchronize_session=False)
     )

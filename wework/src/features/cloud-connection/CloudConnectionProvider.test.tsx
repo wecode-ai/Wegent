@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHttpClient } from '@/api/http'
 import { updateAppPreferences } from '@/desktop/appPreferences'
+import { DesktopCloudCredentialError } from '@/desktop/cloudCredentials'
 import type { OpenCloudAuthorizationUrl } from './CloudConnectionContext'
 import { CloudConnectionProvider } from './CloudConnectionProvider'
 import { getJwtExpiry, saveStoredCloudConnection } from './cloudConnectionStorage'
@@ -115,6 +116,7 @@ describe('CloudConnectionProvider', () => {
   })
 
   afterEach(() => {
+    delete window.weworkElectronLifecycle
     vi.restoreAllMocks()
   })
 
@@ -604,6 +606,148 @@ describe('CloudConnectionProvider', () => {
     }
   })
 
+  it('recovers when desktop credentials become available after the initial refresh fails', async () => {
+    const storedConnection = {
+      backendUrl: 'https://cloud.example.com',
+      apiBaseUrl: 'https://cloud.example.com/api',
+      socketBaseUrl: 'wss://backend-socket.example.com',
+      socketPath: '/socket.io',
+      webUrl: 'https://cloud.example.com',
+      credentialMode: 'desktop_refresh' as const,
+      user: { id: 7, user_name: 'alice', email: 'alice@example.com' },
+      connectedAt: '2026-07-20T00:00:00.000Z',
+    }
+    saveStoredCloudConnection(storedConnection)
+    credentialMocks.refreshAccessToken
+      .mockRejectedValueOnce(
+        new DesktopCloudCredentialError(
+          'credentials_unavailable',
+          'Desktop cloud credentials are unavailable',
+          null
+        )
+      )
+      .mockResolvedValueOnce({
+        accessToken: tokenWithExp(),
+        tokenType: 'bearer',
+        expiresIn: 3600,
+      })
+    httpMocks.get.mockImplementation((endpoint: string) => {
+      if (endpoint === '/auth/wework/config') {
+        return Promise.resolve({
+          web_url: 'https://cloud.example.com',
+          socket_url: 'wss://backend-socket.example.com',
+        })
+      }
+      if (endpoint === '/users/me') return Promise.resolve(storedConnection.user)
+      return Promise.reject(new Error(`Unexpected GET ${endpoint}`))
+    })
+
+    render(
+      <CloudConnectionProvider>
+        <CloudSocketProbe />
+      </CloudConnectionProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('cloud-connection-status')).toHaveTextContent('error')
+    )
+
+    window.dispatchEvent(new Event('online'))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('cloud-connection-status')).toHaveTextContent('connected')
+    )
+    expect(credentialMocks.refreshAccessToken).toHaveBeenCalledTimes(2)
+  })
+
+  it('periodically retries a transient desktop credential refresh failure', async () => {
+    vi.useFakeTimers()
+    try {
+      const storedConnection = {
+        backendUrl: 'https://cloud.example.com',
+        apiBaseUrl: 'https://cloud.example.com/api',
+        socketBaseUrl: 'wss://backend-socket.example.com',
+        socketPath: '/socket.io',
+        webUrl: 'https://cloud.example.com',
+        credentialMode: 'desktop_refresh' as const,
+        user: { id: 7, user_name: 'alice', email: 'alice@example.com' },
+        connectedAt: '2026-07-20T00:00:00.000Z',
+      }
+      saveStoredCloudConnection(storedConnection)
+      credentialMocks.refreshAccessToken
+        .mockRejectedValueOnce(new Error('network unavailable'))
+        .mockResolvedValueOnce({
+          accessToken: tokenWithExp(),
+          tokenType: 'bearer',
+          expiresIn: 3600,
+        })
+      httpMocks.get.mockImplementation((endpoint: string) => {
+        if (endpoint === '/auth/wework/config') {
+          return Promise.resolve({
+            web_url: 'https://cloud.example.com',
+            socket_url: 'wss://backend-socket.example.com',
+          })
+        }
+        if (endpoint === '/users/me') return Promise.resolve(storedConnection.user)
+        return Promise.reject(new Error(`Unexpected GET ${endpoint}`))
+      })
+
+      render(
+        <CloudConnectionProvider>
+          <CloudSocketProbe />
+        </CloudConnectionProvider>
+      )
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(screen.getByTestId('cloud-connection-status')).toHaveTextContent('error')
+      expect(credentialMocks.refreshAccessToken).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000)
+      })
+
+      expect(screen.getByTestId('cloud-connection-status')).toHaveTextContent('connected')
+      expect(credentialMocks.refreshAccessToken).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry a terminal desktop credential expiry', async () => {
+    saveStoredCloudConnection({
+      backendUrl: 'https://cloud.example.com',
+      apiBaseUrl: 'https://cloud.example.com/api',
+      socketBaseUrl: 'wss://backend-socket.example.com',
+      socketPath: '/socket.io',
+      webUrl: 'https://cloud.example.com',
+      credentialMode: 'desktop_refresh',
+      user: { id: 7, user_name: 'alice', email: 'alice@example.com' },
+      connectedAt: '2026-07-20T00:00:00.000Z',
+    })
+    credentialMocks.refreshAccessToken.mockRejectedValue(
+      new DesktopCloudCredentialError('cloud_auth_expired', 'Refresh token expired', 401)
+    )
+
+    render(
+      <CloudConnectionProvider>
+        <CloudSocketProbe />
+      </CloudConnectionProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('cloud-connection-status')).toHaveTextContent('expired')
+    )
+
+    window.dispatchEvent(new Event('online'))
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(credentialMocks.refreshAccessToken).toHaveBeenCalledTimes(1)
+  })
+
   it('uses the configured Socket URL for the packaged Backend', async () => {
     window.__WEWORK_RUNTIME_CONFIG__ = {
       wegentBackendUrl: 'https://cloud.example.com/api',
@@ -685,6 +829,84 @@ describe('CloudConnectionProvider', () => {
     expect(JSON.parse(localStorage.getItem('wework.cloudConnection') || '{}').socketBaseUrl).toBe(
       'wss://backend-socket.example.com'
     )
+  })
+
+  it.each(['legacy_access_token', 'desktop_refresh'] as const)(
+    'keeps loopback for a local Backend with %s credentials when it advertises its same-port LAN socket',
+    async credentialMode => {
+      saveStoredCloudConnection({
+        backendUrl: 'http://127.0.0.1:8000',
+        apiBaseUrl: 'http://127.0.0.1:8000/api',
+        socketBaseUrl: 'http://127.0.0.1:8000',
+        socketPath: '/socket.io',
+        credentialMode,
+        token: credentialMode === 'legacy_access_token' ? tokenWithExp() : undefined,
+        user: { id: 2, user_name: 'local', email: 'local@example.com' },
+        connectedAt: '2026-09-30T00:00:00.000Z',
+      })
+      httpMocks.get.mockImplementation((endpoint: string) => {
+        if (endpoint === '/auth/wework/config') {
+          return Promise.resolve({
+            web_url: 'http://127.0.0.1:3000',
+            socket_url: 'http://192.168.31.132:8000',
+          })
+        }
+        return Promise.resolve({ id: 2, user_name: 'local', email: 'local@example.com' })
+      })
+
+      render(
+        <CloudConnectionProvider>
+          <CloudSocketProbe />
+        </CloudConnectionProvider>
+      )
+
+      await waitFor(() => {
+        expect(screen.getByTestId('cloud-connection-status')).toHaveTextContent('connected')
+        expect(screen.getByTestId('cloud-web-url')).toHaveTextContent('http://127.0.0.1:3000')
+        expect(
+          JSON.parse(localStorage.getItem('wework.cloudConnection') || '{}').socketBaseUrl
+        ).toBe('http://127.0.0.1:8000')
+      })
+      if (credentialMode === 'desktop_refresh') {
+        expect(credentialMocks.refreshAccessToken).toHaveBeenCalledWith('http://127.0.0.1:8000/api')
+      } else {
+        expect(credentialMocks.refreshAccessToken).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it('preserves an explicit Socket override for a local Backend', async () => {
+    saveStoredCloudConnection({
+      backendUrl: 'http://127.0.0.1:8000',
+      apiBaseUrl: 'http://127.0.0.1:8000/api',
+      socketBaseUrl: 'ws://192.168.31.132:8000',
+      socketBaseUrlOverride: 'ws://192.168.31.132:8000',
+      socketPath: '/socket.io',
+      user: { id: 2, user_name: 'local', email: 'local@example.com' },
+      connectedAt: '2026-09-30T00:00:00.000Z',
+    })
+    httpMocks.get.mockImplementation((endpoint: string) => {
+      if (endpoint === '/auth/wework/config') {
+        return Promise.resolve({
+          web_url: 'http://127.0.0.1:3000',
+          socket_url: 'http://192.168.31.132:8000',
+        })
+      }
+      return Promise.resolve({ id: 2, user_name: 'local', email: 'local@example.com' })
+    })
+
+    render(
+      <CloudConnectionProvider>
+        <CloudSocketProbe />
+      </CloudConnectionProvider>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cloud-web-url')).toHaveTextContent('http://127.0.0.1:3000')
+      expect(screen.getByTestId('cloud-socket-base-url')).toHaveTextContent(
+        'ws://192.168.31.132:8000'
+      )
+    })
   })
 
   it('keeps the user Socket URL ahead of the Backend declaration', async () => {

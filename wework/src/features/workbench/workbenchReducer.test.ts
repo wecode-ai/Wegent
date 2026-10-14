@@ -694,6 +694,103 @@ describe('workbenchReducer', () => {
     expect(opened.currentRuntimeTask?.taskId).toBe('runtime-1')
   })
 
+  test('keeps resolved execution context when the route reopens the same task by identity', () => {
+    const opened = workbenchReducer(
+      {
+        ...initialWorkbenchState,
+        currentRuntimeTask: {
+          deviceId: 'device-1',
+          taskId: 'runtime-1',
+          runtime: 'codex',
+          threadId: 'thread-1',
+          workspacePath: '/workspace/worktrees/runtime-1/repo',
+          workspaceKind: 'worktree',
+          worktreeId: 'runtime-1',
+          projectSession: { projectId: 'project-1', issueId: 'issue-1' },
+        },
+      },
+      {
+        type: 'runtime_task_opened',
+        address: {
+          deviceId: 'device-1',
+          taskId: 'runtime-1',
+        },
+        project: null,
+      }
+    )
+
+    expect(opened.currentRuntimeTask).toEqual({
+      deviceId: 'device-1',
+      taskId: 'runtime-1',
+      runtime: 'codex',
+      threadId: 'thread-1',
+      workspacePath: '/workspace/worktrees/runtime-1/repo',
+      workspaceKind: 'worktree',
+      worktreeId: 'runtime-1',
+      projectSession: { projectId: 'project-1', issueId: 'issue-1' },
+    })
+  })
+
+  test('keeps local Issue execution context when the route reopens the same task', () => {
+    const opened = workbenchReducer(
+      {
+        ...initialWorkbenchState,
+        currentRuntimeTask: {
+          deviceId: 'device-1',
+          taskId: 'runtime-1',
+          runtime: 'codex',
+          workspacePath: '/workspace/worktrees/runtime-1/repo',
+          issueExecution: { projectId: 'project-1', issueId: 'issue-1' },
+        },
+      },
+      {
+        type: 'runtime_task_opened',
+        address: {
+          deviceId: 'device-1',
+          taskId: 'runtime-1',
+        },
+        project: null,
+      }
+    )
+
+    expect(opened.currentRuntimeTask).toEqual({
+      deviceId: 'device-1',
+      taskId: 'runtime-1',
+      runtime: 'codex',
+      workspacePath: '/workspace/worktrees/runtime-1/repo',
+      issueExecution: { projectId: 'project-1', issueId: 'issue-1' },
+    })
+  })
+
+  test('replaces an ordinary task address when the same task is opened explicitly', () => {
+    const opened = workbenchReducer(
+      {
+        ...initialWorkbenchState,
+        currentRuntimeTask: {
+          deviceId: 'device-1',
+          taskId: 'runtime-1',
+          runtime: 'claude_code',
+          workspacePath: '/workspace/project',
+        },
+      },
+      {
+        type: 'runtime_task_opened',
+        address: {
+          deviceId: 'device-1',
+          taskId: 'runtime-1',
+          workspacePath: '/workspace/project',
+        },
+        project: null,
+      }
+    )
+
+    expect(opened.currentRuntimeTask).toEqual({
+      deviceId: 'device-1',
+      taskId: 'runtime-1',
+      workspacePath: '/workspace/project',
+    })
+  })
+
   test('reconciles an accepted task address without depending on work-list projection', () => {
     const state = {
       ...initialWorkbenchState,
@@ -1390,6 +1487,45 @@ describe('workbenchReducer', () => {
     expect(updated.runtimeWork?.chats[0]).toMatchObject({
       deviceStatus: 'online',
       available: true,
+    })
+  })
+
+  test('updates device slot state from websocket payload without replacing device metadata', () => {
+    const state = {
+      ...initialWorkbenchState,
+      devices: [
+        {
+          id: 1,
+          device_id: 'logical-device',
+          socket_device_id: 'socket-device',
+          name: 'Remote Device',
+          status: 'online' as const,
+          is_default: false,
+          slot_used: 0,
+          slot_max: 1,
+          running_tasks: [],
+        },
+      ],
+    }
+
+    const updated = workbenchReducer(state, {
+      type: 'device_slot_updated',
+      payload: {
+        device_id: 'socket-device',
+        slot_used: 1,
+        slot_max: 3,
+        running_tasks: [{ task_id: 42, title: 'Running task' }],
+      },
+    })
+
+    expect(updated.devices[0]).toMatchObject({
+      device_id: 'logical-device',
+      socket_device_id: 'socket-device',
+      name: 'Remote Device',
+      status: 'online',
+      slot_used: 1,
+      slot_max: 3,
+      running_tasks: [{ task_id: 42, title: 'Running task' }],
     })
   })
 

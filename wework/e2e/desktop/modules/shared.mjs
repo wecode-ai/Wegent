@@ -22,6 +22,8 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { DESKTOP_CHECKPOINTS, PLUGIN_SEGMENTS } from '../checkpoints.mjs'
+import { reservePort } from '../port-reservation.mjs'
+import { appendProcessOutput } from '../process-output.mjs'
 import { processIsAlive, stopProcess, stopProcessGroup } from '../process-lifecycle.mjs'
 import { resolveDesktopE2EResultRoot } from '../result-retention.mjs'
 import { loadDesktopScenario } from '../scenario-loader.mjs'
@@ -41,6 +43,7 @@ const DEFAULT_STEP_TIMEOUT_MS = readPositiveTimeout(
   10_000,
   'WEWORK_E2E_STEP_TIMEOUT_MS'
 )
+const MODEL_REQUEST_TIMEOUT_MS = Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
 const DESKTOP_MODEL_SERVER_PORT = readOptionalPort(
   process.env.WEWORK_E2E_MODEL_SERVER_PORT,
   'WEWORK_E2E_MODEL_SERVER_PORT'
@@ -69,6 +72,20 @@ function readPositiveTimeout(value, fallback, name) {
   return timeoutMs
 }
 
+function readPositiveInteger(value, fallback, name) {
+  if (value === undefined) return fallback
+  const parsed = Number(value)
+  assert.ok(Number.isInteger(parsed) && parsed > 0, `${name} must be a positive integer`)
+  return parsed
+}
+
+function readNonNegativeNumber(value, fallback, name) {
+  if (value === undefined) return fallback
+  const parsed = Number(value)
+  assert.ok(Number.isFinite(parsed) && parsed >= 0, `${name} must be a finite non-negative number`)
+  return parsed
+}
+
 function readOptionalPort(value, name) {
   if (value === undefined) return 0
   const port = Number(value)
@@ -85,10 +102,32 @@ const RUNNING_FORK_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_RUNNING_FORK_COMPLETE'
 const FORK_FOLLOW_UP_PROMPT = 'WEWORK_DESKTOP_E2E_FORK_FOLLOW_UP: continue only in the forked task.'
 const FORK_FOLLOW_UP_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_FORK_FOLLOW_UP_COMPLETE'
 const FORK_ENCRYPTED_CONTENT = 'gAAAA-wework-desktop-e2e-fork-context'
+const FORK_PROVIDER_SOURCE_PROMPT =
+  'WEWORK_DESKTOP_E2E_FORK_PROVIDER_SOURCE: create a task through the local model router.'
+const FORK_PROVIDER_SOURCE_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_FORK_PROVIDER_SOURCE_COMPLETE'
+const FORK_PROVIDER_FOLLOW_UP_PROMPT =
+  'WEWORK_DESKTOP_E2E_FORK_PROVIDER_FOLLOW_UP: continue through the inherited local model router.'
+const FORK_PROVIDER_FOLLOW_UP_COMPLETION_TEXT =
+  'WEWORK_DESKTOP_E2E_FORK_PROVIDER_FOLLOW_UP_COMPLETE'
 const REQUEST_USER_INPUT_PROMPT =
   'WEWORK_DESKTOP_E2E_REQUEST_INPUT: ask which implementation direction to use.'
 const REQUEST_USER_INPUT_QUESTION = 'Which implementation direction should be used?'
 const REQUEST_USER_INPUT_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_REQUEST_INPUT_COMPLETE'
+const REQUEST_USER_INPUT_ASYNC_PROMPT =
+  'WEWORK_DESKTOP_E2E_REQUEST_INPUT_ASYNC: ask which implementation direction to use without blocking the turn.'
+const REQUEST_USER_INPUT_ASYNC_QUESTION = 'Which async implementation direction should be used?'
+const REQUEST_USER_INPUT_ASYNC_ANSWER = 'Complete'
+const REQUEST_USER_INPUT_ASYNC_CALL_ID = 'wework-e2e-request-user-input-async'
+const REQUEST_USER_INPUT_ASYNC_WAITING_TEXT = 'WEWORK_DESKTOP_E2E_REQUEST_INPUT_ASYNC_WAITING'
+const REQUEST_USER_INPUT_ASYNC_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_REQUEST_INPUT_ASYNC_COMPLETE'
+const REQUEST_USER_INPUT_ASYNC_BUSY_PROMPT =
+  'WEWORK_DESKTOP_E2E_REQUEST_INPUT_ASYNC_BUSY: ask which implementation direction to use while the turn keeps running.'
+const REQUEST_USER_INPUT_ASYNC_BUSY_QUESTION =
+  'Which implementation direction should be used while the turn keeps running?'
+const REQUEST_USER_INPUT_ASYNC_BUSY_ANSWER = 'Proceed'
+const REQUEST_USER_INPUT_ASYNC_BUSY_CALL_ID = 'wework-e2e-request-user-input-async-busy'
+const REQUEST_USER_INPUT_ASYNC_BUSY_COMPLETION_TEXT =
+  'WEWORK_DESKTOP_E2E_REQUEST_INPUT_ASYNC_BUSY_COMPLETE'
 const MCP_ELICITATION_PROMPT =
   'WEWORK_DESKTOP_E2E_MCP_ELICITATION: confirm the inner-site access audience.'
 const MCP_ELICITATION_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_MCP_ELICITATION_COMPLETE'
@@ -153,11 +192,15 @@ const BACKGROUND_FOLLOW_UP_RESTORE_TEXT = 'WEWORK_DESKTOP_E2E_BACKGROUND_FOLLOW_
 const WINDOW_LIFECYCLE_SCROLL_MARKER = 'WEWORK_DESKTOP_E2E_SCROLL_POSITION_MARKER'
 const GOAL_IDLE_PROMPT =
   'WEWORK_DESKTOP_E2E_GOAL_IDLE: create an active goal and keep it active for one continuation.'
+const GOAL_IDLE_CONTINUATION_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_IDLE_CONTINUATION_RUNNING'
 const GOAL_IDLE_INITIAL_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_IDLE_INITIAL_COMPLETE'
 const GOAL_IDLE_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_IDLE_COMPLETE'
 const GOAL_IDLE_FOLLOW_UP_PROMPT =
   'WEWORK_DESKTOP_E2E_GOAL_IDLE_FOLLOW_UP: keep this ordinary continuation running.'
 const GOAL_IDLE_FOLLOW_UP_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_IDLE_FOLLOW_UP_COMPLETE'
+const GOAL_SNAPSHOT_RECONCILIATION_PROMPT =
+  'WEWORK_DESKTOP_E2E_GOAL_SNAPSHOT_RECONCILIATION: hold this turn while the executor clears the goal.'
+const GOAL_SNAPSHOT_RECONCILIATION_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_SNAPSHOT_RECONCILIATION_COMPLETE'
 const GOAL_BUSY_PLAN_PROMPT =
   'WEWORK_DESKTOP_E2E_GOAL_BUSY_PLAN: keep this planning turn open while Goal is enabled.'
 const GOAL_BUSY_PLAN_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_BUSY_PLAN_COMPLETE'
@@ -167,8 +210,11 @@ const GOAL_BUSY_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_BUSY_COMPLETE'
 const GOAL_RESTART_PROMPT =
   'WEWORK_DESKTOP_E2E_GOAL_RESTART: keep this active goal running until Wework restarts.'
 const GOAL_RESTART_INITIAL_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_RESTART_INITIAL_COMPLETE'
-const GOAL_RESTART_RESUME_PROMPT = 'WEWORK_DESKTOP_E2E_GOAL_RESTART_RESUME'
 const GOAL_RESTART_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_RESTART_COMPLETE'
+const GOAL_RESTART_BLOCKER_PROMPT =
+  'WEWORK_DESKTOP_E2E_GOAL_RESTART_BLOCKER: occupy one executor slot across restart.'
+const GOAL_RESTART_BLOCKER_INITIAL_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_RESTART_BLOCKER_INITIAL_COMPLETE'
+const GOAL_RESTART_BLOCKER_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_GOAL_RESTART_BLOCKER_COMPLETE'
 const SUPERVISOR_PROMPT =
   'WEWORK_DESKTOP_E2E_SUPERVISOR: complete this task so supervision can inspect it.'
 const SUPERVISOR_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_SUPERVISOR_COMPLETE'
@@ -188,6 +234,10 @@ const WINDOW_LIFECYCLE_COMPLETION_RESPONSE = [
 const CHECKPOINT_TASK_PROMPT =
   'WEWORK_DESKTOP_E2E_CHECKPOINT_TASK: create a completed task for downstream checkpoints.'
 const CHECKPOINT_TASK_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_CHECKPOINT_TASK_COMPLETE'
+const LATE_BOUND_PROJECT_SPACE_PROMPT =
+  'WEWORK_DESKTOP_E2E_LATE_BOUND_PROJECT_SPACE: inspect the bound Issue attachments.'
+const LATE_BOUND_PROJECT_SPACE_COMPLETION_TEXT =
+  'WEWORK_DESKTOP_E2E_LATE_BOUND_PROJECT_SPACE_COMPLETE'
 const MESSAGE_EDIT_ORIGINAL_PROMPT =
   'WEWORK_DESKTOP_E2E_MESSAGE_EDIT_ORIGINAL: answer before this message is edited.'
 const MESSAGE_EDIT_ORIGINAL_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_MESSAGE_EDIT_ORIGINAL_COMPLETE'
@@ -229,11 +279,24 @@ const RETRY_CODEX_ERROR_TEXT = "Codex ran out of room in the model's context win
 const RETRY_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_RETRY_COMPLETE'
 const RATE_LIMIT_PROMPT = 'WEWORK_DESKTOP_E2E_RATE_LIMIT: recover from one model 429.'
 const RATE_LIMIT_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_RATE_LIMIT_COMPLETE'
+const MODEL_SERVICE_CONNECTION_PROMPT =
+  'WEWORK_DESKTOP_E2E_MODEL_SERVICE_CONNECTION: show the failed endpoint.'
+const MODEL_SERVICE_CONNECTION_ENDPOINT =
+  'https://model-gateway.example.internal/api/runtime-work/llm-responses-proxy/responses'
+const MODEL_SERVICE_CONNECTION_ERROR = `unexpected status 502 Bad Gateway: {"detail":"Local model proxy request failed: error sending request for url (${MODEL_SERVICE_CONNECTION_ENDPOINT})"}`
 const ANTHROPIC_EMPTY_PROMPT =
   'WEWORK_DESKTOP_E2E_ANTHROPIC_EMPTY: recover when Kimi reports tokens without output.'
 const ANTHROPIC_EMPTY_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_ANTHROPIC_EMPTY_COMPLETE'
 const RECONNECT_PROMPT = 'WEWORK_DESKTOP_E2E_RECONNECT: recover after the stream disconnects.'
 const RECONNECT_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_RECONNECT_COMPLETE'
+const MODEL_PROXY_RESTART_INITIAL_PROMPT =
+  'WEWORK_DESKTOP_E2E_MODEL_PROXY_RESTART_INITIAL: establish a persisted Codex conversation.'
+const MODEL_PROXY_RESTART_INITIAL_COMPLETION_TEXT =
+  'WEWORK_DESKTOP_E2E_MODEL_PROXY_RESTART_INITIAL_COMPLETE'
+const MODEL_PROXY_RESTART_FOLLOW_UP_PROMPT =
+  'WEWORK_DESKTOP_E2E_MODEL_PROXY_RESTART_FOLLOW_UP: continue after the executor restarts.'
+const MODEL_PROXY_RESTART_FOLLOW_UP_COMPLETION_TEXT =
+  'WEWORK_DESKTOP_E2E_MODEL_PROXY_RESTART_FOLLOW_UP_COMPLETE'
 const MEMORY_PROMPT = 'WEWORK_DESKTOP_E2E_MEMORY: run a tool and stream the report.'
 const MEMORY_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_MEMORY_COMPLETE'
 const CONCURRENT_MEMORY_TASK_COUNT = 10
@@ -255,6 +318,11 @@ const MEMORY_MAX_SETTLED_GROWTH_KIB = Number(
 )
 const MEMORY_MAX_SETTLED_DOM_NODE_GROWTH = Number(
   process.env.WEWORK_E2E_MEMORY_MAX_SETTLED_DOM_NODE_GROWTH ?? 512
+)
+const MEMORY_MAX_JS_HEAP_BYTES = readNonNegativeNumber(
+  process.env.WEWORK_E2E_MEMORY_MAX_JS_HEAP_BYTES,
+  200 * 1024 * 1024,
+  'WEWORK_E2E_MEMORY_MAX_JS_HEAP_BYTES'
 )
 const MEMORY_MIN_BASELINE_SAMPLES = 5
 const MEMORY_MAX_BASELINE_SAMPLES = 15
@@ -347,7 +415,19 @@ const CLOUD_MODEL_CASES = MODEL_PROTOCOLS.map(protocol => ({
       : protocol === 'chat'
         ? 'moonshot-kimi-k3'
         : `desktop-e2e-cloud-${protocol}-upstream`,
+  ...(protocol === 'responses'
+    ? { requestMode: 'passthrough', reasoning: { effort: 'high', summary: 'detailed' } }
+    : {}),
 }))
+CLOUD_MODEL_CASES.push({
+  source: 'cloud',
+  protocol: 'responses',
+  optionIds: ['desktop-e2e-cloud-responses-standard'],
+  labels: ['moonshot-kimi-k3-responses'],
+  modelId: 'moonshot-kimi-k3-responses',
+  requestMode: 'standard',
+  reasoning: { summary: 'detailed' },
+})
 const MODEL_PROTOCOL_MATRIX_CASES = [
   ...LOCAL_MODEL_CASES.map(model => ({ ...model, source: 'local' })),
   ...MODEL_PROTOCOLS.map(protocol => ({
@@ -409,9 +489,9 @@ const PROVIDER_SWITCH_LUNA_MODEL_ID = 'gpt-5.6-luna'
 // the official option is served from the cloud model catalog with a canonical
 // model id that does not collide with the local Codex catalog.
 const PROVIDER_SWITCH_OFFICIAL_OPTION_ID = 'gpt-5.5'
-const PROVIDER_SWITCH_OFFICIAL_LABEL = 'GPT 5.5'
+const PROVIDER_SWITCH_OFFICIAL_LABEL = 'GPT-5.5'
 const PROVIDER_SWITCH_OFFICIAL_MODEL_ID = 'gpt-5.5'
-const PROVIDER_SWITCH_OFFICIAL_MODEL_LABEL = 'GPT 5.5'
+const PROVIDER_SWITCH_OFFICIAL_MODEL_LABEL = 'GPT-5.5'
 const PROVIDER_SWITCH_PROMPT =
   'WEWORK_DESKTOP_E2E_PROVIDER_SWITCH: fail on Luna, then retry this turn with official GPT.'
 const PROVIDER_SWITCH_FAILURE = 'WEWORK_DESKTOP_E2E_LUNA_INTENTIONAL_FAILURE'
@@ -434,6 +514,7 @@ const TELEMETRY_SAFE_PROPERTY_KEYS = new Set([
   'arch',
   'distinct_id',
   'domain',
+  'duration_ms',
   'event_schema_version',
   'feature',
   'failure_stage',
@@ -441,6 +522,7 @@ const TELEMETRY_SAFE_PROPERTY_KEYS = new Set([
   'os',
   'release_channel',
   'runtime_mode',
+  'startup_id',
   'surface',
   'telemetry_session_id',
   'token',
@@ -449,6 +531,11 @@ const TELEMETRY_FORBIDDEN_PROPERTY_PATTERN =
   /(authorization|code|content|credential|email|file|message|path|prompt|repository|response|task_id|token|url|user_id|workspace)/i
 const CLOUD_PUBLIC_MODEL_NAME = 'desktop-e2e-public-model'
 const CLOUD_PUBLIC_MODEL_LABEL = 'Desktop E2E Public Model'
+const CLOUD_PUBLIC_MODEL_OPTIONS = {
+  weworkCloudModelNamespace: 'default',
+  weworkCloudModelResourceUserId: '0',
+  weworkCloudModelUpstreamApiFormat: 'openai-responses',
+}
 const CLOUD_DEVICE_ID = 'wework-e2e-cloud-device'
 const REMOTE_DOCKER_DEVICE_ID = 'wework-e2e-remote-docker-device'
 const FRESH_CHAT_PROMPT = 'WEWORK_DESKTOP_E2E_FRESH_CHAT: confirm this is a new conversation.'
@@ -905,9 +992,8 @@ function commandOutput(command, args, options = {}) {
   })
   if (result.error) throw result.error
   if (result.status !== 0) {
-    throw new Error(
-      `${command} ${args.join(' ')} exited with ${result.status}: ${result.stderr || result.stdout}`
-    )
+    const failureOutput = [result.stderr, result.stdout].filter(Boolean).join('\n')
+    throw new Error(`${command} ${args.join(' ')} exited with ${result.status}: ${failureOutput}`)
   }
   return result.stdout.trim()
 }
@@ -935,9 +1021,10 @@ async function commandOutputAsync(command, args, options = {}) {
         resolvePromise(stdout.trim())
         return
       }
+      const failureOutput = [stderr, stdout].filter(Boolean).join('\n')
       reject(
         new Error(
-          `${command} ${args.join(' ')} exited with ${code ?? 'unknown status'}: ${stderr || stdout}`
+          `${command} ${args.join(' ')} exited with ${code ?? 'unknown status'}: ${failureOutput}`
         )
       )
     })
@@ -977,18 +1064,6 @@ async function runChecked(command, args, options = {}) {
       reject(new Error(`${command} ${args.join(' ')} exited with ${code ?? 'unknown status'}`))
     })
   })
-}
-
-async function reservePort() {
-  const server = createServer()
-  await new Promise((resolvePromise, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolvePromise)
-  })
-  const address = server.address()
-  assert.ok(address && typeof address !== 'string', 'Unable to reserve an E2E port')
-  await new Promise(resolvePromise => server.close(resolvePromise))
-  return address.port
 }
 
 class BlockingNetworkProxy {
@@ -1098,13 +1173,6 @@ async function resolveExecutable(configuredPath, fallbackCommand, description) {
   return resolved
 }
 
-async function appendProcessOutput(stream, destination) {
-  if (!stream) return
-  stream.on('data', chunk => {
-    void appendFile(destination, chunk)
-  })
-}
-
 function macosSleepAssertionIds(appProcessId) {
   if (process.platform !== 'darwin') return []
   const output = commandOutput('/usr/bin/pmset', ['-g', 'assertions'])
@@ -1204,9 +1272,9 @@ async function sendPromptUntilScenarioRequest(
   selector,
   prompt,
   scenario,
-  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+  timeoutMs = MODEL_REQUEST_TIMEOUT_MS
 ) {
-  const scenarioRequest = control.awaitScenarioRequest(scenario)
+  const scenarioRequest = control.awaitNextScenarioRequest(scenario, timeoutMs)
   await sendPrompt(control, selector, prompt)
   return withTimeout(
     scenarioRequest,
@@ -1221,15 +1289,35 @@ function modelProviderSelector(providerId) {
 
 async function visibleModelOptionId(control, targetOptionIds, providerId) {
   for (const targetOptionId of targetOptionIds) {
-    const targetSelector = `[data-testid="model-selector-submenu"] [data-testid="${targetOptionId}"]${modelProviderSelector(providerId)}`
-    await control.command('scrollIntoView', targetSelector).catch(() => undefined)
+    const targetSelectors = [
+      `[data-testid="model-selector-menu"] [data-testid="${targetOptionId}"]${modelProviderSelector(providerId)}`,
+      `[data-testid="model-selector-submenu"] [data-testid="${targetOptionId}"]${modelProviderSelector(providerId)}`,
+    ]
+    for (const targetSelector of targetSelectors) {
+      await control.command('scrollIntoView', targetSelector).catch(() => undefined)
+      const visibleCount = await control
+        .command('getElementCount', targetSelector, { visible: true })
+        .then(value => Number(value))
+        .catch(() => 0)
+      if (visibleCount > 0) {
+        return targetOptionId
+      }
+    }
+  }
+  return null
+}
+
+async function visibleModelOptionSelector(control, targetOptionId, providerId) {
+  const selectors = [
+    `[data-testid="model-selector-menu"] [data-testid="${targetOptionId}"]${modelProviderSelector(providerId)}`,
+    `[data-testid="model-selector-submenu"] [data-testid="${targetOptionId}"]${modelProviderSelector(providerId)}`,
+  ]
+  for (const selector of selectors) {
     const visibleCount = await control
-      .command('getElementCount', targetSelector, { visible: true })
+      .command('getElementCount', selector, { visible: true })
       .then(value => Number(value))
       .catch(() => 0)
-    if (visibleCount > 0) {
-      return targetOptionId
-    }
+    if (visibleCount > 0) return selector
   }
   return null
 }
@@ -1268,7 +1356,7 @@ function hasModelOption(menu, targetOptionIds) {
 }
 
 async function hasExpectedModelOption(control, menu, targetOptionIds, expectedProviderId) {
-  if (!expectedProviderId) return hasModelOption(menu, targetOptionIds)
+  if (!hasModelOption(menu, targetOptionIds)) return false
   return Boolean(await visibleModelOptionId(control, targetOptionIds, expectedProviderId))
 }
 
@@ -1284,10 +1372,11 @@ async function ensureModelOptionVisible(
     let menu = JSON.parse(await control.command('snapshot', 'body'))
     if (await hasExpectedModelOption(control, menu, targetOptionIds, expectedProviderId))
       return menu
-    if (menu.testIds.includes('model-control-menu-model')) {
+    if (menu.testIds.includes('model-advanced-toggle')) {
       await control
-        .command('hover', '[data-testid="model-control-menu-model"]', {
+        .command('clickWhenEnabled', '[data-testid="model-advanced-toggle"]', {
           timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          visible: true,
         })
         .catch(() => undefined)
     } else {
@@ -1387,10 +1476,10 @@ async function selectE2EModel(
   control,
   modelIds = DEFAULT_MODEL_ID,
   modelLabels = DEFAULT_MODEL_LABEL,
-  composerSelector = ''
+  composerSelector = '',
+  expectedProviderId = expectedModelProviderId(modelIds)
 ) {
   const labels = Array.isArray(modelLabels) ? modelLabels : [modelLabels]
-  const expectedProviderId = expectedModelProviderId(modelIds)
   const modelSelectorButton = `${composerSelector} [data-testid="model-selector-button"]`.trim()
   await control.command('waitFor', modelSelectorButton, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -1425,7 +1514,12 @@ async function selectE2EModel(
     targetOptionId = await visibleModelOptionId(control, targetOptionIds, expectedProviderId)
   }
   assert.ok(targetOptionId, `No visible model option matched ${modelOptionIdCandidates(modelIds)}`)
-  const targetSelector = `[data-testid="model-selector-submenu"] [data-testid="${targetOptionId}"]${modelProviderSelector(expectedProviderId)}`
+  const targetSelector = await visibleModelOptionSelector(
+    control,
+    targetOptionId,
+    expectedProviderId
+  )
+  assert.ok(targetSelector, `No visible selector matched ${targetOptionId}`)
   await control.command('waitFor', targetSelector, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -1439,6 +1533,14 @@ async function selectE2EModel(
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       }
     )
+  } else if (selectionSnapshot.testIds.includes('model-selector-menu')) {
+    await waitForE2EModelOptionSelected(control, targetSelector)
+    await control.command('press', 'body', { key: 'Escape' })
+    await waitForSnapshot(
+      control,
+      snapshot => !snapshot.testIds.includes('model-selector-menu'),
+      'The model selector menu did not close after selecting the E2E model'
+    )
   }
   await waitForE2EModelLabel(control, labels, modelSelectorButton)
   if (expectedProviderId) {
@@ -1450,12 +1552,21 @@ async function selectE2EModel(
       'The model selector did not retain the expected provider'
     )
   }
-  await control.command('press', 'body', { key: 'Escape' })
-  await waitForSnapshot(
-    control,
-    snapshot => !snapshot.testIds.includes('model-selector-menu'),
-    'The model selector menu did not close after selecting the E2E model'
-  )
+}
+
+async function waitForE2EModelOptionSelected(control, targetSelector) {
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < DEFAULT_STEP_TIMEOUT_MS) {
+    if (
+      (await control.command('getAttribute', targetSelector, {
+        value: 'aria-checked',
+      })) === 'true'
+    ) {
+      return
+    }
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
+  }
+  throw new Error(`The model option did not become selected: ${targetSelector}`)
 }
 
 async function waitForE2EModelLabel(
@@ -1510,12 +1621,15 @@ export {
   DEFAULT_STEP_TIMEOUT_MS,
   DESKTOP_MODEL_SERVER_PORT,
   DESKTOP_CONTROL_SERVER_PORT,
+  MODEL_REQUEST_TIMEOUT_MS,
   MODEL_PROTOCOL_MATRIX_TIMEOUT_MS,
   COMPOSER_READY_STABILITY_MS,
   DESKTOP_CONTROL_DELIVERY_TIMEOUT_MS,
   DESKTOP_CONTROL_RESULT_GRACE_MS,
   QUEUE_MANAGEMENT_REQUEST_TIMEOUT_MS,
   readPositiveTimeout,
+  readPositiveInteger,
+  readNonNegativeNumber,
   readOptionalPort,
   TASK_PROMPT,
   COMPLETION_TEXT,
@@ -1526,9 +1640,24 @@ export {
   FORK_FOLLOW_UP_PROMPT,
   FORK_FOLLOW_UP_COMPLETION_TEXT,
   FORK_ENCRYPTED_CONTENT,
+  FORK_PROVIDER_SOURCE_PROMPT,
+  FORK_PROVIDER_SOURCE_COMPLETION_TEXT,
+  FORK_PROVIDER_FOLLOW_UP_PROMPT,
+  FORK_PROVIDER_FOLLOW_UP_COMPLETION_TEXT,
   REQUEST_USER_INPUT_PROMPT,
   REQUEST_USER_INPUT_QUESTION,
   REQUEST_USER_INPUT_COMPLETION_TEXT,
+  REQUEST_USER_INPUT_ASYNC_PROMPT,
+  REQUEST_USER_INPUT_ASYNC_QUESTION,
+  REQUEST_USER_INPUT_ASYNC_ANSWER,
+  REQUEST_USER_INPUT_ASYNC_CALL_ID,
+  REQUEST_USER_INPUT_ASYNC_WAITING_TEXT,
+  REQUEST_USER_INPUT_ASYNC_COMPLETION_TEXT,
+  REQUEST_USER_INPUT_ASYNC_BUSY_PROMPT,
+  REQUEST_USER_INPUT_ASYNC_BUSY_QUESTION,
+  REQUEST_USER_INPUT_ASYNC_BUSY_ANSWER,
+  REQUEST_USER_INPUT_ASYNC_BUSY_CALL_ID,
+  REQUEST_USER_INPUT_ASYNC_BUSY_COMPLETION_TEXT,
   MCP_ELICITATION_PROMPT,
   MCP_ELICITATION_COMPLETION_TEXT,
   MCP_ELICITATION_ACCEPTED_MARKER,
@@ -1575,17 +1704,22 @@ export {
   WINDOW_LIFECYCLE_SCROLL_MARKER,
   GOAL_IDLE_PROMPT,
   GOAL_IDLE_INITIAL_TEXT,
+  GOAL_IDLE_CONTINUATION_TEXT,
   GOAL_IDLE_COMPLETION_TEXT,
   GOAL_IDLE_FOLLOW_UP_PROMPT,
   GOAL_IDLE_FOLLOW_UP_TEXT,
+  GOAL_SNAPSHOT_RECONCILIATION_PROMPT,
+  GOAL_SNAPSHOT_RECONCILIATION_TEXT,
   GOAL_BUSY_PLAN_PROMPT,
   GOAL_BUSY_PLAN_TEXT,
   GOAL_BUSY_OBJECTIVE,
   GOAL_BUSY_COMPLETION_TEXT,
   GOAL_RESTART_PROMPT,
   GOAL_RESTART_INITIAL_TEXT,
-  GOAL_RESTART_RESUME_PROMPT,
   GOAL_RESTART_COMPLETION_TEXT,
+  GOAL_RESTART_BLOCKER_PROMPT,
+  GOAL_RESTART_BLOCKER_INITIAL_TEXT,
+  GOAL_RESTART_BLOCKER_COMPLETION_TEXT,
   SUPERVISOR_PROMPT,
   SUPERVISOR_COMPLETION_TEXT,
   SUPERVISOR_PRINCIPLES,
@@ -1594,6 +1728,8 @@ export {
   WINDOW_LIFECYCLE_COMPLETION_RESPONSE,
   CHECKPOINT_TASK_PROMPT,
   CHECKPOINT_TASK_COMPLETION_TEXT,
+  LATE_BOUND_PROJECT_SPACE_PROMPT,
+  LATE_BOUND_PROJECT_SPACE_COMPLETION_TEXT,
   MESSAGE_EDIT_ORIGINAL_PROMPT,
   MESSAGE_EDIT_ORIGINAL_COMPLETION_TEXT,
   MESSAGE_EDIT_UPDATED_PROMPT,
@@ -1622,10 +1758,17 @@ export {
   RETRY_COMPLETION_TEXT,
   RATE_LIMIT_PROMPT,
   RATE_LIMIT_COMPLETION_TEXT,
+  MODEL_SERVICE_CONNECTION_PROMPT,
+  MODEL_SERVICE_CONNECTION_ENDPOINT,
+  MODEL_SERVICE_CONNECTION_ERROR,
   ANTHROPIC_EMPTY_PROMPT,
   ANTHROPIC_EMPTY_COMPLETION_TEXT,
   RECONNECT_PROMPT,
   RECONNECT_COMPLETION_TEXT,
+  MODEL_PROXY_RESTART_INITIAL_PROMPT,
+  MODEL_PROXY_RESTART_INITIAL_COMPLETION_TEXT,
+  MODEL_PROXY_RESTART_FOLLOW_UP_PROMPT,
+  MODEL_PROXY_RESTART_FOLLOW_UP_COMPLETION_TEXT,
   MEMORY_PROMPT,
   MEMORY_COMPLETION_TEXT,
   CONCURRENT_MEMORY_TASK_COUNT,
@@ -1636,6 +1779,7 @@ export {
   MEMORY_MAX_PEAK_GROWTH_KIB,
   MEMORY_MAX_SETTLED_GROWTH_KIB,
   MEMORY_MAX_SETTLED_DOM_NODE_GROWTH,
+  MEMORY_MAX_JS_HEAP_BYTES,
   MEMORY_MIN_BASELINE_SAMPLES,
   MEMORY_MAX_BASELINE_SAMPLES,
   MEMORY_MIN_SETTLED_SAMPLES,
@@ -1706,6 +1850,7 @@ export {
   TELEMETRY_FORBIDDEN_PROPERTY_PATTERN,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_LABEL,
+  CLOUD_PUBLIC_MODEL_OPTIONS,
   CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
   FRESH_CHAT_PROMPT,

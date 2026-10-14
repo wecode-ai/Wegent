@@ -53,11 +53,7 @@ def build_projection_side_effects(
         return attachment.id
 
     def delete_attachment(attachment_id: int) -> None:
-        context_service.delete_context(
-            db=db,
-            context_id=attachment_id,
-            user_id=user.id,
-        )
+        context_service.delete_unlinked_context_by_id(db, attachment_id)
 
     def delete_rag_document(document_id: int) -> None:
         _delete_document_index(
@@ -87,7 +83,7 @@ def _delete_document_index(
     id that no longer resolves.
     """
     from app.services.knowledge.index_runtime import get_kb_index_info_by_record
-    from app.services.rag.gateway_factory import get_delete_gateway
+    from app.services.rag.gateway_factory import get_rag_gateway
     from app.services.rag.runtime_resolver import RagRuntimeResolver
 
     spec = (knowledge_base.json or {}).get("spec", {})
@@ -106,7 +102,7 @@ def _delete_document_index(
         document_ref=str(document_id),
         index_owner_user_id=index_info.index_owner_user_id,
     )
-    result = _run(get_delete_gateway().delete_document_index(delete_spec, db=db))
+    result = _run(get_rag_gateway().delete_document_index(delete_spec, db=db))
     status = (result or {}).get("status")
     if status not in {"success", "deleted"}:
         raise RuntimeError(f"index deletion returned status '{status}'")

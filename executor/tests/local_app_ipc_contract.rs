@@ -16,6 +16,7 @@ use wegent_executor::local::{
     app_ipc::{app_ipc_stdio_ready_log_line, AppIpcError, AppIpcServer, RuntimeWorkHandler},
     command::{CommandRequest, CommandResult, DeviceCommandHandler},
 };
+use wegent_executor::task_runtime::LocalTaskStore;
 
 const LOCAL_GIT_ENV_VARS: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -36,16 +37,25 @@ const LOCAL_GIT_ENV_VARS: &[&str] = &[
 ];
 
 struct EnvLockGuard {
+    _codex_home: EnvGuard,
+    _codex_home_directory: tempfile::TempDir,
     _guard: MutexGuard<'static, ()>,
 }
 
 async fn env_lock() -> EnvLockGuard {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let guard = LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .expect("environment lock should be available");
+    // Project listing imports the native Codex catalog independently of the
+    // executor home. Keep personal projects out of every IPC fixture.
+    let codex_home_directory = tempfile::tempdir().unwrap();
+    let codex_home = EnvGuard::set("CODEX_HOME", codex_home_directory.path().to_str().unwrap());
     EnvLockGuard {
-        _guard: LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("environment lock should be available"),
+        _codex_home: codex_home,
+        _codex_home_directory: codex_home_directory,
+        _guard: guard,
     }
 }
 
@@ -314,7 +324,7 @@ async fn app_ipc_lists_store_reads_manifest_and_saves_plugin_example() {
     )
     .unwrap();
     fs::write(
-        capabilities.join("manifest.json"),
+        capabilities.join("manifest-v2.json"),
         r#"{"plugins":{"example@wegent":{"name":"example","marketplace":"wegent","store_path":"store/plugins/example@wegent"}}}"#,
     )
     .unwrap();
@@ -739,13 +749,20 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
                 "todo": {
                     "title": "Parent",
                     "status": "inbox",
-                    "priority": "high"
+                    "priority": "high",
+                    "start_at": "2026-10-10T01:00:00Z",
+                    "due_at": "2026-10-12T09:00:00Z"
                 }
             }),
         )
         .await
         .unwrap();
     let parent_id = parent["id"].as_str().unwrap();
+    assert_eq!(
+        parent["metadata"]["start_at"],
+        json!("2026-10-10T01:00:00Z")
+    );
+    assert_eq!(parent["metadata"]["due_at"], json!("2026-10-12T09:00:00Z"));
 
     let child = server
         .dispatch(
@@ -795,6 +812,27 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
     assert_eq!(updated["status"], "completed");
     assert!(updated["completed_at"].is_string());
 
+    let rescheduled = server
+        .dispatch(
+            "todos.update",
+            json!({
+                "project_id": project_id,
+                "task_id": parent_id,
+                "todo": {
+                    "version": updated["version"],
+                    "start_at": null,
+                    "due_at": "2026-10-15T09:00:00Z"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(rescheduled["metadata"]["start_at"].is_null());
+    assert_eq!(
+        rescheduled["metadata"]["due_at"],
+        json!("2026-10-15T09:00:00Z")
+    );
+
     let conflict = server
         .dispatch(
             "todos.update",
@@ -811,6 +849,31 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
         .unwrap_err();
     assert_eq!(conflict.code, "version_conflict");
 
+    let incomplete_archive = server
+        .dispatch(
+            "todos.archive",
+            json!({"project_id": project_id, "task_id": parent_id}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(incomplete_archive.code, "bad_request");
+
+    let completed_child = server
+        .dispatch(
+            "todos.update",
+            json!({
+                "project_id": project_id,
+                "task_id": child["id"],
+                "todo": {
+                    "version": child["version"],
+                    "status": "completed"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(completed_child["status"], "completed");
+
     server
         .dispatch(
             "todos.archive",
@@ -823,6 +886,39 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
         .await
         .unwrap();
     assert!(todos.as_array().unwrap().is_empty());
+
+    let archived = server
+        .dispatch(
+            "todos.archived.list",
+            json!({"project_id": project_id, "limit": 20}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(archived["items"].as_array().unwrap().len(), 1);
+    assert_eq!(archived["items"][0]["id"], parent["id"]);
+    assert!(archived["items"][0]["archived_at"].is_string());
+
+    let restored = server
+        .dispatch(
+            "todos.restore",
+            json!({"project_id": project_id, "task_id": parent_id}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restored.as_array().unwrap().len(), 2);
+    let todos = server
+        .dispatch("todos.list", json!({"project_id": project_id}))
+        .await
+        .unwrap();
+    assert_eq!(todos.as_array().unwrap().len(), 2);
+
+    server
+        .dispatch(
+            "todos.archive",
+            json!({"project_id": project_id, "task_id": parent_id}),
+        )
+        .await
+        .unwrap();
 
     let projects = server.dispatch("projects.list", json!({})).await.unwrap();
     let current_project = projects
@@ -843,64 +939,6 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
     assert_eq!(projects[0]["id"], "default-work-items");
     assert_eq!(projects[0]["name"], "我的任务");
     assert!(executor_home.path().join("data/tasks.sqlite").is_file());
-}
-
-#[tokio::test]
-async fn app_ipc_reconciles_runtime_status_at_task_service_boundaries() {
-    let _lock = env_lock().await;
-    let executor_home = tempfile::tempdir().unwrap();
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &executor_home.path().display().to_string(),
-    );
-    let reconciliations = Arc::new(Mutex::new(0));
-    let server = AppIpcServer::new().with_runtime_work_handler(ProjectionRuntimeHandler {
-        reconciliations: Arc::clone(&reconciliations),
-    });
-    let project = server
-        .dispatch(
-            "projects.create",
-            json!({
-                "name": "Bound Runtime",
-                "project_key": "BOUND",
-                "task_provider": "local"
-            }),
-        )
-        .await
-        .unwrap();
-    let task = server
-        .dispatch(
-            "todos.create",
-            json!({
-                "project_id": project["id"],
-                "todo": {"title": "Track running task"}
-            }),
-        )
-        .await
-        .unwrap();
-
-    server
-        .dispatch(
-            "todos.bind",
-            json!({
-                "project_id": project["id"],
-                "item_id": task["id"],
-                "task": {
-                    "device_id": "local-device",
-                    "task_id": "runtime-running-1",
-                    "task_title": "Track running task"
-                }
-            }),
-        )
-        .await
-        .unwrap();
-
-    server
-        .dispatch("todos.list", json!({"project_id": project["id"]}))
-        .await
-        .unwrap();
-
-    assert_eq!(*reconciliations.lock().unwrap(), 2);
 }
 
 #[tokio::test]
@@ -1203,21 +1241,14 @@ async fn app_ipc_reclaims_expired_local_robot_runs() {
         .await
         .unwrap();
 
-    let claimed = server
-        .dispatch(
-            "executions.claim_next",
-            json!({
-                "claim": {
-                    "execution_device_id": "local-device",
-                    "lease_seconds": 300
-                }
-            }),
-        )
-        .await
+    let claimed = LocalTaskStore::open(executor_home.path().join("data/tasks.sqlite"))
+        .unwrap()
+        .claim_next_execution_for_runtime(Some("local-device"), "runtime-1", 300)
+        .unwrap()
         .unwrap();
-    let execution_id = claimed["id"].as_i64().unwrap();
-    assert_eq!(claimed["status"], "claimed");
-    assert_eq!(claimed["display_state"], "starting");
+    let execution_id = claimed.id;
+    assert_eq!(claimed.status, "claimed");
+    assert_eq!(claimed.display_state, "starting");
 
     // Crash the run out-of-band: expire the lease without a terminal event.
     let connection =
@@ -1323,6 +1354,21 @@ async fn app_ipc_encrypts_provider_credentials_and_masks_project_responses() {
         .get("credential")
         .is_none());
     assert!(!project.to_string().contains("github-secret"));
+
+    let schedule_error = server
+        .dispatch(
+            "todos.create",
+            json!({
+                "project_id": project["id"],
+                "todo": {
+                    "title": "Scheduled external task",
+                    "start_at": "2026-10-11T00:00:00Z"
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(schedule_error.code, "provider_unavailable");
 
     let connection =
         rusqlite::Connection::open(executor_home.path().join("data/tasks.sqlite")).unwrap();
@@ -1571,24 +1617,26 @@ async fn app_ipc_lists_and_reads_workspace_files_locally() {
 }
 
 #[tokio::test]
-async fn app_ipc_rejects_workspace_files_outside_allowed_roots() {
+async fn app_ipc_reads_workspace_files_outside_previous_allowed_roots() {
     let allowed_workspace = unique_dir("workspace-files-allowed");
     fs::create_dir_all(&allowed_workspace).unwrap();
     let allowed_workspace = fs::canonicalize(allowed_workspace).unwrap();
-    let blocked_workspace = unique_dir("workspace-files-blocked");
-    fs::create_dir_all(&blocked_workspace).unwrap();
-    let blocked_workspace = fs::canonicalize(blocked_workspace).unwrap();
+    let external_directory = unique_dir("workspace-files-external");
+    fs::create_dir_all(&external_directory).unwrap();
+    let external_directory = fs::canonicalize(external_directory).unwrap();
+    fs::write(external_directory.join("sunset.png"), b"image").unwrap();
     let server = AppIpcServer::new();
 
     let response = server
         .handle_line(
             &json!({
                 "type": "request",
-                "id": "req-blocked-tree",
+                "id": "req-external-file",
                 "method": "device.execute_command",
                 "params": {
-                    "command_key": "workspace_tree",
-                    "path": blocked_workspace.display().to_string(),
+                    "command_key": "workspace_read_file_chunk",
+                    "path": external_directory.display().to_string(),
+                    "args": ["sunset.png", "0"],
                     "env": {"WEGENT_WORKSPACE_ROOTS": allowed_workspace.display().to_string()},
                 }
             })
@@ -1598,14 +1646,14 @@ async fn app_ipc_rejects_workspace_files_outside_allowed_roots() {
         .unwrap();
 
     assert_eq!(response["ok"], true);
-    assert_eq!(response["result"]["success"], false);
+    assert_eq!(response["result"]["success"], true);
     assert_eq!(
-        response["result"]["error"],
-        json!("Workspace path is outside allowed workspace roots")
+        response["result"]["stdout"]["content_base64"],
+        json!("aW1hZ2U=")
     );
 
     let _ = fs::remove_dir_all(allowed_workspace);
-    let _ = fs::remove_dir_all(blocked_workspace);
+    let _ = fs::remove_dir_all(external_directory);
 }
 
 #[tokio::test]
@@ -2486,27 +2534,6 @@ impl RuntimeWorkHandler for RuntimeHandler {
                 })
             );
             Ok(json!({"success": true, "workspaces": []}))
-        })
-    }
-}
-
-struct ProjectionRuntimeHandler {
-    reconciliations: Arc<Mutex<usize>>,
-}
-
-impl RuntimeWorkHandler for ProjectionRuntimeHandler {
-    fn handle_runtime_rpc<'a>(
-        &'a self,
-        _data: Value,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
-        Box::pin(async { Ok(json!({})) })
-    }
-
-    fn reconcile_bound_task_statuses<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-        Box::pin(async move {
-            *self.reconciliations.lock().unwrap() += 1;
         })
     }
 }

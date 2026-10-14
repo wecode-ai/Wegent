@@ -1,5 +1,12 @@
 import { CapabilityWorkspace } from './capabilities/CapabilityWorkspace'
+import {
+  recordPluginInstallationAccepted,
+  reconcilePluginInstallation,
+} from '@/features/plugins/pluginInstallTelemetry'
+import { beginOperation, type OperationAttempt } from '@/telemetry/operationBus'
+import { usePluginRefreshReconciliation } from './hooks/usePluginRefreshReconciliation'
 import { useInstalledPluginDetail } from './hooks/useInstalledPluginDetail'
+import { useOpenAiPluginCatalog } from '@/features/plugins/useOpenAiPluginCatalog'
 import { RefreshCw, Settings2 } from 'lucide-react'
 import type { FormEvent, ReactNode } from 'react'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -8,25 +15,45 @@ import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRe
 import { ApiError } from '@/api/http'
 import { requiresInstallConnectorAuth } from '@/features/plugins/connectorAuthPolicy'
 import {
+  clearLocalCodexPluginsReadStateCache,
+  readPluginReconciliationInventory,
   createLocalCodexPluginApi,
   listPersonalMarketplacePluginsFromDisk,
   peekLocalCodexPluginsReadState,
 } from '@/api/local/codexPlugins'
 import { authorizeWegentConnector, listWegentConnectorApps } from '@/api/cloud/connectorApps'
-import { track } from '@/telemetry/client'
+import { trackPluginEvent as track } from '@/telemetry/businessEvents'
+import {
+  installedPluginTelemetryIdentity,
+  marketplacePluginTelemetryIdentity,
+  pluginTelemetryIdentityFromParts,
+} from '@/telemetry/pluginIdentity'
 import {
   isLocalBrowserConnector,
   isLocalConnector,
   localConnectorAuthHealth,
   localConnectorAuthLogout,
+  LocalConnectorAuthLogoutError,
   localQrManageActionFromHealth,
+  pluginLocalConnectorAuthTarget,
   type LocalConnectorAuthTarget,
 } from '@/api/local/localConnectorAuth'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { LocalConnectorAuthDialog } from '@/components/plugins/LocalConnectorAuthDialog'
+import { GithubCliAuthDialog } from './GithubCliAuthDialog'
+import { isGithubCliTarget } from '@/api/local/githubCli'
+import {
+  codexAppAuthorizationUrl,
+  codexAuthorizationErrorKey,
+  readCodexAuthorizationApps,
+  resolveCodexConnectorApp,
+} from '@/features/plugins/codexConnectorAuthorization'
+import type { LocalDeviceApp } from '@/types/api'
+import { openExternalUrl } from '@/lib/external-links'
 import { getErrorMessage } from '@/lib/error-message'
 import { navigateTo } from '@/lib/navigation'
 import { openCloudAuthorizationWindow } from '@/lib/cloud-authorization-window'
+import { ensureLocalExecutorStarted, getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import {
   refreshLocalExecutorCloudConnectionStatus,
   useLocalExecutorCloudConnectionStatus,
@@ -51,7 +78,15 @@ import {
   sameInstalledPlugins,
   sameMarketplaceItems,
   setPluginMarketplaceCache,
+  subscribePluginMarketplaceCache,
+  removePluginMarketplaceInstallation,
 } from '@/features/plugins/pluginMarketplaceCache'
+import {
+  updatePluginInventoryInstallation,
+  writePluginInventory,
+  pluginInventoryReadIsCurrent,
+  commitPluginInventoryInstallation,
+} from '@/features/plugins/pluginInventory'
 import { useMarketplaceFilters } from './hooks/useMarketplaceFilters'
 import { usePluginMarketplaceCatalog } from './hooks/usePluginMarketplaceCatalog'
 import {
@@ -96,12 +131,14 @@ import type {
 } from '@/types/api'
 import { connectorDisplayName } from './connectorDisplayName'
 import { holdBackInFlightMarketplaceInstalls } from './holdBackInFlightMarketplaceInstalls'
+import { hasLocalCodexMaterialization } from './installedPluginMerge'
 import { retainMarketplaceInstalledState } from './retainMarketplaceInstallHints'
 import { type InstalledPluginItem } from './PluginManagementRows'
 import { PluginCreateMenu } from './PluginCreateMenu'
 import { PluginImportDialog } from './PluginImportDialog'
 import { PluginDetailView } from './PluginDetailView'
 import { PluginOperationNotice, type PluginOperationNoticeState } from './PluginOperationNotice'
+import { pluginOperationNoticeAutoDismissDelay } from './pluginOperationNoticePolicy'
 import { PluginPublishDialog, type PluginPublishRequest } from './PluginPublishDialog'
 import { PluginPublicationProgressDrawer } from './PluginPublicationProgressDrawer'
 import { PluginShareDialog } from './PluginShareDialog'
@@ -112,7 +149,7 @@ import { useOptionalAppearance } from '@/features/appearance'
 import { resolvePluginLogo } from './plugin-assets'
 import {
   isCloudManagedInstalledPlugin,
-  linkedCloudPluginId,
+  linkedCloudInstalledPluginId,
   mergeInstalledPlugins,
   resolveProgressiveLocalInstalledRaw,
   storeDirMatchesPluginKey,
@@ -142,7 +179,11 @@ import {
   resolveContinueEditingPluginKey,
 } from './pluginOwnerLocalPackage'
 import { withPublishedPluginCloudLink } from './publishedPluginIdentity'
-import { marketplaceItemMarketplaceId, marketplacePluginDistribution } from './pluginDistribution'
+import {
+  installedPluginMarketplaceId,
+  marketplaceItemMarketplaceId,
+  marketplacePluginDistribution,
+} from './pluginDistribution'
 import { pluginDetailReadyToTry } from './pluginDetailReadyToTry'
 
 import {
@@ -152,7 +193,6 @@ import {
   createDefaultPluginApi,
   currentDeviceInstallation,
   findInstalledPluginForMarketplaceItem,
-  hasOpenAiOfficialCatalog,
   isCodexCatalogItem,
   isMarketplaceSourceValid,
   isUserAddedMarketplace,
@@ -161,7 +201,7 @@ import {
   localMarketplaceKey,
   marketplaceComponentCount,
   marketplacePluginDetailSelectionKey,
-  mergeWarmInstalledPlugins,
+  marketplacePluginDetailSource,
   mergeWarmMarketplaceItems,
   mergeWarmMarketplaceOptions,
   nonCodexCatalogItems,
@@ -170,6 +210,7 @@ import {
   preferNonEmptyCatalogRows,
   rememberMarketplaceKey,
   rememberedMarketplaceKey,
+  resolveMarketplaceUninstallId,
   requiredConnectionNames,
   toInstalledPluginItem,
   toMarketplaceInstalledPluginItem,
@@ -324,6 +365,15 @@ function PluginMarketplaceWorkspace({
     pluginId: string | number
     message: string
   } | null>(null)
+  const [marketplaceDetailLoadError, setMarketplaceDetailLoadError] = useState<string | null>(null)
+  const [marketplaceDetailRevision, setMarketplaceDetailRevision] = useState(0)
+  const connectorActionInFlight = useRef(false)
+  const [connectorActionSlug, setConnectorActionSlug] = useState<string | null>(null)
+  const [pendingCodexAuthorization, setPendingCodexAuthorization] = useState<{
+    app: LocalDeviceApp
+    error?: string
+  } | null>(null)
+  const [checkingCodexAuthorization, setCheckingCodexAuthorization] = useState(false)
   const [selectedRequiredConnectionNames, setSelectedRequiredConnectionNames] = useState<
     string[] | null
   >(null)
@@ -360,9 +410,8 @@ function PluginMarketplaceWorkspace({
   // catalogs. Always read both so a cloud-only snapshot cannot hide OpenAI/local
   // rows until the slow plugin/list request finishes.
   const initialDurablePeek = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })
-  const initialInstalledPlugins = mergeWarmInstalledPlugins(
-    initialMarketplaceCache,
-    initialDurablePeek
+  const initialInstalledPlugins = (initialMarketplaceCache?.installedPlugins ?? []).map(
+    toInstalledPluginItem
   )
   const initialMarketplaceItems = mergeWarmMarketplaceItems(
     initialMarketplaceCache,
@@ -384,9 +433,14 @@ function PluginMarketplaceWorkspace({
   // Durable peek / warm cache already paints the catalog — do not start in a
   // "refreshing" skeleton state just because Codex plugin/list will revalidate.
   const [isMarketplaceRefreshing, setIsMarketplaceRefreshing] = useState(false)
-  const [isOpenAiOfficialCatalogLoading, setIsOpenAiOfficialCatalogLoading] = useState(
-    () => !hasOpenAiOfficialCatalog(initialMarketplaceItems)
-  )
+  const manualReconciliationTickRef = useRef<{
+    tick: number
+    accountKey: string
+    deviceId: string
+  } | null>(null)
+  const [reconciliationScope, setReconciliationScope] = useState({ accountKey: '', deviceId: '' })
+  const [reconciliationRequest, setReconciliationRequest] = useState(0)
+  const [reconciliationRevision, setReconciliationRevision] = useState(0)
   const [marketplaces, setMarketplaces] = useState<MarketplaceOption[]>(() => {
     return mergeWarmMarketplaceOptions(
       initialMarketplaceCache,
@@ -398,6 +452,7 @@ function PluginMarketplaceWorkspace({
   const [selectedMarketplaceKey, setSelectedMarketplaceKey] = useState(
     () => initialMarketplaceCache?.selectedMarketplaceKey || rememberedMarketplaceKey()
   )
+  const authoritativeInventoryRefreshRef = useRef(false)
   // Always open the marketplace on the "全部" distribution tab; do not restore a
   // previously selected local marketplace filter when navigating back from another route.
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginItem[]>(() => {
@@ -465,6 +520,15 @@ function PluginMarketplaceWorkspace({
       findMarketplaceItemForPluginReference(initialMarketplaceItemsWithInstalls, pluginReference)
         ?.id ?? null
   )
+  const activeConnectorDetailRef = useRef<string | number | null>(null)
+  const connectorAuthRevisionRef = useRef(0)
+  activeConnectorDetailRef.current = selectedMarketplacePluginId ?? selectedPluginId
+  useEffect(
+    () => () => {
+      activeConnectorDetailRef.current = null
+    },
+    []
+  )
   const [deviceAutoSyncSettled, setDeviceAutoSyncSettled] = useState(() =>
     hasSettledPluginDeviceAutoSync(currentDeviceId)
   )
@@ -476,6 +540,20 @@ function PluginMarketplaceWorkspace({
   const marketplaceStateCacheKeyRef = useRef(marketplaceCacheKeyValue)
   const installedPluginsRef = useRef(installedPlugins)
   installedPluginsRef.current = installedPlugins
+  useEffect(
+    () =>
+      subscribePluginMarketplaceCache(snapshot => {
+        if (!snapshot || snapshot.cacheKey !== marketplaceCacheKeyValue) return
+        const next = snapshot.installedPlugins.map(toInstalledPluginItem)
+        const items = snapshot.marketplaceItems
+        installedPluginsRef.current = next
+        setInstalledPlugins(previous => (sameInstalledPlugins(previous, next) ? previous : next))
+        setPluginMarketplaceState(previous =>
+          sameMarketplaceItems(previous.items, items) ? previous : { ...previous, items }
+        )
+      }),
+    [marketplaceCacheKeyValue]
+  )
   const marketplacesRef = useRef(marketplaces)
   marketplacesRef.current = marketplaces
   const pluginMarketplaceStateRef = useRef(pluginMarketplaceState)
@@ -485,8 +563,7 @@ function PluginMarketplaceWorkspace({
   const currentDeviceIdRef = useRef(currentDeviceId)
   currentDeviceIdRef.current = currentDeviceId
   const deferredCodexCatalogRequestRef = useRef('')
-  const reconcileGithubCatalogRef = useRef(false)
-  const skipGithubCatalogReconcileRef = useRef(false)
+  const skipLocalCatalogReconcileRef = useRef(false)
   useEffect(() => {
     setDeviceAutoSyncSettled(hasSettledPluginDeviceAutoSync(currentDeviceId))
   }, [currentDeviceId])
@@ -496,7 +573,7 @@ function PluginMarketplaceWorkspace({
   useEffect(() => {
     const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
     const durablePeek = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })
-    const nextInstalled = mergeWarmInstalledPlugins(cached, durablePeek)
+    const nextInstalled = (cached?.installedPlugins ?? []).map(toInstalledPluginItem)
     const warmItems = mergeWarmMarketplaceItems(cached, durablePeek)
     const items = mergeMarketplaceCatalog(
       warmItems.filter(item => !isCodexCatalogItem(item)),
@@ -528,10 +605,8 @@ function PluginMarketplaceWorkspace({
     setLocalInstalledStateReadyKey(null)
     setPersonalDiskSettledKey(null)
     deferredCodexCatalogRequestRef.current = ''
-    reconcileGithubCatalogRef.current = false
     setCurrentDeviceId(cached?.deviceId || durablePeek?.deviceId || '')
     setIsMarketplaceRefreshing(false)
-    setIsOpenAiOfficialCatalogLoading(!hasOpenAiOfficialCatalog(items))
     setPluginMarketplaceState(nextMarketplaceState)
     setSelectedPluginId(null)
     setSelectedMarketplacePluginId(
@@ -545,15 +620,18 @@ function PluginMarketplaceWorkspace({
     initialMarketplaceLoadKeyRef.current = null
   }, [cloudMarketplaceAvailable, marketplaceCacheKeyValue, t])
   const lastMarketplaceRefreshTickRef = useRef(0)
+  const deviceSyncLifetimeRef = useRef<symbol | null>(null)
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    deviceSyncLifetimeRef.current = Symbol('plugin-device-sync-lifetime')
+    return () => {
+      deviceSyncLifetimeRef.current = null
       if (deviceStatusReportRetryTimerRef.current !== null) {
         window.clearTimeout(deviceStatusReportRetryTimerRef.current)
+        deviceStatusReportRetryTimerRef.current = null
       }
-    },
-    []
-  )
+    }
+  }, [])
   usePluginMarketplaceCatalog({
     installedPlugins,
     setPluginMarketplaceState,
@@ -578,7 +656,6 @@ function PluginMarketplaceWorkspace({
     items: pluginMarketplaceState.items,
     installedPlugins,
     marketplaces,
-    isOpenAiOfficialCatalogLoading,
     hasMarketplace,
     t,
   })
@@ -597,7 +674,6 @@ function PluginMarketplaceWorkspace({
     visibleSearchResultLimit,
     visibleMarketplaceItems,
     marketplaceCategorySections,
-    isOpenAiOfficialViewLoading,
     browsingCategorySection,
     installedStripPlugins,
     hiddenInstalledPlugins,
@@ -606,6 +682,17 @@ function PluginMarketplaceWorkspace({
     selectLocalMarketplaceTab,
     clearMarketplaceFilters,
   } = filters
+  const openAiCatalog = useOpenAiPluginCatalog({
+    cacheKey: marketplaceCacheKeyValue,
+    enabled: selectedDistributionTab === 'official' && !marketplaceSourceFilterKey,
+    readCatalog: localPluginApi.readRemoteCatalog,
+  })
+  const isOpenAiOfficialViewLoading =
+    selectedDistributionTab === 'official' &&
+    !marketplaceSourceFilterKey &&
+    !normalizedQuery &&
+    visibleMarketplaceItems.length === 0 &&
+    openAiCatalog.loading
   const isMarketplaceSearchUpdating = Boolean(normalizedQuery) && isMarketplaceRefreshing
 
   const marketplaceRowLabels = useMemo<PluginMarketplaceRowLabels>(
@@ -676,7 +763,6 @@ function PluginMarketplaceWorkspace({
           previousCloudItems.some(marketplaceItemNeedsDeviceSync)
         ) {
           if (localState.deviceId) setCurrentDeviceId(localState.deviceId)
-          setIsOpenAiOfficialCatalogLoading(false)
           setIsMarketplaceRefreshing(false)
           return
         }
@@ -776,7 +862,7 @@ function PluginMarketplaceWorkspace({
               {
                 ...cachedSnapshot,
                 marketplaceItems: items,
-                installedPlugins: nextInstalled,
+                installedPlugins: nextInstalled.map(plugin => plugin.raw),
                 marketplaces: toMarketplaceOptions(
                   localState.marketplaces,
                   cloudMarketplaceAvailable,
@@ -788,9 +874,12 @@ function PluginMarketplaceWorkspace({
               { persistImmediately: true }
             )
           }
-          return { items, isLoading: false, error: null }
+          return {
+            items: getPluginMarketplaceCache(marketplaceCacheKeyValue)?.marketplaceItems ?? items,
+            isLoading: false,
+            error: null,
+          }
         })
-        setIsOpenAiOfficialCatalogLoading(false)
         setIsMarketplaceRefreshing(false)
       })
     },
@@ -993,8 +1082,15 @@ function PluginMarketplaceWorkspace({
     setPluginPublishError(null)
     setPluginPublishShareRecovery(false)
     setIsUploadingPlugin(true)
+    const ownedListing = findOwnedMarketplacePlugin(plugin)
+    let attempt = beginOperation(
+      request.intent === 'restricted' &&
+        ownedListing?.accessRole === 'owner' &&
+        ownedListing.visibility === 'personal'
+        ? 'plugin.share'
+        : 'plugin.publish_request'
+    )
     try {
-      const ownedListing = findOwnedMarketplacePlugin(plugin)
       if (
         request.intent === 'restricted' &&
         ownedListing?.accessRole === 'owner' &&
@@ -1005,6 +1101,7 @@ function PluginMarketplaceWorkspace({
           targets: request.targets,
           allowCopy: request.targets.length > 0 && request.allowCopy,
         })
+        attempt.succeed()
         setPluginMarketplaceState(previous => ({
           ...previous,
           items: previous.items.map(item =>
@@ -1061,6 +1158,10 @@ function PluginMarketplaceWorkspace({
           testNotes: request.testNotes,
           riskDeclaration: { ...request.riskDeclaration },
         }
+        if (existingPublication?.actionEligibility.canCreateRevision) {
+          attempt.cancel()
+          attempt = beginOperation('plugin.publish_revision')
+        }
         const publication = existingPublication?.actionEligibility.canCreateRevision
           ? await pluginApi.publishPublicationRevision(
               existingPublication.id,
@@ -1079,6 +1180,7 @@ function PluginMarketplaceWorkspace({
               },
               request.operationAttemptId
             )
+        attempt.succeed()
         setPublicationRequests(previous => mergePublicationRequests(previous, [publication]))
         setMarketplaceRefreshTick(previous => previous + 1)
         setPluginPublishTarget(null)
@@ -1104,6 +1206,10 @@ function PluginMarketplaceWorkspace({
         targets: request.targets,
         allowCopy: request.allowCopy,
       })
+      attempt.succeed()
+      if (completed.submission.status === 'approved') beginOperation('plugin.publish').succeed()
+      else if (completed.submission.status === 'rejected')
+        beginOperation('plugin.publish').fail('confirm')
       await integratePersonalPublication(plugin, completed)
       setPluginPublishTarget(null)
       setPluginPublishAccess(null)
@@ -1132,6 +1238,7 @@ function PluginMarketplaceWorkspace({
         })
       }
     } catch (error) {
+      attempt.fail('request')
       const message = getErrorMessage(error, 'Failed to publish local plugin')
       const versionExists = /version already exists/i.test(message)
       const ownedListing = findOwnedMarketplacePlugin(plugin)
@@ -1201,11 +1308,13 @@ function PluginMarketplaceWorkspace({
     if (!pluginShareState) return
     setPluginShareSaving(true)
     setPluginShareError(null)
+    const attempt = beginOperation('plugin.share')
     try {
       const access = await pluginApi.updateMarketplacePluginAccess(
         pluginShareState.plugin.id,
         request
       )
+      attempt.succeed()
       setPluginMarketplaceState(previous => ({
         ...previous,
         items: previous.items.map(item =>
@@ -1224,6 +1333,7 @@ function PluginMarketplaceWorkspace({
       }))
       setPluginShareState(null)
     } catch (error) {
+      attempt.fail('request')
       setPluginShareError(error instanceof Error ? error.message : 'Failed to save plugin access')
     } finally {
       setPluginShareSaving(false)
@@ -1233,18 +1343,22 @@ function PluginMarketplaceWorkspace({
   const copyMarketplacePlugin = async (plugin: PluginMarketplaceItem) => {
     setPluginSharePreparing(true)
     setPluginMarketplaceState(previous => ({ ...previous, error: null }))
+    const attempt = beginOperation('plugin.copy')
     try {
       const descriptor = await pluginApi.copyMarketplacePlugin(plugin.id)
       const installed = await localPluginApi.importMarketplaceCopy(descriptor)
+      attempt.succeed()
       const installedItem = toInstalledPluginItem(installed)
-      setInstalledPlugins(previous => [
-        installedItem,
-        ...previous.filter(item => String(item.id) !== String(installedItem.id)),
-      ])
+      commitPluginInventoryInstallation(
+        marketplaceCacheKeyValue,
+        currentDeviceIdRef.current,
+        installed
+      )
       notifyLocalPluginSkillsChanged()
       setSelectedMarketplacePluginId(null)
       setSelectedPluginId(installedItem.id)
     } catch (error) {
+      attempt.fail('request')
       setPluginMarketplaceState(previous => ({
         ...previous,
         error: error instanceof Error ? error.message : 'Failed to copy plugin',
@@ -1299,12 +1413,14 @@ function PluginMarketplaceWorkspace({
           )
     updateApi
       .then(updated => {
-        const nextItem = toInstalledPluginItem(updated)
-        setInstalledPlugins(previous => previous.map(item => (item.id === id ? nextItem : item)))
+        updatePluginInventoryInstallation(marketplaceCacheKeyValue, id, updated, {
+          componentStates: { [componentKey]: enabled },
+        })
         track('plugin_enabled_changed', {
           enabled,
           scope: 'component',
-          source: 'local',
+          source: isCloudManagedInstalledPlugin(plugin.raw) ? 'cloud' : 'local',
+          ...installedPluginTelemetryIdentity(plugin.raw),
         })
       })
       .catch(() => {
@@ -1313,8 +1429,13 @@ function PluginMarketplaceWorkspace({
       })
   }
 
+  useEffect(() => {
+    for (const plugin of installedPlugins) reconcilePluginInstallation(plugin.raw, currentDeviceId)
+  }, [installedPlugins, currentDeviceId])
+
   const changePluginAutoUpdatePolicy = (plugin: InstalledPluginItem, enabled: boolean) => {
     if (!isCloudManagedInstalledPlugin(plugin.raw)) return
+    const attempt = beginOperation('plugin.update_policy')
     const updatePolicy = enabled ? 'auto' : 'manual'
     const pluginId = plugin.id
     setUpdatingPluginPolicyIds(previous => new Set(previous).add(pluginId))
@@ -1336,12 +1457,13 @@ function PluginMarketplaceWorkspace({
     pluginApi
       .updateInstalledPlugin(pluginId, { updatePolicy }, currentDeviceId)
       .then(updated => {
-        const nextItem = toInstalledPluginItem(updated)
-        setInstalledPlugins(previous =>
-          previous.map(item => (String(item.id) === String(pluginId) ? nextItem : item))
-        )
+        updatePluginInventoryInstallation(marketplaceCacheKeyValue, pluginId, updated, {
+          updatePolicy,
+        })
+        attempt.succeed()
       })
       .catch(error => {
+        attempt.fail('request')
         const errorMessage = getErrorMessage(error, 'Unknown error')
         setInstalledPlugins(previous =>
           previous.map(item => (String(item.id) === String(pluginId) ? plugin : item))
@@ -1364,59 +1486,43 @@ function PluginMarketplaceWorkspace({
   }
 
   const uninstallInstalledPlugin = (id: string | number, pluginName: string) => {
-    const plugin = installedPlugins.find(item => String(item.id) === String(id))
-    const clearMarketplaceInstall = (
-      previous: typeof pluginMarketplaceState
-    ): typeof pluginMarketplaceState => ({
-      ...previous,
-      error: null,
-      items: previous.items.map(item => {
-        const sameInstallId =
-          String(item.installedPluginId ?? '') === String(id) ||
-          String(item.id) === String(id) ||
-          String(item.remotePluginId ?? '') === String(id)
-        const samePluginName =
-          item.installed &&
-          (item.name === pluginName ||
-            item.displayName === pluginName ||
-            item.name.toLowerCase() === String(pluginName).trim().toLowerCase())
-        if (!sameInstallId && !samePluginName) return item
-        return {
-          ...item,
-          installed: false,
-          installedLocally: false,
-          installedPluginId: null,
-          enabled: false,
-          updateAvailable: false,
-          currentDeviceInstallation: null,
-        }
-      }),
-    })
+    if (isReconcilingPlugins) {
+      setPluginOperationNotice({
+        id: 'plugin-reconciliation-busy',
+        kind: 'error',
+        message: t('workbench.plugins_reconciliation_busy', '正在检查安装状态，请完成后再操作'),
+      })
+      return
+    }
+    const plugin = installedPlugins.find(
+      item =>
+        String(item.id) === String(id) ||
+        String(linkedCloudInstalledPluginId(item.raw)) === String(id)
+    )
+    setUninstallingPluginIds(previous => new Set(previous).add(id))
     const markUninstalledLocally = () => {
-      const nextInstalled = installedPluginsRef.current.filter(
-        item => String(item.id) !== String(id)
+      const catalogItem = pluginMarketplaceStateRef.current.items.find(
+        item => String(item.id) === String(id) || String(item.installedPluginId) === String(id)
       )
-      const nextMarketplaceItems = clearMarketplaceInstall(pluginMarketplaceStateRef.current).items
-      setInstalledPlugins(nextInstalled)
+      const marketplaceId = plugin
+        ? installedPluginMarketplaceId(plugin.raw)
+        : catalogItem && marketplaceItemMarketplaceId(catalogItem)
+      removePluginMarketplaceInstallation(marketplaceCacheKeyValue, {
+        installedIds: [id, plugin?.id, plugin && linkedCloudInstalledPluginId(plugin.raw)],
+        marketplaceItemIds: [id],
+        marketplaceId,
+        // Without a marketplace, only exact IDs are safe removal identities.
+        pluginKeys: marketplaceId ? [pluginName, plugin?.raw.spec.source.pluginKey] : [],
+      })
       setSelectedPluginId(current => (String(current) === String(id) ? null : current))
-      setPluginMarketplaceState(clearMarketplaceInstall)
-      const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
-      if (cached) {
-        setPluginMarketplaceCache({
-          ...cached,
-          marketplaceItems: nextMarketplaceItems,
-          installedPlugins: nextInstalled,
-          fetchedAt: Date.now(),
-        })
-      }
       setLocalConnectorAuthBySlug({})
-      notifyLocalPluginSkillsChanged([
-        String(id),
-        pluginName,
-        plugin?.raw.spec.source.pluginKey ?? '',
-      ])
-      setMarketplaceRefreshTick(previous => previous + 1)
-      track('plugin_uninstalled', { source: 'local' })
+      notifyLocalPluginSkillsChanged()
+      track('plugin_uninstalled', {
+        source: plugin && isCloudManagedInstalledPlugin(plugin.raw) ? 'cloud' : 'local',
+        ...(plugin
+          ? installedPluginTelemetryIdentity(plugin.raw)
+          : pluginTelemetryIdentityFromParts({ marketplace: 'unknown', pluginKey: pluginName })),
+      })
     }
     const isAccountUninstallSettledError = (error: unknown) => {
       const message = getErrorMessage(error, '')
@@ -1488,7 +1594,7 @@ function PluginMarketplaceWorkspace({
     void logoutLocalConnectorsForPlugin(plugin.raw)
       .catch(() => undefined)
       .then(() =>
-        uninstallPluginIdentities(plugin.raw, id, currentDeviceId || undefined, {
+        uninstallPluginIdentities(plugin.raw, plugin.id, currentDeviceId || undefined, {
           uninstallCloud: (pluginId, deviceId) =>
             pluginApi.uninstallInstalledPlugin(pluginId, deviceId),
           uninstallLocal: pluginId => localPluginApi.uninstallInstalledPlugin(pluginId),
@@ -1547,17 +1653,70 @@ function PluginMarketplaceWorkspace({
       })
   }
 
+  const isReconcilingPlugins = usePluginRefreshReconciliation({
+    request:
+      reconciliationScope.accountKey === marketplaceCacheKeyValue &&
+      reconciliationScope.deviceId === currentDeviceId
+        ? reconciliationRequest
+        : 0,
+    accountKey: marketplaceCacheKeyValue,
+    deviceId: currentDeviceId,
+    available: Boolean(cloudToken && cloudMarketplaceAvailable && deviceCloudConnected),
+    busy: installingMarketplacePluginIds.size > 0 || uninstallingPluginIds.size > 0,
+    operations: {
+      readStore: readPluginReconciliationInventory,
+      sync: () => pluginApi.syncInstalledPluginsToDevice(currentDeviceId, true),
+      readCloud: async () => (await pluginApi.listInstalledPlugins(currentDeviceId)).items,
+      invalidate: () => {
+        clearLocalCodexPluginsReadStateCache()
+      },
+    },
+    onComplete: () => {
+      authoritativeInventoryRefreshRef.current = true
+      setReconciliationRevision(previous => previous + 1)
+      refreshLocalMarketplace()
+      setPluginOperationNotice({
+        id: 'plugin-reconciliation-complete',
+        kind: 'success',
+        message: t('workbench.plugins_reconciliation_complete', '插件安装状态已核对并同步'),
+      })
+    },
+    onError: error =>
+      setPluginOperationNotice({
+        id: 'plugin-reconciliation-error',
+        kind: 'error',
+        message: t('workbench.plugins_reconciliation_failed', '安装状态检查未完成：{{error}}', {
+          error: getErrorMessage(error, 'Unknown error'),
+        }),
+      }),
+  })
+
+  const isOfficialCatalogView =
+    selectedDistributionTab === 'official' && !marketplaceSourceFilterKey
+  const isCatalogRefreshBusy = isOfficialCatalogView
+    ? openAiCatalog.loading
+    : pluginMarketplaceState.isLoading || isMarketplaceRefreshing || isReconcilingPlugins
+
   const refreshMarketplace = () => {
+    if (isOfficialCatalogView) {
+      if (!openAiCatalog.loading) openAiCatalog.refresh()
+      return
+    }
+    if (isReconcilingPlugins) return
+    openAiCatalog.refresh()
+    manualReconciliationTickRef.current = {
+      tick: marketplaceRefreshTick + 1,
+      accountKey: marketplaceCacheKeyValue,
+      deviceId: currentDeviceId,
+    }
     setBrowsingCategoryKey(null)
-    skipGithubCatalogReconcileRef.current = false
-    reconcileGithubCatalogRef.current = true
+    skipLocalCatalogReconcileRef.current = false
     setMarketplaceRefreshTick(previous => previous + 1)
   }
 
   const refreshLocalMarketplace = () => {
     setBrowsingCategoryKey(null)
-    skipGithubCatalogReconcileRef.current = true
-    reconcileGithubCatalogRef.current = false
+    skipLocalCatalogReconcileRef.current = true
     setMarketplaceRefreshTick(previous => previous + 1)
   }
 
@@ -1631,7 +1790,10 @@ function PluginMarketplaceWorkspace({
     const marketplaceId = localMarketplaceIdFromItem(item)
     if (!marketplaceId) return detailedItem
     try {
-      const detail = await localPluginApi.readMarketplacePluginDetail(marketplaceId, item.name)
+      const detail = await localPluginApi.readMarketplacePluginDetail(
+        marketplacePluginDetailSource(item, marketplacesRef.current),
+        item.name
+      )
       return withMarketplaceDetailComponents(item, toInstalledPluginItem(detail))
     } catch {
       return detailedItem
@@ -1718,9 +1880,47 @@ function PluginMarketplaceWorkspace({
     })
   }
 
-  const hasLiveRuntimeCloudConnection = async () => {
-    if (!cloudApiBaseUrl || !currentDeviceId) return false
-    return refreshLocalExecutorCloudConnectionStatus(cloudApiBaseUrl)
+  const showDeviceIdentityUnavailableNotice = (itemId: string | number) => {
+    setPluginOperationNotice({
+      id: `install-device-identity-unavailable-${itemId}`,
+      kind: 'error',
+      message: t(
+        'workbench.plugins_install_device_identity_unavailable',
+        '当前设备信息尚未就绪，暂时无法安装插件。请稍后重试。'
+      ),
+    })
+  }
+
+  const rememberCurrentDeviceId = (deviceId: string) => {
+    const normalizedDeviceId = deviceId.trim()
+    if (!normalizedDeviceId || currentDeviceIdRef.current === normalizedDeviceId) {
+      return normalizedDeviceId
+    }
+    currentDeviceIdRef.current = normalizedDeviceId
+    setCurrentDeviceId(normalizedDeviceId)
+    return normalizedDeviceId
+  }
+
+  const resolveLiveRuntimeCloudConnection = async () => {
+    if (!cloudApiBaseUrl) return { connected: false, deviceId: '' }
+    const connected = await refreshLocalExecutorCloudConnectionStatus(cloudApiBaseUrl)
+    if (!connected) return { connected: false, deviceId: '' }
+
+    const knownDeviceId =
+      currentDeviceIdRef.current.trim() || getKnownLocalExecutorDeviceId()?.trim() || ''
+    if (knownDeviceId) {
+      return { connected: true, deviceId: rememberCurrentDeviceId(knownDeviceId) }
+    }
+
+    try {
+      const executor = await ensureLocalExecutorStarted()
+      return {
+        connected: true,
+        deviceId: rememberCurrentDeviceId(executor.deviceId ?? ''),
+      }
+    } catch {
+      return { connected: true, deviceId: '' }
+    }
   }
 
   const installMarketplacePlugin = async (
@@ -1728,6 +1928,14 @@ function PluginMarketplaceWorkspace({
     promptAfterInstall?: string,
     updateConfirmed = false
   ) => {
+    if (isReconcilingPlugins) {
+      setPluginOperationNotice({
+        id: 'plugin-reconciliation-busy',
+        kind: 'error',
+        message: t('workbench.plugins_reconciliation_busy', '正在检查安装状态，请完成后再操作'),
+      })
+      return
+    }
     const installLock = resolveMarketplacePluginLock(item)
     if (installLock) {
       setPluginOperationNotice({
@@ -1753,9 +1961,18 @@ function PluginMarketplaceWorkspace({
       return
     }
 
-    if (needsCloudPackagePush && !(await hasLiveRuntimeCloudConnection())) {
-      showDeviceDisconnectedNotice(item.id)
-      return
+    let targetDeviceId = currentDeviceIdRef.current
+    if (needsCloudPackagePush) {
+      const liveConnection = await resolveLiveRuntimeCloudConnection()
+      if (!liveConnection.connected) {
+        showDeviceDisconnectedNotice(item.id)
+        return
+      }
+      if (!liveConnection.deviceId) {
+        showDeviceIdentityUnavailableNotice(item.id)
+        return
+      }
+      targetDeviceId = liveConnection.deviceId
     }
 
     if (alreadyInstalled) {
@@ -1770,15 +1987,10 @@ function PluginMarketplaceWorkspace({
         }
         setInstallingMarketplacePluginIds(previous => new Set(previous).add(item.id))
         pluginApi
-          .updateMarketplacePlugin(item.installedPluginId, item.latestReleaseId, currentDeviceId)
+          .updateMarketplacePlugin(item.installedPluginId, item.latestReleaseId, targetDeviceId)
           .then(plugin => {
-            const next = toInstalledPluginItem(plugin)
-            const device = currentDeviceInstallation(plugin, currentDeviceId)
-            setInstalledPlugins(previous =>
-              previous.map(candidate =>
-                String(candidate.id) === String(next.id) ? next : candidate
-              )
-            )
+            const device = currentDeviceInstallation(plugin, targetDeviceId)
+            commitPluginInventoryInstallation(marketplaceCacheKeyValue, targetDeviceId, plugin)
             setPluginMarketplaceState(previous => ({
               ...previous,
               items: previous.items.map(candidate =>
@@ -1854,7 +2066,7 @@ function PluginMarketplaceWorkspace({
   }
 
   function executeMarketplaceInstall(install: PendingMarketplaceInstall | null = pendingInstall) {
-    if (!install) return
+    if (!install || isReconcilingPlugins) return
     const { item: dialogItem, promptAfterInstall } = install
     if (installingMarketplacePluginIds.has(dialogItem.id)) return
 
@@ -1899,6 +2111,7 @@ function PluginMarketplaceWorkspace({
     // Always re-prepare before connector auth + install. The confirm dialog opens
     // immediately with the list-row item; a fast confirm must not skip connector
     // detail that prepareMarketplaceInstallItem is still loading.
+    let installRequestAttempt: OperationAttempt | null = null
     const request = prepareMarketplaceInstallItem(item)
       .then(async preparedItem => {
         await ensureMarketplaceConnectors(preparedItem)
@@ -1920,32 +2133,55 @@ function PluginMarketplaceWorkspace({
         return preparedItem
       })
       .then(async preparedItem => {
+        installRequestAttempt = beginOperation('plugin.install_request', {
+          properties: marketplacePluginTelemetryIdentity(preparedItem),
+        })
         if (installFromLocal) {
-          const plugin = await localPluginApi.installAvailablePlugin(
-            preparedItem.id,
-            localMarketplaceId!
-          )
-          return { plugin, preparedItem }
+          const plugin = await localPluginApi.installAvailablePlugin(preparedItem)
+          return {
+            plugin,
+            preparedItem,
+            targetDeviceId: currentDeviceIdRef.current,
+          }
         }
-        if (!(await hasLiveRuntimeCloudConnection())) {
+        const liveConnection = await resolveLiveRuntimeCloudConnection()
+        if (!liveConnection.connected) {
           throw Object.assign(new Error('Current device is disconnected'), {
             code: 'PLUGIN_DEVICE_DISCONNECTED',
           })
         }
-        const response = await pluginApi.installMarketplacePlugin(preparedItem.id, currentDeviceId)
-        return { plugin: response.plugin, preparedItem }
+        if (!liveConnection.deviceId) {
+          throw Object.assign(new Error('Current device identity is unavailable'), {
+            code: 'PLUGIN_DEVICE_ID_UNAVAILABLE',
+          })
+        }
+        const response = await pluginApi.installMarketplacePlugin(
+          preparedItem.id,
+          liveConnection.deviceId
+        )
+        return {
+          plugin: response.plugin,
+          preparedItem,
+          targetDeviceId: liveConnection.deviceId,
+        }
       })
-      .then(async ({ plugin, preparedItem }) => {
+      .then(async ({ plugin, preparedItem, targetDeviceId }) => {
+        installRequestAttempt?.succeed()
         await ensureLocalConnectorsAfterInstall(preparedItem, plugin)
-        return plugin
+        recordPluginInstallationAccepted(
+          plugin,
+          targetDeviceId,
+          installFromLocal ? 'local' : 'cloud'
+        )
+        return { plugin, targetDeviceId }
       })
 
     request
-      .then(plugin => {
+      .then(({ plugin, targetDeviceId }) => {
         const installed = toInstalledPluginItem(plugin)
         const deviceInstallation = installFromLocal
           ? null
-          : currentDeviceInstallation(plugin, currentDeviceId)
+          : currentDeviceInstallation(plugin, targetDeviceId)
         const deviceState = deviceInstallation?.state
         const installedOnCurrentDevice =
           installFromLocal ||
@@ -1960,7 +2196,19 @@ function PluginMarketplaceWorkspace({
             deviceState === 'installing' ||
             deviceState === 'failed' ||
             !deviceInstallation)
-        const nextMarketplaceItems = pluginMarketplaceStateRef.current.items.map(candidate =>
+        // Installation can finish after navigation. Merge into the latest shared
+        // inventory, not the catalog captured by the initiating mounted view.
+        const cachedInventory = getPluginMarketplaceCache(marketplaceCacheKeyValue)
+        // Cloud catalog may paint before the first device identity resolves.
+        // Bind that unscoped snapshot to the confirmed install device, but never
+        // overwrite an inventory already owned by a different device.
+        const currentInventory =
+          !cachedInventory?.deviceId || cachedInventory.deviceId === targetDeviceId
+            ? cachedInventory
+            : null
+        const currentItems =
+          currentInventory?.marketplaceItems ?? pluginMarketplaceStateRef.current.items
+        const nextMarketplaceItems = currentItems.map(candidate =>
           candidate.id === item.id
             ? {
                 ...candidate,
@@ -1990,39 +2238,18 @@ function PluginMarketplaceWorkspace({
               }
             : candidate
         )
-        const nextInstalledPlugins = [
-          installed,
-          ...installedPluginsRef.current.filter(candidate => candidate.id !== installed.id),
-        ]
-        const nextMarketplaceState = {
-          ...pluginMarketplaceStateRef.current,
-          items: nextMarketplaceItems,
-          error: null,
-        }
-        // Keep refs in sync before the post-install refresh paints — effects can
-        // read them before React commits the matching useState updates.
-        installedPluginsRef.current = nextInstalledPlugins
-        pluginMarketplaceStateRef.current = nextMarketplaceState
+        // Clear the operation marker before the shared inventory notifies views.
         const nextInstallingIds = new Set(installingMarketplacePluginIdsRef.current)
         nextInstallingIds.delete(item.id)
         installingMarketplacePluginIdsRef.current = nextInstallingIds
-        setInstalledPlugins(nextInstalledPlugins)
-        notifyLocalPluginSkillsChanged()
-        setPluginMarketplaceState(nextMarketplaceState)
-        // Drop the in-flight marker before refresh so hold-back does not clear the
-        // optimistic installed row while the background catalog catch-up runs.
         setInstallingMarketplacePluginIds(nextInstallingIds)
-        setPluginMarketplaceCache({
-          cacheKey: marketplaceCacheKeyValue,
-          marketplaceItems: nextMarketplaceItems,
-          installedPlugins: nextInstalledPlugins,
-          marketplaces: marketplacesRef.current,
-          selectedMarketplaceKey: selectedMarketplaceKeyRef.current,
-          deviceId: currentDeviceIdRef.current || '',
-          fetchedAt: Date.now(),
-        })
-        track('plugin_installed', { source: installFromLocal ? 'local' : 'cloud' })
-        setMarketplaceRefreshTick(previous => previous + 1)
+        commitPluginInventoryInstallation(
+          marketplaceCacheKeyValue,
+          targetDeviceId,
+          plugin,
+          nextMarketplaceItems
+        )
+        notifyLocalPluginSkillsChanged()
         setPluginOperationNotice({
           id: `installed-${item.id}`,
           kind: deviceState === 'failed' ? 'error' : 'success',
@@ -2049,9 +2276,15 @@ function PluginMarketplaceWorkspace({
         }
       })
       .catch((error: unknown) => {
+        installRequestAttempt?.fail('request')
         if (Reflect.get(error as object, 'code') === 'PLUGIN_DEVICE_DISCONNECTED') {
           setPluginMarketplaceState(previous => ({ ...previous, error: null }))
           showDeviceDisconnectedNotice(item.id)
+          return
+        }
+        if (Reflect.get(error as object, 'code') === 'PLUGIN_DEVICE_ID_UNAVAILABLE') {
+          setPluginMarketplaceState(previous => ({ ...previous, error: null }))
+          showDeviceIdentityUnavailableNotice(item.id)
           return
         }
         const rawErrorMessage = getErrorMessage(
@@ -2123,26 +2356,13 @@ function PluginMarketplaceWorkspace({
   }
 
   const marketplaceUninstallId = (item: PluginMarketplaceItem): string | number => {
-    const linkedLocal = installedPlugins.find(plugin => {
-      if (isCloudManagedInstalledPlugin(plugin.raw)) return false
-      const cloudPluginId = linkedCloudPluginId(plugin.raw)
-      return cloudPluginId !== null && String(cloudPluginId) === String(item.id)
-    })
-    if (linkedLocal) return linkedLocal.id
-    if (item.installedPluginId !== null && item.installedPluginId !== undefined) {
-      return item.installedPluginId
-    }
-    if (typeof item.manifest?.marketplaceId === 'string' && item.manifest.marketplaceId) {
-      return `${item.name}@${item.manifest.marketplaceId}`
-    }
-    return item.id
+    return resolveMarketplaceUninstallId(item, installedPlugins)
   }
 
   const confirmUninstallPlugin = () => {
     if (!pendingPluginUninstall) return
     const { id, name } = pendingPluginUninstall
     setPendingPluginUninstall(null)
-    setUninstallingPluginIds(previous => new Set(previous).add(id))
     uninstallInstalledPlugin(id, name)
   }
 
@@ -2196,6 +2416,7 @@ function PluginMarketplaceWorkspace({
     const pending = pendingPersonalPluginDelete
     if (pending.cloudPluginId !== null && !pending.impact) return
     setIsDeletingPersonalPlugin(true)
+    const attempt = beginOperation('plugin.delete')
     try {
       if (pending.publication) {
         if (!pending.publication.actionEligibility.canWithdraw) {
@@ -2233,6 +2454,7 @@ function PluginMarketplaceWorkspace({
         )
       }
 
+      attempt.succeed()
       const normalizedName = pending.pluginName.trim().toLowerCase()
       const matchesInstalled = (plugin: InstalledPluginItem) =>
         plugin.distribution === 'personal' &&
@@ -2243,21 +2465,19 @@ function PluginMarketplaceWorkspace({
         (pending.cloudPluginId !== null && String(item.id) === String(pending.cloudPluginId)) ||
         (isPersonalMarketplaceId(marketplaceItemMarketplaceId(item) || '') &&
           item.name.trim().toLowerCase() === normalizedName)
-      const nextInstalled = installedPluginsRef.current.filter(plugin => !matchesInstalled(plugin))
-      setInstalledPlugins(nextInstalled)
-      setPluginMarketplaceState(previous => ({
-        ...previous,
-        items: previous.items.filter(item => !matchesMarketplace(item)),
-        error: null,
-      }))
       const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
       if (cached) {
-        setPluginMarketplaceCache({
-          ...cached,
-          marketplaceItems: cached.marketplaceItems.filter(item => !matchesMarketplace(item)),
-          installedPlugins: cached.installedPlugins.filter(plugin => !matchesInstalled(plugin)),
-          fetchedAt: Date.now(),
-        })
+        setPluginMarketplaceCache(
+          {
+            ...cached,
+            marketplaceItems: cached.marketplaceItems.filter(item => !matchesMarketplace(item)),
+            installedPlugins: cached.installedPlugins.filter(
+              plugin => !matchesInstalled(toInstalledPluginItem(plugin))
+            ),
+            fetchedAt: Date.now(),
+          },
+          { mutation: true, persistImmediately: true }
+        )
       }
       setSelectedPluginId(null)
       setSelectedMarketplacePluginId(null)
@@ -2273,6 +2493,7 @@ function PluginMarketplaceWorkspace({
         }),
       })
     } catch (error) {
+      attempt.fail('request')
       if (error instanceof ApiError && error.status === 409 && pending.cloudPluginId !== null) {
         try {
           const impact = await pluginApi.getMarketplacePluginDeleteImpact(pending.cloudPluginId)
@@ -2338,7 +2559,7 @@ function PluginMarketplaceWorkspace({
       // install just because Wegent cloud OAuth is unavailable for those rows.
       if (isLocalMarketplaceItem(item)) return
       throw new Error(
-        t('workbench.plugins_connector_cloud_required', '请先连接 Wegent 账户再授权 GitHub')
+        t('workbench.plugins_connector_cloud_required', '请先连接 Wegent 账户再授权此应用')
       )
     }
     const apps = await listWegentConnectorApps(cloudApiBaseUrl, cloudToken)
@@ -2442,16 +2663,18 @@ function PluginMarketplaceWorkspace({
     }
   }
 
-  const managePluginConnector = async (
+  const performManagePluginConnector = async (
     slug: string,
     plugin?: InstalledPluginItem | PluginMarketplaceItem | null
   ) => {
+    const detailId = selectedMarketplacePluginId ?? selectedPluginId
+    const detailIsCurrent = () => activeConnectorDetailRef.current === detailId
     const reportDetailError = (message: string) => {
       const pluginId =
         selectedMarketplacePluginId ??
         selectedPluginId ??
         (plugin && 'id' in plugin ? plugin.id : null)
-      if (pluginId == null) return
+      if (pluginId == null || !detailIsCurrent()) return
       setPluginDetailActionError({ pluginId, message })
     }
     const connectors =
@@ -2460,16 +2683,20 @@ function PluginMarketplaceWorkspace({
         : plugin && 'components' in plugin
           ? (plugin.components.connectors ?? [])
           : []
-    const localConnector = connectors.find(
-      connector => connector.slug === slug && isLocalConnector(connector)
-    )
-    if (localConnector) {
-      const pluginKey =
-        plugin && 'raw' in plugin
-          ? plugin.raw.spec.source.pluginKey
-          : plugin && 'name' in plugin
-            ? String(plugin.name)
-            : slug
+    const pluginKey =
+      plugin && 'raw' in plugin ? plugin.raw.spec.source.pluginKey : String(plugin?.name ?? slug)
+    const marketplaceId =
+      plugin && 'raw' in plugin
+        ? plugin.raw.spec.source.marketplace || String(plugin.raw.metadata.namespace ?? '')
+        : plugin
+          ? marketplaceItemMarketplaceId(plugin) || ''
+          : ''
+    const localConnector = connectors.find(connector => connector.slug === slug)
+    const target = localConnector
+      ? pluginLocalConnectorAuthTarget(pluginKey, marketplaceId, localConnector)
+      : null
+    if (localConnector && target) {
+      const githubCli = isGithubCliTarget(target)
       const pluginDisplayName =
         plugin && 'raw' in plugin
           ? plugin.raw.spec.displayName || pluginKey
@@ -2479,36 +2706,72 @@ function PluginMarketplaceWorkspace({
       const displayName = localConnector.displayName
         ? `${pluginDisplayName} · ${localConnector.displayName}`
         : pluginDisplayName
-      const target: LocalConnectorAuthTarget = {
-        pluginKey,
-        connectorSlug: slug,
-        localAuth: localConnector.localAuth ?? null,
-      }
-
-      let action: 'logout' | 'login' = 'login'
-      try {
-        const health = await localConnectorAuthHealth(target)
-        action = localQrManageActionFromHealth(health)
-      } catch {
-        // Keep login when the health probe fails.
+      let action: 'logout' | 'login' =
+        localConnectorAuthBySlug[slug] === 'connected' ? 'logout' : 'login'
+      setPluginDetailActionError(null)
+      // A displayed logout action must not depend on a remote health probe.
+      if (action !== 'logout') {
+        try {
+          const health = await localConnectorAuthHealth(target, { bypassCache: true })
+          if (!detailIsCurrent()) return
+          if (githubCli && !['ok', 'need_login'].includes(health.status)) {
+            reportDetailError(
+              t(`workbench.${health.errorCode || 'gh_health_failed'}`, {
+                defaultValue: t('workbench.gh_health_failed'),
+              })
+            )
+            return
+          }
+          action = localQrManageActionFromHealth(health)
+          setLocalConnectorAuthBySlug(previous => ({
+            ...previous,
+            [slug]: action === 'logout' ? 'connected' : 'disconnected',
+          }))
+        } catch (error) {
+          if (!detailIsCurrent()) return
+          if (githubCli) {
+            reportDetailError(getErrorMessage(error, t('workbench.gh_health_failed')))
+            return
+          }
+          // Keep login when the health probe fails.
+        }
       }
 
       if (action === 'logout') {
         const confirmed = window.confirm(
-          t('workbench.plugins_local_auth_logout_confirm', {
-            defaultValue: `确定退出「${displayName}」登录？退出后需要重新授权。`,
-            name: displayName,
-          })
+          t(
+            githubCli
+              ? 'workbench.github_cli_logout_confirm'
+              : 'workbench.plugins_local_auth_logout_confirm',
+            {
+              defaultValue: `确定退出「${displayName}」登录？退出后需要重新授权。`,
+              name: displayName,
+            }
+          )
         )
         if (!confirmed) return
+        setPluginDetailActionError(null)
         try {
-          await localConnectorAuthLogout(target)
-          setLocalConnectorAuthBySlug(previous => ({ ...previous, [slug]: 'disconnected' }))
+          const result = await localConnectorAuthLogout(target)
+          if (!detailIsCurrent()) return
+          setLocalConnectorAuthBySlug(previous => ({
+            ...previous,
+            [slug]: result.connected === true ? 'connected' : 'disconnected',
+          }))
+          if (githubCli) notifyLocalPluginSkillsChanged()
         } catch (error) {
           reportDetailError(
-            error instanceof Error
-              ? error.message
-              : t('workbench.plugins_local_auth_logout_failed', '退出登录失败')
+            githubCli && error instanceof LocalConnectorAuthLogoutError && error.errorCode
+              ? t(`workbench.${error.errorCode}`, { defaultValue: t('workbench.gh_logout_failed') })
+              : error instanceof LocalConnectorAuthLogoutError
+                ? t(
+                    error.accountRevoked
+                      ? 'workbench.plugins_local_auth_logout_cleanup_failed'
+                      : 'workbench.plugins_local_auth_logout_failed'
+                  )
+                : error instanceof Error
+                  ? error.message
+                  : t('workbench.plugins_local_auth_logout_failed', '退出登录失败')
           )
         }
         return
@@ -2518,17 +2781,21 @@ function PluginMarketplaceWorkspace({
         await promptLocalConnectorAuth({
           target,
           description: localConnector.description || undefined,
-          title: isLocalBrowserConnector(localConnector)
-            ? t('workbench.plugins_local_browser_login_title', {
-                defaultValue: `授权 ${displayName}`,
-                name: displayName,
-              })
-            : t('workbench.plugins_local_qr_login_title', {
-                defaultValue: `扫码登录 ${displayName}`,
-                name: displayName,
-              }),
+          title: githubCli
+            ? t('workbench.github_cli_login_title')
+            : isLocalBrowserConnector(localConnector)
+              ? t('workbench.plugins_local_browser_login_title', {
+                  defaultValue: `授权 ${displayName}`,
+                  name: displayName,
+                })
+              : t('workbench.plugins_local_qr_login_title', {
+                  defaultValue: `扫码登录 ${displayName}`,
+                  name: displayName,
+                }),
         })
+        if (!detailIsCurrent()) return
         setLocalConnectorAuthBySlug(previous => ({ ...previous, [slug]: 'connected' }))
+        if (githubCli) notifyLocalPluginSkillsChanged()
       } catch (error) {
         reportDetailError(
           error instanceof Error
@@ -2545,18 +2812,43 @@ function PluginMarketplaceWorkspace({
     }
 
     if (!pluginUsesWegentConnectorOAuth(plugin)) {
-      reportDetailError(
-        t(
-          'workbench.plugins_connector_chat_auth',
-          '此插件通过对话授权 GitHub，请在聊天中按提示完成登录。'
-        )
-      )
+      setPluginDetailActionError(null)
+      try {
+        const connector = connectors.find(item => item.slug === slug)
+        const components =
+          plugin && 'raw' in plugin ? plugin.raw.spec.components : plugin?.components
+        const apps = await readCodexAuthorizationApps(localPluginApi.listApps)
+        if (!detailIsCurrent()) return
+        const app = connector
+          ? resolveCodexConnectorApp(apps, connector, components?.apps ?? [])
+          : null
+        const url = app && codexAppAuthorizationUrl(app)
+        if (!app || !url) {
+          reportDetailError(
+            t('workbench.plugins_connector_auth_unavailable', { name: connectorDisplayName(slug) })
+          )
+          return
+        }
+        try {
+          if (!(await openExternalUrl(url, { target: 'system' }))) {
+            reportDetailError(t('workbench.plugins_connector_auth_open_failed', { name: app.name }))
+            return
+          }
+        } catch {
+          reportDetailError(t('workbench.plugins_connector_auth_open_failed', { name: app.name }))
+          return
+        }
+        if (detailIsCurrent()) setPendingCodexAuthorization({ app })
+      } catch (error) {
+        if (!detailIsCurrent()) return
+        reportDetailError(t(codexAuthorizationErrorKey(error)))
+      }
       return
     }
 
     if (!cloudApiBaseUrl || !cloudToken) {
       reportDetailError(
-        t('workbench.plugins_connector_cloud_required', '请先连接 Wegent 账户再授权 GitHub')
+        t('workbench.plugins_connector_cloud_required', '请先连接 Wegent 账户再授权此应用')
       )
       return
     }
@@ -2584,11 +2876,58 @@ function PluginMarketplaceWorkspace({
     }
   }
 
+  const managePluginConnector = async (
+    slug: string,
+    plugin?: InstalledPluginItem | PluginMarketplaceItem | null
+  ) => {
+    if (connectorActionInFlight.current || pendingCodexAuthorization) return
+    connectorActionInFlight.current = true
+    connectorAuthRevisionRef.current += 1
+    setConnectorActionSlug(slug)
+    try {
+      await performManagePluginConnector(slug, plugin)
+    } finally {
+      connectorActionInFlight.current = false
+      connectorAuthRevisionRef.current += 1
+      setConnectorActionSlug(null)
+    }
+  }
+
+  const verifyCodexAuthorization = async () => {
+    const pending = pendingCodexAuthorization
+    if (!pending || checkingCodexAuthorization) return
+    setCheckingCodexAuthorization(true)
+    try {
+      const apps = await readCodexAuthorizationApps(localPluginApi.listApps, true)
+      if (apps.find(app => app.id === pending.app.id)?.isAccessible !== true) {
+        setPendingCodexAuthorization({
+          ...pending,
+          error: t('workbench.plugins_connector_auth_not_complete', { name: pending.app.name }),
+        })
+        return
+      }
+      setPendingCodexAuthorization(null)
+      notifyLocalPluginSkillsChanged()
+    } catch (error) {
+      setPendingCodexAuthorization({
+        ...pending,
+        error: t(codexAuthorizationErrorKey(error)),
+      })
+    } finally {
+      setCheckingCodexAuthorization(false)
+    }
+  }
+
   useEffect(() => {
     let isCurrent = true
     const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
+    const inventoryReadIsCurrent = () =>
+      isCurrent && pluginInventoryReadIsCurrent(marketplaceCacheKeyValue, cached)
     const hasCachedCatalog = Boolean(cached?.marketplaceItems.length)
     const isExplicitRefresh = marketplaceRefreshTick > lastMarketplaceRefreshTickRef.current
+    const authoritativeInventoryRefresh =
+      isExplicitRefresh && authoritativeInventoryRefreshRef.current
+    authoritativeInventoryRefreshRef.current = false
     if (isExplicitRefresh) {
       lastMarketplaceRefreshTickRef.current = marketplaceRefreshTick
     }
@@ -2599,11 +2938,6 @@ function PluginMarketplaceWorkspace({
       ? peekLocalCodexPluginsReadState(localReadParams)
       : null
     const hasDurablePeek = Boolean(peekedLocalState?.marketplaceItems.length)
-    const hasWarmOpenAiCatalog = hasOpenAiOfficialCatalog(
-      mergeWarmMarketplaceItems(cached, peekedLocalState)
-    )
-
-    setIsOpenAiOfficialCatalogLoading(!hasWarmOpenAiCatalog)
 
     if (!hasCachedCatalog && !hasDurablePeek) {
       setPluginMarketplaceState(previous => ({
@@ -2635,11 +2969,9 @@ function PluginMarketplaceWorkspace({
             }
           : {}),
       }))
-      const warmInstalled = mergeWarmInstalledPlugins(cached, peekedLocalState)
+      const warmInstalled = (cached?.installedPlugins ?? []).map(toInstalledPluginItem)
       if (cached || warmInstalled.length > 0) {
-        // Account cache owns cloud rows; durable peek still owns OpenAI/local
-        // installs. Cache-only replacement hid GitHub on OpenAI官方 when the
-        // account snapshot had cloud plugins but an empty official strip.
+        // All installed rows come from the shared domain inventory.
         setInstalledPlugins(previous =>
           sameInstalledPlugins(previous, warmInstalled) ? previous : warmInstalled
         )
@@ -2670,7 +3002,10 @@ function PluginMarketplaceWorkspace({
     // Reconcile Wework official, enterprise, and personal-created first. GitHub
     // plugin/list is last because it shares the Codex app-server lock with
     // plugin/install.
-    const membershipPromise = localPluginApi.listInstalledPlugins({ refresh: true })
+    const membershipPromise = localPluginApi.listInstalledPlugins({
+      refresh: true,
+      shareInflight: !isExplicitRefresh,
+    })
     const localPromise = Promise.resolve(peekedLocalState)
     // Use a known device id when available (cache / prior load). Otherwise start cloud
     // immediately for progressive first paint; a device-scoped pass follows once local
@@ -2680,16 +3015,19 @@ function PluginMarketplaceWorkspace({
           deviceId: deviceIdHint || peekedLocalState?.deviceId,
         })
       : Promise.resolve({ items: [] as PluginMarketplaceItem[] })
+    let installedReadFailed = false
     const installedPromise = pluginApi
       .listInstalledPlugins(deviceIdHint || peekedLocalState?.deviceId)
-      .catch(() => ({ items: [] as InstalledPlugin[] }))
+      .catch(() => {
+        installedReadFailed = true
+        return { items: [] as InstalledPlugin[] }
+      })
 
     // Live plugin/installed membership. Peek / plugin/list must not satisfy this.
     let liveLocalInstalledForMerge: InstalledPlugin[] | null = null
 
-    // Only the applied live catalog may open GitHub plugin/list. Membership /
-    // peek / warm-cache paints must not: they can look like "no device gap"
-    // while the cloud row with pending is still in flight.
+    // Only the applied live catalog may schedule local reconciliation. Cache
+    // paints can look device-ready while a pending cloud row is still in flight.
     const markAutoSyncInventoryReady = () => {
       if (!isCurrent) return
       setLocalInstalledStateReadyKey(marketplaceCacheKeyValue)
@@ -2705,6 +3043,7 @@ function PluginMarketplaceWorkspace({
         deferInventoryReady?: boolean
       }
     ) => {
+      if (!inventoryReadIsCurrent()) return
       const preferredLocal =
         localState && (peekedLocalState == null || localState !== peekedLocalState)
           ? localState.installedPlugins
@@ -2714,7 +3053,8 @@ function PluginMarketplaceWorkspace({
       const nextInstalledRaw = mergeInstalledPlugins(
         cloudInstalled,
         preferredLocal,
-        localState?.deviceId || deviceIdHint || currentDeviceIdRef.current || ''
+        localState?.deviceId || deviceIdHint || currentDeviceIdRef.current || '',
+        cloudMarketplaceAvailable && !installedReadFailed
       ).map(toInstalledPluginItem)
 
       const cachedMarketplaceItems =
@@ -2749,6 +3089,7 @@ function PluginMarketplaceWorkspace({
         previousInstalled: installedPluginsRef.current,
         nextInstalled: nextInstalledRaw,
         previousStateMatchesScope: marketplaceStateCacheKeyRef.current === marketplaceCacheKeyValue,
+        authoritativeInstalledState: liveLocalInstalledForMerge !== null && !installedReadFailed,
       })
       const heldBack = holdBackInFlightMarketplaceInstalls({
         items: retained.items,
@@ -2808,7 +3149,7 @@ function PluginMarketplaceWorkspace({
         {
           cacheKey: marketplaceCacheKeyValue,
           marketplaceItems: mergedItems,
-          installedPlugins: nextInstalled,
+          installedPlugins: nextInstalled.map(plugin => plugin.raw),
           marketplaces: nextMarketplaces,
           selectedMarketplaceKey: selectedMarketplaceKeyRef.current,
           deviceId: localState?.deviceId || deviceIdHint || currentDeviceIdRef.current || '',
@@ -2836,7 +3177,7 @@ function PluginMarketplaceWorkspace({
       keepRefreshing: boolean
       ignoreSettled?: boolean
     }) => {
-      if (!isCurrent || (catalogSettled && !options.ignoreSettled)) return
+      if (!inventoryReadIsCurrent() || (catalogSettled && !options.ignoreSettled)) return
       const localState = options.localState ?? null
       if (options.liveLocalInstalled) {
         liveLocalInstalledForMerge = options.liveLocalInstalled
@@ -2919,7 +3260,7 @@ function PluginMarketplaceWorkspace({
       const hasCachedSnapshot = cachedSnapshot != null
       const cachedMarketplaceItems = cachedSnapshot?.marketplaceItems ?? []
       const cachedCloudItems = cachedMarketplaceItems.filter(item => !isCodexCatalogItem(item))
-      const cachedInstalledRaw = (cachedSnapshot?.installedPlugins ?? []).map(plugin => plugin.raw)
+      const cachedInstalledRaw = cachedSnapshot?.installedPlugins ?? []
       const cachedLocalItems = cachedMarketplaceItems.filter(isCodexCatalogItem)
       const previousItems =
         pluginMarketplaceStateRef.current.items.length > 0
@@ -2960,7 +3301,8 @@ function PluginMarketplaceWorkspace({
       const nextInstalledRaw = mergeInstalledPlugins(
         cloudInstalled,
         localInstalledForMerge,
-        localStateForMerge?.deviceId || deviceIdHint || currentDeviceIdRef.current || ''
+        localStateForMerge?.deviceId || deviceIdHint || currentDeviceIdRef.current || '',
+        cloudMarketplaceAvailable && cloudInstalledForMerge !== null && !installedReadFailed
       ).map(toInstalledPluginItem)
       // Prefer in-flight cloud rows, then this key's durable cache — never stale
       // previous-account React state after a cache miss / account switch.
@@ -2978,6 +3320,7 @@ function PluginMarketplaceWorkspace({
         previousInstalled: installedPluginsRef.current,
         nextInstalled: nextInstalledRaw,
         previousStateMatchesScope: marketplaceStateCacheKeyRef.current === marketplaceCacheKeyValue,
+        authoritativeInstalledState: liveLocalInstalledForMerge !== null && !installedReadFailed,
       })
       const heldBack = holdBackInFlightMarketplaceInstalls({
         items: retained.items,
@@ -2998,6 +3341,13 @@ function PluginMarketplaceWorkspace({
       // Never persist that over a warm catalog — it made every background return
       // look like a first marketplace sync.
       if (mergedItems.length === 0) {
+        if (liveLocalInstalledForMerge !== null || cloudInstalledForMerge !== null) {
+          writePluginInventory(
+            marketplaceCacheKeyValue,
+            localStateForMerge?.deviceId || deviceIdHint || currentDeviceIdRef.current || '',
+            { installedPlugins: nextInstalled.map(plugin => plugin.raw) }
+          )
+        }
         if (localStateForMerge || cloudInstalledForMerge) {
           setIsMarketplaceRefreshing(options.keepRefreshing)
         }
@@ -3017,17 +3367,19 @@ function PluginMarketplaceWorkspace({
       setPluginMarketplaceCache({
         cacheKey: marketplaceCacheKeyValue,
         marketplaceItems: mergedItems,
-        installedPlugins: nextInstalled,
+        installedPlugins: nextInstalled.map(plugin => plugin.raw),
         marketplaces: progressiveMarketplaces,
         selectedMarketplaceKey: selectedMarketplaceKeyRef.current,
         deviceId: localStateForMerge?.deviceId || deviceIdHint || currentDeviceIdRef.current || '',
         fetchedAt: Date.now(),
       })
       setPluginMarketplaceState(previous => {
-        if (sameMarketplaceItems(previous.items, mergedItems) && !previous.error) {
+        const items =
+          getPluginMarketplaceCache(marketplaceCacheKeyValue)?.marketplaceItems ?? mergedItems
+        if (sameMarketplaceItems(previous.items, items) && !previous.error) {
           return { ...previous, isLoading: false, error: null }
         }
-        return { items: mergedItems, isLoading: false, error: null }
+        return { items, isLoading: false, error: null }
       })
       setMarketplaceLoadingMessage('')
       setIsMarketplaceRefreshing(options.keepRefreshing)
@@ -3050,7 +3402,7 @@ function PluginMarketplaceWorkspace({
     })
     void personalDiskPromise
       .then(diskPersonalItems => {
-        if (!isCurrent) return
+        if (!inventoryReadIsCurrent()) return
         if (diskPersonalItems.length === 0) return
         diskPersonalItemsForMerge = diskPersonalItems
         if (catalogSettled) {
@@ -3064,7 +3416,7 @@ function PluginMarketplaceWorkspace({
               (cached?.marketplaceItems ?? []).filter(isCodexCatalogItem),
             diskPersonalItems
           )
-          const cachedInstalledRaw = (cached?.installedPlugins ?? []).map(plugin => plugin.raw)
+          const cachedInstalledRaw = cached?.installedPlugins ?? []
           const localInstalledForMerge = resolveProgressiveLocalInstalledRaw({
             hasCachedSnapshot: cached != null,
             cachedInstalledRaw,
@@ -3082,7 +3434,8 @@ function PluginMarketplaceWorkspace({
                 ? cachedInstalledRaw.filter(plugin => typeof plugin.spec.pluginId === 'number')
                 : []),
             localInstalledForMerge,
-            localStateForMerge?.deviceId || deviceIdHint || currentDeviceIdRef.current || ''
+            localStateForMerge?.deviceId || deviceIdHint || currentDeviceIdRef.current || '',
+            cloudMarketplaceAvailable && cloudInstalledForMerge !== null && !installedReadFailed
           ).map(toInstalledPluginItem)
           const retained = retainMarketplaceInstalledState({
             previousItems: pluginMarketplaceStateRef.current.items,
@@ -3095,6 +3448,8 @@ function PluginMarketplaceWorkspace({
             nextInstalled: nextInstalledRaw,
             previousStateMatchesScope:
               marketplaceStateCacheKeyRef.current === marketplaceCacheKeyValue,
+            authoritativeInstalledState:
+              authoritativeInventoryRefresh && liveLocalInstalledForMerge !== null,
           })
           const heldBack = holdBackInFlightMarketplaceInstalls({
             items: retained.items,
@@ -3104,13 +3459,13 @@ function PluginMarketplaceWorkspace({
           })
           const nextInstalled = heldBack.installed
           const mergedItems = heldBack.items
-          setInstalledPlugins(previous =>
-            sameInstalledPlugins(previous, nextInstalled) ? previous : nextInstalled
-          )
-          setPluginMarketplaceState(previous =>
-            sameMarketplaceItems(previous.items, mergedItems)
-              ? previous
-              : { items: mergedItems, isLoading: false, error: null }
+          writePluginInventory(
+            marketplaceCacheKeyValue,
+            localStateForMerge?.deviceId || deviceIdHint || currentDeviceIdRef.current || '',
+            {
+              installedPlugins: nextInstalled.map(plugin => plugin.raw),
+              marketplaceItems: mergedItems,
+            }
           )
           return
         }
@@ -3142,11 +3497,6 @@ function PluginMarketplaceWorkspace({
         })
       })
       .catch(() => undefined)
-      .finally(() => {
-        // Live plugin/list is deferred. Only clear official loading when peek already
-        // has that catalog; otherwise the official tab would flash empty.
-        if (isCurrent && hasWarmOpenAiCatalog) setIsOpenAiOfficialCatalogLoading(false)
-      })
 
     // Paint the installed strip as soon as account installs arrive — do not wait on
     // marketplace catalog or Codex plugin/list. That is what made Wework/official
@@ -3209,6 +3559,38 @@ function PluginMarketplaceWorkspace({
     ]).then(([localResult, cloudResult, installedResult, diskResult, membershipResult]) => {
       if (!isCurrent) return
       catalogSettled = true
+      const manualRequest = manualReconciliationTickRef.current
+      if (manualRequest && manualRequest.tick <= marketplaceRefreshTick) {
+        manualReconciliationTickRef.current = null
+      }
+      if (
+        manualRequest &&
+        manualRequest.tick <= marketplaceRefreshTick &&
+        manualRequest.accountKey === marketplaceCacheKeyValue &&
+        manualRequest.deviceId === currentDeviceIdRef.current
+      ) {
+        if (
+          cloudResult.status === 'fulfilled' &&
+          !installedReadFailed &&
+          installedResult.status === 'fulfilled' &&
+          membershipResult.status === 'fulfilled'
+        ) {
+          setReconciliationScope({
+            accountKey: manualRequest.accountKey,
+            deviceId: manualRequest.deviceId,
+          })
+          setReconciliationRequest(previous => previous + 1)
+        } else {
+          setPluginOperationNotice({
+            id: 'plugin-reconciliation-incomplete',
+            kind: 'error',
+            message: t(
+              'workbench.plugins_reconciliation_incomplete',
+              '插件数据未完整加载，本次未执行状态修复，请重试刷新'
+            ),
+          })
+        }
+      }
       setMarketplaceLoadingMessage('')
       setIsMarketplaceRefreshing(false)
 
@@ -3261,9 +3643,8 @@ function PluginMarketplaceWorkspace({
         cloudMarketplaceAvailable &&
         Boolean(resolvedDeviceId) &&
         resolvedDeviceId !== initialCloudDeviceId
-      // Unscoped marketplace lists report account installs as installed:true with
-      // no device row. Opening GitHub plugin/list from that snapshot blocks
-      // wegent ZIP/install on the shared Codex lock.
+      // Unscoped cloud lists describe account membership, not device readiness.
+      // Wait for the device-scoped pass before scheduling local reconciliation.
       applyCatalogSnapshot(cloudItems, cloudInstalled, localState, {
         // When durable storage had to drop data-URL logos, always take the network
         // catalog so official plugins do not stay stuck on name initials.
@@ -3353,9 +3734,11 @@ function PluginMarketplaceWorkspace({
 
     void runPluginAutoUpdate({
       updateBatch: () => pluginApi.autoUpdateInstalledPlugins(),
+      syncPlugin: installedPluginId =>
+        pluginApi.syncInstalledPluginToDevice(installedPluginId, deviceId),
       syncDevice: () => pluginApi.syncInstalledPluginsToDevice(deviceId),
       syncWhenNoUpdates: marketplaceNeedsDeviceSync(pluginMarketplaceState.items),
-      onProgress: ({ updatedCount, remainingCount }) => {
+      onProgress: ({ processedCount, remainingCount }) => {
         if (currentDeviceIdRef.current !== deviceId) return
         setPluginOperationNotice({
           id: `plugin-auto-update-${deviceId}`,
@@ -3363,19 +3746,60 @@ function PluginMarketplaceWorkspace({
           message: t(
             'workbench.plugins_auto_update_progress',
             '正在自动更新插件：已处理 {{updated}} 个，剩余 {{remaining}} 个',
-            { updated: updatedCount, remaining: remainingCount }
+            { updated: processedCount, remaining: remainingCount }
           ),
         })
       },
     })
-      .then(updatedCount => {
+      .then(result => {
         if (currentDeviceIdRef.current !== deviceId) return
-        if (updatedCount > 0) {
+        if (result.failedCount > 0) {
+          const stageLabels: Record<string, string> = {
+            local_state: t('workbench.plugins_auto_update_stage_local_state', '读取本地插件状态'),
+            download: t('workbench.plugins_auto_update_stage_download', '下载插件包'),
+            checksum: t('workbench.plugins_auto_update_stage_checksum', '校验插件包'),
+            prepare: t('workbench.plugins_auto_update_stage_prepare', '准备本地插件目录'),
+            extract: t('workbench.plugins_auto_update_stage_extract', '解压插件包'),
+            codex_config: t('workbench.plugins_auto_update_stage_codex_config', '写入 Codex 配置'),
+            runtime_metadata: t(
+              'workbench.plugins_auto_update_stage_runtime_metadata',
+              '写入插件运行时配置'
+            ),
+            package: t('workbench.plugins_auto_update_stage_package', '检查本地插件包'),
+          }
+          const error = result.failures
+            .map(failure => {
+              const stage = failure.stage ? ` (${stageLabels[failure.stage] || failure.stage})` : ''
+              return `${failure.pluginName}${stage}: ${failure.message}`
+            })
+            .join('; ')
+          setPluginOperationNotice({
+            id: `plugin-auto-update-error-${deviceId}`,
+            kind: 'error',
+            message:
+              result.updatedCount > 0
+                ? t(
+                    'workbench.plugins_auto_update_partial',
+                    '已自动更新 {{updated}} 个插件，{{failed}} 个失败：{{error}}',
+                    {
+                      updated: result.updatedCount,
+                      failed: result.failedCount,
+                      error,
+                    }
+                  )
+                : t(
+                    'workbench.plugins_auto_update_failed',
+                    '插件自动更新失败，当前设备继续使用原版本：{{error}}',
+                    { error }
+                  ),
+          })
+          track('operation_failed', { operation: 'plugin_auto_update' })
+        } else if (result.updatedCount > 0) {
           setPluginOperationNotice({
             id: `plugin-auto-update-complete-${deviceId}`,
             kind: 'success',
             message: t('workbench.plugins_auto_update_complete', '已自动更新 {{count}} 个插件', {
-              count: updatedCount,
+              count: result.updatedCount,
             }),
           })
         } else {
@@ -3428,6 +3852,16 @@ function PluginMarketplaceWorkspace({
     if (localInstalledStateReadyKey !== marketplaceCacheKeyValue) return
     if (pluginMarketplaceState.isLoading) return
     const deviceId = currentDeviceId
+    const lifetime = deviceSyncLifetimeRef.current
+    const inventoryAtStart = getPluginMarketplaceCache(marketplaceCacheKeyValue)
+    const syncScopeIsCurrent = () =>
+      lifetime !== null &&
+      deviceSyncLifetimeRef.current === lifetime &&
+      marketplaceStateCacheKeyRef.current === marketplaceCacheKeyValue &&
+      currentDeviceIdRef.current === deviceId
+    const syncIsCurrent = () =>
+      syncScopeIsCurrent() &&
+      pluginInventoryReadIsCurrent(marketplaceCacheKeyValue, inventoryAtStart)
     const reports = collectPluginDeviceStatusReports(
       installedPlugins.map(plugin => plugin.raw),
       pluginMarketplaceState.items,
@@ -3447,43 +3881,35 @@ function PluginMarketplaceWorkspace({
     }
 
     const refreshCatalog = async () => {
-      if (currentDeviceIdRef.current !== deviceId) return
+      if (!syncIsCurrent()) return
       const [cloud, installed] = await Promise.all([
         pluginApi.listMarketplacePlugins({
           deviceId,
         }),
-        pluginApi.listInstalledPlugins(deviceId).catch(() => ({ items: [] as InstalledPlugin[] })),
+        pluginApi.listInstalledPlugins(deviceId),
       ])
-      if (currentDeviceIdRef.current !== deviceId) return
+      if (!syncIsCurrent()) return
       const nextInstalled = mergeInstalledPlugins(
         installed.items,
-        installedPluginsRef.current.map(plugin => plugin.raw),
-        deviceId
+        installedPluginsRef.current.map(plugin => plugin.raw).filter(hasLocalCodexMaterialization),
+        deviceId,
+        true
       ).map(toInstalledPluginItem)
-      setInstalledPlugins(previous =>
-        sameInstalledPlugins(previous, nextInstalled) ? previous : nextInstalled
+      const nextItems = mergeMarketplaceCatalog(
+        cloud.items,
+        pluginMarketplaceStateRef.current.items.filter(isCodexCatalogItem),
+        nextInstalled.map(plugin => plugin.raw)
       )
-      setPluginMarketplaceState(previous => {
-        const nextItems = mergeMarketplaceCatalog(
-          cloud.items,
-          previous.items.filter(isCodexCatalogItem),
-          nextInstalled.map(plugin => plugin.raw)
-        )
-        if (sameMarketplaceItems(previous.items, nextItems) && !previous.error) {
-          return previous
-        }
-        const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
-        if (cached) {
-          setPluginMarketplaceCache({
-            ...cached,
-            marketplaceItems: nextItems,
-            installedPlugins: nextInstalled,
-            deviceId,
-            fetchedAt: Date.now(),
-          })
-        }
-        return { ...previous, items: nextItems, error: null }
-      })
+      const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
+      if (cached) {
+        setPluginMarketplaceCache({
+          ...cached,
+          marketplaceItems: nextItems,
+          installedPlugins: nextInstalled.map(plugin => plugin.raw),
+          deviceId,
+          fetchedAt: Date.now(),
+        })
+      }
     }
 
     if (reports.length > 0 && !hasAttemptedPluginDeviceStatusReport(deviceId, reports)) {
@@ -3492,7 +3918,7 @@ function PluginMarketplaceWorkspace({
       void pluginApi
         .reportInstalledPluginsOnDevice(deviceId, reports)
         .then(response => {
-          if (currentDeviceIdRef.current !== deviceId) return
+          if (!syncIsCurrent()) return
           markPluginDeviceStatusReportAttempted(deviceId, reports)
           deviceStatusReportFailureCountsRef.current.delete(deviceId)
           if (deviceStatusReportRetryTimerRef.current !== null) {
@@ -3500,28 +3926,26 @@ function PluginMarketplaceWorkspace({
             deviceStatusReportRetryTimerRef.current = null
           }
           const acknowledgedIds = response.acknowledgedInstalledPluginIds
-          if (acknowledgedIds.length > 0) {
-            setInstalledPlugins(previous => {
-              const next = withAcknowledgedDeviceInstallations(
-                previous.map(plugin => plugin.raw),
-                deviceId,
-                acknowledgedIds
-              ).map(toInstalledPluginItem)
-              return sameInstalledPlugins(previous, next) ? previous : next
-            })
-            setPluginMarketplaceState(previous => ({
-              ...previous,
-              items: withAcknowledgedMarketplaceDeviceState(
-                previous.items,
+          const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
+          if (acknowledgedIds.length > 0 && cached) {
+            setPluginMarketplaceCache({
+              ...cached,
+              installedPlugins: withAcknowledgedDeviceInstallations(
+                cached.installedPlugins,
                 deviceId,
                 acknowledgedIds
               ),
-            }))
+              marketplaceItems: withAcknowledgedMarketplaceDeviceState(
+                cached.marketplaceItems,
+                deviceId,
+                acknowledgedIds
+              ),
+            })
           }
           return refreshCatalog().catch(() => undefined)
         })
         .catch(() => {
-          if (currentDeviceIdRef.current !== deviceId) return
+          if (!syncScopeIsCurrent()) return
           const failureCount = (deviceStatusReportFailureCountsRef.current.get(deviceId) ?? 0) + 1
           deviceStatusReportFailureCountsRef.current.set(deviceId, failureCount)
           if (
@@ -3531,7 +3955,7 @@ function PluginMarketplaceWorkspace({
             const delay = DEVICE_STATUS_REPORT_RETRY_BASE_MS * 2 ** (failureCount - 1)
             deviceStatusReportRetryTimerRef.current = window.setTimeout(() => {
               deviceStatusReportRetryTimerRef.current = null
-              if (currentDeviceIdRef.current === deviceId) {
+              if (syncScopeIsCurrent()) {
                 setMarketplaceRefreshTick(previous => previous + 1)
               }
             }, delay)
@@ -3561,19 +3985,19 @@ function PluginMarketplaceWorkspace({
     }))
 
     // Do not cancel on items/deps churn (optimistic pending updates re-enter this
-    // effect). Only ignore the result if the active device changed.
+    // effect). Ignore results after unmount or an account/device scope change.
     void pluginApi
       .syncInstalledPluginsToDevice(deviceId)
       .catch(() => undefined)
       .then(refreshCatalog)
       .then(() => {
-        if (currentDeviceIdRef.current === deviceId) {
+        if (syncScopeIsCurrent()) {
           markPluginDeviceAutoSyncSettled(deviceId)
           setDeviceAutoSyncSettled(true)
         }
       })
       .catch(() => {
-        if (currentDeviceIdRef.current === deviceId) {
+        if (syncScopeIsCurrent()) {
           markPluginDeviceAutoSyncSettled(deviceId)
           setDeviceAutoSyncSettled(true)
         }
@@ -3600,46 +4024,48 @@ function PluginMarketplaceWorkspace({
     marketplaceNeedsDeviceSync(pluginMarketplaceState.items) &&
     !deviceAutoSyncSettled
 
-  // GitHub plugin/list shares the Codex app-server lock with wegent
-  // plugin/install. Order: Wework official + enterprise (cloud catalog and
-  // device ZIP/install) and personal-created (disk listing), then GitHub.
+  // Reconcile local catalogs after membership and personal discovery settle.
+  // Remote discovery is owned by the on-demand OpenAI catalog hook, not this flow.
   useEffect(() => {
     if (localInstalledStateReadyKey !== marketplaceCacheKeyValue) return
     if (personalDiskSettledKey !== marketplaceCacheKeyValue) return
     if (pendingDevicePackageSync) return
 
-    const shouldReconcileGithubCatalog = reconcileGithubCatalogRef.current
-    const skipGithubCatalogReconcile = skipGithubCatalogReconcileRef.current
-    skipGithubCatalogReconcileRef.current = false
-    // Warm OpenAI rows already come from peek/cache. Auto plugin/list reconciles
-    // github.com/openai/plugins and holds the shared Codex lock, which stalls chat
-    // send. Only refresh after the user explicitly asks.
-    if (
-      skipGithubCatalogReconcile ||
-      (!shouldReconcileGithubCatalog &&
-        hasOpenAiOfficialCatalog(pluginMarketplaceStateRef.current.items))
-    ) {
-      setIsOpenAiOfficialCatalogLoading(false)
+    const skipLocalCatalogReconcile = skipLocalCatalogReconcileRef.current
+    skipLocalCatalogReconcileRef.current = false
+    if (skipLocalCatalogReconcile) {
+      setIsMarketplaceRefreshing(false)
       return
     }
 
     const requestKey = `${marketplaceCacheKeyValue}:${marketplaceRefreshTick}`
     if (deferredCodexCatalogRequestRef.current === requestKey) return
-    reconcileGithubCatalogRef.current = false
 
     deferredCodexCatalogRequestRef.current = requestKey
+    const inventoryAtStart = getPluginMarketplaceCache(marketplaceCacheKeyValue)
     let cancelled = false
     void localPluginApi
       .readState({
         mergeAllMarketplaces: true,
+        marketplaceKinds: ['local'],
         refresh: true,
       })
       .then(localState => {
         if (cancelled) return
+        if (!pluginInventoryReadIsCurrent(marketplaceCacheKeyValue, inventoryAtStart)) return
         if (deferredCodexCatalogRequestRef.current !== requestKey) return
         applyLiveCodexCatalog(localState)
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!cancelled)
+          setPluginMarketplaceState(previous => ({
+            ...previous,
+            error: t('workbench.plugins_load_failed', '加载插件失败'),
+          }))
+      })
+      .finally(() => {
+        if (!cancelled) setIsMarketplaceRefreshing(false)
+      })
 
     return () => {
       cancelled = true
@@ -3655,6 +4081,7 @@ function PluginMarketplaceWorkspace({
     marketplaceRefreshTick,
     pendingDevicePackageSync,
     personalDiskSettledKey,
+    t,
   ])
 
   useEffect(() => {
@@ -3662,31 +4089,32 @@ function PluginMarketplaceWorkspace({
 
     let disposed = false
     const revalidateCloudMarketplace = () => {
+      const inventoryAtStart = getPluginMarketplaceCache(marketplaceCacheKeyValue)
       void pluginApi
         .listMarketplacePlugins({
           deviceId: currentDeviceId || undefined,
         })
         .then(response => {
           if (disposed) return
-          setPluginMarketplaceState(previous => {
-            const nextItems = mergeMarketplaceCatalog(
-              response.items,
-              previous.items.filter(isCodexCatalogItem),
-              installedPluginsRef.current.map(plugin => plugin.raw)
-            )
-            if (sameMarketplaceItems(previous.items, nextItems)) {
-              return previous
-            }
-            const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
-            if (cached) {
-              setPluginMarketplaceCache({
-                ...cached,
-                marketplaceItems: nextItems,
-                fetchedAt: Date.now(),
-              })
-            }
-            return { ...previous, items: nextItems, error: null }
-          })
+          if (!pluginInventoryReadIsCurrent(marketplaceCacheKeyValue, inventoryAtStart)) return
+          const nextItems = mergeMarketplaceCatalog(
+            response.items,
+            pluginMarketplaceStateRef.current.items.filter(isCodexCatalogItem),
+            installedPluginsRef.current.map(plugin => plugin.raw)
+          )
+          const cached = getPluginMarketplaceCache(marketplaceCacheKeyValue)
+          if (cached) {
+            setPluginMarketplaceCache({
+              ...cached,
+              marketplaceItems: nextItems,
+              fetchedAt: Date.now(),
+            })
+          }
+          setPluginMarketplaceState(previous =>
+            sameMarketplaceItems(previous.items, nextItems)
+              ? previous
+              : { ...previous, items: nextItems, error: null }
+          )
         })
         .catch(() => undefined)
     }
@@ -3732,7 +4160,8 @@ function PluginMarketplaceWorkspace({
       setPluginDetailActionError({
         pluginId,
         message: getErrorMessage(error, 'Unable to load plugin details'),
-      })
+      }),
+    reconciliationRevision
   )
 
   useEffect(() => {
@@ -3764,11 +4193,13 @@ function PluginMarketplaceWorkspace({
 
   const withdrawPublication = async (publication: PluginPublicationRequestItem) => {
     setWithdrawingPublicationId(publication.id)
+    const attempt = beginOperation('plugin.withdraw')
     try {
       const updated = await pluginApi.withdrawPublicationRequest(
         publication.id,
         publication.currentRevision
       )
+      attempt.succeed()
       setPublicationRequests(previous => mergePublicationRequests(previous, [updated]))
       setPublicationProgress(current => (current?.id === updated.id ? updated : current))
       setPluginOperationNotice({
@@ -3777,6 +4208,7 @@ function PluginMarketplaceWorkspace({
         message: t('workbench.plugins_publication_withdrawn_notice', '全员发布申请已撤回。'),
       })
     } catch (error) {
+      attempt.fail('request')
       setPluginMarketplaceState(previous => ({
         ...previous,
         error: error instanceof Error ? error.message : 'Failed to withdraw publication request',
@@ -3799,63 +4231,65 @@ function PluginMarketplaceWorkspace({
     const detailPlugin = selectedPlugin
       ? selectedPlugin
       : selectedMarketplacePlugin
-        ? (() => {
-            const installedDetail =
-              selectedMarketplacePlugin.installedPluginId === null ||
-              selectedMarketplacePlugin.installedPluginId === undefined
-                ? null
-                : (installedPlugins.find(
-                    plugin =>
-                      String(plugin.id) === String(selectedMarketplacePlugin.installedPluginId)
-                  ) ?? null)
-            return installedDetail
-          })()
+        ? (selectedMarketplacePluginDetail ??
+          findInstalledPluginForMarketplaceItem(selectedMarketplacePlugin, installedPlugins) ??
+          toMarketplaceInstalledPluginItem(selectedMarketplacePlugin))
         : null
 
     const connectors = detailPlugin?.raw.spec.components.connectors ?? []
-    const localConnectors = connectors.filter(connector => isLocalConnector(connector))
+    const pluginKey = detailPlugin?.raw.spec.source.pluginKey ?? ''
+    const marketplaceId =
+      detailPlugin?.raw.spec.source.marketplace ||
+      String(detailPlugin?.raw.metadata.namespace ?? '')
+    const localConnectors = connectors.flatMap(connector => {
+      const target = pluginLocalConnectorAuthTarget(pluginKey, marketplaceId, connector)
+      return target ? [{ connector, target }] : []
+    })
     if (!detailPlugin || localConnectors.length === 0) {
       setLocalConnectorAuthBySlug({})
       return
     }
 
     let cancelled = false
-    const pluginKey = detailPlugin.raw.spec.source.pluginKey
+    const revision = connectorAuthRevisionRef.current
     void Promise.all(
-      localConnectors.map(async connector => {
+      localConnectors.map(async ({ connector, target }) => {
         try {
-          const health = await localConnectorAuthHealth({
-            pluginKey,
-            connectorSlug: connector.slug,
-            localAuth: connector.localAuth ?? null,
-          })
+          const health = await localConnectorAuthHealth(target)
+          if (health.status === 'error') return null
           return [
             connector.slug,
             localQrManageActionFromHealth(health) === 'logout' ? 'connected' : 'disconnected',
           ] as const
         } catch {
-          return [connector.slug, 'disconnected'] as const
+          return null
         }
       })
     ).then(entries => {
-      if (cancelled) return
-      setLocalConnectorAuthBySlug(Object.fromEntries(entries))
+      if (cancelled || revision !== connectorAuthRevisionRef.current) return
+      setLocalConnectorAuthBySlug(Object.fromEntries(entries.filter(entry => entry !== null)))
     })
 
     return () => {
       cancelled = true
     }
-  }, [installedPlugins, selectedMarketplacePlugin, selectedPlugin])
+  }, [installedPlugins, selectedMarketplacePlugin, selectedMarketplacePluginDetail, selectedPlugin])
 
   const selectedMarketplacePluginRef = useRef(selectedMarketplacePlugin)
   selectedMarketplacePluginRef.current = selectedMarketplacePlugin
   const installedPluginsForDetailRef = useRef(installedPlugins)
   installedPluginsForDetailRef.current = installedPlugins
   const selectedMarketplaceDetailKey = selectedMarketplacePlugin
-    ? marketplacePluginDetailSelectionKey(selectedMarketplacePlugin)
+    ? JSON.stringify([
+        marketplacePluginDetailSelectionKey(selectedMarketplacePlugin),
+        marketplaces.find(
+          entry => entry.id === localMarketplaceIdFromItem(selectedMarketplacePlugin)
+        )?.path,
+      ])
     : ''
 
   useEffect(() => {
+    setMarketplaceDetailLoadError(null)
     if (!selectedMarketplaceDetailKey) {
       setSelectedMarketplacePluginDetail(null)
       return
@@ -3885,8 +4319,14 @@ function PluginMarketplaceWorkspace({
 
     let disposed = false
     setSelectedMarketplacePluginDetail(baseDetail)
-    void localPluginApi
-      .readMarketplacePluginDetail(marketplaceId!, selected.name)
+    const readDetail = async () =>
+      installedDetail
+        ? localPluginApi.readInstalledPluginDetail(installedDetail.raw)
+        : localPluginApi.readMarketplacePluginDetail(
+            marketplacePluginDetailSource(selected, marketplacesRef.current),
+            selected.name
+          )
+    void readDetail()
       .then(detail => {
         if (disposed) return
         setSelectedMarketplacePluginDetail(previous =>
@@ -3896,12 +4336,18 @@ function PluginMarketplaceWorkspace({
           )
         )
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!disposed) {
+          setMarketplaceDetailLoadError(
+            t('workbench.plugins_detail_load_failed', '插件详情加载失败，请重试。')
+          )
+        }
+      })
 
     return () => {
       disposed = true
     }
-  }, [localPluginApi, selectedMarketplaceDetailKey])
+  }, [localPluginApi, selectedMarketplaceDetailKey, marketplaceDetailRevision, t])
 
   useEffect(() => {
     if (!selectedMarketplacePlugin) {
@@ -3948,13 +4394,21 @@ function PluginMarketplaceWorkspace({
   }, [selectedMarketplacePluginId])
 
   useEffect(() => {
-    if (pluginOperationNotice?.kind !== 'success' || pluginOperationNotice.actionLabel) return
-    const noticeId = pluginOperationNotice.id
+    const autoDismissDelay = pluginOperationNoticeAutoDismissDelay(pluginOperationNotice)
+    const noticeId = pluginOperationNotice?.id
+    if (autoDismissDelay === null || !noticeId) return
     const timeoutId = window.setTimeout(() => {
       setPluginOperationNotice(current => (current?.id === noticeId ? null : current))
-    }, 4_000)
+    }, autoDismissDelay)
     return () => window.clearTimeout(timeoutId)
   }, [pluginOperationNotice])
+
+  useEffect(() => {
+    if (!deviceCloudConnected) return
+    setPluginOperationNotice(current =>
+      current?.id.startsWith('install-device-disconnected-') ? null : current
+    )
+  }, [deviceCloudConnected])
 
   const pluginShareDialog = pluginShareState ? (
     <PluginShareDialog
@@ -4198,7 +4652,20 @@ function PluginMarketplaceWorkspace({
           onConfirm={() => void confirmDeletePersonalPlugin()}
         />
       )}
-      {pendingLocalConnectorAuth ? (
+      {pendingLocalConnectorAuth && isGithubCliTarget(pendingLocalConnectorAuth.target) ? (
+        <GithubCliAuthDialog
+          onSuccess={() => {
+            const pending = pendingLocalConnectorAuth
+            setPendingLocalConnectorAuth(null)
+            pending.resolve()
+          }}
+          onCancel={() => {
+            const pending = pendingLocalConnectorAuth
+            setPendingLocalConnectorAuth(null)
+            pending.reject(new Error(t('workbench.plugins_local_auth_cancelled')))
+          }}
+        />
+      ) : pendingLocalConnectorAuth ? (
         <LocalConnectorAuthDialog
           open
           target={pendingLocalConnectorAuth.target}
@@ -4218,6 +4685,26 @@ function PluginMarketplaceWorkspace({
           }}
         />
       ) : null}
+      <ConfirmDialog
+        open={Boolean(pendingCodexAuthorization)}
+        title={t('workbench.plugins_connector_auth_title', {
+          name: pendingCodexAuthorization?.app.name,
+        })}
+        description={
+          pendingCodexAuthorization?.error ||
+          t('workbench.plugins_connector_auth_browser', {
+            name: pendingCodexAuthorization?.app.name,
+          })
+        }
+        cancelLabel={t('common.cancel', '取消')}
+        confirmLabel={t('workbench.plugins_connector_auth_verify')}
+        confirmTestId="plugin-connector-auth-verify"
+        cancelTestId="plugin-connector-auth-cancel"
+        dialogTestId="plugin-connector-auth-dialog"
+        pending={checkingCodexAuthorization}
+        onClose={() => setPendingCodexAuthorization(null)}
+        onConfirm={() => void verifyCodexAuthorization()}
+      />
       {showPluginImportDialog ? (
         <PluginImportDialog
           pluginApi={localPluginApi}
@@ -4513,6 +5000,7 @@ function PluginMarketplaceWorkspace({
           onUninstall={() => requestUninstallPlugin(selectedPlugin.id, selectedPlugin.name)}
           onManageConnector={slug => void managePluginConnector(slug, selectedPlugin)}
           connectorAuthBySlug={localConnectorAuthBySlug}
+          connectorAuthBusySlug={connectorActionSlug}
         />
         {pluginShareDialog}
         {pluginPublishDialog}
@@ -4730,8 +5218,14 @@ function PluginMarketplaceWorkspace({
             marketplacePluginDistribution(selectedMarketplacePlugin) === 'public'
           }
           actionError={
+            marketplaceDetailLoadError ||
             (isFailed && selectedMarketplacePlugin.currentDeviceInstallation?.errorMessage) ||
             pluginDetailActionErrorMessage(pluginDetailActionError, selectedMarketplacePlugin.id)
+          }
+          onRetryAction={
+            marketplaceDetailLoadError
+              ? () => setMarketplaceDetailRevision(revision => revision + 1)
+              : undefined
           }
           primaryActionLabel={
             isActionPending
@@ -4818,6 +5312,7 @@ function PluginMarketplaceWorkspace({
           }}
           onManageConnector={slug => void managePluginConnector(slug, detailPlugin)}
           connectorAuthBySlug={localConnectorAuthBySlug}
+          connectorAuthBusySlug={connectorActionSlug}
         />
         {pluginShareDialog}
         {pluginPublishDialog}
@@ -4886,20 +5381,26 @@ function PluginMarketplaceWorkspace({
               <button
                 type="button"
                 data-testid="plugins-refresh-button"
+                data-reconciling={isReconcilingPlugins}
+                data-reconciliation-revision={reconciliationRevision}
                 aria-label={t('workbench.plugins_refresh_marketplace', '刷新插件市场')}
-                disabled={pluginMarketplaceState.isLoading || isMarketplaceRefreshing}
+                disabled={isCatalogRefreshBusy}
                 className="plugin-market-icon-button hidden disabled:opacity-50 md:inline-flex"
                 onClick={refreshMarketplace}
               >
                 <RefreshCw
-                  className={[
-                    'h-4 w-4',
-                    pluginMarketplaceState.isLoading || isMarketplaceRefreshing
-                      ? 'animate-spin'
-                      : '',
-                  ].join(' ')}
+                  className={['h-4 w-4', isCatalogRefreshBusy ? 'animate-spin' : ''].join(' ')}
                 />
               </button>
+              {isReconcilingPlugins && (
+                <span
+                  role="status"
+                  data-testid="plugins-reconciliation-status"
+                  className="text-muted-foreground"
+                >
+                  {t('workbench.plugins_reconciliation_checking', '正在检查安装状态…')}
+                </span>
+              )}
               <PluginCreateMenu
                 isOpen={isCreateMenuOpen}
                 onToggle={() => setIsCreateMenuOpen(previous => !previous)}
@@ -4954,6 +5455,8 @@ function PluginMarketplaceWorkspace({
           isMarketplaceRefreshing={isMarketplaceRefreshing}
           isMarketplaceSearchUpdating={isMarketplaceSearchUpdating}
           isOpenAiOfficialViewLoading={isOpenAiOfficialViewLoading}
+          openAiCatalogError={openAiCatalog.error}
+          isOpenAiCatalogRefreshing={openAiCatalog.loading}
           normalizedQuery={normalizedQuery}
           visibleMarketplaceItems={visibleMarketplaceItems}
           marketplaceCategorySections={marketplaceCategorySections}

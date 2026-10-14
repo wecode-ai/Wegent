@@ -97,6 +97,39 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
     {
         request.extra.insert("attachments".to_owned(), attachments);
     }
+    if let Some(additional_skills) = payload
+        .get("additionalSkills")
+        .or_else(|| payload.get("additional_skills"))
+        .filter(|value| value.is_array())
+        .cloned()
+    {
+        let skill_names = additional_skills
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|skill| {
+                skill
+                    .as_str()
+                    .or_else(|| skill.get("name").and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .fold(Vec::new(), |mut names, name| {
+                if !names.iter().any(|existing| existing == name) {
+                    names.push(name.to_owned());
+                }
+                names
+            });
+        request
+            .extra
+            .insert("additional_skills".to_owned(), additional_skills);
+        request
+            .extra
+            .insert("preload_skills".to_owned(), json!(skill_names));
+        request
+            .extra
+            .insert("user_selected_skills".to_owned(), json!(skill_names));
+    }
     if let Some(additional_context) = payload
         .get("additionalContext")
         .or_else(|| payload.get("additional_context"))
@@ -126,6 +159,7 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
     if let Some(collaboration_mode) = payload
         .get("collaborationMode")
         .or_else(|| payload.get("collaboration_mode"))
+        .or_else(|| payload.get("collaboration_model"))
         .or_else(|| {
             payload
                 .get("modelOptions")
@@ -134,6 +168,7 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
                     options
                         .get("collaborationMode")
                         .or_else(|| options.get("collaboration_mode"))
+                        .or_else(|| options.get("collaboration_model"))
                 })
         })
         .filter(|value| value.is_string())
@@ -878,6 +913,74 @@ mod tests {
     }
 
     #[test]
+    fn copies_nested_collaboration_mode_into_execution_request_extra() {
+        let mut request = ExecutionRequest::default();
+
+        apply_runtime_payload_metadata(
+            &mut request,
+            &json!({"modelOptions": {"collaborationMode": "coordinate"}}),
+        );
+
+        assert_eq!(
+            request.extra.get("collaborationMode"),
+            Some(&json!("coordinate"))
+        );
+    }
+
+    #[test]
+    fn copies_backend_collaboration_model_into_execution_request_extra() {
+        let mut request = ExecutionRequest::default();
+
+        apply_runtime_payload_metadata(&mut request, &json!({"collaboration_model": "single"}));
+
+        assert_eq!(
+            request.extra.get("collaborationMode"),
+            Some(&json!("single"))
+        );
+    }
+
+    #[test]
+    fn normalizes_runtime_additional_skills_for_agent_consumers() {
+        let mut request = ExecutionRequest::default();
+
+        apply_runtime_payload_metadata(
+            &mut request,
+            &json!({
+                "additionalSkills": [
+                    {
+                        "name": "wework-plugin-creator",
+                        "namespace": "codex",
+                        "is_public": false
+                    },
+                    "review",
+                    {"name": "wework-plugin-creator", "namespace": "codex"}
+                ]
+            }),
+        );
+
+        assert_eq!(
+            request.extra.get("additional_skills"),
+            Some(&json!([
+                {
+                    "name": "wework-plugin-creator",
+                    "namespace": "codex",
+                    "is_public": false
+                },
+                "review",
+                {"name": "wework-plugin-creator", "namespace": "codex"}
+            ]))
+        );
+        assert_eq!(
+            request.extra.get("preload_skills"),
+            Some(&json!(["wework-plugin-creator", "review"]))
+        );
+        assert_eq!(
+            request.extra.get("user_selected_skills"),
+            Some(&json!(["wework-plugin-creator", "review"]))
+        );
+    }
+
+    #[test]
     fn generates_visible_user_message_for_external_im_runtime_send() {
         let mut request = ExecutionRequest::default();
 
@@ -1007,7 +1110,11 @@ mod tests {
             format!("gitdir: {}\n", outer_git_dir.display()),
         )
         .expect("outer worktree git file");
-        let chat = outer_worktree.join("executor-home/Documents/Codex/chat");
+        let chat = outer_worktree
+            .join("executor-home")
+            .join("Documents")
+            .join("Codex")
+            .join("chat");
         std::fs::create_dir_all(&chat).expect("standalone chat workspace");
         let chat_path = chat.display().to_string();
 

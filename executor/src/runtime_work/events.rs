@@ -14,7 +14,10 @@ use tokio::sync::broadcast;
 
 use crate::{
     agents::mcp_server_elicitation_request_user_input_params,
-    codex_phase::{codex_phase_is_final, CodexAgentMessagePhaseTracker},
+    codex_phase::{
+        codex_phase_is_final, codex_phase_is_process, codex_phase_name,
+        CodexAgentMessagePhaseTracker,
+    },
     logging::log_executor_event,
     protocol::ExecutionRequest,
 };
@@ -23,10 +26,10 @@ use super::{
     codex_notifications::{
         codex_notification, debug_ignored_codex_notification, is_root_codex_turn_event,
     },
+    codex_user_input::async_question_payload_from_item,
     notification_mapping::{
-        codex_stream_debug_enabled, log_dropped_notification, log_stream_text_mapping,
-        log_text_mapping, map_text_chunk, map_tool_output_delta, notification_item_id,
-        TextChunkMapping,
+        codex_stream_debug_enabled, log_dropped_notification, map_text_chunk,
+        map_tool_output_delta, notification_item_id, TextChunkMapping,
     },
     transcript::{
         completed_workbench_block_from_notification, file_changes_block_from_patch_updated,
@@ -44,7 +47,7 @@ const MAX_TOOL_OUTPUT_DELTA_BYTES: usize = 64 * 1024;
 const MAX_TOOL_OUTPUT_BUFFER_BYTES: usize = 512 * 1024;
 static LAST_RUNTIME_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-fn next_runtime_event_sequence() -> u64 {
+pub(super) fn next_runtime_event_sequence() -> u64 {
     let wall_clock = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -272,6 +275,10 @@ fn map_codex_notification(
     );
 }
 
+#[cfg(test)]
+#[path = "background_terminal_tests.rs"]
+mod background_terminal_tests;
+
 struct EventEmitContext<'a> {
     event_tx: &'a Option<broadcast::Sender<Value>>,
     device_id: &'a str,
@@ -380,6 +387,7 @@ impl CodexNotificationEventMapper {
             }
             "item/reasoning/delta"
             | "item/reasoningSummary/delta"
+            | "item/reasoning/textDelta"
             | "item/reasoning/summaryTextDelta" => {
                 if self.is_subagent_delta(notification.params) {
                     self.emit_subagent_text_delta(
@@ -463,6 +471,26 @@ impl CodexNotificationEventMapper {
                     notification.params,
                 );
             }
+            "item/commandExecution/terminalInteraction" => {
+                let params = notification.params;
+                if let Some(item_id) = string_field(params, "itemId") {
+                    emit_response_event(
+                        event_tx,
+                        device_id,
+                        "response.block.updated",
+                        local_task_id,
+                        request,
+                        json!({
+                            "block_id": item_id,
+                            "updates": {"render_payload": {
+                                "kind": "command_execution",
+                                "processId": params.get("processId"),
+                                "stdin": params.get("stdin"),
+                            }},
+                        }),
+                    );
+                }
+            }
             "item/plan/delta" => {
                 self.emit_plan_delta(
                     event_tx,
@@ -503,17 +531,26 @@ impl CodexNotificationEventMapper {
                 let tracked_phase = self
                     .agent_message_phases
                     .phase_for_item(notification.params);
+                let item = notification
+                    .params
+                    .get("item")
+                    .unwrap_or(notification.params);
+                let completed_phase =
+                    codex_phase_name(item).or_else(|| codex_phase_name(notification.params));
                 let active_output_matches = item_id
                     .as_deref()
                     .is_some_and(|item_id| self.active_output_item_id.as_deref() == Some(item_id));
                 let can_reuse_active_output_id = item_id.is_none()
-                    && codex_phase_is_final(tracked_phase.as_deref())
+                    && (codex_phase_is_final(tracked_phase.as_deref())
+                        || codex_phase_is_process(completed_phase.as_deref()))
                     && self.active_output_item_id.is_some();
-                let resolved_phase = if active_output_matches || can_reuse_active_output_id {
-                    Some("finalanswer".to_owned())
-                } else {
-                    tracked_phase
-                };
+                let resolved_phase = completed_phase.or_else(|| {
+                    if active_output_matches || can_reuse_active_output_id {
+                        Some("finalanswer".to_owned())
+                    } else {
+                        tracked_phase
+                    }
+                });
                 let output_item_id_fallback = can_reuse_active_output_id
                     .then(|| self.active_output_item_id.clone())
                     .flatten();
@@ -522,6 +559,10 @@ impl CodexNotificationEventMapper {
                     return;
                 }
                 if self.emit_applied_guidance(&emit_context, notification.params) {
+                    return;
+                }
+                if emit_async_request_user_input(&emit_context, notification.params) {
+                    self.agent_message_phases.forget_item(notification.params);
                     return;
                 }
                 if self.emit_text_chunk(
@@ -824,13 +865,23 @@ impl CodexNotificationEventMapper {
         if let Some((block_id, mut updates)) = tool_update_from_notification(params) {
             let had_streamed_output = self.tool_output_deltas.remove(&block_id).is_some();
             normalize_tool_done_updates(&mut updates, had_streamed_output);
-            let block = workbench_block_from_notification(
+            let mut block = workbench_block_from_notification(
                 params,
                 &emit_context.request.subtask_id,
                 emit_context.device_id,
                 emit_context.request.cwd().unwrap_or_default(),
                 Some("done"),
             );
+            if let (Some(block), Some(parent_tool_use_id)) =
+                (block.as_mut(), self.subagent_parent_block_id(params))
+            {
+                if let Some(object) = block.as_object_mut() {
+                    object.insert(
+                        "parent_tool_use_id".to_owned(),
+                        Value::String(parent_tool_use_id),
+                    );
+                }
+            }
             if let Some(render_payload) = block
                 .as_ref()
                 .filter(|block| {
@@ -1177,6 +1228,7 @@ impl CodexNotificationEventMapper {
         process_kind: &str,
         item_id: Option<String>,
         text: String,
+        replaces_item_id: Option<&str>,
     ) {
         if let Some(process_text) = self.process_text.as_mut().filter(|process_text| {
             process_text.accepts(block_type, process_kind, item_id.as_deref())
@@ -1207,7 +1259,7 @@ impl CodexNotificationEventMapper {
                 self.process_text_count
             )
         });
-        let data = json!({
+        let mut data = json!({
             "block": {
                 "id": id,
                 "type": block_type,
@@ -1218,6 +1270,9 @@ impl CodexNotificationEventMapper {
                 "timestamp": now_ms(),
             }
         });
+        if let Some(replaces_item_id) = replaces_item_id {
+            data["replacesItemId"] = Value::String(replaces_item_id.to_owned());
+        }
         emit_response_event(
             emit_context.event_tx,
             emit_context.device_id,
@@ -1239,14 +1294,6 @@ impl CodexNotificationEventMapper {
         match map_text_chunk(method, params, resolved_phase, output_item_id_fallback) {
             Ok(Some(TextChunkMapping::OutputDelta { item_id, delta })) => {
                 self.active_output_item_id = Some(item_id.clone());
-                log_stream_text_mapping(
-                    emit_context.local_task_id,
-                    method,
-                    "emit_output_delta",
-                    resolved_phase,
-                    params,
-                    &delta,
-                );
                 emit_response_event(
                     emit_context.event_tx,
                     emit_context.device_id,
@@ -1264,14 +1311,6 @@ impl CodexNotificationEventMapper {
                 if self.active_output_item_id.as_deref() == Some(item_id.as_str()) {
                     self.active_output_item_id = None;
                 }
-                log_text_mapping(
-                    emit_context.local_task_id,
-                    method,
-                    "emit_output_completed",
-                    resolved_phase,
-                    params,
-                    &text,
-                );
                 emit_response_event(
                     emit_context.event_tx,
                     emit_context.device_id,
@@ -1291,14 +1330,6 @@ impl CodexNotificationEventMapper {
                 item_id,
                 delta,
             })) => {
-                log_stream_text_mapping(
-                    emit_context.local_task_id,
-                    method,
-                    "emit_process_delta",
-                    resolved_phase,
-                    params,
-                    &delta,
-                );
                 self.emit_process_text_delta(
                     emit_context,
                     method,
@@ -1315,20 +1346,28 @@ impl CodexNotificationEventMapper {
                 item_id,
                 text,
             })) => {
-                log_text_mapping(
-                    emit_context.local_task_id,
-                    method,
-                    "emit_completed_process",
-                    resolved_phase,
-                    params,
-                    &text,
-                );
+                let item_id = item_id.or_else(|| {
+                    (process_kind == "assistant_message" && codex_phase_is_process(resolved_phase))
+                        .then(|| output_item_id_fallback.map(str::to_owned))
+                        .flatten()
+                });
+                let replaces_item_id = item_id
+                    .as_deref()
+                    .filter(|item_id| {
+                        codex_phase_is_process(resolved_phase)
+                            && self.active_output_item_id.as_deref() == Some(*item_id)
+                    })
+                    .map(str::to_owned);
+                if replaces_item_id.is_some() {
+                    self.active_output_item_id = None;
+                }
                 self.emit_completed_process_text(
                     emit_context,
                     block_type,
                     process_kind,
                     item_id,
                     text,
+                    replaces_item_id.as_deref(),
                 );
                 true
             }
@@ -1521,23 +1560,6 @@ impl CodexNotificationEventMapper {
             return;
         };
 
-        log_executor_event(
-            "codex patch update mapped",
-            &[
-                ("local_task_id", local_task_id.to_owned()),
-                ("block_id", block_id.clone()),
-                (
-                    "changes",
-                    params
-                        .get("changes")
-                        .and_then(Value::as_array)
-                        .map(Vec::len)
-                        .unwrap_or_default()
-                        .to_string(),
-                ),
-            ],
-        );
-
         emit_response_event(
             event_tx,
             device_id,
@@ -1616,6 +1638,9 @@ impl CodexNotificationEventMapper {
     }
 
     fn subagent_parent_block_id(&self, params: &Value) -> Option<String> {
+        if !self.is_subagent_delta(params) {
+            return None;
+        }
         if let Some(item_id) = notification_item_id(params) {
             if let Some(parent_id) = self.subagent_parent_ids.get(&item_id) {
                 return Some(parent_id.clone());
@@ -1864,7 +1889,7 @@ fn limit_tool_output_delta(delta: &str) -> String {
     truncate_utf8(delta, MAX_TOOL_OUTPUT_DELTA_BYTES)
 }
 
-fn push_limited_tool_output(content: &mut String, delta: &str) {
+pub(super) fn push_limited_tool_output(content: &mut String, delta: &str) {
     content.push_str(delta);
     if content.len() <= MAX_TOOL_OUTPUT_BUFFER_BYTES {
         return;
@@ -1966,6 +1991,25 @@ fn emit_request_user_input(
             object.insert("requestId".to_owned(), request_id.clone());
         }
     }
+    emit_request_user_input_block(
+        event_tx,
+        device_id,
+        local_task_id,
+        request,
+        block_id,
+        render_payload,
+    );
+}
+
+/// Emits the interactive question block shared by every request-user-input source.
+fn emit_request_user_input_block(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    local_task_id: &str,
+    request: &ExecutionRequest,
+    block_id: String,
+    render_payload: Value,
+) {
     emit_response_event(
         event_tx,
         device_id,
@@ -1983,6 +2027,27 @@ fn emit_request_user_input(
             }
         }),
     );
+}
+
+/// Codex asks non-blocking clarifying questions through `request_user_input_async`.
+/// The tool returns immediately, so the app-server delivers the question as an
+/// `agentMessage` carrying `questions`, and the answer comes back as the next user
+/// message instead of a runtime response. Render the structured choices as the
+/// interactive card rather than the plain-text fallback the same item also carries.
+fn emit_async_request_user_input(context: &EventEmitContext<'_>, params: &Value) -> bool {
+    let Some(render_payload) = async_question_payload_from_item(params) else {
+        return false;
+    };
+    let item_id = render_payload["itemId"].as_str().unwrap();
+    emit_request_user_input_block(
+        context.event_tx,
+        context.device_id,
+        context.local_task_id,
+        context.request,
+        format!("request-user-input-{item_id}"),
+        render_payload,
+    );
+    true
 }
 
 fn emit_codex_approval_request(
@@ -2039,22 +2104,13 @@ fn emit_codex_approval_request(
             object.insert("requestId".to_owned(), request_id.clone());
         }
     }
-    emit_response_event(
+    emit_request_user_input_block(
         event_tx,
         device_id,
-        "response.block.created",
         local_task_id,
         request,
-        json!({
-            "block": {
-                "id": block_id,
-                "type": "tool",
-                "tool_name": "request_user_input",
-                "status": "pending",
-                "timestamp": now_ms(),
-                "render_payload": render_payload,
-            }
-        }),
+        block_id,
+        render_payload,
     );
 }
 
@@ -2522,15 +2578,25 @@ fn subagent_status(kind: &str) -> &'static str {
 fn subagent_thread_id(params: &Value) -> Option<String> {
     string_field(params, "agent_thread_id")
         .or_else(|| string_field(params, "agentThreadId"))
+        .or_else(|| {
+            params.get("item").and_then(|item| {
+                string_field(item, "agent_thread_id")
+                    .or_else(|| string_field(item, "agentThreadId"))
+            })
+        })
+        .or_else(|| {
+            params.get("turn").and_then(|turn| {
+                string_field(turn, "agent_thread_id")
+                    .or_else(|| string_field(turn, "agentThreadId"))
+            })
+        })
         .or_else(|| string_field(params, "thread_id"))
         .or_else(|| string_field(params, "threadId"))
         .or_else(|| string_field(params, "turn_id"))
         .or_else(|| string_field(params, "turnId"))
         .or_else(|| {
             params.get("item").and_then(|item| {
-                string_field(item, "agent_thread_id")
-                    .or_else(|| string_field(item, "agentThreadId"))
-                    .or_else(|| string_field(item, "thread_id"))
+                string_field(item, "thread_id")
                     .or_else(|| string_field(item, "threadId"))
                     .or_else(|| string_field(item, "turn_id"))
                     .or_else(|| string_field(item, "turnId"))
@@ -2538,9 +2604,7 @@ fn subagent_thread_id(params: &Value) -> Option<String> {
         })
         .or_else(|| {
             params.get("turn").and_then(|turn| {
-                string_field(turn, "agent_thread_id")
-                    .or_else(|| string_field(turn, "agentThreadId"))
-                    .or_else(|| string_field(turn, "thread_id"))
+                string_field(turn, "thread_id")
                     .or_else(|| string_field(turn, "threadId"))
                     .or_else(|| string_field(turn, "turn_id"))
                     .or_else(|| string_field(turn, "turnId"))
@@ -3274,8 +3338,8 @@ mod tests {
     }
 
     #[test]
-    fn keeps_streamed_output_text_consistent_when_completion_is_reclassified() {
-        let (event_tx, mut event_rx) = broadcast::channel(4);
+    fn reclassifies_streamed_final_text_as_commentary_before_the_real_final_answer() {
+        let (event_tx, mut event_rx) = broadcast::channel(8);
         let request = ExecutionRequest {
             task_id: "7".to_owned(),
             subtask_id: "8".to_owned(),
@@ -3306,10 +3370,50 @@ mod tests {
                 "method": "item/completed",
                 "params": {
                     "item": {
-                        "id": "msg-progress",
                         "type": "agentMessage",
                         "phase": "commentary",
                         "text": "I will inspect."
+                    }
+                }
+            }),
+            json!({
+                "method": "item/started",
+                "params": {
+                    "item": {
+                        "id": "call-1",
+                        "type": "function_call",
+                        "call_id": "call-1",
+                        "name": "exec_command",
+                        "arguments": "{\"cmd\":\"pwd\"}"
+                    }
+                }
+            }),
+            json!({
+                "method": "item/started",
+                "params": {
+                    "item": {
+                        "id": "msg-final",
+                        "type": "agentMessage",
+                        "phase": "final_answer",
+                        "text": ""
+                    }
+                }
+            }),
+            json!({
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "itemId": "msg-final",
+                    "delta": "Done."
+                }
+            }),
+            json!({
+                "method": "item/completed",
+                "params": {
+                    "item": {
+                        "id": "msg-final",
+                        "type": "agentMessage",
+                        "phase": "final_answer",
+                        "text": "Done."
                     }
                 }
             }),
@@ -3326,16 +3430,44 @@ mod tests {
         let created = event_rx
             .try_recv()
             .expect("streamed output text should be emitted");
-        let completed = event_rx
+        let reclassified = event_rx
             .try_recv()
-            .expect("completed output text should be emitted");
+            .expect("reclassified process text should be emitted");
+        let tool = event_rx.try_recv().expect("tool block should be emitted");
+        let final_delta = event_rx
+            .try_recv()
+            .expect("real final output delta should be emitted");
+        let final_completed = event_rx
+            .try_recv()
+            .expect("real final output completion should be emitted");
 
         assert_eq!(created["event"], "response.output_text.delta");
         assert_eq!(created["payload"]["data"]["item_id"], "msg-progress");
         assert_eq!(created["payload"]["data"]["delta"], "I will inspect.");
-        assert_eq!(completed["event"], "response.output_text.done");
-        assert_eq!(completed["payload"]["data"]["item_id"], "msg-progress");
-        assert_eq!(completed["payload"]["data"]["text"], "I will inspect.");
+        assert_eq!(reclassified["event"], "response.block.created");
+        assert_eq!(
+            reclassified["payload"]["data"]["replacesItemId"],
+            "msg-progress"
+        );
+        assert_eq!(
+            reclassified["payload"]["data"]["block"]["id"],
+            "msg-progress"
+        );
+        assert_eq!(
+            reclassified["payload"]["data"]["block"]["content"],
+            "I will inspect."
+        );
+        assert_eq!(tool["event"], "response.block.created");
+        assert_eq!(
+            tool["payload"]["data"]["block"]["tool_name"],
+            "exec_command"
+        );
+        assert_eq!(final_delta["event"], "response.output_text.delta");
+        assert_eq!(final_delta["payload"]["data"]["item_id"], "msg-final");
+        assert_eq!(final_delta["payload"]["data"]["delta"], "Done.");
+        assert_eq!(final_completed["event"], "response.output_text.done");
+        assert_eq!(final_completed["payload"]["data"]["item_id"], "msg-final");
+        assert_eq!(final_completed["payload"]["data"]["text"], "Done.");
         assert!(event_rx.try_recv().is_err());
     }
 
@@ -3937,9 +4069,32 @@ mod tests {
                     "turnId": "child-turn",
                     "item": {
                         "id": "call-child",
+                        "callId": "call-child",
                         "type": "commandExecution",
                         "command": "rg child",
                         "status": "inProgress"
+                    }
+                }
+            }),
+        );
+        mapper.map(
+            &Some(event_tx.clone()),
+            "device-1",
+            "local-1",
+            &request,
+            json!({
+                "method": "item/completed",
+                "params": {
+                    "threadId": "child-thread",
+                    "turnId": "child-turn",
+                    "item": {
+                        "id": "call-child",
+                        "callId": "call-child",
+                        "type": "commandExecution",
+                        "command": "rg child",
+                        "aggregatedOutput": "child result",
+                        "status": "completed",
+                        "exitCode": 0
                     }
                 }
             }),
@@ -3998,6 +4153,14 @@ mod tests {
         assert_eq!(child_tool["event"], "response.block.created");
         assert_eq!(
             child_tool["payload"]["data"]["block"]["parent_tool_use_id"],
+            "subagent-child-thread"
+        );
+        let child_tool_completed = event_rx
+            .try_recv()
+            .expect("completed child tool should be emitted");
+        assert_eq!(child_tool_completed["event"], "response.block.updated");
+        assert_eq!(
+            child_tool_completed["payload"]["data"]["block"]["parent_tool_use_id"],
             "subagent-child-thread"
         );
         let child_text = event_rx.try_recv().expect("child text should be emitted");
@@ -4588,6 +4751,7 @@ mod tests {
             json!({
                 "method": "item/completed",
                 "params": {
+                    "threadId": "thread-parent",
                     "item": {
                         "type": "subAgentActivity",
                         "agentPath": "/root/worker",
@@ -4605,6 +4769,17 @@ mod tests {
         assert_eq!(event["payload"]["data"]["agent_thread_id"], "thread-worker");
         assert_eq!(event["payload"]["data"]["kind"], "interacted");
         assert_eq!(event["payload"]["data"]["status"], "running");
+
+        let block = event_rx.try_recv().expect("block should be emitted");
+        assert_eq!(block["event"], "response.block.created");
+        assert_eq!(
+            block["payload"]["data"]["block"]["id"],
+            "subagent-thread-worker"
+        );
+        assert_eq!(
+            block["payload"]["data"]["block"]["agent_thread_id"],
+            "thread-worker"
+        );
     }
 
     #[test]
@@ -5143,6 +5318,65 @@ mod tests {
     }
 
     #[test]
+    fn maps_codex_async_questions_to_interactive_tool_block() {
+        let (event_tx, mut event_rx) = broadcast::channel(4);
+        let request = ExecutionRequest {
+            task_id: "7".to_owned(),
+            subtask_id: "8".to_owned(),
+            ..ExecutionRequest::default()
+        };
+
+        map_codex_notification(
+            &Some(event_tx),
+            "device-1",
+            "local-1",
+            &request,
+            json!({
+                "method": "item/completed",
+                "params": {
+                    "item": {
+                        "id": "call-question",
+                        "type": "agentMessage",
+                        "phase": "final_answer",
+                        "delivery": "async",
+                        "text": "Which state jitters?\n- Following\n- Reading",
+                        "questions": [
+                            {
+                                "title": "Which state jitters?",
+                                "options": ["Following", "Reading"]
+                            }
+                        ]
+                    }
+                }
+            }),
+        );
+
+        let event = event_rx
+            .try_recv()
+            .expect("async question should emit an interactive block");
+        let block = &event["payload"]["data"]["block"];
+        assert_eq!(event["event"], "response.block.created");
+        assert_eq!(block["type"], "tool");
+        assert_eq!(block["tool_name"], "request_user_input");
+        assert_eq!(block["status"], "pending");
+        assert_eq!(block["id"], "request-user-input-call-question");
+        assert_eq!(block["render_payload"]["kind"], "request_user_input");
+        assert_eq!(block["render_payload"]["delivery"], "async");
+        assert_eq!(block["render_payload"]["itemId"], "call-question");
+        assert_eq!(
+            block["render_payload"]["questions"][0]["question"],
+            "Which state jitters?"
+        );
+        assert_eq!(
+            block["render_payload"]["questions"][0]["options"][1]["label"],
+            "Reading"
+        );
+        // The plain-text fallback that accompanies the structured question must not
+        // also land in the transcript as the final answer.
+        assert!(event_rx.try_recv().is_err());
+    }
+
+    #[test]
     fn maps_mcp_form_elicitation_to_interactive_tool_block() {
         let (event_tx, mut event_rx) = broadcast::channel(4);
         let request = ExecutionRequest {
@@ -5193,6 +5427,30 @@ mod tests {
             block["render_payload"]["questions"][0]["options"][1],
             json!({"label": "仅自己", "description": "owner"})
         );
+    }
+
+    #[test]
+    fn maps_mcp_url_elicitation_with_zero_request_id_to_interactive_tool_block() {
+        let (event_tx, mut event_rx) = broadcast::channel(4);
+        let request = ExecutionRequest::default();
+        map_codex_notification(
+            &Some(event_tx),
+            "device-1",
+            "local-1",
+            &request,
+            json!({"id": 0, "method": "mcpServer/elicitation/request", "params": {
+                "mode": "url", "serverName": "codex_apps", "threadId": "thread-1",
+                "turnId": "turn-1", "message": "Connect GitHub", "elicitationId": "auth-1",
+                "url": "https://chatgpt.com/connect/github"
+            }}),
+        );
+        let event = event_rx.try_recv().unwrap();
+        let payload = &event["payload"]["data"]["block"]["render_payload"];
+        assert_eq!(payload["requestId"], 0);
+        assert_eq!(payload["interactionKind"], "mcp_url");
+        assert_eq!(payload["elicitationId"], "auth-1");
+        assert_eq!(payload["url"], "https://chatgpt.com/connect/github");
+        assert_eq!(payload["questions"], json!([]));
     }
 
     #[test]

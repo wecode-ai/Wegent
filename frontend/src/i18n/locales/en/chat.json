@@ -7,6 +7,7 @@
   },
   "input": {
     "no_team_placeholder": "Please select or create an agent first",
+    "loading_teams_placeholder": "Loading agents...",
     "expand": "Expand input area",
     "collapse": "Collapse input area"
   },
@@ -236,6 +237,7 @@
     "tool_error": "⚠️ Tool Error",
     "model_reasoning": "💭 Model Thinking",
     "text_response": "Text Response",
+    "file_diff": "Changes",
     "expand": "Expand",
     "collapse": "Collapse",
     "result_message": "Result Message",

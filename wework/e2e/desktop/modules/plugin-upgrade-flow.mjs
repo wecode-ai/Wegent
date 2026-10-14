@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { access, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { fetchJson, resultDir } from './shared.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 
@@ -12,6 +12,26 @@ const retiredSkill = 'retired-check'
 const addedSkill = 'added-check'
 const oldContent = 'Old release upgrade marker'
 const newContent = 'New release upgrade marker'
+const E2E_CATALOG_REFRESH_OBSERVATION_MS = 15_000
+const PLUGIN_SYNC_TIMEOUT_MS = 30_000
+
+async function waitForManagedPlugin(manifestPath, managedKey, timeoutMs = PLUGIN_SYNC_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const capabilities = JSON.parse(await readFile(manifestPath, 'utf8'))
+      const cachePath = capabilities.plugins[managedKey]?.runtime?.codex_link
+      if (cachePath) {
+        await access(join(cachePath, '.codex-plugin/plugin.json'))
+        return capabilities
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error(`Timed out waiting for plugin sync: ${managedKey} in ${manifestPath}`)
+}
 
 export async function verifyPluginUpgrade({ cloudEnvironment: env, control, codexHome, setPhase }) {
   const deviceId = (
@@ -47,9 +67,9 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
     )
     return { item, snapshot }
   }
-  const cacheRoot = join(codexHome, 'plugins/cache/wegent', pluginKey)
-  const oldRoot = join(cacheRoot, oldVersion)
-  const newRoot = join(cacheRoot, newVersion)
+  const capabilityManifestPath = join(dirname(codexHome), 'capabilities/manifest-v2.json')
+  const readCapabilities = async () => JSON.parse(await readFile(capabilityManifestPath, 'utf8'))
+  const managedKey = `${pluginKey}@wegent`
   setPhase('plugin-upgrade-old-install')
   const old = await env.publishPluginRelease({
     slug: pluginKey,
@@ -64,6 +84,11 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
   await request(`/plugins/installed/${installedId}?device_id=${deviceId}`, 'PUT', {
     updatePolicy: 'manual',
   })
+  const beforeRepair = await waitForManagedPlugin(capabilityManifestPath, managedKey)
+  const managed = beforeRepair.plugins[managedKey]
+  assert.ok(managed?.store_path, 'Managed package must have an authoritative store path')
+  const oldRoot = managed.runtime.codex_link
+  assert.equal(typeof oldRoot, 'string', 'Managed package must expose its native cache path')
   assert.equal(
     JSON.parse(await readFile(join(oldRoot, '.codex-plugin/plugin.json'), 'utf8')).version,
     oldVersion
@@ -78,14 +103,46 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
   })
   await control.command('click', `[data-testid="plugin-marketplace-row-${old.pluginId}"]`)
   await capture('01-old-installed')
+  setPhase('plugin-refresh-restores-missing-package')
+  const personalRoot = join(codexHome, 'plugins/cache/wework-personal/reconcile-keep/1.0.0')
+  await mkdir(personalRoot, { recursive: true })
+  await writeFile(join(personalRoot, 'marker'), 'Keep personal plugin')
+  await rm(managed.store_path, { recursive: true })
+  await rm(oldRoot, { recursive: true })
+  await control.command('click', '[data-testid="plugin-detail-back-button"]')
+  let reconciliationRevision = 0
+  const refreshAndVerify = async () => {
+    await control.command('clickWhenEnabled', '[data-testid="plugins-refresh-button"]')
+    reconciliationRevision += 1
+    await control.command(
+      'waitFor',
+      `[data-testid="plugins-refresh-button"][data-reconciliation-revision="${reconciliationRevision}"]`,
+      { timeoutMs: 60000 }
+    )
+    assert.equal(await readFile(join(personalRoot, 'marker'), 'utf8'), 'Keep personal plugin')
+  }
+  await refreshAndVerify()
+  assert.equal(
+    JSON.parse(await readFile(join(oldRoot, '.codex-plugin/plugin.json'), 'utf8')).version,
+    oldVersion
+  )
+  const repaired = await readCapabilities()
+  assert.deepEqual(repaired.skills, beforeRepair.skills)
+  assert.deepEqual(repaired.mcps, beforeRepair.mcps)
+  await refreshAndVerify()
+  assert.equal(
+    Object.keys((await readCapabilities()).plugins).filter(key => key === managedKey).length,
+    1
+  )
+  await capture('01b-refresh-repaired-and-idempotent')
+  await control.command('click', `[data-testid="plugin-marketplace-row-${old.pluginId}"]`)
   setPhase('plugin-upgrade-publish-current')
   await env.publishPluginRelease({
     slug: pluginKey,
     version: newVersion,
     skills: { [sharedSkill]: newContent, [addedSkill]: 'Added skill marker' },
   })
-  // The product revalidates the marketplace every sixty seconds.
-  console.log('[plugin-upgrade] Waiting for the normal sixty-second catalog refresh')
+  console.log('[plugin-upgrade] Waiting for the E2E catalog refresh')
   await control.command('waitFor', '[data-testid^="plugin-detail-toggle-"]', {
     text: '更新',
     timeoutMs: 75000,
@@ -107,8 +164,18 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
   })
   await capture('03-after-update-click')
   console.log('[plugin-upgrade] Observing update and its next catalog refresh')
-  await new Promise(resolve => setTimeout(resolve, 65000))
+  await new Promise(resolve => setTimeout(resolve, E2E_CATALOG_REFRESH_OBSERVATION_MS))
   const refreshed = await capture('04-after-refresh')
+  assert.ok(
+    refreshed.snapshot.testIds.includes(`plugin-detail-actions-${installedId}`),
+    'A catalog refresh must preserve the cloud installation identity after an upgrade'
+  )
+  assert.ok(
+    refreshed.snapshot.testIds.includes(`plugin-auto-update-toggle-${installedId}`),
+    'An upgraded cloud installation must retain its update policy controls'
+  )
+  const newRoot = (await readCapabilities()).plugins[managedKey].runtime.codex_link
+  assert.notEqual(newRoot, oldRoot, 'Updated content must use a distinct native cache path')
   const currentManifestPath = join(newRoot, '.codex-plugin/plugin.json')
   const currentManifest = JSON.parse(await readFile(currentManifestPath, 'utf8'))
   assert.equal(currentManifest.version, newVersion)
@@ -117,11 +184,20 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
   assert.ok(!updatedSkill.includes(oldContent))
   await access(join(newRoot, 'skills', addedSkill, 'SKILL.md'))
   await assert.rejects(access(join(newRoot, 'skills', retiredSkill)), { code: 'ENOENT' })
-  await assert.rejects(access(oldRoot), { code: 'ENOENT' })
+  assert.ok(
+    (await readFile(join(managed.store_path, 'skills', sharedSkill, 'SKILL.md'), 'utf8')).includes(
+      oldContent
+    ),
+    'Updating the native cache must preserve the immutable previous package'
+  )
   await writeFile(
     join(resultDir, 'plugin-upgrade-actual-manifest-after-update.json'),
     JSON.stringify(currentManifest, null, 2)
   )
+  const beforeUninstall = await readCapabilities()
+  const removedEntry = beforeUninstall.plugins[managedKey]
+  const residueBackup = join(resultDir, 'plugin-reconciliation-residue')
+  await cp(removedEntry.store_path, residueBackup, { recursive: true })
   setPhase('plugin-upgrade-uninstall')
   await control.command('click', `[data-testid="plugin-detail-actions-${installedId}"]`)
   await control.command('waitFor', `[data-testid="plugin-detail-uninstall-${installedId}"]`)
@@ -140,8 +216,57 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
     false,
     'Uninstall left the cloud install active'
   )
-  await assert.rejects(access(currentManifestPath), { code: 'ENOENT' })
-  await assert.rejects(access(newRoot), { code: 'ENOENT' })
+  assert.equal((await readCapabilities()).plugins[managedKey], undefined)
+  // Immutable packages remain available to running agents; Codex owns its cache.
+  await access(removedEntry.store_path)
+  setPhase('plugin-refresh-cleans-cloud-uninstall-residue')
+  // Reproduce a missed device cleanup after a successful cloud uninstall.
+  await access(removedEntry.store_path)
+  await cp(residueBackup, newRoot, { recursive: true })
+  const stale = await readCapabilities()
+  stale.plugins[managedKey] = removedEntry
+  const sharedPluginKey = `${pluginKey}-shared`
+  const sharedManagedKey = `${sharedPluginKey}@wework-personal`
+  const sharedStorePath = `${removedEntry.store_path}-shared`
+  const sharedClaudeRoot = join(
+    dirname(dirname(dirname(removedEntry.runtime.claude_link))),
+    'wework-personal',
+    sharedPluginKey,
+    newVersion
+  )
+  const sharedCodexRoot = join(
+    dirname(dirname(dirname(removedEntry.runtime.codex_link))),
+    'wework-personal',
+    sharedPluginKey,
+    newVersion
+  )
+  await cp(residueBackup, sharedStorePath, { recursive: true })
+  await cp(residueBackup, sharedClaudeRoot, { recursive: true })
+  await cp(residueBackup, sharedCodexRoot, { recursive: true })
+  stale.plugins[sharedManagedKey] = {
+    ...removedEntry,
+    name: sharedPluginKey,
+    key: sharedManagedKey,
+    marketplace: 'wework-personal',
+    installed_plugin_id: Number(removedEntry.installed_plugin_id) + 100000,
+    store_path: sharedStorePath,
+    runtime: {
+      claude_link: sharedClaudeRoot,
+      codex_link: sharedCodexRoot,
+    },
+  }
+  await writeFile(capabilityManifestPath, JSON.stringify(stale))
+  await control.command('click', '[data-testid="plugin-detail-back-button"]')
+  await refreshAndVerify()
+  assert.equal((await readCapabilities()).plugins[managedKey], undefined)
+  assert.equal((await readCapabilities()).plugins[sharedManagedKey], undefined)
+  await access(removedEntry.store_path)
+  await access(newRoot)
+  await access(sharedStorePath)
+  await access(sharedClaudeRoot)
+  await access(sharedCodexRoot)
+  await capture('05b-refresh-cleared-uninstalled-residue')
+  await control.command('click', `[data-testid="plugin-marketplace-row-${old.pluginId}"]`)
   setPhase('plugin-upgrade-reinstall')
   await control.command('click', '[data-testid="plugin-detail-back-button"]')
   await control.command('waitFor', `[data-testid="plugin-marketplace-row-${old.pluginId}"]`)

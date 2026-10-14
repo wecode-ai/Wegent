@@ -1,4 +1,15 @@
 {
+  "history": {
+    "load_failed": "Could not load conversation history",
+    "retry": "Retry"
+  },
+  "table": {
+    "expand": "Expand table",
+    "close": "Close expanded table",
+    "copy": "Copy table",
+    "copied": "Table copied",
+    "failed": "Could not copy table. Try again."
+  },
   "continue_in_new_task": "Continue in new task",
   "message_navigation": {
     "label": "Previous message navigation",
@@ -99,6 +110,9 @@
     "renamed_file": "Renamed {{filename}}"
   },
   "assistant_status": {
+    "working": "Working",
+    "working_for": "Working for {{duration}}",
+    "worked_for": "Worked for {{duration}}",
     "stopped": "Stopped",
     "stopped_after": "You stopped after {{duration}}"
   },
@@ -112,6 +126,12 @@
     "send_with_paused_preserve": "Keep and resume"
   },
   "request_user_input": {
+    "url_title": "{{server}} requests browser authorization",
+    "url_destination": "Destination: {{host}}",
+    "url_hint": "Complete authorization in your browser, then return here. Opening the page does not confirm authorization. If the task does not continue, stop it and retry.",
+    "url_open": "Authorize in browser",
+    "url_failed": "Could not open authorization or submit the response. Try again.",
+    "url_summary": "Browser authorization request answered; the connector confirms the result.",
     "asked_count": "Asked {{count}} question(s)",
     "ignore": "Cancel",
     "submit": "Submit",
@@ -264,6 +284,11 @@
       "payload_too_large": {
         "title": "Content too large: conversation history or attachment exceeds the limit",
         "description": "Reduce attachments or context content, then retry."
+      },
+      "model_service_connection_error": {
+        "title": "Unable to connect to the model service",
+        "description": "Connection error: The request could not be sent to the model service. Check your network or VPN connection and retry.",
+        "description_with_endpoint": "Connection error: The request could not be sent to {{endpoint}}. Check your network or VPN connection and retry."
       },
       "network_error": {
         "title": "Network error: Please check your connection and try again",

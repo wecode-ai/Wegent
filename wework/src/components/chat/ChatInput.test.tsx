@@ -13,13 +13,27 @@ import type {
 } from '@/types/api'
 import type { GuidanceWorkbenchMessage, QueuedWorkbenchMessage } from '@/types/workbench'
 import { WORKSPACE_PATH_DRAG_TYPE } from '@/lib/workspace-path-transfer'
+import * as runtimeEnvironment from '@/lib/runtime-environment'
+import * as desktopHost from '@/api/dsh/desktopHost'
+import { useComposerAttachments } from '@wegent/collaboration/composer'
 import { SELECTED_TEXT_DRAG_TYPE } from '@/lib/selected-text-drag'
+import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
+import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
+    i18n: { language: 'zh-CN' },
     t: (
       key: string,
-      options?: string | { action?: string; count?: number; device?: string; location?: string },
+      options?:
+        | string
+        | {
+            action?: string
+            count?: number
+            device?: string
+            location?: string
+            defaultValue?: string
+          },
       interpolation?: { model?: string }
     ) => {
       if (typeof options === 'string') {
@@ -36,7 +50,7 @@ vi.mock('@/hooks/useTranslation', () => ({
       if (key === 'workbench.remove_code_comments') {
         return '移除代码评论'
       }
-      return key
+      return options?.defaultValue ?? key
     },
   }),
 }))
@@ -96,6 +110,24 @@ function projectChatControls(overrides: Partial<ProjectChatControls> = {}): Proj
     listLocalApps: vi.fn().mockResolvedValue([]),
     ...overrides,
   }
+}
+
+function AttachmentChatInput({ upload }: { upload: (file: File) => Promise<Attachment> }) {
+  const [value, setValue] = useState('')
+  const attachments = useComposerAttachments({
+    uploadAttachment: upload,
+    deleteAttachment: vi.fn(),
+  })
+  return (
+    <ChatInput
+      value={value}
+      onChange={setValue}
+      onSubmit={vi.fn()}
+      disabled={false}
+      variant="desktop"
+      projectChat={projectChatControls(attachments)}
+    />
+  )
 }
 
 const REMOTE_WORKSPACE_TARGET = {
@@ -223,7 +255,8 @@ describe('ChatInput', () => {
       'shadow-[0_0_0_0.5px_rgba(13,13,13,0.12),0_3px_7.5px_rgba(0,0,0,0.04),0_0_20px_rgba(0,0,0,0.05)]'
     )
     expect(input).toHaveAttribute('rows', '2')
-    expect(input).toHaveClass('min-h-12', 'max-h-[112px]', 'pt-1', 'placeholder:text-text-muted/55')
+    expect(input).toHaveClass('min-h-12', 'pt-1', 'placeholder:text-text-muted/55')
+    expect(input.closest('[data-composer-scroll-container]')).toBeInTheDocument()
     fireEvent.click(input)
     expect(form).toHaveAttribute('data-short-expanded', 'true')
     fireEvent.pointerDown(document.body)
@@ -284,6 +317,109 @@ describe('ChatInput', () => {
     expect(editor).toHaveAttribute('contenteditable', 'true')
     expect(editor).toHaveFocus()
     expect(screen.getByTestId('send-message-button')).toBeDisabled()
+  })
+
+  test.each(['desktop', 'compact'] as const)(
+    'keeps the %s send action disabled until model selection is ready',
+    async variant => {
+      const onSubmit = vi.fn()
+      render(
+        <ChatInput
+          value="new task"
+          onChange={vi.fn()}
+          onSubmit={onSubmit}
+          disabled={false}
+          variant={variant}
+          projectChat={projectChatControls({ isModelSelectionReady: false })}
+        />
+      )
+
+      expect(screen.getByTestId('send-message-button')).toBeDisabled()
+      await userEvent.click(screen.getByTestId('send-message-button'))
+      expect(onSubmit).not.toHaveBeenCalled()
+    }
+  )
+
+  test.each(['desktop', 'compact'] as const)(
+    'keeps the %s model selector usable with an empty unresolved catalog',
+    async variant => {
+      const props = {
+        value: 'follow-up draft',
+        onChange: vi.fn(),
+        onSubmit: vi.fn(),
+        disabled: false,
+        variant,
+      }
+      const { rerender } = render(
+        <ChatInput
+          {...props}
+          projectChat={projectChatControls({
+            models: [],
+            selectedModel: null,
+            isModelSelectionReady: false,
+          })}
+        />
+      )
+
+      const trigger = screen.getByTestId('model-selector-button')
+      expect(trigger).toHaveTextContent('No models available')
+      expect(trigger).toBeEnabled()
+      expect(screen.getByTestId('send-message-button')).toBeDisabled()
+      await userEvent.click(trigger)
+      expect(screen.getByTestId('model-selector-empty-state')).toBeInTheDocument()
+      expect(screen.getByTestId('model-selector-add-custom-model')).toBeInTheDocument()
+      await userEvent.keyboard('{Escape}')
+
+      const model: UnifiedModel = { name: 'replacement', type: 'runtime' }
+      const setSelectedModel = vi.fn()
+      rerender(
+        <ChatInput
+          {...props}
+          projectChat={projectChatControls({
+            models: [model],
+            selectedModel: null,
+            isModelSelectionReady: false,
+            setSelectedModel,
+          })}
+        />
+      )
+      expect(screen.getByTestId('model-selector-button')).toBe(trigger)
+      await userEvent.click(trigger)
+      await userEvent.click(screen.getByTestId('model-option-replacement'))
+      expect(setSelectedModel).toHaveBeenCalledWith(model)
+
+      rerender(
+        <ChatInput
+          {...props}
+          projectChat={projectChatControls({ models: [model], selectedModel: model })}
+        />
+      )
+      expect(screen.getByTestId('send-message-button')).toBeEnabled()
+    }
+  )
+
+  test('keeps model recovery visible in the fullscreen compact editor', async () => {
+    render(
+      <ChatInput
+        value={'line 1\nline 2\nline 3\nline 4\nline 5'}
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="compact"
+        projectChat={projectChatControls({
+          models: [],
+          selectedModel: null,
+          isModelSelectionReady: false,
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('expand-input-button'))
+    const trigger = screen.getByTestId('model-selector-button')
+    expect(screen.getByTestId('fullscreen-input-sheet')).toContainElement(trigger)
+    expect(trigger).toBeEnabled()
+    await userEvent.click(trigger)
+    expect(screen.getByTestId('model-selector-empty-state')).toBeInTheDocument()
   })
 
   test('does not move selection when an unfocused composer syncs its value', async () => {
@@ -494,7 +630,9 @@ describe('ChatInput', () => {
 
     expect(screen.getByTestId('runtime-plan-progress')).toHaveClass('z-0')
     expect(screen.getByTestId('project-chat-composer-form')).toHaveClass('z-10')
-    expect(await screen.findByTestId('composer-plugin-picker')).toHaveClass('z-popover')
+    const picker = await screen.findByTestId('composer-plugin-picker')
+    expect(picker).toHaveClass('z-system-popover')
+    expect(picker.parentElement).toBe(document.body)
   })
 
   test('shows the plan mode pill when plan mode is selected', async () => {
@@ -593,6 +731,46 @@ describe('ChatInput', () => {
     expect(onSubmit).toHaveBeenCalledWith('继续修复')
   })
 
+  test('uses the selected follow-up behavior for the primary streaming action', async () => {
+    const onSubmit = vi.fn()
+
+    render(
+      <WorkbenchContext.Provider
+        value={
+          {
+            services: {},
+            state: {
+              user: {
+                id: 1,
+                user_name: 'alice',
+                email: 'alice@example.com',
+                preferences: {
+                  send_key: 'cmd_enter',
+                  follow_up_behavior: 'guide',
+                },
+              },
+            },
+          } as WorkbenchContextValue
+        }
+      >
+        <ChatInput
+          value="调整当前回复"
+          onChange={vi.fn()}
+          onSubmit={onSubmit}
+          disabled={false}
+          variant="desktop"
+          isStreaming
+        />
+      </WorkbenchContext.Provider>
+    )
+
+    await userEvent.click(screen.getByTestId('send-message-button'))
+
+    expect(onSubmit).toHaveBeenCalledWith('调整当前回复', {
+      guideWhenBusy: true,
+    })
+  })
+
   test('offers interrupt-and-send while the assistant is streaming', async () => {
     const onSubmit = vi.fn()
 
@@ -608,8 +786,14 @@ describe('ChatInput', () => {
     )
 
     const menuButton = screen.getByTestId('send-mode-menu-button')
-    expect(menuButton).toHaveAttribute('title', '选择发送方式')
+    expect(menuButton).not.toHaveAttribute('title')
     expect(menuButton.querySelector('.lucide-chevron-down')).toBeInTheDocument()
+
+    vi.useFakeTimers()
+    fireEvent.pointerEnter(menuButton.parentElement as HTMLElement)
+    act(() => vi.advanceTimersByTime(700))
+    expect(screen.getByTestId('send-mode-menu-button-tooltip')).toHaveTextContent('选择发送方式')
+    vi.useRealTimers()
 
     await userEvent.click(menuButton)
     expect(
@@ -617,7 +801,9 @@ describe('ChatInput', () => {
     ).toBeInTheDocument()
     const sendAfterTurnOption = screen.getByTestId('send-after-turn-option')
     expect(sendAfterTurnOption.querySelector('.lucide-corner-down-left')).toBeInTheDocument()
-    expect(screen.getByTestId('guide-current-turn-option')).toHaveTextContent('⌘')
+    expect(
+      screen.getByTestId('guide-current-turn-option').querySelector('.lucide-corner-down-left')
+    ).not.toBeInTheDocument()
     expect(screen.getByTestId('interrupt-and-send-option')).toHaveTextContent('⇧')
     await userEvent.click(screen.getByTestId('interrupt-and-send-option'))
 
@@ -715,7 +901,6 @@ describe('ChatInput', () => {
     )
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
     await userEvent.click(screen.getByTestId('model-option-local-model:second'))
 
     expect(screen.getByTestId('model-switch-warning-dialog')).toHaveTextContent(
@@ -735,12 +920,116 @@ describe('ChatInput', () => {
     expect(onModelSelectorOpenChange).toHaveBeenLastCalledWith(false, 'dismiss')
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
     await userEvent.click(screen.getByTestId('model-option-local-model:second'))
     await userEvent.click(screen.getByTestId('model-switch-warning-confirm-button'))
 
     expect(setSelectedModel).toHaveBeenCalledWith(targetModel)
     expect(screen.queryByTestId('model-switch-warning-dialog')).not.toBeInTheDocument()
+  })
+
+  test('recovers a deleted model in the same conversation despite its unavailable placeholder', async () => {
+    const activeModel: UnifiedModel = {
+      name: 'codex-official-unavailable',
+      type: 'runtime',
+      provider: 'local',
+      isActive: false,
+      config: { weworkModelKind: 'codex-official' },
+    }
+    const targetModel: UnifiedModel = {
+      name: 'replacement-model',
+      type: 'public',
+      provider: 'openai',
+      displayName: 'Replacement Model',
+      isActive: true,
+    }
+    const setSelectedModel = vi.fn()
+    const continueInNewConversation = vi.fn()
+
+    render(
+      <ChatInput
+        value="Continue the original task"
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: [targetModel],
+          activeModel,
+          selectedModel: null,
+          isModelSelectionReady: false,
+          setSelectedModel,
+          continueInNewConversation,
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-option-replacement-model'))
+    expect(screen.getByTestId('model-switch-warning-dialog')).toHaveTextContent(
+      'Switching to Replacement Model may change how the existing context is understood.'
+    )
+    await userEvent.click(screen.getByTestId('model-switch-warning-confirm-button'))
+
+    expect(setSelectedModel).toHaveBeenCalledWith(targetModel)
+    expect(continueInNewConversation).not.toHaveBeenCalled()
+  })
+
+  test('continues in a new referenced conversation when switching Codex providers', async () => {
+    const activeModel: UnifiedModel = {
+      name: 'gpt-5.6-sol',
+      type: 'runtime',
+      provider: 'local',
+      displayName: 'GPT 5.6 Sol',
+      isActive: true,
+      config: { weworkModelKind: 'codex-official' },
+    }
+    const targetModel: UnifiedModel = {
+      name: 'router-model',
+      type: 'runtime',
+      provider: 'local',
+      displayName: 'Router Model',
+      isActive: true,
+      config: {
+        weworkModelKind: 'codex-provider',
+        codexProviderId: 'wecode-openai',
+      },
+    }
+    const setSelectedModel = vi.fn()
+    const continueInNewConversation = vi.fn()
+
+    render(
+      <ChatInput
+        value="继续排查"
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: [activeModel, targetModel],
+          activeModel,
+          selectedModel: activeModel,
+          setSelectedModel,
+          continueInNewConversation,
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-option-router-model'))
+
+    expect(screen.getByTestId('model-switch-warning-dialog')).toHaveTextContent(
+      'Router Model uses a different model provider'
+    )
+    expect(screen.getByTestId('model-switch-warning-confirm-button')).toHaveTextContent(
+      'Continue in new conversation'
+    )
+
+    await userEvent.click(screen.getByTestId('model-switch-warning-confirm-button'))
+
+    expect(continueInNewConversation).toHaveBeenCalledWith(targetModel, undefined, {
+      draft: '继续排查',
+    })
+    expect(setSelectedModel).not.toHaveBeenCalled()
   })
 
   test('does not warn when selecting a model before a conversation has an active model', async () => {
@@ -769,7 +1058,6 @@ describe('ChatInput', () => {
     )
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
     await userEvent.click(screen.getByTestId('model-option-local-model:first'))
 
     expect(setSelectedModel).toHaveBeenCalledWith(targetModel)
@@ -810,7 +1098,6 @@ describe('ChatInput', () => {
     )
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
     await userEvent.click(screen.getByTestId('model-option-local-model:second'))
 
     expect(setSelectedModel).toHaveBeenCalledWith(selectedModel)
@@ -905,7 +1192,7 @@ describe('ChatInput', () => {
       />
     )
 
-    expect(screen.getByText('workbench.runtime_follow_up_queued_position')).toBeInTheDocument()
+    expect(screen.getByText('排队中 · 第 2 位')).toBeInTheDocument()
     expect(screen.getByTestId('queue-force-start-button-runtime-queued-1')).toBeInTheDocument()
     expect(screen.queryByTestId('queue-guidance-button-runtime-queued-1')).not.toBeInTheDocument()
     expect(screen.queryByTestId('queue-interrupt-button-runtime-queued-1')).not.toBeInTheDocument()
@@ -989,7 +1276,7 @@ describe('ChatInput', () => {
 
     const interruptButton = screen.getByTestId('queue-interrupt-button-sending-guidance')
     expect(screen.getByText('引导中')).toBeInTheDocument()
-    expect(interruptButton).toHaveTextContent('workbench.interrupt_and_send_short')
+    expect(interruptButton).toHaveTextContent('立即发送')
     expect(interruptButton).toHaveClass('text-text-secondary', 'hover:bg-muted')
     expect(interruptButton).not.toHaveClass('border', 'bg-base', 'shadow-sm')
     expect(screen.queryByTestId('queue-guidance-button-sending-guidance')).not.toBeInTheDocument()
@@ -1050,6 +1337,7 @@ describe('ChatInput', () => {
         disabled={false}
         variant="desktop"
         queuedMessages={queuedMessages}
+        onReorderQueuedMessages={vi.fn()}
         guidanceMessages={[]}
       />
     )
@@ -1442,6 +1730,62 @@ describe('ChatInput', () => {
     expect(screen.getByTestId('attachment-file-input')).not.toHaveAttribute('accept')
   })
 
+  test.each([
+    ['test-document.md', 'text/markdown'],
+    ['test-document.txt', 'text/plain'],
+    ['test-document.pdf', 'application/pdf'],
+  ])('keeps a selected %s in a file tile throughout upload', async (filename, mimeType) => {
+    const file = new File(['test file content'], filename, { type: mimeType })
+    let finishUpload!: (attachment: Attachment) => void
+    const upload = vi.fn(
+      () =>
+        new Promise<Attachment>(resolve => {
+          finishUpload = resolve
+        })
+    )
+    render(<AttachmentChatInput upload={upload} />)
+
+    await userEvent.click(screen.getByTestId('add-context-button'))
+    const fileInput = screen.getByTestId('attachment-file-input')
+    await userEvent.upload(fileInput, file)
+
+    expect(upload).toHaveBeenCalledWith(file, expect.any(Function))
+    expect(fileInput).toHaveValue('')
+    const editor = screen.getByTestId('chat-message-input')
+    const pending = screen.getByTestId('uploading-attachment-badge')
+    expect(pending).toHaveTextContent(filename)
+    expect(pending).toHaveAttribute('aria-busy', 'true')
+    expect(pending).toHaveClass('w-40', 'h-[122px]')
+    expect(editor.contains(pending)).toBe(false)
+    expect(editor).toHaveValue('')
+
+    await act(async () =>
+      finishUpload({
+        id: 101,
+        filename,
+        file_size: file.size,
+        mime_type: mimeType,
+        file_extension: filename.slice(filename.lastIndexOf('.')),
+        status: 'ready',
+        created_at: '2026-09-19T00:00:00Z',
+      })
+    )
+
+    const ready = await screen.findByTestId('attachment-badge')
+    expect(screen.queryByTestId('uploading-attachment-badge')).not.toBeInTheDocument()
+    expect(ready).toHaveClass('w-40', 'h-[122px]')
+    expect(ready).toHaveTextContent(filename)
+    expect(ready).not.toHaveTextContent('test file content')
+    expect(screen.queryByTestId('attachment-text-preview')).not.toBeInTheDocument()
+    expect(editor.contains(ready)).toBe(false)
+    expect(editor).toHaveValue('')
+    expect(screen.getByTestId('send-message-button')).toBeEnabled()
+
+    await userEvent.click(within(ready).getByTestId('remove-attachment-button'))
+    await waitFor(() => expect(screen.queryByTestId('attachment-badge')).not.toBeInTheDocument())
+    expect(screen.getByTestId('send-message-button')).toBeDisabled()
+  })
+
   test('renders desktop context usage indicator with compact action when usage is available', async () => {
     const onSubmit = vi.fn()
     const onCompactContext = vi.fn()
@@ -1546,9 +1890,59 @@ describe('ChatInput', () => {
       'src',
       'blob:clipboard-preview'
     )
+    expect(screen.getByTestId('pending-image-attachment')).toHaveClass('w-40', 'h-[122px]')
     expect(screen.queryByTestId('uploading-attachment-badge')).not.toBeInTheDocument()
     expect(screen.queryByText('0%')).not.toBeInTheDocument()
   })
+
+  test.each(['paste', 'drop'] as const)(
+    'renders a local Markdown file %s as an attachment outside the text editor',
+    async action => {
+      const file = new File(['test file content'], 'test-document.md', { type: 'text/markdown' })
+      const upload = vi.fn().mockResolvedValue({
+        id: 101,
+        filename: file.name,
+        file_size: file.size,
+        mime_type: file.type,
+        file_extension: '.md',
+        status: 'ready',
+        created_at: '2026-09-19T00:00:00Z',
+      })
+      const runtimeSpy = vi.spyOn(runtimeEnvironment, 'isDesktopRuntime').mockReturnValue(true)
+      const hostSpy = vi
+        .spyOn(desktopHost, 'invokeDesktopHost')
+        .mockResolvedValue([{ path: '/tmp/test-document.md', isDirectory: false }])
+      try {
+        render(<AttachmentChatInput upload={upload} />)
+        const editor = screen.getByTestId('chat-message-input')
+        const transfer = {
+          types: ['Files', 'text/uri-list'],
+          files: [file],
+          getData: (type: string) =>
+            type === 'text/uri-list' ? 'file:///tmp/test-document.md' : '',
+        }
+        fireEvent[action](
+          editor,
+          action === 'paste' ? { clipboardData: transfer } : { dataTransfer: transfer }
+        )
+        await waitFor(() => expect(upload).toHaveBeenCalledWith(file, expect.any(Function)))
+        const card = await screen.findByTestId('attachment-badge')
+        expect(card).toHaveTextContent('test-document.md')
+        expect(card).not.toHaveTextContent('test file content')
+        expect(editor.contains(card)).toBe(false)
+        expect(editor).toHaveValue('')
+        expect(screen.queryByTestId('composer-path-chip-test-document-md')).not.toBeInTheDocument()
+        expect(screen.getByTestId('send-message-button')).toBeEnabled()
+        await userEvent.click(screen.getByTestId('remove-attachment-button'))
+        await waitFor(() =>
+          expect(screen.queryByTestId('attachment-badge')).not.toBeInTheDocument()
+        )
+      } finally {
+        runtimeSpy.mockRestore()
+        hostSpy.mockRestore()
+      }
+    }
+  )
 
   test('uploads pasted documents for a remote desktop workspace', async () => {
     const handleFileSelect = vi.fn().mockResolvedValue(undefined)
@@ -1575,6 +1969,111 @@ describe('ChatInput', () => {
     })
 
     await waitFor(() => expect(handleFileSelect).toHaveBeenCalledWith([documentFile]))
+  })
+
+  test('keeps pasted text identity through upload and restores its complete multiline content', async () => {
+    const text = 'test\n'.repeat(1000)
+    const upload = vi.fn(
+      async (file: File): Promise<Attachment> => ({
+        id: 102,
+        filename: file.name,
+        mime_type: file.type,
+        file_size: file.size,
+        file_extension: '.txt',
+        status: 'ready',
+        created_at: '2026-09-19T00:00:00Z',
+      })
+    )
+    render(<AttachmentChatInput upload={upload} />)
+    const editor = screen.getByTestId('chat-message-input')
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [],
+        types: ['text/plain'],
+        getData: (type: string) => (type === 'text/plain' ? text : ''),
+      },
+    })
+    const card = await screen.findByTestId('attachment-badge')
+    expect(within(card).getByTestId('attachment-text-preview')).toHaveTextContent('test')
+    expect(screen.queryByTestId('uploading-attachment-badge')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('attachment-document-icon')).not.toBeInTheDocument()
+    expect(screen.getByTestId('attachment-badge-list')).toHaveClass('overflow-x-auto')
+    expect(screen.getByTestId('attachment-badge-list')).not.toHaveClass('flex-wrap')
+    expect(editor).toHaveValue('')
+    expect(await upload.mock.calls[0][0].text()).toBe(text)
+    await userEvent.click(screen.getByTestId('show-text-attachment-button'))
+    await waitFor(() => expect(screen.queryByTestId('attachment-badge')).not.toBeInTheDocument())
+    expect(editor).toHaveValue(text)
+  })
+
+  test('keeps a later selected file before pasted text while either upload is pending', async () => {
+    const text = 'test\n'.repeat(1000)
+    const pending = new Map<File, (attachment: Attachment) => void>()
+    const upload = vi.fn(
+      (file: File) => new Promise<Attachment>(resolve => pending.set(file, resolve))
+    )
+    const finish = async (file: File, id: number) => {
+      await act(async () =>
+        pending.get(file)!({
+          id,
+          filename: file.name,
+          mime_type: file.type,
+          file_size: file.size,
+          file_extension: '.txt',
+          status: 'ready',
+          created_at: '2026-09-19T00:00:00Z',
+        })
+      )
+    }
+    render(<AttachmentChatInput upload={upload} />)
+    const editor = screen.getByTestId('chat-message-input')
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [],
+        types: ['text/plain'],
+        getData: (type: string) => (type === 'text/plain' ? text : ''),
+      },
+    })
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1))
+    const pastedFile = upload.mock.calls[0][0]
+    // A selected text file stays a file even when its name resembles a pasted attachment.
+    const file = new File(['test document'], 'clipboard-text-test.txt', { type: 'text/plain' })
+    await userEvent.click(screen.getByTestId('add-context-button'))
+    await userEvent.upload(screen.getByTestId('attachment-file-input'), file)
+
+    const cards = () =>
+      within(screen.getByTestId('attachment-badge-list')).getAllByTestId(
+        /^(uploading-)?attachment-badge$/
+      )
+    expect(cards()).toHaveLength(2)
+    expect(cards()[0]).toHaveTextContent(file.name)
+    expect(cards()[1]).toHaveAttribute('aria-busy', 'true')
+    await waitFor(() =>
+      expect(within(cards()[1]).getByTestId('attachment-text-preview')).toHaveTextContent('test')
+    )
+    expect(cards()[1]).not.toHaveTextContent(pastedFile.name)
+
+    await finish(pastedFile, 101)
+    await screen.findByTestId('attachment-badge')
+    expect(cards()[1]).not.toHaveAttribute('aria-busy')
+    expect(cards()[0]).toHaveTextContent(file.name)
+    expect(within(cards()[1]).getByTestId('attachment-text-preview')).toHaveTextContent('test')
+
+    await finish(file, 102)
+    await waitFor(() =>
+      expect(screen.queryByTestId('uploading-attachment-badge')).not.toBeInTheDocument()
+    )
+    expect(cards()[0]).toHaveTextContent(file.name)
+    expect(within(cards()[0]).getByTestId('attachment-document-icon')).toBeInTheDocument()
+    expect(within(cards()[1]).getByTestId('attachment-text-preview')).toHaveTextContent('test')
+
+    await userEvent.click(within(cards()[0]).getByTestId('remove-attachment-button'))
+    await waitFor(() => expect(cards()).toHaveLength(1))
+    await userEvent.click(screen.getByTestId('show-text-attachment-button'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('attachment-badge-list')).not.toBeInTheDocument()
+    )
+    expect(editor).toHaveValue(text)
   })
 
   test('turns long pasted text from the desktop message textbox into a text attachment', async () => {
@@ -1852,7 +2351,7 @@ describe('ChatInput', () => {
     expect(screen.queryByTestId('project-work-button')).not.toBeInTheDocument()
   })
 
-  test('opens the desktop model menu with real model options and closes it after selection', async () => {
+  test('opens the compact desktop picker and switches to the model list', async () => {
     const model: UnifiedModel = {
       name: 'overseas-gpt-5.5',
       type: 'user',
@@ -1899,7 +2398,7 @@ describe('ChatInput', () => {
     expect(screen.getByTestId('model-selector-tooltip')).toHaveClass('h-9')
     expect(screen.getByTestId('model-selector-tooltip')).toHaveClass(
       'group-hover/model-selector:opacity-100',
-      'group-hover/model-selector:delay-[1500ms]'
+      'group-hover/model-selector:[transition-delay:1500ms]'
     )
     expect(screen.getByTestId('model-selector-tooltip')).not.toHaveClass(
       'group-focus-within/model-selector:delay-0'
@@ -1917,61 +2416,36 @@ describe('ChatInput', () => {
     expect(screen.getByTestId('model-selector-menu').parentElement).toHaveClass(
       'fixed',
       'z-system-popover',
-      'w-[224px]'
+      'w-[254px]'
     )
     expect(screen.getByTestId('model-selector-menu').parentElement?.parentElement).toBe(
       document.body
     )
     expect(screen.queryByTestId('model-selector-submenu')).not.toBeInTheDocument()
-    expect(screen.getByTestId('model-control-menu-model')).toBeInTheDocument()
-    expect(screen.getByTestId('model-control-menu-reasoning')).toBeInTheDocument()
-    expect(screen.getByTestId('model-control-menu-speed')).toBeInTheDocument()
-    expect(screen.getByTestId('model-reset-default-button')).toBeDisabled()
-    expect(screen.queryByTestId('model-advanced-intelligence-icon')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('model-control-reasoning-slider')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('model-control-reasoning-high')).not.toBeInTheDocument()
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'simple')
+    expect(screen.getByTestId('model-control-reasoning-slider')).toBeInTheDocument()
+    expect(screen.getByTestId('model-control-reasoning-high')).toBeInTheDocument()
     expect(screen.queryByTestId('model-control-collaborationMode-default')).not.toBeInTheDocument()
     expect(screen.queryByTestId('model-control-collaborationMode-plan')).not.toBeInTheDocument()
     expect(screen.queryByTestId('model-control-speed-fast')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('model-option-default')).not.toBeInTheDocument()
-    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('海外:gpt-5.5 High')
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Select effort')
 
-    expect(screen.getByTestId('model-selector-submenu')).toHaveAttribute(
-      'data-enter-animation',
-      'submenu'
-    )
-    expect(screen.getByTestId('model-selector-submenu')).toHaveStyle({ width: '280px' })
+    await userEvent.click(screen.getByTestId('model-advanced-toggle'))
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'advanced')
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('海外:gpt-5.5 High')
+    expect(screen.queryByTestId('model-option-default')).not.toBeInTheDocument()
     const modelOption = screen.getByTestId('model-option-overseas-gpt-5.5')
     expect(modelOption).toHaveTextContent('海外:gpt-5.5')
     expect(modelOption).not.toHaveTextContent('High')
     expect(modelOption.querySelectorAll('span')).toHaveLength(2)
     expect(screen.getByTestId('model-option-cloud-gpt-5.5')).toHaveAccessibleName(/云端/)
-    expect(
-      screen
-        .getByTestId('model-control-menu-model')
-        .compareDocumentPosition(screen.getByTestId('model-control-menu-reasoning')) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy()
-    expect(
-      screen
-        .getByTestId('model-control-menu-speed')
-        .compareDocumentPosition(screen.getByTestId('model-reset-default-button')) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy()
-
     await userEvent.click(screen.getByTestId('model-option-overseas-gpt-5.5'))
 
     expect(setSelectedModel).toHaveBeenCalledWith(model)
-    expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
-
-    await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-reasoning'))
-
-    expect(screen.getByTestId('model-control-reasoning-high')).toBeInTheDocument()
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'simple')
   })
 
-  test('opens desktop speed options from a collapsed model control submenu', async () => {
+  test('toggles desktop fast mode from the compact picker', async () => {
     const model: UnifiedModel = {
       name: 'overseas-gpt-5.5',
       type: 'user',
@@ -2005,33 +2479,9 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
-    expect(screen.queryByTestId('model-control-speed-fast')).not.toBeInTheDocument()
-
-    await userEvent.hover(screen.getByTestId('model-control-menu-speed'))
-
-    expect(screen.getByTestId('model-control-speed-standard')).toBeInTheDocument()
-    expect(screen.getByTestId('model-control-speed-fast')).toBeInTheDocument()
-    expect(screen.getByTestId('model-control-speed-fast')).toHaveTextContent('快速')
-    expect(screen.getByTestId('model-control-speed-fast')).not.toHaveTextContent('⚡')
-    expect(screen.getByTestId('model-selector-submenu')).toHaveStyle({ width: '233px' })
-
-    const speedMenuItem = screen.getByTestId('model-control-menu-speed')
-    const resetRow = screen.getByTestId('model-reset-default-row')
-    const resetButton = screen.getByTestId('model-reset-default-button')
-    expect(speedMenuItem).toHaveClass('bg-muted')
-    expect(resetButton).toHaveClass('text-text-muted', 'hover:bg-muted', 'hover:text-text-primary')
-    expect(resetRow).not.toHaveClass('bg-muted', 'hover:bg-muted')
-    expect(resetButton.querySelector('.lucide-rotate-ccw')).toBeInTheDocument()
-    expect(screen.queryByTestId('model-advanced-intelligence-icon')).not.toBeInTheDocument()
-
-    await userEvent.hover(resetRow)
-
-    expect(screen.queryByTestId('model-selector-submenu')).not.toBeInTheDocument()
-    expect(speedMenuItem).not.toHaveClass('bg-muted')
-
-    await userEvent.hover(speedMenuItem)
-
-    await userEvent.click(screen.getByTestId('model-control-speed-fast'))
+    const fastModeButton = screen.getByTestId('model-advanced-fast-mode-toggle')
+    expect(fastModeButton).toHaveAttribute('aria-pressed', 'false')
+    await userEvent.click(fastModeButton)
 
     expect(setSelectedModelOption).toHaveBeenCalledWith('speed', 'fast')
     expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
@@ -2077,8 +2527,19 @@ describe('ChatInput', () => {
 
     await userEvent.click(trigger)
 
-    expect(screen.getByTestId('model-control-menu-speed')).toHaveTextContent('快速')
-    expect(screen.getByTestId('model-control-menu-speed')).not.toHaveTextContent('⚡')
+    expect(screen.getByTestId('model-advanced-fast-mode-toggle')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+    expect(screen.getByTestId('model-advanced-fast-mode-toggle')).toHaveAttribute(
+      'data-enabled',
+      'true'
+    )
+    expect(screen.getByTestId('model-control-reasoning-progress')).toHaveAttribute(
+      'data-accent-pulse',
+      'true'
+    )
+    expect(screen.getByTestId('model-control-reasoning-thumb')).toBeInTheDocument()
   })
 
   test('offers model setup actions when no desktop models are available', async () => {
@@ -2264,27 +2725,14 @@ describe('ChatInput', () => {
     )
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-reasoning'))
-
-    const submenu = screen.getByTestId('model-selector-submenu')
-    expect(within(submenu).getByTestId('model-control-reasoning-minimal')).toHaveTextContent(
-      'Minimal'
-    )
-    expect(within(submenu).getByTestId('model-control-reasoning-low')).toHaveTextContent('Low')
-    expect(within(submenu).getByTestId('model-control-reasoning-xhigh')).toHaveTextContent(
-      'Extra high'
-    )
-    expect(within(submenu).getByTestId('model-control-reasoning-max')).toHaveTextContent('Maximum')
-    expect(within(submenu).getByTestId('model-control-reasoning-ultra')).toHaveTextContent('Ultra')
-    expect(within(submenu).queryByTestId('model-control-reasoning-none')).not.toBeInTheDocument()
-
-    await userEvent.click(screen.getByTestId('model-advanced-toggle'))
 
     expect(screen.getByTestId('model-advanced-panel')).toBeInTheDocument()
-    expect(screen.getByTestId('model-control-reasoning-minimal')).toBeInTheDocument()
-    expect(screen.getByTestId('model-control-reasoning-max')).toBeInTheDocument()
-    expect(screen.getByTestId('model-control-reasoning-ultra')).toBeInTheDocument()
-    expect(screen.queryByTestId('model-power-setting-gpt-5-6-sol-low')).not.toBeInTheDocument()
+    expect(screen.getByTestId('model-control-reasoning-minimal')).toHaveAccessibleName('Minimal')
+    expect(screen.getByTestId('model-control-reasoning-low')).toHaveAccessibleName('Low')
+    expect(screen.getByTestId('model-control-reasoning-xhigh')).toHaveAccessibleName('Extra high')
+    expect(screen.getByTestId('model-control-reasoning-max')).toHaveAccessibleName('Maximum')
+    expect(screen.getByTestId('model-control-reasoning-ultra')).toHaveAccessibleName('Ultra')
+    expect(screen.queryByTestId('model-control-reasoning-none')).not.toBeInTheDocument()
 
     await userEvent.click(screen.getByTestId('model-control-reasoning-max'))
 
@@ -2329,9 +2777,10 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'advanced')
     expect(screen.queryByTestId('model-advanced-toggle')).not.toBeInTheDocument()
-    await userEvent.hover(screen.getByTestId('model-control-menu-reasoning'))
-    expect(screen.getByTestId('model-control-reasoning-minimal')).toBeInTheDocument()
+    expect(screen.queryByTestId('model-control-reasoning-slider')).not.toBeInTheDocument()
+    expect(screen.getByTestId('model-option-local-model:single-effort')).toBeInTheDocument()
   })
 
   test('shows the API advanced slider when exactly two efforts are configured', async () => {
@@ -2377,7 +2826,52 @@ describe('ChatInput', () => {
     expect(screen.queryByTestId('model-control-reasoning-low')).not.toBeInTheDocument()
   })
 
-  test('does not treat a same-id API model as the default Codex reset target', async () => {
+  test('keeps reasoning effort selection for a cloud GPT model', async () => {
+    const cloudModel: UnifiedModel = {
+      name: 'cloud-gpt-6-sol',
+      type: 'public',
+      displayName: '云端 GPT-6 Sol',
+      modelId: 'gpt-6-sol',
+      config: {
+        ui: {
+          family: 'gpt',
+          modelLabel: 'GPT-6 Sol',
+          reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultReasoningEffort: 'medium',
+        },
+      },
+    }
+    const setSelectedModelOption = vi.fn()
+
+    render(
+      <ChatInput
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: [cloudModel],
+          selectedModel: cloudModel,
+          selectedModelOptions: { reasoning: 'high' },
+          setSelectedModelOption,
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'simple')
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Select effort')
+    expect(screen.getByTestId('model-control-reasoning-low')).toBeInTheDocument()
+    expect(screen.getByTestId('model-control-reasoning-high')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('model-control-reasoning-xhigh'))
+
+    expect(setSelectedModelOption).toHaveBeenCalledWith('reasoning', 'xhigh')
+  })
+
+  test('does not add a synthetic Default row for non-Codex models', async () => {
     const apiSol: UnifiedModel = {
       name: 'local-model:api-sol',
       type: 'runtime',
@@ -2418,7 +2912,12 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
-    expect(screen.getByTestId('model-reset-default-button')).toBeDisabled()
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Selected API Minimal')
+    expect(screen.queryByTestId('model-option-default')).not.toBeInTheDocument()
+    expect(screen.getByTestId('model-option-local-model:selected-api')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
   })
 
   test('renders the advertised ultra effort with purple summary and slider treatment', async () => {
@@ -2450,7 +2949,6 @@ describe('ChatInput', () => {
         },
       },
     }
-    const setSelectedModelAndOptions = vi.fn()
     const setSelectedModelOption = vi.fn()
 
     render(
@@ -2464,7 +2962,6 @@ describe('ChatInput', () => {
           models: [model, terraModel],
           selectedModel: model,
           selectedModelOptions: { reasoning: 'ultra', speed: 'standard' },
-          setSelectedModelAndOptions,
           setSelectedModelOption,
         })}
       />
@@ -2475,28 +2972,12 @@ describe('ChatInput', () => {
     expect(trigger.querySelector('.text-reasoning-ultra-text')).toHaveTextContent('Extra High')
 
     await userEvent.click(trigger)
-    await userEvent.hover(screen.getByTestId('model-control-menu-reasoning'))
 
     expect(screen.queryByTestId('model-control-reasoning-max')).not.toBeInTheDocument()
-    expect(screen.getByTestId('model-control-reasoning-ultra')).toHaveTextContent(
-      'Faster, uses more quota'
-    )
-    expect(
-      within(screen.getByTestId('model-selector-submenu')).getAllByText('Extra High')
-    ).toHaveLength(2)
-
-    await userEvent.click(screen.getByTestId('model-advanced-toggle'))
-
-    expect(screen.getByTestId('model-advanced-panel')).toHaveAttribute(
-      'data-enter-animation',
-      'advanced'
-    )
-    expect(screen.queryByTestId('model-control-menu-model')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('model-control-menu-reasoning')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('model-control-menu-speed')).not.toBeInTheDocument()
+    expect(screen.getByTestId('model-control-reasoning-ultra')).toHaveAccessibleName('Extra High')
     expect(screen.queryByTestId('reasoning-slider-faster-label')).not.toBeInTheDocument()
     expect(screen.queryByTestId('reasoning-slider-smarter-label')).not.toBeInTheDocument()
-    expect(screen.getByTestId('model-control-reasoning-slider')).toHaveClass('h-14')
+    expect(screen.getByTestId('model-control-reasoning-slider')).toHaveClass('h-9')
     expect(
       screen.getByTestId('model-advanced-toggle').querySelector('.lucide-chevron-right')
     ).toBeInTheDocument()
@@ -2519,59 +3000,32 @@ describe('ChatInput', () => {
       .querySelectorAll('[data-sparkle-index]')
     expect(sparkles).toHaveLength(10)
     expect(sparkles[1]).toHaveStyle({ animationDelay: '-260ms' })
-    const powerSettings = [
-      'gpt-5-6-terra-low',
-      'gpt-5-6-sol-low',
-      'gpt-5-6-sol-medium',
-      'gpt-5-6-sol-high',
-      'gpt-5-6-sol-xhigh',
-      'gpt-5-6-sol-ultra',
-    ]
-    powerSettings.forEach(setting => {
-      expect(screen.getByTestId(`model-power-setting-${setting}`)).toBeInTheDocument()
-    })
-    expect(screen.queryByTestId('model-power-setting-gpt-5-6-sol-max')).not.toBeInTheDocument()
-    const solLowSetting = screen.getByTestId('model-power-setting-gpt-5-6-sol-low')
+    const solLowSetting = screen.getByTestId('model-control-reasoning-low')
     expect(solLowSetting).not.toHaveAttribute('title')
-    expect(screen.queryByText('GPT 5.6 Sol Low')).not.toBeInTheDocument()
 
     fireEvent.pointerDown(solLowSetting, { button: 0, clientX: 160, pointerId: 9 })
     expect(screen.getByTestId('model-control-reasoning-slider')).toHaveAttribute(
       'data-interacting',
       'true'
     )
-    expect(screen.queryByTestId('model-advanced-toggle')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('model-advanced-intelligence-icon')).not.toBeInTheDocument()
-    expect(screen.getByTestId('reasoning-slider-faster-label')).toHaveTextContent('Faster')
-    expect(screen.getByTestId('reasoning-slider-smarter-label')).toHaveTextContent('Smarter')
     fireEvent.pointerUp(solLowSetting, { button: 0, clientX: 160, pointerId: 9 })
     expect(screen.getByTestId('model-control-reasoning-slider')).toHaveAttribute(
       'data-interacting',
       'false'
     )
     expect(screen.getByTestId('model-advanced-toggle')).toBeInTheDocument()
-    expect(screen.getByTestId('model-advanced-intelligence-icon')).toBeInTheDocument()
-    expect(screen.queryByTestId('reasoning-slider-faster-label')).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByTestId('model-power-setting-gpt-5-6-terra-low'))
-    expect(setSelectedModelAndOptions).toHaveBeenCalledWith(terraModel, {
-      reasoning: 'low',
-      speed: 'standard',
-    })
+    await userEvent.click(screen.getByTestId('model-control-reasoning-low'))
+    expect(setSelectedModelOption).toHaveBeenCalledWith('reasoning', 'low')
     expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
 
     await userEvent.click(screen.getByTestId('model-advanced-toggle'))
-    expect(screen.queryByTestId('model-advanced-panel')).not.toBeInTheDocument()
-    expect(screen.getByTestId('model-control-menu-model')).toBeInTheDocument()
-    expect(screen.getByTestId('model-control-menu-reasoning')).toBeInTheDocument()
-    expect(screen.getByTestId('model-control-menu-speed')).toBeInTheDocument()
-    expect(
-      screen.getByTestId('model-advanced-toggle').querySelector('.lucide-chevron-up')
-    ).toBeInTheDocument()
-    expect(screen.queryByTestId('model-advanced-fast-mode-toggle')).not.toBeInTheDocument()
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'advanced')
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('GPT 5.6 Sol Extra High')
+    expect(screen.getByTestId('model-option-gpt-5.6-sol')).toBeInTheDocument()
   })
 
-  test('persists the desktop power view across close, reopen, and a new composer mount', async () => {
+  test('reopens the desktop picker in the simple view', async () => {
     const model: UnifiedModel = {
       name: 'gpt-5.6-sol',
       type: 'runtime',
@@ -2602,28 +3056,28 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
     await userEvent.click(screen.getByTestId('model-advanced-toggle'))
-    expect(screen.getByTestId('model-advanced-panel')).toBeInTheDocument()
-    expect(localStorage.getItem('wework:model-selector-view')).toBe('power')
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'advanced')
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
     expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    expect(screen.getByTestId('model-advanced-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'simple')
 
     firstRender.unmount()
     render(<ChatInput {...props} />)
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
-    expect(screen.getByTestId('model-advanced-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'simple')
   })
 
-  test('offers a Sol medium reset when another model is selected without losing view preference', async () => {
-    localStorage.setItem('wework:model-selector-view', 'power')
+  test('offers the Codex-reported default model when another model is selected', async () => {
     const solModel: UnifiedModel = {
       name: 'gpt-5.6-sol',
       type: 'runtime',
       displayName: 'GPT 5.6 Sol',
       config: {
+        codexAuthConfigured: true,
+        codexIsDefault: true,
         ui: {
           family: 'codex-official',
           modelLabel: 'GPT 5.6 Sol',
@@ -2638,6 +3092,7 @@ describe('ChatInput', () => {
       type: 'runtime',
       displayName: 'GPT 5.6 Terra',
       config: {
+        codexAuthConfigured: true,
         ui: {
           family: 'codex-official',
           modelLabel: 'GPT 5.6 Terra',
@@ -2666,19 +3121,398 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
-    expect(screen.getByTestId('model-control-menu-model')).toBeInTheDocument()
-    expect(screen.queryByTestId('model-advanced-toggle')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('model-advanced-panel')).not.toBeInTheDocument()
-    expect(screen.getByTestId('model-reset-default-button')).toHaveTextContent('重置为默认设置')
+    await userEvent.click(screen.getByTestId('model-advanced-toggle'))
+    expect(screen.getByTestId('model-option-default')).toHaveTextContent('默认推荐模型集')
+    expect(screen.getByTestId('model-option-default')).toHaveClass(
+      'hover:bg-muted',
+      'focus-visible:bg-muted'
+    )
+    expect(screen.getByTestId('model-option-default')).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByTestId('model-option-gpt-5.6-terra')).toHaveAttribute('aria-checked', 'true')
 
-    await userEvent.click(screen.getByTestId('model-reset-default-button'))
+    await userEvent.click(screen.getByTestId('model-option-default'))
 
     expect(setSelectedModelAndOptions).toHaveBeenCalledWith(solModel, {
       reasoning: 'medium',
       speed: 'standard',
     })
-    expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
-    expect(localStorage.getItem('wework:model-selector-view')).toBe('power')
+    expect(screen.getByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'simple')
+  })
+
+  test('keeps Default and its concrete Codex model mutually exclusive', async () => {
+    const defaultModel: UnifiedModel = {
+      name: 'gpt-6.1-sol',
+      type: 'runtime',
+      provider: 'local',
+      displayName: 'GPT-6.1 Sol',
+      config: {
+        codexAuthConfigured: true,
+        codexIsDefault: true,
+        weworkModelKind: 'codex-official',
+        ui: {
+          family: 'codex-official',
+          modelLabel: 'GPT-6.1 Sol',
+          reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultReasoningEffort: 'medium',
+          controls: ['speed'],
+        },
+      },
+    }
+    const cloudModel: UnifiedModel = {
+      name: 'cloud-gpt',
+      type: 'public',
+      provider: 'cloud',
+      displayName: 'Cloud GPT',
+      config: {
+        ui: {
+          family: 'gpt',
+          modelLabel: 'Cloud GPT',
+          reasoningEfforts: ['low', 'medium'],
+          defaultReasoningEffort: 'medium',
+        },
+      },
+    }
+
+    render(
+      <ChatInput
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: [defaultModel, cloudModel],
+          selectedModel: defaultModel,
+          selectedModelOptions: { reasoning: 'medium', speed: 'standard' },
+          setSelectedModel: vi.fn(),
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-advanced-toggle'))
+
+    const defaultOption = screen.getByTestId('model-option-default')
+    const concreteOption = screen.getByTestId('model-option-gpt-6.1-sol')
+    expect(screen.getByTestId('model-source-local-chatgpt')).toContainElement(defaultOption)
+    expect(screen.getByTestId('model-group-codex-official')).not.toContainElement(defaultOption)
+    expect(screen.getByTestId('model-group-codex-official')).toContainElement(concreteOption)
+    expect(screen.getByTestId('model-group-gpt')).not.toContainElement(defaultOption)
+    expect(defaultOption).toHaveAttribute('aria-checked', 'true')
+    expect(concreteOption).toHaveAttribute('aria-checked', 'false')
+
+    await userEvent.click(concreteOption)
+
+    expect(defaultOption).toHaveAttribute('aria-checked', 'false')
+    expect(concreteOption).toHaveAttribute('aria-checked', 'true')
+  })
+
+  test('matches the ChatGPT order in the advanced model list', async () => {
+    const model = (name: string, label: string, family: string): UnifiedModel => ({
+      name,
+      type: family === 'codex-official' ? 'runtime' : 'public',
+      provider: family === 'codex-official' ? 'local' : undefined,
+      displayName: label,
+      config: {
+        weworkModelKind: family,
+        ui: {
+          family,
+          modelLabel: label,
+          reasoningEfforts: ['low', 'medium'],
+          defaultReasoningEffort: 'medium',
+        },
+      },
+    })
+    const orderedModels = [
+      model('gpt-5.6-sol', 'GPT-5.6 Sol', 'codex-official'),
+      model('gpt-6.1-sol', 'GPT-6.1 Sol', 'codex-official'),
+      model('gpt-6-astra', 'GPT-6 Astra', 'codex-official'),
+      model('gpt-5.6-terra', 'GPT-5.6 Terra', 'codex-official'),
+      model('gpt-6-sol', 'GPT-6 Sol', 'codex-official'),
+      model('gpt-5.6-luna', 'GPT-5.6 Luna', 'codex-official'),
+      model('gpt-6-luna', 'GPT-6 Luna', 'codex-official'),
+      model('gpt-5.5', 'GPT-5.5', 'codex-official'),
+      model('cloud-gpt-5.6-sol', 'GPT 5.6 Sol', 'gpt'),
+    ]
+
+    render(
+      <ChatInput
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: orderedModels,
+          selectedModel: orderedModels[0],
+          selectedModelOptions: { reasoning: 'medium' },
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-advanced-toggle'))
+
+    const codexGroup = screen.getByTestId('model-group-codex-official')
+    const remoteGroup = screen.getByTestId('model-group-gpt')
+    expect(screen.getByTestId('model-source-local-chatgpt')).toHaveTextContent('本机 ChatGPT 账户')
+    expect(remoteGroup).toHaveTextContent('GPT')
+    expect(
+      codexGroup.compareDocumentPosition(remoteGroup) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    const optionNames = Array.from(
+      screen
+        .getByTestId('model-selector-menu')
+        .querySelectorAll<HTMLElement>('[data-testid^="model-option-"]')
+    ).map(option => option.dataset.testid)
+    expect(optionNames).toEqual([
+      'model-option-gpt-6.1-sol',
+      'model-option-gpt-6-astra',
+      'model-option-gpt-6-sol',
+      'model-option-gpt-6-luna',
+      'model-option-gpt-5.6-sol',
+      'model-option-gpt-5.6-terra',
+      'model-option-gpt-5.6-luna',
+      'model-option-gpt-5.5',
+      'model-option-cloud-gpt-5.6-sol',
+    ])
+  })
+
+  test('switches both model and reasoning effort from the ChatGPT power slider', async () => {
+    const solModel: UnifiedModel = {
+      name: 'gpt-6.1-sol',
+      type: 'runtime',
+      provider: 'local',
+      displayName: 'GPT-6.1 Sol',
+      config: {
+        codexAuthConfigured: true,
+        codexIsDefault: true,
+        weworkModelKind: 'codex-official',
+        ui: {
+          family: 'codex-official',
+          modelLabel: 'GPT-6.1 Sol',
+          reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultReasoningEffort: 'medium',
+        },
+      },
+    }
+    const lunaModel: UnifiedModel = {
+      name: 'gpt-6-luna',
+      type: 'runtime',
+      provider: 'local',
+      displayName: 'GPT-6 Luna',
+      config: {
+        weworkModelKind: 'codex-official',
+        ui: {
+          family: 'codex-official',
+          modelLabel: 'GPT-6 Luna',
+          reasoningEfforts: ['high'],
+          defaultReasoningEffort: 'high',
+        },
+      },
+    }
+    const setSelectedModelAndOptions = vi.fn()
+
+    render(
+      <ChatInput
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: [solModel, lunaModel],
+          selectedModel: solModel,
+          selectedModelOptions: { reasoning: 'low', speed: 'standard' },
+          setSelectedModelAndOptions,
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-power-setting-gpt-6-luna-high'))
+
+    expect(setSelectedModelAndOptions).toHaveBeenCalledWith(lunaModel, {
+      reasoning: 'high',
+      speed: 'standard',
+    })
+  })
+
+  test('uses a cloud-provided default model set and slider configuration', async () => {
+    const defaultCloudModel: UnifiedModel = {
+      name: 'cloud-sol',
+      type: 'public',
+      provider: 'cloud',
+      displayName: 'Cloud Sol',
+      config: {
+        ui: {
+          family: 'cloud-openai',
+          modelLabel: 'Cloud Sol',
+          defaultModel: true,
+          reasoningEfforts: ['low', 'medium', 'high'],
+          defaultReasoningEffort: 'medium',
+          sliderModelsConfig: {
+            defaultPreset: 'recommended',
+            presets: [
+              {
+                name: 'recommended',
+                label: '推荐',
+                description: '日常推荐',
+                models: [
+                  { model: 'cloud-luna', reasoning_effort: 'high' },
+                  { model: 'cloud-sol', reasoning_effort: 'low' },
+                  { model: 'cloud-sol', reasoning_effort: 'medium' },
+                  { model: 'cloud-sol', reasoning_effort: 'high' },
+                ],
+              },
+              {
+                name: 'quality',
+                label: '高质量',
+                description: '更重视质量',
+                models: [
+                  { model: 'cloud-terra', reasoning_effort: 'high' },
+                  { model: 'not-visible', reasoning_effort: 'high' },
+                ],
+              },
+              {
+                name: 'unavailable',
+                label: '不可用',
+                models: [{ model: 'not-visible', reasoning_effort: 'high' }],
+              },
+            ],
+          },
+        },
+      },
+    }
+    const cloudLunaModel: UnifiedModel = {
+      name: 'cloud-luna',
+      type: 'public',
+      provider: 'cloud',
+      displayName: 'Cloud Luna',
+      config: {
+        ui: {
+          family: 'cloud-openai',
+          modelLabel: 'Cloud Luna',
+          reasoningEfforts: ['high'],
+          defaultReasoningEffort: 'high',
+        },
+      },
+    }
+    const cloudTerraModel: UnifiedModel = {
+      name: 'cloud-terra',
+      type: 'public',
+      provider: 'cloud',
+      displayName: 'Cloud Terra',
+      config: {
+        ui: {
+          family: 'cloud-openai',
+          modelLabel: 'Cloud Terra',
+          reasoningEfforts: ['high'],
+          defaultReasoningEffort: 'high',
+        },
+      },
+    }
+    const setSelectedModelAndOptions = vi.fn()
+
+    render(
+      <ChatInput
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: [cloudLunaModel, defaultCloudModel, cloudTerraModel],
+          selectedModel: defaultCloudModel,
+          selectedModelOptions: { reasoning: 'low' },
+          setSelectedModelAndOptions,
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-advanced-toggle'))
+    expect(screen.getByTestId('model-option-default')).toHaveTextContent('默认日常推荐')
+    expect(screen.getByTestId('model-option-preset-quality')).toHaveTextContent('高质量更重视质量')
+    expect(screen.queryByTestId('model-option-preset-unavailable')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('model-option-preset-quality'))
+
+    expect(setSelectedModelAndOptions).toHaveBeenCalledWith(cloudTerraModel, {
+      reasoning: 'high',
+    })
+
+    await userEvent.click(screen.getByTestId('model-advanced-toggle'))
+    await userEvent.click(screen.getByTestId('model-option-default'))
+    await userEvent.click(screen.getByTestId('model-power-setting-cloud-luna-high'))
+
+    expect(setSelectedModelAndOptions).toHaveBeenCalledWith(cloudLunaModel, {
+      reasoning: 'high',
+    })
+  })
+
+  test('uses the selected model reasoning slider after choosing an explicit model', async () => {
+    const solModel: UnifiedModel = {
+      name: 'gpt-6.1-sol',
+      type: 'runtime',
+      provider: 'local',
+      displayName: 'GPT-6.1 Sol',
+      config: {
+        codexIsDefault: true,
+        weworkModelKind: 'codex-official',
+        ui: {
+          family: 'codex-official',
+          modelLabel: 'GPT-6.1 Sol',
+          reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultReasoningEffort: 'medium',
+        },
+      },
+    }
+    const lunaModel: UnifiedModel = {
+      name: 'gpt-6-luna',
+      type: 'runtime',
+      provider: 'local',
+      displayName: 'GPT-6 Luna',
+      config: {
+        weworkModelKind: 'codex-official',
+        ui: {
+          family: 'codex-official',
+          modelLabel: 'GPT-6 Luna',
+          reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultReasoningEffort: 'high',
+        },
+      },
+    }
+    const setSelectedModelOption = vi.fn()
+
+    render(
+      <ChatInput
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: [solModel, lunaModel],
+          selectedModel: lunaModel,
+          selectedModelOptions: { reasoning: 'xhigh', speed: 'standard' },
+          setSelectedModelOption,
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Select effort')
+    expect(screen.getByTestId('model-simple-header')).toHaveTextContent('Extra High')
+    expect(screen.getByTestId('model-simple-header')).toHaveTextContent('GPT-6 Luna')
+    expect(screen.getByTestId('model-control-reasoning-track')).toHaveAttribute(
+      'aria-valuetext',
+      'Extra High'
+    )
+
+    await userEvent.click(screen.getByTestId('model-control-reasoning-low'))
+
+    expect(setSelectedModelOption).toHaveBeenCalledWith('reasoning', 'low')
   })
 
   test('keeps Advanced available for the Terra light setting shown on the power slider', async () => {
@@ -2755,7 +3589,7 @@ describe('ChatInput', () => {
     expect(screen.getByTestId('model-selector-tooltip')).toBeInTheDocument()
   })
 
-  test('keeps the desktop model submenu open after the pointer leaves the menu', async () => {
+  test('keeps the flat desktop model menu open after the pointer leaves', async () => {
     const model: UnifiedModel = {
       name: 'overseas-gpt-5.5',
       type: 'user',
@@ -2785,13 +3619,12 @@ describe('ChatInput', () => {
     )
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
 
-    expect(screen.getByTestId('model-selector-submenu')).toBeInTheDocument()
+    expect(screen.getByTestId('model-option-overseas-gpt-5.5')).toBeInTheDocument()
 
     fireEvent.mouseLeave(screen.getByTestId('model-selector-menu').parentElement as HTMLElement)
 
-    expect(screen.getByTestId('model-selector-submenu')).toBeInTheDocument()
+    expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
   })
 
   test('keeps the desktop model menu in narrow Electron windows', async () => {
@@ -2833,8 +3666,7 @@ describe('ChatInput', () => {
     expect(screen.getByTestId('model-selector-menu')).not.toHaveAttribute('data-mobile')
     expect(screen.getByTestId('model-selector-menu')).not.toHaveAttribute('aria-modal')
     expect(screen.queryByTestId('model-selector-submenu')).not.toBeInTheDocument()
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
-    expect(screen.getByTestId('model-selector-submenu')).toBeInTheDocument()
+    expect(screen.getByTestId('model-option-codex-gpt-5.5')).toBeInTheDocument()
   })
 
   test('opens the desktop model menu when the external open signal changes', async () => {
@@ -2886,7 +3718,7 @@ describe('ChatInput', () => {
     expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
   })
 
-  test('closes the desktop model menu after selecting a model opened by external signal', async () => {
+  test('keeps the desktop model menu open after selecting a model opened by external signal', async () => {
     const model: UnifiedModel = {
       name: 'ali-qwen3-coder-plus',
       type: 'user',
@@ -2918,15 +3750,14 @@ describe('ChatInput', () => {
     )
 
     expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
 
     await userEvent.click(screen.getByTestId('model-option-ali-qwen3-coder-plus'))
 
     expect(setSelectedModel).toHaveBeenCalledWith(model)
-    expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
+    expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
   })
 
-  test('constrains the desktop model submenu to the available viewport height', async () => {
+  test('constrains the flat desktop model menu to the available viewport height', async () => {
     const originalInnerHeight = window.innerHeight
     Object.defineProperty(window, 'innerHeight', {
       configurable: true,
@@ -2943,26 +3774,6 @@ describe('ChatInput', () => {
             right: 736,
             width: 256,
             height: 140,
-          } as DOMRect
-        }
-        if (testId === 'model-control-menu-model') {
-          return {
-            top: 780,
-            bottom: 812,
-            left: 492,
-            right: 724,
-            width: 232,
-            height: 32,
-          } as DOMRect
-        }
-        if (testId === 'model-selector-submenu') {
-          return {
-            top: 0,
-            bottom: 192,
-            left: 0,
-            right: 288,
-            width: 288,
-            height: 192,
           } as DOMRect
         }
         return {
@@ -3007,12 +3818,9 @@ describe('ChatInput', () => {
       )
 
       await userEvent.click(screen.getByTestId('model-selector-button'))
-      await userEvent.hover(screen.getByTestId('model-control-menu-model'))
 
       await waitFor(() => {
-        expect(screen.getByTestId('model-selector-submenu').style.maxHeight).toBe(
-          'min(var(--radix-popover-content-available-height), calc(100vh - 16px))'
-        )
+        expect(screen.getByTestId('model-selector-menu')).toHaveStyle({ maxHeight: '920px' })
       })
     } finally {
       Object.defineProperty(window, 'innerHeight', {
@@ -3071,7 +3879,6 @@ describe('ChatInput', () => {
     )
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
 
     const disabledOption = screen.getByTestId('model-option-overseas-gpt-5.4')
     expect(disabledOption).not.toBeDisabled()
@@ -3120,7 +3927,6 @@ describe('ChatInput', () => {
     )
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-reasoning'))
     await userEvent.click(screen.getByTestId('model-control-reasoning-medium'))
 
     expect(setSelectedModelOption).toHaveBeenCalledWith('reasoning', 'medium')
@@ -3209,11 +4015,10 @@ describe('ChatInput', () => {
     )
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
-    await userEvent.hover(screen.getByTestId('model-control-menu-model'))
 
+    await userEvent.click(screen.getByTestId('model-advanced-toggle'))
     expect(screen.getByTestId('model-option-claude-opus')).toBeInTheDocument()
     expect(screen.getByTestId('model-option-overseas-gpt-5.5')).toBeInTheDocument()
-    await userEvent.hover(screen.getByTestId('model-control-menu-reasoning'))
     expect(screen.getByTestId('model-control-reasoning-high')).toBeInTheDocument()
     expect(screen.queryByTestId('model-control-reasoning-auto')).not.toBeInTheDocument()
   })
@@ -3264,8 +4069,7 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
-    expect(screen.getByTestId('model-control-menu-speed')).toBeDisabled()
-    await userEvent.hover(screen.getByTestId('model-control-menu-reasoning'))
+    expect(screen.queryByTestId('model-control-menu-speed')).not.toBeInTheDocument()
     expect(screen.getByTestId('model-control-reasoning-high')).toBeInTheDocument()
     expect(screen.queryByTestId('model-control-speed-fast')).not.toBeInTheDocument()
   })
@@ -3470,7 +4274,7 @@ describe('ChatInput', () => {
       />
     )
 
-    expect(screen.getByTestId('goal-status-bar')).not.toHaveTextContent('继续执行中')
+    expect(screen.getByTestId('goal-status-bar')).toHaveTextContent('正在开始下一轮')
     expect(screen.getByTestId('pause-goal-button')).toBeInTheDocument()
   })
 
@@ -3692,7 +4496,7 @@ describe('ChatInput', () => {
     expect(removeAttachment).toHaveBeenCalledWith(42)
   })
 
-  test('renders document attachments as fixed two-line cards', () => {
+  test('renders document attachments as file tiles with a filename footer', () => {
     const attachment: Attachment = {
       id: 42,
       filename: 'brief.pdf',
@@ -3714,24 +4518,27 @@ describe('ChatInput', () => {
       />
     )
 
-    expect(screen.getByTestId('attachment-badge')).toHaveClass('h-14', 'w-[220px]', 'rounded-xl')
-    expect(screen.getByTestId('attachment-document-icon')).toHaveTextContent('PDF')
+    expect(screen.getByTestId('attachment-badge')).toHaveClass('w-40', 'h-[122px]')
+    expect(screen.getByTestId('attachment-document-icon').parentElement).toHaveClass('rounded-2xl')
+    expect(screen.getByTestId('attachment-document-icon').querySelector('svg')).not.toBeNull()
     expect(screen.getByText('brief.pdf')).toHaveClass('truncate')
-    expect(screen.getAllByText('PDF')).toHaveLength(2)
+    expect(screen.queryByText('PDF')).not.toBeInTheDocument()
   })
 
   test('renders pasted text attachments as codex-style preview cards', async () => {
+    const content = 'test row\n'.repeat(625)
     const removeAttachment = vi.fn().mockResolvedValue(undefined)
     const attachment: Attachment = {
       id: 45,
       filename: 'clipboard-text-1783070360990.txt',
-      file_size: 1200,
+      ui_kind: 'pasted-text',
+      file_size: content.length,
       mime_type: 'text/plain',
       status: 'ready',
       file_extension: '.txt',
       created_at: '2026-05-27T00:00:00.000Z',
-      text_preview: '{ "event_type": "http_exchange", "id": "e9972aac" }',
-      text_content: '{\n  "event_type": "http_exchange",\n  "id": "e9972aac"\n}',
+      text_preview: 'test row',
+      text_content: content,
     }
 
     render(
@@ -3745,24 +4552,19 @@ describe('ChatInput', () => {
     )
 
     expect(screen.getByTestId('attachment-badge')).toHaveClass(
-      'h-[72px]',
-      'max-w-[min(420px,100%)]',
-      'rounded-[20px]',
-      'bg-muted'
+      'max-w-64',
+      'rounded-lg',
+      'bg-background'
     )
     expect(screen.getByTestId('attachment-badge')).not.toHaveClass('sm:max-w-[420px]')
-    expect(screen.getByTestId('attachment-text-preview')).toHaveTextContent(
-      '{ "event_type": "http_exchange", "id": "e9972aac" }'
-    )
+    expect(screen.getByTestId('attachment-text-preview')).toHaveTextContent('test row')
     expect(screen.getByTestId('show-text-attachment-button')).toHaveTextContent(
       'workbench.show_text_attachment_in_composer'
     )
 
     await userEvent.click(screen.getByTestId('show-text-attachment-button'))
 
-    expect(screen.getByTestId('chat-message-input')).toHaveValue(
-      '{\n  "event_type": "http_exchange",\n  "id": "e9972aac"\n}'
-    )
+    expect(screen.getByTestId('chat-message-input')).toHaveValue(content)
     expect(removeAttachment).toHaveBeenCalledWith(45)
   })
 
@@ -3941,7 +4743,7 @@ describe('ChatInput', () => {
     )
   })
 
-  test('uses matching overlay remove buttons for image and document attachments', () => {
+  test('uses matching image and document tile dimensions and accessible remove controls', () => {
     const attachments: Attachment[] = [
       {
         id: 43,
@@ -3977,39 +4779,58 @@ describe('ChatInput', () => {
     const removeButtons = screen.getAllByTestId('remove-attachment-button')
 
     expect(removeButtons).toHaveLength(2)
+    screen.getAllByTestId('attachment-badge').forEach(card => {
+      expect(card).toHaveClass('w-40', 'h-[122px]')
+    })
+    expect(removeButtons[0]).toHaveClass('-right-1.5', '-top-1.5', 'focus-visible:opacity-100')
+    expect(removeButtons[1]).toHaveClass('-right-1.5', '-top-1.5', 'focus-visible:opacity-100')
     removeButtons.forEach(button => {
-      expect(button).toHaveClass('absolute', '-right-1.5', '-top-1.5')
-      expect(button).toHaveClass('rounded-full', 'bg-text-primary', 'text-background')
+      expect(button).toHaveClass('absolute', 'h-6', 'w-6')
+      expect(button.querySelector('svg')).toHaveClass(
+        'rounded-full',
+        'bg-text-primary',
+        'text-background'
+      )
     })
   })
 
-  test('enables send when only attachments are present', async () => {
-    const onSubmit = vi.fn()
-    const attachment: Attachment = {
-      id: 44,
-      filename: 'brief.pdf',
-      file_size: 1200,
-      mime_type: 'application/pdf',
-      status: 'ready',
-      file_extension: '.pdf',
-      created_at: '2026-05-27T00:00:00.000Z',
+  test.each([false, true])(
+    'applies requireText=%s to attachment-only submissions',
+    async requireText => {
+      const onSubmit = vi.fn()
+      const attachment: Attachment = {
+        id: 44,
+        filename: 'brief.pdf',
+        file_size: 1200,
+        mime_type: 'application/pdf',
+        status: 'ready',
+        file_extension: '.pdf',
+        created_at: '2026-05-27T00:00:00.000Z',
+      }
+
+      render(
+        <ChatInput
+          value=""
+          onChange={vi.fn()}
+          onSubmit={onSubmit}
+          disabled={false}
+          variant="desktop"
+          projectChat={projectChatControls({ attachments: [attachment] })}
+          requireText={requireText}
+        />
+      )
+
+      if (requireText) {
+        expect(screen.getByTestId('send-message-button')).toBeDisabled()
+        fireEvent.keyDown(screen.getByTestId('chat-message-input'), { key: 'Enter' })
+        expect(onSubmit).not.toHaveBeenCalled()
+        return
+      }
+      expect(screen.getByTestId('send-message-button')).toBeEnabled()
+      await userEvent.click(screen.getByTestId('send-message-button'))
+      expect(onSubmit).toHaveBeenCalledTimes(1)
     }
-
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={onSubmit}
-        disabled={false}
-        variant="desktop"
-        projectChat={projectChatControls({ attachments: [attachment] })}
-      />
-    )
-
-    expect(screen.getByTestId('send-message-button')).toBeEnabled()
-    await userEvent.click(screen.getByTestId('send-message-button'))
-    expect(onSubmit).toHaveBeenCalledTimes(1)
-  })
+  )
 
   test('opens project work menu and selects a project', async () => {
     const onSelectProjectWorkspace = vi.fn()
@@ -4046,6 +4867,7 @@ describe('ChatInput', () => {
   })
 
   test('shows no-project transition from the standalone entry', async () => {
+    const onSelectProject = vi.fn()
     const onSelectStandaloneDevice = vi.fn()
 
     render(
@@ -4075,6 +4897,7 @@ describe('ChatInput', () => {
             },
           ],
           currentProjectId: 7,
+          onSelectProject,
           onSelectStandaloneDevice,
         })}
       />
@@ -4083,10 +4906,12 @@ describe('ChatInput', () => {
     await userEvent.click(screen.getByTestId('project-work-button'))
     await userEvent.click(screen.getByTestId('no-project-option'))
 
-    expect(onSelectStandaloneDevice).toHaveBeenCalledWith(null)
+    expect(onSelectProject).toHaveBeenCalledWith(null)
+    expect(onSelectStandaloneDevice).not.toHaveBeenCalled()
   })
 
   test('shows no-project option before selecting a concrete project', async () => {
+    const onSelectProject = vi.fn()
     const onSelectStandaloneDevice = vi.fn()
 
     render(
@@ -4099,6 +4924,7 @@ describe('ChatInput', () => {
         projectWork={projectWorkControls({
           projects: [{ id: 7, name: 'Wegent', tasks: [] }],
           currentProjectId: undefined,
+          onSelectProject,
           onSelectStandaloneDevice,
         })}
       />
@@ -4110,10 +4936,12 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('no-project-option'))
 
-    expect(onSelectStandaloneDevice).toHaveBeenCalledWith(null)
+    expect(onSelectProject).toHaveBeenCalledWith(null)
+    expect(onSelectStandaloneDevice).not.toHaveBeenCalled()
   })
 
-  test('hides standalone devices and selects the local device for no-project mode', async () => {
+  test('hides standalone devices and clears the project for no-project mode', async () => {
+    const onSelectProject = vi.fn()
     const onSelectStandaloneDevice = vi.fn()
     const devices: DeviceInfo[] = [
       {
@@ -4156,6 +4984,7 @@ describe('ChatInput', () => {
           projects: [{ id: 7, name: 'Wegent', tasks: [] }],
           devices,
           currentProjectId: 7,
+          onSelectProject,
           onSelectStandaloneDevice,
         })}
       />
@@ -4168,7 +4997,8 @@ describe('ChatInput', () => {
     expect(screen.queryByTestId('standalone-device-option-local-online')).not.toBeInTheDocument()
 
     await userEvent.click(screen.getByTestId('no-project-option'))
-    expect(onSelectStandaloneDevice).toHaveBeenCalledWith('local-online')
+    expect(onSelectProject).toHaveBeenCalledWith(null)
+    expect(onSelectStandaloneDevice).not.toHaveBeenCalled()
   })
 
   test('marks the current project instead of a remembered standalone device', async () => {
@@ -4374,7 +5204,7 @@ describe('ChatInput', () => {
     ).not.toBeInTheDocument()
   })
 
-  test('ignores the projects table when runtime work is empty', async () => {
+  test('keeps configured projects available while runtime work is empty', async () => {
     const onSelectProject = vi.fn()
 
     render(
@@ -4413,9 +5243,9 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('project-work-button'))
 
-    expect(screen.getByText('暂无项目')).toBeInTheDocument()
-    expect(screen.queryByTestId('project-option-7')).not.toBeInTheDocument()
-    expect(screen.queryByText('Online Project')).not.toBeInTheDocument()
+    expect(screen.getByTestId('project-option-7')).toHaveTextContent('Online Project')
+    expect(screen.getByTestId('project-option-8')).toHaveTextContent('Offline Project')
+    expect(screen.queryByTestId('project-empty-state')).not.toBeInTheDocument()
     expect(onSelectProject).not.toHaveBeenCalled()
   })
 
@@ -4548,7 +5378,6 @@ describe('ChatInput', () => {
   })
 
   test('shows three common plugin tasks and keeps additional tasks secondary', async () => {
-    const applyTrialTemplate = vi.fn()
     const dismissTrialGuide = vi.fn()
     const onSubmit = vi.fn()
     const trialTemplates = Array.from({ length: 4 }, (_, index) => ({
@@ -4570,7 +5399,6 @@ describe('ChatInput', () => {
             logoUrl: 'https://example.com/documents.png',
           },
           trialTemplates,
-          applyTrialTemplate,
           dismissTrialGuide,
         })}
       />
@@ -4592,10 +5420,14 @@ describe('ChatInput', () => {
     expect(screen.getByText('Scenario 4')).toBeInTheDocument()
 
     await userEvent.click(screen.getByText('Scenario 4'))
-    expect(applyTrialTemplate).toHaveBeenCalledWith(trialTemplates[3])
+    expect(
+      (screen.getByTestId('chat-message-input') as HTMLElement & { value: string }).value
+    ).toBe('Prompt 4 ')
 
     await userEvent.click(screen.getByTestId('plugin-trial-recommendation-apply'))
-    expect(applyTrialTemplate).toHaveBeenLastCalledWith(trialTemplates[0])
+    expect(
+      (screen.getByTestId('chat-message-input') as HTMLElement & { value: string }).value
+    ).toBe('Prompt 1 ')
     expect(onSubmit).not.toHaveBeenCalled()
 
     await userEvent.click(screen.getByTestId('plugin-trial-template-dismiss'))
@@ -4622,8 +5454,6 @@ describe('ChatInput', () => {
           projectChat={projectChatControls({
             trialPluginName: 'Browser',
             trialTemplates: [template],
-            applyTrialTemplate: selectedTemplate =>
-              setValue(`${pluginReference} ${selectedTemplate.description} `),
           })}
         />
       )

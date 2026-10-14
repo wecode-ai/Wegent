@@ -1,3 +1,4 @@
+import { toInstalledPluginItem } from '../installedPluginPresentation'
 import { createHttpClient } from '@/api/http'
 import { requiresInstallConnectorAuth } from '@/features/plugins/connectorAuthPolicy'
 import {
@@ -11,6 +12,7 @@ import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import {
   isBuiltInMarketplaceId,
   isOpenAiOfficialMarketplaceId,
+  isOpenAiOfficialRemoteMarketplaceId,
 } from '@/features/plugins/marketplaceIdentity'
 import { marketplaceNameForVisibility } from '@/features/plugins/pluginMarketplaceIdentity'
 import { queuePluginPromptTrial, queuePluginTrial } from '@/features/plugins/pluginTrial'
@@ -20,13 +22,12 @@ import { connectorDisplayName } from '../connectorDisplayName'
 import { formatPluginVersion } from '../plugin-display'
 import { resolvePluginLogo } from '../plugin-assets'
 import {
-  installedPluginSourceLabel,
   isCloudManagedInstalledPlugin,
-  mergeInstalledPlugins,
+  linkedCloudPluginId,
   storeDirMatchesPluginKey,
 } from '../installedPluginMerge'
 import { isLocalMarketplaceItem, mergeMarketplaceCatalog } from '../marketplaceCatalogMerge'
-import { installedPluginDistribution, marketplaceItemMarketplaceId } from '../pluginDistribution'
+import { marketplaceItemMarketplaceId } from '../pluginDistribution'
 import type { InstalledPluginItem } from '../PluginManagementRows'
 import { sharedRecipientMetaItems } from '../pluginManagementSubtitle'
 
@@ -57,7 +58,18 @@ export interface PluginShareState {
   access: PluginAccessResponse
 }
 
-export const CLOUD_MARKETPLACE_REVALIDATE_INTERVAL_MS = 60_000
+const DEFAULT_CLOUD_MARKETPLACE_REVALIDATE_INTERVAL_MS = 60_000
+const E2E_CLOUD_MARKETPLACE_REVALIDATE_INTERVAL_MS = 5_000
+
+export function resolveCloudMarketplaceRevalidateIntervalMs(isE2E: boolean): number {
+  return isE2E
+    ? E2E_CLOUD_MARKETPLACE_REVALIDATE_INTERVAL_MS
+    : DEFAULT_CLOUD_MARKETPLACE_REVALIDATE_INTERVAL_MS
+}
+
+export const CLOUD_MARKETPLACE_REVALIDATE_INTERVAL_MS = resolveCloudMarketplaceRevalidateIntervalMs(
+  import.meta.env.VITE_WEWORK_E2E === 'true'
+)
 export const INSTALLED_STRIP_VISIBLE_COUNT = 12
 export const INSTALLED_STRIP_OVERFLOW_PREVIEW_COUNT = 4
 export const MARKETPLACE_SEARCH_RESULT_BATCH_SIZE = 40
@@ -81,35 +93,7 @@ export function marketplaceSectionRevealLabel(
   return t('workbench.plugins_view_more', '查看 {{names}}', { names })
 }
 
-export function toInstalledPluginItem(item: InstalledPlugin): InstalledPluginItem {
-  const labels = item.metadata['labels']
-  const id =
-    labels && typeof labels === 'object' ? (labels as Record<string, unknown>).id : undefined
-  const components = item.spec.components
-  return {
-    id: typeof id === 'string' || typeof id === 'number' ? id : '',
-    name: item.spec.displayName || item.spec.source.pluginKey,
-    description: item.spec.description,
-    enabled: item.spec.enabled,
-    version: item.spec.version,
-    origin: item.spec.origin ?? (item.spec.source.type === 'local' ? 'created' : 'market'),
-    sourceLabel: installedPluginSourceLabel(item),
-    distribution: installedPluginDistribution(item),
-    updateAvailable: item.spec.installState === 'update_available',
-    componentCounts: {
-      skills: components.skills.length,
-      commands: components.commands.length,
-      agents: components.agents.length,
-      mcp: components.mcps.length,
-      connectors: components.connectors?.length ?? 0,
-      hooks: components.hooks.length,
-      lsp: components.lsps.length,
-      monitors: components.monitors.length,
-      bin: components.bins.length,
-    },
-    raw: item,
-  }
-}
+export { toInstalledPluginItem } from '../installedPluginPresentation'
 
 export function toMarketplaceInstalledPluginItem(item: PluginMarketplaceItem): InstalledPluginItem {
   const raw: InstalledPlugin = {
@@ -421,6 +405,28 @@ export function findInstalledPluginForMarketplaceItem(
   )
 }
 
+export function resolveMarketplaceUninstallId(
+  item: PluginMarketplaceItem,
+  plugins: InstalledPluginItem[]
+): string | number {
+  const installed = findInstalledPluginForMarketplaceItem(item, plugins)
+  if (installed) return installed.id
+
+  const linkedLocal = plugins.find(plugin => {
+    if (isCloudManagedInstalledPlugin(plugin.raw)) return false
+    const cloudPluginId = linkedCloudPluginId(plugin.raw)
+    return cloudPluginId !== null && String(cloudPluginId) === String(item.id)
+  })
+  if (linkedLocal) return linkedLocal.id
+  if (item.installedPluginId !== null && item.installedPluginId !== undefined) {
+    return item.installedPluginId
+  }
+  if (typeof item.manifest?.marketplaceId === 'string' && item.manifest.marketplaceId) {
+    return `${item.name}@${item.manifest.marketplaceId}`
+  }
+  return item.id
+}
+
 export function localMarketplaceKey(id: string): string {
   return `local:${id}`
 }
@@ -435,6 +441,19 @@ export function isUserAddedMarketplace(marketplace: MarketplaceOption): boolean 
 
 export function localMarketplaceIdFromItem(item: PluginMarketplaceItem): string | null {
   return marketplaceItemMarketplaceId(item)
+}
+
+export function marketplacePluginDetailSource(
+  item: PluginMarketplaceItem,
+  marketplaces: MarketplaceOption[]
+): LocalCodexMarketplace {
+  const id = localMarketplaceIdFromItem(item)
+  if (!id) throw new Error('Plugin marketplace source is unavailable')
+  const marketplace = marketplaces.find(entry => entry.kind === 'local' && entry.id === id)
+  const path = marketplace?.path?.trim()
+  if (marketplace && path) return { id, name: marketplace.name, path }
+  if (isOpenAiOfficialRemoteMarketplaceId(id)) return { id, name: id, path: id }
+  throw new Error('Local plugin marketplace path is unavailable')
 }
 
 export function marketplacePluginDetailSelectionKey(item: PluginMarketplaceItem): string {
@@ -517,7 +536,7 @@ export function isCodexCatalogItem(item: PluginMarketplaceItem): boolean {
 export function pluginUsesWegentConnectorOAuth(
   plugin?: InstalledPluginItem | PluginMarketplaceItem | null
 ): boolean {
-  // OpenAI/personal connectors authorize in chat. Wegent cloud plugins use
+  // Native Codex connectors use their app authorization URLs or local auth. Cloud plugins use
   // connector-apps OAuth. Missing plugin data stays on the host OAuth path.
   if (!plugin) return true
   if ('raw' in plugin) {
@@ -566,38 +585,7 @@ export function mergeWarmMarketplaceItems(
   return mergeMarketplaceCatalog(
     cachedItems.filter(item => !isCodexCatalogItem(item)),
     [...localItemsById.values()],
-    (cached?.installedPlugins ?? []).map(plugin => plugin.raw)
-  )
-}
-
-export function hasOpenAiOfficialCatalog(items: PluginMarketplaceItem[]): boolean {
-  return items.some(item => {
-    const marketplaceId = marketplaceItemMarketplaceId(item)
-    return marketplaceId != null && isOpenAiOfficialMarketplaceId(marketplaceId)
-  })
-}
-
-function durableLocalStateMatchesCachedDevice(
-  cached: PluginMarketplaceCacheSnapshot | null,
-  durablePeek: Awaited<ReturnType<typeof peekLocalCodexPluginsReadState>>
-): boolean {
-  const localDeviceId = durablePeek?.deviceId.trim() || ''
-  if (!localDeviceId) return false
-  const cachedDeviceId = cached?.deviceId.trim() || ''
-  return !cachedDeviceId || cachedDeviceId === localDeviceId
-}
-
-export function mergeWarmInstalledPlugins(
-  cached: PluginMarketplaceCacheSnapshot | null,
-  durablePeek: Awaited<ReturnType<typeof peekLocalCodexPluginsReadState>>
-): InstalledPluginItem[] {
-  const cachedRaw = (cached?.installedPlugins ?? []).map(plugin => plugin.raw)
-  if (!durablePeek || !durableLocalStateMatchesCachedDevice(cached, durablePeek)) {
-    return cached?.installedPlugins ?? []
-  }
-  const cloudRaw = cachedRaw.filter(isCloudManagedInstalledPlugin)
-  return mergeInstalledPlugins(cloudRaw, durablePeek.installedPlugins, durablePeek.deviceId).map(
-    toInstalledPluginItem
+    cached?.installedPlugins ?? []
   )
 }
 

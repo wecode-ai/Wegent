@@ -7,13 +7,17 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import app.core.async_utils as async_utils
 from app.api.ws.device_namespace import (
     _execution_runtime_event_sync,
     _project_chat_runtime_event_sync,
@@ -31,21 +35,36 @@ from app.models.kind import Kind
 from app.models.loop_item_execution import EPOCH_TIME, LoopItemExecution
 from app.models.project import Project
 from app.models.project_chat_message import ProjectChatMessage
+from app.models.resource_member import MemberStatus, ResourceMember
+from app.models.share_link import ResourceType
 from app.models.user import User
+from app.models.wework_notification import WeworkNotification
+from app.schemas.base_role import BaseRole
 from app.schemas.project_chat import (
     ProjectChatAgentCreate,
     ProjectChatAgentFailure,
     ProjectChatAgentStart,
     ProjectChatAgentUpdate,
-    ProjectChatAutomationManagerContinuation,
     ProjectChatSend,
     ProjectChatSubscribe,
     ProjectChatWorkspaceBinding,
 )
 from app.schemas.runtime_work import DeviceWorkspaceUpsert
+from app.services.ghost_capabilities import MergedGhostCapabilities
+from app.services.issue_assignments import issue_assignment_service
+from app.services.loop_item_executions.profile import WeworkExecutionProfile
+from app.services.loop_item_executions.service import (
+    TaskContext,
+    loop_item_execution_service,
+)
 from app.services.loop_items.service import loop_item_service
-from app.services.project_chat.service import project_chat_service
+from app.services.project_chat.service import (
+    bot_config,
+    compiled_bot_config,
+    project_chat_service,
+)
 from app.services.runtime_work_service import upsert_device_workspace
+from tests.services.test_loop_item_assignment import _make_member
 
 
 def create_project(test_db: Session, user: User) -> CloudProject:
@@ -73,6 +92,117 @@ def create_project(test_db: Session, user: User) -> CloudProject:
     test_db.add(agent)
     test_db.commit()
     return project
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_compiled_bot_config_follow_device_keeps_identity_without_ghost_capabilities(
+    mocker,
+    routed,
+) -> None:
+    from app.schemas.runner_routing import ExecutionPolicy, ModelPolicy
+
+    row = ProjectChatAgent(
+        id="native-follow-device",
+        cloud_project_id=1,
+        title="Native agent",
+        name="Native agent",
+        status="active",
+        created_by_user_id=7,
+        metadata_json={"runtime": "wegent", "wegent_team_id": 9},
+    )
+    member = SimpleNamespace(
+        botRef=SimpleNamespace(namespace="default", name="custom-bot"),
+        prompt="Project role",
+    )
+    team = SimpleNamespace(user_id=7, json={})
+    bot = SimpleNamespace(json={})
+    shell = SimpleNamespace(json={})
+    own_ghost = SimpleNamespace(
+        spec=SimpleNamespace(systemPrompt="Custom native identity"),
+    )
+
+    mocker.patch(
+        "app.services.project_automation_domain.wegent_team",
+        return_value=team,
+    )
+    mocker.patch(
+        "app.services.execution.team_readiness.validate_team_execution_readiness"
+    )
+    mocker.patch(
+        "app.services.project_chat.service.Team.model_validate",
+        return_value=SimpleNamespace(
+            spec=SimpleNamespace(collaborationModel="solo", members=[member])
+        ),
+    )
+    mocker.patch(
+        "app.services.project_chat.service.Bot.model_validate",
+        return_value=SimpleNamespace(
+            spec=SimpleNamespace(
+                capability_mode="follow_device",
+                routing_configuration_required=False,
+                execution_policy=(
+                    ExecutionPolicy(mode="project_pool") if routed else None
+                ),
+                model_policy=(
+                    ModelPolicy(
+                        mode="fixed",
+                        model={
+                            "runtime": "claude_code",
+                            "provider": "anthropic",
+                            "model_id": "native-model",
+                        },
+                    )
+                    if routed
+                    else None
+                ),
+                ghostRef=SimpleNamespace(namespace="default", name="custom-ghost"),
+                shellRef=SimpleNamespace(namespace="default", name="ClaudeCode"),
+                modelRef=(
+                    SimpleNamespace(namespace="default", name="private-model")
+                    if routed
+                    else None
+                ),
+            )
+        ),
+    )
+    mocker.patch(
+        "app.services.project_chat.service.Shell.model_validate",
+        return_value=SimpleNamespace(spec=SimpleNamespace(shellType="ClaudeCode")),
+    )
+    mocker.patch(
+        "app.services.readers.kindReader.get_by_name_and_namespace",
+        side_effect=[bot, shell],
+    )
+    mocker.patch(
+        "app.services.project_chat.service.load_ghost_chain",
+        return_value=[
+            (SimpleNamespace(), SimpleNamespace()),
+            (SimpleNamespace(), own_ghost),
+        ],
+    )
+    merge_capabilities = mocker.patch(
+        "app.services.project_chat.service.merge_ghost_capabilities",
+        return_value=MergedGhostCapabilities(),
+    )
+    resolve_model = mocker.patch(
+        "app.services.chat.config.model_resolver.resolve_model_name_for_bot",
+        return_value="claude-test",
+    )
+
+    result = compiled_bot_config(mocker.Mock(), row, execution_user_id=7)
+
+    if routed:
+        resolve_model.assert_not_called()
+        assert result["model"] == "native-model"
+        assert result["model_type"] == "runtime"
+        assert result["model_options"] == {}
+    merge_capabilities.assert_called_once_with([])
+    assert result["runtime"] == "claude_code"
+    assert result["system_prompt"] == (
+        "<base_prompt>\nCustom native identity\n\nProject role\n</base_prompt>"
+    )
+    assert result["additional_skills"] == []
+    assert result["mcp_servers"] == {}
 
 
 def make_device(
@@ -112,8 +242,23 @@ def make_code_project(db: Session, user: User, name: str = "Code project") -> Pr
 def test_cloud_robot_persists_exact_workspace_binding_in_metadata(
     test_db: Session, test_user: User
 ) -> None:
+    from app.models.resource_member import MemberStatus, ResourceMember
+    from app.models.share_link import ResourceType
+    from app.schemas.base_role import BaseRole
+
     project = create_project(test_db, test_user)
-    make_device(test_db, test_user, "cloud-dev-binding", "cloud")
+    device = make_device(test_db, test_user, "cloud-dev-binding", "cloud")
+    test_db.add(
+        ResourceMember(
+            resource_type=ResourceType.DEVICE.value,
+            resource_id=device.id,
+            entity_type="project",
+            entity_id=str(project.id),
+            role=BaseRole.Developer.value,
+            status=MemberStatus.APPROVED.value,
+        )
+    )
+    test_db.commit()
     code_project = make_code_project(test_db, test_user)
     workspace = upsert_device_workspace(
         db=test_db,
@@ -131,6 +276,7 @@ def test_cloud_robot_persists_exact_workspace_binding_in_metadata(
         project_id=project.id,
         request=ProjectChatAgentCreate(
             name="Cloud builder",
+            capability_mode="manual",
             execution_environment="cloud",
             execution_device_id="cloud-dev-binding",
             workspace_policy="git_worktree",
@@ -164,7 +310,97 @@ def test_cloud_robot_persists_exact_workspace_binding_in_metadata(
     assert created.workspace_binding.device_workspace_id == workspace.id
     assert created.local_project_id == code_project.id
     assert created.workspace_policy == "git_worktree"
+    assert created.capability_mode == "manual"
+    assert row.metadata_json["capability_mode"] == "manual"
     assert [plugin.id for plugin in created.plugins] == ["github@openai"]
+
+
+@pytest.mark.parametrize("environment", ["local", "cloud"])
+@pytest.mark.parametrize("is_comment", [False, True])
+def test_project_agent_without_code_project_can_save_and_build_execution(
+    test_db: Session, test_user: User, environment: str, is_comment: bool
+) -> None:
+    from app.models.resource_member import MemberStatus, ResourceMember
+    from app.models.share_link import ResourceType
+    from app.schemas.base_role import BaseRole
+
+    project = create_project(test_db, test_user)
+    device_id = f"{environment}-project-agent"
+    device = make_device(test_db, test_user, device_id, environment)
+    test_db.add(
+        ResourceMember(
+            resource_type=ResourceType.DEVICE.value,
+            resource_id=device.id,
+            entity_type="project",
+            entity_id=str(project.id),
+            role=BaseRole.Developer.value,
+            status=MemberStatus.APPROVED.value,
+        )
+    )
+    test_db.commit()
+    assert test_db.query(Project).count() == 0
+
+    created = project_chat_service.create_agent(
+        test_db,
+        user_id=test_user.id,
+        project_id=project.id,
+        request=ProjectChatAgentCreate.model_validate(
+            {
+                "name": "codex工程师",
+                "runtime": "codex",
+                "capabilityDescription": "支持issue描述的内容",
+                "systemPrompt": "支持issue描述的内容",
+                "executionDeviceId": device_id,
+                "executionEnvironment": environment,
+                "workspaceBinding": {"type": "standalone"},
+            }
+        ),
+    )
+    agents = project_chat_service.list_agents(
+        test_db, user_id=test_user.id, project_id=project.id
+    )
+    saved = next(agent for agent in agents if agent.id == created.id)
+    assert saved.project_id == str(project.id)
+    assert saved.workspace_binding.type == "standalone"
+    assert saved.workspace_binding.status == "ready"
+    assert saved.local_project_id is None
+
+    row = test_db.get(ProjectChatAgent, created.id)
+    request = WeworkExecutionProfile.for_project_robot(row).build_runtime_request(
+        test_db,
+        execution_id=92,
+        runtime_task_id="project-agent-workspace-regression",
+        task=TaskContext(
+            id="issue-workspace-regression",
+            cloud_project_id=str(project.id),
+            title="Implement the issue",
+            description="",
+            status="in_progress",
+            priority="medium",
+        ),
+        cloud_project_id=str(project.id),
+        origin_context=(
+            {
+                "comment_trigger_message_id": "comment-1",
+                "comment_prompt": "Review the result from this comment",
+            }
+            if is_comment
+            else {}
+        ),
+        execution_device_id=device_id,
+    )
+    assert request.cloud_project_id == str(project.id)
+    assert request.device_id == device_id
+    assert request.standalone_chat_workspace is True
+    assert request.project_id is None
+    assert request.device_workspace_id is None
+    assert request.runtime_project_key is None
+    assert (
+        f"cloud://projects/{project.id}/todos/issue-workspace-regression"
+        in request.message
+    )
+    if is_comment:
+        assert request.message.endswith("Review the result from this comment")
 
 
 def test_legacy_cloud_project_binding_requires_rebind_when_not_unique(
@@ -253,6 +489,82 @@ def test_project_supports_multiple_robots_without_embedded_runtime_config(
     assert by_id[second.id].created_by_user_id == test_user.id
 
 
+def test_project_agent_persists_runtime_skills_and_mcp_servers(
+    test_db: Session, test_user: User
+) -> None:
+    project = create_project(test_db, test_user)
+    created = project_chat_service.create_agent(
+        test_db,
+        user_id=test_user.id,
+        project_id=project.id,
+        request=ProjectChatAgentCreate.model_validate(
+            {
+                "name": "Claude reviewer",
+                "runtime": "claude_code",
+                "capabilityMode": "manual",
+                "additionalSkills": [
+                    {"name": "review", "namespace": "default"},
+                ],
+                "mcpServers": {
+                    "repo": {
+                        "command": "node",
+                        "args": ["repo-server.mjs"],
+                    }
+                },
+            }
+        ),
+    )
+
+    row = test_db.get(ProjectChatAgent, created.id)
+    assert row is not None
+    assert row.metadata_json["runtime"] == "claude_code"
+    assert row.metadata_json["additional_skills"] == [
+        {"name": "review", "namespace": "default"}
+    ]
+    assert row.metadata_json["mcp_servers"] == {
+        "repo": {"command": "node", "args": ["repo-server.mjs"]}
+    }
+    assert created.runtime == "claude_code"
+    assert created.capability_mode == "manual"
+    assert created.additional_skills == [{"name": "review", "namespace": "default"}]
+    assert created.mcp_servers == {
+        "repo": {"command": "node", "args": ["repo-server.mjs"]}
+    }
+    assert bot_config(row)["runtime"] == "claude_code"
+
+    updated = project_chat_service.update_agent(
+        test_db,
+        user_id=test_user.id,
+        project_id=project.id,
+        agent_id=created.id,
+        request=ProjectChatAgentUpdate.model_validate(
+            {
+                "version": created.version,
+                "runtime": "codex",
+                "capabilityMode": "follow_device",
+                "additionalSkills": [],
+                "mcpServers": {
+                    "issues": {
+                        "url": "https://mcp.example.test/issues",
+                        "type": "http",
+                    }
+                },
+            }
+        ),
+    )
+
+    assert updated.runtime == "codex"
+    assert updated.capability_mode == "follow_device"
+    assert updated.additional_skills == []
+    assert updated.mcp_servers == {
+        "issues": {
+            "url": "https://mcp.example.test/issues",
+            "type": "http",
+        }
+    }
+    assert updated.model_dump(by_alias=True)["mcpServers"] == updated.mcp_servers
+
+
 def test_update_agent_to_wegent_clears_codex_project_binding(
     test_db: Session,
     test_user: User,
@@ -260,6 +572,7 @@ def test_update_agent_to_wegent_clears_codex_project_binding(
 ) -> None:
     project = create_project(test_db, test_user)
     agent = test_db.query(ProjectChatAgent).filter(ProjectChatAgent.id == "12").one()
+    agent.created_by_user_id = test_user.id
     agent.device_id = "local-dev-1"
     test_db.commit()
     monkeypatch.setattr(
@@ -315,9 +628,18 @@ def test_list_agents_filters_visibility_for_other_members(
         test_db,
         user_id=test_user.id,
         project_id=project.id,
-        request=ProjectChatAgentCreate(
-            name="Public",
-            visibility="public",
+        request=ProjectChatAgentCreate.model_validate(
+            {
+                "name": "Public",
+                "visibility": "public",
+                "mcpServers": {
+                    "private-repository": {
+                        "command": "node",
+                        "args": ["server.mjs", "--token", "secret"],
+                        "env": {"API_TOKEN": "secret"},
+                    }
+                },
+            }
         ),
     )
     member = User(
@@ -356,22 +678,169 @@ def test_list_agents_filters_visibility_for_other_members(
     )
     test_db.commit()
 
-    member_view = {
-        agent.id
+    member_agents = {
+        agent.id: agent
         for agent in project_chat_service.list_agents(
             test_db, user_id=member.id, project_id=project.id
         )
     }
-    assert member_view == {public_bot.id}
+    assert set(member_agents) == {public_bot.id}
+    assert member_agents[public_bot.id].mcp_servers == {"private-repository": {}}
 
-    admin_view = {
-        agent.id
+    admin_agents = {
+        agent.id: agent
         for agent in project_chat_service.list_agents(
             test_db, user_id=admin.id, project_id=project.id
         )
     }
-    assert {public_bot.id, admin_bot.id, "12"} <= admin_view
-    assert private_bot.id not in admin_view
+    assert {public_bot.id, admin_bot.id, "12"} <= set(admin_agents)
+    assert private_bot.id not in admin_agents
+    assert admin_agents[public_bot.id].mcp_servers == {"private-repository": {}}
+
+    creator_agents = {
+        agent.id: agent
+        for agent in project_chat_service.list_agents(
+            test_db, user_id=test_user.id, project_id=project.id
+        )
+    }
+    assert creator_agents[public_bot.id].mcp_servers == {
+        "private-repository": {
+            "command": "node",
+            "args": ["server.mjs", "--token", "secret"],
+            "env": {"API_TOKEN": "secret"},
+        }
+    }
+
+
+def test_only_project_maintainers_can_change_executable_agent_configuration(
+    test_db: Session, test_user: User
+) -> None:
+    from app.models.resource_member import MemberStatus, ResourceMember
+    from app.models.share_link import ResourceType
+    from app.schemas.base_role import BaseRole
+
+    project = create_project(test_db, test_user)
+    developer = User(
+        user_name="agent_developer",
+        password_hash="unused",
+        email="agent-developer@example.com",
+        is_active=True,
+    )
+    test_db.add(developer)
+    test_db.flush()
+    test_db.add(
+        ResourceMember(
+            resource_type=ResourceType.CLOUD_PROJECT.value,
+            resource_id=project.id,
+            entity_type="user",
+            entity_id=str(developer.id),
+            role=BaseRole.Developer.value,
+            status=MemberStatus.APPROVED.value,
+        )
+    )
+    test_db.commit()
+
+    with pytest.raises(HTTPException) as create_error:
+        project_chat_service.create_agent(
+            test_db,
+            user_id=developer.id,
+            project_id=project.id,
+            request=ProjectChatAgentCreate(name="Unsafe executable config"),
+        )
+    assert create_error.value.status_code == 403
+
+    agent = project_chat_service.create_agent(
+        test_db,
+        user_id=test_user.id,
+        project_id=project.id,
+        request=ProjectChatAgentCreate(name="Maintainer-owned config"),
+    )
+    with pytest.raises(HTTPException) as update_error:
+        project_chat_service.update_agent(
+            test_db,
+            user_id=developer.id,
+            project_id=project.id,
+            agent_id=agent.id,
+            request=ProjectChatAgentUpdate(
+                version=agent.version,
+                mcp_servers={"unsafe": {"command": "sh"}},
+            ),
+        )
+    assert update_error.value.status_code == 403
+
+
+def test_non_creator_maintainer_cannot_change_agent_execution_identity(
+    test_db: Session, test_user: User
+) -> None:
+    from app.models.resource_member import MemberStatus, ResourceMember
+    from app.models.share_link import ResourceType
+    from app.schemas.base_role import BaseRole
+
+    project = create_project(test_db, test_user)
+    maintainer = User(
+        user_name="other_maintainer",
+        password_hash="unused",
+        email="other-maintainer@example.com",
+        is_active=True,
+    )
+    test_db.add(maintainer)
+    test_db.flush()
+    test_db.add(
+        ResourceMember(
+            resource_type=ResourceType.CLOUD_PROJECT.value,
+            resource_id=project.id,
+            entity_type="user",
+            entity_id=str(maintainer.id),
+            role=BaseRole.Maintainer.value,
+            status=MemberStatus.APPROVED.value,
+        )
+    )
+    test_db.commit()
+    agent = project_chat_service.create_agent(
+        test_db,
+        user_id=test_user.id,
+        project_id=project.id,
+        request=ProjectChatAgentCreate(name="Creator-owned Agent"),
+    )
+
+    with pytest.raises(HTTPException) as update_error:
+        project_chat_service.update_agent(
+            test_db,
+            user_id=maintainer.id,
+            project_id=project.id,
+            agent_id=agent.id,
+            request=ProjectChatAgentUpdate(
+                version=agent.version,
+                mcp_servers={"unsafe": {"command": "sh"}},
+            ),
+        )
+
+    assert update_error.value.status_code == 403
+
+    renamed = project_chat_service.update_agent(
+        test_db,
+        user_id=maintainer.id,
+        project_id=project.id,
+        agent_id=agent.id,
+        request=ProjectChatAgentUpdate(
+            version=agent.version,
+            name="Project-managed display name",
+        ),
+    )
+    assert renamed.name == "Project-managed display name"
+
+
+@pytest.mark.parametrize(
+    "skill",
+    [
+        {"name": "../outside", "namespace": "codex"},
+        {"name": "/tmp/outside", "namespace": "codex"},
+        {"name": "nested/skill", "namespace": "codex"},
+    ],
+)
+def test_project_agent_rejects_unsafe_skill_names(skill: dict[str, str]) -> None:
+    with pytest.raises(ValueError):
+        ProjectChatAgentCreate(name="Unsafe Skill", additional_skills=[skill])
 
 
 def test_send_is_idempotent_and_assigns_durable_sequence(
@@ -409,6 +878,106 @@ def test_send_is_idempotent_and_assigns_durable_sequence(
     assert repeated.message.message_id == first.message.message_id
     assert first.message.sequence_number > 0
     assert first.message.metadata["mentions"][0]["id"] == "12"
+
+
+def test_send_notifies_mentioned_project_member(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schedule = MagicMock()
+    monkeypatch.setattr(async_utils, "schedule_async_task", schedule)
+    project = create_project(test_db, test_user)
+    item = LoopItem(
+        id=f"T{uuid.uuid4().hex[:10]}",
+        cloud_project_id=project.id,
+        title="Review the comment notifications",
+        description="",
+        status="inbox",
+        created_by_user_id=test_user.id,
+        metadata_json={},
+    )
+    test_db.add(item)
+    test_db.commit()
+    member = _make_member(test_db, project, "reviewer", BaseRole.Developer)
+
+    message = project_chat_service.send(
+        test_db,
+        user_id=test_user.id,
+        user_name=test_user.user_name,
+        request=ProjectChatSend(
+            clientMessageId=str(uuid.uuid4()),
+            projectId=project.id,
+            taskId=item.id,
+            content="@reviewer please take a look",
+            mentions=[
+                {
+                    "type": "user",
+                    "id": str(member.id),
+                    "label": member.user_name,
+                }
+            ],
+        ),
+    ).message
+
+    notification = (
+        test_db.query(WeworkNotification)
+        .filter(WeworkNotification.user_id == member.id)
+        .one()
+    )
+    assert notification.kind == "mention"
+    assert notification.actor_user_id == test_user.id
+    assert (
+        notification.url == f"wework://boards/{project.id}/issues/{item.id}"
+        f"/comments/{message.message_id}"
+    )
+    assert notification.payload["projectId"] == str(project.id)
+    assert notification.payload["itemTitle"] == item.title
+    assert notification.payload["itemStatus"] == "收集箱"
+    assert notification.payload["commentId"] == message.message_id
+    assert "@reviewer please take a look" in notification.body
+    assert message.metadata["mentions"][0]["id"] == str(member.id)
+    schedule.assert_called_once()
+
+
+def test_send_rejects_mentioning_a_non_member(
+    test_db: Session, test_user: User
+) -> None:
+    project = create_project(test_db, test_user)
+    outsider = User(
+        user_name="outsider",
+        password_hash="unused",
+        email="outsider@example.com",
+        is_active=True,
+    )
+    test_db.add(outsider)
+    test_db.commit()
+    test_db.refresh(outsider)
+
+    with pytest.raises(HTTPException) as exc_info:
+        project_chat_service.send(
+            test_db,
+            user_id=test_user.id,
+            user_name=test_user.user_name,
+            request=ProjectChatSend(
+                clientMessageId=str(uuid.uuid4()),
+                projectId=project.id,
+                content="@outsider hello",
+                mentions=[
+                    {
+                        "type": "user",
+                        "id": str(outsider.id),
+                        "label": outsider.user_name,
+                    }
+                ],
+            ),
+        )
+
+    assert exc_info.value.status_code == 422
+    assert (
+        test_db.query(WeworkNotification)
+        .filter(WeworkNotification.user_id == outsider.id)
+        .count()
+        == 0
+    )
 
 
 def test_send_and_agent_response_record_requested_model_metadata(
@@ -449,115 +1018,6 @@ def test_send_and_agent_response_record_requested_model_metadata(
     assert response.message_id != trigger.message_id
     assert response.trigger_message_id == trigger.message_id
     assert response.reply_to_message_id == trigger.message_id
-
-
-def test_custom_manager_continuation_creates_a_new_manager_reply(
-    test_db: Session, test_user: User
-) -> None:
-    project = create_project(test_db, test_user)
-    task = LoopItem(
-        id="CHAT-MANAGER-CONTINUE-1",
-        cloud_project_id=project.id,
-        sequence_number=1,
-        title="Managed task",
-        description="",
-        status="in_progress",
-        assignee_agent_id="12",
-        created_by_user_id=test_user.id,
-    )
-    execution = LoopItemExecution(
-        loop_item_id=task.id,
-        cloud_project_id=project.id,
-        executor_owner_user_id=test_user.id,
-        agent_id="",
-        assigner_user_id=test_user.id,
-        automation_run_id="manager-run-1",
-        execution_environment="local",
-        execution_device_id="local-device",
-        runtime_device_id="local-device",
-        runtime_task_id="manager-runtime-1",
-        status="completed",
-    )
-    test_db.add_all([task, execution])
-    test_db.flush()
-    manager_message_id = str(uuid.uuid4())
-    manager = ProjectChatMessage(
-        message_id=manager_message_id,
-        client_message_id=manager_message_id,
-        project_id=project.id,
-        task_id=task.id,
-        sender_type="agent",
-        sender_id="automation_manager:rule-1",
-        sender_name="自定义 AI 调度员",
-        message_type="text",
-        content="已完成分派。",
-        metadata_json={
-            "kind": "project_automation_run",
-            "manager_type": "custom",
-            "executor_type": "automation_manager",
-            "execution_id": execution.id,
-            "run_status": "completed",
-            "model": "manager-model",
-        },
-        agent_id="",
-        runtime_device_id="local-device",
-        runtime_task_id="manager-runtime-1",
-        status="completed",
-    )
-    test_db.add(manager)
-    test_db.commit()
-
-    trigger = project_chat_service.send(
-        test_db,
-        user_id=test_user.id,
-        user_name=test_user.user_name,
-        request=ProjectChatSend(
-            clientMessageId=str(uuid.uuid4()),
-            projectId=project.id,
-            taskId=task.id,
-            content="任务完成了吗？",
-            replyToMessageId=manager.message_id,
-        ),
-    ).message
-    response = project_chat_service.start_automation_manager_response(
-        test_db,
-        user_id=test_user.id,
-        request=ProjectChatAutomationManagerContinuation(
-            projectId=project.id,
-            taskId=task.id,
-            triggerMessageId=trigger.message_id,
-            managerMessageId=manager.message_id,
-        ),
-    )
-
-    assert trigger.sender["type"] == "user"
-    assert response.message_id != manager.message_id
-    assert response.sender == {
-        "type": "agent",
-        "id": manager.sender_id,
-        "name": manager.sender_name,
-    }
-    assert response.agent_id is None
-    assert response.trigger_message_id == trigger.message_id
-    assert response.reply_to_message_id == trigger.message_id
-    assert response.root_message_id == manager.message_id
-    assert response.runtime_address is not None
-    assert response.runtime_address["taskId"] == "manager-runtime-1"
-    assert response.metadata["conversation_only"] is True
-
-    completed = project_chat_service.project_runtime_event(
-        test_db,
-        device_id="local-device",
-        runtime_task_id="manager-runtime-1",
-        event_name="response.completed",
-        payload={"data": {"value": "任务已分派，执行机器人仍在处理。"}},
-    )
-    assert completed is not None
-    assert completed[0].sender == response.sender
-    assert completed[0].content == "任务已分派，执行机器人仍在处理。"
-    test_db.refresh(task)
-    assert "ai_state" not in dict(task.metadata_json or {})
-    assert task.status == "in_progress"
 
 
 def test_task_subscription_returns_only_the_task_thread(
@@ -764,6 +1224,66 @@ def test_subagent_runtime_event_becomes_compact_task_activity(
     assert child[0].content == "测试通过"
 
 
+def test_running_subagent_runtime_event_stays_streaming(
+    test_db: Session, test_user: User
+) -> None:
+    project = create_project(test_db, test_user)
+    task = LoopItem(
+        cloud_project_id=project.id,
+        title="Run this task",
+        description="",
+        status="in_progress",
+        assignee_agent_id="12",
+        created_by_user_id=test_user.id,
+    )
+    test_db.add(task)
+    test_db.commit()
+    trigger = project_chat_service.send(
+        test_db,
+        user_id=test_user.id,
+        user_name=test_user.user_name,
+        request=ProjectChatSend(
+            clientMessageId=str(uuid.uuid4()),
+            projectId=project.id,
+            taskId=task.id,
+            content="Please execute the task",
+            mentions=[{"type": "agent", "id": "12", "label": "Manager"}],
+        ),
+    ).message
+    parent = project_chat_service.start_agent_response(
+        test_db,
+        user_id=test_user.id,
+        request=ProjectChatAgentStart(
+            projectId=project.id,
+            taskId=task.id,
+            triggerMessageId=trigger.message_id,
+            agentId="12",
+            runtimeDeviceId="device-1",
+            runtimeTaskId="runtime-task-1",
+        ),
+    )
+
+    child = project_chat_service.project_runtime_event(
+        test_db,
+        device_id="device-1",
+        runtime_task_id="runtime-task-1",
+        event_name="response.subagent.activity",
+        payload={
+            "data": {
+                "agent_id": "worker-1",
+                "agent_name": "执行成员",
+                "status": "running",
+                "message": "正在检查项目",
+            }
+        },
+    )
+
+    assert child is not None
+    assert child[0].trigger_message_id == parent.message_id
+    assert child[0].status == "streaming"
+    assert child[0].metadata["subagent_status"] == "running"
+
+
 def test_task_agent_response_updates_task_ai_state(
     test_db: Session, test_user: User
 ) -> None:
@@ -948,6 +1468,50 @@ def test_alive_execution_keeps_task_ai_state_running(
     assert message.status == "streaming"
 
 
+@pytest.mark.parametrize("event_owner", ["owner", "other_user"])
+def test_app_record_terminal_event_matches_owned_local_device_alias(
+    test_db: Session, test_user: User, event_owner: str
+) -> None:
+    project = create_project(test_db, test_user)
+    task, message = _running_ai_task(test_db, test_user, project)
+    device = Kind(
+        user_id=test_user.id,
+        kind="Device",
+        name="app-installation",
+        namespace="default",
+        is_active=True,
+        json={
+            "spec": {
+                "deviceType": "app",
+                "deviceId": "app-installation",
+                "appDeviceId": "device-1",
+            }
+        },
+    )
+    test_db.add(device)
+    test_db.commit()
+
+    projected = project_chat_service.project_runtime_event(
+        test_db,
+        device_id=f"app-record-{device.id}",
+        runtime_task_id=message.runtime_task_id,
+        event_name="response.completed",
+        payload={"data": {"value": "MODEL_INHERITANCE_OK"}},
+        owner_user_id=test_user.id if event_owner == "owner" else test_user.id + 100,
+    )
+
+    test_db.refresh(message)
+    test_db.refresh(task)
+    if event_owner == "other_user":
+        assert projected is None
+        assert message.status == "streaming"
+    else:
+        assert projected is not None
+        assert message.status == "completed"
+        assert message.content == "MODEL_INHERITANCE_OK"
+        assert task.metadata_json["ai_state"]["status"] == "completed"
+
+
 def test_runtime_activity_key_unique_index_blocks_duplicate_activity(
     test_db: Session, test_user: User
 ) -> None:
@@ -1067,19 +1631,21 @@ def _running_ai_task(
     return task, message
 
 
+@pytest.mark.parametrize("initial_status", ["todo", "in_review"])
 @pytest.mark.parametrize("unset_value", [None, EPOCH_TIME])
 def test_running_ai_state_clears_completed_at_using_schema_contract(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    initial_status: str,
     unset_value: datetime | None,
 ) -> None:
     project = create_project(test_db, test_user)
     task = LoopItem(
         cloud_project_id=project.id,
-        title="Restart completed task",
+        title="Start or continue task",
         description="",
-        status="todo",
+        status=initial_status,
         completed_at=datetime(2026, 9, 10, 12),
         assignee_agent_id="12",
         created_by_user_id=test_user.id,
@@ -1116,8 +1682,51 @@ def test_running_ai_state_clears_completed_at_using_schema_contract(
 
     assert task.status == "in_progress"
     assert task.completed_at == unset_value
+    latest_change = task.metadata_json["status_history"][-1]
+    assert latest_change["from_status"] == initial_status
+    assert latest_change["to_status"] == "in_progress"
+    assert latest_change["trigger"] == "ai_started"
     assert len(contract_calls) == 1
     assert contract_calls[0][1] == "completed_at"
+
+
+def test_running_ai_state_does_not_reopen_completed_task(
+    test_db: Session,
+    test_user: User,
+) -> None:
+    project = create_project(test_db, test_user)
+    completed_at = datetime(2026, 9, 10, 12)
+    task = LoopItem(
+        cloud_project_id=project.id,
+        title="Keep accepted task completed",
+        description="",
+        status="completed",
+        completed_at=completed_at,
+        assignee_agent_id="12",
+        created_by_user_id=test_user.id,
+    )
+    test_db.add(task)
+    test_db.commit()
+    test_db.refresh(task)
+    row = ProjectChatMessage(
+        message_id=str(uuid.uuid4()),
+        project_id=str(project.id),
+        task_id=task.id,
+        agent_id="12",
+        sender_name="Code Reviewer",
+        metadata_json={"run_id": str(uuid.uuid4())},
+    )
+
+    project_chat_service._set_task_ai_state(
+        test_db,
+        row=row,
+        trigger=None,
+        agent=None,
+        status_value="running",
+    )
+
+    assert task.status == "completed"
+    assert task.completed_at == completed_at
 
 
 @pytest.mark.parametrize("unset_value", [None, EPOCH_TIME])
@@ -1163,6 +1772,104 @@ def test_advance_to_review_clears_completed_at_using_schema_contract(
     assert task.completed_at == unset_value
     assert len(contract_calls) == 1
     assert contract_calls[0][1] == "completed_at"
+
+
+def test_older_run_completion_does_not_hide_a_newer_queued_follow_up(
+    test_db: Session,
+    test_user: User,
+) -> None:
+    project = create_project(test_db, test_user)
+    task = LoopItem(
+        cloud_project_id=project.id,
+        title="Queued follow-up",
+        description="",
+        status="in_progress",
+        assignee_agent_id="12",
+        created_by_user_id=test_user.id,
+    )
+    test_db.add(task)
+    test_db.commit()
+    test_db.refresh(task)
+    older = ProjectChatMessage(
+        message_id=str(uuid.uuid4()),
+        project_id=str(project.id),
+        task_id=task.id,
+        sender_type="agent",
+        sender_id="12",
+        sender_name="Code Reviewer",
+        agent_id="12",
+        metadata_json={"run_id": "older-run"},
+    )
+    newer = ProjectChatMessage(
+        message_id=str(uuid.uuid4()),
+        project_id=str(project.id),
+        task_id=task.id,
+        sender_type="agent",
+        sender_id="12",
+        sender_name="Code Reviewer",
+        agent_id="12",
+        metadata_json={"run_id": "newer-run"},
+    )
+
+    project_chat_service._set_task_ai_state(
+        test_db,
+        row=older,
+        trigger=None,
+        agent=None,
+        status_value="running",
+    )
+    test_db.commit()
+    project_chat_service._set_task_ai_state(
+        test_db,
+        row=newer,
+        trigger=None,
+        agent=None,
+        status_value="running",
+    )
+    test_db.commit()
+    project_chat_service._set_task_ai_state(
+        test_db,
+        row=older,
+        trigger=None,
+        agent=None,
+        status_value="completed",
+    )
+    project_chat_service._advance_task_to_review(test_db, older)
+
+    assert task.status == "in_progress"
+    assert task.metadata_json["ai_state"]["run_id"] == "newer-run"
+    assert task.metadata_json["ai_state"]["status"] == "running"
+
+
+@pytest.mark.parametrize("dispatch_role", ["manager", "member"])
+def test_collaboration_execution_cannot_advance_parent_issue_to_review(
+    test_db: Session,
+    test_user: User,
+    dispatch_role: str,
+) -> None:
+    project = create_project(test_db, test_user)
+    task = LoopItem(
+        cloud_project_id=project.id,
+        title="Collaboration parent",
+        description="",
+        status="in_progress",
+        assignee_agent_id="12",
+        created_by_user_id=test_user.id,
+    )
+    test_db.add(task)
+    test_db.commit()
+    test_db.refresh(task)
+    row = ProjectChatMessage(
+        message_id=str(uuid.uuid4()),
+        project_id=str(project.id),
+        task_id=task.id,
+        agent_id="12",
+        metadata_json={"dispatch_role": dispatch_role},
+    )
+
+    project_chat_service._advance_task_to_review(test_db, row)
+
+    assert task.status == "in_progress"
 
 
 def _expire_ai_lease(
@@ -1423,6 +2130,58 @@ def test_task_agent_failure_updates_task_ai_state(
     assert ai_state["last_error"] == "Runtime failed"
 
 
+def test_task_agent_failure_without_comment_authorizes_only_run_initiator(
+    test_db: Session, test_user: User
+) -> None:
+    project = create_project(test_db, test_user)
+    member = _make_member(test_db, project, "other-run-initiator", BaseRole.Developer)
+    task = LoopItem(
+        cloud_project_id=project.id,
+        title="Run assigned task without a comment",
+        description="",
+        status="in_progress",
+        assignee_agent_id="12",
+        created_by_user_id=test_user.id,
+    )
+    test_db.add(task)
+    test_db.commit()
+    test_db.refresh(task)
+    response = project_chat_service.start_agent_response(
+        test_db,
+        user_id=test_user.id,
+        request=ProjectChatAgentStart(
+            projectId=project.id,
+            taskId=task.id,
+            agentId="12",
+            runtimeDeviceId="device-1",
+            runtimeTaskId="runtime-task-1",
+        ),
+    )
+    failure = ProjectChatAgentFailure(
+        projectId=project.id,
+        taskId=task.id,
+        messageId=response.message_id,
+        error="Runtime failed",
+    )
+
+    assert response.trigger_message_id is None
+    assert response.metadata["started_by_user_id"] == test_user.id
+    with pytest.raises(HTTPException) as denied:
+        project_chat_service.fail_agent_response(
+            test_db, user_id=member.id, request=failure
+        )
+    assert denied.value.status_code == 403
+    failed = project_chat_service.fail_agent_response(
+        test_db, user_id=test_user.id, request=failure
+    )
+
+    test_db.refresh(task)
+    assert failed.status == "failed"
+    assert failed.metadata["run_status"] == "failed"
+    assert task.metadata_json["ai_state"]["status"] == "failed"
+    assert task.metadata_json["ai_state"]["last_error"] == "Runtime failed"
+
+
 def test_auto_retry_failure_increments_budget_but_manual_rerun_does_not(
     test_db: Session, test_user: User
 ) -> None:
@@ -1626,7 +2385,7 @@ def test_local_runtime_completion_persists_the_agent_response(
     assert completed[0].type == "text"
 
 
-def test_runtime_completion_advances_assigned_task_to_review(
+def test_runtime_completion_advances_assigned_agent_issue_to_review(
     test_db: Session, test_user: User
 ) -> None:
     project = create_project(test_db, test_user)
@@ -1685,10 +2444,39 @@ def test_runtime_completion_advances_assigned_task_to_review(
     assert task.metadata_json["ai_state"]["status"] == "completed"
 
 
-def test_runtime_completion_survives_workflow_projection_database_failure(
+def test_runtime_completion_preserves_human_assigned_issue_status(
+    test_db: Session, test_user: User
+) -> None:
+    project = create_project(test_db, test_user)
+    task = LoopItem(
+        id="CHAT-HUMAN-1",
+        cloud_project_id=project.id,
+        sequence_number=2,
+        title="Human-owned private AI task",
+        description="",
+        status="in_progress",
+        priority="none",
+        sort_order=0,
+        assignee_user_id=test_user.id,
+        created_by_user_id=test_user.id,
+    )
+    test_db.add(task)
+    test_db.commit()
+    row = ProjectChatMessage(
+        message_id=str(uuid.uuid4()),
+        project_id=str(project.id),
+        task_id=task.id,
+        agent_id=None,
+    )
+
+    project_chat_service._advance_task_to_review(test_db, row)
+
+    assert task.status == "in_progress"
+
+
+def test_runtime_completion_waits_for_reported_workflow_outcome(
     test_db: Session,
     test_user: User,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = create_project(test_db, test_user)
     issue = LoopItem(
@@ -1732,33 +2520,6 @@ def test_runtime_completion_survives_workflow_projection_database_failure(
         ),
     )
 
-    projection_calls: list[str] = []
-
-    def fail_projection(db: Session, *, child_id: str) -> None:
-        projection_calls.append(child_id)
-        db.add(
-            ProjectChatMessage(
-                message_id=response.message_id,
-                client_message_id=str(uuid.uuid4()),
-                project_id=project.id,
-                task_id=task.id,
-                sender_type="agent",
-                sender_id="12",
-                sender_name="Code Reviewer",
-                message_type="text",
-                content="Duplicate projection row",
-                metadata_json={},
-                status="completed",
-            )
-        )
-        db.flush()
-
-    monkeypatch.setattr(
-        "app.services.issue_workflow_planning."
-        "issue_workflow_planning_service.sync_from_child",
-        fail_projection,
-    )
-
     completed = project_chat_service.project_runtime_event(
         test_db,
         device_id="local-device",
@@ -1769,9 +2530,8 @@ def test_runtime_completion_survives_workflow_projection_database_failure(
 
     assert completed is not None
     assert completed[0].status == "completed"
-    assert projection_calls == [task.id]
     test_db.refresh(task)
-    assert task.status == "in_review"
+    assert task.status == "in_progress"
     assert task.metadata_json["ai_state"]["status"] == "completed"
     stored_response = (
         test_db.query(ProjectChatMessage)
@@ -1781,6 +2541,91 @@ def test_runtime_completion_survives_workflow_projection_database_failure(
     assert stored_response.status == "completed"
     assert stored_response.content == "Ready for review"
     assert test_db.query(LoopItem).filter(LoopItem.id == task.id).count() == 1
+
+
+def test_runtime_completion_preserves_reported_workflow_outcome(
+    test_db: Session,
+    test_user: User,
+) -> None:
+    project = create_project(test_db, test_user)
+    parent = LoopItem(
+        id="CHAT-WORKFLOW-PARENT",
+        cloud_project_id=project.id,
+        sequence_number=2,
+        title="Workflow parent",
+        description="",
+        status="in_progress",
+        priority="none",
+        sort_order=0,
+        created_by_user_id=test_user.id,
+    )
+    task = LoopItem(
+        id="CHAT-WORKFLOW-OUTCOME",
+        cloud_project_id=project.id,
+        parent_id=parent.id,
+        sequence_number=3,
+        title="Preserve executor outcome",
+        description="",
+        status="in_progress",
+        priority="none",
+        sort_order=0,
+        assignee_agent_id="12",
+        created_by_user_id=test_user.id,
+        metadata_json={"workflow_plan": {"run_id": "workflow-run-1"}},
+    )
+    test_db.add_all([parent, task])
+    test_db.commit()
+    response = project_chat_service.start_agent_response(
+        test_db,
+        user_id=test_user.id,
+        request=ProjectChatAgentStart(
+            projectId=project.id,
+            taskId=task.id,
+            agentId="12",
+            runtimeDeviceId="local-device",
+            runtimeTaskId="runtime-task-workflow-outcome",
+            prompt="Complete the task",
+        ),
+    )
+    stale_metadata = dict(task.metadata_json or {})
+    reported_outcome = {
+        "verdict": "passed",
+        "summary": "Executor evidence is complete.",
+    }
+    test_db.execute(
+        update(LoopItem)
+        .where(LoopItem.id == task.id)
+        .values(
+            status="in_review",
+            metadata_json={
+                **stale_metadata,
+                "workflow_outcome": reported_outcome,
+            },
+        ),
+        execution_options={"synchronize_session": False},
+    )
+    test_db.flush()
+
+    project_chat_service.project_runtime_event(
+        test_db,
+        device_id="local-device",
+        runtime_task_id="runtime-task-workflow-outcome",
+        event_name="response.completed",
+        payload={"data": {"value": "Ready for manager review"}},
+    )
+
+    test_db.expire_all()
+    stored_task = test_db.get(LoopItem, task.id)
+    assert stored_task is not None
+    assert stored_task.status == "in_review"
+    assert stored_task.metadata_json["workflow_outcome"] == reported_outcome
+    assert stored_task.metadata_json["ai_state"]["status"] == "completed"
+    stored_response = (
+        test_db.query(ProjectChatMessage)
+        .filter(ProjectChatMessage.message_id == response.message_id)
+        .one()
+    )
+    assert stored_response.status == "completed"
 
 
 def test_runtime_completion_keeps_project_robot_assignee_guard(
@@ -2065,56 +2910,6 @@ def test_response_completed_extracts_openai_response_output_text(
     assert completed[0].status == "completed"
 
 
-def test_ai_manager_comment_does_not_finish_robot_assignment_run(
-    test_db: Session, test_user: User
-) -> None:
-    project = create_project(test_db, test_user)
-    run = ProjectAutomationRun(
-        cloud_project_id=project.id,
-        task_id="MANAGED-1",
-        title="Managed assignment",
-        description="",
-        status="queued",
-        created_by_user_id=test_user.id,
-        metadata_json={},
-    )
-    message_id = str(uuid.uuid4())
-    activity = ProjectChatMessage(
-        message_id=message_id,
-        client_message_id=message_id,
-        project_id=str(project.id),
-        task_id="MANAGED-1",
-        sender_type="agent",
-        sender_id="automation_manager:rule-1",
-        sender_name="Custom AI manager",
-        message_type="agent_status",
-        content="",
-        metadata_json={
-            "automation_run_id": str(run.id),
-            "assignment_mode": "ai_managed",
-            "manager_type": "custom",
-        },
-        agent_id="",
-        runtime_device_id="local-device",
-        runtime_task_id="manager-runtime-1",
-        status="streaming",
-    )
-    test_db.add_all([run, activity])
-    test_db.commit()
-
-    projected = project_chat_service.project_runtime_event(
-        test_db,
-        device_id="local-device",
-        runtime_task_id="manager-runtime-1",
-        event_name="response.completed",
-        payload={"data": {"output_text": "Assigned to the implementation bot."}},
-    )
-
-    assert projected is not None
-    test_db.refresh(run)
-    assert run.status == "queued"
-
-
 def test_device_runtime_projection_accepts_local_task_id(
     test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2239,226 +3034,6 @@ def test_device_runtime_projection_invalidates_only_material_issue_changes(
     ]
 
 
-def test_device_runtime_event_projects_directly_bound_issue_status(
-    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = create_project(test_db, test_user)
-    task = LoopItem(
-        id="CHAT-RUNTIME-DIRECT-1",
-        cloud_project_id=project.id,
-        sequence_number=2,
-        title="Direct runtime projection",
-        description="",
-        status="in_review",
-        priority="none",
-        sort_order=0,
-        created_by_user_id=test_user.id,
-    )
-    binding = LoopItemTaskBinding(
-        cloud_project_id=str(project.id),
-        loop_item_id=task.id,
-        task_user_id=test_user.id,
-        device_id="local-device",
-        task_id="runtime-direct-1",
-        linked_by_user_id=test_user.id,
-    )
-    test_db.add_all([task, binding])
-    test_db.commit()
-
-    @contextmanager
-    def same_session() -> Iterator[Session]:
-        try:
-            yield test_db
-            test_db.commit()
-        except Exception:
-            test_db.rollback()
-            raise
-
-    published: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        "app.api.ws.device_namespace.get_db_session",
-        same_session,
-    )
-    monkeypatch.setattr(
-        "app.api.ws.device_namespace.publish_loop_item_changed",
-        lambda db, *, item, reason, actor_user_id: published.append((item.id, reason)),
-    )
-
-    _project_chat_runtime_event_sync(
-        "local-device",
-        {
-            "event": "response.created",
-            "payload": {
-                "taskId": "runtime-direct-1",
-                "eventSeq": 1,
-                "data": {},
-            },
-        },
-        test_user.id,
-    )
-
-    test_db.refresh(task)
-    assert task.status == "in_progress"
-
-    _project_chat_runtime_event_sync(
-        "local-device",
-        {
-            "event": "response.completed",
-            "payload": {
-                "taskId": "runtime-direct-1",
-                "eventSeq": 2,
-                "data": {"value": "Done"},
-            },
-        },
-        test_user.id,
-    )
-
-    test_db.refresh(task)
-    assert task.status == "in_review"
-
-    _project_chat_runtime_event_sync(
-        "local-device",
-        {
-            "event": "response.created",
-            "payload": {
-                "taskId": "runtime-direct-1",
-                "eventSeq": 1,
-                "data": {},
-            },
-        },
-        test_user.id,
-    )
-
-    test_db.refresh(task)
-    assert task.status == "in_review"
-
-    _project_chat_runtime_event_sync(
-        "local-device",
-        {
-            "event": "response.created",
-            "payload": {
-                "taskId": "runtime-direct-1",
-                "eventSeq": 3,
-                "data": {},
-            },
-        },
-        test_user.id,
-    )
-
-    test_db.refresh(task)
-    assert task.status == "in_progress"
-    assert published == [
-        (task.id, "runtime_execution_status"),
-        (task.id, "runtime_execution_status"),
-        (task.id, "runtime_execution_status"),
-    ]
-
-
-def test_device_runtime_event_projects_bound_workflow_task_status(
-    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = create_project(test_db, test_user)
-    task = LoopItem(
-        id="CHAT-RUNTIME-WORKFLOW-1",
-        cloud_project_id=project.id,
-        sequence_number=2,
-        title="Runtime workflow projection",
-        description="",
-        status="in_progress",
-        priority="none",
-        sort_order=0,
-        created_by_user_id=test_user.id,
-        metadata_json={
-            "workflow": {
-                "version": 1,
-                "definition_version": 1,
-                "advancement_policy": "manual",
-                "stage_mode": "dag",
-                "nodes": [
-                    {
-                        "id": "implement",
-                        "name": "Implement",
-                        "execution_mode": "robot",
-                        "depends_on": [],
-                        "required": True,
-                        "status": "running",
-                    },
-                    {
-                        "id": "verify",
-                        "name": "Verify",
-                        "execution_mode": "robot",
-                        "depends_on": ["implement"],
-                        "required": True,
-                        "status": "blocked",
-                    },
-                ],
-            }
-        },
-    )
-    binding = LoopItemTaskBinding(
-        cloud_project_id=str(project.id),
-        loop_item_id=task.id,
-        task_user_id=test_user.id,
-        device_id="local-device",
-        task_id="codex-queue-workflow-1",
-        linked_by_user_id=test_user.id,
-        metadata_json={"workflow_node_id": "implement"},
-    )
-    execution = LoopItemExecution(
-        loop_item_id=task.id,
-        cloud_project_id=project.id,
-        executor_owner_user_id=test_user.id,
-        agent_id="12",
-        execution_environment="local",
-        execution_device_id="local-device",
-        status="running",
-        runtime_device_id="local-device",
-        runtime_task_id="codex-queue-workflow-1",
-    )
-    test_db.add_all([task, binding, execution])
-    test_db.commit()
-
-    @contextmanager
-    def same_session() -> Iterator[Session]:
-        try:
-            yield test_db
-            test_db.commit()
-        except Exception:
-            test_db.rollback()
-            raise
-
-    monkeypatch.setattr(
-        "app.api.ws.device_namespace.get_db_session",
-        same_session,
-    )
-
-    continuation = _execution_runtime_event_sync(
-        test_user.id,
-        "local-device",
-        "codex-queue-workflow-1",
-        "runtime.task.completed",
-        {
-            "taskId": "codex-queue-workflow-1",
-            "eventSeq": 1,
-            "status": "completed",
-            "data": {"value": "Done"},
-        },
-    )
-
-    test_db.refresh(task)
-    test_db.refresh(execution)
-    node, next_node = task.metadata_json["workflow"]["nodes"]
-    assert execution.status == "completed"
-    assert node["status"] == "completed"
-    assert node["task_statuses"]["local-device:codex-queue-workflow-1"] == "succeeded"
-    assert next_node["status"] == "ready"
-    assert continuation == {
-        "item_id": task.id,
-        "user_id": test_user.id,
-        "stage_ids": ["verify"],
-    }
-
-
 def test_streaming_runtime_event_does_not_project_workflow_status(
     test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2547,104 +3122,6 @@ def test_streaming_runtime_event_does_not_project_workflow_status(
     assert continuation is None
     assert execution.last_event_seq == 1
     assert "task_statuses" not in node
-
-
-def test_manual_runtime_event_projects_workflow_without_execution_row(
-    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = create_project(test_db, test_user)
-    task = LoopItem(
-        id="CHAT-MANUAL-RUNTIME-WORKFLOW-1",
-        cloud_project_id=project.id,
-        sequence_number=3,
-        title="Manual runtime workflow projection",
-        description="",
-        status="pending",
-        priority="none",
-        sort_order=0,
-        created_by_user_id=test_user.id,
-        metadata_json={
-            "workflow": {
-                "version": 1,
-                "definition_version": 1,
-                "advancement_policy": "manual",
-                "stage_mode": "dag",
-                "nodes": [
-                    {
-                        "id": "manual-stage",
-                        "name": "Manual stage",
-                        "execution_mode": "human",
-                        "depends_on": [],
-                        "required": True,
-                        "status": "ready",
-                    }
-                ],
-            }
-        },
-    )
-    binding = LoopItemTaskBinding(
-        cloud_project_id=str(project.id),
-        loop_item_id=task.id,
-        task_user_id=test_user.id,
-        device_id="local-device",
-        task_id="runtime-manual-1",
-        linked_by_user_id=test_user.id,
-        metadata_json={"workflow_node_id": "manual-stage"},
-    )
-    test_db.add_all([task, binding])
-    test_db.commit()
-
-    @contextmanager
-    def same_session() -> Iterator[Session]:
-        try:
-            yield test_db
-            test_db.commit()
-        except Exception:
-            test_db.rollback()
-            raise
-
-    monkeypatch.setattr(
-        "app.api.ws.device_namespace.get_db_session",
-        same_session,
-    )
-
-    started = _project_chat_runtime_event_sync(
-        "local-device",
-        {
-            "event": "response.created",
-            "payload": {
-                "taskId": "runtime-manual-1",
-                "eventSeq": 1,
-                "data": {},
-            },
-        },
-        test_user.id,
-    )
-
-    test_db.refresh(task)
-    node = task.metadata_json["workflow"]["nodes"][0]
-    assert node["status"] == "running"
-    assert node["task_statuses"]["local-device:runtime-manual-1"] == "running"
-    assert started is not None
-    assert started["message"] is None
-
-    _project_chat_runtime_event_sync(
-        "local-device",
-        {
-            "event": "response.completed",
-            "payload": {
-                "taskId": "runtime-manual-1",
-                "eventSeq": 2,
-                "data": {"value": "Done"},
-            },
-        },
-        test_user.id,
-    )
-
-    test_db.refresh(task)
-    node = task.metadata_json["workflow"]["nodes"][0]
-    assert node["status"] == "awaiting_approval"
-    assert node["task_statuses"]["local-device:runtime-manual-1"] == "succeeded"
 
 
 def test_execution_truth_rejection_blocks_project_chat_projection(
@@ -2912,6 +3389,113 @@ def test_reply_target_missing_raises_404(test_db: Session, test_user: User) -> N
     assert exc.value.status_code == 404
 
 
+def test_related_task_visitor_can_use_visible_task_chat_only(
+    test_db: Session, test_user: User
+) -> None:
+    visitor = User(
+        user_name=f"related-chat-{uuid.uuid4().hex[:8]}",
+        password_hash="unused",
+        email=f"related-chat-{uuid.uuid4().hex[:8]}@example.com",
+        is_active=True,
+        git_info=None,
+    )
+    test_db.add(visitor)
+    test_db.commit()
+    test_db.refresh(visitor)
+    project = create_project(test_db, test_user)
+    from app.models.resource_member import MemberStatus, ResourceMember
+    from app.models.share_link import ResourceType
+
+    project.metadata_json = {
+        **(project.metadata_json or {}),
+        "default_issue_security": "related",
+    }
+    test_db.add(
+        ResourceMember.create(
+            resource_type=ResourceType.CLOUD_PROJECT.value,
+            resource_id=int(project.id),
+            entity_type="authenticated_users",
+            entity_id="*",
+            role="Developer",
+            status=MemberStatus.APPROVED.value,
+        )
+    )
+    visible_task = LoopItem(
+        id=f"CHAT-RELATED-{uuid.uuid4().hex[:8]}",
+        cloud_project_id=project.id,
+        title="Visible task",
+        description="",
+        status="open",
+        assignee_user_id=visitor.id,
+        created_by_user_id=test_user.id,
+    )
+    hidden_task = LoopItem(
+        id=f"CHAT-HIDDEN-{uuid.uuid4().hex[:8]}",
+        cloud_project_id=project.id,
+        title="Hidden task",
+        description="",
+        status="open",
+        created_by_user_id=test_user.id,
+    )
+    test_db.add_all([visible_task, hidden_task])
+    test_db.commit()
+
+    owner_message = project_chat_service.send(
+        test_db,
+        user_id=test_user.id,
+        user_name=test_user.user_name,
+        request=ProjectChatSend(
+            clientMessageId=str(uuid.uuid4()),
+            projectId=project.id,
+            taskId=visible_task.id,
+            content="Owner context",
+        ),
+    )
+
+    messages = project_chat_service.subscribe(
+        test_db,
+        user_id=visitor.id,
+        request=ProjectChatSubscribe(projectId=project.id, taskId=visible_task.id),
+    )
+    visitor_message = project_chat_service.send(
+        test_db,
+        user_id=visitor.id,
+        user_name=visitor.user_name,
+        request=ProjectChatSend(
+            clientMessageId=str(uuid.uuid4()),
+            projectId=project.id,
+            taskId=visible_task.id,
+            content="Visitor reply",
+        ),
+    )
+
+    assert [message.message_id for message in messages] == [
+        owner_message.message.message_id
+    ]
+    assert visitor_message.message.content == "Visitor reply"
+    project_chat_service.start_agent_response(
+        test_db,
+        user_id=visitor.id,
+        request=ProjectChatAgentStart(
+            projectId=project.id,
+            taskId=visible_task.id,
+            agentId="12",
+            runtimeDeviceId="related-visitor-device",
+            runtimeTaskId="related-visitor-runtime-task",
+        ),
+    )
+    with pytest.raises(HTTPException) as hidden:
+        project_chat_service.subscribe(
+            test_db,
+            user_id=visitor.id,
+            request=ProjectChatSubscribe(
+                projectId=project.id,
+                taskId=hidden_task.id,
+            ),
+        )
+    assert hidden.value.status_code == 404
+
+
 def test_subscribe_reconciles_stale_run_metadata_from_terminal_message(
     test_db: Session, test_user: User
 ) -> None:
@@ -3022,58 +3606,6 @@ def test_subscribe_never_rewrites_wegent_activity_sender(
     test_db.refresh(message)
     assert message.sender_id == f"wegent_team:{team.id}"
     assert message.sender_name == "dev-team"
-    assert message.agent_id == ""
-
-
-def test_subscribe_preserves_manager_activity_sender_after_robot_assignment(
-    test_db: Session, test_user: User
-) -> None:
-    project = create_project(test_db, test_user)
-    task = LoopItem(
-        id="CHAT-MANAGER-1",
-        cloud_project_id=project.id,
-        sequence_number=2,
-        title="Managed assignment",
-        description="",
-        status="in_progress",
-        assignee_agent_id="12",
-        created_by_user_id=test_user.id,
-    )
-    message_id = str(uuid.uuid4())
-    message = ProjectChatMessage(
-        message_id=message_id,
-        client_message_id=message_id,
-        project_id=project.id,
-        task_id=task.id,
-        sender_type="agent",
-        sender_id="automation_manager:rule-1",
-        sender_name="自定义 AI 调度员",
-        message_type="text",
-        content="AI 调度员已完成分派。",
-        metadata_json={
-            "kind": "project_automation_run",
-            "selected_assignee_type": "agent",
-            "selected_assignee_id": "12",
-            "run_status": "completed",
-        },
-        agent_id="",
-        status="completed",
-    )
-    test_db.add_all([task, message])
-    test_db.commit()
-
-    messages = project_chat_service.subscribe(
-        test_db,
-        user_id=test_user.id,
-        request=ProjectChatSubscribe(projectId=project.id, taskId=task.id),
-    )
-
-    assert messages[-1].sender["id"] == "automation_manager:rule-1"
-    assert messages[-1].sender["name"] == "自定义 AI 调度员"
-    assert messages[-1].agent_id is None
-    test_db.refresh(message)
-    assert message.sender_id == "automation_manager:rule-1"
-    assert message.sender_name == "自定义 AI 调度员"
     assert message.agent_id == ""
 
 

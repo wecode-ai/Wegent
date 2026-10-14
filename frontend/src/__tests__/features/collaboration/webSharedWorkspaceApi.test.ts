@@ -20,6 +20,48 @@ function createClient() {
 }
 
 describe('createWebSharedWorkspaceApi', () => {
+  it.each(['public', 'user', 'group'] as const)(
+    'preserves %s model identity when creating and updating runtime profiles',
+    async modelType => {
+      const client = createClient()
+      const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
+      const input = {
+        name: 'Default configuration',
+        executionEnvironment: 'cloud' as const,
+        executionDeviceId: 'cloud-device',
+        model: 'deepseek-v4-flash',
+        modelType,
+        modelOptions: {
+          weworkCloudModelNamespace: modelType === 'group' ? 'team' : 'default',
+          weworkCloudModelResourceUserId: modelType === 'public' ? '0' : '7',
+          reasoning_effort: 'medium',
+        },
+        workspacePolicy: 'project',
+      }
+
+      await api.runtimeProfiles.create(input)
+      await api.runtimeProfiles.update('profile/1', { ...input, version: 2 })
+
+      expect(client.post).toHaveBeenCalledWith('/v1/runtime-profiles', input)
+      expect(client.patch).toHaveBeenCalledWith('/v1/runtime-profiles/profile%2F1', {
+        ...input,
+        version: 2,
+      })
+    }
+  )
+
+  it('requests terminal execution history only when explicitly required', async () => {
+    const client = createClient()
+    client.get.mockResolvedValue({ items: [] })
+    const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
+
+    await api.executions.list('project/1', { includeTerminal: true })
+
+    expect(client.get).toHaveBeenCalledWith(
+      '/v1/cloud-projects/project%2F1/executions?include_terminal=true'
+    )
+  })
+
   it('maps project and issue inputs to backend snake_case fields', async () => {
     const client = createClient()
     client.post.mockResolvedValue({ id: 'issue-1' })
@@ -45,7 +87,6 @@ describe('createWebSharedWorkspaceApi', () => {
       title: 'Ship it',
       dueAt: '2026-09-12T00:00:00Z',
       parentId: 'parent-1',
-      executionConfig: { runtimeProfileId: 'profile-1' },
     })
 
     expect(client.patch).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1', {
@@ -67,43 +108,30 @@ describe('createWebSharedWorkspaceApi', () => {
       title: 'Ship it',
       due_at: '2026-09-12T00:00:00Z',
       parent_id: 'parent-1',
-      execution_config: { runtime_profile_id: 'profile-1' },
     })
   })
 
-  it('maps paged task bindings and workflow plans at the adapter boundary', async () => {
+  it('maps paged task bindings at the adapter boundary', async () => {
     const client = createClient()
-    client.get
-      .mockResolvedValueOnce({
-        items: [],
-        next_cursor: 'cursor-2',
-        task_bindings: [
-          {
-            id: '42',
-            cloud_project_id: '11',
-            loop_item_id: 'issue-1',
-            task_user_id: 7,
-            device_id: 'device-1',
-            task_id: 'task-1',
-            task_title: 'Task',
-            backend_task_id: 99,
-            modelSelection: { model: 'gpt' },
-            workflow_node_id: 'node-1',
-            linked_at: '2026-09-10T00:00:00Z',
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        run_id: 'run-1',
-        issue_id: 'issue-1',
-        stage_id: 'stage-1',
-        plan_version: 2,
-        approval_policy: 'required',
-        status: 'awaiting_approval',
-        summary: 'Plan',
-        items: [{ title: 'Child' }],
-        manager_run: { id: 'manager-1' },
-      })
+    client.get.mockResolvedValue({
+      items: [],
+      next_cursor: 'cursor-2',
+      task_bindings: [
+        {
+          id: '42',
+          cloud_project_id: '11',
+          loop_item_id: 'issue-1',
+          task_user_id: 7,
+          device_id: 'device-1',
+          task_id: 'task-1',
+          task_title: 'Task',
+          backend_task_id: 99,
+          modelSelection: { model: 'gpt' },
+          workflow_node_id: null,
+          linked_at: '2026-09-10T00:00:00Z',
+        },
+      ],
+    })
     const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
 
     await expect(
@@ -113,43 +141,24 @@ describe('createWebSharedWorkspaceApi', () => {
       nextCursor: 'cursor-2',
       taskBindings: [
         {
+          assignmentId: null,
           id: '42',
           projectId: '11',
           issueId: 'issue-1',
           taskUserId: 7,
           deviceId: 'device-1',
+          dispatchId: null,
+          dispatchRoundId: null,
+          humanAssignmentId: null,
           taskId: 'task-1',
           taskTitle: 'Task',
           backendTaskId: 99,
           modelSelection: { model: 'gpt' },
-          workflowNodeId: 'node-1',
+          executionContext: null,
           linkedAt: '2026-09-10T00:00:00Z',
         },
       ],
     })
-    await expect(api.workflowPlans.get!('issue-1')).resolves.toMatchObject({
-      runId: 'run-1',
-      issueId: 'issue-1',
-      planVersion: 2,
-      status: 'awaiting_approval',
-    })
-  })
-
-  it('maps workflow stage context with the shared DTO contract', async () => {
-    const client = createClient()
-    client.get.mockResolvedValue({
-      compiled_task_instruction: 'Run the deployment',
-      source: 'delivery',
-    })
-    const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
-
-    await expect(api.workflowPlans.getStageContext('issue-1', 'node-1')).resolves.toEqual({
-      compiledTaskInstruction: 'Run the deployment',
-      source: 'delivery',
-    })
-    expect(client.get).toHaveBeenCalledWith(
-      '/v1/loop-items/issue-1/workflow-nodes/node-1/input-context'
-    )
   })
 
   it('uses multipart transport and the authenticated binary transport', async () => {
@@ -213,16 +222,18 @@ describe('createWebSharedWorkspaceApi', () => {
       .mockResolvedValueOnce({
         items: [
           {
-            device_id: 'device-cloud',
+            device_id: 21,
+            device_key: 'device-cloud',
             name: 'Cloud Runner',
             status: 'online',
-            device_type: 'cloud',
+            kind: 'cloud_host',
           },
           {
-            device_id: 'device-offline',
+            device_id: 22,
+            device_key: 'device-offline',
             name: 'Offline Runner',
             status: 'offline',
-            device_type: 'cloud',
+            kind: 'cloud_host',
           },
         ],
       })
@@ -315,6 +326,7 @@ describe('createWebSharedWorkspaceApi', () => {
         },
       },
     ])
+    expect(client.get).toHaveBeenCalledWith('/v1/cloud-projects/project-1/execution-environments')
     expect(client.get).toHaveBeenCalledWith('/plugins/installed?device_id=device-cloud')
   })
 
@@ -395,8 +407,8 @@ describe('createWebSharedWorkspaceApi', () => {
 
     expect(unsupported).toEqual([])
     expect(partial).toEqual([])
-    expect(supported).toHaveLength(91)
-    expect(WEB_SHARED_WORKSPACE_CAPABILITIES).toHaveLength(91)
+    expect(supported).toHaveLength(89)
+    expect(WEB_SHARED_WORKSPACE_CAPABILITIES).toHaveLength(89)
     expect(
       WEB_SHARED_WORKSPACE_CAPABILITIES.some(
         capability =>
@@ -411,9 +423,12 @@ describe('createWebSharedWorkspaceApi', () => {
     ).toBe(true)
   })
 
-  it('does not expose a My Work port from the Web adapter', () => {
-    const api = createWebSharedWorkspaceApi(createClient(), { getBlob: jest.fn() })
+  it('loads My Work from the shared cloud work-item endpoint', async () => {
+    const client = createClient()
+    client.get.mockResolvedValue({ items: [{ id: 'issue-1' }] })
+    const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
 
-    expect(api.myWork).toBeUndefined()
+    await expect(api.myWork?.list()).resolves.toEqual([{ id: 'issue-1' }])
+    expect(client.get).toHaveBeenCalledWith('/v1/cloud-work-items/my-work')
   })
 })

@@ -1,16 +1,17 @@
+import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  buildInstalledPluginProjectCatalog,
+  createAutomationExecutionCatalogApi,
+  createSharedWorkspaceHttpApi,
+  mapCollaborationExecutionEnvironmentDto,
   mapCollaborationExecutionDto,
   mapWorkspaceDeliveryAssetDto,
   mapWorkspaceDeliveryDto,
   mapWorkspaceIssueCollaboratorDto,
   mapWorkspaceTaskBindingDto,
-  mapWorkspaceWorkflowPlanDto,
-  mapWorkspaceWorkflowStageContextDto,
 } from '@wegent/collaboration'
 import type {
   CollaborationAttachment,
@@ -18,12 +19,10 @@ import type {
   CollaborationFile,
   CollaborationIssue,
   CollaborationProject,
-  InstalledPluginCatalogItem,
   SharedWorkspaceApi,
   WorkspaceBinaryAccess,
-  WorkspaceAutomationExecutionCatalog,
-  WorkspaceAutomationPlugin,
   WorkspaceDeliveryFile,
+  WorkspaceMyWorkItem,
 } from '@wegent/collaboration'
 
 import { ApiError, apiClient } from '@/apis/client'
@@ -53,6 +52,23 @@ export interface WebWorkspaceCapability {
 }
 
 export const WEB_SHARED_WORKSPACE_CAPABILITIES: readonly WebWorkspaceCapability[] = [
+  { capability: 'workspaces.list', status: 'supported', endpoint: 'GET /v1/workspaces' },
+  { capability: 'workspaces.get', status: 'supported', endpoint: 'GET /v1/workspaces/{id}' },
+  {
+    capability: 'workspaces.create',
+    status: 'supported',
+    endpoint: 'POST /v1/workspaces',
+  },
+  {
+    capability: 'workspaces.update',
+    status: 'supported',
+    endpoint: 'PATCH /v1/workspaces/{id}',
+  },
+  {
+    capability: 'resources.list',
+    status: 'supported',
+    endpoint: 'GET /v1/resources',
+  },
   { capability: 'projects.list', status: 'supported', endpoint: 'GET /v1/cloud-projects' },
   { capability: 'projects.get', status: 'supported', endpoint: 'GET /v1/cloud-projects/{id}' },
   { capability: 'projects.create', status: 'supported', endpoint: 'POST /v1/cloud-projects' },
@@ -127,6 +143,16 @@ export const WEB_SHARED_WORKSPACE_CAPABILITIES: readonly WebWorkspaceCapability[
     endpoint: 'POST /v1/loop-items/{id}/comments',
   },
   {
+    capability: 'assignments.list',
+    status: 'supported',
+    endpoint: 'GET /v1/loop-items/{id}/assignments',
+  },
+  {
+    capability: 'assignments.create',
+    status: 'supported',
+    endpoint: 'POST /v1/loop-items/{id}/assignments',
+  },
+  {
     capability: 'attachments.list',
     status: 'supported',
     endpoint: 'GET /v1/loop-items/{id}/attachments',
@@ -180,46 +206,6 @@ export const WEB_SHARED_WORKSPACE_CAPABILITIES: readonly WebWorkspaceCapability[
     capability: 'taskBindings.list',
     status: 'supported',
     endpoint: 'GET /v1/loop-items/{id}/tasks',
-  },
-  {
-    capability: 'workflowPlans.get',
-    status: 'supported',
-    endpoint: 'GET /v1/loop-items/{id}/workflow-plan',
-  },
-  {
-    capability: 'workflowPlans.approve',
-    status: 'supported',
-    endpoint: 'POST /v1/loop-items/{id}/workflow-plan/approve',
-  },
-  {
-    capability: 'workflowPlans.approveReview',
-    status: 'supported',
-    endpoint: 'POST /v1/loop-items/{id}/workflow-plan/review',
-  },
-  {
-    capability: 'workflowPlans.pause',
-    status: 'supported',
-    endpoint: 'POST /v1/loop-items/{id}/workflow-plan/pause',
-  },
-  {
-    capability: 'workflowPlans.resume',
-    status: 'supported',
-    endpoint: 'POST /v1/loop-items/{id}/workflow-plan/resume',
-  },
-  {
-    capability: 'workflowPlans.replan',
-    status: 'supported',
-    endpoint: 'POST /v1/loop-items/{id}/workflow-plan/replan',
-  },
-  {
-    capability: 'workflowPlans.decideNode',
-    status: 'supported',
-    endpoint: 'POST /v1/loop-items/{id}/workflow-nodes/{nodeId}/decision',
-  },
-  {
-    capability: 'workflowPlans.getStageContext',
-    status: 'supported',
-    endpoint: 'GET /v1/loop-items/{id}/workflow-nodes/{nodeId}/input-context',
   },
   {
     capability: 'members.list',
@@ -363,11 +349,6 @@ export const WEB_SHARED_WORKSPACE_CAPABILITIES: readonly WebWorkspaceCapability[
     endpoint: 'POST /v1/cloud-projects/{id}/automations/{automationId}/run',
   },
   {
-    capability: 'automations.runWorkflowNode',
-    status: 'supported',
-    endpoint: 'POST /v1/cloud-projects/{id}/loop-items/{issueId}/workflow-nodes/{nodeId}/run',
-  },
-  {
     capability: 'automations.listRuns',
     status: 'supported',
     endpoint: 'GET /v1/cloud-projects/{id}/automations/{automationId}/runs',
@@ -455,7 +436,8 @@ export const WEB_SHARED_WORKSPACE_CAPABILITIES: readonly WebWorkspaceCapability[
   {
     capability: 'automationExecutionCatalog.load',
     status: 'supported',
-    endpoint: 'GET /devices + GET /models/unified + GET /v1/runtime-profiles',
+    endpoint:
+      'GET /v1/cloud-projects/{id}/execution-environments + GET /models/unified + GET /v1/runtime-profiles',
   },
   {
     capability: 'automationExecutionCatalog.loadPlugins',
@@ -495,7 +477,11 @@ function keysToSnakeCase(value: unknown): unknown {
     return value
   }
   return Object.fromEntries(
-    Object.entries(value).map(([key, nested]) => [snakeCaseKey(key), keysToSnakeCase(nested)])
+    Object.entries(value).map(([key, nested]) => {
+      const wireKey = snakeCaseKey(key)
+      // Model option names belong to the runtime/provider, not the API schema.
+      return [wireKey, wireKey === 'model_options' ? nested : keysToSnakeCase(nested)]
+    })
   )
 }
 
@@ -504,96 +490,6 @@ function mapBinaryAccess(row: Record<string, unknown>): WorkspaceBinaryAccess {
     url: String(row.url ?? ''),
     expiresInSeconds: Number(row.expires_in_seconds ?? 0),
   }
-}
-
-function recordValue(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {}
-}
-
-function stringRecord(value: unknown): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(recordValue(value)).flatMap(([key, item]) =>
-      typeof item === 'string' ? [[key, item]] : []
-    )
-  )
-}
-
-function mapAutomationExecutionCatalog(
-  devicesResponse: unknown,
-  modelsResponse: unknown,
-  runtimeProfilesResponse: unknown
-): WorkspaceAutomationExecutionCatalog {
-  const devices = Array.isArray(recordValue(devicesResponse).items)
-    ? (recordValue(devicesResponse).items as Array<Record<string, unknown>>)
-    : []
-  const models = Array.isArray(recordValue(modelsResponse).data)
-    ? (recordValue(modelsResponse).data as Array<Record<string, unknown>>)
-    : []
-  const runtimeProfiles = Array.isArray(runtimeProfilesResponse)
-    ? (runtimeProfilesResponse as Array<Record<string, unknown>>)
-    : []
-
-  return {
-    environments: devices
-      .filter(device => device.status !== 'offline')
-      .map(device => ({
-        deviceId: String(device.device_id ?? ''),
-        label: String(device.name ?? device.device_id ?? ''),
-        executionEnvironment:
-          device.device_type === 'local' ? ('local' as const) : ('cloud' as const),
-      }))
-      .filter(environment => environment.deviceId),
-    models: models
-      .filter(model => model.isActive !== false && model.modelCategoryType !== 'image')
-      .map(model => ({
-        name: String(model.name ?? ''),
-        label: String(model.displayName ?? model.name ?? ''),
-        type: ['public', 'user', 'group', 'runtime'].includes(String(model.type))
-          ? (model.type as 'public' | 'user' | 'group' | 'runtime')
-          : null,
-        options: {
-          ...stringRecord(model.config),
-          ...(typeof model.namespace === 'string'
-            ? { weworkCloudModelNamespace: model.namespace }
-            : {}),
-          ...(typeof model.resourceUserId === 'number'
-            ? { weworkCloudModelResourceUserId: String(model.resourceUserId) }
-            : {}),
-        },
-      }))
-      .filter(model => model.name),
-    runtimeProfiles: runtimeProfiles
-      .map(profile => ({
-        ...profile,
-        id: String(profile.id ?? ''),
-        name: String(profile.name ?? ''),
-        executionEnvironment:
-          profile.executionEnvironment === 'local' ? ('local' as const) : ('cloud' as const),
-        executionDeviceId: String(profile.executionDeviceId ?? ''),
-        model: String(profile.model ?? ''),
-        modelType: ['public', 'user', 'group', 'runtime'].includes(String(profile.modelType))
-          ? (profile.modelType as 'public' | 'user' | 'group' | 'runtime')
-          : null,
-        modelOptions: stringRecord(profile.modelOptions),
-        status: profile.status === 'archived' ? ('archived' as const) : ('active' as const),
-        version: Number(profile.version ?? 1),
-      }))
-      .filter(profile => profile.id && profile.status === 'active'),
-    plugins: [],
-  }
-}
-
-function mapAutomationPlugins(response: unknown): WorkspaceAutomationPlugin[] {
-  const items = Array.isArray(recordValue(response).items)
-    ? (recordValue(response).items as InstalledPluginCatalogItem[])
-    : []
-  return buildInstalledPluginProjectCatalog(items).map(reference => ({
-    id: reference.id,
-    label: reference.displayName,
-    reference: { ...reference },
-  }))
 }
 
 async function defaultGetBlob(endpoint: string): Promise<Blob> {
@@ -621,17 +517,30 @@ export function createWebSharedWorkspaceApi(
   client: WebWorkspaceHttpClient = apiClient,
   binaryTransport: WebWorkspaceBinaryTransport = createDefaultBinaryTransport()
 ): SharedWorkspaceApi {
+  const sharedHttpApi = createSharedWorkspaceHttpApi(client)
+
   return {
+    workspaces: sharedHttpApi.workspaces,
+    resources: sharedHttpApi.resources,
+    gitRepositories: sharedHttpApi.gitRepositories,
     projects: {
-      async list() {
-        const response = await client.get<{ items: CollaborationProject[] }>('/v1/cloud-projects')
+      ...sharedHttpApi.projects,
+      async list(workspaceId) {
+        const endpoint = workspaceId
+          ? `/v1/workspaces/${encoded(workspaceId)}/projects`
+          : '/v1/cloud-projects'
+        const response = await client.get<{ items: CollaborationProject[] }>(endpoint)
         return response.items
       },
       get(projectId) {
         return client.get(`/v1/cloud-projects/${encoded(projectId)}`)
       },
       create(input) {
-        return client.post('/v1/cloud-projects', keysToSnakeCase(input))
+        const { workspaceId, ...projectInput } = input
+        return client.post(
+          workspaceId ? `/v1/workspaces/${encoded(workspaceId)}/projects` : '/v1/cloud-projects',
+          keysToSnakeCase(projectInput)
+        )
       },
       update(projectId, input) {
         return client.patch(`/v1/cloud-projects/${encoded(projectId)}`, keysToSnakeCase(input))
@@ -639,11 +548,44 @@ export function createWebSharedWorkspaceApi(
       archive(projectId, version) {
         return client.delete(`/v1/cloud-projects/${encoded(projectId)}?version=${version}`)
       },
+      async listExecutionEnvironments(projectId) {
+        const response = await client.get<{ items: Array<Record<string, unknown>> }>(
+          `/v1/cloud-projects/${encoded(projectId)}/execution-environments`
+        )
+        return response.items.map(mapCollaborationExecutionEnvironmentDto)
+      },
+      async addExecutionEnvironment(projectId, deviceId) {
+        return mapCollaborationExecutionEnvironmentDto(
+          await client.post<Record<string, unknown>>(
+            `/v1/cloud-projects/${encoded(projectId)}/execution-environments`,
+            { device_id: deviceId }
+          )
+        )
+      },
+      removeExecutionEnvironment(projectId, deviceId) {
+        return client.delete(
+          `/v1/cloud-projects/${encoded(projectId)}/execution-environments/${encoded(deviceId)}`
+        )
+      },
+      initializeExecutionEnvironment(projectId, input) {
+        return client.post(
+          `/v1/cloud-projects/${encoded(projectId)}/execution-environment/initialize`,
+          keysToSnakeCase(input)
+        )
+      },
       importMessages(projectId, input) {
         return client.post(
           `/v1/cloud-projects/${encoded(projectId)}/message-imports`,
           keysToSnakeCase(input)
         )
+      },
+    },
+    myWork: {
+      async list() {
+        const response = await client.get<{ items: WorkspaceMyWorkItem[] }>(
+          '/v1/cloud-work-items/my-work'
+        )
+        return response.items
       },
     },
     issues: {
@@ -737,6 +679,24 @@ export function createWebSharedWorkspaceApi(
       archive(issueId) {
         return client.delete(`/v1/loop-items/${encoded(issueId)}`)
       },
+      async listArchived(projectId, input) {
+        const query = new URLSearchParams({
+          limit: String(input?.limit ?? 50),
+        })
+        if (input?.cursor) query.set('cursor', input.cursor)
+        const response = await client.get<{
+          items: CollaborationIssue[]
+          next_cursor: string | null
+        }>(`/v1/cloud-projects/${encoded(projectId)}/archived-loop-items?${query.toString()}`)
+        return { items: response.items, nextCursor: response.next_cursor }
+      },
+      async restore(issueId) {
+        const response = await client.post<{ items: CollaborationIssue[] }>(
+          `/v1/loop-items/${encoded(issueId)}/restore`,
+          {}
+        )
+        return response.items
+      },
       async reorder(projectId, input) {
         const response = await client.post<{ items: CollaborationIssue[] }>(
           `/v1/cloud-projects/${encoded(projectId)}/loop-items/reorder`,
@@ -748,18 +708,14 @@ export function createWebSharedWorkspaceApi(
         )
         return response.items
       },
-      markRead(issueId) {
-        return client.post(`/v1/loop-items/${encoded(issueId)}/read`)
+      markRead(issueId, activitySequence) {
+        return client.post(`/v1/loop-items/${encoded(issueId)}/read`, {
+          activity_sequence: activitySequence ?? null,
+        })
       },
     },
-    comments: {
-      list(issueId) {
-        return client.get(`/v1/loop-items/${encoded(issueId)}/comments`)
-      },
-      create(issueId, body) {
-        return client.post(`/v1/loop-items/${encoded(issueId)}/comments`, { body })
-      },
-    },
+    comments: sharedHttpApi.comments,
+    assignments: sharedHttpApi.assignments,
     attachments: {
       list(issueId) {
         return client.get(`/v1/loop-items/${encoded(issueId)}/attachments`)
@@ -812,66 +768,12 @@ export function createWebSharedWorkspaceApi(
       },
     },
     taskBindings: {
+      ...createIssueTaskBindingApi(client),
       async list(issueId, projectId) {
         const response = await client.get<Array<Record<string, unknown>>>(
           `/v1/loop-items/${encoded(issueId)}/tasks`
         )
         return response.map(binding => mapWorkspaceTaskBindingDto(binding, projectId))
-      },
-    },
-    workflowPlans: {
-      async get(issueId) {
-        const response = await client.get<Record<string, unknown> | null>(
-          `/v1/loop-items/${encoded(issueId)}/workflow-plan`
-        )
-        return response ? mapWorkspaceWorkflowPlanDto(response) : null
-      },
-      async approve(issueId) {
-        const response = await client.post<Record<string, unknown>>(
-          `/v1/loop-items/${encoded(issueId)}/workflow-plan/approve`,
-          {}
-        )
-        return mapWorkspaceWorkflowPlanDto(response)
-      },
-      async approveReview(issueId) {
-        const response = await client.post<Record<string, unknown>>(
-          `/v1/loop-items/${encoded(issueId)}/workflow-plan/review`,
-          {}
-        )
-        return mapWorkspaceWorkflowPlanDto(response)
-      },
-      async pause(issueId) {
-        const response = await client.post<Record<string, unknown>>(
-          `/v1/loop-items/${encoded(issueId)}/workflow-plan/pause`,
-          {}
-        )
-        return mapWorkspaceWorkflowPlanDto(response)
-      },
-      async resume(issueId) {
-        const response = await client.post<Record<string, unknown>>(
-          `/v1/loop-items/${encoded(issueId)}/workflow-plan/resume`,
-          {}
-        )
-        return mapWorkspaceWorkflowPlanDto(response)
-      },
-      async replan(issueId) {
-        const response = await client.post<Record<string, unknown>>(
-          `/v1/loop-items/${encoded(issueId)}/workflow-plan/replan`,
-          {}
-        )
-        return mapWorkspaceWorkflowPlanDto(response)
-      },
-      decideNode(issueId, workflowNodeId, action, reason) {
-        return client.post(
-          `/v1/loop-items/${encoded(issueId)}/workflow-nodes/${encoded(workflowNodeId)}/decision`,
-          { action, reason: reason ?? '' }
-        )
-      },
-      async getStageContext(issueId, workflowNodeId) {
-        const response = await client.get<Record<string, unknown>>(
-          `/v1/loop-items/${encoded(issueId)}/workflow-nodes/${encoded(workflowNodeId)}/input-context`
-        )
-        return mapWorkspaceWorkflowStageContextDto(response)
       },
     },
     members: {
@@ -1001,7 +903,9 @@ export function createWebSharedWorkspaceApi(
         const query = new URLSearchParams()
         if (filters?.agentId) query.set('agent_id', filters.agentId)
         if (filters?.status) query.set('status', filters.status)
-        const suffix = query.size ? `?${query.toString()}` : ''
+        if (filters?.includeTerminal) query.set('include_terminal', 'true')
+        const encodedQuery = query.toString()
+        const suffix = encodedQuery ? `?${encodedQuery}` : ''
         const response = await client.get<{ items: Array<Record<string, unknown>> }>(
           `/v1/cloud-projects/${encoded(projectId)}/executions${suffix}`
         )
@@ -1044,12 +948,6 @@ export function createWebSharedWorkspaceApi(
       runNow(projectId, automationId) {
         return client.post(
           `/v1/cloud-projects/${encoded(projectId)}/automations/${encoded(automationId)}/run`
-        )
-      },
-      runWorkflowNode(projectId, issueId, workflowNodeId, automationId) {
-        const query = `automation_id=${encodeURIComponent(automationId)}`
-        return client.post(
-          `/v1/cloud-projects/${encoded(projectId)}/loop-items/${encoded(issueId)}/workflow-nodes/${encoded(workflowNodeId)}/run?${query}`
         )
       },
       listRuns(projectId, automationId) {
@@ -1103,30 +1001,16 @@ export function createWebSharedWorkspaceApi(
         )
       },
     },
-    automationExecutionCatalog: {
-      async load() {
-        const [devices, models, runtimeProfiles] = await Promise.all([
-          client.get('/devices'),
-          client.get('/models/unified?include_config=true&model_category_type=llm'),
-          client.get('/v1/runtime-profiles'),
-        ])
-        return mapAutomationExecutionCatalog(devices, models, runtimeProfiles)
-      },
-      async loadPlugins(_projectId, deviceIds) {
-        const deviceQuery = deviceIds.length === 1 ? `?device_id=${encoded(deviceIds[0])}` : ''
-        const response = await client.get(`/plugins/installed${deviceQuery}`)
-        return mapAutomationPlugins(response)
-      },
-    },
+    automationExecutionCatalog: createAutomationExecutionCatalogApi(client),
     runtimeProfiles: {
       list() {
         return client.get('/v1/runtime-profiles')
       },
       create(input) {
-        return client.post('/v1/runtime-profiles', keysToSnakeCase(input))
+        return client.post('/v1/runtime-profiles', input)
       },
       update(profileId, input) {
-        return client.patch(`/v1/runtime-profiles/${encoded(profileId)}`, keysToSnakeCase(input))
+        return client.patch(`/v1/runtime-profiles/${encoded(profileId)}`, input)
       },
       remove(profileId) {
         return client.delete(`/v1/runtime-profiles/${encoded(profileId)}`)
@@ -1147,22 +1031,6 @@ export function createWebSharedWorkspaceApi(
         return mapCollaborationExecutionDto(response)
       },
     },
-    agents: {
-      list(projectId) {
-        return client.get(`/v1/cloud-projects/${encoded(projectId)}/chat-agents`)
-      },
-      create(projectId, input) {
-        return client.post(
-          `/v1/cloud-projects/${encoded(projectId)}/chat-agents`,
-          keysToSnakeCase(input)
-        )
-      },
-      update(projectId, agentId, input) {
-        return client.patch(
-          `/v1/cloud-projects/${encoded(projectId)}/chat-agents/${encoded(agentId)}`,
-          keysToSnakeCase(input)
-        )
-      },
-    },
+    agents: sharedHttpApi.agents,
   }
 }

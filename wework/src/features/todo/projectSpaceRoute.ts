@@ -22,6 +22,10 @@ export function projectSpaceRouteRequestsDefaultProject(contentRoute: string): b
   )
 }
 
+export function projectSpaceRouteTargetsDefaultWorkItems(contentRoute: string): boolean {
+  return projectSpaceRouteParam(contentRoute, 'projectId') === DEFAULT_WORK_ITEM_PROJECT_ID
+}
+
 export function projectSpaceRouteMatchesProject(
   contentRoute: string,
   project: RuntimeProjectSpaceRef
@@ -34,10 +38,11 @@ export function projectSpaceRouteMatchesProject(
   )
 }
 
-export function projectSpaceContentRoute(project: RuntimeProjectSpaceRef): string {
+export function projectSpaceContentRoute(project: RuntimeProjectSpaceRef, itemId?: string): string {
   const params = new URLSearchParams()
   params.set('projectStore', project.projectStore)
   params.set('projectId', project.projectId)
+  if (itemId) params.set('itemId', itemId)
   return `/todo?${params.toString()}`
 }
 

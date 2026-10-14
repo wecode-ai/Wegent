@@ -1,3 +1,5 @@
+import { observeOperation } from '@/telemetry/observeOperation'
+import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import type { UnlistenFn } from '@/desktop/disposeDesktopListener'
 
@@ -28,6 +30,10 @@ export interface HarnessAppManifest {
     spec: string
     path?: string
   }>
+  /** Capability requests; a request is not a grant. */
+  capabilities?: {
+    decisionModel?: boolean
+  }
   defaultModel?: Record<string, unknown>
 }
 
@@ -45,6 +51,10 @@ export interface HarnessAppInstallation {
   smartAppId?: number | null
   releaseId?: number | null
   source: 'managed' | 'linked' | 'market'
+  /** Capabilities Wework authorized for this installation. */
+  grantedCapabilities: {
+    decisionModel: boolean
+  }
 }
 
 export interface HarnessAppPreview {
@@ -64,6 +74,24 @@ export interface HarnessAppExport {
 
 export interface HarnessAppSavedExport extends HarnessAppExport {
   destinationPath: string
+}
+
+/**
+ * Options for `harnessAppsApi.start`.
+ *
+ * Positional arguments were replaced with an object so that each additional
+ * launch capability is named at the call site and cannot be slipped in by
+ * position. `decisionBaseUrl` and `decisionProtocolVersion` carry the Wework
+ * decision router route; the Electron host re-validates them and refuses to
+ * inject them for an installation that was not granted the capability.
+ */
+export interface SmartAppStartOptions {
+  installationId: string
+  modelBaseUrl?: string | null
+  contextBaseUrl?: string | null
+  contextToken?: string | null
+  decisionBaseUrl?: string | null
+  decisionProtocolVersion?: number | null
 }
 
 export type HarnessAppVerificationStage =
@@ -115,25 +143,43 @@ export const harnessAppsApi = {
     description: string
     template: SmartAppTemplate
   }) {
-    return invokeDesktopHost<HarnessAppInstallation>('smartApps.createDirectory', input)
+    return observeOperation(
+      'smart_app.create',
+      () => invokeDesktopHost<HarnessAppInstallation>('smartApps.createDirectory', input),
+      result => result.state === 'installed' || result.state === 'running'
+    )
   },
   linkDirectory(directoryPath: string) {
-    return invokeDesktopHost<HarnessAppInstallation>('smartApps.linkDirectory', { directoryPath })
+    return observeOperation(
+      'smart_app.link',
+      () => invokeDesktopHost<HarnessAppInstallation>('smartApps.linkDirectory', { directoryPath }),
+      result => result.state === 'installed' || result.state === 'running'
+    )
   },
   addPlugin(installationId: string, pluginSpec: string) {
-    return invokeDesktopHost<HarnessAppInstallation>('smartApps.addPlugin', {
-      installationId,
-      pluginSpec,
-    })
+    return observeOperation(
+      'smart_app.add_plugin',
+      () =>
+        invokeDesktopHost<HarnessAppInstallation>('smartApps.addPlugin', {
+          installationId,
+          pluginSpec,
+        }),
+      result => result.state === 'installed' || result.state === 'running'
+    )
   },
   copyToDirectory(
     installationId: string,
     input: { parentPath: string; name: string; displayName: string }
   ) {
-    return invokeDesktopHost<HarnessAppInstallation>('smartApps.copyToDirectory', {
-      installationId,
-      ...input,
-    })
+    return observeOperation(
+      'smart_app.copy',
+      () =>
+        invokeDesktopHost<HarnessAppInstallation>('smartApps.copyToDirectory', {
+          installationId,
+          ...input,
+        }),
+      result => result.state === 'installed' || result.state === 'running'
+    )
   },
   preview(archivePath: string) {
     return invokeDesktopHost<HarnessAppPreview>('smartApps.preview', { archivePath })
@@ -156,9 +202,11 @@ export const harnessAppsApi = {
     })
   },
   async exportToDownloads(installationId: string): Promise<HarnessAppSavedExport> {
-    return invokeDesktopHost<HarnessAppSavedExport>('smartApps.exportToDownloads', {
-      installationId,
-    })
+    return observeOperation('smart_app.export', () =>
+      invokeDesktopHost<HarnessAppSavedExport>('smartApps.exportToDownloads', {
+        installationId,
+      })
+    )
   },
   upload(archivePath: string, uploadUrl: string) {
     return invokeDesktopHost<void>('smartApps.upload', { archivePath, uploadUrl })
@@ -179,33 +227,51 @@ export const harnessAppsApi = {
       releaseId: source?.releaseId ?? null,
     })
   },
-  start(
-    installationId: string,
-    modelBaseUrl: string | null,
-    contextBaseUrl: string | null = null,
-    contextToken: string | null = null
-  ) {
-    return invokeDesktopHost<HarnessAppInstallation>('smartApps.start', {
-      installationId,
-      modelBaseUrl,
-      contextBaseUrl,
-      contextToken,
-    })
+  start(options: SmartAppStartOptions) {
+    const startupId = crypto.randomUUID()
+    trackBusinessEvent('smart_app_start_attempted', { startup_id: startupId })
+    return observeOperation(
+      'smart_app.start',
+      () =>
+        invokeDesktopHost<HarnessAppInstallation>('smartApps.start', {
+          installationId: options.installationId,
+          modelBaseUrl: options.modelBaseUrl ?? null,
+          contextBaseUrl: options.contextBaseUrl ?? null,
+          contextToken: options.contextToken ?? null,
+          decisionBaseUrl: options.decisionBaseUrl ?? null,
+          decisionProtocolVersion: options.decisionProtocolVersion ?? null,
+        }),
+      result => result.state === 'running',
+      { properties: { startup_id: startupId } }
+    )
   },
   stop(installationId: string) {
-    return invokeDesktopHost<void>('smartApps.stop', { installationId })
+    return observeOperation('smart_app.stop', () =>
+      invokeDesktopHost<void>('smartApps.stop', { installationId })
+    )
   },
   verify(installationId: string) {
-    return invokeDesktopHost<HarnessAppVerificationReport>('smartApps.verify', { installationId })
+    return observeOperation(
+      'smart_app.verify',
+      () => invokeDesktopHost<HarnessAppVerificationReport>('smartApps.verify', { installationId }),
+      result => result.status === 'passed'
+    )
   },
   update(installationId: string, updates: { modelKey?: string; resident?: boolean }) {
-    return invokeDesktopHost<HarnessAppInstallation>('smartApps.update', {
-      installationId,
-      ...updates,
-    })
+    return observeOperation(
+      'smart_app.configure',
+      () =>
+        invokeDesktopHost<HarnessAppInstallation>('smartApps.update', {
+          installationId,
+          ...updates,
+        }),
+      result => result.state === 'installed' || result.state === 'running'
+    )
   },
   delete(installationId: string, deleteData = false) {
-    return invokeDesktopHost<void>('smartApps.delete', { installationId, deleteData })
+    return observeOperation('smart_app.uninstall', () =>
+      invokeDesktopHost<void>('smartApps.delete', { installationId, deleteData })
+    )
   },
 }
 

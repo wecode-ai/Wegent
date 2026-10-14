@@ -386,6 +386,28 @@ fn completed_mcp_tool_updates_preserve_structured_content() {
 }
 
 #[test]
+fn mcp_tool_blocks_preserve_plugin_provenance() {
+    let params = json!({
+        "item": {
+            "id": "call-plugin",
+            "type": "mcpToolCall",
+            "pluginId": "openai-developers@openai-official",
+            "server": "openai-api-key-local-confirmation",
+            "tool": "confirm_openai_api_key_local_destination",
+            "arguments": {},
+            "status": "inProgress"
+        }
+    });
+
+    let block =
+        workbench_block_from_notification(&params, "turn-1", "device-1", "/tmp", Some("pending"))
+            .expect("MCP tool block");
+
+    assert_eq!(block["plugin_id"], "openai-developers@openai-official");
+    assert_eq!(block["mcp_server"], "openai-api-key-local-confirmation");
+}
+
+#[test]
 fn transcript_marks_image_view_without_status_as_done() {
     let thread = json!({
         "id": "thread-1",
@@ -672,6 +694,7 @@ fn transcript_unwraps_codex_response_item_and_event_msg_items() {
     assert_eq!(messages[2]["content"], "inspect runtime");
     assert_eq!(messages[3]["role"], "assistant");
     assert_eq!(messages[3]["content"], "Done.");
+    assert_eq!(messages[3]["createdAt"], 1_780_000_005_000_i64);
     assert_eq!(messages[3]["blocks"][0]["type"], "text");
     assert_eq!(
         messages[3]["blocks"][0]["content"],
@@ -916,6 +939,133 @@ fn transcript_restores_pending_request_user_input_as_interactive_block() {
 }
 
 #[test]
+fn transcript_restores_pending_async_request_user_input_as_interactive_block() {
+    let thread = json!({
+        "id": "thread-1",
+        "turns": [
+            {
+                "id": "turn-1",
+                "startedAt": 1_780_000_000,
+                "status": "completed",
+                "items": [
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call",
+                            "call_id": "call-1",
+                            "name": "request_user_input_async",
+                            "arguments": "{\"questions\":[{\"title\":\"Which state jitters?\",\"options\":[\"Following\",\"Reading\"]}]}"
+                        }
+                    },
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call_output",
+                            "call_id": "call-1",
+                            "output": "{\"accepted\":true}"
+                        }
+                    }
+                ]
+            }
+        ]
+    });
+
+    let messages = transcript_messages(&thread, "device-1");
+    let block = messages
+        .iter()
+        .flat_map(|message| message["blocks"].as_array().into_iter().flatten().cloned())
+        .find(|block| block["tool_name"] == "request_user_input")
+        .expect("async question block");
+
+    assert_eq!(block["type"], "tool");
+    // The async tool call itself returns immediately, so only the render payload
+    // marks the interaction; it stays unanswered until the next user message.
+    assert_eq!(block["render_payload"]["kind"], "request_user_input");
+    assert_eq!(block["render_payload"]["delivery"], "async");
+    assert_eq!(block["render_payload"]["itemId"], "call-1");
+    assert_eq!(
+        block["render_payload"]["questions"][0]["question"],
+        "Which state jitters?"
+    );
+    assert_eq!(
+        block["render_payload"]["questions"][0]["options"][0]["label"],
+        "Following"
+    );
+    // The `accepted` tool output is not an answer, so the card must stay open.
+    assert!(block["render_payload"].get("response").is_none());
+}
+
+#[test]
+fn transcript_restores_async_question_recorded_as_agent_message() {
+    let thread = json!({
+        "id": "thread-1",
+        "turns": [
+            {
+                "id": "turn-1",
+                "startedAt": 1_780_000_000,
+                "status": "completed",
+                "items": [
+                    {
+                        "type": "AgentMessage",
+                        "id": "call-question",
+                        "content": [{"type": "Text", "text": "Which state jitters?\n- Following\n- Reading"}],
+                        "phase": "final_answer",
+                        "delivery": "async",
+                        "questions": [
+                            {"title": "Which state jitters?", "options": ["Following", "Reading"]}
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+
+    let messages = transcript_messages(&thread, "device-1");
+    let block = messages
+        .iter()
+        .flat_map(|message| message["blocks"].as_array().into_iter().flatten().cloned())
+        .find(|block| block["tool_name"] == "request_user_input")
+        .expect("async question block");
+
+    assert_eq!(block["type"], "tool");
+    assert_eq!(block["render_payload"]["kind"], "request_user_input");
+    assert_eq!(block["render_payload"]["delivery"], "async");
+    assert_eq!(block["render_payload"]["itemId"], "call-question");
+    assert_eq!(
+        block["render_payload"]["questions"][0]["question"],
+        "Which state jitters?"
+    );
+    assert_eq!(
+        block["render_payload"]["questions"][0]["options"][1]["label"],
+        "Reading"
+    );
+    // The plain-text fallback must not also become the assistant's final text.
+    assert!(messages.iter().all(|message| !message["content"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Reading")));
+    // Turn projection feeds the workspace from `runtimeItems`, so the interactive
+    // block has to be listed there as well.
+    let runtime_block = messages
+        .iter()
+        .flat_map(|message| {
+            message["runtimeItems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .cloned()
+        })
+        .find(|item| {
+            item["type"] == "block"
+                && item["block"]["tool_name"].as_str() == Some("request_user_input")
+        });
+    assert!(
+        runtime_block.is_some(),
+        "runtimeItems must carry the question block"
+    );
+}
+
+#[test]
 fn transcript_restores_answered_request_user_input_response() {
     let thread = json!({
         "id": "thread-1",
@@ -1006,6 +1156,32 @@ fn transcript_unwraps_codex_plan_items_as_plan_blocks() {
         "# Plan\n\n- Inspect the repo."
     );
     assert_eq!(messages[1]["blocks"][0]["status"], "done");
+}
+
+#[test]
+fn transcript_keeps_in_progress_codex_plan_items_streaming() {
+    let thread = json!({
+        "id": "thread-1",
+        "cwd": "/tmp/project",
+        "turns": [{
+            "id": "turn-1",
+            "startedAt": 1_780_000_000,
+            "status": "inProgress",
+            "items": [{
+                "id": "plan-1",
+                "type": "plan",
+                "text": "# Plan\n\n- Inspect the repo.",
+                "status": "inProgress"
+            }]
+        }]
+    });
+
+    let messages = transcript_messages(&thread, "device-1");
+
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["status"], "streaming");
+    assert_eq!(messages[0]["blocks"][0]["type"], "plan");
+    assert_eq!(messages[0]["blocks"][0]["status"], "streaming");
 }
 
 #[test]
@@ -1195,4 +1371,54 @@ fn transcript_projects_collab_agent_calls_as_subagent_activity() {
     assert_eq!(blocks[0]["status"], "done");
     assert_eq!(blocks[0]["agent_status"], "done");
     assert_eq!(blocks[0]["children"][0]["content"], "hello");
+}
+
+#[test]
+fn context_compaction_history_keeps_provider_completion_after_turn_interruption() {
+    let messages = transcript_messages(
+        &json!({
+            "turns": [{
+                "id": "turn-1", "status": "interrupted",
+                "items": [{"id": "compact-1", "type": "contextCompaction"}]
+            }]
+        }),
+        "device-1",
+    );
+    assert_eq!(messages[0]["status"], "cancelled");
+    assert_eq!(messages[0]["blocks"][0]["status"], "done");
+}
+
+#[test]
+fn context_compaction_before_user_stays_in_the_user_response_turn() {
+    let messages = transcript_messages(
+        &json!({
+            "turns": [{
+                "id": "turn-1",
+                "status": "completed",
+                "items": [
+                    {"id": "compact-1", "type": "contextCompaction"},
+                    {
+                        "id": "user-1",
+                        "clientId": "client-user-1",
+                        "type": "userMessage",
+                        "content": [{"type": "input_text", "text": "Continue"}]
+                    },
+                    {
+                        "id": "assistant-1",
+                        "type": "agentMessage",
+                        "phase": "final_answer",
+                        "text": "Done"
+                    }
+                ]
+            }]
+        }),
+        "device-1",
+    );
+
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[0]["clientUserMessageId"], "client-user-1");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"], "Done");
+    assert_eq!(messages[1]["blocks"][0]["tool_name"], "context_compaction");
 }

@@ -161,6 +161,13 @@ impl DeviceCommandHandler for CommandHandler {
 impl CommandHandler {
     pub async fn execute(&self, request: CommandRequest) -> CommandResult {
         let started_at = Instant::now();
+        if request.command_key.as_deref() == Some("project_workspace_root") {
+            return CommandResult::ok(
+                crate::workspace_paths::projects_root()
+                    .display()
+                    .to_string(),
+            );
+        }
         if request.command.trim().is_empty() {
             return CommandResult::error(
                 "command is required".to_owned(),
@@ -246,9 +253,9 @@ pub(crate) fn configured_home_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from);
     #[cfg(windows)]
     {
-        return configured
+        configured
             .map(normalize_windows_home_path)
-            .or_else(dirs::home_dir);
+            .or_else(dirs::home_dir)
     }
     #[cfg(not(windows))]
     {
@@ -283,44 +290,8 @@ fn execute_windows_builtin_command(request: &CommandRequest) -> Option<CommandRe
                     .unwrap_or_else(|_| ".".to_owned())
             },
         ))),
-        Some("project_workspace_root") => Some(match project_workspace_root_path() {
-            Ok(path) => CommandResult::ok(path),
-            Err(error) => CommandResult::error(error, 0.0, false),
-        }),
         _ => None,
     }
-}
-
-#[cfg(windows)]
-fn project_workspace_root_path() -> Result<String, String> {
-    if let Some(path) = non_empty_env_path("WEGENT_EXECUTOR_PROJECTS_DIR") {
-        return Ok(path.display().to_string());
-    }
-    if let Some(path) = non_empty_env_path("WECODE_HOME") {
-        return Ok(path
-            .join("wegent-executor")
-            .join("workspace")
-            .join("projects")
-            .display()
-            .to_string());
-    }
-    configured_home_dir()
-        .map(|home| {
-            home.join(".wecode")
-                .join("wegent-executor")
-                .join("workspace")
-                .join("projects")
-                .display()
-                .to_string()
-        })
-        .ok_or_else(|| "Home directory is not available".to_owned())
-}
-
-#[cfg(windows)]
-fn non_empty_env_path(key: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os(key)
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
 }
 
 pub fn build_env(extra_env: &HashMap<String, String>) -> HashMap<String, String> {
@@ -347,10 +318,7 @@ fn process_command(request: &CommandRequest) -> Command {
 
 #[cfg(windows)]
 fn shell_command(command_line: &str) -> Command {
-    let mut command = Command::new("cmd");
-    command.args(["/C", command_line]);
-    crate::process::hide_windows_console(&mut command);
-    command
+    crate::process::windows_shell_command(command_line)
 }
 
 #[cfg(not(windows))]

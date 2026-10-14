@@ -2,7 +2,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use fs2::FileExt;
 use futures_util::StreamExt;
 use reqwest::{redirect::Policy, Url};
 use serde::{Deserialize, Serialize};
@@ -21,11 +20,12 @@ use uuid::Uuid;
 
 use crate::logging::log_executor_event;
 
+use super::personal_marketplace_lock::acquire_personal_marketplace_lock;
+
 const MAX_PLUGIN_PACKAGE_BYTES: usize = 50 * 1024 * 1024;
 const MAX_PLUGIN_EXPANDED_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_PLUGIN_ARCHIVE_ENTRIES: usize = 5_000;
 const MAX_PLUGIN_COPY_URL_BYTES: usize = 8 * 1024;
-const PLUGIN_MUTATION_LOCK_FILE: &str = "plugin-mutations.lock";
 const PERSONAL_MARKETPLACE_ID: &str = "wework-personal";
 const CODEX_PERSONAL_MARKETPLACE_ID: &str = "personal";
 const EXECUTOR_HOME_ENV: &str = "WEGENT_EXECUTOR_HOME";
@@ -372,7 +372,7 @@ pub fn finalize_plugin_import(request: PluginImportMutationRequest) -> Result<()
         .canonicalize()
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
     let marketplace_root = marketplace_root_from_path(&resolved);
-    let _mutation_lock = acquire_plugin_mutation_lock(&marketplace_root)?;
+    let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
     let backup_root = plugin_import_backup_root(&marketplace_root, &request.rollback_id)?;
     if backup_root.exists() {
         fs::remove_dir_all(backup_root)
@@ -386,7 +386,7 @@ pub fn rollback_plugin_import(request: PluginImportMutationRequest) -> Result<()
         .canonicalize()
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
     let marketplace_root = marketplace_root_from_path(&resolved);
-    let _mutation_lock = acquire_plugin_mutation_lock(&marketplace_root)?;
+    let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
     restore_plugin_import(&marketplace_root, &request.rollback_id)
 }
 
@@ -407,7 +407,7 @@ pub fn link_plugin_release(request: LinkPluginReleaseRequest) -> Result<(), Stri
         .canonicalize()
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
     let marketplace_root = marketplace_root_from_path(&resolved);
-    let _mutation_lock = acquire_plugin_mutation_lock(&marketplace_root)?;
+    let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
     if !marketplace_root
         .join("plugins")
         .join(plugin_name)
@@ -432,7 +432,7 @@ pub fn unlink_plugin_release(request: UnlinkPluginReleaseRequest) -> Result<(), 
         .canonicalize()
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
     let marketplace_root = marketplace_root_from_path(&resolved);
-    let _mutation_lock = acquire_plugin_mutation_lock(&marketplace_root)?;
+    let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
     let mut links = load_plugin_cloud_links(&marketplace_root);
     links.retain(|link| link.local_plugin_name != plugin_name);
     write_plugin_cloud_links(&marketplace_root, links)
@@ -444,25 +444,30 @@ pub fn delete_personal_plugin(request: DeletePersonalPluginRequest) -> Result<()
         .canonicalize()
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
     let marketplace_root = marketplace_root_from_path(&resolved);
-    let _mutation_lock = acquire_plugin_mutation_lock(&marketplace_root)?;
+    let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
     let plugin_path = marketplace_root.join("plugins").join(plugin_name);
-    let metadata = fs::symlink_metadata(&plugin_path)
-        .map_err(|error| format!("Failed to inspect personal plugin: {error}"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err("Plugin is not a managed personal plugin directory".to_owned());
-    }
-    let canonical_plugin = plugin_path
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve personal plugin: {error}"))?;
-    let canonical_plugins_root = marketplace_root
-        .join("plugins")
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve personal plugin directory: {error}"))?;
-    if canonical_plugin.parent() != Some(canonical_plugins_root.as_path())
-        || !canonical_plugin.join(".codex-plugin/plugin.json").is_file()
-    {
-        return Err("Plugin is not a managed personal plugin".to_owned());
-    }
+    let canonical_plugin = match fs::symlink_metadata(&plugin_path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err("Plugin is not a managed personal plugin directory".to_owned());
+            }
+            let canonical_plugin = plugin_path
+                .canonicalize()
+                .map_err(|error| format!("Failed to resolve personal plugin: {error}"))?;
+            let canonical_plugins_root = marketplace_root
+                .join("plugins")
+                .canonicalize()
+                .map_err(|error| format!("Failed to resolve personal plugin directory: {error}"))?;
+            if canonical_plugin.parent() != Some(canonical_plugins_root.as_path())
+                || !canonical_plugin.join(".codex-plugin/plugin.json").is_file()
+            {
+                return Err("Plugin is not a managed personal plugin".to_owned());
+            }
+            Some(canonical_plugin)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Failed to inspect personal plugin: {error}")),
+    };
 
     let manifest_paths = [
         marketplace_root.join(".agents/plugins/marketplace.json"),
@@ -471,7 +476,7 @@ pub fn delete_personal_plugin(request: DeletePersonalPluginRequest) -> Result<()
     let registered = manifest_paths
         .iter()
         .any(|path| marketplace_manifest_contains_plugin(path, plugin_name).unwrap_or(false));
-    if !registered {
+    if canonical_plugin.is_some() && !registered {
         return Err("Plugin is not registered in this personal marketplace".to_owned());
     }
 
@@ -486,24 +491,31 @@ pub fn delete_personal_plugin(request: DeletePersonalPluginRequest) -> Result<()
         })
         .transpose()?;
 
-    let backup_root = marketplace_root.join(".wegent").join(format!(
-        "plugin-delete-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&backup_root)
-        .map_err(|error| format!("Failed to create personal plugin deletion backup: {error}"))?;
+    let backup_root = canonical_plugin.as_ref().map(|_| {
+        marketplace_root.join(".wegent").join(format!(
+            "plugin-delete-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ))
+    });
+    if let Some(backup_root) = &backup_root {
+        fs::create_dir_all(backup_root).map_err(|error| {
+            format!("Failed to create personal plugin deletion backup: {error}")
+        })?;
+    }
     let manifest_backups = manifest_paths
         .iter()
         .map(|path| fs::read(path).ok())
         .collect::<Vec<_>>();
     let cloud_link_path = plugin_cloud_link_registry_path(&marketplace_root);
     let cloud_link_backup = fs::read(&cloud_link_path).ok();
-    fs::rename(&canonical_plugin, backup_root.join("plugin"))
-        .map_err(|error| format!("Failed to stage personal plugin deletion: {error}"))?;
+    if let (Some(canonical_plugin), Some(backup_root)) = (&canonical_plugin, &backup_root) {
+        fs::rename(canonical_plugin, backup_root.join("plugin"))
+            .map_err(|error| format!("Failed to stage personal plugin deletion: {error}"))?;
+    }
 
     let mutation = (|| {
         for path in &manifest_paths {
@@ -541,12 +553,17 @@ pub fn delete_personal_plugin(request: DeletePersonalPluginRequest) -> Result<()
             }
         }
         let _ = restore_optional_file(&copy_registry_path, copy_registry_backup.as_deref());
-        let _ = fs::rename(backup_root.join("plugin"), &canonical_plugin);
-        let _ = fs::remove_dir_all(&backup_root);
+        if let (Some(canonical_plugin), Some(backup_root)) = (&canonical_plugin, &backup_root) {
+            let _ = fs::rename(backup_root.join("plugin"), canonical_plugin);
+            let _ = fs::remove_dir_all(backup_root);
+        }
         return Err(error);
     }
-    fs::remove_dir_all(&backup_root)
-        .map_err(|error| format!("Failed to finalize personal plugin deletion: {error}"))
+    if let Some(backup_root) = backup_root {
+        fs::remove_dir_all(&backup_root)
+            .map_err(|error| format!("Failed to finalize personal plugin deletion: {error}"))?;
+    }
+    Ok(())
 }
 
 fn validate_plugin_copy_request(request: &ImportPersonalPluginCopyRequest) -> Result<(), String> {
@@ -739,7 +756,7 @@ fn import_plugin_copy_package(
     let marketplace_root = marketplace_root
         .canonicalize()
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
-    let _mutation_lock = acquire_plugin_mutation_lock(&marketplace_root)?;
+    let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
     let plugins_root =
         prepare_direct_child_directory(&marketplace_root, "plugins", "personal plugin directory")?;
     let manifest_paths = prepare_personal_marketplace_manifest_paths(&marketplace_root)?;
@@ -846,7 +863,7 @@ fn rollback_plugin_copy(marketplace_root: &Path, plugin_name: &str) -> Result<()
     let marketplace_root = marketplace_root
         .canonicalize()
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
-    let _mutation_lock = acquire_plugin_mutation_lock(&marketplace_root)?;
+    let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
     let plugins_root =
         prepare_direct_child_directory(&marketplace_root, "plugins", "personal plugin directory")?;
     let manifest_paths = prepare_personal_marketplace_manifest_paths(&marketplace_root)?;
@@ -1067,7 +1084,7 @@ fn import_plugin_package_at(
         .canonicalize()
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
     let marketplace_root = marketplace_root_from_path(&resolved_marketplace_path);
-    let _mutation_lock = acquire_plugin_mutation_lock(&marketplace_root)?;
+    let _mutation_lock = acquire_personal_marketplace_lock(&marketplace_root)?;
     let plugins_root = marketplace_root.join("plugins");
     fs::create_dir_all(&plugins_root)
         .map_err(|error| format!("Failed to create plugin directory: {error}"))?;
@@ -1780,7 +1797,7 @@ fn ensure_personal_plugin_at(
 ) -> Result<EnsurePersonalPluginResult, String> {
     let plugin_name = validate_personal_plugin_name(plugin_name)?;
     let destination_root = prepare_local_marketplace_root(destination_marketplace_path)?;
-    let _mutation_lock = acquire_plugin_mutation_lock(&destination_root)?;
+    let _mutation_lock = acquire_personal_marketplace_lock(&destination_root)?;
     let plugins_root = destination_root.join("plugins");
     create_directory_without_symlink(&plugins_root, "personal plugin directory")?;
 
@@ -2160,8 +2177,17 @@ fn plugin_source_from_manifest(
 }
 
 fn prepare_personal_marketplace_root(path: &Path) -> Result<PathBuf, String> {
-    let executor_home = required_executor_home()?;
-    prepare_personal_marketplace_root_for_executor_home(path, &executor_home)
+    prepare_personal_marketplace_root_for_capabilities(path, &capabilities_root()?)
+}
+
+fn capabilities_root() -> Result<PathBuf, String> {
+    if env::var_os("WEGENT_CAPABILITIES_HOME").is_none() {
+        reject_symlink(&required_executor_home()?, "executor home")?;
+    }
+    super::capabilities::default_manifest_path()
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "Invalid capabilities root".to_owned())
 }
 
 fn prepare_local_marketplace_root(path: &Path) -> Result<PathBuf, String> {
@@ -2183,32 +2209,43 @@ fn prepare_local_marketplace_root(path: &Path) -> Result<PathBuf, String> {
         .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))
 }
 
+#[cfg(all(test, unix))]
 fn prepare_personal_marketplace_root_for_executor_home(
     path: &Path,
     executor_home: &Path,
 ) -> Result<PathBuf, String> {
-    let expected = executor_home
-        .join("capabilities")
-        .join("bundled-marketplaces")
-        .join(PERSONAL_MARKETPLACE_ID);
+    create_directory_without_symlink(executor_home, "executor home")?;
+    prepare_personal_marketplace_root_for_capabilities(path, &executor_home.join("capabilities"))
+}
+
+fn prepare_personal_marketplace_root_for_capabilities(
+    path: &Path,
+    capabilities_root: &Path,
+) -> Result<PathBuf, String> {
+    let expected = validated_personal_marketplace_path_for_capabilities("", capabilities_root)?;
     if path != expected {
         return Err(format!(
             "Personal marketplace path must be {}",
             expected.display()
         ));
     }
-    create_directory_without_symlink(executor_home, "executor home")?;
-    let mut parent = executor_home
+    create_directory_without_symlink(capabilities_root, "executor capabilities")?;
+    let mut parent = capabilities_root
         .canonicalize()
-        .map_err(|error| format!("Failed to resolve executor home: {error}"))?;
+        .map_err(|error| format!("Failed to resolve executor capabilities: {error}"))?;
     for (name, label) in [
-        ("capabilities", "executor capabilities"),
         ("bundled-marketplaces", "bundled marketplace directory"),
         (PERSONAL_MARKETPLACE_ID, "personal marketplace"),
     ] {
         parent = prepare_direct_child_directory(&parent, name, label)?;
     }
     Ok(parent)
+}
+
+fn personal_marketplace_path(capabilities_root: &Path) -> PathBuf {
+    capabilities_root
+        .join("bundled-marketplaces")
+        .join(PERSONAL_MARKETPLACE_ID)
 }
 
 fn resolve_existing_marketplace_root(path: &Path) -> Result<PathBuf, String> {
@@ -2445,24 +2482,30 @@ fn cleanup_stale_personal_package_artifacts(artifact_root: &Path) {
 }
 
 fn validated_personal_marketplace_path(path: &str) -> Result<PathBuf, String> {
-    let executor_home = required_executor_home()?;
-    validated_personal_marketplace_path_for_executor_home(path, &executor_home)
+    validated_personal_marketplace_path_for_capabilities(path, &capabilities_root()?)
 }
 
+#[cfg(test)]
 fn validated_personal_marketplace_path_for_executor_home(
     path: &str,
     executor_home: &Path,
 ) -> Result<PathBuf, String> {
-    if executor_home
-        .components()
-        .any(|component| matches!(component, Component::ParentDir))
+    reject_symlink(executor_home, "executor home")?;
+    validated_personal_marketplace_path_for_capabilities(path, &executor_home.join("capabilities"))
+}
+
+fn validated_personal_marketplace_path_for_capabilities(
+    path: &str,
+    capabilities_root: &Path,
+) -> Result<PathBuf, String> {
+    if !capabilities_root.is_absolute()
+        || capabilities_root
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
     {
-        return Err("Executor home may not contain parent traversal".to_owned());
+        return Err("Capabilities root must be absolute without parent traversal".to_owned());
     }
-    let expected = executor_home
-        .join("capabilities")
-        .join("bundled-marketplaces")
-        .join(PERSONAL_MARKETPLACE_ID);
+    let expected = personal_marketplace_path(capabilities_root);
     let requested = match path.trim() {
         "" => expected.clone(),
         value => PathBuf::from(value),
@@ -2479,9 +2522,9 @@ fn validated_personal_marketplace_path_for_executor_home(
     }
     let canonical_expected = expected.canonicalize().ok();
     if requested != expected
-        && canonical_expected
-            .as_ref()
-            .map_or(true, |canonical| requested != *canonical)
+        && canonical_expected.as_ref().map_or(true, |canonical| {
+            requested.canonicalize().ok().as_ref() != Some(canonical)
+        })
     {
         return Err(format!(
             "Personal marketplace path must be {}",
@@ -2489,10 +2532,9 @@ fn validated_personal_marketplace_path_for_executor_home(
         ));
     }
     for (candidate, label) in [
-        (executor_home.to_path_buf(), "executor home"),
-        (executor_home.join("capabilities"), "executor capabilities"),
+        (capabilities_root.to_path_buf(), "executor capabilities"),
         (
-            executor_home.join("capabilities/bundled-marketplaces"),
+            capabilities_root.join("bundled-marketplaces"),
             "bundled marketplace directory",
         ),
         (expected.clone(), "personal marketplace"),
@@ -2775,10 +2817,7 @@ fn plugin_cloud_link_registry_path(marketplace_root: &Path) -> PathBuf {
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
         == Some("bundled-marketplaces")
-        && capabilities
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            == Some("capabilities")
+        && capabilities.is_some()
     {
         let marketplace_name = marketplace_root
             .file_name()
@@ -2830,32 +2869,6 @@ fn write_plugin_cloud_links(
         &serde_json::to_vec_pretty(&LocalPluginCloudLinkRegistry { cloud_links })
             .map_err(|error| format!("Failed to serialize plugin registry: {error}"))?,
     )
-}
-
-fn acquire_plugin_mutation_lock(marketplace_root: &Path) -> Result<fs::File, String> {
-    let lock_directory = marketplace_root.join(".wegent");
-    create_directory_without_symlink(&lock_directory, "plugin state directory")?;
-    let canonical_marketplace = marketplace_root
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
-    let canonical_lock_directory = lock_directory
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve plugin state directory: {error}"))?;
-    if canonical_lock_directory.parent() != Some(canonical_marketplace.as_path()) {
-        return Err("Plugin state directory escaped the personal marketplace".to_owned());
-    }
-    let lock_path = canonical_lock_directory.join(PLUGIN_MUTATION_LOCK_FILE);
-    reject_symlink(&lock_path, "plugin mutation lock")?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|error| format!("Failed to open {}: {error}", lock_path.display()))?;
-    lock.lock_exclusive()
-        .map_err(|error| format!("Failed to lock {}: {error}", marketplace_root.display()))?;
-    Ok(lock)
 }
 
 fn upsert_marketplace_plugin_entry(manifest_path: &Path, plugin_name: &str) -> Result<(), String> {
@@ -3424,6 +3437,97 @@ mod tests {
     }
 
     #[test]
+    fn relocated_capabilities_support_personal_plugin_install_and_delete() {
+        let temp = TempDir::new().unwrap();
+        let capabilities = temp
+            .path()
+            .join("workbench/wework/test/custom-capabilities");
+        let source = temp.path().join("source");
+        write_personal_plugin(&source, "example-plugin");
+        let expected = personal_marketplace_path(&capabilities);
+        let validated =
+            validated_personal_marketplace_path_for_capabilities("", &capabilities).unwrap();
+        assert_eq!(validated, expected);
+        let destination =
+            prepare_personal_marketplace_root_for_capabilities(&validated, &capabilities).unwrap();
+        ensure_personal_plugin_at(&source, &destination, "example-plugin").unwrap();
+        assert_eq!(
+            list_personal_plugins_at(&destination)
+                .unwrap()
+                .plugins
+                .len(),
+            1
+        );
+        assert_eq!(
+            plugin_cloud_link_registry_path(&destination),
+            capabilities
+                .canonicalize()
+                .unwrap()
+                .join("plugin-state/wework-personal-cloud-links.json")
+        );
+        delete_personal_plugin(DeletePersonalPluginRequest {
+            marketplace_path: destination.display().to_string(),
+            plugin_name: "example-plugin".into(),
+        })
+        .unwrap();
+        assert!(list_personal_plugins_at(&destination)
+            .unwrap()
+            .plugins
+            .is_empty());
+        assert!(source.join("plugins/example-plugin/README.md").is_file());
+        assert!(!temp.path().join("capabilities").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relocated_marketplace_accepts_legacy_bridge_but_rejects_symlinked_managed_children() {
+        use std::os::unix::fs::symlink;
+        let temp = TempDir::new().unwrap();
+        let capabilities = temp.path().join("workbench/wework/test/capabilities");
+        let expected = personal_marketplace_path(&capabilities);
+        prepare_personal_marketplace_root_for_capabilities(&expected, &capabilities).unwrap();
+        let legacy = temp.path().join("legacy-capabilities");
+        symlink(&capabilities, &legacy).unwrap();
+        let requested = personal_marketplace_path(&legacy);
+        assert_eq!(
+            validated_personal_marketplace_path_for_capabilities(
+                requested.to_str().unwrap(),
+                &capabilities
+            )
+            .unwrap(),
+            expected
+        );
+
+        let outside = temp.path().join("outside");
+        fs::rename(&expected, &outside).unwrap();
+        symlink(&outside, &expected).unwrap();
+        assert!(validated_personal_marketplace_path_for_capabilities("", &capabilities).is_err());
+        assert!(
+            prepare_personal_marketplace_root_for_capabilities(&expected, &capabilities).is_err()
+        );
+    }
+
+    #[test]
+    fn relocated_marketplace_rejects_traversal_and_other_roots() {
+        let temp = TempDir::new().unwrap();
+        let capabilities = temp.path().join("capabilities");
+        assert!(
+            validated_personal_marketplace_path_for_capabilities("", Path::new("relative"))
+                .is_err()
+        );
+        assert!(validated_personal_marketplace_path_for_capabilities(
+            "",
+            &capabilities.join("../other")
+        )
+        .is_err());
+        assert!(validated_personal_marketplace_path_for_capabilities(
+            temp.path().join("other").to_str().unwrap(),
+            &capabilities
+        )
+        .is_err());
+    }
+
+    #[test]
     fn personal_plugin_package_excludes_ci_ignored_source_paths() {
         let temp = TempDir::new().unwrap();
         let plugin_root = temp.path().join("example-plugin");
@@ -3617,6 +3721,11 @@ mod tests {
         })
         .unwrap();
 
+        delete_personal_plugin(DeletePersonalPluginRequest {
+            marketplace_path: marketplace.display().to_string(),
+            plugin_name: "example-plugin".to_owned(),
+        })
+        .unwrap();
         delete_personal_plugin(DeletePersonalPluginRequest {
             marketplace_path: marketplace.display().to_string(),
             plugin_name: "example-plugin".to_owned(),

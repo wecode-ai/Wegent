@@ -4,11 +4,7 @@
 
 import type { ComponentType, ReactNode } from "react";
 
-export type ProjectManageRole =
-  | "Owner"
-  | "Maintainer"
-  | "Developer"
-  | "Reporter";
+export type ProjectManageRole = "Owner" | "Maintainer" | "Developer" | "Viewer";
 export type ProjectManageVisibility = "private" | "public";
 export type ProjectManageStatusColor =
   | "gray"
@@ -33,6 +29,10 @@ export interface ProjectManageCardDisplay {
 
 export interface ProjectManageProject {
   id: string;
+  current_user_id?: number;
+  name: string;
+  description: string;
+  project_key: string;
   task_provider: string;
   provider_config: {
     repository?: string;
@@ -51,8 +51,11 @@ export interface ProjectManageProject {
     group_by: "status" | "priority" | "assignee" | "tag";
     processing_start_status_id: string | null;
     statuses: ProjectManageStatus[];
+    schedule_view?: import("../types").CollaborationScheduleViewConfig;
   };
   visibility?: ProjectManageVisibility;
+  public_access?: { role: "Developer" | "Viewer" } | null;
+  default_issue_security?: "open" | "related";
   tags: string[];
   version: number;
 }
@@ -81,6 +84,8 @@ export interface ProjectManageUpdate {
   version: number;
   tags?: string[];
   visibility?: ProjectManageVisibility;
+  public_access?: { role: "Developer" | "Viewer" };
+  default_issue_security?: "open" | "related";
   card_display?: {
     show_assignee: boolean;
     show_priority: boolean;
@@ -91,6 +96,7 @@ export interface ProjectManageUpdate {
     group_by: "status" | "priority" | "assignee" | "tag";
     processing_start_status_id: string | null;
     statuses: ProjectManageStatus[];
+    schedule_view?: import("../types").CollaborationScheduleViewConfig;
   };
   provider_config?: Record<string, unknown>;
 }

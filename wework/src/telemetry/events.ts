@@ -1,3 +1,8 @@
+import {
+  PLUGIN_EVENT_PROPERTY_KEYS,
+  PLUGIN_EVENT_VALUE_CONSTRAINTS,
+  type PluginGeneratedEventMap,
+} from './generated/pluginEvents'
 import { KNOWN_AI_PROVIDERS, type KnownAiProvider } from './modelCatalog'
 import {
   SMART_APP_EVENT_PROPERTY_KEYS,
@@ -11,7 +16,7 @@ export type TelemetryResult = 'success' | 'cancelled' | 'failure'
 export type TelemetryFailureReason = 'network_error' | 'model_error' | 'runtime_error' | 'unknown'
 export type TelemetryDataSource = 'local' | 'cloud' | 'unknown'
 
-export interface AnalyticsEventMap extends SmartAppGeneratedEventMap {
+export interface AnalyticsEventMap extends SmartAppGeneratedEventMap, PluginGeneratedEventMap {
   $ai_trace: {
     $ai_trace_id: string
     $ai_trace_phase: 'start' | 'end'
@@ -37,6 +42,23 @@ export interface AnalyticsEventMap extends SmartAppGeneratedEventMap {
   }
   app_started: {
     surface: 'main' | 'popout' | 'workspace'
+  }
+  app_startup_attempted: {
+    startup_id: string
+  }
+  app_startup_succeeded: {
+    duration_ms: number
+    startup_id: string
+  }
+  app_startup_failed: {
+    duration_ms: number
+    failure_stage:
+      | 'core_plugin'
+      | 'desktop_runtime'
+      | 'renderer_initialize'
+      | 'renderer_load'
+      | 'unknown'
+    startup_id: string
   }
   project_opened: {
     source: 'local' | 'cloud' | 'unknown'
@@ -72,20 +94,6 @@ export interface AnalyticsEventMap extends SmartAppGeneratedEventMap {
   board_item_moved: {
     group_by: 'status' | 'priority' | 'assignee' | 'tag'
     reordered: boolean
-    source: TelemetryDataSource
-  }
-  plugin_center_opened: {
-    surface: 'catalog' | 'management'
-  }
-  plugin_installed: {
-    source: TelemetryDataSource
-  }
-  plugin_enabled_changed: {
-    enabled: boolean
-    scope: 'plugin' | 'component'
-    source: TelemetryDataSource
-  }
-  plugin_uninstalled: {
     source: TelemetryDataSource
   }
   feature_opened: {
@@ -295,6 +303,9 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
     'result',
   ],
   app_started: ['surface'],
+  app_startup_attempted: ['startup_id'],
+  app_startup_succeeded: ['duration_ms', 'startup_id'],
+  app_startup_failed: ['duration_ms', 'failure_stage', 'startup_id'],
   project_opened: ['source'],
   conversation_created: ['execution_target'],
   task_started: ['execution_target'],
@@ -304,10 +315,6 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   board_view_opened: ['source', 'view'],
   board_item_created: ['has_parent', 'source'],
   board_item_moved: ['group_by', 'reordered', 'source'],
-  plugin_center_opened: ['surface'],
-  plugin_installed: ['source'],
-  plugin_enabled_changed: ['enabled', 'scope', 'source'],
-  plugin_uninstalled: ['source'],
   feature_opened: ['feature'],
   project_created: ['kind'],
   project_removed: ['source'],
@@ -331,6 +338,7 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   setting_changed: ['setting', 'value'],
   workspace_panel_removed: ['panel'],
   ...SMART_APP_EVENT_PROPERTY_KEYS,
+  ...PLUGIN_EVENT_PROPERTY_KEYS,
 }
 
 type PropertyValueConstraint<Property> =
@@ -370,6 +378,22 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     result: ['success', 'failure', 'cancelled'],
   },
   app_started: { surface: ['main', 'popout', 'workspace'] },
+  app_startup_attempted: {
+    startup_id: { maxLength: 36, pattern: TELEMETRY_GENERATION_ID_PATTERN },
+  },
+  app_startup_succeeded: {
+    startup_id: { maxLength: 36, pattern: TELEMETRY_GENERATION_ID_PATTERN },
+  },
+  app_startup_failed: {
+    failure_stage: [
+      'core_plugin',
+      'desktop_runtime',
+      'renderer_initialize',
+      'renderer_load',
+      'unknown',
+    ],
+    startup_id: { maxLength: 36, pattern: TELEMETRY_GENERATION_ID_PATTERN },
+  },
   project_opened: { source: ['local', 'cloud', 'unknown'] },
   conversation_created: { execution_target: EXECUTION_TARGETS },
   task_started: { execution_target: EXECUTION_TARGETS },
@@ -396,14 +420,6 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     reordered: [true, false],
     source: ['local', 'cloud', 'unknown'],
   },
-  plugin_center_opened: { surface: ['catalog', 'management'] },
-  plugin_installed: { source: ['local', 'cloud', 'unknown'] },
-  plugin_enabled_changed: {
-    enabled: [true, false],
-    scope: ['plugin', 'component'],
-    source: ['local', 'cloud', 'unknown'],
-  },
-  plugin_uninstalled: { source: ['local', 'cloud', 'unknown'] },
   feature_opened: {
     feature: [
       'workbench',
@@ -565,6 +581,7 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     panel: ['review', 'terminal', 'browser', 'chat', 'files', 'desktop', 'other'],
   },
   ...SMART_APP_EVENT_VALUE_CONSTRAINTS,
+  ...PLUGIN_EVENT_VALUE_CONSTRAINTS,
 }
 
 export type AnalyticsEvent = {
