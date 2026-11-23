@@ -209,12 +209,27 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
   const gapCategory = legendCategories.find(category => category.kind === 'gap')
 
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const reportRef = useRef<HTMLTextAreaElement | null>(null)
   const copyReport = useCallback(async () => {
+    const report = buildMarkdownReport(data, bounds, gaps)
     try {
-      await navigator.clipboard.writeText(buildMarkdownReport(data, bounds, gaps))
-      setCopyState('copied')
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(report)
+        setCopyState('copied')
+        return
+      }
+      throw new Error('Clipboard API unavailable')
     } catch {
-      setCopyState('failed')
+      const input = reportRef.current
+      if (!input) {
+        setCopyState('failed')
+        return
+      }
+      input.value = report
+      input.select()
+      const copied = document.execCommand('copy')
+      input.value = ''
+      setCopyState(copied ? 'copied' : 'failed')
     }
   }, [bounds, data, gaps])
 
@@ -279,40 +294,40 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
         </div>
 
         <div className="mt-3 space-y-1.5" data-testid="task-timing-legend">
-          {legendCategories.map(category => (
-            <div
-              key={category.kind}
-              className={`flex items-center gap-2 text-xs ${category.observed || category.kind === 'gap' ? '' : 'opacity-60'}`}
-              data-testid="task-timing-legend-item"
-              data-kind={category.kind}
-              title={t(`timing.categories.${category.kind}.description`, {
-                defaultValue: category.kind,
-              })}
-            >
-              <span className={`h-2 w-2 shrink-0 rounded-full ${categoryDot(category.kind)}`} />
-              <span className="w-24 shrink-0 truncate font-medium text-text-primary">
-                {t(`timing.summary.${category.kind}`, { defaultValue: category.kind })}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-text-muted">
-                {category.observed || category.kind === 'gap'
-                  ? t(`timing.categories.${category.kind}.example`, { defaultValue: '' })
-                  : t('timing.categories.no_samples')}
-              </span>
-              <span className="w-16 shrink-0 text-right font-mono tabular-nums text-text-primary">
-                {category.observed || category.kind === 'gap'
-                  ? formatDuration(category.duration_ms)
-                  : '--'}
-              </span>
-              <span className="w-10 shrink-0 text-right font-mono tabular-nums text-text-muted">
-                {category.observed || category.kind === 'gap'
-                  ? `${Math.round(percentValue(category.duration_ms, wallTime))}%`
-                  : '--'}
-              </span>
-              <span className="w-8 shrink-0 text-right font-mono tabular-nums text-text-muted">
-                {category.observed ? `×${category.sample_count}` : '--'}
-              </span>
-            </div>
-          ))}
+          {legendCategories
+            .filter(
+              category =>
+                (category.observed && category.duration_ms > 0) ||
+                (category.kind === 'gap' && category.duration_ms > 0)
+            )
+            .map(category => (
+              <div
+                key={category.kind}
+                className="flex items-center gap-2 text-xs"
+                data-testid="task-timing-legend-item"
+                data-kind={category.kind}
+                title={t(`timing.categories.${category.kind}.description`, {
+                  defaultValue: category.kind,
+                })}
+              >
+                <span className={`h-2 w-2 shrink-0 rounded-full ${categoryDot(category.kind)}`} />
+                <span className="w-24 shrink-0 truncate font-medium text-text-primary">
+                  {t(`timing.summary.${category.kind}`, { defaultValue: category.kind })}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-text-muted">
+                  {t(`timing.categories.${category.kind}.example`, { defaultValue: '' })}
+                </span>
+                <span className="w-16 shrink-0 text-right font-mono tabular-nums text-text-primary">
+                  {formatDuration(category.duration_ms)}
+                </span>
+                <span className="w-10 shrink-0 text-right font-mono tabular-nums text-text-muted">
+                  {Math.round(percentValue(category.duration_ms, wallTime))}%
+                </span>
+                <span className="w-8 shrink-0 text-right font-mono tabular-nums text-text-muted">
+                  {category.kind === 'gap' ? '--' : `×${category.sample_count}`}
+                </span>
+              </div>
+            ))}
         </div>
 
         <p className="mt-2 text-xs text-text-muted" data-testid="task-timing-coverage">
@@ -359,6 +374,7 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
           </div>
         </div>
         <SpanTable data={data} bounds={bounds} />
+        <textarea ref={reportRef} className="sr-only" aria-hidden="true" readOnly tabIndex={-1} />
       </section>
     </div>
   )
@@ -387,9 +403,18 @@ function TimelineTrace({
       <div className="flex gap-2">
         <span className="w-20 shrink-0" />
         <div className="relative min-w-0 flex-1">
-          <div className="flex justify-between text-[10px] leading-4 text-text-muted">
+          <div className="border-b border-border pb-0.5 text-[10px] leading-4 text-text-muted">
             {ticks.map(tick => (
-              <span key={tick} className="tabular-nums">
+              <span
+                key={tick}
+                className={
+                  tick === 0
+                    ? 'float-left tabular-nums'
+                    : tick === 1
+                      ? 'float-right tabular-nums'
+                      : 'float-left ml-1/4 tabular-nums'
+                }
+              >
                 {formatDuration(scale * tick)}
               </span>
             ))}
@@ -409,11 +434,11 @@ function TimelineTrace({
           >
             {t('timing.timeline.coverage')}
           </span>
-          <div className="relative h-5 min-w-0 flex-1 overflow-hidden rounded bg-border/50">
+          <div className="relative h-5 min-w-0 flex-1 overflow-hidden rounded bg-primary/10">
             {gaps.map(gap => (
               <span
                 key={`coverage-gap-${gap.start}-${gap.end}`}
-                className="absolute inset-0 bg-muted"
+                className="absolute inset-0 bg-neutral-400 dark:bg-neutral-500"
                 style={intervalPosition(gap.start, gap.end, bounds)}
                 data-testid="task-timing-interior-gap"
                 title={t('timing.timeline.gap_meta', {
@@ -450,7 +475,7 @@ function TimelineTrace({
               {track.lanes.map((lane, laneIndex) => (
                 <div
                   key={`lane-${track.category}-${laneIndex}`}
-                  className="relative h-5 min-w-0 overflow-hidden rounded bg-muted/70"
+                  className="relative h-5 min-w-0 overflow-hidden rounded bg-surface dark:bg-white/5"
                 >
                   {lane.map(span => {
                     const interval = spanInterval(span, bounds)

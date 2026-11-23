@@ -193,7 +193,7 @@ describe('TaskTimingPanel', () => {
     expect(await screen.findByTestId('task-timing-attribution-bar')).toBeInTheDocument()
     expect(screen.getByTestId('task-timing-wall-time')).toHaveTextContent('17s')
     expect(screen.getByTestId('task-timing-status')).toHaveTextContent('timing.status.COMPLETED')
-    expect(screen.getAllByTestId('task-timing-legend-item')).toHaveLength(7)
+    expect(screen.getAllByTestId('task-timing-legend-item')).toHaveLength(3)
     expect(screen.getAllByTestId('task-timing-attribution-segment')).toHaveLength(3)
     expect(screen.getAllByTestId('task-timing-span-row')).toHaveLength(2)
     expect(screen.getAllByText('Agent execution').length).toBeGreaterThan(0)
@@ -202,7 +202,7 @@ describe('TaskTimingPanel', () => {
     expect(firstDuration).toHaveTextContent('12s')
   })
 
-  it('distinguishes observed zero-time categories from missing samples', async () => {
+  it('hides categories without positive sampled time', async () => {
     mockGetTaskTiming.mockResolvedValue({
       ...timingResponse,
       triage: [
@@ -213,17 +213,9 @@ describe('TaskTimingPanel', () => {
     renderPanel()
 
     await screen.findByTestId('task-timing-legend')
-    const toolLegend = screen
-      .getAllByTestId('task-timing-legend-item')
-      .find(item => item.dataset.kind === 'tool')
-    expect(toolLegend).toHaveTextContent('0ms')
-    const subagentLegend = screen
-      .getAllByTestId('task-timing-legend-item')
-      .find(item => item.dataset.kind === 'subagent')
-    expect(subagentLegend).toHaveTextContent('timing.categories.no_samples')
-    expect(
-      screen.queryByTestId('task-timing-legend-item[data-kind="subagent"]')
-    ).not.toBeInTheDocument()
+    const legendItems = screen.queryAllByTestId('task-timing-legend-item')
+    expect(legendItems.find(item => item.dataset.kind === 'tool')).toBeUndefined()
+    expect(legendItems.find(item => item.dataset.kind === 'subagent')).toBeUndefined()
   })
 
   it('shows loading, empty, and error states without inventing timing', async () => {
