@@ -28,6 +28,7 @@ import {
   spanTooltip,
   statusVariant,
   timelineCategory,
+  unobservedBackground,
   unobservedIntervals,
   useTimelineBounds,
 } from './timeline-utils'
@@ -285,7 +286,7 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
           ))}
           {gapCategory && gapCategory.duration_ms > 0 ? (
             <span
-              className="h-full bg-border"
+              className={`h-full ${unobservedBackground()}`}
               style={{ width: `${percentValue(gapCategory.duration_ms, wallTime)}%` }}
               data-testid="task-timing-attribution-segment"
               data-kind="gap"
@@ -403,18 +404,9 @@ function TimelineTrace({
       <div className="flex gap-2">
         <span className="w-20 shrink-0" />
         <div className="relative min-w-0 flex-1">
-          <div className="border-b border-border pb-0.5 text-[10px] leading-4 text-text-muted">
+          <div className="flex h-4 items-end border-b border-border text-[10px] text-text-muted">
             {ticks.map(tick => (
-              <span
-                key={tick}
-                className={
-                  tick === 0
-                    ? 'float-left tabular-nums'
-                    : tick === 1
-                      ? 'float-right tabular-nums'
-                      : 'float-left ml-1/4 tabular-nums'
-                }
-              >
+              <span key={tick} className="flex-1 tabular-nums">
                 {formatDuration(scale * tick)}
               </span>
             ))}
@@ -422,7 +414,7 @@ function TimelineTrace({
         </div>
       </div>
 
-      <div className="mt-1 space-y-1">
+      <div className="mt-1 space-y-0.5">
         <div
           className="flex items-center gap-2"
           data-testid="task-timing-track"
@@ -434,11 +426,11 @@ function TimelineTrace({
           >
             {t('timing.timeline.coverage')}
           </span>
-          <div className="relative h-5 min-w-0 flex-1 overflow-hidden rounded bg-primary/10">
+          <div className="relative h-4 min-w-0 flex-1 overflow-hidden rounded bg-surface dark:bg-white/5">
             {gaps.map(gap => (
               <span
                 key={`coverage-gap-${gap.start}-${gap.end}`}
-                className="absolute inset-0 bg-neutral-400 dark:bg-neutral-500"
+                className={`absolute inset-0 cursor-help ${unobservedBackground()}`}
                 style={intervalPosition(gap.start, gap.end, bounds)}
                 data-testid="task-timing-interior-gap"
                 title={t('timing.timeline.gap_meta', {
@@ -475,7 +467,7 @@ function TimelineTrace({
               {track.lanes.map((lane, laneIndex) => (
                 <div
                   key={`lane-${track.category}-${laneIndex}`}
-                  className="relative h-5 min-w-0 overflow-hidden rounded bg-surface dark:bg-white/5"
+                  className="relative h-4 min-w-0 overflow-hidden rounded bg-surface dark:bg-white/5"
                 >
                   {lane.map(span => {
                     const interval = spanInterval(span, bounds)
@@ -485,7 +477,7 @@ function TimelineTrace({
                     return (
                       <span
                         key={span.id}
-                        className={`absolute inset-y-1 rounded-sm ${categoryBackground(span.kind)}`}
+                        className={`absolute inset-y-0.5 cursor-help rounded-sm ${categoryBackground(span.kind)}`}
                         style={{
                           ...position,
                           minWidth: duration > 0 ? '2px' : '1px',

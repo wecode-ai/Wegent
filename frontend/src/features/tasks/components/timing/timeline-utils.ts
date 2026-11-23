@@ -72,18 +72,22 @@ export function timelineCategory(kind: string): string {
 export function categoryBackground(kind: string): string {
   switch (timelineCategory(kind)) {
     case 'agent':
-      return 'h-full bg-blue-600 dark:bg-blue-400'
+      return 'h-full bg-blue-500 dark:bg-blue-400'
     case 'subagent':
-      return 'h-full bg-violet-600 dark:bg-violet-400'
+      return 'h-full bg-violet-500 dark:bg-violet-400'
     case 'tool':
-      return 'h-full bg-emerald-600 dark:bg-emerald-400'
+      return 'h-full bg-emerald-500 dark:bg-emerald-400'
     case 'waiting_user':
-      return 'h-full bg-amber-500 dark:bg-amber-400'
+      return 'h-full bg-amber-400 dark:bg-amber-300'
     case 'runtime':
-      return 'h-full bg-cyan-600 dark:bg-cyan-400'
+      return 'h-full bg-cyan-500 dark:bg-cyan-400'
     default:
-      return 'h-full bg-orange-600 dark:bg-orange-400'
+      return 'h-full bg-rose-500 dark:bg-rose-400'
   }
+}
+
+export function unobservedBackground(): string {
+  return 'bg-zinc-300 dark:bg-zinc-600'
 }
 
 export function categoryDot(kind: string): string {
