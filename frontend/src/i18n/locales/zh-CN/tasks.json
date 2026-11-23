@@ -227,6 +227,7 @@
     "title": "耗时分析",
     "subtitle": "任务执行耗时归因",
     "close": "关闭耗时分析",
+    "refresh": "刷新耗时数据",
     "loading": {
       "title": "正在加载耗时数据",
       "description": "耗时仅来自实际观测到的执行 Span。"
@@ -250,12 +251,44 @@
       "agent": "Agent/模型",
       "waiting_user": "等待用户",
       "runtime": "Infra",
-      "gap": "未观测"
+      "gap": "未观测",
+      "no_samples_compact": "{{count}} 类暂无采样点",
+      "coverage": "已观测 {{observed}} · {{percent}}",
+      "hint": "并行任务按并集归因，不会重复累计；未观测表示窗口内没有任何采样点覆盖。"
+    },
+    "categories": {
+      "tool": {
+        "description": "命令、文件与工具调用",
+        "example": "Bash、pnpm、git、MCP 工具"
+      },
+      "subagent": {
+        "description": "子 Agent 的独立执行区间",
+        "example": "并行 worker、reviewer、researcher"
+      },
+      "agent": {
+        "description": "主 Agent 的模型调用与编排",
+        "example": "模型响应、thinking、编排决策"
+      },
+      "waiting_user": {
+        "description": "等待用户确认或补充信息",
+        "example": "等待批准、澄清、人工输入"
+      },
+      "runtime": {
+        "description": "排队、调度与环境准备",
+        "example": "队列等待、调度、环境准备"
+      },
+      "gap": {
+        "description": "任务窗口内尚未被任何采样点覆盖",
+        "example": "缺少采样点的区间，不代表空闲"
+      },
+      "other": {
+        "description": "尚未归类的采样点",
+        "example": "后端新增但前端尚未归类的类型"
+      },
+      "no_samples": "暂无采样点"
     },
     "suspects": {
-      "title": "主要耗时点",
-      "empty": "未发现明显耗时瓶颈。",
-      "meta": "{{category}} · {{status}}"
+      "title": "主要耗时点"
     },
     "suggestions": {
       "inspect_registry": "检查 registry/mirror 或网络",
@@ -267,17 +300,46 @@
       "inspect_infra": "联系 Infra 检查排队或环境准备"
     },
     "timeline": {
-      "title": "时间线详情",
+      "title": "时间线",
+      "inclusive_note": "每条 Span 显示自身 inclusive 耗时；顶部归因为不重复累计的 exclusive 区间。",
       "empty": "暂无 Span",
       "span_meta": "{{kind}} · 轮次 {{turn}} · {{duration}}",
-      "leading_gap": "前段未观测 · {{duration}}",
-      "interior_gap": "未观测 · {{duration}}",
-      "trailing_gap": "后段未观测 · {{duration}}"
+      "open_span_meta": "{{kind}} · 轮次 {{turn}} · 进行中（截至快照时间）",
+      "coverage": "观测覆盖",
+      "gap_meta": "未观测 {{start}} → {{end}} · {{duration}}"
     },
     "status": {
       "completed": "已完成",
       "running": "运行中",
-      "failed": "失败"
+      "failed": "失败",
+      "COMPLETED": "已完成",
+      "RUNNING": "运行中",
+      "FAILED": "失败",
+      "CANCELLED": "已取消",
+      "PENDING": "等待中",
+      "PENDING_CONFIRMATION": "等待确认",
+      "DELETE": "已删除"
+    },
+    "spans": {
+      "title": "耗时明细",
+      "turn": "轮次",
+      "kind": "类型",
+      "label": "名称",
+      "start": "开始",
+      "end": "结束",
+      "duration": "耗时",
+      "running": "进行中",
+      "status": "状态",
+      "interval": "相对区间",
+      "sort_by_duration": "按耗时排序",
+      "sort_by_start": "按开始时间排序",
+      "show_all": "显示全部 {{count}} 项",
+      "show_less": "收起"
+    },
+    "report": {
+      "copy": "复制报告",
+      "copied": "已复制",
+      "copy_failed": "复制失败"
     }
   },
   "preview": {

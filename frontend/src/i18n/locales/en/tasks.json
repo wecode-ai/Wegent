@@ -231,6 +231,7 @@
     "title": "Timing analysis",
     "subtitle": "Task execution time triage",
     "close": "Close timing analysis",
+    "refresh": "Refresh timing data",
     "loading": {
       "title": "Loading timing data",
       "description": "Timing comes only from observed execution spans."
@@ -254,12 +255,44 @@
       "agent": "Agent / model",
       "waiting_user": "Waiting for user",
       "runtime": "Infra",
-      "gap": "Unobserved"
+      "gap": "Unobserved",
+      "no_samples_compact": "{{count}} categories have no samples",
+      "coverage": "Observed {{observed}} · {{percent}}",
+      "hint": "Parallel work is attributed by interval union, not double-counted; unobserved means no span covers that interval."
+    },
+    "categories": {
+      "tool": {
+        "description": "Commands, files, and tool calls",
+        "example": "Bash, pnpm, git, MCP tools"
+      },
+      "subagent": {
+        "description": "Independent subagent execution intervals",
+        "example": "Parallel workers, reviewers, researchers"
+      },
+      "agent": {
+        "description": "Main-agent model calls and orchestration",
+        "example": "Model responses, thinking, orchestration"
+      },
+      "waiting_user": {
+        "description": "Waiting for user confirmation or input",
+        "example": "Approval, clarification, human input"
+      },
+      "runtime": {
+        "description": "Queueing, scheduling, and environment preparation",
+        "example": "Queue wait, scheduling, environment setup"
+      },
+      "gap": {
+        "description": "Task-window time not covered by any sample",
+        "example": "An interval without samples; not necessarily idle"
+      },
+      "other": {
+        "description": "Samples not yet categorized",
+        "example": "Backend types not yet mapped in this client"
+      },
+      "no_samples": "No samples yet"
     },
     "suspects": {
-      "title": "Top suspects",
-      "empty": "No dominant timing suspects were found.",
-      "meta": "{{category}} · {{status}}"
+      "title": "Top suspects"
     },
     "suggestions": {
       "inspect_registry": "Check registry/mirror or network",
@@ -271,17 +304,46 @@
       "inspect_infra": "Contact Infra about queueing or environment preparation"
     },
     "timeline": {
-      "title": "Timeline details",
+      "title": "Timeline",
+      "inclusive_note": "Each span shows its inclusive duration; the overview attributes exclusive intervals without double-counting.",
       "empty": "No spans",
       "span_meta": "{{kind}} · Turn {{turn}} · {{duration}}",
-      "leading_gap": "Leading unobserved · {{duration}}",
-      "interior_gap": "Unobserved · {{duration}}",
-      "trailing_gap": "Trailing unobserved · {{duration}}"
+      "open_span_meta": "{{kind}} · Turn {{turn}} · running as of the snapshot",
+      "coverage": "Coverage",
+      "gap_meta": "Unobserved {{start}} → {{end}} · {{duration}}"
     },
     "status": {
       "completed": "Completed",
       "running": "Running",
-      "failed": "Failed"
+      "failed": "Failed",
+      "COMPLETED": "Completed",
+      "RUNNING": "Running",
+      "FAILED": "Failed",
+      "CANCELLED": "Cancelled",
+      "PENDING": "Pending",
+      "PENDING_CONFIRMATION": "Pending confirmation",
+      "DELETE": "Deleted"
+    },
+    "spans": {
+      "title": "Spans",
+      "turn": "Turn",
+      "kind": "Type",
+      "label": "Name",
+      "start": "Start",
+      "end": "End",
+      "duration": "Duration",
+      "running": "Running",
+      "status": "Status",
+      "interval": "Relative interval",
+      "sort_by_duration": "Sort by duration",
+      "sort_by_start": "Sort by start time",
+      "show_all": "Show all {{count}}",
+      "show_less": "Show less"
+    },
+    "report": {
+      "copy": "Copy report",
+      "copied": "Copied",
+      "copy_failed": "Copy failed"
     }
   },
   "preview": {
