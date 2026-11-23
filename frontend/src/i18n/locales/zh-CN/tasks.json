@@ -244,7 +244,7 @@
       "load_failed": "耗时数据加载失败。"
     },
     "summary": {
-      "title": "耗时归因",
+      "title": "时间构成",
       "wall_time": "会话 {{duration}}",
       "tool": "命令/工具",
       "subagent": "子 Agent",
@@ -301,7 +301,7 @@
       "inspect_infra": "联系 Infra 检查排队或环境准备"
     },
     "timeline": {
-      "title": "时间线",
+      "title": "执行时间线",
       "inclusive_note": "每条 Span 显示自身 inclusive 耗时；顶部归因为不重复累计的 exclusive 区间。",
       "empty": "暂无 Span",
       "span_meta": "{{kind}} · 轮次 {{turn}} · {{duration}}",
@@ -322,7 +322,7 @@
       "DELETE": "已删除"
     },
     "spans": {
-      "title": "耗时明细",
+      "title": "Span 明细",
       "turn": "轮次",
       "kind": "类型",
       "label": "名称",

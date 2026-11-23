@@ -248,7 +248,7 @@
       "load_failed": "Timing data could not be loaded."
     },
     "summary": {
-      "title": "Triage",
+      "title": "Time breakdown",
       "wall_time": "Session {{duration}}",
       "tool": "Command / tool",
       "subagent": "Subagent",
@@ -305,7 +305,7 @@
       "inspect_infra": "Contact Infra about queueing or environment preparation"
     },
     "timeline": {
-      "title": "Timeline",
+      "title": "Execution timeline",
       "inclusive_note": "Each span shows its inclusive duration; the overview attributes exclusive intervals without double-counting.",
       "empty": "No spans",
       "span_meta": "{{kind}} · Turn {{turn}} · {{duration}}",
@@ -326,7 +326,7 @@
       "DELETE": "Deleted"
     },
     "spans": {
-      "title": "Spans",
+      "title": "Span details",
       "turn": "Turn",
       "kind": "Type",
       "label": "Name",

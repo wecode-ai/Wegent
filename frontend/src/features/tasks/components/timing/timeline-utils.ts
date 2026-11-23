@@ -91,6 +91,9 @@ export function unobservedBackground(): string {
 }
 
 export function categoryDot(kind: string): string {
+  if (kind === 'gap') {
+    return unobservedBackground()
+  }
   return categoryBackground(kind).replace('h-full ', '')
 }
 

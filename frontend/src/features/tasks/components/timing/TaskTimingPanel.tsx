@@ -241,7 +241,7 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
   }, [copyState])
 
   return (
-    <div className="space-y-5">
+    <div className="divide-y divide-border">
       <section aria-labelledby="task-timing-summary-title" data-testid="task-timing-summary">
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
           <div className="min-w-0">
@@ -343,10 +343,13 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
       </section>
 
       <section aria-labelledby="task-timing-timeline-title" data-testid="task-timing-timeline">
-        <h3 id="task-timing-timeline-title" className="text-sm font-semibold">
+        <h3
+          id="task-timing-timeline-title"
+          className="pt-4 text-sm font-semibold text-text-secondary"
+        >
           {t('timing.timeline.title')}
         </h3>
-        <p className="mb-1 text-[11px] leading-4 text-text-muted">
+        <p className="mb-1 mt-1 text-[11px] leading-4 text-text-muted">
           {t('timing.timeline.inclusive_note')}
         </p>
         <TimelineTrace data={data} bounds={bounds} gaps={gaps} />
@@ -354,7 +357,10 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
 
       <section aria-labelledby="task-timing-spans-title" data-testid="task-timing-spans">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 id="task-timing-spans-title" className="text-sm font-semibold">
+          <h3
+            id="task-timing-spans-title"
+            className="pt-4 text-sm font-semibold text-text-secondary"
+          >
             {t('timing.spans.title')}
           </h3>
           <div className="flex items-center gap-2">
