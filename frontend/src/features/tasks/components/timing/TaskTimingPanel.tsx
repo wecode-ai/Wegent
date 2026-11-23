@@ -336,58 +336,6 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
         <TimelineTrace data={data} bounds={bounds} gaps={gaps} />
       </section>
 
-      {data.top_suspects.length > 0 ? (
-        <section aria-labelledby="task-timing-suspects-title" data-testid="task-timing-suspects">
-          <h3 id="task-timing-suspects-title" className="text-sm font-semibold">
-            {t('timing.suspects.title')}
-          </h3>
-          <div className="mt-2 overflow-x-auto" data-testid="task-timing-suspect-table">
-            <table className="w-full min-w-[480px] border-collapse text-xs">
-              <thead>
-                <tr className="text-left text-text-muted">
-                  <th className="border-b border-border px-2 py-1.5 font-medium">
-                    {t('timing.spans.kind')}
-                  </th>
-                  <th className="border-b border-border px-2 py-1.5 font-medium">
-                    {t('timing.spans.label')}
-                  </th>
-                  <th className="border-b border-border px-2 py-1.5 text-right font-medium">
-                    {t('timing.spans.duration')}
-                  </th>
-                  <th className="border-b border-border px-2 py-1.5 font-medium">
-                    {t('timing.suspects.next_action')}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.top_suspects.slice(0, 5).map(suspect => (
-                  <tr key={suspect.span_id} data-testid="task-timing-suspect">
-                    <td className="border-b border-border px-2 py-1.5">
-                      <Badge variant="info" size="sm">
-                        {t(`timing.summary.${suspect.category}`, {
-                          defaultValue: suspect.category,
-                        })}
-                      </Badge>
-                    </td>
-                    <td className="max-w-[180px] truncate border-b border-border px-2 py-1.5">
-                      {suspect.label}
-                    </td>
-                    <td className="border-b border-border px-2 py-1.5 text-right tabular-nums">
-                      {formatDuration(suspect.duration_ms)}
-                    </td>
-                    <td className="max-w-[220px] truncate border-b border-border px-2 py-1.5 text-text-muted">
-                      {t(`timing.suggestions.${suspect.suggestion}`, {
-                        defaultValue: suspect.suggestion,
-                      })}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
-
       <section aria-labelledby="task-timing-spans-title" data-testid="task-timing-spans">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 id="task-timing-spans-title" className="text-sm font-semibold">

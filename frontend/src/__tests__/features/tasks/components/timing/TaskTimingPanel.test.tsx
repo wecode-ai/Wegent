@@ -47,6 +47,7 @@ const timingResponse: TaskTimingResponse = {
       span_id: 'agent-1',
       label: 'Agent execution',
       category: 'agent',
+      turn_id: '11',
       duration_ms: 12_000,
       status: 'completed',
       suggestion: 'inspect_model',
@@ -55,6 +56,7 @@ const timingResponse: TaskTimingResponse = {
       span_id: 'tool-1',
       label: 'pnpm test',
       category: 'tool',
+      turn_id: '11',
       duration_ms: 4_000,
       status: 'completed',
       suggestion: 'inspect_registry',
@@ -354,6 +356,7 @@ describe('TaskTimingPanel', () => {
     expect(report).toContain('# Wegent Timing Report')
     expect(report).toContain('- Status: COMPLETED')
     expect(report).toContain('| agent | 8s | 47.1% | 1 | yes |')
+    expect(report).not.toContain('## Top spans')
     expect(report).toContain('| 11 | agent | Agent execution | 2s → 14s |')
     expect(report).toContain('| agent-1 | executor-manager | executor |')
   })
@@ -368,7 +371,7 @@ describe('TaskTimingPanel', () => {
     )
     expect(screen.getByTestId('task-timing-attribution-bar')).toHaveClass('bg-muted')
     expect(screen.getByTestId('task-timing-span-table')).toHaveClass('overflow-x-auto')
-    expect(screen.getAllByTestId('task-timing-suspect')).toHaveLength(2)
+    expect(screen.queryByTestId('task-timing-suspect-table')).not.toBeInTheDocument()
     expect(container.querySelector('.bg-muted')).toBeInTheDocument()
   })
 })

@@ -189,23 +189,6 @@ export function buildMarkdownReport(
     }
   }
 
-  if (data.top_suspects.length > 0) {
-    lines.push(
-      '',
-      '## Top spans',
-      '',
-      '| Category | Label | Duration | Status | Suggestion |',
-      '| --- | --- | ---: | --- | --- |'
-    )
-    for (const suspect of data.top_suspects) {
-      lines.push(
-        `| ${suspect.category} | ${escapeMarkdownTableCell(suspect.label)} | ${formatDuration(
-          suspect.duration_ms
-        )} | ${suspect.status} | ${suspect.suggestion} |`
-      )
-    }
-  }
-
   lines.push(
     '',
     '## Spans',
