@@ -225,16 +225,16 @@
   "timing": {
     "action": "耗时分析",
     "title": "耗时分析",
-    "subtitle": "任务执行耗时归因",
+    "subtitle": "定位任务时间花在模型、命令还是基础设施",
     "close": "关闭耗时分析",
     "refresh": "刷新耗时数据",
     "loading": {
       "title": "正在加载耗时数据",
-      "description": "耗时仅来自实际观测到的执行 Span。"
+      "description": "正在从执行 Span 汇总时间数据。"
     },
     "empty": {
       "title": "暂无耗时数据",
-      "description": "该任务还没有观测到的耗时 Span。"
+      "description": "当前任务还没有可分析的执行记录。"
     },
     "error": {
       "title": "耗时数据加载失败",
@@ -254,7 +254,7 @@
       "gap": "未观测",
       "no_samples_compact": "{{count}} 类暂无采样点",
       "coverage": "已观测 {{observed}} · {{percent}}",
-      "hint": "并行任务按并集归因，不会重复累计；未观测表示窗口内没有任何采样点覆盖。"
+      "hint": "占比按并行区间去重计算；未观测表示该区间没有任何执行记录。"
     },
     "categories": {
       "tool": {
@@ -278,8 +278,8 @@
         "example": "队列等待、调度、环境准备"
       },
       "gap": {
-        "description": "任务窗口内尚未被任何采样点覆盖",
-        "example": "缺少采样点的区间，不代表空闲"
+        "description": "窗口内没有任何执行记录覆盖的区间",
+        "example": "需要结合任务日志判断，不代表空闲"
       },
       "other": {
         "description": "尚未归类的采样点",
@@ -302,12 +302,12 @@
     },
     "timeline": {
       "title": "执行时间线",
-      "inclusive_note": "每条 Span 显示自身 inclusive 耗时；顶部归因为不重复累计的 exclusive 区间。",
+      "inclusive_note": "条带显示单个 Span 的总耗时；顶部占比为去重后的分类耗时，两者允许不相等。",
       "empty": "暂无 Span",
       "span_meta": "{{kind}} · 轮次 {{turn}} · {{duration}}",
       "open_span_meta": "{{kind}} · 轮次 {{turn}} · 进行中（截至快照时间）",
       "coverage": "观测覆盖",
-      "gap_meta": "未观测 {{start}} → {{end}} · {{duration}}"
+      "gap_meta": "未观测 {{start}} → {{end}} · {{duration}} · 查看任务日志定位该区间"
     },
     "status": {
       "completed": "已完成",

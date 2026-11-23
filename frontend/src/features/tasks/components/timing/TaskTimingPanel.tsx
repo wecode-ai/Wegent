@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, BarChart3, Clock, Loader2, RotateCcw, Timer, X } from 'lucide-react'
+import { AlertTriangle, BarChart3, Loader2, RotateCcw, Timer, X } from 'lucide-react'
 import { taskApis, type TaskTimingResponse } from '@/apis/tasks'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -113,7 +113,7 @@ export function TaskTimingPanel({ panelProps, onClose }: TaskTimingPanelProps) {
         <div className="flex min-w-0 items-center gap-2">
           <Timer className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold">{t('timing.title')}</h2>
+            <h2 className="truncate text-base font-semibold">{t('timing.title')}</h2>
             <p className="truncate text-xs text-text-muted">{t('timing.subtitle')}</p>
           </div>
         </div>
@@ -241,15 +241,14 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
   }, [copyState])
 
   return (
-    <div className="divide-y divide-border">
+    <div className="space-y-6">
       <section aria-labelledby="task-timing-summary-title" data-testid="task-timing-summary">
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
           <div className="min-w-0">
             <h3
               id="task-timing-summary-title"
-              className="flex items-center gap-2 text-sm font-semibold"
+              className="text-xs font-medium uppercase tracking-wide text-text-muted"
             >
-              <Clock className="h-4 w-4 text-text-muted" aria-hidden="true" />
               {t('timing.summary.title')}
             </h3>
             <p className="mt-1 text-xs text-text-muted" data-testid="task-timing-window">
@@ -343,45 +342,49 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
       </section>
 
       <section aria-labelledby="task-timing-timeline-title" data-testid="task-timing-timeline">
-        <h3
-          id="task-timing-timeline-title"
-          className="pt-4 text-sm font-semibold text-text-secondary"
-        >
-          {t('timing.timeline.title')}
-        </h3>
-        <p className="mb-1 mt-1 text-[11px] leading-4 text-text-muted">
-          {t('timing.timeline.inclusive_note')}
-        </p>
-        <TimelineTrace data={data} bounds={bounds} gaps={gaps} />
+        <div className="border-t border-border pt-4">
+          <h3
+            id="task-timing-timeline-title"
+            className="text-xs font-medium uppercase tracking-wide text-text-muted"
+          >
+            {t('timing.timeline.title')}
+          </h3>
+          <p className="mb-1 mt-1 text-[11px] leading-4 text-text-muted">
+            {t('timing.timeline.inclusive_note')}
+          </p>
+          <TimelineTrace data={data} bounds={bounds} gaps={gaps} />
+        </div>
       </section>
 
       <section aria-labelledby="task-timing-spans-title" data-testid="task-timing-spans">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3
-            id="task-timing-spans-title"
-            className="pt-4 text-sm font-semibold text-text-secondary"
-          >
-            {t('timing.spans.title')}
-          </h3>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11"
-              onClick={() => void copyReport()}
-              data-testid="task-timing-copy-report"
+        <div className="border-t border-border pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3
+              id="task-timing-spans-title"
+              className="text-xs font-medium uppercase tracking-wide text-text-muted"
             >
-              {copyState === 'copied'
-                ? t('timing.report.copied')
-                : copyState === 'failed'
-                  ? t('timing.report.copy_failed')
-                  : t('timing.report.copy')}
-            </Button>
+              {t('timing.spans.title')}
+            </h3>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                onClick={() => void copyReport()}
+                data-testid="task-timing-copy-report"
+              >
+                {copyState === 'copied'
+                  ? t('timing.report.copied')
+                  : copyState === 'failed'
+                    ? t('timing.report.copy_failed')
+                    : t('timing.report.copy')}
+              </Button>
+            </div>
           </div>
+          <SpanTable data={data} bounds={bounds} />
+          <textarea ref={reportRef} className="sr-only" aria-hidden="true" readOnly tabIndex={-1} />
         </div>
-        <SpanTable data={data} bounds={bounds} />
-        <textarea ref={reportRef} className="sr-only" aria-hidden="true" readOnly tabIndex={-1} />
       </section>
     </div>
   )

@@ -229,16 +229,16 @@
   "timing": {
     "action": "Timing analysis",
     "title": "Timing analysis",
-    "subtitle": "Task execution time triage",
+    "subtitle": "Find whether time went to models, commands, or infrastructure",
     "close": "Close timing analysis",
     "refresh": "Refresh timing data",
     "loading": {
       "title": "Loading timing data",
-      "description": "Timing comes only from observed execution spans."
+      "description": "Summarizing observed execution spans."
     },
     "empty": {
       "title": "No timing data",
-      "description": "This task has no observed timing spans yet."
+      "description": "This task has no execution records to analyze yet."
     },
     "error": {
       "title": "Failed to load timing",
@@ -258,7 +258,7 @@
       "gap": "Unobserved",
       "no_samples_compact": "{{count}} categories have no samples",
       "coverage": "Observed {{observed}} · {{percent}}",
-      "hint": "Parallel work is attributed by interval union, not double-counted; unobserved means no span covers that interval."
+      "hint": "Shares deduplicate parallel intervals; unobserved means no execution record covers that interval."
     },
     "categories": {
       "tool": {
@@ -282,8 +282,8 @@
         "example": "Queue wait, scheduling, environment setup"
       },
       "gap": {
-        "description": "Task-window time not covered by any sample",
-        "example": "An interval without samples; not necessarily idle"
+        "description": "An interval not covered by any execution record",
+        "example": "Check task logs; it does not imply idle time"
       },
       "other": {
         "description": "Samples not yet categorized",
@@ -306,12 +306,12 @@
     },
     "timeline": {
       "title": "Execution timeline",
-      "inclusive_note": "Each span shows its inclusive duration; the overview attributes exclusive intervals without double-counting.",
+      "inclusive_note": "Bars show each span's total duration; overview shares deduplicate overlaps, so the two values can differ.",
       "empty": "No spans",
       "span_meta": "{{kind}} · Turn {{turn}} · {{duration}}",
       "open_span_meta": "{{kind}} · Turn {{turn}} · running as of the snapshot",
       "coverage": "Coverage",
-      "gap_meta": "Unobserved {{start}} → {{end}} · {{duration}}"
+      "gap_meta": "Unobserved {{start}} → {{end}} · {{duration}} · check task logs for this interval"
     },
     "status": {
       "completed": "Completed",
