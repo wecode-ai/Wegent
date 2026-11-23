@@ -256,8 +256,8 @@
       "runtime": "Infra",
       "gap": "Unsampled",
       "no_samples_compact": "{{count}} categories have no samples",
-      "coverage": "Sampled {{observed}} · {{percent}}",
-      "hint": "Parallel work is merged on the real timeline and not double-counted; unsampled only means no sample covers it, not that the task was idle."
+      "coverage": "Sample coverage {{observed}} · {{percent}}",
+      "hint": "Parallel execution is counted once; unsampled means sampling coverage is not yet available, not idle time."
     },
     "categories": {
       "tool": {

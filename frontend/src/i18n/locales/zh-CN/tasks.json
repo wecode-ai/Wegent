@@ -252,8 +252,8 @@
       "runtime": "Infra",
       "gap": "未采样",
       "no_samples_compact": "{{count}} 类暂无采样点",
-      "coverage": "已采样 {{observed}} · {{percent}}",
-      "hint": "并行任务按真实时间轴合并计时，不重复相加；未采样仅表示暂无采样点，不代表任务空闲。"
+      "coverage": "采样覆盖 {{observed}} · {{percent}}",
+      "hint": "并行执行只计一次；未采样表示采样能力尚未覆盖，不代表空闲。"
     },
     "categories": {
       "tool": {
