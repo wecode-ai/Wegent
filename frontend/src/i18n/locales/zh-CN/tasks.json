@@ -229,7 +229,7 @@
     "refresh": "刷新耗时数据",
     "loading": {
       "title": "正在加载耗时数据",
-      "description": "正在从执行 Span 汇总时间数据。"
+      "description": "正在从执行区间汇总时间数据。"
     },
     "empty": {
       "title": "暂无耗时数据",

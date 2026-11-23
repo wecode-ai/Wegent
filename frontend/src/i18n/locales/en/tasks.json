@@ -233,7 +233,7 @@
     "refresh": "Refresh timing data",
     "loading": {
       "title": "Loading timing data",
-      "description": "Summarizing observed execution spans."
+      "description": "Summarizing observed execution intervals."
     },
     "empty": {
       "title": "No timing data",
