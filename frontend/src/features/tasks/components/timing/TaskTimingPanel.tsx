@@ -27,6 +27,7 @@ import {
   spanInterval,
   spanTooltip,
   statusVariant,
+  timelineBounds,
   timelineCategory,
   unobservedBackground,
   unobservedIntervals,
@@ -104,6 +105,41 @@ export function TaskTimingPanel({ panelProps, onClose }: TaskTimingPanelProps) {
     void loadTiming(panelProps.taskId)
   }, [loadTiming, panelProps.taskId])
 
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const reportRef = useRef<HTMLTextAreaElement | null>(null)
+  const copyReport = useCallback(async () => {
+    const data = state.status === 'success' ? state.data : null
+    if (!data) return
+    const bounds = timelineBounds(data)
+    const gaps = unobservedIntervals(data, bounds)
+    const report = buildMarkdownReport(data, bounds, gaps)
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(report)
+        setCopyState('copied')
+        return
+      }
+      throw new Error('Clipboard API unavailable')
+    } catch {
+      const input = reportRef.current
+      if (!input) {
+        setCopyState('failed')
+        return
+      }
+      input.value = report
+      input.select()
+      const copied = document.execCommand('copy')
+      input.value = ''
+      setCopyState(copied ? 'copied' : 'failed')
+    }
+  }, [state])
+
+  useEffect(() => {
+    if (copyState === 'idle') return
+    const timer = window.setTimeout(() => setCopyState('idle'), 2000)
+    return () => window.clearTimeout(timer)
+  }, [copyState])
+
   return (
     <section
       className="flex h-full min-h-0 flex-col bg-base text-text-primary"
@@ -118,6 +154,21 @@ export function TaskTimingPanel({ panelProps, onClose }: TaskTimingPanelProps) {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 px-2 text-xs"
+            onClick={() => void copyReport()}
+            disabled={state.status !== 'success'}
+            data-testid="task-timing-copy-report"
+          >
+            {copyState === 'copied'
+              ? t('timing.report.copied')
+              : copyState === 'failed'
+                ? t('timing.report.copy_failed')
+                : t('timing.report.copy')}
+          </Button>
           <Button
             type="button"
             variant="ghost"
@@ -189,6 +240,7 @@ export function TaskTimingPanel({ panelProps, onClose }: TaskTimingPanelProps) {
 
         {state.status === 'success' ? <TimingContent data={state.data} /> : null}
       </div>
+      <textarea ref={reportRef} className="sr-only" aria-hidden="true" readOnly tabIndex={-1} />
     </section>
   )
 }
@@ -209,45 +261,18 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
   )
   const gapCategory = legendCategories.find(category => category.kind === 'gap')
 
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const reportRef = useRef<HTMLTextAreaElement | null>(null)
-  const copyReport = useCallback(async () => {
-    const report = buildMarkdownReport(data, bounds, gaps)
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(report)
-        setCopyState('copied')
-        return
-      }
-      throw new Error('Clipboard API unavailable')
-    } catch {
-      const input = reportRef.current
-      if (!input) {
-        setCopyState('failed')
-        return
-      }
-      input.value = report
-      input.select()
-      const copied = document.execCommand('copy')
-      input.value = ''
-      setCopyState(copied ? 'copied' : 'failed')
-    }
-  }, [bounds, data, gaps])
-
-  useEffect(() => {
-    if (copyState === 'idle') return
-    const timer = window.setTimeout(() => setCopyState('idle'), 2000)
-    return () => window.clearTimeout(timer)
-  }, [copyState])
-
   return (
     <div className="space-y-6">
-      <section aria-labelledby="task-timing-summary-title" data-testid="task-timing-summary">
+      <section
+        className="rounded-lg border border-border bg-surface p-3"
+        aria-labelledby="task-timing-summary-title"
+        data-testid="task-timing-summary"
+      >
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
           <div className="min-w-0">
             <h3
               id="task-timing-summary-title"
-              className="text-xs font-medium uppercase tracking-wide text-text-muted"
+              className="border-l-2 border-primary pl-2 text-xs font-semibold uppercase tracking-wide text-text-primary"
             >
               {t('timing.summary.title')}
             </h3>
@@ -342,10 +367,10 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
       </section>
 
       <section aria-labelledby="task-timing-timeline-title" data-testid="task-timing-timeline">
-        <div className="border-t border-border pt-4">
+        <div className="rounded-lg border border-border bg-surface p-3">
           <h3
             id="task-timing-timeline-title"
-            className="text-xs font-medium uppercase tracking-wide text-text-muted"
+            className="border-l-2 border-primary pl-2 text-xs font-semibold uppercase tracking-wide text-text-primary"
           >
             {t('timing.timeline.title')}
           </h3>
@@ -357,33 +382,16 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
       </section>
 
       <section aria-labelledby="task-timing-spans-title" data-testid="task-timing-spans">
-        <div className="border-t border-border pt-4">
+        <div className="rounded-lg border border-border bg-surface p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3
               id="task-timing-spans-title"
-              className="text-xs font-medium uppercase tracking-wide text-text-muted"
+              className="border-l-2 border-primary pl-2 text-xs font-semibold uppercase tracking-wide text-text-primary"
             >
               {t('timing.spans.title')}
             </h3>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="min-h-11"
-                onClick={() => void copyReport()}
-                data-testid="task-timing-copy-report"
-              >
-                {copyState === 'copied'
-                  ? t('timing.report.copied')
-                  : copyState === 'failed'
-                    ? t('timing.report.copy_failed')
-                    : t('timing.report.copy')}
-              </Button>
-            </div>
           </div>
           <SpanTable data={data} bounds={bounds} />
-          <textarea ref={reportRef} className="sr-only" aria-hidden="true" readOnly tabIndex={-1} />
         </div>
       </section>
     </div>

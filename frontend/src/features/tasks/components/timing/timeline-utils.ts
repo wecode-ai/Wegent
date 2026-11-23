@@ -235,33 +235,37 @@ export function categoryTotal(categories: TimingCategory[]): number {
 
 export function useTimelineBounds(data: TaskTimingResponse): TimelineBounds {
   return useMemo(() => {
-    const sessionStart = validTimestamp(data.session_start_at_ms)
-    const sessionEnd = validTimestamp(data.session_end_at_ms)
-    let observedStart = Number.POSITIVE_INFINITY
-    let observedEnd = Number.NEGATIVE_INFINITY
-
-    for (const span of data.spans) {
-      if (span.start_at_ms === null || span.start_at_ms === undefined) continue
-      const spanEnd =
-        span.end_at_ms ??
-        (span.duration_ms === null || span.duration_ms === undefined
-          ? span.start_at_ms
-          : span.start_at_ms + span.duration_ms)
-      observedStart = Math.min(observedStart, span.start_at_ms)
-      observedEnd = Math.max(observedEnd, spanEnd)
-    }
-
-    const hasObservedSpans = Number.isFinite(observedStart) && Number.isFinite(observedEnd)
-    const fallbackStart = hasObservedSpans ? observedStart : undefined
-    const fallbackEnd = hasObservedSpans ? observedEnd : undefined
-    const start = sessionStart ?? fallbackStart
-    const end = sessionEnd ?? fallbackEnd
-
-    if (start === undefined || end === undefined || end < start) {
-      return { start, end: start }
-    }
-    return { start, end }
+    return timelineBounds(data)
   }, [data])
+}
+
+export function timelineBounds(data: TaskTimingResponse): TimelineBounds {
+  const sessionStart = validTimestamp(data.session_start_at_ms)
+  const sessionEnd = validTimestamp(data.session_end_at_ms)
+  let observedStart = Number.POSITIVE_INFINITY
+  let observedEnd = Number.NEGATIVE_INFINITY
+
+  for (const span of data.spans) {
+    if (span.start_at_ms === null || span.start_at_ms === undefined) continue
+    const spanEnd =
+      span.end_at_ms ??
+      (span.duration_ms === null || span.duration_ms === undefined
+        ? span.start_at_ms
+        : span.start_at_ms + span.duration_ms)
+    observedStart = Math.min(observedStart, span.start_at_ms)
+    observedEnd = Math.max(observedEnd, spanEnd)
+  }
+
+  const hasObservedSpans = Number.isFinite(observedStart) && Number.isFinite(observedEnd)
+  const fallbackStart = hasObservedSpans ? observedStart : undefined
+  const fallbackEnd = hasObservedSpans ? observedEnd : undefined
+  const start = sessionStart ?? fallbackStart
+  const end = sessionEnd ?? fallbackEnd
+
+  if (start === undefined || end === undefined || end < start) {
+    return { start, end: start }
+  }
+  return { start, end }
 }
 
 export function unobservedIntervals(
