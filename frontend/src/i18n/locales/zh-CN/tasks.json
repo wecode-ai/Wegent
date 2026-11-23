@@ -225,7 +225,6 @@
   "timing": {
     "action": "耗时分析",
     "title": "耗时分析",
-    "subtitle": "定位任务时间花在模型、命令还是基础设施",
     "close": "关闭耗时分析",
     "refresh": "刷新耗时数据",
     "loading": {
@@ -251,10 +250,10 @@
       "agent": "Agent/模型",
       "waiting_user": "等待用户",
       "runtime": "Infra",
-      "gap": "未观测",
+      "gap": "未采样",
       "no_samples_compact": "{{count}} 类暂无采样点",
-      "coverage": "已观测 {{observed}} · {{percent}}",
-      "hint": "占比按并行区间去重计算；未观测表示该区间没有任何执行记录。"
+      "coverage": "已采样 {{observed}} · {{percent}}",
+      "hint": "并行任务按真实时间轴合并计时，不重复相加；未采样仅表示暂无采样点，不代表任务空闲。"
     },
     "categories": {
       "tool": {
@@ -278,7 +277,7 @@
         "example": "队列等待、调度、环境准备"
       },
       "gap": {
-        "description": "窗口内没有任何执行记录覆盖的区间",
+        "description": "窗口内暂无采样点覆盖的区间",
         "example": "需要结合任务日志判断，不代表空闲"
       },
       "other": {
@@ -302,12 +301,12 @@
     },
     "timeline": {
       "title": "执行时间线",
-      "inclusive_note": "条带显示单个 Span 的总耗时；顶部占比为去重后的分类耗时，两者允许不相等。",
-      "empty": "暂无 Span",
+      "inclusive_note": "每个条带表示一次执行区间的起止耗时；Agent 条带可能包含工具或子 Agent 的重叠时间，因此与上方分类占比不一定相等。",
+      "empty": "暂无执行区间",
       "span_meta": "{{kind}} · 轮次 {{turn}} · {{duration}}",
       "open_span_meta": "{{kind}} · 轮次 {{turn}} · 进行中（截至快照时间）",
-      "coverage": "观测覆盖",
-      "gap_meta": "未观测 {{start}} → {{end}} · {{duration}} · 查看任务日志定位该区间"
+      "coverage": "采样覆盖",
+      "gap_meta": "未采样 {{start}} → {{end}} · {{duration}} · 请结合任务日志判断原因"
     },
     "status": {
       "completed": "已完成",
@@ -322,7 +321,7 @@
       "DELETE": "已删除"
     },
     "spans": {
-      "title": "Span 明细",
+      "title": "执行区间明细",
       "turn": "轮次",
       "kind": "类型",
       "label": "名称",
@@ -338,7 +337,7 @@
       "show_less": "收起"
     },
     "report": {
-      "copy": "复制报告",
+      "copy": "复制诊断报告",
       "copied": "已复制",
       "copy_failed": "复制失败"
     }

@@ -154,19 +154,19 @@ export function buildMarkdownReport(
   const wallTime = data.wall_time_ms ?? categoryTotal(data.triage)
   const observedMs = data.observed_ms ?? Math.max(wallTime - (data.unobserved_ms ?? 0), 0)
   const lines = [
-    '# Wegent Timing Report',
+    '# Wegent Timing Diagnostic Report',
     '',
     `- Task ID: ${data.task_id}`,
     `- Status: ${data.task_status}`,
     `- Wall time: ${formatDuration(wallTime)}`,
-    `- Observed: ${formatDuration(observedMs)} (${percentValue(observedMs, wallTime).toFixed(1)}%)`,
+    `- Sampled: ${formatDuration(observedMs)} (${percentValue(observedMs, wallTime).toFixed(1)}%)`,
     `- Window: ${formatIsoTimestamp(data.session_start_at_ms)} → ${formatIsoTimestamp(
       data.session_end_at_ms
     )}`,
     '',
     '## Attribution',
     '',
-    '| Category | Duration | Share | Samples | Observed |',
+    '| Category | Duration | Share | Samples | Sampled |',
     '| --- | ---: | ---: | ---: | --- |',
   ]
 
@@ -182,7 +182,7 @@ export function buildMarkdownReport(
   if (gaps.length > 0) {
     lines.push(
       '',
-      '## Unobserved intervals',
+      '## Unsampled intervals',
       '',
       '| Start | End | Duration |',
       '| --- | --- | ---: |'
@@ -198,7 +198,7 @@ export function buildMarkdownReport(
 
   lines.push(
     '',
-    '## Spans',
+    '## Execution intervals',
     '',
     '| Turn | Kind | Label | Relative | Start | End | Duration | Status | Span ID | Clock | Source |',
     '| ---: | --- | --- | --- | --- | --- | ---: | --- | --- | --- | --- |'

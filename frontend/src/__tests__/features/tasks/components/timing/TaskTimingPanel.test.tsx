@@ -345,7 +345,7 @@ describe('TaskTimingPanel', () => {
 
     expect(writeText).toHaveBeenCalledTimes(1)
     const report = writeText.mock.calls[0][0] as string
-    expect(report).toContain('# Wegent Timing Report')
+    expect(report).toContain('# Wegent Timing Diagnostic Report')
     expect(report).toContain('- Status: COMPLETED')
     expect(report).toContain('| agent | 8s | 47.1% | 1 | yes |')
     expect(report).not.toContain('## Top spans')

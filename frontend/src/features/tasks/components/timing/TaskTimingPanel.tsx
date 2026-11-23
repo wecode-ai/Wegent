@@ -150,7 +150,6 @@ export function TaskTimingPanel({ panelProps, onClose }: TaskTimingPanelProps) {
           <Timer className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
           <div className="min-w-0">
             <h2 className="truncate text-base font-semibold">{t('timing.title')}</h2>
-            <p className="truncate text-xs text-text-muted">{t('timing.subtitle')}</p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
