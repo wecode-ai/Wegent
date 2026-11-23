@@ -14,6 +14,47 @@
 //! in the recorded header/API-key placeholders) and render as `""`.
 use serde_json::{Map, Value};
 
+use base64::Engine;
+
+/// `shared.utils.crypto`'s `GIT_TOKEN_AES_KEY` default.
+const DEFAULT_GIT_TOKEN_AES_KEY: &str = "12345678901234567890123456789012";
+
+/// Decrypt a stored Model API key before it is passed to an execution runtime.
+///
+/// This mirrors `_extract_model_config`: the Python source decrypts the stored
+/// value unless it is a `${...}` placeholder or the UI mask. Other failures
+/// fall back to the stored value for backward compatibility with legacy
+/// plaintext values.
+fn decrypt_model_api_key(stored: &str) -> String {
+    if stored.is_empty() || stored == "***" || stored.contains("${") {
+        return stored.to_string();
+    }
+
+    let configured_key = crate::config::env_or_dotenv("GIT_TOKEN_AES_KEY")
+        .unwrap_or_else(|| DEFAULT_GIT_TOKEN_AES_KEY.to_string());
+    let key = match configured_key.strip_prefix("base64:") {
+        Some(encoded) => match base64::engine::general_purpose::STANDARD.decode(encoded) {
+            Ok(bytes) => bytes,
+            Err(_) => return stored.to_string(),
+        },
+        None => configured_key.into_bytes(),
+    };
+    let Some(iv) = crate::config::env_or_dotenv("GIT_TOKEN_AES_IV") else {
+        return stored.to_string();
+    };
+    let iv = iv.as_bytes();
+    if iv.len() != 16 {
+        return stored.to_string();
+    }
+
+    base64::engine::general_purpose::STANDARD
+        .decode(stored)
+        .ok()
+        .and_then(|encrypted| wegent_crypto::decrypt_cbc(&key, iv, &encrypted).ok())
+        .and_then(|plain| String::from_utf8(plain).ok())
+        .unwrap_or_else(|| stored.to_string())
+}
+
 /// Apply request-scoped options to a direct image or video execution model.
 pub fn apply_generation_params(
     model: &mut Map<String, Value>,
@@ -308,7 +349,7 @@ pub fn extract_model_config(model_spec: &Value) -> Result<Map<String, Value>, Mo
             .unwrap_or_default()
             .to_string()
     };
-    let api_key = env_str("api_key");
+    let api_key = decrypt_model_api_key(&env_str("api_key"));
     let base_url = env
         .get("base_url")
         .and_then(Value::as_str)

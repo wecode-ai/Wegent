@@ -4968,6 +4968,7 @@ dependencies = [
  "wegent-backend-persistence",
  "wegent-backend-test-support",
  "wegent-capabilities",
+ "wegent-crypto",
  "wegent-directory",
  "wegent-http-compat",
  "wegent-identity",
