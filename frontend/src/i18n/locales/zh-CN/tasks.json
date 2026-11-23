@@ -286,25 +286,12 @@
       },
       "no_samples": "暂无采样点"
     },
-    "suspects": {
-      "title": "主要耗时点",
-      "next_action": "排查建议"
-    },
-    "suggestions": {
-      "inspect_registry": "检查 registry/mirror 或网络",
-      "inspect_git": "检查仓库网络或代理",
-      "inspect_tool": "查看具体命令执行日志",
-      "inspect_subagent": "查看子 Agent 关键路径",
-      "inspect_model": "查看模型/编排耗时",
-      "confirm_waiting": "确认是否仍在等待用户",
-      "inspect_infra": "联系 Infra 检查排队或环境准备"
-    },
     "timeline": {
       "title": "执行时间线",
       "inclusive_note": "每个条带表示一次执行区间的起止耗时；Agent 条带可能包含工具或子 Agent 的重叠时间，因此与上方分类占比不一定相等。",
       "empty": "暂无执行区间",
-      "span_meta": "{{kind}} · 轮次 {{turn}} · {{duration}}",
-      "open_span_meta": "{{kind}} · 轮次 {{turn}} · 进行中（截至快照时间）",
+      "span_meta": "{{kind}} · 子任务 {{subtask}} · {{duration}}",
+      "open_span_meta": "{{kind}} · 子任务 {{subtask}} · 进行中（截至快照时间）",
       "coverage": "采样覆盖",
       "gap_meta": "未采样 {{start}} → {{end}} · {{duration}} · 请结合任务日志判断原因"
     },
@@ -322,7 +309,7 @@
     },
     "spans": {
       "title": "执行区间明细",
-      "turn": "轮次",
+      "subtask": "子任务",
       "kind": "类型",
       "label": "名称",
       "start": "开始",

@@ -573,7 +573,7 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
           <thead>
             <tr className="text-left text-text-muted">
               <th className="border-b border-border px-2 py-1.5 font-medium">
-                {t('timing.spans.turn')}
+                {t('timing.spans.subtask')}
               </th>
               <th className="border-b border-border px-2 py-1.5 font-medium">
                 {t('timing.spans.kind')}
@@ -605,7 +605,7 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
                   title={spanTooltip(span, bounds, t)}
                 >
                   <td className="border-b border-border px-2 py-1.5 tabular-nums">
-                    {span.turn_id}
+                    {span.subtask_id}
                   </td>
                   <td className="border-b border-border px-2 py-1.5">
                     {t(`timing.summary.${timelineCategory(span.kind)}`, {

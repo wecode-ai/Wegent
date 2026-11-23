@@ -42,31 +42,11 @@ const timingResponse: TaskTimingResponse = {
     { kind: 'agent', duration_ms: 12_000, sample_count: 1, observed: true },
     { kind: 'tool', duration_ms: 4_000, sample_count: 1, observed: true },
   ],
-  top_suspects: [
-    {
-      span_id: 'agent-1',
-      label: 'Agent execution',
-      category: 'agent',
-      turn_id: '11',
-      duration_ms: 12_000,
-      status: 'completed',
-      suggestion: 'inspect_model',
-    },
-    {
-      span_id: 'tool-1',
-      label: 'pnpm test',
-      category: 'tool',
-      turn_id: '11',
-      duration_ms: 4_000,
-      status: 'completed',
-      suggestion: 'inspect_registry',
-    },
-  ],
+
   spans: [
     {
       id: 1,
       subtask_id: 11,
-      turn_id: '11',
       parent_span_id: '',
       span_id: 'agent-1',
       kind: 'agent',
@@ -84,7 +64,6 @@ const timingResponse: TaskTimingResponse = {
     {
       id: 2,
       subtask_id: 11,
-      turn_id: '11',
       parent_span_id: '',
       span_id: 'tool-1',
       kind: 'tool',
@@ -109,7 +88,6 @@ const emptyResponse: TaskTimingResponse = {
   wall_time_ms: null,
   triage: [],
   coverage: [],
-  top_suspects: [],
   spans: [],
   has_spans: false,
 }

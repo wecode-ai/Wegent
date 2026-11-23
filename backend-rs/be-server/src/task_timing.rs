@@ -38,7 +38,6 @@ async fn get_task_timing(
 struct TimingSpanRow {
     id: i64,
     subtask_id: Option<i64>,
-    turn_id: String,
     parent_span_id: String,
     span_id: String,
     kind: String,
@@ -66,7 +65,6 @@ struct TaskTimingResponse {
     session_end_at_ms: Option<i64>,
     triage: Vec<TimingCategory>,
     coverage: Vec<TimingCategory>,
-    top_suspects: Vec<TopSuspect>,
     spans: Vec<SpanView>,
     has_spans: bool,
 }
@@ -79,22 +77,10 @@ struct TimingCategory {
     observed: bool,
 }
 
-#[derive(Debug, Serialize)]
-struct TopSuspect {
-    span_id: String,
-    label: String,
-    category: String,
-    turn_id: String,
-    duration_ms: i64,
-    status: String,
-    suggestion: String,
-}
-
 #[derive(Debug, Clone, Serialize)]
 struct SpanView {
     id: i64,
     subtask_id: Option<i64>,
-    turn_id: String,
     parent_span_id: String,
     span_id: String,
     kind: String,
@@ -227,7 +213,7 @@ async fn load_spans(state: &AppState, task_id: i64) -> Result<Vec<TimingSpanRow>
     state
         .mysql
         .fetch_all(
-            "SELECT id, subtask_id, turn_id, parent_span_id, span_id, kind, actor_id, \
+            "SELECT id, subtask_id, parent_span_id, span_id, kind, actor_id, \
              actor_type, actor_label, status, start_at_ms, end_at_ms, duration_ms, \
              clock, source, metadata FROM task_timing_spans WHERE task_id=? \
              ORDER BY COALESCE(start_at_ms, 0), id",
@@ -250,7 +236,6 @@ fn aggregate(
         .map(|row| SpanView {
             id: row.id,
             subtask_id: row.subtask_id,
-            turn_id: row.turn_id.clone(),
             parent_span_id: row.parent_span_id.clone(),
             span_id: row.span_id.clone(),
             kind: row.kind.clone(),
@@ -281,8 +266,6 @@ fn aggregate(
     let has_spans = !spans.is_empty();
     let triage = triage_categories(&spans, window);
     let coverage = coverage_categories(&spans, window);
-    let top_suspects = top_suspects(&spans, window);
-
     TaskTimingResponse {
         task_id,
         owner_user_id,
@@ -294,7 +277,6 @@ fn aggregate(
         session_end_at_ms: session.end_at_ms,
         triage,
         coverage,
-        top_suspects,
         spans,
         has_spans,
     }
@@ -570,95 +552,6 @@ fn union_ms(intervals: &[(i64, i64)]) -> i64 {
         .sum()
 }
 
-fn top_suspects(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<TopSuspect> {
-    let effective_duration = |span: &SpanView| {
-        let Some(start_at_ms) = span.start_at_ms else {
-            return 0;
-        };
-        span.duration_ms
-            .or_else(|| span.end_at_ms.and_then(|end| end.checked_sub(start_at_ms)))
-            .unwrap_or_else(|| {
-                window
-                    .and_then(|(_, window_end)| window_end.checked_sub(start_at_ms))
-                    .unwrap_or(0)
-                    .max(0)
-            })
-            .max(0)
-    };
-    let mut candidates: Vec<&SpanView> = spans
-        .iter()
-        .filter(|span| {
-            matches!(
-                span.kind.as_str(),
-                "tool" | "subagent" | "agent" | "waiting_user" | "queue" | "provision"
-            )
-        })
-        .collect();
-    candidates.sort_by_key(|span| -effective_duration(span));
-    candidates
-        .into_iter()
-        .take(5)
-        .map(|span| TopSuspect {
-            span_id: span.span_id.clone(),
-            label: suspect_label(span),
-            category: span.kind.clone(),
-            turn_id: span.turn_id.clone(),
-            duration_ms: effective_duration(span),
-            status: span.status.clone(),
-            suggestion: suggestion(span),
-        })
-        .collect()
-}
-
-fn suspect_label(span: &SpanView) -> String {
-    let block = span.metadata.get("block");
-    let name = block
-        .and_then(|block| block.get("command"))
-        .or_else(|| {
-            block
-                .and_then(|block| block.get("tool_input"))
-                .and_then(|input| input.get("command"))
-        })
-        .or_else(|| block.and_then(|block| block.get("toolName")))
-        .or_else(|| block.and_then(|block| block.get("tool_name")))
-        .or_else(|| span.metadata.get("command"))
-        .or_else(|| span.metadata.get("toolName"))
-        .or_else(|| span.metadata.get("tool_name"))
-        .and_then(Value::as_str)
-        .filter(|name| !name.trim().is_empty());
-    if let Some(name) = name {
-        name.to_string()
-    } else if !span.actor_label.is_empty() {
-        span.actor_label.clone()
-    } else {
-        span.kind.clone()
-    }
-}
-
-fn suggestion(span: &SpanView) -> String {
-    let command = suspect_label(span).to_ascii_lowercase();
-    match span.kind.as_str() {
-        "tool" => {
-            if command.starts_with("npm ")
-                || command.starts_with("pnpm ")
-                || command.starts_with("uv ")
-                || command.starts_with("cargo ")
-            {
-                "inspect_registry".to_string()
-            } else if command.starts_with("git ") {
-                "inspect_git".to_string()
-            } else {
-                "inspect_tool".to_string()
-            }
-        }
-        "subagent" => "inspect_subagent".to_string(),
-        "agent" => "inspect_model".to_string(),
-        "waiting_user" => "confirm_waiting".to_string(),
-        "queue" | "provision" => "inspect_infra".to_string(),
-        _ => "inspect_tool".to_string(),
-    }
-}
-
 fn not_found() -> ApiError {
     ApiError {
         status: StatusCode::NOT_FOUND,
@@ -683,7 +576,6 @@ mod tests {
         TimingSpanRow {
             id: 1,
             subtask_id: None,
-            turn_id: String::new(),
             parent_span_id: String::new(),
             span_id: format!("{kind}-{start}"),
             kind: kind.to_string(),
@@ -739,23 +631,6 @@ mod tests {
         assert_eq!(response.wall_time_ms, Some(30));
         assert_eq!(response.observed_ms, Some(12));
         assert_eq!(response.unobserved_ms, Some(18));
-    }
-
-    #[test]
-    fn top_suspects_prefer_command_from_tool_blocks() {
-        let mut row = span("tool", 0, 150);
-        row.metadata = brz_mysql::Json(json!({
-            "block": {
-                "tool_name": "bash",
-                "tool_input": {"command": "pnpm test"}
-            }
-        }));
-        row.actor_label = "bash".to_string();
-
-        let suspect =
-            &aggregate(1, 7, "RUNNING", session(None, None), vec![row], 1_000).top_suspects[0];
-        assert_eq!(suspect.label, "pnpm test");
-        assert_eq!(suspect.suggestion, "inspect_registry");
     }
 
     #[test]
@@ -864,21 +739,6 @@ mod tests {
         };
         assert_eq!(get("agent"), 980);
         assert_eq!(get("gap"), 10);
-    }
-
-    #[test]
-    fn running_task_open_spans_rank_as_elapsed_suspects() {
-        let mut open = span("agent", 20, 50);
-        open.end_at_ms = None;
-        open.duration_ms = None;
-        let completed = span("tool", 30, 40);
-        let rows = vec![open, completed];
-        let response = aggregate(1, 7, "RUNNING", session(Some(10), None), rows, 1_000);
-
-        assert_eq!(response.top_suspects[0].category, "agent");
-        assert_eq!(response.top_suspects[0].turn_id, "");
-        assert_eq!(response.top_suspects[0].duration_ms, 980);
-        assert_eq!(response.top_suspects[1].duration_ms, 10);
     }
 
     #[test]

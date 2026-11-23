@@ -128,14 +128,15 @@ export function spanTooltip(
   t: (key: string, options?: Record<string, string | number>) => string
 ): string {
   const interval = spanInterval(span, bounds)
+  const subtaskId = span.subtask_id ?? '--'
   return [
     span.actor_label || span.kind,
     t(`timing.summary.${timelineCategory(span.kind)}`, { defaultValue: span.kind }),
     isOpenSpan(span)
-      ? t('timing.timeline.open_span_meta', { kind: span.kind, turn: span.turn_id })
+      ? t('timing.timeline.open_span_meta', { kind: span.kind, subtask: subtaskId })
       : t('timing.timeline.span_meta', {
           kind: span.kind,
-          turn: span.turn_id,
+          subtask: subtaskId,
           duration: formatDuration(spanDuration(span)),
         }),
     interval ? `${formatTimestamp(interval.start)} → ${formatTimestamp(interval.end)}` : undefined,
@@ -200,7 +201,7 @@ export function buildMarkdownReport(
     '',
     '## Execution intervals',
     '',
-    '| Turn | Kind | Label | Relative | Start | End | Duration | Status | Span ID | Clock | Source |',
+    '| Subtask | Kind | Label | Relative | Start | End | Duration | Status | Span ID | Clock | Source |',
     '| ---: | --- | --- | --- | --- | --- | ---: | --- | --- | --- | --- |'
   )
   const spans = [...data.spans].sort((left, right) => {
@@ -213,7 +214,7 @@ export function buildMarkdownReport(
     const offsetStart = interval && bounds.start ? interval.start - bounds.start : undefined
     const offsetEnd = interval && bounds.start ? interval.end - bounds.start : undefined
     lines.push(
-      `| ${span.turn_id} | ${span.kind} | ${escapeMarkdownTableCell(
+      `| ${span.subtask_id} | ${span.kind} | ${escapeMarkdownTableCell(
         span.actor_label || span.kind
       )} | ${formatDuration(offsetStart)} → ${formatDuration(offsetEnd)} | ${formatIsoTimestamp(
         interval?.start

@@ -290,25 +290,12 @@
       },
       "no_samples": "No samples yet"
     },
-    "suspects": {
-      "title": "Top suspects",
-      "next_action": "Next action"
-    },
-    "suggestions": {
-      "inspect_registry": "Check registry/mirror or network",
-      "inspect_git": "Check repository network or proxy",
-      "inspect_tool": "Inspect the specific command execution logs",
-      "inspect_subagent": "Inspect the subagent critical path",
-      "inspect_model": "Inspect model and orchestration time",
-      "confirm_waiting": "Confirm whether it is still waiting for the user",
-      "inspect_infra": "Contact Infra about queueing or environment preparation"
-    },
     "timeline": {
       "title": "Execution timeline",
       "inclusive_note": "Each bar shows one execution interval. Agent bars may overlap tools or subagents, so their duration can differ from the breakdown above.",
       "empty": "No execution intervals",
-      "span_meta": "{{kind}} · Turn {{turn}} · {{duration}}",
-      "open_span_meta": "{{kind}} · Turn {{turn}} · running as of the snapshot",
+      "span_meta": "{{kind}} · Subtask {{subtask}} · {{duration}}",
+      "open_span_meta": "{{kind}} · Subtask {{subtask}} · running as of the snapshot",
       "coverage": "Sample coverage",
       "gap_meta": "Unsampled {{start}} → {{end}} · {{duration}} · check task logs for this interval"
     },
@@ -326,7 +313,7 @@
     },
     "spans": {
       "title": "Execution intervals",
-      "turn": "Turn",
+      "subtask": "Subtask",
       "kind": "Type",
       "label": "Name",
       "start": "Start",
