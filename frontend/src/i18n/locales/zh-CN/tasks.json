@@ -288,7 +288,8 @@
       "no_samples": "暂无采样点"
     },
     "suspects": {
-      "title": "主要耗时点"
+      "title": "主要耗时点",
+      "next_action": "排查建议"
     },
     "suggestions": {
       "inspect_registry": "检查 registry/mirror 或网络",

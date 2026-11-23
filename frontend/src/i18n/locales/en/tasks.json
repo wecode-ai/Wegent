@@ -292,7 +292,8 @@
       "no_samples": "No samples yet"
     },
     "suspects": {
-      "title": "Top suspects"
+      "title": "Top suspects",
+      "next_action": "Next action"
     },
     "suggestions": {
       "inspect_registry": "Check registry/mirror or network",
