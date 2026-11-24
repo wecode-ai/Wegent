@@ -14,47 +14,6 @@
 //! in the recorded header/API-key placeholders) and render as `""`.
 use serde_json::{Map, Value};
 
-use base64::Engine;
-
-/// `shared.utils.crypto`'s `GIT_TOKEN_AES_KEY` default.
-const DEFAULT_GIT_TOKEN_AES_KEY: &str = "12345678901234567890123456789012";
-
-/// Decrypt a stored Model API key before it is passed to an execution runtime.
-///
-/// This mirrors `_extract_model_config`: the Python source decrypts the stored
-/// value unless it is a `${...}` placeholder or the UI mask. Other failures
-/// fall back to the stored value for backward compatibility with legacy
-/// plaintext values.
-fn decrypt_model_api_key(stored: &str) -> String {
-    if stored.is_empty() || stored == "***" || stored.contains("${") {
-        return stored.to_string();
-    }
-
-    let configured_key = crate::config::env_or_dotenv("GIT_TOKEN_AES_KEY")
-        .unwrap_or_else(|| DEFAULT_GIT_TOKEN_AES_KEY.to_string());
-    let key = match configured_key.strip_prefix("base64:") {
-        Some(encoded) => match base64::engine::general_purpose::STANDARD.decode(encoded) {
-            Ok(bytes) => bytes,
-            Err(_) => return stored.to_string(),
-        },
-        None => configured_key.into_bytes(),
-    };
-    let Some(iv) = crate::config::env_or_dotenv("GIT_TOKEN_AES_IV") else {
-        return stored.to_string();
-    };
-    let iv = iv.as_bytes();
-    if iv.len() != 16 {
-        return stored.to_string();
-    }
-
-    base64::engine::general_purpose::STANDARD
-        .decode(stored)
-        .ok()
-        .and_then(|encrypted| wegent_crypto::decrypt_cbc(&key, iv, &encrypted).ok())
-        .and_then(|plain| String::from_utf8(plain).ok())
-        .unwrap_or_else(|| stored.to_string())
-}
-
 /// Apply request-scoped options to a direct image or video execution model.
 pub fn apply_generation_params(
     model: &mut Map<String, Value>,
@@ -309,12 +268,22 @@ fn encode_wegent_header_value(value: &str) -> String {
 pub enum ModelConfigError {
     /// `Model config has no env configuration`.
     NoEnv,
+    /// `Model API key is masked and unavailable for execution`.
+    MaskedApiKey,
+    /// `GIT_TOKEN_AES_KEY` / `GIT_TOKEN_AES_IV` cannot decrypt a stored key.
+    CryptoConfiguration,
 }
 
 impl std::fmt::Display for ModelConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoEnv => write!(f, "Model config has no env configuration"),
+            Self::MaskedApiKey => {
+                write!(f, "Model API key is masked and unavailable for execution")
+            }
+            Self::CryptoConfiguration => {
+                write!(f, "Model API key encryption configuration is invalid")
+            }
         }
     }
 }
@@ -331,8 +300,7 @@ impl std::error::Error for ModelConfigError {}
 /// (`get_model_config_for_bot`) and resolves the `api_key` placeholder through
 /// the deployment adapter and the placeholder engine.
 ///
-/// Not modeled: `decrypt_api_key`, `codex_catalog_model_id`, and
-/// `imageConfig`; no recorded create case reaches them.
+/// Not modeled: `codex_catalog_model_id`; no recorded create case reaches it.
 pub fn extract_model_config(model_spec: &Value) -> Result<Map<String, Value>, ModelConfigError> {
     let model_config = model_spec
         .get("modelConfig")
@@ -349,7 +317,12 @@ pub fn extract_model_config(model_spec: &Value) -> Result<Map<String, Value>, Mo
             .unwrap_or_default()
             .to_string()
     };
-    let api_key = decrypt_model_api_key(&env_str("api_key"));
+    let raw_api_key = env_str("api_key");
+    if raw_api_key == "***" {
+        return Err(ModelConfigError::MaskedApiKey);
+    }
+    let api_key = wegent_identity::repository_credentials::decrypt_model_api_key(&raw_api_key)
+        .map_err(|_| ModelConfigError::CryptoConfiguration)?;
     let base_url = env
         .get("base_url")
         .and_then(Value::as_str)
@@ -668,7 +641,7 @@ mod tests {
             "modelConfig": {
                 "env": {
                     "model": "claude",
-                    "api_key": "test-api-key",
+                    "api_key": "sk-test-api-key",
                     "base_url": "https://model.example.test",
                     "model_id": "qwen3.7-plus",
                     "small_model": "qwen3.7-plus",
@@ -842,6 +815,29 @@ mod tests {
             extract_model_config(&json!({"modelConfig": {}})),
             Err(ModelConfigError::NoEnv)
         ));
+    }
+
+    #[test]
+    fn extract_model_config_rejects_a_masked_api_key() {
+        let error = extract_model_config(&json!({
+            "modelConfig": {"env": {"api_key": "***"}}
+        }))
+        .unwrap_err();
+        assert!(matches!(error, ModelConfigError::MaskedApiKey));
+    }
+
+    #[test]
+    fn extract_model_config_keeps_placeholder_keys_for_the_credential_resolver() {
+        let config = extract_model_config(&json!({
+            "modelConfig": {
+                "env": {
+                    "api_key": "${DEPLOYMENT_USER_API_KEY}",
+                    "model": "claude"
+                }
+            }
+        }))
+        .expect("config");
+        assert_eq!(config["api_key"], json!("${DEPLOYMENT_USER_API_KEY}"));
     }
 
     #[test]
