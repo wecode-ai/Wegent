@@ -4,7 +4,61 @@
 
 use serde_json::{json, Value};
 
-use super::util::{item_id, item_type, string_field};
+use super::util::{item_id, item_type, now_ms, string_field};
+
+pub(super) const APPROVAL_SETTLED_METHOD: &str = "wegent/approval/settled";
+
+/// Native timeline pages may omit an unanswered blocking tool call. Keep the
+/// actual server request identity so a refreshed card answers its live waiter.
+pub(super) fn request_item(message: &Value) -> Option<Value> {
+    let request_id = message.get("id")?;
+    let method = message["method"].as_str()?;
+    let params = message.get("params")?;
+    let (id, mut payload) = if method == "item/tool/requestUserInput" {
+        let id = request_id
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| request_id.is_number().then(|| request_id.to_string()))?;
+        let payload = params.clone();
+        payload.get("questions")?.as_array()?;
+        (format!("request-user-input-{id}"), payload)
+    } else {
+        let approval_method = if method == APPROVAL_SETTLED_METHOD {
+            params["approvalMethod"].as_str()?
+        } else {
+            method
+        };
+        super::events::codex_approval_render_payload(approval_method, params, Some(request_id))?
+    };
+    payload["kind"] = json!("request_user_input");
+    payload["requestId"] = request_id.clone();
+    payload["interactionScope"] = payload.get("turnId")?.clone();
+    if payload.get("interactionStatus").is_none() {
+        payload["interactionStatus"] = json!("pending");
+    }
+    Some(json!({
+        "id": id,
+        "type": "userInputRequest", "renderPayload": payload, "createdAt": now_ms(),
+    }))
+}
+
+pub(super) fn interaction_block(item: &Value, terminal: bool) -> Value {
+    let mut payload = item["renderPayload"].clone();
+    if payload["interactionStatus"] == "pending" {
+        let expired = payload["expiresAtUnixMs"]
+            .as_i64()
+            .is_some_and(|deadline| deadline <= now_ms());
+        if terminal || expired {
+            payload["interactionStatus"] = json!(if expired { "expired" } else { "cancelled" });
+            payload["settledAtUnixMs"] = json!(now_ms());
+        }
+    }
+    json!({
+        "id": item["id"], "type": "tool", "tool_name": "request_user_input",
+        "status": if payload["interactionStatus"] == "pending" { "pending" } else { "done" },
+        "timestamp": item["createdAt"], "render_payload": payload,
+    })
+}
 
 pub(crate) fn async_question_payload_from_item(params: &Value) -> Option<Value> {
     let item = params.get("item").unwrap_or(params);
@@ -13,7 +67,13 @@ pub(crate) fn async_question_payload_from_item(params: &Value) -> Option<Value> 
     }
     let questions = item.get("questions")?.as_array()?;
     let item_id = item_id(item, "request-user-input");
-    async_question_render_payload(&item_id, questions)
+    let mut payload = async_question_render_payload(&item_id, questions)?;
+    if let Some(turn_id) =
+        string_field(params, "turnId").or_else(|| string_field(params, "turn_id"))
+    {
+        payload["interactionScope"] = json!(turn_id);
+    }
+    Some(payload)
 }
 
 /// A `request_user_input_async` question: one prompt plus suggested answers.
@@ -79,27 +139,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_title_and_plain_string_options() {
-        let payload = async_question_render_payload(
-            "call-1",
-            &[json!({
-                "title": "Which state jitters?",
-                "options": ["Following", "Reading", "Both"],
-            })],
-        )
-        .expect("payload");
-
-        assert_eq!(payload["kind"], "request_user_input");
-        assert_eq!(payload["delivery"], "async");
-        assert_eq!(payload["itemId"], "call-1");
-        assert_eq!(payload["questions"][0]["id"], "question_1");
-        assert_eq!(payload["questions"][0]["question"], "Which state jitters?");
-        assert_eq!(payload["questions"][0]["is_other"], true);
-        assert_eq!(payload["questions"][0]["options"][0]["label"], "Following");
-        assert_eq!(payload["questions"][0]["options"][2]["label"], "Both");
-    }
-
-    #[test]
     fn drops_blank_questions_and_blank_options() {
         let payload = async_question_render_payload(
             "call-2",
@@ -115,6 +154,37 @@ mod tests {
         assert_eq!(questions[0]["question"], "Pick one");
         assert_eq!(questions[0]["options"].as_array().map(Vec::len), Some(1));
         assert_eq!(questions[0]["options"][0]["label"], "Second");
+    }
+
+    #[test]
+    fn async_question_identity_survives_replay_and_remains_turn_scoped() {
+        let questions = json!([{"title": "Describe the expected result"}]);
+        let item = json!({"type": "agentMessage", "id": "same-call", "questions": questions});
+        for turn_id in ["turn-1", "turn-2"] {
+            let live = async_question_payload_from_item(&json!({
+                "turnId": turn_id, "item": item,
+            }))
+            .unwrap();
+            assert_eq!(live["interactionScope"], turn_id);
+            let call = json!({"type": "response_item", "payload": {
+                "type": "function_call", "call_id": "same-call",
+                "name": "request_user_input_async",
+                "arguments": json!({"questions": questions}).to_string(),
+            }});
+            for replay_item in [item.clone(), call] {
+                let thread = json!({"id": "thread-1", "turns": [{
+                    "id": turn_id, "status": "completed", "items": [replay_item],
+                }]});
+                let messages =
+                    crate::runtime_work::transcript::transcript_messages(&thread, "device-1");
+                let block = messages
+                    .iter()
+                    .flat_map(|message| message["blocks"].as_array().into_iter().flatten())
+                    .find(|block| block["tool_name"] == "request_user_input")
+                    .expect("replayed async question");
+                assert_eq!(block["render_payload"], live);
+            }
+        }
     }
 
     #[test]

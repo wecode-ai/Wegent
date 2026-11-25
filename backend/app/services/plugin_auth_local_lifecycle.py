@@ -21,6 +21,7 @@ from app.services.plugin_auth_migrations import (
     MIGRATION_KIND,
     PluginAuthMigrationService,
 )
+from app.services.plugin_write_revision import require_plugin_write_leases
 from shared.telemetry.decorators import trace_sync
 
 LOCAL_POLICY_KIND = "ConnectorLocalAuthPolicy"
@@ -53,9 +54,10 @@ def local_login_pending(
 
 
 def finish_local_login(db: Session, user_id: int, source: dict) -> None:
+    require_plugin_write_leases(db, user_id)
     row = (
         policy_query(db, user_id, source["source_identity"], source["connector_slug"])
-        .with_for_update()
+        .populate_existing()
         .first()
     )
     if row is None:
@@ -82,6 +84,9 @@ class PluginAuthLocalLifecycleService:
         device_id: str,
         request: PluginNativeLocalLifecycle,
     ) -> dict:
+        self.connections._coordinate_owner(
+            db, user_id, installed_id=request.installed_plugin_id
+        )
         identity = resolve_runtime_route_identity(
             db, user_id=user_id, submitted_device_id=device_id
         )
@@ -90,7 +95,6 @@ class PluginAuthLocalLifecycleService:
             DeviceType.APP,
         }:
             raise PluginAccountAuthError("plugin_auth_local_device_required", 403)
-        self.connections._lock_owner(db, user_id)
         if request.action == "logout":
             # Removing access does not require a currently usable auth adapter.
             # Keep ownership checks so stale definitions can never grant access.
@@ -112,7 +116,6 @@ class PluginAuthLocalLifecycleService:
         rows = (
             self.connections._query(db, user_id)
             .populate_existing()
-            .with_for_update()
             .filter(
                 Kind.json["spec"]["sourceIdentity"].as_string() == source,
                 Kind.json["spec"]["connectorSlug"].as_string()
@@ -157,7 +160,7 @@ class PluginAuthLocalLifecycleService:
     def _set_policy(
         self, db: Session, user_id: int, source: str, slug: str, enabled: bool
     ) -> None:
-        row = policy_query(db, user_id, source, slug).with_for_update().first()
+        row = policy_query(db, user_id, source, slug).populate_existing().first()
         if row is None:
             row = Kind(
                 user_id=user_id,
@@ -168,12 +171,20 @@ class PluginAuthLocalLifecycleService:
             )
             db.add(row)
         previous = (row.json or {}).get("spec", {})
-        row.json = {
-            "spec": {
-                "enabled": enabled,
-                "pendingLogins": previous.get("pendingLogins", {}) if enabled else {},
-            }
+        spec = {
+            "enabled": enabled,
+            "pendingLogins": previous.get("pendingLogins", {}) if enabled else {},
         }
+        if "pendingNativeLogins" in previous:
+            spec["pendingNativeLogins"] = (
+                previous["pendingNativeLogins"] if enabled else {}
+            )
+        if "revision" in previous:
+            revision = previous["revision"]
+            if type(revision) is not int or not 0 <= revision < 2**63 - 1:
+                raise PluginAccountAuthError("plugin_auth_revision_conflict")
+            spec["revision"] = revision + 1
+        row.json = {"spec": spec}
         db.flush()
 
     @staticmethod

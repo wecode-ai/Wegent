@@ -56,7 +56,11 @@ def build_external_knowledge_mcp_app(
     routes = [
         Route("/health", _health_check, methods=["GET"]),
         Route("/", _root_metadata(mount_path), methods=["GET"]),
-        Route("/documents/{document_id:int}/file", _document_file, methods=["GET"]),
+        Route(
+            "/documents/{document_id:int}/file",
+            _document_file,
+            methods=["GET"],
+        ),
         Route(
             EXTERNAL_KNOWLEDGE_MCP_TRANSPORT_PATH,
             endpoint=_ASGIPathAdapter(

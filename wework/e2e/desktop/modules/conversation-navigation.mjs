@@ -3,7 +3,6 @@ import {
   countTextOccurrences,
   getElementMetrics,
   getSingleElementMetrics,
-  verifyViewImageProcessingBlock,
   waitForComposerFocus,
   waitForElementInsideScroller,
   waitForOverflowMetrics,
@@ -11,11 +10,13 @@ import {
 } from './conversation-layout.mjs'
 
 import { ensureTaskRowVisible } from './memory-tool-flows.mjs'
+import { waitForClosedStartupSplash } from './native-window-state.mjs'
 
 import { latestModelInputText } from './response-protocol.mjs'
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_SEND_BUTTON_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   BACKGROUND_GUIDANCE,
   BACKGROUND_GUIDANCE_CONTINUATION,
@@ -40,6 +41,7 @@ import {
   MULTIMODAL_VISION_COMPLETION_TEXT,
   MULTIMODAL_VISION_PROMPT,
   MODEL_PROTOCOL_MATRIX_TIMEOUT_MS,
+  MODEL_REQUEST_TIMEOUT_MS,
   QUEUED_FOLLOW_UP,
   QUEUE_CLEAR_INITIAL,
   QUEUE_CLEAR_MANUAL,
@@ -58,8 +60,6 @@ import {
   TURN_NAVIGATION_REGRESSION_PROMPT_PREFIX,
   TURN_NAVIGATION_REGRESSION_TURN_COUNT,
   TURN_NAVIGATION_VIRTUALIZED_BOUNDARY_TURN,
-  VIEW_IMAGE_COMPLETION_TEXT,
-  VIEW_IMAGE_PROMPT,
   VISION_SIDECAR_COMPLETION_TEXT,
   VISION_SIDECAR_MAIN_REQUEST_SCENARIO,
   VISION_SIDECAR_PROMPT,
@@ -80,9 +80,9 @@ function activeTranscriptSelector() {
   )
 }
 
-async function waitForActiveTaskIdle(control) {
+async function waitForActiveTaskIdle(control, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
   const startedAt = Date.now()
-  while (Date.now() - startedAt < DEFAULT_STEP_TIMEOUT_MS) {
+  while (Date.now() - startedAt < timeoutMs) {
     const pauseButtonCount = Number(
       await control.command('getElementCount', '[data-testid="pause-response-button"]')
     )
@@ -106,7 +106,16 @@ async function waitForLastElementAbove(control, selector, top, description) {
 async function sendPrompt(control, selector, prompt) {
   await waitForActiveTaskIdle(control)
   await control.command('fill', selector, { value: prompt })
+  await waitForPromptSendReady(control)
   await control.command('press', selector, { key: 'Enter' })
+}
+
+async function waitForPromptSendReady(control) {
+  await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, {
+    enabled: true,
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
 }
 
 async function sendPromptWithButton(
@@ -116,13 +125,14 @@ async function sendPromptWithButton(
   timeoutMs = MODEL_PROTOCOL_MATRIX_TIMEOUT_MS,
   { confirmCloudModelCatalogSync = false } = {}
 ) {
-  await waitForActiveTaskIdle(control)
+  await waitForActiveTaskIdle(control, timeoutMs)
   await control.command('fill', selector, { value: prompt })
   await control.command('waitFor', selector, {
     text: prompt,
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs,
   })
+  await waitForPromptSendReady(control)
   await control.command('press', selector, { key: 'Enter', timeoutMs })
   if (confirmCloudModelCatalogSync) {
     await control.command('waitFor', '[data-testid="cloud-model-catalog-sync-dialog"]', {
@@ -186,7 +196,7 @@ async function assertConversationTextOccurrences(control, expectedOccurrences) {
       `The conversation rendered "${text}" ${countTextOccurrences(
         transcriptText,
         text
-      )} times instead of ${expectedCount}`
+      )} times instead of ${expectedCount}; transcriptLength=${transcriptText.length}`
     )
   }
 }
@@ -432,11 +442,7 @@ async function verifyBackgroundGuidanceNavigation({
 
   control.holdInitialCompletionResponse()
   control.releaseInitialToolExecution()
-  await withTimeout(
-    control.awaitScenarioRequestCount('initial', 2),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The background task did not report its tool output before guidance'
-  )
+  await control.awaitScenarioRequestCount('initial', 2, MODEL_REQUEST_TIMEOUT_MS)
   await withTimeout(
     (async () => {
       while (control.modelStage !== 'awaiting_guidance') {
@@ -450,11 +456,7 @@ async function verifyBackgroundGuidanceNavigation({
   await control.command('fill', composerSelector, { value: BACKGROUND_GUIDANCE })
   await control.command('click', '[data-testid="send-mode-menu-button"]')
   await control.command('click', '[data-testid="guide-current-turn-option"]')
-  await withTimeout(
-    control.awaitScenarioRequestCount('initial', 3),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The guided background task did not continue after guidance was applied'
-  )
+  await control.awaitScenarioRequestCount('initial', 3, MODEL_REQUEST_TIMEOUT_MS)
   assert.equal(
     await control.command('getValue', composerSelector),
     '',
@@ -829,6 +831,10 @@ async function verifyTurnNavigationTracksVisibleTurnMessages(
 
   const markerSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-turn-navigation-marker"][data-turn-index="${turnIndex}"]`
   await control.command('click', markerSelector)
+  await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`, {
+    text: promptText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command(
     'scrollIntoViewAsUser',
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`,
@@ -880,10 +886,15 @@ async function verifyTurnNavigationTracksVisibleTurnMessages(
 }
 
 async function verifyEnvironmentPanelScrollStability(control) {
+  const previousSize = JSON.parse(
+    await control.command('setMainWindowSize', 'body', {
+      value: JSON.stringify({ width: 1600, height: 900 }),
+    })
+  )
   const scrollFrameSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-scroll-frame"]`
   const scrollerSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-content"]`
   const environmentPanelSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="environment-info-panel-container"]`
-  const environmentButtonSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="environment-info-button"]`
+  const environmentButtonSelector = '[data-testid="environment-info-button"]'
   if (
     Number(
       await control.command(
@@ -892,6 +903,10 @@ async function verifyEnvironmentPanelScrollStability(control) {
       )
     ) === 0
   ) {
+    await control.command('waitFor', environmentButtonSelector, {
+      visible: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
     await control.command('click', environmentButtonSelector, { visible: true })
   }
   await control.command(
@@ -1014,6 +1029,120 @@ async function verifyEnvironmentPanelScrollStability(control) {
     })
   )
   await captureVerificationScreenshot(control, 'environment-panel-scroll-03-downward.png')
+  await control.command('setMainWindowSize', 'body', { value: JSON.stringify(previousSize) })
+}
+
+async function verifyTurnNavigationComposerClearance(control, turnCount) {
+  const previousSize = JSON.parse(
+    await control.command('setMainWindowSize', 'body', {
+      value: JSON.stringify({ width: 1280, height: 420 }),
+    })
+  )
+  const navSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-turn-navigation"]`
+  const railSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-turn-navigation-rail"]`
+  const footerSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-chat-scroll-sticky-footer"]`
+  const composerSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-floating-composer-card"]`
+  const previewsSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-turn-navigation-preview"]`
+  const lastPrompt = `${TURN_NAVIGATION_REGRESSION_PROMPT_PREFIX}_${turnCount}`
+
+  try {
+    const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
+    let rail = await getSingleElementMetrics(control, railSelector, 'The turn-navigation rail')
+    while (rail.clientHeight <= 0 && Date.now() < deadline) {
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
+      rail = await getSingleElementMetrics(control, railSelector, 'The turn-navigation rail')
+    }
+    assert.ok(
+      rail.clientHeight > 0,
+      `The turn-navigation rail did not render at the reduced window size: ${JSON.stringify(rail)}`
+    )
+
+    // The resize reaches the nav through the composer ResizeObserver and a state
+    // update, so poll the real clearance instead of sampling one transient frame.
+    const clearanceDeadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
+    let clearanceStableSince = null
+    let navigation
+    let footer
+    let composer
+    while (Date.now() < clearanceDeadline) {
+      navigation = await getSingleElementMetrics(
+        control,
+        navSelector,
+        'The turn-navigation rail box'
+      )
+      footer = await getSingleElementMetrics(control, footerSelector, 'The sticky composer footer')
+      composer = await getSingleElementMetrics(control, composerSelector, 'The composer card')
+      const clear =
+        navigation.height > 0 &&
+        navigation.bottom <= footer.top + 0.5 &&
+        navigation.bottom <= composer.top + 0.5
+      if (!clear) {
+        clearanceStableSince = null
+      } else {
+        clearanceStableSince ??= Date.now()
+        if (Date.now() - clearanceStableSince >= COMPOSER_READY_STABILITY_MS) break
+      }
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
+    }
+    assert.ok(
+      navigation && footer && composer,
+      'The turn-navigation clearance metrics did not resolve'
+    )
+    assert.ok(
+      navigation.height > 0,
+      `The turn navigation collapsed instead of staying above the composer: ${JSON.stringify(
+        navigation
+      )}`
+    )
+    assert.ok(
+      navigation.bottom <= footer.top + 0.5,
+      `The turn navigation crossed the sticky composer footer: ${JSON.stringify({
+        footer,
+        navigation,
+      })}`
+    )
+    assert.ok(
+      navigation.bottom <= composer.top + 0.5,
+      `The turn navigation crossed the composer card: ${JSON.stringify({
+        composer,
+        navigation,
+      })}`
+    )
+
+    const lastTurnIndex = await control.command('getAttribute', previewsSelector, {
+      text: lastPrompt,
+      value: 'data-turn-index',
+    })
+    assert.match(lastTurnIndex, /^\d+$/, 'Unable to identify the latest navigation marker')
+    await control.command('scrollToRatioAsUser', railSelector, { value: '1' })
+    await control.command(
+      'hover',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-turn-navigation-marker"][data-turn-index="${lastTurnIndex}"]`
+    )
+    const previewSelector = `${previewsSelector}[data-turn-index="${lastTurnIndex}"]`
+    await control.command('waitFor', `${previewSelector}.opacity-100`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    const preview = await getSingleElementMetrics(
+      control,
+      previewSelector,
+      'The latest turn-navigation preview'
+    )
+    assert.ok(
+      preview.bottom <= footer.top + 0.5,
+      `The turn-navigation preview crossed the composer footer: ${JSON.stringify({
+        footer,
+        preview,
+      })}`
+    )
+    console.log(
+      'Turn navigation composer clearance:',
+      JSON.stringify({ composer, footer, navigation, preview, rail })
+    )
+    await captureVerificationScreenshot(control, 'turn-navigation-composer-clearance.png')
+  } finally {
+    await control.command('setMainWindowSize', 'body', { value: JSON.stringify(previousSize) })
+  }
 }
 
 async function reopenCurrentTurnNavigationTask(
@@ -1058,11 +1187,15 @@ async function reopenCurrentTurnNavigationTask(
       paginatedSnapshot.pane?.transcript.hasMoreBefore === true &&
       Date.now() - paginationStartedAt < DEFAULT_STEP_TIMEOUT_MS
     ) {
-      await control.command('waitFor', '[data-testid="load-older-runtime-transcript-button"]', {
+      await control.command('waitFor', '[data-testid="runtime-transcript-history-start"]', {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
       const previousMessageCount = paginatedSnapshot.pane?.messageSummary.total ?? 0
-      await control.command('click', '[data-testid="load-older-runtime-transcript-button"]')
+      await control.command(
+        'scrollToRatioAsUser',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-content"]`,
+        { value: '0' }
+      )
       while (Date.now() - paginationStartedAt < DEFAULT_STEP_TIMEOUT_MS) {
         paginatedSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
         if (
@@ -1091,40 +1224,13 @@ async function reopenCurrentTurnNavigationTask(
     )
 
     await verifyEnvironmentPanelScrollStability(control)
+    await verifyTurnNavigationComposerClearance(control, expectedTurnCount)
   }
   await control.command('waitFor', '[data-testid="message-turn-navigation-preview"]', {
     text: `${TURN_NAVIGATION_REGRESSION_PROMPT_PREFIX}_${TURN_NAVIGATION_VIRTUALIZED_BOUNDARY_TURN}`,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   return restartedApp
-}
-
-async function verifyStandaloneViewImageTask({ composerSelector, control, projectRowSelector }) {
-  control.setScenario('view_image')
-  await control.command(
-    'clickWhenEnabled',
-    `${projectRowSelector} [data-testid="project-new-conversation-button"]`,
-    { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-  )
-  await control.command('waitFor', composerSelector, {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await selectE2EModel(control)
-  await sendPrompt(control, composerSelector, VIEW_IMAGE_PROMPT)
-  await withTimeout(
-    control.awaitScenarioRequest('view_image'),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The model service did not receive the standalone view_image request'
-  )
-  await control.command(
-    'waitFor',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-    {
-      text: VIEW_IMAGE_COMPLETION_TEXT,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    }
-  )
-  await verifyViewImageProcessingBlock(control)
 }
 
 async function verifyVisionSidecar({ composerSelector, control, modelCase, projectRowSelector }) {
@@ -1291,14 +1397,24 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
     initialPrompt: QUEUE_DIRECT_INITIAL,
     queuedPrompts: [QUEUE_DIRECT_FIRST, QUEUE_DIRECT_SECOND, QUEUE_DIRECT_THIRD],
   })
-  const queueSnapshot = JSON.parse(
-    await control.command('snapshot', '[data-testid="conversation-queue-panel"]')
+  const queueTestIds = JSON.parse(
+    await control.command('getTestIdOrder', '[data-testid="conversation-queue-panel"]')
   )
-  const dragHandleTestIds = queueSnapshot.testIds.filter(testId =>
-    testId.startsWith('queue-drag-handle-')
-  )
+  const dragHandleTestIds = queueTestIds.filter(testId => testId.startsWith('queue-drag-handle-'))
   assert.equal(dragHandleTestIds.length, 3, 'The three queued messages did not expose drag handles')
   const firstQueuedId = dragHandleTestIds[0].slice('queue-drag-handle-'.length)
+  const thirdQueuedId = dragHandleTestIds[2].slice('queue-drag-handle-'.length)
+  for (const [id, prompt] of [
+    [firstQueuedId, QUEUE_DIRECT_FIRST],
+    [thirdQueuedId, QUEUE_DIRECT_THIRD],
+  ]) {
+    assert.ok(
+      (await control.command('getText', `[data-testid="conversation-queue-row-${id}"]`)).includes(
+        prompt
+      ),
+      'Queue drag targets must follow visible message order, independent of message IDs'
+    )
+  }
   await control.command('drag', `[data-testid="${dragHandleTestIds[2]}"]`, {
     target: `[data-testid="conversation-queue-row-${firstQueuedId}"]`,
   })
@@ -1442,7 +1558,7 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
   await captureVerificationScreenshot(control, 'queue-management-03-dialog-paths.png')
 }
 
-async function verifyLastUserMessageEdit({ composerSelector, control }) {
+async function verifyLastUserMessageEdit({ composerSelector, control, restartDesktopApp }) {
   control.setScenario('message_edit')
   await control.command('click', '[data-testid="new-chat-button"]')
   await control.command('waitFor', composerSelector, {
@@ -1473,6 +1589,26 @@ async function verifyLastUserMessageEdit({ composerSelector, control }) {
     MESSAGE_EDIT_ORIGINAL_PROMPT,
     'Clicking the user-message copy button did not copy the visible message text'
   )
+
+  const debugSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+  const taskId = debugSnapshot.workbench?.currentRuntimeTask?.taskId
+  assert.ok(taskId, 'The message-edit fixture did not expose its runtime task ID')
+  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('waitFor', composerSelector, {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  await restartDesktopApp()
+  await waitForClosedStartupSplash(control)
+  await control.command('focusMainWindow', 'body')
+  await ensureTaskRowVisible(control, `runtime-local-task-row-${taskId}`)
+  await control.command('clickWhenEnabled', `[data-testid="runtime-local-task-row-${taskId}"]`, {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: MESSAGE_EDIT_ORIGINAL_COMPLETION_TEXT,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await selectE2EModel(control)
 
   await control.command(
     'hover',
@@ -1519,6 +1655,28 @@ async function verifyLastUserMessageEdit({ composerSelector, control }) {
     false,
     'The edited conversation still rendered the superseded assistant response'
   )
+
+  const readyCountBeforeReload = control.readyCount
+  await control.command('reloadMainWindow', 'body')
+  await withTimeout(
+    control.awaitReadyAfter(readyCountBeforeReload),
+    WORKBENCH_READY_TIMEOUT_MS,
+    'The WebView did not reconnect after editing the last user message'
+  )
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+    {
+      text: MESSAGE_EDIT_UPDATED_COMPLETION_TEXT,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }
+  )
+  const restoredText = await control.command(
+    'getText',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-chat-scroll-content"]`
+  )
+  assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_PROMPT), false)
+  assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_COMPLETION_TEXT), false)
 }
 
 async function waitForSuccessfulMatrixSubmission(control, selector, prompt, timeoutMs) {
@@ -1538,6 +1696,7 @@ async function waitForSuccessfulMatrixSubmission(control, selector, prompt, time
 }
 
 export {
+  activeTranscriptSelector,
   sendPrompt,
   sendPromptWithButton,
   assertConversationMessageState,
@@ -1552,9 +1711,7 @@ export {
   verifyBackgroundGuidanceNavigation,
   verifyForegroundGuidanceScroll,
   verifyTurnNavigationTracksVisibleTurnMessages,
-  verifyEnvironmentPanelScrollStability,
   reopenCurrentTurnNavigationTask,
-  verifyStandaloneViewImageTask,
   verifyVisionSidecar,
   verifyMultimodalVision,
   startPausedQueueCase,

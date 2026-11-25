@@ -10,12 +10,30 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./connections": {
+      "types": "./connections.d.ts",
+      "default": "./connections.js"
+    },
+    "./connection-dependencies": "./connection-dependencies.js",
+    "./connection-tools": "./connection-tools.js",
+    "./connection-runtime": "./connection-runtime.js",
+    "./connection-observations": "./connection-observations.js",
+    "./cloud-observations": "./cloud-observations.js"
   },
   "files": [
     "cordis.patch.yml",
     "index.d.ts",
-    "index.js"
+    "index.js",
+    "connections.js",
+    "connections.d.ts",
+    "connection-dependencies.js",
+    "connection-tools.js",
+    "connection-runtime.js",
+    "event-bus.js",
+    "connection-observations.js",
+    "cloud-observations.js",
+    "connection-schema.js"
   ],
   "dsh": {
     "bundle": {
@@ -23,6 +41,11 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1"
+    "@deepseek-ai/cordis": "~4.0.4"
+  },
+  "dependencies": {
+    "semver": "7.8.5",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1"
   }
 }

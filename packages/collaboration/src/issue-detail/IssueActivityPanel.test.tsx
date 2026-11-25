@@ -52,6 +52,80 @@ describe("IssueActivityPanel", () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  it.each([true, false])(
+    "reads an empty discussion only if its subscription succeeds (%s)",
+    async (succeeds) => {
+      const frames = new Map<number, FrameRequestCallback>();
+      let nextFrame = 0;
+      vi.stubGlobal(
+        "requestAnimationFrame",
+        (callback: FrameRequestCallback) => {
+          frames.set(++nextFrame, callback);
+          return nextFrame;
+        },
+      );
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+        frames.delete(id);
+      });
+      const geometry = vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockReturnValue({ top: 0, bottom: 400, height: 400 } as DOMRect);
+      const unreadIssue = { ...issue, is_unread: true, content_revision: 1 };
+      const readIssue = {
+        ...unreadIssue,
+        is_unread: false,
+        activity_read_sequence: 0,
+      };
+      const markRead = vi.fn().mockResolvedValue(readIssue);
+      const api = {
+        activity: {
+          subscribe: succeeds
+            ? vi.fn().mockResolvedValue({
+                snapshot: { messages: [] },
+                unsubscribe: vi.fn(),
+              })
+            : vi.fn().mockRejectedValue(new Error("subscription failed")),
+        },
+        issues: { markRead },
+      } as unknown as Parameters<typeof IssueActivityPanel>[0]["api"];
+      const onTaskUpdated = vi.fn();
+      const onTaskRead = vi.fn();
+      await act(async () =>
+        root.render(
+          <IssueActivityPanel
+            api={api}
+            issue={unreadIssue}
+            members={[]}
+            agents={[]}
+            assignments={[]}
+            comments={[]}
+            executions={[]}
+            canComment={false}
+            translate={createCollaborationTranslator("en")}
+            onCommentsChange={vi.fn()}
+            onError={vi.fn()}
+            onTaskUpdated={onTaskUpdated}
+            onTaskRead={onTaskRead}
+          />,
+        ),
+      );
+      await act(async () => {
+        const pending = [...frames.values()];
+        frames.clear();
+        pending.forEach((callback) => callback(0));
+      });
+      if (succeeds) {
+        expect(markRead).toHaveBeenCalledExactlyOnceWith(issue.id, 0, 1);
+        expect(onTaskRead).toHaveBeenCalledExactlyOnceWith(readIssue);
+      } else {
+        expect(markRead).not.toHaveBeenCalled();
+        expect(onTaskRead).not.toHaveBeenCalled();
+      }
+      expect(onTaskUpdated).not.toHaveBeenCalled();
+      geometry.mockRestore();
+    },
+  );
+
   it("uses only the current Issue chat stream instead of adding REST records to the PC feed", async () => {
     const messages: ProjectChatMessage[] = Array.from(
       { length: 7 },
@@ -113,6 +187,7 @@ describe("IssueActivityPanel", () => {
           canComment={false}
           translate={createCollaborationTranslator("zh-CN")}
           onCommentsChange={vi.fn()}
+          onTaskRead={vi.fn()}
           onError={vi.fn()}
         />,
       ),
@@ -140,6 +215,69 @@ describe("IssueActivityPanel", () => {
     );
     expect(container.textContent).toContain("共 8 条");
     expect(container.textContent).toContain("New current message");
+  });
+
+  it("preserves activity cards and execution actions for manager dispatches", async () => {
+    const message: ProjectChatMessage = {
+      messageId: "manager-dispatch",
+      projectId: issue.cloud_project_id,
+      taskId: issue.id,
+      sequenceNumber: 1,
+      sender: { type: "agent", id: "manager", name: "Coordinator" },
+      type: "text",
+      content: "",
+      status: "completed",
+      metadata: {
+        dispatch_role: "manager",
+        activity_type: "manager_assignment",
+        dispatch_assignments: [
+          { task_title: "Collect CPU evidence", agent_name: "Collector" },
+        ],
+      },
+      createdAt: issue.created_at,
+      updatedAt: issue.updated_at,
+      runtimeAddress: { deviceId: "device", taskId: "manager-task" },
+    };
+    const onOpenExecution = vi.fn();
+    const api = {
+      activity: {
+        subscribe: vi.fn().mockResolvedValue({
+          snapshot: { messages: [message] },
+          unsubscribe: vi.fn(),
+        }),
+      },
+    } as unknown as Parameters<typeof IssueActivityPanel>[0]["api"];
+    await act(async () =>
+      root.render(
+        <IssueActivityPanel
+          api={api}
+          issue={issue}
+          members={[]}
+          agents={[]}
+          assignments={[]}
+          comments={[]}
+          executions={[]}
+          canComment={false}
+          translate={createCollaborationTranslator("en")}
+          onCommentsChange={vi.fn()}
+          onTaskRead={vi.fn()}
+          onError={vi.fn()}
+          onOpenExecution={onOpenExecution}
+        />,
+      ),
+    );
+    const card = container.querySelector(
+      '[data-testid="cloud-task-activity-card-manager-dispatch"]',
+    );
+    expect(card?.textContent).toContain("Collect CPU evidence");
+    const open = card?.querySelector<HTMLButtonElement>(
+      '[data-testid="cloud-task-manager-execution-manager-dispatch"]',
+    );
+    expect(open).not.toBeNull();
+    await act(async () => open!.click());
+    expect(onOpenExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ address: message.runtimeAddress }),
+    );
   });
 
   it("updates the actual activity badge and viewer from one execution subscription", async () => {
@@ -206,6 +344,7 @@ describe("IssueActivityPanel", () => {
             translate={translate}
             onOpenExecution={setTarget}
             onCommentsChange={vi.fn()}
+            onTaskRead={vi.fn()}
             onError={vi.fn()}
           />
           {target && (
@@ -309,6 +448,7 @@ describe("IssueActivityPanel", () => {
           canComment={false}
           translate={createCollaborationTranslator("zh-CN")}
           onCommentsChange={vi.fn()}
+          onTaskRead={vi.fn()}
           onError={vi.fn()}
           onOpenExecution={vi.fn()}
         />,
@@ -411,6 +551,7 @@ describe("IssueActivityPanel", () => {
           canComment={options.canComment ?? true}
           translate={createCollaborationTranslator("zh-CN")}
           onCommentsChange={onCommentsChange}
+          onTaskRead={vi.fn()}
           onError={options.onError ?? vi.fn()}
         />,
       );
@@ -824,6 +965,45 @@ describe("IssueActivityPanel", () => {
         ?.getAttribute("aria-label"),
     ).toBe("发送消息");
   });
+
+  it.each([true, false])(
+    "attributes assignment activity to its source (%s)",
+    (automated) => {
+      const assignment = {
+        id: "source-assignment",
+        issue_id: issue.id,
+        target_type: "human",
+        target_id: "7",
+        target_name: "李明",
+        body: "",
+        comment_id: null,
+        created_by_user_id: 52,
+        created_by_user_name: "qindi",
+        status: "active",
+        created_at: "2026-11-06T11:28:39Z",
+        updated_at: "2026-11-06T11:28:39Z",
+        ...(automated
+          ? {
+              automation: {
+                rule_id: "rule-1",
+                rule_name: "新事项分析",
+                run_id: "run-1",
+              },
+            }
+          : {}),
+      } satisfies CollaborationAssignment;
+      render(issue, { assignments: [assignment] });
+      const activity = container.querySelector(
+        '[data-testid="collaboration-assignment-source-assignment"]',
+      )!;
+      expect(activity.textContent).toContain(
+        automated ? "新事项分析" : "qindi",
+      );
+      expect(activity.textContent).not.toContain(
+        automated ? "qindi" : "新事项分析",
+      );
+    },
+  );
 
   it("submits a mention of an active assignee as a normal comment", async () => {
     const activeAssignment = {

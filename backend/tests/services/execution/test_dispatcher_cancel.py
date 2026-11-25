@@ -65,21 +65,21 @@ class _BlockingStream:
             raise
 
 
-def _build_fake_openai_module(
+def _build_fake_chat_shell_client(
     stream: _BlockingStream,
     create_blocker: _BlockingCreate | None = None,
-):
+) -> SimpleNamespace:
     class _FakeResponses:
         async def create(self, **kwargs):
             if create_blocker:
                 await create_blocker.wait()
             return stream
 
-    class _FakeAsyncOpenAI:
-        def __init__(self, **kwargs):
-            self.responses = _FakeResponses()
-
-    return SimpleNamespace(AsyncOpenAI=_FakeAsyncOpenAI)
+    return SimpleNamespace(
+        responses=_FakeResponses(),
+        base_url="http://chat-shell/v1/",
+        close=AsyncMock(),
+    )
 
 
 def _make_sse_request(subtask_id: int):
@@ -176,17 +176,12 @@ async def test_dispatch_sse_cancels_while_opening_stream() -> None:
     session_manager.is_cancelled.return_value = False
 
     with (
-        patch.dict(
-            "sys.modules",
-            {
-                "openai": _build_fake_openai_module(
-                    stream,
-                    create_blocker=create_blocker,
-                )
-            },
+        patch(
+            "app.services.execution.chat_shell_client._build_client",
+            return_value=_build_fake_chat_shell_client(stream, create_blocker),
         ),
         patch(
-            "app.services.execution.dispatcher.OpenAIRequestConverter.from_execution_request",
+            "app.services.execution.chat_shell_sse.OpenAIRequestConverter.from_execution_request",
             return_value={
                 "model": "test-model",
                 "input": "hello",
@@ -242,12 +237,12 @@ async def test_cancelled_sse_owner_persists_terminal_state(
         dispatcher.router, "route", MagicMock(return_value=_sse_target())
     )
     with (
-        patch.dict(
-            "sys.modules",
-            {"openai": _build_fake_openai_module(stream, create_blocker)},
+        patch(
+            "app.services.execution.chat_shell_client._build_client",
+            return_value=_build_fake_chat_shell_client(stream, create_blocker),
         ),
         patch(
-            "app.services.execution.dispatcher.OpenAIRequestConverter.from_execution_request",
+            "app.services.execution.chat_shell_sse.OpenAIRequestConverter.from_execution_request",
             return_value={"model": "test-model", "input": "hello", "metadata": {}},
         ),
         patch("app.services.chat.storage.session.session_manager", session_manager),
@@ -292,17 +287,12 @@ async def test_dispatch_sse_closes_stream_opened_during_cancellation() -> None:
     session_manager.is_cancelled.return_value = False
 
     with (
-        patch.dict(
-            "sys.modules",
-            {
-                "openai": _build_fake_openai_module(
-                    stream,
-                    create_blocker=create_blocker,
-                )
-            },
+        patch(
+            "app.services.execution.chat_shell_client._build_client",
+            return_value=_build_fake_chat_shell_client(stream, create_blocker),
         ),
         patch(
-            "app.services.execution.dispatcher.OpenAIRequestConverter.from_execution_request",
+            "app.services.execution.chat_shell_sse.OpenAIRequestConverter.from_execution_request",
             return_value={
                 "model": "test-model",
                 "input": "hello",
@@ -340,9 +330,12 @@ async def test_dispatch_sse_cancels_while_waiting_for_event() -> None:
     )
 
     with (
-        patch.dict("sys.modules", {"openai": _build_fake_openai_module(stream)}),
         patch(
-            "app.services.execution.dispatcher.OpenAIRequestConverter.from_execution_request",
+            "app.services.execution.chat_shell_client._build_client",
+            return_value=_build_fake_chat_shell_client(stream),
+        ),
+        patch(
+            "app.services.execution.chat_shell_sse.OpenAIRequestConverter.from_execution_request",
             return_value={
                 "model": "test-model",
                 "input": "hello",
@@ -351,7 +344,7 @@ async def test_dispatch_sse_cancels_while_waiting_for_event() -> None:
             },
         ),
         patch(
-            "app.services.execution.dispatcher._SSE_CANCEL_POLL_INTERVAL_SECONDS",
+            "app.services.execution.chat_shell_sse._SSE_CANCEL_POLL_INTERVAL_SECONDS",
             0.01,
         ),
         patch("app.services.chat.storage.session.session_manager", session_manager),

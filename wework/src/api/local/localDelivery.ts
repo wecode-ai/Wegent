@@ -1,4 +1,9 @@
+import type { Milestone, MilestoneInput } from '@wegent/collaboration'
+import type { IssueAttachmentContext } from '@wegent/collaboration'
+import type { IssueAssignmentReceipt } from '@/api/deliveries'
 import type { RunnerSelection } from '@wegent/collaboration'
+import { createRequestCache } from '@wegent/chat-core/request-cache'
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type {
   AgentExecutionPolicy,
   AgentModelPolicy,
@@ -7,7 +12,6 @@ import type {
 import {
   createProjectTaskTrackingSingleFlight,
   DEFAULT_WORK_ITEM_PROJECT_ID,
-  enqueueTaskTrackingMutation,
   type CloudLoopItemAttachment,
   type CloudLoopItem,
   type CloudLoopItemExecution,
@@ -25,7 +29,8 @@ import {
   type LoopItemTaskBinding,
 } from '@/api/deliveries'
 import type { LocalProjectSpaceApi } from '@/features/workbench/workbenchServices'
-import { openLocalFile } from '@/lib/local-terminal'
+import { saveBlobToDownloads } from '@/lib/blobDownload'
+import { LOCAL_USER } from './localSession'
 import { readDroppedFiles } from '@/desktop/droppedFiles'
 import type {
   Attachment,
@@ -42,6 +47,13 @@ import {
   visibleLoopItemTags,
 } from '@/api/localProjectAssociation'
 import { desktopFileUrl } from '@/components/chat/assistantMarkdownLinks'
+
+function localTaskUpdate(
+  data: Record<string, unknown> & { version: number }
+): Record<string, unknown> & { version: number } {
+  const position = data.position as { beforeItemId: string | null } | undefined
+  return { ...data, ...(position ? { position: { before_item_id: position.beforeItemId } } : {}) }
+}
 
 type LocalRequest = <T>(
   method: string,
@@ -100,6 +112,10 @@ interface LocalTaskBindingRecord {
   task_id: string
   task_title: string | null
   backend_task_id: number | null
+  human_assignment_id?: string | null
+  dispatch_id?: string | null
+  dispatch_round_id?: string | null
+  assignment_id?: string | null
   modelSelection?: ModelSelectionConfig | null
   executionContext?: LoopItemTaskBinding['executionContext']
   binding_type: 'system' | 'user'
@@ -270,6 +286,7 @@ function localProject(record: LocalLoopItemRecord): CloudProject {
       !Array.isArray(record.metadata.provider_config)
         ? (record.metadata.provider_config as CloudProject['provider_config'])
         : {},
+    board_views: record.metadata.board_views as CloudProject['board_views'],
     board_config:
       record.metadata.board_config &&
       typeof record.metadata.board_config === 'object' &&
@@ -419,7 +436,7 @@ export function createExternalIssueApi(request: LocalRequest) {
       itemId: string,
       data: Record<string, unknown> & { version: number }
     ) {
-      let todo = data
+      let todo = localTaskUpdate(data)
       if (Array.isArray(data.tags)) {
         const current = await request<LocalLoopItemRecord>('external_todos.get', {
           project: externalProjectDescriptor(project),
@@ -427,7 +444,7 @@ export function createExternalIssueApi(request: LocalRequest) {
         })
         const association = localProjectAssociationFromTags(stringList(current.metadata.tags))
         todo = {
-          ...data,
+          ...todo,
           tags: association
             ? [
                 ...visibleLoopItemTags(stringList(data.tags)),
@@ -479,7 +496,7 @@ type LocalAgentRecord = Record<string, unknown> & {
   updated_at?: string
 }
 
-function localAgent(record: LocalAgentRecord): LocalProjectChatAgent {
+export function projectChatAgentFromRecord(record: LocalAgentRecord): LocalProjectChatAgent {
   const maxConcurrentExecutions =
     typeof record.max_concurrent_executions === 'number' &&
     Number.isInteger(record.max_concurrent_executions) &&
@@ -558,7 +575,16 @@ export function createLocalProjectChatAgentApi(
   listRunnerEnvironments: (projectId?: string) => Promise<RunnerEnvironment[]> = async () => {
     throw new Error('Runner catalog is unavailable')
   },
-  listModels: () => Promise<UnifiedModel[]> = async () => []
+  listModels: () => Promise<UnifiedModel[]> = async () => [],
+  listEnvironments: (projectId?: string) => Promise<RunnerEnvironment[]> = async () => {
+    throw new Error('Runner inventory is unavailable')
+  },
+  listNativeModels: (
+    environment: RunnerEnvironment,
+    projectId?: string
+  ) => Promise<Pick<RunnerEnvironment, 'models' | 'catalog_error'>> = async () => {
+    throw new Error('Native model catalog is unavailable')
+  }
 ) {
   const createPayload = (input: LocalProjectChatAgentCreateInput) => ({
     name: input.name,
@@ -586,14 +612,31 @@ export function createLocalProjectChatAgentApi(
     plugins: input.plugins ?? [],
     created_by_user_id: currentUserId ?? null,
   })
+  const cache = createRequestCache()
   return {
     listRunnerEnvironments,
+    listEnvironments: (projectId?: string) =>
+      cache.get(`environments:${projectId ?? ''}`, () => listEnvironments(projectId)),
+    listNativeModels: (environment: RunnerEnvironment, projectId?: string) =>
+      cache.get(`native:${projectId ?? ''}:${environment.id}`, () =>
+        listNativeModels(environment, projectId)
+      ),
     listModels,
-    async list(projectId: string): Promise<LocalProjectChatAgent[]> {
-      const records = await request<LocalAgentRecord[]>('chat_agents.list', {
-        project_id: projectId,
-      })
-      return records.map(localAgent)
+    async list(
+      projectId: string,
+      options?: { forceRefresh?: boolean }
+    ): Promise<LocalProjectChatAgent[]> {
+      if (options?.forceRefresh) cache.invalidate(`agents:${projectId}`)
+      return cache.get(
+        `agents:${projectId}`,
+        async () => {
+          const records = await request<LocalAgentRecord[]>('chat_agents.list', {
+            project_id: projectId,
+          })
+          return records.map(projectChatAgentFromRecord)
+        },
+        options?.forceRefresh ? 0 : 60_000
+      )
     },
     async create(
       projectId: string,
@@ -603,7 +646,8 @@ export function createLocalProjectChatAgentApi(
         project_id: projectId,
         agent: createPayload(input),
       })
-      return localAgent(record)
+      cache.invalidate('agents:')
+      return projectChatAgentFromRecord(record)
     },
     async ensureDefault(
       projectId: string,
@@ -613,7 +657,8 @@ export function createLocalProjectChatAgentApi(
         project_id: projectId,
         agent: createPayload(input),
       })
-      return record ? localAgent(record) : null
+      cache.invalidate('agents:')
+      return record ? projectChatAgentFromRecord(record) : null
     },
     async update(
       projectId: string,
@@ -677,7 +722,8 @@ export function createLocalProjectChatAgentApi(
           plugins: input.plugins,
         },
       })
-      return localAgent(record)
+      cache.invalidate('agents:')
+      return projectChatAgentFromRecord(record)
     },
     async archive(projectId: string, agentId: string, version: number) {
       await request('chat_agents.archive', {
@@ -685,7 +731,12 @@ export function createLocalProjectChatAgentApi(
         agent_id: agentId,
         version,
       })
+      cache.invalidate('agents:')
       return { deleted: true }
+    },
+    async remove(projectId: string, agentId: string, version: number) {
+      await request('chat_agents.delete', { project_id: projectId, agent_id: agentId, version })
+      cache.invalidate('agents:')
     },
   }
 }
@@ -800,6 +851,15 @@ function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLo
   const role = project?.access_role ?? 'Owner'
   const storedTags = stringList(record.metadata.tags)
   const localProjectAssociation = localProjectAssociationFromTags(storedTags)
+  const creatorLabelName =
+    typeof record.metadata.creator_label === 'string'
+      ? record.metadata.creator_label.split(':').slice(3).join(':').trim()
+      : ''
+  const localCreatorName =
+    record.created_by_user_id === LOCAL_USER.id &&
+    (!record.metadata.task_provider || record.metadata.task_provider === 'local')
+      ? LOCAL_USER.user_name
+      : null
   return {
     runner_binding: record.metadata.runner_binding as CloudLoopItem['runner_binding'],
     id: record.id,
@@ -807,14 +867,14 @@ function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLo
     sequence_number: record.sequence_number ?? 0,
     parent_id: record.parent_id,
     created_by_user_id: record.created_by_user_id,
-    created_by_user_name:
-      typeof record.metadata.creator_label === 'string'
-        ? record.metadata.creator_label.split(':').slice(3).join(':').trim() || null
-        : null,
+    created_by_user_name: creatorLabelName || localCreatorName,
     can_view_detail: true,
     can_edit: ['Owner', 'Maintainer', 'Developer'].includes(role),
     security_level: record.metadata.security_level === 'related' ? 'related' : 'open',
-    content_revision: 1,
+    content_revision: record.version,
+    badges: Array.isArray(record.metadata.badges)
+      ? (record.metadata.badges as NonNullable<CloudLoopItem['badges']>)
+      : [],
     activity_read_sequence:
       typeof record.metadata.activity_read_sequence === 'number'
         ? record.metadata.activity_read_sequence
@@ -824,10 +884,16 @@ function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLo
         ? record.metadata.has_additional_context
         : true,
     is_unread: record.metadata.is_unread === true,
+    assignment_history: Array.isArray(record.metadata.assignment_history)
+      ? (record.metadata.assignment_history as CloudLoopItem['assignment_history'])
+      : [],
     status_history: Array.isArray(record.metadata.status_history)
       ? (record.metadata.status_history as CloudLoopItem['status_history'])
       : [],
     assignee_user_id: record.assignee_user_id ?? null,
+    human_requests: Array.isArray(record.metadata.human_requests)
+      ? (record.metadata.human_requests as CloudLoopItem['human_requests'])
+      : [],
     assignee_group_id:
       typeof (record.metadata.collaboration_group as { id?: unknown } | null)?.id === 'string'
         ? (record.metadata.collaboration_group as { id: string }).id
@@ -839,6 +905,10 @@ function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLo
     assignee_agent_id: record.assignee_agent_id ?? null,
     execution_id: record.execution_id ?? null,
     execution_state: record.execution_state ?? null,
+    processing_actor: record.metadata.processing_actor as CloudLoopItem['processing_actor'],
+    human_waiting_since: record.metadata
+      .human_waiting_since as CloudLoopItem['human_waiting_since'],
+    ai_state: record.metadata.ai_state as CloudLoopItem['ai_state'],
     local_project_id: localProjectAssociation?.id ?? null,
     local_project_name: localProjectAssociation?.name || null,
     assignee_name:
@@ -852,6 +922,8 @@ function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLo
     start_at:
       typeof record.metadata.start_at === 'string' ? record.metadata.start_at || null : null,
     due_at: typeof record.metadata.due_at === 'string' ? record.metadata.due_at || null : null,
+    milestone_id:
+      typeof record.metadata.milestone_id === 'string' ? record.metadata.milestone_id : null,
     tags: visibleLoopItemTags(storedTags),
     sort_order: record.sort_order,
     current_delivery_id: record.current_delivery_id,
@@ -904,6 +976,13 @@ function localAccess(record: LocalAccessRecord) {
 
 function unsupported(name: string): never {
   throw new Error(`${name} is not available for local projects yet`)
+}
+
+function attachmentRequestScope(attachmentId: string, context?: IssueAttachmentContext) {
+  if (!context?.projectId.trim() || !context.issueId.trim()) {
+    throw new Error('Local attachment requires its project and Issue context')
+  }
+  return { project_id: context.projectId, item_id: context.issueId, attachment_id: attachmentId }
 }
 
 export function createLocalDeliveryApi(
@@ -966,6 +1045,55 @@ export function createLocalDeliveryApi(
     throw new Error('Local task not found')
   }
 
+  async function updateTask(
+    projectId: CloudProjectId,
+    itemId: string,
+    data: Record<string, unknown> & { version: number },
+    runnerSelection?: RunnerSelection
+  ) {
+    let todo = localTaskUpdate(data)
+    delete todo.notify_assignee
+    if (Array.isArray(data.tags)) {
+      const current = await request<LocalLoopItemRecord>('todos.get', {
+        project_id: projectId,
+        task_id: itemId,
+      })
+      const association = localProjectAssociationFromTags(stringList(current.metadata.tags))
+      if (association) {
+        todo = {
+          ...todo,
+          tags: [
+            ...visibleLoopItemTags(stringList(data.tags)),
+            localProjectAssociationTag(association),
+          ],
+        }
+      }
+    }
+    const groupId = typeof data.assignee_group_id === 'string' ? data.assignee_group_id : null
+    const agentId = typeof data.assignee_agent_id === 'string' ? data.assignee_agent_id : null
+    const executionTarget = groupId
+      ? { assigneeType: 'group' as const, assigneeId: groupId }
+      : agentId
+        ? { assigneeType: 'agent' as const, assigneeId: agentId }
+        : null
+    if (executionTarget) {
+      const executionPayload = await options.prepareAssignmentExecutionPayload?.({
+        projectId,
+        itemId,
+        ...executionTarget,
+        ...(runnerSelection ? { runnerSelection } : {}),
+      })
+      if (executionPayload) todo = { ...todo, execution_payload: executionPayload }
+    }
+    const record = await request<LocalLoopItemRecord>('todos.update', {
+      project_id: projectId,
+      task_id: itemId,
+      todo,
+    })
+    taskProjects.set(record.id, projectId)
+    return localTask(record)
+  }
+
   const api = {
     async listCloudProjects() {
       const records = await loadProjectRecords(true)
@@ -1020,10 +1148,12 @@ export function createLocalDeliveryApi(
     async updateCloudProject(
       projectId: CloudProjectId,
       data: {
+        tag_change?: { source: string; target: string | null }
         name?: string
         description?: string
         tags?: string[]
         board_config?: CloudProject['board_config']
+        board_views?: CloudProject['board_views']
         card_display?: CloudProject['card_display']
         pull_request_automation?: CloudProject['pull_request_automation']
         workflow_definition?: CloudProject['workflow_definition']
@@ -1040,6 +1170,25 @@ export function createLocalDeliveryApi(
       invalidateProjectRecords()
       return localProject(record)
     },
+    readProjectMigrationSnapshot(projectId: string) {
+      return request<
+        import('@/features/workbench/workbenchServices').LocalProjectMigrationSnapshot
+      >('projects.migration_snapshot', { project_id: projectId })
+    },
+    async archiveMigratedProject(
+      projectId: string,
+      version: number,
+      fingerprint: string,
+      target: string
+    ) {
+      await request('projects.archive_migrated', {
+        project_id: projectId,
+        version,
+        fingerprint,
+        target,
+      })
+      invalidateProjectRecords()
+    },
     async archiveCloudProject(projectId: CloudProjectId, version: number) {
       await request('projects.archive', {
         project_id: projectId,
@@ -1047,8 +1196,50 @@ export function createLocalDeliveryApi(
       })
       invalidateProjectRecords()
     },
-    async listMyWork() {
-      return { items: [] }
+    async listMyWork(options?: {
+      cursor?: string
+      limit?: number
+      scope?: 'assigned' | 'created' | 'participating'
+      includeCompleted?: boolean
+      order?: 'recent' | 'attention' | 'activity' | 'assignment' | 'priority'
+      viewerIds?: readonly (string | number)[]
+    }) {
+      const page = await request<{
+        items: Array<{
+          issue: LocalLoopItemRecord
+          project_key: string
+          project_name: string
+          task_bindings: LocalTaskBindingRecord[]
+          assignment_context: null
+          attention_order?: [number, number, string] | null
+        }>
+        next_cursor: string | null
+      }>('todos.my_work', {
+        limit: options?.limit ?? 100,
+        ...(options?.cursor ? { cursor: options.cursor } : {}),
+        scope: options?.scope ?? 'participating',
+        ...(options?.order ? { order: options.order } : {}),
+        include_completed: options?.includeCompleted ?? true,
+        assignee_user_ids: (options?.viewerIds ?? [LOCAL_USER.id]).map(Number),
+      })
+      return {
+        items: page.items.map(row => {
+          rememberTasks(row.issue.cloud_project_id ?? '', [row.issue])
+          return {
+            ...localTask(row.issue),
+            project_key: row.project_key,
+            project_name: row.project_name,
+            has_active_task: row.task_bindings.length > 0,
+            task_bindings: row.task_bindings.map(binding => ({
+              ...binding,
+              id: Number(binding.id),
+            })),
+            assignment_context: row.assignment_context,
+            attention_order: row.attention_order,
+          }
+        }),
+        next_cursor: page.next_cursor,
+      }
     },
     async listLoopItems(
       projectId: CloudProjectId,
@@ -1142,10 +1333,31 @@ export function createLocalDeliveryApi(
       taskProjects.set(record.id, projectId)
       return localTask(record)
     },
+    getMilestonesCacheScope() {
+      return request
+    },
+    listMilestones(projectId: string) {
+      return request<Milestone[]>('milestones.list', { project_id: projectId })
+    },
+    createMilestone(projectId: string, input: MilestoneInput) {
+      return request<Milestone>('milestones.create', { project_id: projectId, milestone: input })
+    },
+    updateMilestone(projectId: string, id: string, input: MilestoneInput & { version: number }) {
+      return request<Milestone>('milestones.update', {
+        project_id: projectId,
+        milestone_id: id,
+        milestone: input,
+      })
+    },
+    async deleteMilestone(projectId: string, id: string, version: number) {
+      await request('milestones.delete', { project_id: projectId, milestone_id: id, version })
+    },
     async createLoopItem(
       projectId: CloudProjectId,
       data: {
+        request_id?: string
         title: string
+        milestone_id?: string | null
         description?: string
         status?: CloudLoopItem['status']
         priority?: CloudLoopItem['priority']
@@ -1160,6 +1372,7 @@ export function createLocalDeliveryApi(
         assignee_group_id?: string | null
         assignee_agent_id?: string | null
         notify_assignee?: boolean
+        personal_task?: boolean
       }
     ) {
       const localProjectLabel =
@@ -1174,7 +1387,10 @@ export function createLocalDeliveryApi(
       const record = await request<LocalLoopItemRecord>('todos.create', {
         project_id: projectId,
         todo: {
+          request_id: data.request_id,
+          milestone_id: data.milestone_id,
           title: data.title,
+          ...(data.personal_task !== undefined ? { personal_task: data.personal_task } : {}),
           description: data.description ?? '',
           status: data.status ?? 'inbox',
           priority: data.priority ?? 'none',
@@ -1197,44 +1413,7 @@ export function createLocalDeliveryApi(
       return localTask(record)
     },
     async updateLoopItem(itemId: string, data: Record<string, unknown> & { version: number }) {
-      const projectId = await resolveProjectId(itemId)
-      let todo = data
-      if (Array.isArray(data.tags)) {
-        const current = await request<LocalLoopItemRecord>('todos.get', {
-          project_id: projectId,
-          task_id: itemId,
-        })
-        const association = localProjectAssociationFromTags(stringList(current.metadata.tags))
-        todo = {
-          ...data,
-          tags: association
-            ? [
-                ...visibleLoopItemTags(stringList(data.tags)),
-                localProjectAssociationTag(association),
-              ]
-            : data.tags,
-        }
-      }
-      const assignedGroupId =
-        typeof data.assignee_group_id === 'string' ? data.assignee_group_id : null
-      const assignedAgentId =
-        typeof data.assignee_agent_id === 'string' ? data.assignee_agent_id : null
-      if (assignedGroupId || assignedAgentId) {
-        const executionPayload = await options.prepareAssignmentExecutionPayload?.({
-          projectId,
-          itemId,
-          assigneeType: assignedGroupId ? 'group' : 'agent',
-          assigneeId: assignedGroupId ?? assignedAgentId!,
-        })
-        if (executionPayload) todo = { ...todo, execution_payload: executionPayload }
-      }
-      const record = await request<LocalLoopItemRecord>('todos.update', {
-        project_id: projectId,
-        task_id: itemId,
-        todo,
-      })
-      taskProjects.set(record.id, projectId)
-      return localTask(record)
+      return updateTask(await resolveProjectId(itemId), itemId, data)
     },
     async assignLoopItem(
       projectId: CloudProjectId,
@@ -1245,6 +1424,7 @@ export function createLocalDeliveryApi(
         assigneeId: string
         runnerSelection?: RunnerSelection
         notifyAssignee?: boolean
+        position?: { beforeItemId: string | null }
       }
     ) {
       const assignment =
@@ -1255,36 +1435,53 @@ export function createLocalDeliveryApi(
             : data.assigneeType === 'team'
               ? { assignee_team_id: Number(data.assigneeId) }
               : { assignee_group_id: data.assigneeId }
-      const executionPayload =
-        data.assigneeType === 'agent' || data.assigneeType === 'group'
-          ? await options.prepareAssignmentExecutionPayload?.({
-              projectId,
-              itemId,
-              assigneeType: data.assigneeType,
-              assigneeId: data.assigneeId,
-              runnerSelection: data.runnerSelection,
-            })
-          : null
-      const record = await request<LocalLoopItemRecord>('todos.update', {
-        project_id: projectId,
-        task_id: itemId,
-        todo: {
+      return updateTask(
+        projectId,
+        itemId,
+        {
           version: data.version,
           ...assignment,
-          ...(executionPayload ? { execution_payload: executionPayload } : {}),
+          ...(data.position ? { position: data.position } : {}),
         },
-      })
-      taskProjects.set(record.id, projectId)
-      return localTask(record)
+        data.runnerSelection
+      )
     },
-    async markLoopItemRead(itemId: string, activitySequence?: number) {
+    async getIssueAssignmentReceipts(itemId: string): Promise<IssueAssignmentReceipt[]> {
+      const projectId = await resolveProjectId(itemId)
+      return request('todos.assignment_receipts', { project_id: projectId, task_id: itemId })
+    },
+    async acknowledgeIssueAssignment(
+      itemId: string,
+      assignmentId: string,
+      userId: number
+    ): Promise<unknown> {
+      const projectId = await resolveProjectId(itemId)
+      return request('todos.acknowledge_assignment', {
+        project_id: projectId,
+        task_id: itemId,
+        assignment_id: assignmentId,
+        user_id: userId,
+      })
+    },
+    async markLoopItemRead(itemId: string, activitySequence?: number, contentRevision?: number) {
       const projectId = await resolveProjectId(itemId)
       const record = await request<LocalLoopItemRecord>('todos.mark_read', {
         project_id: projectId,
         task_id: itemId,
         ...(activitySequence == null ? {} : { activity_sequence: activitySequence }),
+        ...(contentRevision == null ? {} : { content_revision: contentRevision }),
       })
-      return localTask(record)
+      const issue = localTask(record)
+      if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+        logRuntimeTaskCreateStage('issue-read-confirmed', {
+          itemId,
+          activitySequence: activitySequence ?? null,
+          contentRevision: contentRevision ?? null,
+          returnedVersion: record.version,
+          returnedUnread: issue.is_unread,
+        })
+      }
+      return issue
     },
     async approveLoopItemRun(projectId: CloudProjectId, itemId: string): Promise<CloudLoopItem> {
       const executions = await request<LocalLoopItemExecution[]>('executions.list', {
@@ -1353,7 +1550,7 @@ export function createLocalDeliveryApi(
       projectId: CloudProjectId,
       data: {
         parent_id: string | null
-        status: CloudLoopItem['status']
+        status: CloudLoopItem['status'] | null
         item_ids: string[]
       }
     ) {
@@ -1413,28 +1610,29 @@ export function createLocalDeliveryApi(
         file: await fileInput(file),
       })
     },
-    async accessLoopItemAttachment(attachmentId: string) {
+    async accessLoopItemAttachment(attachmentId: string, context?: IssueAttachmentContext) {
       return localAccess(
         await request<LocalAccessRecord>('attachments.access', {
-          attachment_id: attachmentId,
+          ...attachmentRequestScope(attachmentId, context),
         })
       )
     },
-    async readLoopItemAttachment(attachmentId: string) {
+    async readLoopItemAttachment(attachmentId: string, context?: IssueAttachmentContext) {
       const access = await request<LocalAccessRecord>('attachments.access', {
-        attachment_id: attachmentId,
+        ...attachmentRequestScope(attachmentId, context),
       })
       const [file] = await readDroppedFiles([access.path])
       return file
     },
-    async downloadLoopItemAttachment(attachmentId: string) {
-      const access = await request<LocalAccessRecord>('attachments.access', {
-        attachment_id: attachmentId,
-      })
-      await openLocalFile(access.path)
+    async downloadLoopItemAttachment(
+      attachmentId: string,
+      filename: string,
+      context?: IssueAttachmentContext
+    ) {
+      await saveBlobToDownloads(await api.readLoopItemAttachment(attachmentId, context), filename)
     },
-    async deleteLoopItemAttachment(attachmentId: string) {
-      await request('attachments.delete', { attachment_id: attachmentId })
+    async deleteLoopItemAttachment(attachmentId: string, context?: IssueAttachmentContext) {
+      await request('attachments.delete', attachmentRequestScope(attachmentId, context))
     },
     async listTaskBindings(itemId: string) {
       const records = await request<LocalTaskBindingRecord[]>('todos.bindings', {
@@ -1445,7 +1643,18 @@ export function createLocalDeliveryApi(
     listLoopItemCollaborators: async () => [],
     addLoopItemCollaborator: async () => unsupported('Task collaborators'),
     removeLoopItemCollaborator: async () => unsupported('Task collaborators'),
-    async bindTask(itemId: string, task: RuntimeTaskAddress, taskTitle?: string | null) {
+    async bindTask(
+      itemId: string,
+      task: RuntimeTaskAddress,
+      taskTitle?: string | null,
+      _workflowNodeId?: string | null,
+      dispatch?: {
+        humanAssignmentId: string
+        dispatchId: string
+        dispatchRoundId: string
+        assignmentId: string
+      } | null
+    ) {
       const projectId = await resolveProjectId(itemId)
       const modelSelection =
         task.runtimeHandle?.modelSelection ?? task.runtimeHandle?.model_selection
@@ -1467,6 +1676,7 @@ export function createLocalDeliveryApi(
             ? { executionContext }
             : {}),
         },
+        ...(dispatch ? { dispatch } : {}),
       })
     },
     async trackProjectTask(
@@ -1499,24 +1709,6 @@ export function createLocalDeliveryApi(
         })
         await api.bindTask(item.id, task, taskTitle)
         return { item }
-      })
-    },
-    async updateTaskTrackingTitle(task: RuntimeTaskAddress, title: string) {
-      return enqueueTaskTrackingMutation(task, async () => {
-        let binding: LocalTaskBindingRecord
-        try {
-          binding = await request<LocalTaskBindingRecord>('runtime_tasks.context', {
-            device_id: task.deviceId,
-            task_id: task.taskId,
-          })
-        } catch {
-          return null
-        }
-        if (!binding.loop_item_id) return null
-        const item = await api.getLoopItem(binding.loop_item_id)
-        return item.title === title
-          ? item
-          : api.updateLoopItem(item.id, { version: item.version, title })
       })
     },
     async unbindCloudContext(task: RuntimeTaskAddress) {
@@ -1569,7 +1761,13 @@ export function createLocalDeliveryApi(
       })
       return { items: records.map(localProjectFile) }
     },
-    listProjectDeliveryFiles: async () => ({ items: [] }),
+    async listProjectDeliveryFiles(projectId: CloudProjectId) {
+      const items = await request<import('@/api/deliveries').ProjectDeliveryFile[]>(
+        'deliveries.list_files',
+        { project_id: projectId }
+      )
+      return { items }
+    },
     async createCloudFolder(projectId: CloudProjectId, path: string) {
       const record = await request<LocalProjectFileRecord>('files.create_folder', {
         project_id: projectId,
@@ -1622,6 +1820,23 @@ export function createLocalDeliveryApi(
         project_id: projectId,
         item_id: itemId,
         delivery: data,
+      })
+    },
+    async updateDelivery(
+      deliveryId: string,
+      input: import('@wegent/collaboration').WorkspaceDeliveryUpdate
+    ) {
+      return request<DeliveryDetail>('deliveries.update', {
+        delivery_id: deliveryId,
+        delivery: {
+          ...input,
+          files: await Promise.all(
+            input.files.map(async entry => ({
+              relative_path: entry.relative_path,
+              file: await fileInput(entry.file),
+            }))
+          ),
+        },
       })
     },
     async addAsset(deliveryId: string, file: File, relativePath: string) {

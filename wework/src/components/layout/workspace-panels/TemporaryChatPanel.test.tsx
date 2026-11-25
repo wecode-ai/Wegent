@@ -1,29 +1,51 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { StrictMode } from 'react'
-import { createInstance } from 'i18next'
-import { I18nextProvider } from 'react-i18next'
+import {
+  createScopedDraftStore,
+  type ScopedDraftStore,
+} from '@/features/workbench/scopedDraftStore'
 import enCommon from '@/i18n/locales/en/common.json'
 import zhCommon from '@/i18n/locales/zh-CN/common.json'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
+import { StrictMode, type ComponentProps } from 'react'
+import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import type { WorkspaceStandInSettings } from '@wegent/collaboration'
+import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type {
-  Attachment,
-  ModelOptions,
-  ModelSelectionConfig,
-  RuntimeTaskAddress,
-  RuntimeContextUsage,
-  UnifiedModel,
-  LocalDeviceApp,
-} from '@/types/api'
-import { RUNTIME_RETRY_CONTINUATION_PROMPT } from '@/components/layout/runtimeRetry'
-import { runtimeTaskBindingAddress } from '@/features/todo/runtimeTaskBindingAddress'
-import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
-import { TemporaryChatPanel } from './TemporaryChatPanel'
+import { ToolBlocksDisplay } from '@/components/chat/blocks/ToolBlocksDisplay'
+import { setComposerValue } from '@/test/composer'
 import {
   useComposerCatalogBinding,
   type ComposerCatalogBinding,
 } from '@/components/chat/composer/ComposerCatalogContext'
+import { RUNTIME_RETRY_CONTINUATION_PROMPT } from '@/components/layout/runtimeRetry'
+import { runtimeTaskBindingAddress } from '@/features/todo/runtimeTaskBindingAddress'
+import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
+import type {
+  Attachment,
+  DeviceInfo,
+  LocalDeviceApp,
+  ModelOptions,
+  ModelSelectionConfig,
+  RuntimeContextUsage,
+  RuntimeTaskAddress,
+  UnifiedModel,
+} from '@/types/api'
+import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
+import { WorkbenchContext, type WorkbenchContextValue } from '@/features/workbench/useWorkbench'
+import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
+import { TemporaryChatPanel } from './TemporaryChatPanel'
+import { registerProjectSpaceChatDraftTests } from './projectSpaceChatDraftTests'
+import type { ConversationModelControls } from './conversationModelControls'
+import * as runtimeModelSelection from '@/features/workbench/runtimeModelSelection'
+import {
+  clearWorkbenchWorkspaceLaunch,
+  consumeWorkbenchWorkspaceLaunch,
+} from '@/features/workbench/workspaceLaunchRequest'
+import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
+import { useExperienceDraftInput } from '@/features/collaboration-exp/useExperienceDraftInput'
 
 const attachment: Attachment = {
   id: -1,
@@ -41,13 +63,80 @@ const address: RuntimeTaskAddress = {
   workspacePath: '/tmp/workspace',
 }
 
+function TransactionalDraftPanel({
+  scope,
+  submittedValue,
+}: {
+  scope: string
+  submittedValue?: string
+}) {
+  const draft = useExperienceDraftInput({
+    accountKey: scope,
+    scopeKey: 'private-native-draft',
+  })
+  return (
+    <>
+      <button data-testid="write-new-draft" onClick={() => draft.setValue('newer draft')}>
+        Edit a new private message
+      </button>
+      <button data-testid="restore-original-draft" onClick={() => draft.setValue('发送附件')}>
+        Edit back to original
+      </button>
+      {submittedValue && (
+        <button
+          data-testid="restore-submitted-draft"
+          onClick={() => draft.setValue(submittedValue)}
+        >
+          Edit back to submitted text
+        </button>
+      )}
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId={scope}
+        sendEphemeral={false}
+        nativeConversation
+        draft={{
+          value: draft.value,
+          onChange: draft.setValue,
+          beginSubmission: draft.beginSubmission,
+        }}
+      />
+    </>
+  )
+}
+
 const mocks = vi.hoisted(() => ({
+  markRead: vi.fn(),
+  windowFocused: true,
+  focusListener: undefined as undefined | ((focused: boolean) => void),
+  renderToolBlocks: false,
+  inputHost: undefined as
+    | undefined
+    | {
+        getError: () => undefined
+        isDisabled: () => boolean
+        isSubmitting: () => boolean
+        getDraft: () => Record<string, string>
+        setDraft: ReturnType<typeof vi.fn>
+        submit: ReturnType<typeof vi.fn>
+      },
   catalogBindings: new Map<string, ComposerCatalogBinding>(),
+  devices: [] as DeviceInfo[],
   readCatalog: vi.fn(),
+  readTask: vi.fn(),
   mainListApps: vi.fn(),
   usageHandlers: [] as Array<{ onContextUsageUpdated?: (usage: RuntimeContextUsage) => void }>,
   resetAttachments: vi.fn(),
   busy: false,
+  realComposer: false,
+  useActualModelExecutionFields: false,
+  runtimeModels: [] as UnifiedModel[],
+  continueInNewConversation: vi.fn(),
+  setGlobalModel: vi.fn(),
+  globalModelReady: true,
+  busySendError: false,
   lifecycleOwnerEpoch: 0,
   interruptAndSendRuntimePaneMessage: vi.fn(async () => true),
   sendRuntimePaneMessage: vi.fn(async () => true),
@@ -58,14 +147,12 @@ const mocks = vi.hoisted(() => ({
   revertTurnFileChanges: vi.fn(),
   cancelRuntimePaneTask: vi.fn(async () => true),
   syncTranscript: vi.fn(),
-  conversationMessages: [] as Array<{
-    id: string
-    role: 'assistant' | 'user'
-    content: string
-    status: 'done' | 'failed'
-    createdAt: string
-  }>,
+  conversationMessages: [] as WorkbenchMessage[],
+  conversationTurns: [] as RuntimeConversationTurn[],
+  conversationListeners: [] as Array<() => void>,
   lifecycleSnapshot: null as {
+    task?: { threadId?: string; modelSelection?: ModelSelectionConfig }
+    unread?: boolean
     turn?: { id: string | null }
     derived: {
       isRunning: boolean
@@ -73,12 +160,25 @@ const mocks = vi.hoisted(() => ({
     }
   } | null,
   activeModelSelection: null as ModelSelectionConfig | null,
+  taskSelectionResolved: null as boolean | null,
   isBootstrapping: false,
   runtimeWork: null as {
     projects: unknown[]
     chats: unknown[]
     totalTasks: number
   } | null,
+  draftStore: null as unknown as ScopedDraftStore,
+  setInputForScope: vi.fn(),
+}))
+
+vi.mock('@/desktop/windowFocus', () => ({
+  isMainWindowFocused: () => mocks.windowFocused,
+  subscribeMainWindowFocus: (listener: (focused: boolean) => void) => {
+    mocks.focusListener = listener
+    return () => {
+      mocks.focusListener = undefined
+    }
+  },
 }))
 
 function CatalogBindingProbe({ scope }: { scope?: string }) {
@@ -86,6 +186,10 @@ function CatalogBindingProbe({ scope }: { scope?: string }) {
   if (scope) mocks.catalogBindings.set(scope, catalog)
   return null
 }
+
+vi.mock('@/features/notifications/useRuntimeInteractionInputHost', () => ({
+  useRuntimeInteractionInputHost: () => mocks.inputHost,
+}))
 
 vi.mock('@/components/chat/ScrollableMessageArea', () => ({
   ScrollableMessageArea: ({
@@ -97,7 +201,13 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
     onOpenAssistantPlan,
     onRequestUserInputSubmit,
     onRequestUserInputIgnore,
-    scrollOrigin,
+    hasMoreBefore,
+    loadingMoreBefore,
+    onLoadMoreBefore,
+    transcriptError,
+    onRetryTranscript,
+    messageTarget,
+    hideRequestUserInputBlocks,
   }: {
     messages: Array<{
       id: string
@@ -105,10 +215,11 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
       role?: string
       content?: string
       status?: string
+      blocks?: WorkbenchMessage['blocks']
     }>
     onRetryFailedMessage?: (message: unknown) => void
     onSwitchModelForFailedMessage?: (message: unknown) => void
-    onOpenWorkspaceFile?: (path: string) => void
+    onOpenWorkspaceFile?: (path: string, options?: WorkspaceFileOpenOptions) => void
     onOpenFileChangesReview?: () => void
     onOpenAssistantPlan?: () => void
     onRequestUserInputSubmit?: (response: {
@@ -116,9 +227,41 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
       answers: Record<string, { answers: string[] }>
     }) => void
     onRequestUserInputIgnore?: (payload: { kind: string; request_id: string }) => void
-    scrollOrigin?: 'top' | 'bottom'
+    hasMoreBefore?: boolean
+    loadingMoreBefore?: boolean
+    onLoadMoreBefore?: () => void
+    transcriptError?: string | null
+    onRetryTranscript?: () => void
+    messageTarget?: { messageId: string; requestKey: string }
+    hideRequestUserInputBlocks?: boolean
   }) => (
-    <div data-testid="mock-message-list" data-scroll-origin={scrollOrigin}>
+    <div data-testid="mock-message-list" data-target-message={messageTarget?.messageId}>
+      {messages.map(message => (
+        <span key={message.id}>{message.content}</span>
+      ))}
+      {mocks.renderToolBlocks &&
+        messages.map(message => (
+          <ToolBlocksDisplay
+            key={message.id}
+            blocks={message.blocks ?? []}
+            isStreaming
+            hideRequestUserInputBlocks={hideRequestUserInputBlocks}
+          />
+        ))}
+      {hasMoreBefore && (
+        <button
+          data-testid="mock-load-older"
+          disabled={loadingMoreBefore}
+          onClick={onLoadMoreBefore}
+        >
+          Older messages
+        </button>
+      )}
+      {transcriptError && (
+        <button data-testid="mock-retry-history" onClick={onRetryTranscript}>
+          {transcriptError}
+        </button>
+      )}
       {messages.flatMap(message =>
         (message.attachments ?? []).map(messageAttachment => (
           <span key={messageAttachment.id} data-testid="sent-message-attachment">
@@ -126,15 +269,19 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
           </span>
         ))
       )}
-      {onRetryFailedMessage && messages[0] ? (
-        <button
-          type="button"
-          data-testid="mock-retry"
-          onClick={() => onRetryFailedMessage(messages[0])}
-        >
-          重试
-        </button>
-      ) : null}
+      {onRetryFailedMessage &&
+        messages
+          .filter(message => message.role === 'assistant' && message.status === 'failed')
+          .map(message => (
+            <button
+              key={message.id}
+              type="button"
+              data-testid="mock-retry"
+              onClick={() => onRetryFailedMessage(message)}
+            >
+              重试
+            </button>
+          ))}
       {onSwitchModelForFailedMessage && messages[0] ? (
         <button
           type="button"
@@ -148,7 +295,9 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
         <button
           type="button"
           data-testid="mock-open-file"
-          onClick={() => onOpenWorkspaceFile('/tmp/workspace/file.ts')}
+          onClick={() =>
+            onOpenWorkspaceFile('cart-fixture/cart-review.md', { lineStart: 3, lineEnd: 7 })
+          }
         >
           打开文件
         </button>
@@ -192,10 +341,15 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
   ),
 }))
 
-vi.mock('@/components/layout/BufferedChatInput', () => ({
-  BufferedChatInput: ({
+vi.mock('@/components/layout/BufferedChatInput', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/components/layout/BufferedChatInput')>()
+  const MockComposer = ({
+    value,
+    replaceDraftKey,
+    onDraftEdit,
     onSubmit,
     disabled,
+    submitDisabled,
     error,
     collapseWhenIdle,
     goalDraftActive,
@@ -205,6 +359,9 @@ vi.mock('@/components/layout/BufferedChatInput', () => ({
     queuedMessages,
     onSendQueuedAsGuidance,
   }: {
+    value: string
+    replaceDraftKey?: number
+    onDraftEdit?: (value: string) => void
     onSubmit: (
       valueOverride?: string,
       options?: { interruptWhenBusy?: boolean }
@@ -212,6 +369,7 @@ vi.mock('@/components/layout/BufferedChatInput', () => ({
     queuedMessages?: Array<{ id: string; content: string }>
     onSendQueuedAsGuidance?: (id: string) => void
     disabled?: boolean
+    submitDisabled?: boolean
     error?: string | null
     collapseWhenIdle?: boolean
     goalDraftActive?: boolean
@@ -219,7 +377,11 @@ vi.mock('@/components/layout/BufferedChatInput', () => ({
     onCancelGoalDraft?: () => void
     projectChat?: {
       scopeKey?: string
+      activeModel?: UnifiedModel | null
       selectedModel?: UnifiedModel | null
+      selectedModelOptions?: ModelOptions
+      isModelSelectionReady?: boolean
+      onModelSelectorOpenChange?: (open: boolean) => void
       contextUsage?: RuntimeContextUsage
       trialPluginName?: string
       showTrialGuide?: (title: string, app: LocalDeviceApp) => void
@@ -228,12 +390,31 @@ vi.mock('@/components/layout/BufferedChatInput', () => ({
   }) => (
     <div
       data-testid="mock-composer"
+      data-draft-value={value}
+      data-replace-draft-key={replaceDraftKey}
       data-collapse-when-idle={String(collapseWhenIdle)}
       data-selected-model={projectChat?.selectedModel?.name}
+      data-active-model={projectChat?.activeModel?.name}
+      data-selected-reasoning={projectChat?.selectedModelOptions?.reasoning}
       data-context-tokens={projectChat?.contextUsage?.last.totalTokens}
       data-trial-plugin={projectChat?.trialPluginName}
     >
       <CatalogBindingProbe scope={projectChat?.scopeKey} />
+      <button
+        type="button"
+        data-testid="mock-model-selector"
+        disabled={disabled}
+        onClick={() => projectChat?.onModelSelectorOpenChange?.(true)}
+      >
+        Select model
+      </button>
+      <button
+        type="button"
+        data-testid="mock-edit-unpublished-draft"
+        onClick={() => onDraftEdit?.('newer draft')}
+      >
+        Edit draft
+      </button>
       <button
         type="button"
         data-testid="mock-select-plugin"
@@ -267,7 +448,7 @@ vi.mock('@/components/layout/BufferedChatInput', () => ({
       <button
         type="button"
         data-testid="mock-send"
-        disabled={disabled}
+        disabled={disabled || submitDisabled || projectChat?.isModelSelectionReady === false}
         onClick={() => void onSubmit('发送附件')}
       >
         发送
@@ -288,70 +469,103 @@ vi.mock('@/components/layout/BufferedChatInput', () => ({
       ))}
       {error ? <span data-testid="mock-error">{error}</span> : null}
     </div>
-  ),
-}))
+  )
+  return {
+    BufferedChatInput: (props: ComponentProps<typeof actual.BufferedChatInput>) =>
+      mocks.realComposer ? <actual.BufferedChatInput {...props} /> : <MockComposer {...props} />,
+  }
+})
 
-vi.mock('@/features/workbench/useWorkbench', () => ({
-  useWorkbenchPaneContext: () => ({
-    services: {
-      deviceApi: { readWorkspaceFileChunk: vi.fn() },
-      composerCatalogApi: { readCatalog: mocks.readCatalog },
-    },
-    state: {
-      devices: [],
-      isBootstrapping: mocks.isBootstrapping,
-      runtimeWork: mocks.runtimeWork,
-    },
-    projectChat: {
-      listLocalApps: mocks.mainListApps,
-      trialPluginName: 'Main plugin',
-      trialTemplates: [{ name: 'Main task', path: 'main' }],
-      contextUsage: { last: { totalTokens: 999 } },
-      models: [],
-      selectedModel: null,
-      selectedModelOptions: undefined,
-      resolveRuntimeTaskModelSelection: (taskAddress: RuntimeTaskAddress) => {
-        const selection =
-          mocks.activeModelSelection ?? modelSelectionFromRuntimeHandle(taskAddress.runtimeHandle)
-        const model = selection
-          ? {
-              name: selection.modelName,
-              displayName: selection.modelName,
-              type: selection.modelType,
-            }
-          : null
-        return {
-          taskSelection: selection,
-          selectedModel: model,
-          activeModel: model,
-          selectedModelOptions: selection?.options ?? {},
-        }
+vi.mock('@/features/workbench/useWorkbench', async importOriginal => {
+  const services = {
+    standInApi: { readTask: mocks.readTask },
+    deviceApi: { readWorkspaceFileChunk: vi.fn() },
+    composerCatalogApi: { readCatalog: mocks.readCatalog },
+  }
+  const subscribeRuntimeTaskStream = (
+    _address: RuntimeTaskAddress,
+    handlers: { onContextUsageUpdated?: (usage: RuntimeContextUsage) => void }
+  ) => {
+    mocks.usageHandlers.push(handlers)
+    return () => {
+      mocks.usageHandlers = mocks.usageHandlers.filter(candidate => candidate !== handlers)
+    }
+  }
+  return {
+    ...(await importOriginal<typeof import('@/features/workbench/useWorkbench')>()),
+    useWorkbenchPaneContext: () => ({
+      services,
+      state: {
+        devices: mocks.devices,
+        isBootstrapping: mocks.isBootstrapping,
+        runtimeWork: mocks.runtimeWork,
       },
-      setRuntimeTaskSelectedModel: vi.fn(),
-      setRuntimeTaskSelectedModelAndOptions: vi.fn(),
-      setRuntimeTaskSelectedModelOption: vi.fn(),
-    },
-    createTemporaryRuntimeTask: vi.fn(),
-    sendRuntimePaneMessage: mocks.sendRuntimePaneMessage,
-    interruptAndSendRuntimePaneMessage: mocks.interruptAndSendRuntimePaneMessage,
-    sendRuntimePaneGuidance: mocks.sendRuntimePaneGuidance,
-    cancelRuntimePaneTask: mocks.cancelRuntimePaneTask,
-    subscribeRuntimeTaskStream: (
-      _address: RuntimeTaskAddress,
-      handlers: { onContextUsageUpdated?: (usage: RuntimeContextUsage) => void }
-    ) => {
-      mocks.usageHandlers.push(handlers)
-      return () => undefined
-    },
-    loadRuntimeTranscriptForPane: mocks.loadRuntimeTranscriptForPane,
-    loadTurnFileChangesDiff: mocks.loadTurnFileChangesDiff,
-    revertTurnFileChanges: mocks.revertTurnFileChanges,
-  }),
-}))
+      projectChat: {
+        draftStore: mocks.draftStore,
+        setInputForScope: mocks.setInputForScope,
+        listLocalApps: mocks.mainListApps,
+        trialPluginName: 'Main plugin',
+        trialTemplates: [{ name: 'Main task', path: 'main' }],
+        contextUsage: { last: { totalTokens: 999 } },
+        models: [],
+        skills: [],
+        selectedSkills: [],
+        isOptionsLocked: false,
+        toggleSkill: vi.fn(),
+        selectedModel: null,
+        continueInNewConversation: mocks.continueInNewConversation,
+        setSelectedModel: mocks.setGlobalModel,
+        setSelectedModelAndOptions: mocks.setGlobalModel,
+        setSelectedModelOption: mocks.setGlobalModel,
+        isModelSelectionReady: mocks.globalModelReady,
+        selectedModelOptions: {},
+        resolveRuntimeTaskModelSelection: (taskAddress: RuntimeTaskAddress) => {
+          const selection =
+            mocks.activeModelSelection ?? modelSelectionFromRuntimeHandle(taskAddress.runtimeHandle)
+          const model = selection
+            ? (mocks.runtimeModels.find(model => model.name === selection.modelName) ?? {
+                name: selection.modelName,
+                displayName: selection.modelName,
+                type: selection.modelType,
+              })
+            : null
+          return {
+            selectionResolved:
+              mocks.taskSelectionResolved ??
+              Boolean(selection || taskAddress.runtimeHandle || mocks.runtimeWork !== null),
+            selectionReady:
+              mocks.taskSelectionResolved ??
+              Boolean(selection || taskAddress.runtimeHandle || mocks.runtimeWork !== null),
+            taskSelection: selection,
+            selectedModel: model,
+            activeModel: model,
+            supportsModelProviderSwitch:
+              taskAddress.runtimeHandle?.modelProviderRouting === 'thread',
+            selectedModelOptions: selection?.options ?? {},
+          }
+        },
+        setRuntimeTaskSelectedModel: vi.fn(),
+        setRuntimeTaskSelectedModelAndOptions: vi.fn(),
+        setRuntimeTaskSelectedModelOption: vi.fn(),
+      },
+      createTemporaryRuntimeTask: vi.fn(),
+      createProjectRuntimeTask: mocks.createTask,
+      sendRuntimePaneMessage: mocks.sendRuntimePaneMessage,
+      interruptAndSendRuntimePaneMessage: mocks.interruptAndSendRuntimePaneMessage,
+      sendRuntimePaneGuidance: mocks.sendRuntimePaneGuidance,
+      cancelRuntimePaneTask: mocks.cancelRuntimePaneTask,
+      subscribeRuntimeTaskStream,
+      loadRuntimeTranscriptForPane: mocks.loadRuntimeTranscriptForPane,
+      loadTurnFileChangesDiff: mocks.loadTurnFileChangesDiff,
+      revertTurnFileChanges: mocks.revertTurnFileChanges,
+    }),
+  }
+})
 
 vi.mock('@/features/workbench/useWorkbenchAttachments', () => ({
   useWorkbenchAttachments: () => ({
     attachments: [attachment],
+    captureAttachmentsForScope: () => [attachment],
     uploadingFiles: [],
     errors: new Map(),
     isAttachmentReadyToSend: true,
@@ -362,23 +576,35 @@ vi.mock('@/features/workbench/useWorkbenchAttachments', () => ({
   }),
 }))
 
-vi.mock('@/features/workbench/runtimeModelSelection', () => ({
-  selectedModelExecutionFields: (model: UnifiedModel | null, options: ModelOptions | undefined) =>
-    model
-      ? {
-          modelId: model.name,
-          modelType: model.type,
-          modelOptions: options ?? {},
-        }
-      : {},
-}))
+vi.mock('@/features/workbench/runtimeModelSelection', async importOriginal => {
+  const actual = await importOriginal<typeof runtimeModelSelection>()
+  return {
+    ...actual,
+    selectedModelExecutionFields: (
+      model: UnifiedModel | null,
+      options: ModelOptions | undefined
+    ) => {
+      if (mocks.useActualModelExecutionFields)
+        return actual.selectedModelExecutionFields(model, options)
+      return model
+        ? { modelId: model.name, modelType: model.type, modelOptions: options ?? {} }
+        : {}
+    },
+  }
+})
 
 vi.mock('@/features/workbench/runtimePaneStatus', () => ({
   deriveRuntimePaneStatus: () => ({ isBusy: mocks.busy }),
-  isRuntimeTaskBusyError: () => false,
+  isRuntimeTaskBusyError: () => mocks.busySendError,
 }))
 
 vi.mock('@/features/workbench/runtimeConversationCache', () => ({
+  runtimeConversationKey: ({ deviceId, taskId }: RuntimeTaskAddress) => `${deviceId}:${taskId}`,
+  appendOptimisticRuntimeConversationGuidance: (
+    _address: RuntimeTaskAddress,
+    _turn: string,
+    message: { id: string; content: string }
+  ) => [{ ...message, role: 'user', status: 'pending', runtimeGuidance: true }],
   abortRuntimeConversationHydration: vi.fn(),
   getRuntimeConversationTurnIds: () => new Set<string>(),
   appendAcceptedRuntimeConversationMessage: (_address: RuntimeTaskAddress, message: unknown) => [
@@ -391,52 +617,413 @@ vi.mock('@/features/workbench/runtimeConversationCache', () => ({
   beginRuntimeConversationHydration: vi.fn(),
   completeRuntimeConversationHydration: () => mocks.conversationMessages,
   getRuntimeConversationMessages: () => mocks.conversationMessages,
-  getRuntimeConversationTurns: () => [],
+  getRuntimeConversationTurns: () => mocks.conversationTurns,
   removeRuntimeConversationTurn: () => [],
-  subscribeRuntimeConversation: () => () => undefined,
+  subscribeRuntimeConversation: (_address: RuntimeTaskAddress, listener: () => void) => {
+    mocks.conversationListeners.push(listener)
+    return () => {
+      mocks.conversationListeners = mocks.conversationListeners.filter(
+        candidate => candidate !== listener
+      )
+    }
+  },
   updateRuntimeConversationBlocks: () => mocks.conversationMessages,
 }))
 
-vi.mock('@/features/workbench/runtimeTaskLifecycle', () => {
+vi.mock('@/features/workbench/runtimeTaskLifecycle', async () => {
+  const { useSyncExternalStore } = await import('react')
   let epoch = -1
   let revision = 0
-  let previousSnapshot = mocks.lifecycleSnapshot
-  const taskRevision = () => {
-    if (previousSnapshot !== mocks.lifecycleSnapshot) {
-      previousSnapshot = mocks.lifecycleSnapshot
+  let snapshot = mocks.lifecycleSnapshot
+  let listeners = new Set<() => void>()
+  Object.defineProperty(mocks, 'lifecycleSnapshot', {
+    get: () => snapshot,
+    set(next: typeof snapshot) {
+      if (next === snapshot) return
+      snapshot = next
       revision += 1
+      for (const listener of listeners) listener()
+    },
+  })
+  const createStore = () => {
+    const subscribers = new Set<() => void>()
+    listeners = subscribers
+    return {
+      markRead: mocks.markRead,
+      getTask: () => snapshot,
+      getTaskRevision: () => revision,
+      syncTranscript: mocks.syncTranscript,
+      subscribe(listener: () => void) {
+        subscribers.add(listener)
+        return () => subscribers.delete(listener)
+      },
     }
-    return revision
   }
-  let store = {
-    getTask: () => mocks.lifecycleSnapshot,
-    getTaskRevision: taskRevision,
-    syncTranscript: mocks.syncTranscript,
+  let store = createStore()
+  const currentStore = () => {
+    if (epoch !== mocks.lifecycleOwnerEpoch) {
+      epoch = mocks.lifecycleOwnerEpoch
+      revision = 0
+      store = createStore()
+    }
+    return store
   }
   return {
     runtimeTaskLifecycleTransitionChanged: (a: unknown, b: unknown) => a !== b,
-    useRuntimeTaskLifecycle: () => mocks.lifecycleSnapshot,
-    useRuntimeTaskLifecycleStore: () => {
-      if (epoch !== mocks.lifecycleOwnerEpoch) {
-        epoch = mocks.lifecycleOwnerEpoch
-        revision = 0
-        previousSnapshot = mocks.lifecycleSnapshot
-        store = {
-          getTask: () => mocks.lifecycleSnapshot,
-          getTaskRevision: taskRevision,
-          syncTranscript: mocks.syncTranscript,
-        }
-      }
-      return store
+    useRuntimeTaskLifecycle: () => {
+      const owner = currentStore()
+      return useSyncExternalStore(owner.subscribe, owner.getTask, owner.getTask)
     },
+    useRuntimeTaskLifecycleStore: currentStore,
   }
 })
 
 describe('TemporaryChatPanel', () => {
+  registerProjectSpaceChatDraftTests(mocks)
+  it.each(['accepted', 'newer-edit', 'edited-back', 'failed', 'rejected'] as const)(
+    'submits an immediate buffered native edit transactionally: %s',
+    async outcome => {
+      mocks.realComposer = true
+      mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+      let resolve!: (sent: boolean) => void
+      let reject!: (cause: Error) => void
+      mocks.sendRuntimePaneMessage.mockReturnValueOnce(
+        new Promise<boolean>((done, fail) => {
+          resolve = done
+          reject = fail
+        })
+      )
+      const message = 'Immediately submitted private message'
+      render(
+        <TransactionalDraftPanel
+          scope={`real-buffered-native-${outcome}`}
+          submittedValue={message}
+        />
+      )
+      await userEvent.click(screen.getByTestId('restore-original-draft'))
+      await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+      const editor = screen.getByTestId('chat-message-input') as HTMLElement & { value: string }
+      await act(async () => {
+        editor.value = message
+        fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' })
+      })
+      expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message, clientUserMessageId: expect.any(String), address }),
+        expect.any(Object)
+      )
+      expect(editor).toHaveValue(message)
+      if (outcome === 'newer-edit' || outcome === 'edited-back') {
+        fireEvent.click(screen.getByTestId('write-new-draft'))
+        expect(editor).toHaveValue('newer draft')
+        if (outcome === 'edited-back')
+          fireEvent.click(screen.getByTestId('restore-submitted-draft'))
+      }
+      await act(async () => {
+        if (outcome === 'rejected') reject(new Error('Native connection lost'))
+        else resolve(outcome !== 'failed')
+      })
+      expect(editor).toHaveValue(
+        outcome === 'accepted' ? '' : outcome === 'newer-edit' ? 'newer draft' : message
+      )
+      if (outcome === 'failed' || outcome === 'rejected') {
+        const firstId = mocks.sendRuntimePaneMessage.mock.calls[0][0].clientUserMessageId
+        fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' })
+        await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+        expect(mocks.sendRuntimePaneMessage.mock.calls[1][0].clientUserMessageId).toBe(firstId)
+        await waitFor(() => expect(editor).toHaveValue(''))
+      }
+    }
+  )
+
+  it.each(['rejected', 'failed'] as const)(
+    'keeps a new private draft after remount when the old native send %s',
+    async failure => {
+      mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+      let resolve!: (sent: boolean) => void
+      let reject!: (cause: Error) => void
+      mocks.sendRuntimePaneMessage.mockReturnValueOnce(
+        new Promise<boolean>((done, fail) => {
+          resolve = done
+          reject = fail
+        })
+      )
+      const scope = `transactional-failure-${failure}`
+      const first = render(<TransactionalDraftPanel scope={scope} />)
+      await userEvent.click(screen.getByTestId('restore-original-draft'))
+      await waitFor(() => expect(screen.getByTestId('mock-send')).toBeEnabled())
+      await userEvent.click(screen.getByTestId('mock-send'))
+      expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce()
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '发送附件')
+      first.unmount()
+      const second = render(<TransactionalDraftPanel scope={scope} />)
+      await userEvent.click(screen.getByTestId('write-new-draft'))
+      await act(async () => {
+        if (failure === 'rejected') reject(new Error('Native connection lost'))
+        else resolve(false)
+      })
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', 'newer draft')
+      second.unmount()
+      render(<TransactionalDraftPanel scope={scope} />)
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', 'newer draft')
+    }
+  )
+
+  it.each(['unchanged', 'edited', 'edited-back'] as const)(
+    'consumes only the submitted native draft revision after remount: %s',
+    async change => {
+      mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+      let resolve!: (sent: boolean) => void
+      mocks.sendRuntimePaneMessage.mockReturnValueOnce(
+        new Promise<boolean>(done => {
+          resolve = done
+        })
+      )
+      const scope = `transactional-success-${change}`
+      const first = render(<TransactionalDraftPanel scope={scope} />)
+      await userEvent.click(screen.getByTestId('restore-original-draft'))
+      await waitFor(() => expect(screen.getByTestId('mock-send')).toBeEnabled())
+      await userEvent.click(screen.getByTestId('mock-send'))
+      expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ clientUserMessageId: expect.any(String), message: '发送附件' }),
+        expect.any(Object)
+      )
+      first.unmount()
+      const second = render(<TransactionalDraftPanel scope={scope} />)
+      if (change !== 'unchanged') await userEvent.click(screen.getByTestId('write-new-draft'))
+      if (change === 'edited-back')
+        await userEvent.click(screen.getByTestId('restore-original-draft'))
+      await act(async () => resolve(true))
+      const expected =
+        change === 'unchanged' ? '' : change === 'edited' ? 'newer draft' : '发送附件'
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', expected)
+      second.unmount()
+      render(<TransactionalDraftPanel scope={scope} />)
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', expected)
+    }
+  )
+
+  it.each([false, true])(
+    'retains the native message identity across retry when busy is %s',
+    async busy => {
+      mocks.busy = busy
+      mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+      mocks.sendRuntimePaneMessage.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+      const scope = `transactional-private-retry-${busy}`
+      const first = render(<TransactionalDraftPanel scope={scope} />)
+      await userEvent.click(screen.getByTestId('restore-original-draft'))
+      await waitFor(() => expect(screen.getByTestId('mock-send')).toBeEnabled())
+      await userEvent.click(screen.getByTestId('mock-send'))
+      await waitFor(() => expect(screen.getByTestId('mock-send')).toBeEnabled())
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '发送附件')
+      const firstId = mocks.sendRuntimePaneMessage.mock.calls[0][0].clientUserMessageId
+      expect(mocks.sendRuntimePaneMessage.mock.calls[0][0]).toMatchObject({ queueIfBusy: true })
+      expect(mocks.sendRuntimePaneGuidance).not.toHaveBeenCalled()
+      first.unmount()
+      render(<TransactionalDraftPanel scope={scope} />)
+      await waitFor(() => expect(screen.getByTestId('mock-send')).toBeEnabled())
+      await userEvent.click(screen.getByTestId('mock-send'))
+      await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+      expect(mocks.sendRuntimePaneMessage.mock.calls[1][0].clientUserMessageId).toBe(firstId)
+      expect(mocks.sendRuntimePaneGuidance).not.toHaveBeenCalled()
+      expect(mocks.cancelRuntimePaneTask).not.toHaveBeenCalled()
+      await waitFor(() =>
+        expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '')
+      )
+    }
+  )
+
+  it.each([
+    { busy: true, turnActive: true },
+    { busy: false, turnActive: false },
+    { busy: true, turnActive: false },
+  ])('durably sends native follow-ups once with $busy busy and $turnActive active', async state => {
+    mocks.busy = state.busy
+    mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+    mocks.lifecycleSnapshot = {
+      turn: { id: 'parent-turn' },
+      derived: { isRunning: state.busy, isTurnActive: state.turnActive },
+    }
+    const nativeAddress = { ...address, threadId: 'parent-thread' }
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={nativeAddress}
+        initialAddress={nativeAddress}
+        instanceId="native-chat"
+        nativeConversation
+      />
+    )
+    await waitFor(() => expect(screen.getByTestId('mock-send')).toBeEnabled())
+    await userEvent.click(screen.getByTestId('mock-send'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: nativeAddress,
+        message: '发送附件',
+        queueIfBusy: true,
+        clientUserMessageId: expect.any(String),
+      }),
+      expect.any(Object)
+    )
+    expect(mocks.sendRuntimePaneGuidance).not.toHaveBeenCalled()
+    expect(mocks.interruptAndSendRuntimePaneMessage).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByTestId('mock-send')).toBeEnabled())
+    expect(mocks.cancelRuntimePaneTask).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('mock-queue-row')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { preference: 'queue', action: 'primary', delivery: 'send' },
+    { preference: 'guide', action: 'primary', delivery: 'guide' },
+    { preference: 'queue', action: 'guide-current-turn-option', delivery: 'guide' },
+    { preference: 'guide', action: 'send-after-turn-option', delivery: 'send' },
+    { preference: 'queue', action: 'interrupt-and-send-option', delivery: 'interrupt' },
+    { preference: 'queue', action: 'primary', delivery: 'send', private: true },
+    { preference: 'guide', action: 'primary', delivery: 'guide', private: true },
+    {
+      preference: 'queue',
+      action: 'interrupt-and-send-option',
+      delivery: 'interrupt',
+      private: true,
+    },
+    {
+      preference: 'guide',
+      action: 'primary',
+      delivery: 'guide',
+      private: true,
+      rejection: 'conversation_context_mismatch',
+    },
+    {
+      preference: 'guide',
+      action: 'primary',
+      delivery: 'guide',
+      rejection: 'no_active_turn',
+    },
+    {
+      preference: 'guide',
+      action: 'guide-current-turn-option',
+      delivery: 'guide',
+      rejection: 'connection_lost',
+    },
+  ] as const)(
+    'honors native $preference preference and $action with the actual composer',
+    async entry => {
+      const { preference, action, delivery } = entry
+      const rejection = 'rejection' in entry ? entry.rejection : null
+      const privateDiscussion = 'private' in entry && entry.private
+      mocks.realComposer = true
+      mocks.busy = true
+      mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+      mocks.sendRuntimePaneGuidance.mockResolvedValue(
+        rejection
+          ? { sent: false, code: rejection, error: rejection }
+          : { sent: true, turnId: 'parent-turn' }
+      )
+      const i18n = createInstance()
+      await i18n.init({
+        lng: 'en',
+        resources: { en: { common: enCommon } },
+        defaultNS: 'common',
+        interpolation: { escapeValue: false },
+      })
+      const nativeAddress = { ...address, threadId: 'parent-thread' }
+      render(
+        <I18nextProvider i18n={i18n}>
+          <WorkbenchContext.Provider
+            value={
+              {
+                state: { user: { preferences: { follow_up_behavior: preference } } },
+              } as WorkbenchContextValue
+            }
+          >
+            <TemporaryChatPanel
+              currentProject={null}
+              source={nativeAddress}
+              initialAddress={nativeAddress}
+              initialInput="Progress follow-up"
+              instanceId={`native-${preference}-${action}`}
+              nativeConversation
+              {...(privateDiscussion
+                ? { runtimeContext: { conversationContext: 'private_discussion' as const } }
+                : {})}
+            />
+          </WorkbenchContext.Provider>
+        </I18nextProvider>
+      )
+      await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+      if (action === 'primary') await userEvent.click(screen.getByTestId('send-message-button'))
+      else {
+        await userEvent.click(screen.getByTestId('send-mode-menu-button'))
+        await userEvent.click(screen.getByTestId(action))
+      }
+      const expected =
+        delivery === 'guide'
+          ? mocks.sendRuntimePaneGuidance
+          : delivery === 'interrupt'
+            ? mocks.interruptAndSendRuntimePaneMessage
+            : mocks.sendRuntimePaneMessage
+      await waitFor(() => expect(expected).toHaveBeenCalledOnce())
+      expect(expected.mock.calls[0][0]).toMatchObject({
+        address: nativeAddress,
+        message: 'Progress follow-up',
+        ...(delivery === 'send' ? { queueIfBusy: true } : {}),
+        ...(privateDiscussion ? { conversationContext: 'private_discussion' } : {}),
+      })
+      expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(delivery === 'send' ? 1 : 0)
+      expect(mocks.sendRuntimePaneGuidance).toHaveBeenCalledTimes(delivery === 'guide' ? 1 : 0)
+      expect(mocks.interruptAndSendRuntimePaneMessage).toHaveBeenCalledTimes(
+        delivery === 'interrupt' ? 1 : 0
+      )
+      expect(mocks.cancelRuntimePaneTask).not.toHaveBeenCalled()
+      if (rejection) {
+        await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+        expect(screen.getByTestId('chat-message-input')).toHaveTextContent('Progress follow-up')
+        expect(screen.getByTestId('chat-input-error')).toHaveTextContent(rejection)
+        expect(screen.getByTestId('conversation-queue-panel')).toHaveTextContent(rejection)
+      }
+    }
+  )
+  it('acknowledges visible stand-in messages only while the main window is focused', async () => {
+    mocks.windowFocused = false
+    mocks.lifecycleSnapshot = {
+      unread: true,
+      turn: { id: null },
+      derived: { isRunning: false, isTurnActive: false },
+    }
+    const panel = (active: boolean) => (
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="read-stand-in"
+        markReadWhenActive
+        active={active}
+      />
+    )
+    const view = render(panel(false))
+    expect(mocks.markRead).not.toHaveBeenCalled()
+    view.rerender(panel(true))
+    expect(mocks.markRead).not.toHaveBeenCalled()
+    act(() => {
+      mocks.windowFocused = true
+      mocks.focusListener?.(true)
+    })
+    expect(mocks.markRead).toHaveBeenCalledExactlyOnceWith(address)
+    view.rerender(panel(false))
+    expect(mocks.focusListener).toBeUndefined()
+  })
   beforeEach(() => {
+    mocks.markRead.mockClear()
+    mocks.windowFocused = true
+    mocks.cancelRuntimePaneTask.mockClear()
+    clearWorkbenchWorkspaceLaunch()
+    mocks.renderToolBlocks = false
+    mocks.inputHost = undefined
     mocks.catalogBindings.clear()
+    mocks.devices = []
     mocks.mainListApps.mockClear()
     mocks.readCatalog.mockReset()
+    mocks.readTask.mockReset()
     mocks.readCatalog.mockImplementation(async (target: RuntimeTaskAddress) => ({
       taskId: target.taskId,
       workspacePath: '/side',
@@ -450,6 +1037,12 @@ describe('TemporaryChatPanel', () => {
     mocks.usageHandlers = []
     mocks.lifecycleOwnerEpoch++
     mocks.busy = false
+    mocks.realComposer = false
+    mocks.useActualModelExecutionFields = false
+    mocks.runtimeModels = []
+    mocks.continueInNewConversation.mockClear()
+    mocks.setGlobalModel.mockClear()
+    mocks.busySendError = false
     mocks.interruptAndSendRuntimePaneMessage.mockClear()
     mocks.resetAttachments.mockReset()
     mocks.sendRuntimePaneMessage.mockReset()
@@ -477,73 +1070,641 @@ describe('TemporaryChatPanel', () => {
     mocks.cancelRuntimePaneTask.mockReset()
     mocks.cancelRuntimePaneTask.mockResolvedValue(true)
     mocks.conversationMessages = []
+    mocks.conversationTurns = []
+    mocks.conversationListeners = []
     mocks.lifecycleSnapshot = null
     mocks.activeModelSelection = null
     mocks.isBootstrapping = false
+    mocks.globalModelReady = true
     mocks.runtimeWork = null
+    mocks.draftStore = createScopedDraftStore()
+    mocks.setInputForScope.mockReset()
+    mocks.setInputForScope.mockImplementation(mocks.draftStore.write)
   })
 
-  it('binds parallel drawer catalogs to their own devices and tasks', async () => {
-    const second = { deviceId: 'device-2', taskId: 'task-2' }
+  it('limits a historical pane to the proven native turn instead of showing the entire task', async () => {
+    mocks.conversationTurns = ['source-turn', 'other-turn'].map(id => ({
+      id,
+      clientUserMessageId: `${id}-user`,
+      status: 'done',
+      items: [
+        {
+          id: `${id}-user`,
+          type: 'user_message',
+          message: { id: `${id}-user`, role: 'user', content: `${id} user`, status: 'done' },
+        },
+        {
+          id: `${id}-answer`,
+          type: 'assistant_text',
+          content: `${id} response`,
+          createdAt: '2026-11-03T00:00:00Z',
+        },
+      ],
+    }))
+    mocks.conversationMessages = projectRuntimeConversationTurns(mocks.conversationTurns)
+    const onAvailable = vi.fn()
     render(
-      <>
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="historical-source"
+        historySource={{ turnId: 'source-turn', userMessageIds: ['source-turn-user'] }}
+        onHistorySourceAvailabilityChange={onAvailable}
+      />
+    )
+    expect(screen.getByText('source-turn response')).toBeInTheDocument()
+    expect(screen.queryByText('other-turn response')).not.toBeInTheDocument()
+    expect(screen.queryByText('other-turn user')).not.toBeInTheDocument()
+    expect(screen.getByTestId('mock-composer')).toBeInTheDocument()
+    await waitFor(() => expect(onAvailable).toHaveBeenCalledWith(true))
+  })
+
+  it('does not expose unrelated queued task messages inside a historical pane', async () => {
+    mocks.busy = true
+    mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+    mocks.conversationTurns = [
+      {
+        id: 'source-turn',
+        status: 'done',
+        items: [
+          {
+            id: 'source-user',
+            type: 'user_message',
+            message: {
+              id: 'source-user',
+              role: 'user',
+              content: 'Original source',
+              status: 'done',
+            },
+          },
+        ],
+      },
+    ]
+    mocks.conversationMessages = projectRuntimeConversationTurns(mocks.conversationTurns)
+    const original = render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="queue-outside-history"
+      />
+    )
+    await userEvent.click(screen.getByTestId('mock-send'))
+    expect(screen.getByTestId('mock-queue-row')).toBeInTheDocument()
+    original.unmount()
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="history-with-other-queue"
+        nativeConversation
+        historySource={{ turnId: 'source-turn', userMessageIds: ['source-user'] }}
+      />
+    )
+    expect(screen.queryByTestId('mock-queue-row')).not.toBeInTheDocument()
+    expect(screen.getByText('Original source')).toBeInTheDocument()
+  })
+
+  it('keeps verified historical messages visible without any native mutation controls', async () => {
+    mocks.busy = true
+    mocks.conversationTurns = [
+      {
+        id: 'source-turn',
+        status: 'failed',
+        items: [
+          {
+            id: 'source-user',
+            type: 'user_message',
+            message: {
+              id: 'source-user',
+              role: 'user',
+              content: 'Original source',
+              status: 'done',
+            },
+          },
+          {
+            id: 'source-answer',
+            type: 'assistant_text',
+            content: 'Failed original answer',
+            createdAt: '',
+          },
+        ],
+      },
+    ]
+    mocks.conversationMessages = projectRuntimeConversationTurns(mocks.conversationTurns)
+    const onAvailable = vi.fn()
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        controlledAddress={address}
+        initialAddress={address}
+        instanceId="readonly-source-controls"
+        nativeConversation
+        readOnly
+        runtimeContext={{ conversationContext: 'private_discussion' }}
+        historySource={{ turnId: 'source-turn', userMessageIds: ['source-user'] }}
+        onHistorySourceAvailabilityChange={onAvailable}
+      />
+    )
+    await waitFor(() => expect(onAvailable).toHaveBeenCalledWith(true))
+    expect(screen.getByText('Original source')).toBeInTheDocument()
+    expect(screen.getByText('Failed original answer')).toBeInTheDocument()
+    for (const testId of [
+      'mock-composer',
+      'mock-send',
+      'mock-retry',
+      'mock-guide',
+      'mock-interrupt',
+      'mock-submit-input',
+      'mock-ignore-input',
+    ])
+      expect(screen.queryByTestId(testId)).not.toBeInTheDocument()
+    expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+    expect(mocks.sendRuntimePaneGuidance).not.toHaveBeenCalled()
+    expect(mocks.interruptAndSendRuntimePaneMessage).not.toHaveBeenCalled()
+    expect(mocks.cancelRuntimePaneTask).not.toHaveBeenCalled()
+    expect(mocks.createTask).not.toHaveBeenCalled()
+  })
+
+  it.each(['read-only', 'inactive'] as const)(
+    'does not pump another drawer queue while its private view is %s',
+    async mode => {
+      mocks.busy = true
+      mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+      const original = render(
         <TemporaryChatPanel
           currentProject={null}
           source={address}
           initialAddress={address}
-          instanceId="first"
+          instanceId={`original-queue-${mode}`}
         />
+      )
+      await userEvent.click(screen.getByTestId('mock-send'))
+      expect(screen.getByTestId('mock-queue-row')).toBeInTheDocument()
+      expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+      original.unmount()
+      mocks.busy = false
+      render(
         <TemporaryChatPanel
           currentProject={null}
-          source={second}
-          initialAddress={second}
-          instanceId="second"
+          source={address}
+          controlledAddress={address}
+          initialAddress={address}
+          instanceId={`private-queue-${mode}`}
+          nativeConversation
+          readOnly={mode === 'read-only'}
+          active={mode !== 'inactive'}
+          runtimeContext={{ conversationContext: 'private_discussion' }}
         />
-      </>
+      )
+      await act(async () => {})
+      expect(screen.queryByTestId('mock-composer')).not.toBeInTheDocument()
+      expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+      expect(mocks.sendRuntimePaneGuidance).not.toHaveBeenCalled()
+      expect(mocks.interruptAndSendRuntimePaneMessage).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    { sourceScope: undefined, targetScope: 'private_discussion', delivery: 'send' },
+    { sourceScope: 'private_discussion', targetScope: undefined, delivery: 'send' },
+    { sourceScope: undefined, targetScope: 'private_discussion', delivery: 'guide' },
+    { sourceScope: 'private_discussion', targetScope: undefined, delivery: 'guide' },
+  ] as const)(
+    'retains the original $sourceScope queued intent when another $targetScope pane drives $delivery',
+    async ({ sourceScope, targetScope, delivery }) => {
+      mocks.busy = true
+      mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+      mocks.lifecycleSnapshot = {
+        derived: { isRunning: true, isTurnActive: true },
+        turn: { id: 'active-turn' },
+      }
+      mocks.sendRuntimePaneGuidance.mockResolvedValue({ sent: true })
+      const original = render(
+        <TemporaryChatPanel
+          currentProject={null}
+          source={address}
+          initialAddress={address}
+          instanceId={`source-queue-${sourceScope}-${delivery}`}
+          runtimeContext={{
+            conversationContext: sourceScope,
+            origin: { source: 'manual', external_id: 'source-intent' },
+            cloudProjectId: 'source-project',
+            additionalContext: { source: { value: 'source-intent', kind: 'application' } },
+          }}
+        />
+      )
+      await userEvent.click(screen.getByTestId('mock-send'))
+      expect(screen.getByTestId('mock-queue-row')).toBeInTheDocument()
+      original.unmount()
+      mocks.busy = delivery === 'guide'
+      render(
+        <TemporaryChatPanel
+          currentProject={null}
+          source={address}
+          controlledAddress={address}
+          initialAddress={address}
+          instanceId={`target-queue-${targetScope}-${delivery}`}
+          nativeConversation
+          runtimeContext={{ conversationContext: targetScope }}
+        />
+      )
+      if (delivery === 'guide') {
+        await userEvent.click(screen.getByTestId('mock-guide'))
+        expect(mocks.sendRuntimePaneGuidance).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            address,
+            message: '发送附件',
+            ...(sourceScope ? { conversationContext: sourceScope } : {}),
+          })
+        )
+        expect(mocks.sendRuntimePaneGuidance.mock.calls[0][0].conversationContext).toBe(sourceScope)
+        expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+      } else {
+        await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(1))
+        const request = mocks.sendRuntimePaneMessage.mock.calls[0][0]
+        expect(request.conversationContext).toBe(sourceScope)
+        expect(request).toMatchObject({
+          address,
+          message: '发送附件',
+          origin: { source: 'manual', external_id: 'source-intent' },
+          cloudProjectId: 'source-project',
+          additionalContext: { source: { value: 'source-intent', kind: 'application' } },
+          clientUserMessageId: expect.stringContaining('queued-side-chat-'),
+        })
+        expect(mocks.sendRuntimePaneGuidance).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it('hides all transcript messages and the composer when a historical source cannot be proven', async () => {
+    mocks.conversationMessages = [
+      { id: 'newest-user', role: 'user', content: 'PRIVATE NEWEST CONTENT', status: 'done' },
+    ]
+    const onAvailable = vi.fn()
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="missing-historical-source"
+        nativeConversation
+        historySource={{ turnId: 'missing-native-turn', userMessageIds: ['missing-user'] }}
+        historySourceUnavailableText="Historical source unavailable"
+        onHistorySourceAvailabilityChange={onAvailable}
+      />
     )
-    const firstCatalog = mocks.catalogBindings.get('first')!
-    const secondCatalog = mocks.catalogBindings.get('second')!
-    expect(firstCatalog.appsStore).not.toBe(secondCatalog.appsStore)
-    await Promise.all([firstCatalog.listApps!(), secondCatalog.listSkills!()])
-    expect(mocks.readCatalog).toHaveBeenCalledWith({ deviceId: 'device-1', taskId: 'task-1' }, true)
-    expect(mocks.readCatalog).toHaveBeenCalledWith(second, true)
-    expect(mocks.mainListApps).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(screen.getByText('Historical source unavailable')).toBeInTheDocument()
+    )
+    expect(screen.queryByText('PRIVATE NEWEST CONTENT')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mock-composer')).not.toBeInTheDocument()
+    expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+    expect(mocks.sendRuntimePaneGuidance).not.toHaveBeenCalled()
+    expect(onAvailable).toHaveBeenCalledWith(false)
   })
 
-  it('uses side-task usage and keeps live updates ahead of a delayed transcript', async () => {
-    const usage = (tokens: number): RuntimeContextUsage => {
-      const breakdown = {
-        totalTokens: tokens,
-        inputTokens: tokens,
-        cachedInputTokens: 0,
-        outputTokens: 0,
-        reasoningOutputTokens: 0,
+  it('loads earlier native pages to prove a source without exposing intervening conversations', async () => {
+    mocks.conversationTurns = [
+      {
+        id: 'newest-turn',
+        status: 'done',
+        items: [
+          {
+            id: 'newest-user',
+            type: 'user_message',
+            message: {
+              id: 'newest-user',
+              role: 'user',
+              content: 'UNRELATED NEWEST TEXT',
+              status: 'done',
+            },
+          },
+        ],
+      },
+    ]
+    mocks.conversationMessages = projectRuntimeConversationTurns(mocks.conversationTurns)
+    mocks.loadRuntimeTranscriptForPane.mockImplementation(
+      async (_address: RuntimeTaskAddress, options?: { beforeCursor?: string }) => {
+        if (options?.beforeCursor) {
+          mocks.conversationTurns = [
+            {
+              id: 'older-source',
+              status: 'done',
+              items: [
+                {
+                  id: 'older-user',
+                  type: 'user_message',
+                  message: {
+                    id: 'older-user',
+                    role: 'user',
+                    content: 'Proven historical request',
+                    status: 'done',
+                  },
+                },
+              ],
+            },
+            ...mocks.conversationTurns,
+          ]
+          mocks.conversationMessages = projectRuntimeConversationTurns(mocks.conversationTurns)
+          return {
+            messages: mocks.conversationMessages,
+            turns: mocks.conversationTurns,
+            hasMoreBefore: false,
+            beforeCursor: null,
+          }
+        }
+        return {
+          messages: mocks.conversationMessages,
+          turns: mocks.conversationTurns,
+          hasMoreBefore: true,
+          beforeCursor: 'older-page',
+        }
       }
-      return { modelContextWindow: 1000, last: breakdown, total: breakdown }
-    }
-    let finish!: (transcript: unknown) => void
-    mocks.loadRuntimeTranscriptForPane.mockReturnValueOnce(
-      new Promise(resolve => {
-        finish = resolve
-      })
     )
     render(
       <TemporaryChatPanel
         currentProject={null}
         source={address}
-        instanceId="side-task-usage"
         initialAddress={address}
+        instanceId="paged-historical-source"
+        sendEphemeral={false}
+        historySource={{ turnId: 'older-source', userMessageIds: ['older-user'] }}
+        historySourceUnavailableText="Historical source unavailable"
+      />
+    )
+    await waitFor(() => expect(screen.getByText('Proven historical request')).toBeInTheDocument())
+    expect(screen.queryByText('UNRELATED NEWEST TEXT')).not.toBeInTheDocument()
+    expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenCalledWith(address, {
+      beforeCursor: 'older-page',
+      limit: 5,
+    })
+  })
+
+  it('reads a cloud-bound local task catalog through its resolved IPC device', async () => {
+    mocks.devices = [
+      {
+        id: 0,
+        device_id: 'device-1',
+        name: 'Local Executor',
+        device_type: 'local',
+        status: 'online',
+        is_default: true,
+        runtime_instance_id: 'runtime-1',
+        runtime_routes: [
+          {
+            kind: 'cloud-relay',
+            device_id: 'app-record-42',
+            runtime_device_id: 'app-record-42',
+            status: 'online',
+          },
+        ],
+      },
+    ]
+    const bound = { ...address, deviceId: 'app-record-42' }
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={bound}
+        initialAddress={bound}
+        instanceId="registered-catalog"
+      />
+    )
+    await waitFor(() => expect(mocks.catalogBindings.size).toBe(1))
+    await mocks.catalogBindings.values().next().value!.listApps!()
+    expect(mocks.readCatalog).toHaveBeenCalledWith(
+      { deviceId: address.deviceId, taskId: address.taskId },
+      true
+    )
+    expect(bound.deviceId).toBe('app-record-42')
+  })
+
+  it('opens files in the host workspace without navigating away from the temporary chat', async () => {
+    mocks.conversationMessages = [
+      {
+        id: 'delivery',
+        role: 'assistant',
+        content: 'cart-review.md',
+        status: 'done',
+        createdAt: '',
+      },
+    ]
+    const onOpenWorkspaceFile = vi.fn()
+    const onOpenRuntimeTask = vi.fn()
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        instanceId="temporary-file-preview"
+        initialAddress={address}
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+        onOpenRuntimeTask={onOpenRuntimeTask}
+      />
+    )
+
+    await userEvent.click(await screen.findByTestId('mock-open-file'))
+
+    expect(onOpenWorkspaceFile).toHaveBeenCalledExactlyOnceWith('cart-fixture/cart-review.md', {
+      lineStart: 3,
+      lineEnd: 7,
+    })
+    expect(onOpenRuntimeTask).not.toHaveBeenCalled()
+    expect(mocks.readTask).not.toHaveBeenCalled()
+    expect(
+      consumeWorkbenchWorkspaceLaunch(address.deviceId, address.workspacePath!, address.taskId)
+    ).toBeNull()
+  })
+
+  it('preserves the first file action and line range while navigating to its owning task', async () => {
+    mocks.conversationMessages = [
+      {
+        id: 'delivery',
+        role: 'assistant',
+        content: 'cart-review.md',
+        status: 'done',
+        createdAt: '',
+      },
+    ]
+    const onOpenRuntimeTask = vi.fn(async () => {
+      expect(
+        consumeWorkbenchWorkspaceLaunch(address.deviceId, address.workspacePath!, 'wrong-task')
+      ).toBeNull()
+      expect(
+        consumeWorkbenchWorkspaceLaunch(address.deviceId, address.workspacePath!, address.taskId)
+      ).toEqual({
+        taskId: address.taskId,
+        openFile: {
+          path: 'cart-fixture/cart-review.md',
+          options: { lineStart: 3, lineEnd: 7 },
+        },
+      })
+    })
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        instanceId="primary-deliverable"
+        initialAddress={address}
+        onOpenRuntimeTask={onOpenRuntimeTask}
+      />
+    )
+    await userEvent.click(await screen.findByTestId('mock-open-file'))
+    await waitFor(() => expect(onOpenRuntimeTask).toHaveBeenCalledExactlyOnceWith(address))
+  })
+
+  it('does not guess a workspace or attach another task metadata when opening a file', async () => {
+    mocks.conversationMessages = [
+      {
+        id: 'delivery',
+        role: 'assistant',
+        content: 'cart-review.md',
+        status: 'done',
+        createdAt: '',
+      },
+    ]
+    mocks.readTask.mockResolvedValue({ success: true, task: { ...address, taskId: 'other' } })
+    const onOpenRuntimeTask = vi.fn()
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        instanceId="unresolved-deliverable"
+        initialAddress={{ deviceId: address.deviceId, taskId: address.taskId }}
+        onOpenRuntimeTask={onOpenRuntimeTask}
+      />
+    )
+    await userEvent.click(await screen.findByTestId('mock-open-file'))
+    await waitFor(() =>
+      expect(mocks.readTask).toHaveBeenCalledWith(address.deviceId, address.taskId)
+    )
+    expect(onOpenRuntimeTask).not.toHaveBeenCalled()
+    expect(
+      consumeWorkbenchWorkspaceLaunch(address.deviceId, address.workspacePath!, address.taskId)
+    ).toBeNull()
+  })
+
+  it('places contextual configuration decisions beside the composer and hides them when inactive', () => {
+    const props = {
+      currentProject: null,
+      source: null,
+      instanceId: 'configuration',
+      composerHeader: <div data-testid="pending-configuration">Review changes</div>,
+    }
+    const { rerender } = render(<TemporaryChatPanel {...props} />)
+    const decision = screen.getByTestId('pending-configuration')
+    const composer = screen.getByTestId('mock-composer')
+    expect(decision.parentElement).toContainElement(composer)
+    expect(
+      decision.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    rerender(<TemporaryChatPanel {...props} active={false} />)
+    expect(screen.queryByTestId('pending-configuration')).not.toBeInTheDocument()
+  })
+
+  it('loads earlier pages, keeps messages on failure and retries the same cursor', async () => {
+    const olderTurn: RuntimeConversationTurn = {
+      id: 'older-turn',
+      status: 'done',
+      items: [
+        {
+          id: 'older',
+          type: 'user_message',
+          message: {
+            id: 'older',
+            role: 'user',
+            content: 'Earlier question',
+            status: 'done',
+            createdAt: '',
+          },
+        },
+      ],
+    }
+    mocks.conversationMessages = [
+      {
+        id: 'latest',
+        role: 'assistant',
+        content: 'Latest reply',
+        status: 'done',
+        createdAt: '',
+      },
+    ]
+    mocks.loadRuntimeTranscriptForPane
+      .mockResolvedValueOnce({ messages: [], turns: [], beforeCursor: 'older-page' })
+      .mockRejectedValueOnce(new Error('Transfer interrupted'))
+      .mockImplementationOnce(async () => {
+        const transcript = { messages: [], turns: [olderTurn], beforeCursor: null }
+        // The shared loader publishes canonical turns before resolving the page.
+        mocks.conversationMessages = [
+          ...transcript.turns.flatMap(turn =>
+            turn.items.flatMap(item => (item.type === 'user_message' ? [item.message] : []))
+          ),
+          ...mocks.conversationMessages,
+        ]
+        return transcript
+      })
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="paged-history"
         sendEphemeral={false}
       />
     )
-    expect(screen.getByTestId('mock-composer')).not.toHaveAttribute('data-context-tokens')
-    await waitFor(() => expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenCalled())
-    act(() => mocks.usageHandlers.at(-1)?.onContextUsageUpdated?.(usage(700)))
-    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-context-tokens', '700')
-    await act(async () =>
-      finish({ running: false, messages: [], turns: [], contextUsage: usage(100) })
+    await userEvent.click(await screen.findByTestId('mock-load-older'))
+    expect(await screen.findByTestId('mock-retry-history')).toHaveTextContent(
+      'Transfer interrupted'
     )
-    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-context-tokens', '700')
+    expect(screen.getByText('Latest reply')).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('mock-retry-history'))
+    expect(await screen.findByText('Earlier question')).toBeInTheDocument()
+    expect(screen.queryByTestId('mock-load-older')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mock-retry-history')).not.toBeInTheDocument()
+    expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenLastCalledWith(address, {
+      limit: 5,
+      beforeCursor: 'older-page',
+    })
+    expect(mocks.loadRuntimeTranscriptForPane.mock.calls.slice(1)).toEqual([
+      [address, { limit: 5, beforeCursor: 'older-page' }],
+      [address, { limit: 5, beforeCursor: 'older-page' }],
+    ])
+  })
+
+  it('retains cached messages and retries an initial load failure without a page cursor', async () => {
+    mocks.conversationMessages = [
+      {
+        id: 'cached',
+        role: 'assistant',
+        content: 'Cached reply',
+        status: 'done',
+        createdAt: '',
+      },
+    ]
+    mocks.loadRuntimeTranscriptForPane
+      .mockRejectedValueOnce(new Error('Initial transfer interrupted'))
+      .mockResolvedValueOnce({ messages: [], turns: [], beforeCursor: 'older-page' })
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="cached-history"
+        sendEphemeral={false}
+      />
+    )
+    expect(await screen.findByTestId('mock-retry-history')).toHaveTextContent(
+      'Initial transfer interrupted'
+    )
+    expect(screen.getByText('Cached reply')).toBeInTheDocument()
+    expect(screen.queryByTestId('mock-load-older')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('mock-retry-history'))
+    expect(await screen.findByTestId('mock-load-older')).toBeInTheDocument()
+    expect(screen.getByText('Cached reply')).toBeInTheDocument()
+    expect(screen.queryByTestId('mock-retry-history')).not.toBeInTheDocument()
+    expect(mocks.loadRuntimeTranscriptForPane.mock.calls).toEqual([[address], [address]])
   })
 
   it('shows a history error instead of an empty conversation and retries the bound address', async () => {
@@ -651,54 +1812,6 @@ describe('TemporaryChatPanel', () => {
     expect(screen.getByTestId('mock-composer')).not.toHaveAttribute('data-trial-plugin')
   })
 
-  it('uses bottom-origin scrolling by default and allows an explicit override', () => {
-    mocks.conversationMessages = [
-      {
-        id: 'existing-message',
-        role: 'assistant',
-        content: 'existing conversation',
-        status: 'done',
-        createdAt: '2026-09-15T00:00:00.000Z',
-      },
-    ]
-    const { rerender } = render(
-      <TemporaryChatPanel
-        currentProject={null}
-        source={address}
-        instanceId="bottom-origin-default"
-        initialAddress={address}
-      />
-    )
-
-    expect(screen.getByTestId('mock-message-list')).toHaveAttribute('data-scroll-origin', 'bottom')
-
-    rerender(
-      <TemporaryChatPanel
-        currentProject={null}
-        source={address}
-        instanceId="top-origin-override"
-        initialAddress={address}
-        scrollOrigin="top"
-      />
-    )
-
-    expect(screen.getByTestId('mock-message-list')).toHaveAttribute('data-scroll-origin', 'top')
-  })
-
-  it('passes the collapsed idle state through to the shared composer', () => {
-    render(
-      <TemporaryChatPanel
-        currentProject={null}
-        source={address}
-        instanceId="collapsed-composer"
-        initialAddress={address}
-        collapseComposerWhenIdle
-      />
-    )
-
-    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-collapse-when-idle', 'true')
-  })
-
   it('lets an idle transcript settle a stale running execution without an active turn', async () => {
     mocks.lifecycleSnapshot = {
       derived: {
@@ -722,40 +1835,6 @@ describe('TemporaryChatPanel', () => {
       address,
       expect.objectContaining({ running: false }),
       { preserveActiveTurn: false }
-    )
-  })
-
-  it('keeps sent attachments on the user message after clearing the composer', async () => {
-    mocks.activeModelSelection = {
-      modelName: 'moonshot-kimi-k2.7-code-highspeed',
-      modelType: 'public',
-      options: {},
-    }
-
-    render(
-      <TemporaryChatPanel
-        currentProject={null}
-        source={null}
-        instanceId="sidebar-test"
-        initialAddress={address}
-      />
-    )
-
-    await userEvent.click(screen.getByTestId('mock-send'))
-
-    await waitFor(() =>
-      expect(screen.getByTestId('sent-message-attachment')).toHaveTextContent(
-        'sidebar-image.png:/tmp/sidebar-image.png'
-      )
-    )
-    expect(mocks.resetAttachments).toHaveBeenCalledTimes(1)
-    expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        address,
-        message: '发送附件',
-        attachments: [attachment],
-      }),
-      expect.any(Object)
     )
   })
 
@@ -787,32 +1866,7 @@ describe('TemporaryChatPanel', () => {
         }),
       })
     )
-  })
-
-  it('notifies the parent with the resolved task address instead of its optimistic route', async () => {
-    const optimisticAddress = { deviceId: 'project-device', taskId: 'task-1' }
-    const resolvedAddress = { deviceId: 'runtime-device', taskId: 'task-1' }
-    const onAddressChange = vi.fn()
-    mocks.createTask.mockImplementation(async (_message, options) => {
-      options.onRuntimeTaskOptimisticOpen(optimisticAddress)
-      options.onRuntimeTaskOptimisticOpen(resolvedAddress)
-      return resolvedAddress
-    })
-
-    render(
-      <TemporaryChatPanel
-        currentProject={null}
-        source={null}
-        instanceId="resolved-task-address"
-        createTask={mocks.createTask}
-        onAddressChange={onAddressChange}
-      />
-    )
-
-    await userEvent.click(screen.getByTestId('mock-send'))
-
-    await waitFor(() => expect(onAddressChange).toHaveBeenCalledOnce())
-    expect(onAddressChange).toHaveBeenCalledWith(resolvedAddress)
+    expect(mocks.loadRuntimeTranscriptForPane).not.toHaveBeenCalled()
   })
 
   it('creates a new formal task with the submitted text as its initial goal', async () => {
@@ -849,25 +1903,842 @@ describe('TemporaryChatPanel', () => {
     expect(screen.queryByTestId('goal-draft-pill')).not.toBeInTheDocument()
   })
 
-  it('does not offer initial Goal mode when continuing an existing task', () => {
-    mocks.activeModelSelection = {
-      modelName: 'moonshot-kimi-k2.7-code-highspeed',
-      modelType: 'public',
-      options: {},
+  it.each([
+    { existing: true, target: 'cloud', role: 'primary', assistantTransport: true, busy: true },
+    { existing: true, target: 'custom', role: 'role-sales', assistantTransport: true },
+    { existing: false, target: 'cloud', role: 'primary' },
+    { existing: true, target: 'cloud', role: 'primary', threadRouting: true },
+    { existing: true, target: 'custom', role: 'role-sales', threadRouting: true },
+    { existing: true, target: 'cloud', role: 'primary' },
+    { existing: false, target: 'custom', role: 'role-sales' },
+    { existing: true, target: 'custom', role: 'role-sales' },
+    { existing: true, target: 'cloud', role: 'primary', busy: true },
+    { existing: true, target: 'cloud', role: 'primary', globalCatalogEmpty: true },
+    { existing: true, target: 'cloud', role: 'primary', oldModelRemoved: true },
+    { existing: true, target: 'cloud', role: 'primary', localCatalogFailed: true },
+    { existing: true, target: 'cloud', role: 'primary', legacyProvider: true, retry: true },
+    {
+      existing: true,
+      target: 'cloud',
+      role: 'primary',
+      legacyProvider: true,
+      retry: true,
+      hideProcessing: true,
+    },
+    { existing: true, target: 'official', role: 'primary', providerFailure: true },
+    {
+      existing: true,
+      target: 'official',
+      role: 'primary',
+      providerFailure: true,
+      profileModelOnly: true,
+    },
+    { existing: true, target: 'custom', role: 'primary', profileModelOnly: true },
+    { existing: true, target: 'official', role: 'primary', providerPending: true },
+    { existing: true, target: 'cloud', role: 'primary', revertBeforeSend: true },
+    {
+      existing: true,
+      target: 'cloud',
+      role: 'primary',
+      providerPending: true,
+      changeTargetRoundtrip: true,
+    },
+  ])(
+    'sends the $role chat with a $target model across providers (profileOnly=$profileModelOnly, existing=$existing, busy=$busy, empty=$globalCatalogEmpty, removed=$oldModelRemoved, catalogFailed=$localCatalogFailed, legacy=$legacyProvider, retry=$retry, processingHidden=$hideProcessing, pending=$providerPending, reverted=$revertBeforeSend, roundtrip=$changeTargetRoundtrip)',
+    async ({
+      existing,
+      target,
+      role,
+      threadRouting = false,
+      busy = false,
+      globalCatalogEmpty = false,
+      oldModelRemoved = false,
+      localCatalogFailed = false,
+      legacyProvider = false,
+      retry = false,
+      hideProcessing = false,
+      providerFailure = false,
+      profileModelOnly = false,
+      providerPending = false,
+      revertBeforeSend = false,
+      changeTargetRoundtrip = false,
+      assistantTransport = false,
+    }) => {
+      const user = userEvent.setup({ skipHover: true })
+      const assistantSend = vi.fn(async () => ({ sent: true }))
+      mocks.realComposer = true
+      mocks.busy = busy
+      mocks.busySendError = busy
+      if (busy) {
+        mocks.sendRuntimePaneMessage.mockImplementation(async (_request, options) => {
+          options.onError('Runtime task is already running')
+          return false
+        })
+      }
+      mocks.useActualModelExecutionFields = true
+      const official: UnifiedModel = {
+        name: oldModelRemoved ? 'gpt-5.5' : 'gpt-6.1-sol',
+        type: 'runtime',
+        provider: 'local',
+        config: { weworkModelKind: 'codex-official', codexProviderId: 'openai' },
+      }
+      const cloud: UnifiedModel = {
+        name: 'temporary-cloud',
+        modelId: 'cloud-upstream',
+        type: 'public',
+        provider: 'openai',
+        namespace: 'default',
+        resourceUserId: 7,
+        config: { protocol: 'openai-responses' },
+      }
+      const native = {
+        runtime: 'codex' as const,
+        provider: 'openai',
+        model_id: official.name,
+        label: 'ChatGPT Sol',
+        is_default: true,
+      }
+      const profile: WorkspaceStandInSettings = {
+        executionDeviceId: address.deviceId,
+        enabled: true,
+        prompt: '',
+        version: 1,
+        model:
+          profileModelOnly && target === 'custom'
+            ? { ...native, provider: 'company', model_id: 'company-codex' }
+            : native,
+        modelOptions: { reasoning: 'high' },
+      }
+      const before = structuredClone(profile)
+      const services = {
+        standInApi: {
+          catalog: vi.fn(async () => {
+            if (localCatalogFailed) throw new Error('Local catalog unavailable')
+            return {
+              models: [
+                ...(oldModelRemoved ? [] : [native]),
+                {
+                  ...native,
+                  provider: 'company',
+                  model_id: 'company-codex',
+                  label: 'Company Codex',
+                  is_default: false,
+                },
+              ],
+            }
+          }),
+        },
+        modelApi: { listModels: vi.fn(async () => ({ data: [cloud] })) },
+      } as unknown as WorkbenchServices
+      const taskAddress = {
+        ...address,
+        taskId: `stand-in-chat-7-${role}`,
+        threadId: 'original-thread',
+        ...(threadRouting ? { runtimeHandle: { modelProviderRouting: 'thread' } } : {}),
+      }
+      mocks.runtimeModels = [
+        official,
+        cloud,
+        {
+          name: 'company-codex',
+          type: 'runtime',
+          provider: 'local',
+          config: { weworkModelKind: 'codex-provider', codexProviderId: 'company' },
+        },
+      ]
+      if (globalCatalogEmpty || localCatalogFailed) mocks.runtimeModels = []
+      if (oldModelRemoved) {
+        mocks.runtimeModels = mocks.runtimeModels.filter(model => model !== official)
+      }
+      mocks.activeModelSelection = {
+        modelName: official.name,
+        modelType: 'runtime',
+        options: localCatalogFailed
+          ? { runnerModelProvider: 'openai' }
+          : { codexProviderId: 'openai' },
+      }
+      if (legacyProvider) {
+        mocks.activeModelSelection = null
+        mocks.readTask.mockResolvedValue({
+          success: true,
+          task: {
+            ...taskAddress,
+            runtimeHandle: {
+              activeModelProvider: { threadId: taskAddress.threadId, provider: 'openai' },
+            },
+          },
+        })
+      }
+      if (providerFailure) {
+        mocks.activeModelSelection = null
+        mocks.readTask.mockRejectedValue(new Error('thread not found'))
+      }
+      let releaseProviderRead: (() => void) | undefined
+      const providerReads: Array<() => void> = []
+      if (providerPending) {
+        mocks.activeModelSelection = null
+        mocks.readTask.mockImplementation(
+          () =>
+            new Promise(resolve => {
+              let released = false
+              releaseProviderRead = () => {
+                if (released) return
+                released = true
+                resolve({
+                  success: true,
+                  task: {
+                    ...taskAddress,
+                    runtimeHandle: {
+                      activeModelProvider: {
+                        threadId: taskAddress.threadId,
+                        provider: changeTargetRoundtrip ? 'router' : 'openai',
+                      },
+                    },
+                  },
+                })
+              }
+              providerReads.push(releaseProviderRead)
+            })
+        )
+      }
+      if (retry && hideProcessing) {
+        mocks.conversationTurns = [
+          {
+            id: 'failed-turn',
+            status: 'failed',
+            error: 'Provider failed',
+            items: [
+              { id: 'ack', type: 'assistant_text', content: 'Received', createdAt: '' },
+              {
+                id: 'progress',
+                type: 'assistant_text',
+                content: 'Completed progress',
+                createdAt: '',
+              },
+            ],
+          },
+        ]
+        mocks.conversationMessages = projectRuntimeConversationTurns(mocks.conversationTurns)
+      } else if (retry)
+        mocks.conversationMessages = [
+          {
+            id: 'failed-turn',
+            role: 'assistant',
+            content: 'Provider failed',
+            status: 'failed',
+            createdAt: '2026-09-10T00:00:00Z',
+          },
+        ]
+      mocks.createTask.mockResolvedValue(taskAddress)
+      const i18n = createInstance()
+      await i18n.init({
+        lng: 'en',
+        resources: { en: { common: enCommon } },
+        defaultNS: 'common',
+        interpolation: { escapeValue: false },
+      })
+      function Conversation() {
+        const controls = useStandInConversationModel(services, profile)
+        return (
+          <I18nextProvider i18n={i18n}>
+            <WorkbenchContext.Provider
+              value={
+                {
+                  state: { user: { preferences: { follow_up_behavior: 'guide' } } },
+                } as WorkbenchContextValue
+              }
+            >
+              <TemporaryChatPanel
+                nativeConversation
+                assistantSend={assistantTransport ? assistantSend : undefined}
+                hideProcessing={hideProcessing}
+                showModelSelector={!profileModelOnly}
+                currentProject={null}
+                source={null}
+                instanceId={`switch-${role}-${existing}`}
+                initialAddress={existing ? taskAddress : null}
+                initialInput="Keep this stand-in draft"
+                createTask={mocks.createTask}
+                modelControls={controls}
+              />
+            </WorkbenchContext.Provider>
+          </I18nextProvider>
+        )
+      }
+      try {
+        const view = render(<Conversation />)
+        await waitFor(() => expect(services.standInApi.catalog).toHaveBeenCalled())
+        if (profileModelOnly) {
+          const recover = await screen.findByTestId('stand-in-conversation-new-session')
+          expect(screen.queryByTestId('model-selector-button')).not.toBeInTheDocument()
+          expect(screen.getByTestId('send-message-button')).toBeDisabled()
+          await user.click(recover)
+          await user.click(screen.getByTestId('stand-in-conversation-cancel-new-session'))
+          expect(screen.getByTestId('send-message-button')).toBeDisabled()
+          expect(screen.getByTestId('chat-message-input')).toHaveTextContent(
+            'Keep this stand-in draft'
+          )
+          await user.click(recover)
+          await user.click(screen.getByTestId('stand-in-conversation-confirm-new-session'))
+          expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+          await user.click(screen.getByTestId('send-message-button'))
+          await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+          expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).toEqual(
+            expect.objectContaining({
+              startNewSession: true,
+              expectedThreadId: taskAddress.threadId,
+            })
+          )
+          return
+        }
+        if (oldModelRemoved || localCatalogFailed || providerFailure || providerPending) {
+          await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeDisabled())
+          expect(screen.getByTestId('model-selector-button')).toBeEnabled()
+        } else {
+          await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+        }
+        await user.click(screen.getByTestId('model-selector-button'))
+        const advanced = screen.queryByTestId('model-advanced-toggle')
+        if (advanced) await user.click(advanced)
+        const modelName =
+          target === 'cloud' ? cloud.name : target === 'official' ? official.name : 'company-codex'
+        await user.click(await screen.findByTestId(`model-option-${modelName}`))
+        if (existing) {
+          expect(screen.getByTestId('model-switch-warning-dialog')).toHaveTextContent(
+            threadRouting
+              ? 'The new model will be used for the next message.'
+              : 'Your next message will start a new session here.'
+          )
+          if (
+            (target === 'cloud' || providerFailure || providerPending) &&
+            !busy &&
+            !oldModelRemoved &&
+            !localCatalogFailed
+          ) {
+            await user.click(screen.getByTestId('model-switch-warning-cancel-button'))
+            expect(screen.getByTestId('model-selector-button')).toHaveTextContent('ChatGPT Sol')
+            expect(mocks.continueInNewConversation).not.toHaveBeenCalled()
+            if (providerFailure || providerPending)
+              expect(screen.getByTestId('send-message-button')).toBeDisabled()
+            await user.click(screen.getByTestId('model-selector-button'))
+            const advanced = screen.queryByTestId('model-advanced-toggle')
+            if (advanced) await user.click(advanced)
+            await user.click(await screen.findByTestId(`model-option-${modelName}`))
+          }
+          if (providerPending && !changeTargetRoundtrip) {
+            expect(releaseProviderRead).toBeTypeOf('function')
+            expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+            await act(async () => releaseProviderRead?.())
+            expect(screen.getByTestId('send-message-button')).toBeEnabled()
+            expect(screen.getByTestId('model-switch-warning-dialog')).toHaveTextContent(
+              'Your next message will start a new session here.'
+            )
+          }
+          await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
+        }
+        if (changeTargetRoundtrip) {
+          expect(releaseProviderRead).toBeTypeOf('function')
+          await act(async () => releaseProviderRead?.())
+          for (const name of ['company-codex', cloud.name]) {
+            await user.click(screen.getByTestId('model-selector-button'))
+            const advanced = screen.queryByTestId('model-advanced-toggle')
+            if (advanced) await user.click(advanced)
+            await user.click(await screen.findByTestId(`model-option-${name}`))
+            expect(screen.queryByTestId('model-switch-warning-dialog')).not.toBeInTheDocument()
+            await user.keyboard('{Escape}')
+          }
+        }
+        expect(screen.queryByTestId('model-switch-warning-dialog')).not.toBeInTheDocument()
+        await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+        expect(screen.getByTestId('chat-message-input')).toHaveTextContent(
+          'Keep this stand-in draft'
+        )
+        if (revertBeforeSend) {
+          await user.click(screen.getByTestId('model-selector-button'))
+          const advanced = screen.queryByTestId('model-advanced-toggle')
+          if (advanced) await user.click(advanced)
+          await user.click(await screen.findByTestId(`model-option-${official.name}`))
+          expect(screen.queryByTestId('model-switch-warning-dialog')).not.toBeInTheDocument()
+        }
+        if (screen.queryByTestId('model-selector-menu')) await user.keyboard('{Escape}')
+        expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
+        await user.click(screen.getByTestId(retry ? 'mock-retry' : 'send-message-button'))
+        const executionTarget = revertBeforeSend ? 'official' : target
+        const execution = {
+          modelId: revertBeforeSend ? official.name : modelName,
+          modelType: executionTarget === 'cloud' ? 'public' : 'runtime',
+          modelOptions: expect.objectContaining(
+            executionTarget === 'cloud'
+              ? { weworkCloudModelResourceUserId: '7', weworkCloudModelNamespace: 'default' }
+              : { codexProviderId: executionTarget === 'official' ? 'openai' : 'company' }
+          ),
+        }
+        if (assistantTransport) {
+          await waitFor(() => expect(assistantSend).toHaveBeenCalledOnce())
+          expect(assistantSend).toHaveBeenCalledWith(
+            expect.objectContaining({
+              message: 'Keep this stand-in draft',
+              interruptWhenBusy: false,
+              runtimeOptions: expect.objectContaining({
+                ...execution,
+                startNewSession: true,
+                expectedThreadId: taskAddress.threadId,
+              }),
+            })
+          )
+          expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+          expect(mocks.interruptAndSendRuntimePaneMessage).not.toHaveBeenCalled()
+        } else if (existing) {
+          await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+          expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              address: taskAddress,
+              message: retry
+                ? expect.stringContaining(RUNTIME_RETRY_CONTINUATION_PROMPT)
+                : 'Keep this stand-in draft',
+              ...execution,
+              ...(!threadRouting && !revertBeforeSend && !changeTargetRoundtrip
+                ? { startNewSession: true, expectedThreadId: taskAddress.threadId }
+                : {}),
+            }),
+            expect.any(Object)
+          )
+          if (busy) {
+            expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).toMatchObject({
+              startNewSession: true,
+              expectedThreadId: taskAddress.threadId,
+              queueIfBusy: true,
+            })
+            expect(mocks.sendRuntimePaneGuidance).not.toHaveBeenCalled()
+            expect(mocks.interruptAndSendRuntimePaneMessage).not.toHaveBeenCalled()
+          }
+          if (threadRouting || revertBeforeSend || changeTargetRoundtrip) {
+            expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty(
+              'startNewSession'
+            )
+            expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty(
+              'expectedThreadId'
+            )
+          }
+          if (retry) {
+            const message = mocks.sendRuntimePaneMessage.mock.lastCall?.[0].message
+            expect(message?.startsWith(`${RUNTIME_RETRY_CONTINUATION_PROMPT}\n\n`)).toBe(true)
+            expect(message).toContain('wework_stand_in read_task')
+            expect(message).toContain(
+              `read_task(${JSON.stringify({ taskId: taskAddress.taskId })})`
+            )
+            expect(message).toContain('beforeCursor')
+            expect(message).toContain('messageContentCursor')
+            expect(message).toContain('do not guess the request or bypass the denial')
+          }
+        } else {
+          await waitFor(() => expect(mocks.createTask).toHaveBeenCalledOnce())
+          expect(mocks.createTask).toHaveBeenCalledWith(
+            'Keep this stand-in draft',
+            expect.objectContaining({ executionModel: expect.objectContaining(execution) })
+          )
+          expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+        }
+        expect(mocks.continueInNewConversation).not.toHaveBeenCalled()
+        expect(mocks.setGlobalModel).not.toHaveBeenCalled()
+        expect(mocks.sendRuntimePaneGuidance).not.toHaveBeenCalled()
+        expect(profile).toEqual(before)
+        if (providerFailure || (providerPending && !changeTargetRoundtrip)) {
+          mocks.lifecycleSnapshot = {
+            task: {
+              threadId: 'recovered-thread',
+              modelSelection: {
+                modelName,
+                modelType: 'runtime',
+                options: { codexProviderId: 'openai' },
+              },
+            },
+            derived: { isRunning: false, isTurnActive: false },
+          }
+          view.rerender(<Conversation />)
+          await user.type(screen.getByTestId('chat-message-input'), 'Continue recovered session')
+          await user.click(screen.getByTestId('send-message-button'))
+          await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+          expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty(
+            'startNewSession'
+          )
+        }
+        if (busy && !assistantTransport) {
+          expect(screen.getByTestId('chat-message-input')).toHaveTextContent('')
+          expect(screen.getByTestId('conversation-queue-panel')).toHaveTextContent(
+            'Keep this stand-in draft'
+          )
+          const originalRequest = mocks.sendRuntimePaneMessage.mock.calls[0][0]
+          mocks.busy = false
+          mocks.busySendError = false
+          mocks.sendRuntimePaneMessage.mockResolvedValue(true)
+          mocks.lifecycleSnapshot = {
+            turn: { id: null },
+            derived: { isRunning: false, isTurnActive: false },
+          }
+          view.rerender(<Conversation />)
+          await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+          expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).toEqual(originalRequest)
+          await waitFor(() =>
+            expect(screen.queryByTestId('conversation-queue-panel')).not.toBeInTheDocument()
+          )
+        } else if (assistantTransport) {
+          expect(screen.getByTestId('chat-message-input')).toHaveTextContent('')
+        } else if (
+          existing &&
+          target === 'cloud' &&
+          !oldModelRemoved &&
+          !localCatalogFailed &&
+          !revertBeforeSend &&
+          !changeTargetRoundtrip &&
+          !retry
+        ) {
+          // Runtime owns the latest thread even while the parent's address is unchanged.
+          mocks.lifecycleSnapshot = {
+            task: {
+              threadId: threadRouting ? 'original-thread' : 'new-cloud-thread',
+              modelSelection: { modelName, modelType: 'public' },
+            },
+            derived: { isRunning: false, isTurnActive: false },
+          }
+          view.rerender(<Conversation />)
+          await user.type(screen.getByTestId('chat-message-input'), 'Continue here')
+          await user.click(screen.getByTestId('send-message-button'))
+          await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+          expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty(
+            'startNewSession'
+          )
+          await user.click(screen.getByTestId('model-selector-button'))
+          const advanced = screen.queryByTestId('model-advanced-toggle')
+          if (advanced) await user.click(advanced)
+          await user.click(await screen.findByTestId(`model-option-${official.name}`))
+          await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
+          await user.type(screen.getByTestId('chat-message-input'), 'Use ChatGPT again')
+          await user.click(screen.getByTestId('send-message-button'))
+          await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(3))
+          expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).toMatchObject({
+            modelId: official.name,
+            ...(threadRouting
+              ? {}
+              : { startNewSession: true, expectedThreadId: 'new-cloud-thread' }),
+          })
+          if (threadRouting) {
+            expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty(
+              'startNewSession'
+            )
+            expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty(
+              'expectedThreadId'
+            )
+            expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0].address.threadId).toBe(
+              'original-thread'
+            )
+          }
+          expect(profile).toEqual(before)
+          expect(mocks.continueInNewConversation).not.toHaveBeenCalled()
+          expect(mocks.setGlobalModel).not.toHaveBeenCalled()
+        }
+        view.unmount()
+      } finally {
+        await act(async () => providerReads.forEach(release => release()))
+      }
     }
+  )
 
-    render(
+  it.each([
+    ['loading', 'en'],
+    ['loading', 'zh-CN'],
+    ['unavailable', 'en'],
+    ['unsupported', 'en'],
+  ] as const)(
+    'blocks retry while the stand-in model is %s in %s and recovers with a ready model',
+    async (state, language) => {
+      const i18n = createInstance()
+      const common = language === 'en' ? enCommon : zhCommon
+      await i18n.init({
+        lng: language,
+        resources: { [language]: { common } },
+        defaultNS: 'common',
+        interpolation: { escapeValue: false },
+      })
+      mocks.conversationMessages = [
+        {
+          id: 'failed',
+          role: 'assistant',
+          content: '',
+          status: 'failed',
+          createdAt: '2026-09-10T00:00:00Z',
+        },
+      ]
+      const controls: ConversationModelControls = {
+        models: [],
+        selectedModel: { name: 'saved', type: 'runtime' },
+        selectedModelOptions: {},
+        loading: state === 'loading',
+        unavailable: state !== 'loading',
+        unavailableReason: state === 'unsupported' ? 'conversation_runtime_unsupported' : undefined,
+        setSelectedModel: vi.fn(),
+        setSelectedModelAndOptions: vi.fn(),
+        setSelectedModelOption: vi.fn(),
+      }
+      const panel = (modelControls: ConversationModelControls) => (
+        <I18nextProvider i18n={i18n}>
+          <TemporaryChatPanel
+            nativeConversation
+            currentProject={null}
+            source={null}
+            instanceId="retry-model-readiness"
+            initialAddress={address}
+            modelControls={modelControls}
+          />
+        </I18nextProvider>
+      )
+      const view = render(panel(controls))
+      await userEvent.click(screen.getByTestId('mock-retry'))
+      expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+      expect(screen.getByTestId('mock-model-selector')).toBeEnabled()
+      if (state === 'loading') {
+        expect(screen.getByTestId('mock-error')).toHaveTextContent(
+          common.standIn.errors.conversation_model_syncing
+        )
+      }
+      view.rerender(
+        panel({ ...controls, loading: false, unavailable: false, unavailableReason: undefined })
+      )
+      await userEvent.click(screen.getByTestId('mock-retry'))
+      expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ message: RUNTIME_RETRY_CONTINUATION_PROMPT }),
+        expect.any(Object)
+      )
+    }
+  )
+
+  it('uses inherited settings for the visible model and native follow-ups instead of the old task selection', async () => {
+    mocks.activeModelSelection = {
+      modelName: 'old-model',
+      modelType: 'runtime',
+      options: { reasoning: 'low' },
+    }
+    const controls: ConversationModelControls = {
+      models: [],
+      selectedModel: { name: 'saved-model', type: 'runtime' },
+      selectedModelOptions: { reasoning: 'high' },
+      loading: false,
+      setSelectedModel: vi.fn(),
+      setSelectedModelAndOptions: vi.fn(),
+      setSelectedModelOption: vi.fn(),
+    }
+    const pane = (modelControls: ConversationModelControls) => (
       <TemporaryChatPanel
-        allowInitialGoal
+        nativeConversation
         currentProject={null}
-        source={address}
-        instanceId="existing-goal-task"
+        source={null}
+        instanceId="inherited-conversation"
         initialAddress={address}
+        modelControls={modelControls}
       />
     )
-
-    expect(screen.queryByTestId('set-goal-button')).not.toBeInTheDocument()
+    let finishSend!: (accepted: boolean) => void
+    const pending = new Promise<boolean>(resolve => {
+      finishSend = resolve
+    })
+    mocks.sendRuntimePaneMessage.mockImplementationOnce(() => pending)
+    const view = render(pane({ ...controls, loading: true }))
+    expect(screen.getByTestId('mock-send')).toBeDisabled()
+    view.rerender(pane(controls))
+    try {
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute(
+        'data-selected-model',
+        'saved-model'
+      )
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-selected-reasoning', 'high')
+      await userEvent.click(screen.getByTestId('mock-send'))
+      await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+      expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          address,
+          modelId: 'saved-model',
+          modelOptions: { reasoning: 'high' },
+        }),
+        expect.any(Object)
+      )
+      view.rerender(pane({ ...controls, selectedModelOptions: { reasoning: 'medium' } }))
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute(
+        'data-selected-reasoning',
+        'medium'
+      )
+      expect(screen.getByTestId('mock-send')).toBeDisabled()
+      expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce()
+      await act(async () => finishSend(true))
+      mocks.lifecycleSnapshot = {
+        turn: { id: null },
+        derived: { isRunning: false, isTurnActive: false },
+      }
+      view.rerender(pane({ ...controls, selectedModelOptions: { reasoning: 'medium' } }))
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute(
+        'data-selected-reasoning',
+        'medium'
+      )
+      await userEvent.click(screen.getByTestId('mock-send'))
+      await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+      expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          address,
+          modelId: 'saved-model',
+          modelOptions: { reasoning: 'medium' },
+        }),
+        expect.any(Object)
+      )
+    } finally {
+      await act(async () => finishSend(true))
+    }
   })
+
+  it.each([{ loading: true }, { loading: false, unavailable: true }])(
+    'keeps model recovery enabled while inherited selection is blocked by %j',
+    async pending => {
+      mocks.globalModelReady = false
+      const controls: ConversationModelControls = {
+        models: [],
+        selectedModel: { name: 'saved-model', type: 'runtime' },
+        selectedModelOptions: { reasoning: 'high' },
+        loading: true,
+        setSelectedModel: vi.fn(),
+        setSelectedModelAndOptions: vi.fn(),
+        setSelectedModelOption: vi.fn(),
+        onModelSelectorOpenChange: vi.fn(),
+      }
+      const pane = (readiness: { loading: boolean; unavailable?: boolean }) => (
+        <TemporaryChatPanel
+          nativeConversation
+          currentProject={null}
+          source={null}
+          instanceId="new-inherited-conversation"
+          createTask={mocks.createTask}
+          modelControls={{ ...controls, ...readiness }}
+        />
+      )
+      const view = render(pane(pending))
+      expect(screen.getByTestId('mock-send')).toBeDisabled()
+      expect(screen.getByTestId('mock-model-selector')).toBeEnabled()
+      await userEvent.click(screen.getByTestId('mock-model-selector'))
+      expect(controls.onModelSelectorOpenChange).toHaveBeenCalledWith(true)
+      await userEvent.click(screen.getByTestId('mock-interrupt'))
+      expect(mocks.createTask).not.toHaveBeenCalled()
+      view.rerender(pane({ loading: false, unavailable: false }))
+      await userEvent.click(screen.getByTestId('mock-send'))
+      await waitFor(() => expect(mocks.createTask).toHaveBeenCalledOnce())
+      expect(mocks.createTask).toHaveBeenCalledWith(
+        '发送附件',
+        expect.objectContaining({
+          executionModel: {
+            modelId: 'saved-model',
+            modelType: 'runtime',
+            modelOptions: { reasoning: 'high' },
+          },
+        })
+      )
+    }
+  )
+
+  it.each([
+    { locale: 'zh-CN', existing: false },
+    { locale: 'en', existing: true },
+  ])(
+    'shows Claude recovery before submitting a $locale conversation',
+    async ({ locale, existing }) => {
+      mocks.useActualModelExecutionFields = true
+      const i18n = createInstance()
+      await i18n.init({
+        lng: locale,
+        resources: { en: { common: enCommon }, 'zh-CN': { common: zhCommon } },
+        defaultNS: 'common',
+        interpolation: { escapeValue: false },
+      })
+      const replacement: UnifiedModel = {
+        name: 'selected-codex',
+        type: 'runtime',
+        modelId: 'selected-codex',
+        runtime: { family: 'codex', provider: 'selected-provider' },
+        config: { codexProviderId: 'selected-provider' },
+      }
+      const controls: ConversationModelControls = {
+        models: [replacement],
+        selectedModel: {
+          name: 'saved-claude',
+          type: 'runtime',
+          runtime: { family: 'claude_code', provider: 'claude' },
+        },
+        selectedModelOptions: {},
+        loading: true,
+        unavailable: true,
+        unavailableReason: 'conversation_runtime_unsupported',
+        setSelectedModel: vi.fn(),
+        setSelectedModelAndOptions: vi.fn(),
+        setSelectedModelOption: vi.fn(),
+      }
+      const pane = (current: ConversationModelControls) => (
+        <I18nextProvider i18n={i18n}>
+          <TemporaryChatPanel
+            nativeConversation
+            currentProject={null}
+            source={null}
+            instanceId="claude-recovery"
+            initialAddress={existing ? address : null}
+            initialInput="Keep this draft"
+            createTask={mocks.createTask}
+            modelControls={current}
+          />
+        </I18nextProvider>
+      )
+      const view = render(pane(controls))
+      expect(screen.getByTestId('mock-composer')).not.toHaveAttribute('data-active-model')
+      expect(screen.getByTestId('mock-error')).toHaveTextContent(
+        i18n.t('standIn.errors.conversation_runtime_unsupported')
+      )
+      expect(screen.getByTestId('mock-model-selector')).toBeEnabled()
+      expect(screen.getByTestId('mock-send')).toBeDisabled()
+      await userEvent.click(screen.getByTestId('mock-interrupt'))
+      expect(mocks.createTask).not.toHaveBeenCalled()
+      expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute(
+        'data-draft-value',
+        'Keep this draft'
+      )
+      view.rerender(pane({ ...controls, loading: false }))
+      expect(screen.getByTestId('mock-send')).toBeDisabled()
+      expect(screen.getByTestId('mock-error')).toBeVisible()
+      view.rerender(
+        pane({
+          ...controls,
+          loading: false,
+          unavailable: false,
+          unavailableReason: undefined,
+          selectedModel: replacement,
+        })
+      )
+      expect(screen.queryByTestId('mock-error')).not.toBeInTheDocument()
+      expect(screen.getByTestId('mock-send')).toBeEnabled()
+      await userEvent.click(screen.getByTestId('mock-send'))
+      const selected = {
+        modelId: 'selected-codex',
+        modelType: 'runtime',
+        modelOptions: expect.objectContaining({ codexProviderId: 'selected-provider' }),
+      }
+      if (existing) {
+        await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+        expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ address, ...selected }),
+          expect.any(Object)
+        )
+      } else {
+        await waitFor(() => expect(mocks.createTask).toHaveBeenCalledOnce())
+        expect(mocks.createTask).toHaveBeenCalledWith(
+          '发送附件',
+          expect.objectContaining({ executionModel: expect.objectContaining(selected) })
+        )
+      }
+    }
+  )
 
   it('continues an existing task with its immutable model instead of the global default', async () => {
     mocks.activeModelSelection = {
@@ -1015,6 +2886,284 @@ describe('TemporaryChatPanel', () => {
     )
   })
 
+  it('appends an example once without discarding a draft or sending it', async () => {
+    const consumed = vi.fn()
+    const props = {
+      currentProject: null,
+      source: address,
+      instanceId: 'example-draft',
+      initialAddress: address,
+      initialInput: 'Existing notes',
+      draftRequest: { id: 1, text: 'Prepare my next meeting' },
+      onDraftRequestConsumed: consumed,
+    }
+    const { rerender } = render(<TemporaryChatPanel {...props} />)
+    await waitFor(() =>
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute(
+        'data-draft-value',
+        'Existing notes\n\nPrepare my next meeting'
+      )
+    )
+    rerender(<TemporaryChatPanel {...props} />)
+    expect(consumed).toHaveBeenCalledTimes(1)
+    expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+    expect(mocks.createTask).not.toHaveBeenCalled()
+  })
+
+  it('restores an identity draft after navigation, isolates other identities and clears it after send', async () => {
+    mocks.activeModelSelection = {
+      modelName: 'gpt-5.6-codex',
+      modelType: 'public',
+      options: {},
+    }
+    const props = {
+      currentProject: null,
+      source: address,
+      instanceId: 'stand-in:primary',
+      initialAddress: address,
+    }
+    const draft = '在指定群里有人 @我时，先拟好回复。'
+    const first = render(<TemporaryChatPanel {...props} draftRequest={{ id: 1, text: draft }} />)
+    await waitFor(() =>
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', draft)
+    )
+    first.unmount()
+    const next = render(<TemporaryChatPanel {...props} />)
+    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', draft)
+    next.rerender(<TemporaryChatPanel {...props} instanceId="stand-in:other-role" />)
+    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '')
+    next.rerender(<TemporaryChatPanel {...props} />)
+    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', draft)
+    await userEvent.click(screen.getByTestId('mock-send'))
+    await waitFor(() =>
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '')
+    )
+    next.unmount()
+    render(<TemporaryChatPanel {...props} />)
+    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '')
+  })
+
+  it.each(['runtime', 'creation'] as const)(
+    'leaves a rejected %s submission for the buffered input to restore',
+    async failure => {
+      mocks.activeModelSelection = {
+        modelName: 'gpt-5.6-codex',
+        modelType: 'public',
+        options: {},
+      }
+      mocks.sendRuntimePaneMessage.mockResolvedValue(false)
+      mocks.createTask.mockResolvedValue(false)
+      render(
+        <TemporaryChatPanel
+          currentProject={null}
+          source={address}
+          instanceId="buffered-submit-recovery"
+          initialAddress={failure === 'runtime' ? address : null}
+          initialInput="initial draft"
+          createTask={failure === 'creation' ? mocks.createTask : undefined}
+        />
+      )
+
+      await userEvent.click(screen.getByTestId('mock-send'))
+
+      expect(
+        failure === 'runtime' ? mocks.sendRuntimePaneMessage : mocks.createTask
+      ).toHaveBeenCalledOnce()
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '')
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-replace-draft-key', '0')
+    }
+  )
+
+  it.each(['false', 'rejection'] as const)(
+    'restores the initial draft explicitly after automatic submission returns %s',
+    async outcome => {
+      mocks.activeModelSelection = {
+        modelName: 'gpt-5.6-codex',
+        modelType: 'public',
+        options: {},
+      }
+      let finishSend!: () => void
+      mocks.sendRuntimePaneMessage.mockImplementation(
+        () =>
+          new Promise<boolean>((resolve, reject) => {
+            finishSend = () =>
+              outcome === 'false' ? resolve(false) : reject(new Error('send failed'))
+          })
+      )
+      render(
+        <TemporaryChatPanel
+          autoSubmitInitialInput
+          currentProject={null}
+          source={address}
+          instanceId="automatic-submit-recovery"
+          initialAddress={address}
+          initialInput="initial draft"
+        />
+      )
+      await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '')
+
+      await act(async () => finishSend())
+
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute(
+        'data-draft-value',
+        'initial draft'
+      )
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-replace-draft-key', '1')
+    }
+  )
+
+  it('keeps an unpublished edit when automatic submission fails', async () => {
+    mocks.activeModelSelection = {
+      modelName: 'gpt-5.6-codex',
+      modelType: 'public',
+      options: {},
+    }
+    let finishSend!: () => void
+    mocks.sendRuntimePaneMessage.mockImplementation(
+      () =>
+        new Promise<boolean>(resolve => {
+          finishSend = () => resolve(false)
+        })
+    )
+    render(
+      <TemporaryChatPanel
+        autoSubmitInitialInput
+        currentProject={null}
+        source={address}
+        instanceId="automatic-submit-newer-draft"
+        initialAddress={address}
+        initialInput="initial draft"
+      />
+    )
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+    await userEvent.click(screen.getByTestId('mock-edit-unpublished-draft'))
+
+    await act(async () => finishSend())
+
+    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '')
+    expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-replace-draft-key', '0')
+  })
+
+  it.each(['instance', 'address'] as const)(
+    'does not restore an automatic draft after its %s changes',
+    async changedTarget => {
+      mocks.activeModelSelection = {
+        modelName: 'gpt-5.6-codex',
+        modelType: 'public',
+        options: {},
+      }
+      let finishSend!: () => void
+      mocks.sendRuntimePaneMessage.mockImplementation(
+        () =>
+          new Promise<boolean>(resolve => {
+            finishSend = () => resolve(false)
+          })
+      )
+      const props = {
+        autoSubmitInitialInput: true,
+        currentProject: null,
+        source: address,
+        instanceId: 'automatic-submit-original-target',
+        initialAddress: address,
+        initialInput: 'initial draft',
+      }
+      const { rerender } = render(<TemporaryChatPanel {...props} />)
+      await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+      rerender(
+        <TemporaryChatPanel
+          {...props}
+          instanceId={changedTarget === 'instance' ? 'another-instance' : props.instanceId}
+          initialAddress={
+            changedTarget === 'address' ? { ...address, taskId: 'another-task' } : address
+          }
+        />
+      )
+
+      await act(async () => finishSend())
+
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-draft-value', '')
+      expect(screen.getByTestId('mock-composer')).toHaveAttribute('data-replace-draft-key', '0')
+    }
+  )
+
+  it('replaces the composer with pending confirmation and submits its native response', async () => {
+    mocks.conversationMessages = [
+      {
+        id: 'assistant-approval',
+        role: 'assistant',
+        content: '准备发送回复。',
+        status: 'done',
+        createdAt: '2026-10-24T00:00:00Z',
+        blocks: [
+          {
+            id: 'approval',
+            type: 'tool',
+            toolName: 'request_user_input',
+            status: 'pending',
+            renderPayload: {
+              kind: 'request_user_input',
+              requestId: 'approval-9',
+              questions: [
+                {
+                  id: 'mcp_tool_call_approval_reply',
+                  question: '发送这条回复？',
+                  options: [{ label: 'Allow' }, { label: 'Cancel' }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ]
+    const view = render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="composer-approval"
+      />
+    )
+    expect(screen.queryByTestId('mock-composer')).not.toBeInTheDocument()
+    expect(screen.getByTestId('right-workspace-chat-composer-shell')).toContainElement(
+      screen.getByTestId('request-user-input-card')
+    )
+    view.rerender(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="composer-approval"
+        active={false}
+      />
+    )
+    expect(screen.queryByTestId('request-user-input-card')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mock-composer')).not.toBeInTheDocument()
+    view.rerender(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="composer-approval"
+        active
+      />
+    )
+    await userEvent.click(
+      screen.getByTestId('request-user-input-option-mcp_tool_call_approval_reply-0')
+    )
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address,
+        requestUserInputResponse: {
+          requestId: 'approval-9',
+          itemId: undefined,
+          answers: { mcp_tool_call_approval_reply: { answers: ['Allow'] } },
+        },
+      }),
+      expect.objectContaining({ onError: expect.any(Function) })
+    )
+  })
+
   it('handles retry and runtime input actions inside the temporary conversation', async () => {
     mocks.activeModelSelection = {
       modelName: 'gpt-5.6-codex',
@@ -1046,7 +3195,8 @@ describe('TemporaryChatPanel', () => {
         address,
         message: RUNTIME_RETRY_CONTINUATION_PROMPT,
         modelId: 'gpt-5.6-codex',
-      })
+      }),
+      expect.any(Object)
     )
 
     await userEvent.click(screen.getByTestId('mock-submit-input'))
@@ -1055,42 +3205,420 @@ describe('TemporaryChatPanel', () => {
         address,
         message: '继续',
         requestUserInputResponse: expect.objectContaining({ requestId: 'request-1' }),
-      })
+      }),
+      expect.objectContaining({ onError: expect.any(Function) })
     )
 
     await userEvent.click(screen.getByTestId('mock-ignore-input'))
     expect(mocks.cancelRuntimePaneTask).toHaveBeenCalledWith(address)
   })
 
-  it('returns task-page actions to the current runtime task', async () => {
+  it('prioritizes the exact request message over its earlier user-turn alias', async () => {
+    const question = {
+      kind: 'request_user_input' as const,
+      itemId: 'context-question',
+      questions: [{ id: 'context', question: 'Choose the compatibility policy', is_other: true }],
+    }
     mocks.conversationMessages = [
+      { id: 'original-user', role: 'user', content: 'Review the order rules', status: 'done' },
       {
-        id: 'assistant',
+        id: 'request-context',
         role: 'assistant',
-        content: 'Open the workspace result',
+        content: 'The existing rules need a decision',
         status: 'done',
-        createdAt: '2026-09-10T00:00:00Z',
+        blocks: [
+          {
+            id: 'question',
+            type: 'tool',
+            toolName: 'request_user_input_async',
+            status: 'done',
+            renderPayload: question,
+          },
+        ],
       },
-    ]
-    const onOpenRuntimeTask = vi.fn()
-
+    ] as typeof mocks.conversationMessages
     render(
       <TemporaryChatPanel
         currentProject={null}
         source={address}
-        instanceId="task-page-actions"
         initialAddress={address}
-        onOpenRuntimeTask={onOpenRuntimeTask}
+        instanceId="exact-request"
+        focusedRequest={question}
+        sourceMessageIds={['request-context', 'original-user']}
+        focusRequestKey="exact-request"
       />
     )
+    expect(screen.getByTestId('mock-message-list')).toHaveAttribute(
+      'data-target-message',
+      'request-context'
+    )
+  })
 
-    await userEvent.click(screen.getByTestId('mock-open-file'))
-    await userEvent.click(screen.getByTestId('mock-open-review'))
-    await userEvent.click(screen.getByTestId('mock-open-plan'))
-    await userEvent.click(screen.getByTestId('mock-switch-model'))
+  it('skips only the focused async request while another request stays answerable', async () => {
+    const questions = ['first', 'second'].map(itemId => ({
+      kind: 'request_user_input' as const,
+      itemId,
+      delivery: 'async' as const,
+      questions: [{ id: itemId, question: `${itemId} decision?`, is_other: true }],
+    }))
+    mocks.conversationMessages = questions.map(question => ({
+      id: question.itemId,
+      role: 'assistant',
+      content: '',
+      status: 'done',
+      blocks: [
+        {
+          id: question.itemId,
+          type: 'tool',
+          toolName: 'request_user_input_async',
+          status: 'done',
+          renderPayload: question,
+        },
+      ],
+    })) as typeof mocks.conversationMessages
+    const panel = (focusedRequest: (typeof questions)[number]) => (
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="skip-focused"
+        focusedRequest={focusedRequest}
+        focusRequestKey={focusedRequest.itemId}
+      />
+    )
+    const view = render(panel(questions[0]))
+    await userEvent.click(screen.getByTestId('request-user-input-skip-button'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('request-user-input-card')).not.toBeInTheDocument()
+    )
+    view.rerender(panel(questions[1]))
+    expect(screen.getByTestId('request-user-input-custom-second')).toBeVisible()
+    expect(screen.getByTestId('request-user-input-submit-button')).toBeEnabled()
+    expect(mocks.cancelRuntimePaneTask).not.toHaveBeenCalled()
+    expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+  })
 
-    expect(onOpenRuntimeTask).toHaveBeenCalledTimes(4)
-    expect(onOpenRuntimeTask).toHaveBeenCalledWith(address)
+  it('skips only async questions in the displayed historical turn', async () => {
+    mocks.conversationTurns = ['first', 'second'].map(id => ({
+      id,
+      clientUserMessageId: `${id}-user`,
+      status: 'done',
+      items: [
+        {
+          id: `${id}-user`,
+          type: 'user_message',
+          message: { id: `${id}-user`, role: 'user', content: `${id} context`, status: 'done' },
+        },
+        {
+          id: `${id}-question`,
+          type: 'block',
+          block: {
+            id: `${id}-question`,
+            type: 'tool',
+            toolName: 'request_user_input_async',
+            status: 'done',
+            createdAt: 1,
+            renderPayload: {
+              kind: 'request_user_input',
+              itemId: `${id}-question`,
+              delivery: 'async',
+              interactionScope: id,
+              questions: [{ id, question: `${id} decision?`, is_other: true }],
+            },
+          },
+        },
+      ],
+    })) as typeof mocks.conversationTurns
+    mocks.conversationMessages = projectRuntimeConversationTurns(mocks.conversationTurns)
+    const panel = (id: string) => (
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="skip-history"
+        historySource={{ turnId: id, userMessageIds: [`${id}-user`] }}
+      />
+    )
+    const view = render(panel('first'))
+    expect(screen.getByTestId('request-user-input-custom-first')).toBeVisible()
+    await userEvent.click(screen.getByTestId('request-user-input-skip-button'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('request-user-input-card')).not.toBeInTheDocument()
+    )
+    view.rerender(panel('second'))
+    expect(screen.getByTestId('request-user-input-custom-second')).toBeVisible()
+    expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+    expect(mocks.cancelRuntimePaneTask).not.toHaveBeenCalled()
+  })
+
+  it('shows the selected older question and targets its original turn instead of the latest request', async () => {
+    const older = {
+      kind: 'request_user_input' as const,
+      itemId: 'older',
+      questions: [{ id: 'old', question: 'Older decision?', is_other: true }],
+    }
+    mocks.conversationMessages = [
+      { id: 'original-source', role: 'user', content: 'Earlier context', status: 'done' },
+      {
+        id: 'later',
+        role: 'assistant',
+        content: 'Unrelated later work',
+        status: 'done',
+        blocks: [
+          {
+            id: 'latest-block',
+            type: 'tool',
+            toolName: 'request_user_input_async',
+            status: 'done',
+            renderPayload: {
+              kind: 'request_user_input',
+              itemId: 'latest',
+              questions: [{ id: 'new', question: 'Later decision?', is_other: true }],
+            },
+          },
+        ],
+      },
+    ] as typeof mocks.conversationMessages
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="selected-question"
+        focusedRequest={older}
+        sourceMessageIds={['original-source']}
+        focusRequestKey="older-notification"
+      />
+    )
+    expect(screen.getByText('Older decision?')).toBeInTheDocument()
+    expect(screen.queryByText('Later decision?')).not.toBeInTheDocument()
+    expect(screen.getByTestId('mock-message-list')).toHaveAttribute(
+      'data-target-message',
+      'original-source'
+    )
+    await userEvent.click(screen.getByTestId('request-user-input-ignore-button'))
+    expect(mocks.cancelRuntimePaneTask).not.toHaveBeenCalled()
+    expect(screen.getByTestId('request-user-input-expand')).toHaveTextContent('Older decision?')
+    expect(screen.getByTestId('request-user-input-custom-old')).not.toBeVisible()
+    await userEvent.click(screen.getByTestId('request-user-input-expand'))
+    expect(screen.getByTestId('request-user-input-custom-old')).toBeVisible()
+  })
+
+  it.each(['accepted', 'rejected', 'queued', 'pumped-queued'] as const)(
+    'retains a folded question until the side composer message is delivered (%s)',
+    async outcome => {
+      mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+      mocks.busy = outcome === 'pumped-queued'
+      const question = {
+        kind: 'request_user_input' as const,
+        itemId: 'held-question',
+        delivery: 'async',
+        questions: [{ id: 'audience', question: 'Who receives this?', is_other: true }],
+      }
+      mocks.conversationMessages = [
+        {
+          id: 'held-question-message',
+          role: 'assistant',
+          content: '',
+          status: 'done',
+          blocks: [
+            {
+              id: 'held-block',
+              type: 'tool',
+              toolName: 'request_user_input_async',
+              status: 'done',
+              renderPayload: question,
+            },
+          ],
+        },
+      ] as typeof mocks.conversationMessages
+      const panel = () => (
+        <TemporaryChatPanel
+          currentProject={null}
+          source={address}
+          initialAddress={address}
+          instanceId="held-question"
+        />
+      )
+      const { rerender } = render(panel())
+      setComposerValue(screen.getByTestId('request-user-input-custom-audience'), 'Saved recipients')
+      expect(screen.getByTestId('request-user-input-custom-audience')).toHaveValue(
+        'Saved recipients'
+      )
+      await userEvent.click(screen.getByTestId('request-user-input-ignore-button'))
+      let finish!: () => void
+      mocks.sendRuntimePaneMessage.mockImplementationOnce(
+        (...args: unknown[]) =>
+          new Promise<boolean>(resolve => {
+            const options = args[1] as { onQueued?: (response: { queuePosition: number }) => void }
+            finish = () => {
+              if (outcome === 'queued' || outcome === 'pumped-queued')
+                options.onQueued?.({ queuePosition: 1 })
+              resolve(outcome !== 'rejected')
+            }
+          })
+      )
+      expect(screen.getByTestId('mock-send')).toBeEnabled()
+      await userEvent.click(screen.getByTestId('mock-send'))
+      if (outcome === 'pumped-queued') {
+        expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+        mocks.busy = false
+        mocks.lifecycleSnapshot = {
+          derived: { isRunning: false, isTurnActive: false },
+          turn: { id: null },
+        }
+        rerender(panel())
+      }
+      await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+      expect(screen.getByTestId('request-user-input-expand')).toBeVisible()
+      await act(async () => {
+        finish()
+      })
+      if (outcome === 'accepted') {
+        expect(screen.queryByTestId('request-user-input-expand')).not.toBeInTheDocument()
+      } else {
+        expect(screen.getByTestId('request-user-input-expand')).toBeVisible()
+        await userEvent.click(screen.getByTestId('request-user-input-expand'))
+        expect(screen.getByTestId('request-user-input-custom-audience')).toHaveValue(
+          'Saved recipients'
+        )
+      }
+      expect(mocks.cancelRuntimePaneTask).not.toHaveBeenCalled()
+    }
+  )
+
+  it('shows the native approval result on the card that submitted it', async () => {
+    const approval = {
+      kind: 'request_user_input' as const,
+      interactionKind: 'approval' as const,
+      approvalKind: 'command' as const,
+      requestId: 7,
+      itemId: 'approval',
+      interactionScope: 'turn-1',
+      questions: [
+        { id: '__codex_approval', question: 'Approve?', options: [{ label: 'allow_once' }] },
+      ],
+    }
+    const panel = (focusedRequest = approval) => (
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="notification-approval"
+        focusedRequest={focusedRequest}
+        coordinateUserInput
+      />
+    )
+    let rejectSubmission!: () => void
+    mocks.sendRuntimePaneMessage.mockImplementationOnce(
+      (...args: unknown[]) =>
+        new Promise<boolean>(resolve => {
+          rejectSubmission = () => {
+            const options = args[1] as { onError: (error: string) => void }
+            options.onError('Executor refused the approval')
+            resolve(false)
+          }
+        })
+    )
+    const { rerender } = render(panel())
+    const submit = () => screen.getByTestId('request-user-input-submit-button')
+    await userEvent.click(submit())
+    expect(screen.getByTestId('runtime-input-submitting')).toBeVisible()
+    expect(submit()).toBeDisabled()
+    await userEvent.click(submit())
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce()
+
+    await act(async () => rejectSubmission())
+    expect(screen.getByRole('alert')).toHaveTextContent('Executor refused the approval')
+    expect(submit()).toBeEnabled()
+    rerender(panel({ ...approval, interactionScope: 'turn-2' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    rerender(panel())
+    mocks.sendRuntimePaneMessage.mockResolvedValueOnce(false)
+    await userEvent.click(submit())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(submit()).toBeEnabled()
+    await userEvent.click(submit())
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(3)
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        address,
+        requestUserInputResponse: {
+          requestId: 7,
+          itemId: 'approval',
+          interactionScope: 'turn-1',
+          answers: { __codex_approval: { answers: ['allow_once'] } },
+        },
+      }),
+      expect.objectContaining({ onError: expect.any(Function) })
+    )
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(submit()).toBeDisabled()
+  })
+
+  it('restores only the selected controlled question after notification revalidation', () => {
+    mocks.renderToolBlocks = true
+    const question = {
+      kind: 'request_user_input' as const,
+      itemId: 'restored-request',
+      questions: [{ id: 'question_1', question: 'Which rule applies?', is_other: true }],
+    }
+    mocks.conversationMessages = [
+      {
+        id: 'question-message',
+        role: 'assistant',
+        content: 'Original context',
+        status: 'done',
+        createdAt: '2026-09-10T00:00:00Z',
+        blocks: [
+          {
+            id: 'question-tool',
+            type: 'tool',
+            toolName: 'request_user_input_async',
+            status: 'done',
+            renderPayload: question,
+          },
+        ],
+      },
+    ] as typeof mocks.conversationMessages
+    mocks.inputHost = {
+      getError: () => undefined,
+      isDisabled: () => false,
+      isSubmitting: () => false,
+      getDraft: () => ({ question_1: 'Keep the old rule for existing customers.' }),
+      setDraft: vi.fn(),
+      submit: vi.fn(),
+    }
+    const panel = (focusedRequest: typeof question | null | undefined) => (
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="restored-notification"
+        focusedRequest={focusedRequest}
+        coordinateUserInput
+      />
+    )
+    const { rerender } = render(panel(null))
+    expect(screen.queryByTestId('request-user-input-custom-question_1')).not.toBeInTheDocument()
+    rerender(panel(question))
+    expect(screen.getAllByTestId('request-user-input-custom-question_1')).toHaveLength(1)
+    expect(screen.getByTestId('request-user-input-custom-question_1')).toHaveValue(
+      'Keep the old rule for existing customers.'
+    )
+    expect(screen.queryByTestId('runtime-input-submitting')).not.toBeInTheDocument()
+    mocks.inputHost.isSubmitting = () => true
+    mocks.inputHost.isDisabled = () => true
+    rerender(panel(question))
+    expect(screen.getByTestId('runtime-input-submitting')).toHaveTextContent(/正在发送|Sending/)
+    expect(screen.getByTestId('request-user-input-submit-button')).toBeDisabled()
+    rerender(panel(null))
+    expect(screen.queryByTestId('request-user-input-custom-question_1')).not.toBeInTheDocument()
+    rerender(panel(undefined))
+    expect(screen.getAllByTestId('request-user-input-custom-question_1')).toHaveLength(1)
+    expect(screen.getByTestId('request-user-input-custom-question_1')).toHaveValue(
+      'Keep the old rule for existing customers.'
+    )
   })
   it('uses the shared pending queue while busy and drains it after becoming idle', async () => {
     mocks.busy = true
@@ -1175,6 +3703,42 @@ describe('TemporaryChatPanel', () => {
     await waitFor(() => expect(screen.queryByTestId('mock-queue-row')).toBeNull())
   })
 
+  it('drains a busy rejection when the external turn settled while the send was pending', async () => {
+    mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+    mocks.busySendError = true
+    mocks.lifecycleSnapshot = {
+      derived: { isRunning: false, isTurnActive: false },
+      turn: { id: null },
+    }
+    let rejectBusy!: () => void
+    mocks.sendRuntimePaneMessage.mockImplementationOnce(
+      () =>
+        new Promise<boolean>(resolve => {
+          rejectBusy = () => resolve(false)
+        })
+    )
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        instanceId="busy-rejection-settled"
+        initialAddress={address}
+      />
+    )
+    await userEvent.click(screen.getByTestId('mock-send'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      // A background result turn may complete before the rejected send returns.
+      mocks.lifecycleSnapshot = {
+        derived: { isRunning: false, isTurnActive: false },
+        turn: { id: null },
+      }
+      rejectBusy()
+    })
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByTestId('mock-queue-row')).toBeNull())
+  })
+
   it.each([false, true])(
     'sends a failed guidance row without an active turn (executor running: %s)',
     async executorRunning => {
@@ -1218,26 +3782,29 @@ describe('TemporaryChatPanel', () => {
       await waitFor(() => expect(screen.queryByTestId('mock-queue-row')).toBeNull())
     }
   )
-
-  it('uses the addressed interrupt endpoint when the composer requests immediate send', async () => {
-    mocks.busy = true
+  it('keeps a native send error visible across transcript synchronization', async () => {
     mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+    mocks.conversationMessages = [
+      { id: 'earlier-user', role: 'user', content: 'Earlier private message', status: 'done' },
+    ]
+    mocks.sendRuntimePaneMessage.mockResolvedValueOnce(false)
     render(
       <TemporaryChatPanel
         currentProject={null}
         source={address}
-        instanceId="interrupt"
         initialAddress={address}
+        instanceId="persistent-send-error"
+        nativeConversation
       />
     )
-    await userEvent.click(screen.getByTestId('mock-interrupt'))
-    expect(mocks.interruptAndSendRuntimePaneMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ address, message: '立即发送' }),
-      expect.any(Object)
-    )
-    expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
-    expect(screen.queryByTestId('mock-queue-row')).toBeNull()
+    await userEvent.click(screen.getByTestId('mock-send'))
+    await waitFor(() => expect(screen.getByTestId('mock-error')).toHaveTextContent('消息发送失败'))
+    act(() => {
+      for (const listener of mocks.conversationListeners) listener()
+    })
+    expect(screen.getByTestId('mock-error')).toHaveTextContent('消息发送失败')
   })
+
   it('preserves the task queue when its drawer closes and reopens', async () => {
     mocks.busy = true
     mocks.runtimeWork = { projects: [], chats: [], totalTasks: 0 }

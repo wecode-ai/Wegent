@@ -117,7 +117,7 @@ class WorkspaceCollaborationGroupService:
             group=group,
             values=values,
         )
-        db.commit()
+        _commit_group_authorization_change(db, workspace_id)
         db.refresh(group)
         return result
 
@@ -141,7 +141,22 @@ class WorkspaceCollaborationGroupService:
         )
         for grant in grants:
             db.delete(grant)
+        from app.services.collaboration_revocation import (
+            revoke_unauthorized_project_work,
+        )
+        from app.services.loop_item_executions.cancellation import (
+            request_execution_cancellations,
+        )
+        from app.services.workspaces.storage import project_ids_for_workspace
+
+        db.flush()
+        pending = [
+            run
+            for project_id in project_ids_for_workspace(db, workspace_id)
+            for run in revoke_unauthorized_project_work(db, project_id)
+        ]
         db.commit()
+        request_execution_cancellations(pending)
 
     def list_project_collaboration_groups(
         self, db: Session, project_id: int, user_id: int
@@ -186,6 +201,7 @@ class WorkspaceCollaborationGroupService:
         from app.services.cloud_projects.access import require_cloud_project_role
 
         require_cloud_project_role(db, project_id, user_id, BaseRole.Maintainer)
+        self._lock_project_for_group_mutation(db, project_id)
         workspace_id = self._require_project_workspace(db, project_id)
         self._validate_name_available(
             db,
@@ -237,6 +253,7 @@ class WorkspaceCollaborationGroupService:
         from app.services.cloud_projects.access import require_cloud_project_role
 
         require_cloud_project_role(db, project_id, user_id, BaseRole.Maintainer)
+        self._lock_project_for_group_mutation(db, project_id)
         workspace_id = self._require_project_workspace(db, project_id)
         group = self._get_group(db, workspace_id, group_id)
         existing = self._project_group_grant(db, project_id, group_id)
@@ -270,6 +287,7 @@ class WorkspaceCollaborationGroupService:
         from app.services.cloud_projects.access import require_cloud_project_role
 
         require_cloud_project_role(db, project_id, user_id, BaseRole.Maintainer)
+        self._lock_project_for_group_mutation(db, project_id)
         workspace_id = self._require_project_workspace(db, project_id)
         group = self._get_project_owned_group(db, project_id, group_id)
         result = self._update_owned_group(
@@ -280,7 +298,7 @@ class WorkspaceCollaborationGroupService:
             group=group,
             values=values,
         )
-        db.commit()
+        _commit_group_authorization_change(db, workspace_id, project_id=project_id)
         db.refresh(group)
         return result
 
@@ -294,6 +312,7 @@ class WorkspaceCollaborationGroupService:
         from app.services.cloud_projects.access import require_cloud_project_role
 
         require_cloud_project_role(db, project_id, user_id, BaseRole.Maintainer)
+        self._lock_project_for_group_mutation(db, project_id)
         grant = self._project_group_grant(db, project_id, group_id)
         if grant is None:
             raise HTTPException(
@@ -315,7 +334,30 @@ class WorkspaceCollaborationGroupService:
                 db.delete(resource_grant)
         else:
             db.delete(grant)
+        from app.services.collaboration_revocation import (
+            revoke_unauthorized_project_work,
+        )
+        from app.services.loop_item_executions.cancellation import (
+            request_execution_cancellations,
+        )
+
+        db.flush()
+        pending = revoke_unauthorized_project_work(db, project_id)
         db.commit()
+        request_execution_cancellations(pending)
+
+    @staticmethod
+    def _lock_project_for_group_mutation(db: Session, project_id: int) -> None:
+        """Serialize group references with project Agent removal."""
+        project = (
+            db.query(CloudProject)
+            .filter(CloudProject.id == str(project_id))
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+        if project is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
 
     @staticmethod
     def _require_project_workspace(db: Session, project_id: int) -> int:
@@ -597,28 +639,20 @@ class WorkspaceCollaborationGroupService:
         owner_id: int,
         user_id: int,
     ) -> bool:
-        resource_type = (
-            ResourceType.WORKSPACE.value
-            if owner_type == "workspace"
-            else ResourceType.CLOUD_PROJECT.value
-        )
-        resource_id = workspace_id if owner_type == "workspace" else owner_id
         if owner_type == "project":
-            project = db.get(CloudProject, owner_id)
-            if project is not None and int(project.created_by_user_id) == user_id:
-                return True
-        return (
-            db.query(ResourceMember.id)
-            .filter(
-                ResourceMember.resource_type == resource_type,
-                ResourceMember.resource_id == resource_id,
-                ResourceMember.entity_type == "user",
-                ResourceMember.entity_id == str(user_id),
-                ResourceMember.status == MemberStatus.APPROVED.value,
+            from app.services.cloud_project_visibility import project_participant_ids
+
+            project = db.get(CloudProject, str(owner_id))
+            return project is not None and user_id in project_participant_ids(
+                db, project, required_role=BaseRole.Developer
             )
-            .first()
-            is not None
+        from app.services.collaboration_permissions import (
+            collaboration_permission_service,
         )
+
+        return collaboration_permission_service.check(
+            db, user_id, "execute", workspace_id, scope="workspace"
+        ).allowed
 
     @staticmethod
     def _agent_is_available(
@@ -651,6 +685,8 @@ class WorkspaceCollaborationGroupService:
                 ProjectChatAgent.cloud_project_id == str(owner_id),
                 ProjectChatAgent.status == "active",
             )
+            .populate_existing()
+            .with_for_update()
             .all()
         )
         return any(
@@ -736,3 +772,27 @@ def _group_values(
         "created_at": group.created_at,
         "updated_at": group.updated_at,
     }
+
+
+def _commit_group_authorization_change(
+    db: Session, workspace_id: int, *, project_id: int | None = None
+) -> None:
+    from app.services.collaboration_revocation import revoke_unauthorized_project_work
+    from app.services.loop_item_executions.cancellation import (
+        request_execution_cancellations,
+    )
+    from app.services.workspaces.storage import project_ids_for_workspace
+
+    project_ids = (
+        [project_id]
+        if project_id is not None
+        else project_ids_for_workspace(db, workspace_id)
+    )
+    db.flush()
+    pending = [
+        run
+        for child_id in project_ids
+        for run in revoke_unauthorized_project_work(db, child_id)
+    ]
+    db.commit()
+    request_execution_cancellations(pending)

@@ -33,7 +33,7 @@ from app.models.delivery import (
     loop_datetime_value_is_unset,
 )
 from app.models.kind import Kind
-from app.models.loop_item_execution import LoopItemExecution
+from app.models.loop_item_execution import EPOCH_TIME, LoopItemExecution
 from app.models.project import Project
 from app.models.project_chat_message import ProjectChatMessage
 from app.models.resource_member import MemberStatus, ResourceMember
@@ -64,6 +64,11 @@ from app.services.loop_item_executions.service import (
 from app.services.loop_items.external_provider import external_loop_item_provider
 from app.services.project_automation_execution import project_automation_execution
 from app.services.runtime_profiles import runtime_profile_service
+from tests.utils.collaboration import (
+    authorize_project,
+    authorize_project_agent,
+    authorize_resource,
+)
 from tests.utils.devices import SHARED_APP_DEVICE_ID, create_app_device
 
 
@@ -140,9 +145,12 @@ def test_project_automation_activity_push_commits_before_network(
     ]
 
 
-def _make_project(db: Session, user: User) -> CloudProject:
+def _make_project(
+    db: Session, user: User, *, project_id: str | None = None
+) -> CloudProject:
     public_id = str(uuid.uuid4())
     project = CloudProject(
+        id=project_id,
         public_id=public_id,
         project_key=f"EXEC{uuid.uuid4().hex[:6].upper()}",
         name="Execution project",
@@ -151,6 +159,7 @@ def _make_project(db: Session, user: User) -> CloudProject:
         storage_prefix=f"projects/{public_id}",
         metadata_json={},
     )
+    authorize_project(db, project)
     db.add(project)
     db.commit()
     db.refresh(project)
@@ -176,6 +185,7 @@ def _make_bot(
             "visibility": "public",
         },
     )
+    authorize_project_agent(db, bot)
     db.add(bot)
     db.commit()
     db.refresh(bot)
@@ -359,7 +369,9 @@ def _make_native_team_binding(
             "visibility": "public",
         },
     )
+    authorize_project_agent(db, binding)
     db.add(binding)
+    authorize_resource(db, project, team)
     db.commit()
     db.refresh(binding)
     db.refresh(team)
@@ -451,17 +463,7 @@ def _authorize_project_device(
     device: Kind,
     user: User,
 ) -> None:
-    db.add(
-        ResourceMember(
-            resource_type=ResourceType.DEVICE.value,
-            resource_id=device.id,
-            entity_type="project",
-            entity_id=str(project.id),
-            role=BaseRole.Developer.value,
-            status=MemberStatus.APPROVED.value,
-            invited_by_user_id=user.id,
-        )
-    )
+    authorize_resource(db, project, device)
     db.commit()
 
 
@@ -474,7 +476,8 @@ def _make_execution(
     priority: str = "medium",
     automation_context: dict | None = None,
 ) -> LoopItemExecution:
-    _ensure_device(db, user, "cloud-device-1")
+    device = _ensure_device(db, user, "cloud-device-1")
+    authorize_resource(db, db.get(CloudProject, item.cloud_project_id), device)
     metadata = dict(bot.metadata_json or {})
     model_name = str(metadata.get("model") or "test-model")
     model = (
@@ -842,6 +845,11 @@ def test_claim_next_for_device_accepts_app_registration_id(
     test_db.commit()
 
     device = _ensure_device(test_db, test_user, "local-device", device_type="app")
+    authorize_resource(
+        test_db,
+        project,
+        _ensure_device(test_db, test_user, "local-device", device_type="app"),
+    )
     spec = dict(device.json["spec"])
     spec["deviceId"] = "local-device"
     spec["appDeviceId"] = "electron-app-1"
@@ -1045,6 +1053,50 @@ def test_trusted_terminal_snapshot_completes_without_event_sequence(
     assert completed is not None
     assert completed.status == "completed"
     assert completed.last_event_seq == 0
+
+
+def test_created_event_refreshes_execution_after_concurrent_lease_write(
+    independent_session_database,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.services.wework_notifications.deliver_notification", AsyncMock()
+    )
+    factory, user = independent_session_database
+    with factory() as setup:
+        execution, _, _ = _make_running_automation_execution(setup, user)
+        execution.status = "claimed"
+        execution.observed_state = "accepted"
+        execution.started_at = EPOCH_TIME
+        execution.last_event_seq = 0
+        setup.commit()
+        execution_id = execution.id
+
+    with factory() as observer, factory() as lease_writer:
+        stale = observer.get(LoopItemExecution, execution_id)
+        previous_version = stale.version
+        current = lease_writer.get(LoopItemExecution, execution_id)
+        current.version += 1
+        current.heartbeat_at = utcnow()
+        lease_writer.commit()
+        assert stale.version == previous_version
+
+        observed = loop_item_execution_service.handle_runtime_event(
+            observer,
+            device_id=stale.runtime_device_id,
+            runtime_task_id=stale.runtime_task_id,
+            owner_user_id=user.id,
+            event_name="response.created",
+            payload={"eventSeq": 2, "subtaskId": "native-turn", "data": {}},
+        )
+
+        assert observed is not None
+        assert observed.status == "running"
+        assert observed.version == previous_version + 2
+        assert observed.last_event_seq == 2
+        assert not loop_datetime_value_is_unset(observed.started_at)
+        activity = loop_item_execution_service._linked_activity(observer, observed)
+        assert activity.metadata_json["runtime_turn_id"] == "native-turn"
 
 
 def test_complete_wins_concurrent_cancel_across_independent_sessions(
@@ -1292,6 +1344,7 @@ def test_manager_cancel_ack_closes_active_native_subagent_activity(
     execution, _, manager_activity = _make_running_automation_execution(
         test_db, test_user
     )
+    execution.last_event_seq = 12
     issue = test_db.get(LoopItem, execution.loop_item_id)
     assert issue is not None
     issue.status = "in_progress"
@@ -1311,6 +1364,7 @@ def test_manager_cancel_ack_closes_active_native_subagent_activity(
             "subagent_id": "worker-1",
             "subagent_name": "Worker",
             "subagent_status": "running",
+            "runtime_event_sequence": "11",
         },
         trigger_message_id=manager_activity.message_id,
         reply_to_message_id=manager_activity.message_id,
@@ -1352,6 +1406,7 @@ def test_manager_cancel_ack_closes_active_native_subagent_activity(
     assert manager_activity.status == "cancelled"
     assert child_activity.status == "cancelled"
     assert child_activity.metadata_json["subagent_status"] == "cancelled"
+    assert child_activity.metadata_json["runtime_event_sequence"] == "12"
     assert issue.status == "in_progress"
 
 
@@ -1371,6 +1426,9 @@ def test_runtime_retry_uses_a_new_execution_attempt(
     test_db.commit()
     test_db.refresh(run_owner)
     _ensure_device(test_db, run_owner, "cloud-device-1")
+    authorize_resource(
+        test_db, project, _ensure_device(test_db, run_owner, "cloud-device-1")
+    )
     original = _make_execution(
         test_db, _make_item(test_db, project, test_user), bot, test_user
     )
@@ -1455,6 +1513,9 @@ def test_claim_filters_by_execution_owner_not_agent_creator(
     test_db.commit()
     test_db.refresh(run_owner)
     _ensure_device(test_db, run_owner, "cloud-device-1")
+    authorize_resource(
+        test_db, project, _ensure_device(test_db, run_owner, "cloud-device-1")
+    )
     execution = _make_execution(
         test_db, _make_item(test_db, project, test_user), bot, test_user
     )
@@ -1919,9 +1980,7 @@ async def test_retry_processor_uses_only_executions_from_the_current_attempt(
 
     assert failed_run.metadata_json["retry_execution_floor_id"] == previous_execution.id
     assert (
-        project_automation_execution._project_robot_execution_for_run(
-            test_db, str(failed_run.id)
-        )
+        project_automation_execution._execution_for_run(test_db, str(failed_run.id))
         is None
     )
 
@@ -1934,9 +1993,7 @@ async def test_retry_processor_uses_only_executions_from_the_current_attempt(
     )
 
     assert (
-        project_automation_execution._project_robot_execution_for_run(
-            test_db, str(failed_run.id)
-        )
+        project_automation_execution._execution_for_run(test_db, str(failed_run.id))
         == current_execution
     )
 
@@ -2263,6 +2320,9 @@ def test_approve_accepts_complete_issue_runtime_without_profile(
     bot = _make_bot(test_db, project, test_user, mode="manual_approval")
     item = _make_item(test_db, project, test_user)
     _ensure_device(test_db, test_user, "cloud-device-1")
+    authorize_resource(
+        test_db, project, _ensure_device(test_db, test_user, "cloud-device-1")
+    )
     execution = loop_item_execution_service.create_for_assignment(
         test_db,
         loop_item_id=item.id,
@@ -2365,8 +2425,7 @@ def test_claimed_run_builds_runtime_payload_for_executor(
         f"看板任务数据位于 cloud://projects/{project.id}/todos/{item.id}，"
         "请通过看板工具自行查看。"
     )
-    assert execution_request["prompt"].endswith(visible_prompt)
-    assert "projectSpaceCapability" in execution_request["prompt"]
+    assert execution_request["prompt"] == visible_prompt
     assert payload["message"] == visible_prompt
     assert payload["additionalContext"] == {}
     assert payload["projectPlugins"][0]["id"] == "github@openai"
@@ -2455,6 +2514,7 @@ def test_project_agent_runtime_and_capabilities_reach_runtime_request(
     )
 
     assert request.runtime == runtime
+    assert request.client_user_message_id is None
     assert request.project_instructions == "Use the configured project capabilities."
     assert request.additional_skills == [
         {"name": "project-review", "namespace": "default"}
@@ -2497,6 +2557,9 @@ def test_team_reference_compiles_to_native_project_runtime(
     )
     item = _make_item(test_db, project, test_user)
     _ensure_device(test_db, test_user, "cloud-device-1")
+    authorize_resource(
+        test_db, project, _ensure_device(test_db, test_user, "cloud-device-1")
+    )
 
     config = project_robot_execution_config(test_db, agent)
 
@@ -2505,6 +2568,7 @@ def test_team_reference_compiles_to_native_project_runtime(
         "wegent_team_id": team.id,
         "execution_mode": "auto",
         "visibility": "public",
+        "authorization_version": 2,
     }
     assert config.runtime == runtime
     assert config.model and config.model.startswith("native-model-")
@@ -2961,7 +3025,13 @@ def test_issue_cloud_moonshot_intent_overrides_local_robot_default_immutably(
     project = _make_project(test_db, test_user)
     item = _make_item(test_db, project, test_user, title="Use issue runtime")
     _ensure_device(test_db, test_user, "local-device", "local")
+    authorize_resource(
+        test_db, project, _ensure_device(test_db, test_user, "local-device", "local")
+    )
     _ensure_device(test_db, test_user, "cloud-device-1", "cloud")
+    authorize_resource(
+        test_db, project, _ensure_device(test_db, test_user, "cloud-device-1", "cloud")
+    )
     local_profile = RuntimeProfile(
         user_id=test_user.id,
         created_by_user_id=test_user.id,
@@ -2996,6 +3066,7 @@ def test_issue_cloud_moonshot_intent_overrides_local_robot_default_immutably(
             "visibility": "public",
         },
     )
+    authorize_project_agent(test_db, bot)
     test_db.add(bot)
     test_db.flush()
 
@@ -3152,9 +3223,9 @@ def test_issue_cloud_moonshot_intent_overrides_local_robot_default_immutably(
     )
     assert payload["executionRequest"]["project_plugin_ids"] == ["github@openai"]
     assert payload["executionRequest"]["ephemeral"] is True
-    assert (
-        "Implement and verify the selected Issue"
-        in payload["executionRequest"]["prompt"]
+    assert payload["executionRequest"]["prompt"] == payload["message"]
+    assert payload["executionRequest"]["additional_context"] == (
+        runtime_capabilities["additional_context"]
     )
     assert "gpt-5.6-sol" not in json.dumps(payload)
     assert "dispatch-only-secret" not in execution.execution_payload
@@ -3228,6 +3299,77 @@ def test_open_execution_activity_is_idempotent_and_opens_exactly_one_message(
     assert messages[0].runtime_task_id == f"codex-queue-{claimed.id}"
 
 
+@pytest.mark.parametrize("event_name", ["response.created", "response.in_progress"])
+@pytest.mark.parametrize("parent_status", ["claimed", "cancel_requested"])
+def test_reopening_group_activity_preserves_runtime_progress(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    event_name: str,
+    parent_status: str,
+) -> None:
+    from app.services.project_chat.service import project_chat_service
+
+    monkeypatch.setattr(
+        "app.services.loop_item_executions.service.notify_execution_lifecycle",
+        MagicMock(),
+    )
+    monkeypatch.setattr(
+        "app.services.project_chat.push.push_project_chat_message", MagicMock()
+    )
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    item = _make_item(test_db, project, test_user)
+    execution = _make_execution(test_db, item, bot, test_user)
+    intent = execution.execution_intent
+    intent["runtime_selection"]["executor_kind"] = "collaboration_group_dispatch"
+    intent["origin_context"].update(
+        {"manager_agent_id": bot.id, "dispatch_role": "manager"}
+    )
+    execution.execution_payload = json.dumps(intent)
+    test_db.commit()
+    claimed = loop_item_execution_service.claim(
+        test_db,
+        agent_id=bot.id,
+        execution_device_id="cloud-device-1",
+        environment="cloud",
+        owner_user_id=test_user.id,
+        runtime_instance_id="runtime-1",
+    )
+    assert claimed is not None
+    first = loop_item_execution_service.open_execution_activity(
+        test_db, execution=claimed
+    )
+    assert first is not None
+    manager_task_id = f"{claimed.runtime_task_id}-manager-initial"
+    projected = project_chat_service.project_runtime_event(
+        test_db,
+        device_id="cloud-device-1",
+        runtime_task_id=manager_task_id,
+        event_name=event_name,
+        payload={"taskId": manager_task_id, "data": {}},
+        owner_user_id=test_user.id,
+    )
+    assert projected is not None
+    assert projected[0].metadata["run_status"] == "running"
+    claimed.status = parent_status
+    test_db.commit()
+
+    reopened = loop_item_execution_service.open_execution_activity(
+        test_db, execution=claimed
+    )
+
+    assert reopened is not None
+    assert reopened.message_id == first.message_id
+    assert reopened.status == ("streaming" if parent_status == "claimed" else "pending")
+    assert reopened.metadata["run_status"] == (
+        "running" if parent_status == "claimed" else "cancelling"
+    )
+    test_db.refresh(claimed)
+    assert claimed.status == parent_status
+    assert test_db.query(ProjectChatMessage).filter_by(task_id=item.id).count() == 1
+
+
 @pytest.mark.parametrize("terminal_status", ["completed", "failed"])
 def test_group_dispatch_binds_and_settles_its_initial_manager_session(
     test_db: Session, test_user: User, terminal_status: str
@@ -3294,6 +3436,49 @@ def test_group_dispatch_binds_and_settles_its_initial_manager_session(
     assert activity.status == terminal_status
     assert activity.metadata_json["run_status"] == terminal_status
     assert activity.runtime_task_id == manager_task_id
+
+
+@pytest.mark.parametrize(
+    "event_name", ["thread/tokenUsage/updated", "runtime.turn.updated"]
+)
+def test_thread_metadata_does_not_fence_a_delayed_current_turn_completion(
+    test_db: Session, test_user: User, event_name: str
+) -> None:
+    execution, _, activity = _make_running_automation_execution(test_db, test_user)
+    activity.metadata_json = {
+        **activity.metadata_json,
+        "runtime_turn_id": "current-turn",
+    }
+    test_db.commit()
+    loop_item_execution_service.handle_runtime_event(
+        test_db,
+        device_id=execution.runtime_device_id,
+        runtime_task_id=execution.runtime_task_id,
+        event_name=event_name,
+        payload={"eventSeq": 3, "subtaskId": "previous-turn", "data": {}},
+    )
+
+    completed = loop_item_execution_service.handle_runtime_event(
+        test_db,
+        device_id=execution.runtime_device_id,
+        runtime_task_id=execution.runtime_task_id,
+        event_name="response.completed",
+        payload={
+            "eventSeq": 2,
+            "subtaskId": "current-turn",
+            "data": {
+                "text": "The current turn completed before thread metadata arrived"
+            },
+        },
+    )
+
+    assert completed is not None and completed.status == "completed"
+    assert completed.last_event_seq == 2
+    test_db.refresh(activity)
+    assert activity.status == "completed"
+    assert (
+        activity.content == "The current turn completed before thread metadata arrived"
+    )
 
 
 def test_open_execution_activity_never_revives_a_terminal_execution(
@@ -3380,6 +3565,46 @@ def test_open_execution_activity_does_not_create_late_placeholder_for_completed_
     )
 
 
+@pytest.mark.parametrize("trigger_status", ["in_review", "completed"])
+def test_completed_status_trigger_can_open_its_execution_activity(
+    test_db: Session, test_user: User, trigger_status: str
+) -> None:
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    item = _make_item(test_db, project, test_user)
+    execution = _make_execution(
+        test_db,
+        item,
+        bot,
+        test_user,
+        automation_context={
+            "run_id": "completed-status-run",
+            "event": {
+                "type": "task.status_changed",
+                "payload": {"status": trigger_status},
+            },
+        },
+    )
+    claimed = loop_item_execution_service.claim(
+        test_db,
+        agent_id=bot.id,
+        execution_device_id="cloud-device-1",
+        environment="cloud",
+        owner_user_id=test_user.id,
+        runtime_instance_id="runtime-1",
+    )
+    assert claimed is not None
+    item.status = "completed"
+    test_db.commit()
+
+    opened = loop_item_execution_service.open_execution_activity(
+        test_db, execution=claimed
+    )
+
+    assert (opened is not None) == (trigger_status == "completed")
+    assert item.status == "completed"
+
+
 def test_open_execution_activity_does_not_revive_terminal_activity_from_stale_execution(
     test_db: Session, test_user: User
 ) -> None:
@@ -3457,6 +3682,58 @@ def test_runtime_event_opens_activity_when_start_report_races_ahead(
     message, mode = result
     assert mode == "delta"
     assert message.content == "hello from the executor"
+
+
+def test_streaming_event_binds_turn_when_created_event_was_not_accepted(
+    test_db: Session, test_user: User
+) -> None:
+    from app.schemas.runtime_execution_snapshot import RuntimeExecutionSnapshot
+    from app.services.project_chat.execution_snapshot import (
+        reconcile_execution_snapshot,
+    )
+
+    execution, _, activity = _make_running_automation_execution(test_db, test_user)
+    assert "runtime_turn_id" not in activity.metadata_json
+    accepted = loop_item_execution_service.handle_runtime_event(
+        test_db,
+        device_id=execution.runtime_device_id,
+        runtime_task_id=execution.runtime_task_id,
+        event_name="response.output_text.delta",
+        payload={"eventSeq": 3, "subtaskId": "native-turn", "data": {"delta": "Hi"}},
+        owner_user_id=test_user.id,
+    )
+    assert accepted is not None
+    test_db.refresh(activity)
+    assert activity.metadata_json["runtime_turn_id"] == "native-turn"
+
+    rejected = loop_item_execution_service.handle_runtime_event(
+        test_db,
+        device_id=execution.runtime_device_id,
+        runtime_task_id=execution.runtime_task_id,
+        event_name="response.created",
+        payload={"eventSeq": 2, "subtaskId": "stale-turn", "data": {}},
+        owner_user_id=test_user.id,
+    )
+    assert rejected is None
+    test_db.refresh(activity)
+    assert activity.metadata_json["runtime_turn_id"] == "native-turn"
+
+    snapshot = RuntimeExecutionSnapshot.model_validate(
+        {
+            "deviceId": execution.runtime_device_id,
+            "taskId": execution.runtime_task_id,
+            "running": False,
+            "completeHistory": False,
+            "turns": [{"id": "native-turn", "status": "done", "userMessageIds": []}],
+        }
+    )
+    changed = reconcile_execution_snapshot(
+        test_db, user_id=test_user.id, snapshot=snapshot
+    )
+    assert len(changed) == 1
+    test_db.refresh(execution)
+    test_db.refresh(activity)
+    assert execution.status == activity.status == "completed"
 
 
 def test_runtime_running_event_projects_child_task_and_activity(
@@ -4495,6 +4772,43 @@ def test_claimed_lease_expiry_requeues_run(test_db: Session, test_user: User) ->
     assert claimed.status == "queued"
 
 
+def test_expired_dispatched_execution_is_marked_stale_once(
+    test_db: Session, test_user: User
+) -> None:
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    execution = _make_execution(
+        test_db, _make_item(test_db, project, test_user), bot, test_user
+    )
+    claimed = loop_item_execution_service.claim_next_for_device(
+        test_db,
+        execution_device_id="cloud-device-1",
+        environment="cloud",
+        owner_user_id=test_user.id,
+        runtime_instance_id="runtime-1",
+    )
+    assert claimed is not None and claimed.id == execution.id
+    accepted = loop_item_execution_service.confirm_runtime_accepted(
+        test_db,
+        execution_id=claimed.id,
+        runtime_device_id=claimed.runtime_device_id,
+        runtime_task_id=claimed.runtime_task_id,
+    )
+    assert accepted is not None
+    expired_at = accepted.lease_expires_at + timedelta(seconds=120)
+
+    assert loop_item_execution_service.recovery_scan(test_db, now=expired_at) == (0, 1)
+    test_db.refresh(accepted)
+    assert accepted.sync_state == "stale"
+    version = accepted.version
+    assert loop_item_execution_service.recovery_scan(test_db, now=expired_at) == (0, 0)
+    test_db.refresh(accepted)
+    assert accepted.version == version
+    assert accepted.id in {
+        row.id for row in loop_item_execution_service.stale_for_reconciliation(test_db)
+    }
+
+
 def test_claim_materializes_current_model_config_without_persisting_credentials(
     test_db: Session, test_user: User
 ) -> None:
@@ -4632,7 +4946,7 @@ def test_public_cloud_model_uses_backend_gateway_config(
     assert model_config["upstream_api_format"] == "anthropic-messages"
     assert model_config["codex_catalog_model_id"] == "wework-kimi-k2-7"
     assert model_config["codex_responses_compat_proxy"] is True
-    assert model_config["tool_profile"] == "custom"
+    assert model_config["tool_profile"] == "function"
     assert payload["modelId"] == "public-cloud-model"
     assert payload["executionRequest"]["enable_deep_thinking"] is False
 
@@ -4658,6 +4972,7 @@ def test_unbound_project_robot_is_claimed_by_project_authorized_device(
             "visibility": "public",
         },
     )
+    authorize_project_agent(test_db, bot)
     test_db.add(bot)
     test_db.commit()
     test_db.refresh(bot)
@@ -4714,6 +5029,7 @@ def test_follow_device_project_robot_uses_device_runtime_without_saved_model(
             "visibility": "public",
         },
     )
+    authorize_project_agent(test_db, bot)
     test_db.add(bot)
     test_db.commit()
     item = _make_item(test_db, project, test_user)
@@ -4747,7 +5063,7 @@ def test_follow_device_project_robot_uses_device_runtime_without_saved_model(
     assert claimed.execution_device_id == "follow-device"
 
 
-def test_unbound_project_robot_allows_owned_device_when_project_has_no_allowlist(
+def test_unbound_project_robot_rejects_owned_device_without_project_authorization(
     test_db: Session, test_user: User
 ) -> None:
     project = _make_project(test_db, test_user)
@@ -4767,6 +5083,7 @@ def test_unbound_project_robot_allows_owned_device_when_project_has_no_allowlist
             "visibility": "public",
         },
     )
+    authorize_project_agent(test_db, bot)
     test_db.add(bot)
     test_db.commit()
     item = _make_item(test_db, project, test_user)
@@ -4790,9 +5107,8 @@ def test_unbound_project_robot_allows_owned_device_when_project_has_no_allowlist
         runtime_instance_id="runtime-1",
     )
 
-    assert claimed is not None
-    assert claimed.id == execution.id
-    assert claimed.execution_device_id == "unapproved-device"
+    assert claimed is None
+    assert execution.status == "queued"
 
 
 def test_unbound_project_robot_enforces_explicit_project_device_allowlist(
@@ -4819,6 +5135,7 @@ def test_unbound_project_robot_enforces_explicit_project_device_allowlist(
             "visibility": "public",
         },
     )
+    authorize_project_agent(test_db, bot)
     test_db.add(bot)
     test_db.commit()
     item = _make_item(test_db, project, test_user)
@@ -4882,6 +5199,7 @@ def test_unbound_execution_keeps_issue_on_latest_runtime_device(
             "visibility": "public",
         },
     )
+    authorize_project_agent(test_db, bot)
     test_db.add(bot)
     test_db.commit()
     item = _make_item(test_db, project, test_user)
@@ -5062,6 +5380,9 @@ def test_waiting_execution_can_select_owned_runtime_once(
     item = _make_item(test_db, project, test_user)
     bot = _make_bot(test_db, project, test_user, mode=mode)
     _ensure_device(test_db, test_user, "cloud-device-1")
+    authorize_resource(
+        test_db, project, _ensure_device(test_db, test_user, "cloud-device-1")
+    )
     execution = loop_item_execution_service.create_for_assignment(
         test_db,
         loop_item_id=item.id,
@@ -5311,6 +5632,11 @@ def test_enqueue_generic_robot_normalizes_app_device_id(
     project = _make_project(test_db, test_user)
     item = _make_item(test_db, project, test_user)
     device = _ensure_device(test_db, test_user, "local-device", device_type="app")
+    authorize_resource(
+        test_db,
+        project,
+        _ensure_device(test_db, test_user, "local-device", device_type="app"),
+    )
     spec = dict(device.json["spec"])
     spec["deviceId"] = "local-device"
     spec["appDeviceId"] = "electron-app-1"
@@ -5368,6 +5694,11 @@ def test_enqueue_generic_robot_uses_codex_runtime_default_model(
     project = _make_project(test_db, test_user)
     item = _make_item(test_db, project, test_user)
     _ensure_device(test_db, test_user, "local-device", device_type="app")
+    authorize_resource(
+        test_db,
+        project,
+        _ensure_device(test_db, test_user, "local-device", device_type="app"),
+    )
     rule = ProjectAutomationRule(
         id="generic-default-model-rule",
         cloud_project_id=project.id,
@@ -5503,6 +5834,11 @@ def test_enqueue_notifies_the_task_assignee_that_the_run_started(
     item.assignee_user_id = assignee.id
     test_db.commit()
     device = _ensure_device(test_db, test_user, "local-device", device_type="app")
+    authorize_resource(
+        test_db,
+        project,
+        _ensure_device(test_db, test_user, "local-device", device_type="app"),
+    )
     _set_app_device_id(test_db, device, "electron-app-1")
     run = _generic_rule_and_run(
         test_db,
@@ -5539,6 +5875,11 @@ def test_enqueue_notifies_the_task_creator_when_unassigned(
     project = _make_project(test_db, test_user)
     item = _make_item(test_db, project, test_user)
     device = _ensure_device(test_db, test_user, "local-device", device_type="app")
+    authorize_resource(
+        test_db,
+        project,
+        _ensure_device(test_db, test_user, "local-device", device_type="app"),
+    )
     _set_app_device_id(test_db, device, "electron-app-1")
     run = _generic_rule_and_run(
         test_db,
@@ -5576,6 +5917,9 @@ def test_enqueue_notifies_the_runtime_wait_when_approval_also_waits(
     item = _make_item(test_db, project, test_user)
     bot = _make_bot(test_db, project, test_user, mode="manual_approval")
     _ensure_device(test_db, test_user, "cloud-device-1")
+    authorize_resource(
+        test_db, project, _ensure_device(test_db, test_user, "cloud-device-1")
+    )
 
     execution = loop_item_execution_service.create_for_assignment(
         test_db,
@@ -5627,16 +5971,7 @@ def test_managed_team_run_announces_its_start_once(
     project = _make_project(test_db, test_user)
     item = _make_item(test_db, project, test_user)
     item.assignee_user_id = test_user.id
-    team = Kind(
-        kind="Team",
-        name="board-team",
-        namespace="default",
-        user_id=test_user.id,
-        is_active=True,
-        json={"spec": {}},
-    )
-    test_db.add(team)
-    test_db.commit()
+    _, team = _make_wegent_bot(test_db, project, test_user)
 
     execution = loop_item_execution_service.create_for_team_assignment(
         test_db,
@@ -5656,3 +5991,78 @@ def test_managed_team_run_announces_its_start_once(
     )
 
     assert _execution_notification_ids(test_db, test_user.id) == queued
+
+
+@pytest.mark.parametrize(
+    ("comment", "continuation", "stored_identity"),
+    [
+        (True, False, None),
+        (True, False, "previous-comment"),
+        (True, True, None),
+        (True, True, "previous-comment"),
+        (False, False, "ordinary-user-input"),
+    ],
+)
+def test_dispatch_binds_persisted_comment_identity_for_either_intent_producer(
+    test_db: Session,
+    test_user: User,
+    comment: bool,
+    continuation: bool,
+    stored_identity: str | None,
+) -> None:
+    """Dispatch a materialized intent without trusting its inherited user ID."""
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    item = _make_item(test_db, project, test_user)
+    context = (
+        {"comment_trigger_message_id": "current-comment", "comment_prompt": "Reply"}
+        if comment
+        else {}
+    )
+    execution = _make_execution(
+        test_db, item, bot, test_user, automation_context=context
+    )
+    claimed = loop_item_execution_service.claim(
+        test_db,
+        agent_id=bot.id,
+        execution_device_id="cloud-device-1",
+        environment="cloud",
+        owner_user_id=test_user.id,
+        runtime_instance_id="runtime-identity-test",
+    )
+    assert claimed is not None and claimed.id == execution.id
+    # Rust admission can persist a complete intent with no ID or a previous turn's ID.
+    request = dict(claimed.runtime_request)
+    request.pop("clientUserMessageId", None)
+    if stored_identity is not None:
+        request["clientUserMessageId"] = stored_identity
+    origin = dict(claimed.runtime_origin_context)
+    if continuation:
+        origin["comment_continue_task_id"] = claimed.runtime_task_id
+        request["newSession"] = False
+    claimed.execution_payload = loop_item_execution_service._serialize_execution_intent(
+        runtime_selection=dict(claimed.runtime_selection),
+        origin_context=origin,
+        runtime_request=request,
+    )
+    test_db.flush()
+
+    payload = loop_item_execution_service.build_executor_runtime_payload(
+        test_db,
+        execution=claimed,
+        execution_target_id="cloud-device-1",
+        executor_device_id="cloud-device-1",
+    )
+
+    assert payload["clientUserMessageId"] == (
+        "current-comment" if comment else stored_identity
+    )
+    assert payload["executionRequest"]["client_user_message_id"] == (
+        "current-comment" if comment else stored_identity
+    )
+    assert payload["taskId"] == claimed.runtime_task_id
+    assert payload["executionRequest"]["task_id"] == claimed.runtime_task_id
+    assert payload["executionRequest"]["bot"][0]["id"] == bot.id
+    assert claimed.runtime_request == request
+    if continuation:
+        assert payload["runtimeAction"] == "send"

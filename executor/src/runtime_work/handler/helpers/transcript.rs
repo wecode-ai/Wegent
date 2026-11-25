@@ -19,6 +19,7 @@ fn cached_transcript_response(
             .and_then(Value::as_array)
             .is_some_and(|items| !items.is_empty());
     let mut response = transcript_response(TranscriptResponseInput {
+        canonical_turns: None,
         local_task_id: link.local_task_id.clone(),
         workspace_path: link.workspace_path.clone(),
         runtime: link.runtime.clone(),
@@ -26,9 +27,12 @@ fn cached_transcript_response(
         context_usage,
         running,
         pagination: if runtime_has_provider_transcript_reader(&link.runtime) {
-            let (before_cursor, after_cursor) = transcript_snapshot_pagination(link)
-                .unwrap_or((None, None));
-            TranscriptPagination::Opaque { before_cursor, after_cursor }
+            let (before_cursor, after_cursor) =
+                transcript_snapshot_pagination(link).unwrap_or((None, None));
+            TranscriptPagination::Opaque {
+                before_cursor,
+                after_cursor,
+            }
         } else {
             transcript_pagination(
                 &link.runtime,
@@ -43,6 +47,13 @@ fn cached_transcript_response(
         turn_navigation,
     });
     response["historyUnavailable"] = Value::Bool(history_unavailable);
+    // Non-provider runtimes own their complete message text locally. Paging
+    // limits message count, not text completeness. Native caches are not proof.
+    if !runtime_has_provider_transcript_reader(&link.runtime) && !link.ephemeral {
+        response["fullItemContent"] = json!(true);
+    }
+    response["threadId"] = json!(link.thread_id);
+    response["supersededTurnIds"] = json!(superseded_transcript_turn_ids(&link.runtime_handle));
     if link.runtime == "claude_code" && link.status == "interrupted" && !running {
         if let Some(turn) = response
             .get_mut("turns")
@@ -108,7 +119,19 @@ pub(super) fn remove_superseded_transcript_turns(
     messages: &mut Vec<Value>,
     runtime_handle: &Value,
 ) {
-    let superseded_turn_ids = runtime_handle
+    let superseded_turn_ids = superseded_transcript_turn_ids(runtime_handle);
+    if superseded_turn_ids.is_empty() {
+        return;
+    }
+
+    messages.retain(|message| {
+        transcript_message_turn_id(message)
+            .map_or(true, |turn_id| !superseded_turn_ids.contains(&turn_id))
+    });
+}
+
+fn superseded_transcript_turn_ids(runtime_handle: &Value) -> HashSet<String> {
+    runtime_handle
         .get("supersededTranscriptTurnIds")
         .and_then(Value::as_array)
         .into_iter()
@@ -116,20 +139,8 @@ pub(super) fn remove_superseded_transcript_turns(
         .filter_map(Value::as_str)
         .map(str::trim)
         .filter(|turn_id| !turn_id.is_empty())
-        .collect::<Vec<_>>();
-    if superseded_turn_ids.is_empty() {
-        return;
-    }
-
-    messages.retain(|message| {
-        string_field(message, "turnId")
-            .or_else(|| string_field(message, "turn_id"))
-            .or_else(|| string_field(message, "subtaskId"))
-            .or_else(|| string_field(message, "subtask_id"))
-            .map_or(true, |turn_id| {
-                !superseded_turn_ids.contains(&turn_id.as_str())
-            })
-    });
+        .map(str::to_owned)
+        .collect()
 }
 
 fn merge_latest_completed_transcript_messages(
@@ -141,32 +152,13 @@ fn merge_latest_completed_transcript_messages(
     if before_cursor.is_some() || after_cursor.is_some() {
         return;
     }
-    for mut completed in completed_transcript_messages(link) {
+    for completed in completed_transcript_messages(link) {
         let message_id = string_field(&completed, "id");
         if let Some(existing) = messages
             .iter_mut()
             .find(|message| message_id.is_some() && string_field(message, "id") == message_id)
         {
-            // Exit snapshots are authoritative; running commands use their live event buffer.
-            visit_transcript_blocks_mut(&mut completed, |block| {
-                if block.pointer("/render_payload/kind").and_then(Value::as_str)
-                    != Some("command_execution")
-                {
-                    return;
-                }
-                if let Some(native) = existing.get("blocks").and_then(Value::as_array)
-                    .into_iter().flatten().find(|native| {
-                        native.get("id") == block.get("id")
-                            && native.pointer("/render_payload/kind").and_then(Value::as_str) == Some("command_execution")
-                            && matches!(native.get("status").and_then(Value::as_str), Some("done" | "error"))
-                    })
-                {
-                    if let (Some(block), Some(native)) = (block.as_object_mut(), native.as_object()) {
-                        block.extend(native.clone());
-                    }
-                }
-            });
-            *existing = merge_assistant_transcript_message(existing, completed);
+            merge_completed_transcript_message(existing, completed);
         } else {
             messages.push(completed);
         }
@@ -184,6 +176,7 @@ struct TranscriptResponseInput {
     workspace_path: String,
     runtime: String,
     messages: Vec<Value>,
+    canonical_turns: Option<Vec<Value>>,
     context_usage: Option<Value>,
     running: bool,
     pagination: TranscriptPagination,
@@ -240,6 +233,7 @@ fn transcript_response(input: TranscriptResponseInput) -> Value {
         workspace_path,
         runtime,
         mut messages,
+        canonical_turns,
         context_usage,
         running,
         pagination,
@@ -301,15 +295,17 @@ fn transcript_response(input: TranscriptResponseInput) -> Value {
             }
         }
     };
-    let turns = transcript_canonical_turns(&messages, turn_item_source);
-    json!({
+    let turns = if conversation_context_only {
+        transcript_canonical_turns(&messages, turn_item_source)
+    } else {
+        canonical_turns.unwrap_or_else(|| transcript_canonical_turns(&messages, turn_item_source))
+    };
+    let mut response = json!({
         "success": true,
         "taskId": local_task_id,
         "workspacePath": workspace_path,
         "runtime": runtime,
         "running": running,
-        "messages": messages,
-        "turns": turns,
         "fullContent": full_content,
         "contextUsage": context_usage.unwrap_or(Value::Null),
         "turnNavigation": turn_navigation,
@@ -323,7 +319,110 @@ fn transcript_response(input: TranscriptResponseInput) -> Value {
         "afterCursor": after_cursor
             .map(Value::String)
             .unwrap_or(Value::Null),
-    })
+    });
+    response["messages"] = Value::Array(messages);
+    response["turns"] = Value::Array(turns);
+    response
+}
+
+fn transcript_message_turn_id(message: &Value) -> Option<String> {
+    string_field(message, "turnId")
+        .or_else(|| string_field(message, "turn_id"))
+        .or_else(|| string_field(message, "subtaskId"))
+        .or_else(|| string_field(message, "subtask_id"))
+}
+
+fn preparation_failure_message(link: &RuntimeTaskLink) -> Option<Value> {
+    if link.runtime != "codex" || link.status != "failed" || link.running {
+        return None;
+    }
+    let diagnostic = &link.runtime_handle["startupFailure"];
+    let subtask_id = string_field(diagnostic, "subtaskId")?;
+    let created_at = timestamp_ms_field(diagnostic, "createdAt")?;
+    let failed_at = timestamp_ms_field(diagnostic, "failedAt")?;
+    let message = string_field(diagnostic, "message")?;
+    let failure_info = diagnostic.get("errorInfo")?.clone();
+    Some(json!({
+        "id": format!("{}:assistant:{subtask_id}", link.local_task_id),
+        "role": "assistant",
+        "content": "",
+        "status": "failed",
+        "error": message,
+        "errorType": "response.failed",
+        "errorCode": failure_info["code"],
+        "errorInfo": failure_info,
+        "subtaskId": subtask_id,
+        "createdAt": created_at,
+        "completedAt": failed_at,
+    }))
+}
+
+// The current preparation diagnostic is a DTO overlay; native history remains authoritative.
+fn append_preparation_failure(response: &mut Value, link: &RuntimeTaskLink) {
+    if response["hasMoreAfter"] == true
+        || response["threadId"].as_str() != link.thread_id.as_deref()
+    {
+        return;
+    }
+    let Some(message) = preparation_failure_message(link) else {
+        return;
+    };
+    let turn_id = transcript_message_turn_id(&message).unwrap();
+    if response["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|turn| {
+            turn["id"] == turn_id
+                && turn["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|item| item["type"] != "user_message" && item["type"] != "userMessage")
+        })
+    {
+        return;
+    }
+    let Some(messages) = response["messages"].as_array_mut() else {
+        return;
+    };
+    if messages.iter().any(|existing| {
+        existing["role"] == "assistant"
+            && transcript_message_turn_id(existing).as_deref() == Some(&turn_id)
+    }) {
+        return;
+    }
+    messages.push(message.clone());
+    let Some(diagnostic_turn) =
+        transcript_canonical_turns(&[message], TranscriptTurnItemSource::CachedMessages).pop()
+    else {
+        return;
+    };
+    let Some(turns) = response["turns"].as_array_mut() else {
+        return;
+    };
+    merge_preparation_failure_turn(turns, &turn_id, diagnostic_turn);
+}
+
+fn merge_preparation_failure_turn(turns: &mut Vec<Value>, turn_id: &str, mut diagnostic: Value) {
+    if let Some(turn) = turns.iter_mut().find(|turn| turn["id"] == turn_id) {
+        if let Some(items) = turn["items"].as_array() {
+            let mut merged = items.clone();
+            merged.extend(
+                diagnostic["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
+            diagnostic["items"] = Value::Array(merged);
+        }
+        if let (Some(turn), Some(diagnostic)) = (turn.as_object_mut(), diagnostic.as_object()) {
+            turn.extend(diagnostic.clone());
+        }
+    } else {
+        turns.push(diagnostic);
+    }
 }
 
 fn transcript_canonical_turns(
@@ -338,11 +437,7 @@ fn transcript_canonical_turns(
             .get("messageIndex")
             .or_else(|| message.get("message_index"))
             .and_then(Value::as_u64);
-        let Some(turn_id) = string_field(message, "turnId")
-            .or_else(|| string_field(message, "turn_id"))
-            .or_else(|| string_field(message, "subtaskId"))
-            .or_else(|| string_field(message, "subtask_id"))
-        else {
+        let Some(turn_id) = transcript_message_turn_id(message) else {
             continue;
         };
         let turn_index = if let Some(index) = turn_indexes.get(&turn_id).copied() {
@@ -370,10 +465,10 @@ fn transcript_canonical_turns(
         }
         for key in [
             "status",
-            "runtimeStatus",
             "completedAt",
             "error",
             "errorType",
+            "errorInfo",
             "stoppedNotice",
             "fileChanges",
             "references",
@@ -382,6 +477,17 @@ fn transcript_canonical_turns(
             if let Some(value) = message.get(key) {
                 turn.insert(key.to_owned(), value.clone());
             }
+        }
+        if let Some(code) = message.get("errorCode") {
+            turn.insert("errorType".to_owned(), code.clone());
+        }
+        // Status aliases must describe the same message, not an earlier user item.
+        if let Some(status) = message
+            .get("runtimeStatus")
+            .filter(|value| !value.is_null())
+            .or_else(|| message.get("status"))
+        {
+            turn.insert("runtimeStatus".to_owned(), status.clone());
         }
         let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) else {
             continue;
@@ -398,6 +504,7 @@ fn transcript_canonical_turns(
                 "id": item_id,
                 "type": "user_message",
                 "message": message,
+                "position": message.get("position"),
             }));
             continue;
         }
@@ -405,18 +512,25 @@ fn transcript_canonical_turns(
             continue;
         }
 
-        match item_source {
-            TranscriptTurnItemSource::CodexItems => {
-                if let Some(runtime_items) = message.get("runtimeItems").and_then(Value::as_array) {
-                    items.extend(runtime_items.iter().cloned());
-                }
-            }
-            TranscriptTurnItemSource::CachedMessages => {
-                append_runtime_message_items(items, message);
-            }
+        // Cached provider messages retain the same item identities and order as live events.
+        if let Some(runtime_items) = message.get("runtimeItems").and_then(Value::as_array) {
+            items.extend(runtime_items.iter().cloned());
+        } else if matches!(item_source, TranscriptTurnItemSource::CachedMessages) {
+            append_runtime_message_items(items, message);
         }
     }
 
+    for turn in &mut turns {
+        if let Some(position) = turn["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["position"].as_u64())
+            .min()
+        {
+            turn["position"] = json!(position);
+        }
+    }
     turns
 }
 
@@ -512,10 +626,11 @@ fn transcript_navigation_from_codex_turns(navigation: CodexTranscriptNavigation)
             json!({
                 "id": entry.turn_id,
                 "turnId": entry.turn_id,
+                "userMessageId": entry.user_message_id,
                 "turnIndex": turn_index,
                 "messageIndex": turn_index,
-                "promptPreview": "",
-                "responsePreview": "",
+                "promptPreview": truncate_navigation_preview(&entry.prompt_preview),
+                "responsePreview": truncate_navigation_preview(&entry.response_preview),
                 "cursor": entry.cursor,
             })
         })
@@ -528,6 +643,7 @@ fn transcript_navigation_response(
     turn_navigation: Vec<Value>,
 ) -> Value {
     transcript_response(TranscriptResponseInput {
+        canonical_turns: None,
         local_task_id,
         workspace_path,
         runtime: "codex".to_owned(),
@@ -560,6 +676,15 @@ fn project_conversation_context_messages(messages: &mut Vec<Value>) {
         "messageIndex",
     ];
 
+    let owner_turns: HashSet<String> = messages
+        .iter()
+        .filter(|message| {
+            message["role"] == "user"
+                && message["source"].is_null()
+                && message["sourcedUserInput"] != true
+        })
+        .filter_map(|message| message["turnId"].as_str().map(str::to_owned))
+        .collect();
     messages.retain_mut(|message| {
         let Some(object) = message.as_object_mut() else {
             return false;
@@ -573,7 +698,52 @@ fn project_conversation_context_messages(messages: &mut Vec<Value>) {
         if !visible_role {
             return false;
         }
+        let sourced_input = object.get("role").and_then(Value::as_str) == Some("user")
+            && (object.get("source").is_some_and(|value| !value.is_null())
+                || object.get("sourcedUserInput") == Some(&Value::Bool(true)));
+        let reply_item = object
+            .get("runtimeItems")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .rev()
+                    .find(|item| item["type"] == "assistant_text")
+            })
+            .filter(|item| {
+                item.get("content") == object.get("content")
+                    && item["content"]
+                        .as_str()
+                        .is_some_and(|v| !v.trim().is_empty())
+            })
+            .and_then(|item| {
+                if let Some(final_id) = item["deduplicatedFinalItemId"].as_str() {
+                    return Some((final_id.to_owned(), true));
+                }
+                Some((
+                    item["id"].as_str()?.to_owned(),
+                    item["phase"] == "final_answer",
+                ))
+            });
         object.retain(|key, _| KEYS.contains(&key.as_str()));
+        if sourced_input {
+            object.insert("sourcedUserInput".into(), json!(true));
+        }
+        if object
+            .get("turnId")
+            .and_then(Value::as_str)
+            .is_some_and(|turn| owner_turns.contains(turn))
+        {
+            if let Some((id, explicit_final)) = reply_item {
+                if explicit_final
+                    && object.get("status").and_then(Value::as_str) == Some("done")
+                    && object.get("completedAt").is_some_and(|at| !at.is_null())
+                {
+                    object.insert("nativeFinalReplyItemId".into(), json!(id));
+                }
+                object.insert("nativeReplyItemId".into(), json!(id));
+            }
+        }
         true
     });
 }
@@ -627,38 +797,13 @@ fn cached_runtime_transcript_messages(link: &RuntimeTaskLink) -> Vec<Value> {
         .collect()
 }
 
-fn user_message_presentation(payload: &Value) -> Option<Value> {
-    let client_user_message_id = payload
-        .get("clientUserMessageId")
-        .or_else(|| payload.get("client_user_message_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let content = payload
-        .get("message")
-        .or_else(|| payload.get("content"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default();
-    let attachments = normalized_attachments(payload.get("attachments"));
-    if content.is_empty() && attachments.is_empty() {
-        return None;
-    }
-    let references = local_presentation_reference_descriptors(content);
-    let source = payload
-        .get("source")
-        .filter(|value| value.is_object())
-        .cloned();
-    let presentation = json!({
-        "clientUserMessageId": client_user_message_id,
-        "content": content,
-        "attachments": attachments,
-        "createdAt": timestamp_ms_field(payload, "createdAt").unwrap_or_else(now_ms),
-        "ensureVisible": true,
-        "references": references,
-        "source": source,
-    });
-    Some(presentation)
+fn cached_temporary_transcript_messages(link: &RuntimeTaskLink) -> Vec<Value> {
+    let mut messages = transcript_snapshot_messages(link);
+    append_unique_transcript_messages(&mut messages, cached_messages(link));
+    append_unique_transcript_messages(&mut messages, completed_transcript_messages(link));
+    normalize_overload_recovery_messages(&mut messages, &link.runtime_handle);
+    remove_superseded_transcript_turns(&mut messages, &link.runtime_handle);
+    messages
 }
 
 fn attach_legacy_thread_preview(messages: &mut Vec<Value>, thread: &Value, has_older_page: bool) {
@@ -722,273 +867,29 @@ fn attach_legacy_thread_preview(messages: &mut Vec<Value>, thread: &Value, has_o
     messages.insert(0, synthetic);
 }
 
-#[cfg(test)]
-fn attach_user_message_presentations(messages: &mut Vec<Value>, presentations: Vec<Value>) {
-    let page_messages = messages.clone();
-    attach_user_message_presentations_for_page(
-        messages,
-        presentations,
-        &page_messages,
-        &[],
-        false,
-        false,
-    );
-}
-
-fn attach_user_message_presentations_for_page(
-    messages: &mut Vec<Value>,
-    presentations: Vec<Value>,
-    page_messages: &[Value],
-    page_turn_ids: &[String],
-    has_more_before: bool,
-    has_more_after: bool,
-) {
-    for presentation in presentations {
-        let Some(client_user_message_id) = string_field(&presentation, "clientUserMessageId")
-            .or_else(|| string_field(&presentation, "client_user_message_id"))
-        else {
-            continue;
-        };
-        let message_index = messages.iter().position(|message| {
-            string_field(message, "clientUserMessageId")
-                .or_else(|| string_field(message, "client_user_message_id"))
-                .as_deref()
-                == Some(client_user_message_id.as_str())
-        });
-        let message_index = match message_index {
-            Some(index) => index,
-            None if bool_field(&presentation, "ensureVisible") == Some(true)
-                && presentation_belongs_to_transcript_page(
-                    &presentation,
-                    page_messages,
-                    page_turn_ids,
-                    has_more_before,
-                    has_more_after,
-                ) =>
-            {
-                let content = string_field(&presentation, "content").unwrap_or_default();
-                let attachments = normalized_attachments(presentation.get("attachments"));
-                if content.trim().is_empty() && attachments.is_empty() {
-                    continue;
-                }
-                let created_at =
-                    timestamp_ms_field(&presentation, "createdAt").unwrap_or_else(now_ms);
-                let turn_id = string_field(&presentation, "turnId")
-                    .or_else(|| string_field(&presentation, "turn_id"));
-                let index = turn_id
-                    .as_deref()
-                    .and_then(|turn_id| {
-                        messages.iter().position(|message| {
-                            string_field(message, "turnId")
-                                .or_else(|| string_field(message, "turn_id"))
-                                .or_else(|| string_field(message, "subtaskId"))
-                                .or_else(|| string_field(message, "subtask_id"))
-                                .as_deref()
-                                == Some(turn_id)
-                        })
-                    })
-                    .or_else(|| {
-                        messages.iter().position(|message| {
-                            timestamp_ms_field(message, "createdAt").is_some_and(|message_at| {
-                                message_at > created_at
-                                    || (message_at == created_at
-                                        && string_field(message, "role").as_deref() != Some("user"))
-                            })
-                        })
-                    })
-                    .unwrap_or(messages.len());
-                let turn_id = turn_id.or_else(|| {
-                    messages[index..].iter().find_map(|message| {
-                        string_field(message, "turnId")
-                            .or_else(|| string_field(message, "turn_id"))
-                            .or_else(|| string_field(message, "subtaskId"))
-                            .or_else(|| string_field(message, "subtask_id"))
-                    })
-                });
-                let mut synthetic = json!({
-                    "id": client_user_message_id,
-                    "clientUserMessageId": client_user_message_id,
-                    "role": "user",
-                    "content": content,
-                    "status": "done",
-                    "createdAt": created_at,
-                    "source": presentation.get("source").cloned(),
-                });
-                if !attachments.is_empty() {
-                    synthetic["attachments"] = Value::Array(attachments);
-                }
-                if let Some(turn_id) = turn_id {
-                    synthetic["turnId"] = Value::String(turn_id.clone());
-                    synthetic["subtaskId"] = Value::String(turn_id);
-                }
-                messages.insert(index, synthetic);
-                index
-            }
-            None => continue,
-        };
-        let message = &mut messages[message_index];
-        let content = string_field(message, "content").unwrap_or_default();
-        let presentation_content = string_field(&presentation, "content").unwrap_or_default();
-        let attachments = normalized_attachments(presentation.get("attachments"));
-        // Provider input is an execution projection, not the user's presentation.
-        // Restore native references even when the host routes a plugin to CLI text.
-        let restore_content = !attachments.is_empty()
-            || local_presentation_reference_descriptors(&presentation_content)
-                .iter()
-                .any(|reference| {
-                    reference["href"].as_str().is_some_and(|href| {
-                        is_local_path_reference(href)
-                            || href.starts_with("app://")
-                            || href.starts_with("plugin://")
-                    })
-                });
-        let references = presentation
-            .get("references")
-            .and_then(Value::as_array)
-            .filter(|_| !restore_content)
-            .map(|references| presentation_reference_ranges(references, &content))
-            .unwrap_or_default();
-        if let Some(message) = message.as_object_mut() {
-            if restore_content {
-                message.insert("content".to_owned(), Value::String(presentation_content));
-                message.remove("presentationReferences");
-            }
-            if !attachments.is_empty() {
-                message.insert("attachments".to_owned(), Value::Array(attachments));
-            }
-            if !references.is_empty() {
-                message.insert(
-                    "presentationReferences".to_owned(),
-                    Value::Array(references),
-                );
-            }
-            if let Some(source) = presentation.get("source").filter(|value| value.is_object()) {
-                message.insert("source".to_owned(), source.clone());
-            }
-        }
-    }
-}
-
-fn presentation_belongs_to_transcript_page(
-    presentation: &Value,
-    page_messages: &[Value],
-    page_turn_ids: &[String],
-    has_more_before: bool,
-    has_more_after: bool,
-) -> bool {
-    if !has_more_before && !has_more_after {
-        return true;
-    }
-
-    let presentation_turn_id =
-        string_field(presentation, "turnId").or_else(|| string_field(presentation, "turn_id"));
-    if let Some(presentation_turn_id) = presentation_turn_id {
-        return page_turn_ids.contains(&presentation_turn_id)
-            || page_messages.iter().any(|message| {
-                string_field(message, "turnId")
-                    .or_else(|| string_field(message, "turn_id"))
-                    .or_else(|| string_field(message, "subtaskId"))
-                    .or_else(|| string_field(message, "subtask_id"))
-                    .as_deref()
-                    == Some(presentation_turn_id.as_str())
-            });
-    }
-
-    let Some(created_at) = timestamp_ms_field(presentation, "createdAt") else {
-        return false;
-    };
-    let mut page_timestamps = page_messages
-        .iter()
-        .filter_map(|message| timestamp_ms_field(message, "createdAt"));
-    let Some(first_timestamp) = page_timestamps.next() else {
-        return false;
-    };
-    let (page_start, page_end) = page_timestamps.fold(
-        (first_timestamp, first_timestamp),
-        |(minimum, maximum), timestamp| (minimum.min(timestamp), maximum.max(timestamp)),
-    );
-
-    (!has_more_before || created_at >= page_start) && (!has_more_after || created_at <= page_end)
-}
-
-fn local_presentation_reference_descriptors(content: &str) -> Vec<Value> {
-    crate::prompt_mentions::prompt_mentions(content)
-        .into_iter()
-        .filter_map(|reference| {
-            let name = reference.name()?;
-            let token = local_presentation_reference_token(name, &reference.href)?;
-            Some(json!({ "token": token, "href": reference.href }))
-        })
-        .collect()
-}
-
-fn presentation_reference_ranges(references: &[Value], content: &str) -> Vec<Value> {
-    let mut ranges = Vec::new();
-    let mut offset = 0;
-
-    for reference in references {
-        let Some(token) = string_field(reference, "token") else {
-            continue;
-        };
-        let Some(href) = string_field(reference, "href") else {
-            continue;
-        };
-        let tail = &content[offset..];
-        let token_start = find_complete_presentation_token(tail, &token);
-        let rich_reference = format!("[{token}]({href})");
-        if let Some(rich_start) = tail.find(&rich_reference) {
-            if token_start.map_or(true, |start| rich_start <= start) {
-                offset += rich_start + rich_reference.len();
-                continue;
-            }
-        }
-        let Some(relative_start) = token_start else {
-            continue;
-        };
-        let start = offset + relative_start;
-        let end = start + token.len();
-        ranges.push(json!({
-            "start": content[..start].encode_utf16().count(),
-            "end": content[..end].encode_utf16().count(),
-            "href": href,
-        }));
-        offset = end;
-    }
-
-    ranges
-}
-
-fn find_complete_presentation_token(content: &str, token: &str) -> Option<usize> {
-    content.match_indices(token).find_map(|(start, _)| {
-        let end = start + token.len();
-        content[end..].chars().next().map_or(Some(start), |next| {
-            (!is_presentation_token_continuation(next)).then_some(start)
-        })
-    })
-}
-
-fn is_presentation_token_continuation(character: char) -> bool {
-    character.is_alphanumeric() || matches!(character, '-' | '_' | ':')
-}
-
-fn is_local_path_reference(href: &str) -> bool {
-    href.starts_with("file://") || href.starts_with("folder://")
-}
-
-fn local_presentation_reference_token(name: &str, href: &str) -> Option<String> {
-    if name.is_empty() {
-        return None;
-    }
-    if crate::prompt_mentions::is_skill_reference(href) {
-        return Some(format!("${}", crate::prompt_mentions::skill_name(name)));
-    }
-    if is_local_path_reference(href) {
-        return Some(format!("${name}"));
-    }
-    if href.starts_with("app://") {
-        return Some(format!("${name}"));
-    }
-    href.starts_with("plugin://").then(|| format!("@{name}"))
+fn prepare_initial_user_message(
+    local_task_id: &str,
+    request: &mut ExecutionRequest,
+    payload: &mut Value,
+) -> Option<Value> {
+    let mut message = cached_user_message(local_task_id, request, payload)?;
+    // Server-created tasks must join their pre-native transcript to the native turn
+    // using one durable identity, just like tasks created by the composer.
+    let client_id = message
+        .get("clientUserMessageId")
+        .or_else(|| request.extra.get("client_user_message_id"))
+        .or_else(|| request.extra.get("clientUserMessageId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| message["id"].as_str().unwrap().to_owned());
+    message["clientUserMessageId"] = json!(client_id);
+    payload["clientUserMessageId"] = json!(client_id);
+    request
+        .extra
+        .insert("client_user_message_id".to_owned(), json!(client_id));
+    Some(message)
 }
 
 fn cached_user_message(
@@ -1189,43 +1090,37 @@ fn runtime_handle_json(link: &RuntimeTaskLink) -> Value {
     Value::Object(object)
 }
 
-fn set_runtime_handle_model_selection(runtime_handle: &mut Value, payload: &Value) {
-    if let Some(selection) = payload
-        .get("modelSelection")
-        .or_else(|| payload.get("model_selection"))
-        .filter(|value| value.is_object())
-    {
-        let mut object = runtime_handle.as_object().cloned().unwrap_or_default();
-        object.insert("modelSelection".to_owned(), selection.clone());
-        *runtime_handle = Value::Object(object);
-        return;
-    }
-
-    let Some(model_name) =
-        string_field(payload, "modelId").or_else(|| string_field(payload, "model_id"))
-    else {
-        return;
-    };
-    let mut selection = Map::new();
-    selection.insert("modelName".to_owned(), Value::String(model_name));
-    selection.insert(
-        "modelType".to_owned(),
-        string_field(payload, "modelType")
-            .or_else(|| string_field(payload, "model_type"))
-            .map(Value::String)
-            .unwrap_or(Value::Null),
-    );
-    selection.insert(
-        "options".to_owned(),
-        payload
-            .get("modelOptions")
-            .or_else(|| payload.get("model_options"))
-            .filter(|value| value.is_object())
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-    );
-
-    let mut object = runtime_handle.as_object().cloned().unwrap_or_default();
-    object.insert("modelSelection".to_owned(), Value::Object(selection));
-    *runtime_handle = Value::Object(object);
+fn merge_completed_transcript_message(existing: &mut Value, mut completed: Value) {
+    // Exit snapshots are authoritative; running commands use their live event buffer.
+    visit_transcript_blocks_mut(&mut completed, |block| {
+        if block
+            .pointer("/render_payload/kind")
+            .and_then(Value::as_str)
+            != Some("command_execution")
+        {
+            return;
+        }
+        if let Some(native) = existing
+            .get("blocks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|native| {
+                native.get("id") == block.get("id")
+                    && native
+                        .pointer("/render_payload/kind")
+                        .and_then(Value::as_str)
+                        == Some("command_execution")
+                    && matches!(
+                        native.get("status").and_then(Value::as_str),
+                        Some("done" | "error")
+                    )
+            })
+        {
+            if let (Some(block), Some(native)) = (block.as_object_mut(), native.as_object()) {
+                block.extend(native.clone());
+            }
+        }
+    });
+    *existing = merge_assistant_transcript_message(existing, completed);
 }

@@ -13,6 +13,7 @@ import type {
 import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 import type {
   CollaborationAssignment,
+  DirectHumanAssignmentReceipt,
   CollaborationExecution,
   CollaborationExecutionEnvironment,
   CollaborationOwnedAgent,
@@ -69,6 +70,11 @@ export function mapWorkspaceTaskBindingDto(
     taskId: String(row.task_id ?? row.taskId ?? ""),
     taskTitle: nullableString(row.task_title ?? row.taskTitle),
     backendTaskId: nullableNumber(row.backend_task_id ?? row.backendTaskId),
+    ...((row.stand_in_pending ?? row.standInPending) == null
+      ? {}
+      : {
+          standInPending: (row.stand_in_pending ?? row.standInPending) === true,
+        }),
     humanAssignmentId: nullableString(
       row.human_assignment_id ?? row.humanAssignmentId,
     ),
@@ -129,7 +135,16 @@ export function mapWorkspaceDeliveryDto(
   const row = asRecord(input);
   const markdown = row.markdown;
   return {
+    title: String(row.title ?? ""),
+    version: Number(row.version ?? 1),
+    sourceTaskSnapshot: (row.source_task_snapshot ??
+      row.sourceTaskSnapshot ??
+      null) as Record<string, unknown> | null,
     id: String(row.id),
+    createdByUserId:
+      row.created_by_user_id == null && row.createdByUserId == null
+        ? null
+        : Number(row.created_by_user_id ?? row.createdByUserId),
     issueId: String(row.loop_item_id ?? row.issueId ?? ""),
     status: row.status === "delivered" ? "delivered" : "draft",
     ...(markdown === undefined ? {} : { markdown: String(markdown) }),
@@ -243,14 +258,22 @@ export function mapCollaborationWorkspaceDto(
   const setupSteps =
     executionEnvironment.setup_steps ?? executionEnvironment.setupSteps;
   return {
+    ...(typeof row.is_system_default === "boolean"
+      ? { is_system_default: row.is_system_default }
+      : {}),
     id: String(row.id),
     location: "cloud",
+    ...((row.owner_user_id ?? row.ownerUserId) === undefined
+      ? {}
+      : { owner_user_id: Number(row.owner_user_id ?? row.ownerUserId) }),
     name: String(row.name ?? ""),
     description: String(row.description ?? ""),
     namespace: String(row.namespace ?? "default"),
-    access_role: (row.access_role ??
-      row.accessRole ??
-      "Member") as CollaborationWorkspace["access_role"],
+    access_role: ((row.access_role ?? row.accessRole) === "Reporter"
+      ? "Viewer"
+      : (row.access_role ??
+        row.accessRole ??
+        "Viewer")) as CollaborationWorkspace["access_role"],
     member_count: Number(row.member_count ?? row.memberCount ?? 0),
     agent_count: Number(row.agent_count ?? row.agentCount ?? 0),
     execution_environment_count: Number(
@@ -363,6 +386,10 @@ export function mapCollaborationExecutionEnvironmentDto(
     owner_name: String(row.owner_name ?? row.ownerName ?? ""),
     status: (row.status ??
       "offline") as CollaborationExecutionEnvironment["status"],
+    can_use: (row.can_use ?? row.canUse) !== false,
+    unavailable_reason: nullableString(
+      row.unavailable_reason ?? row.unavailableReason,
+    ),
     updated_at: String(row.updated_at ?? row.updatedAt ?? ""),
   };
 }
@@ -379,6 +406,7 @@ export function mapCollaborationOwnedAgentDto(
     (row.owner_type ?? row.ownerType) === "workspace" ? "workspace" : "user";
   return {
     id: String(resourceId ?? teamId ?? row.id),
+    can_edit: (row.can_edit ?? row.canEdit) === true,
     name: String(row.name ?? ""),
     ...((row.agent_id ?? row.agentId)
       ? { agent_id: String(row.agent_id ?? row.agentId) }
@@ -391,9 +419,11 @@ export function mapCollaborationOwnedAgentDto(
     owner_id: String(row.owner_id ?? row.ownerId ?? ""),
     owner_name: String(row.owner_name ?? row.ownerName ?? ""),
     status:
-      (row.status ?? "unavailable") === "available"
-        ? "available"
-        : "unavailable",
+      row.status === "unchecked"
+        ? "unchecked"
+        : row.status === "available"
+          ? "available"
+          : "unavailable",
     execution_environment_ids: Array.isArray(
       row.execution_environment_ids ?? row.executionEnvironmentIds,
     )
@@ -449,6 +479,43 @@ export function mapWorkspaceGitBranchDto(
   };
 }
 
+function dispatchReceipt(input: unknown): DirectHumanAssignmentReceipt | null {
+  if (!input || typeof input !== "object") return null;
+  const row = asRecord(input);
+  const states: DirectHumanAssignmentReceipt["state"][] = [
+    "queued",
+    "waiting_device",
+    "blocked_policy",
+    "running",
+    "waiting_user",
+    "completed",
+    "failed",
+    "cancelled",
+  ];
+  const state = states.find((state) => state === row.state);
+  if (
+    !state ||
+    typeof row.projectId !== "string" ||
+    typeof row.issueId !== "string" ||
+    typeof row.humanAssignmentId !== "string" ||
+    typeof row.ownerUserId !== "number" ||
+    typeof row.updatedAt !== "string"
+  )
+    return null;
+  return {
+    projectId: row.projectId,
+    issueId: row.issueId,
+    humanAssignmentId: row.humanAssignmentId,
+    ownerUserId: row.ownerUserId,
+    state,
+    reasonCode: nullableString(row.reasonCode),
+    runtimeTaskId: nullableString(row.runtimeTaskId),
+    deliveryId: nullableString(row.deliveryId),
+    publicMessageId: nullableString(row.publicMessageId),
+    updatedAt: row.updatedAt,
+  };
+}
+
 export function mapCollaborationAssignmentDto(
   input: WorkspaceDto,
 ): CollaborationAssignment {
@@ -456,9 +523,21 @@ export function mapCollaborationAssignmentDto(
   const rawType = row.target_type ?? row.targetType;
   const createdAt = String(row.created_at ?? row.createdAt ?? "");
   return {
+    ...(row.dispatch_receipt !== undefined
+      ? { dispatch_receipt: dispatchReceipt(row.dispatch_receipt) }
+      : {}),
     id: String(row.id),
     issue_id: String(row.issue_id ?? row.issueId ?? row.loop_item_id ?? ""),
     target_type: rawType === "agent" ? "agent" : "human",
+    ...(row.receipt_tracking !== undefined
+      ? { receipt_tracking: row.receipt_tracking === true }
+      : {}),
+    ...(row.human_read_at !== undefined
+      ? { human_read_at: nullableString(row.human_read_at) }
+      : {}),
+    ...(row.stand_in_received_at !== undefined
+      ? { stand_in_received_at: nullableString(row.stand_in_received_at) }
+      : {}),
     target_id: String(row.target_id ?? row.targetId ?? ""),
     target_name: String(row.target_name ?? row.targetName ?? ""),
     body: String(row.body ?? ""),

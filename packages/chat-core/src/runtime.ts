@@ -52,12 +52,17 @@ export interface NormalizedRuntimeMessage {
   status?: string | null;
   error?: string | null;
   errorType?: string | null;
+  errorCode?: string | null;
+  errorInfo?: import('./api-types').ChatErrorInfo | null;
+  error_info?: import('./api-types').ChatErrorInfo | null;
   error_type?: string | null;
-  createdAt?: string | null;
+  createdAt?: string | number | null;
   completedAt?: string | number | null;
   completed_at?: string | number | null;
   stoppedNotice?: boolean | null;
   stopped_notice?: boolean | null;
+  runtimeGuidance?: boolean | null;
+  runtime_guidance?: boolean | null;
   runtimeGoalRequest?: boolean | null;
   runtime_goal_request?: boolean | null;
   source?: RuntimeMessageSource | null;
@@ -74,6 +79,7 @@ export interface NormalizedRuntimeMessage {
 
 export interface RuntimeTurnNavigationItem {
   id: string;
+  userMessageId?: string | null;
   turnId?: string | null;
   turnIndex: number;
   messageIndex: number;
@@ -107,9 +113,14 @@ export interface CodexMemoryCitation {
 }
 
 export interface RuntimeTranscriptResponse {
+  /** Explicit executor receipts for the client IDs queried by a recovery read. */
+  acceptedClientUserMessageIds?: string[];
+  runtimeTurns?: RuntimeTranscriptTurn[] | null;
+  supersededTurnIds?: string[];
   origin?: import("./runtime-task-api-types").RuntimeTaskOrigin;
   historyUnavailable?: boolean;
   taskId?: string;
+  threadId?: string | null;
   workspacePath: string;
   runtime: RuntimeName;
   running?: boolean;
@@ -130,6 +141,7 @@ export interface RuntimeTranscriptResponse {
 
 export interface RuntimeTranscriptTurn {
   id: string;
+  position?: number;
   items: RuntimeTranscriptTurnItem[];
   itemMerge?: "prepend";
   messageIndex?: number | null;
@@ -140,13 +152,14 @@ export interface RuntimeTranscriptTurn {
   completedAt?: string | number | null;
   error?: string | null;
   errorType?: string | null;
+  errorInfo?: import('./api-types').ChatErrorInfo | null;
   stoppedNotice?: boolean | null;
   fileChanges?: TurnFileChangesSummary | null;
   references?: CodexReference[] | null;
   memoryCitations?: CodexMemoryCitation[] | null;
 }
 
-export type RuntimeTranscriptTurnItem =
+export type RuntimeTranscriptTurnItem = { position?: number | null } & (
   | {
       id: string;
       type: "user_message";
@@ -162,9 +175,12 @@ export type RuntimeTranscriptTurnItem =
       id: string;
       type: "block";
       block: ChatBlock;
-    };
+    }
+);
 
 export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
+  /** Query acceptance independently of which history bodies are loaded. */
+  reconcileClientUserMessageIds?: string[];
   limit?: number;
   beforeCursor?: string | null;
   afterCursor?: string | null;
@@ -172,6 +188,31 @@ export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
   includeFullContent?: boolean;
   conversationContextOnly?: boolean;
   navigationOnly?: boolean;
+}
+
+export interface RuntimeTranscriptSearchRequest extends RuntimeTaskAddress {
+  query: string;
+  limit?: number;
+}
+
+export interface RuntimeTranscriptSearchMatch {
+  messageId?: string;
+  itemId?: string;
+  /** Stable identity of the Markdown render region, independent of message projection. */
+  regionId?: string;
+  /** Half-open UTF-16 range in the original visible region text. */
+  range?: { start: number; end: number };
+  turnId?: string;
+  /** Question labels required to resolve this reply's visible occurrences. */
+  replyQuestions?: string[];
+  occurrence: number;
+  cursor: string;
+}
+
+export interface RuntimeTranscriptSearchResponse {
+  matches: RuntimeTranscriptSearchMatch[];
+  totalMatches: number;
+  isCapped: boolean;
 }
 
 export interface RuntimeTokenUsageBreakdown {
@@ -299,20 +340,31 @@ export interface Attachment {
   workspace_file?: RuntimeWorkspaceFileReference;
   image_width?: number;
   image_height?: number;
+  image_markup_comments?: ImageMarkupComment[];
   ui_group_id?: string;
   ui_group_role?: "primary" | "companion";
   ui_kind?: "appshot" | "pasted-text";
 }
 
+export interface ImageMarkupComment {
+  x: number;
+  y: number;
+  text: string;
+}
+
 export interface RequestUserInputResponseAnswer {
   answers: string[];
+  attachments?: Attachment[];
 }
 
 export interface RequestUserInputResponse {
+  delivery?: "async";
   requestId?: number | string;
   request_id?: number | string;
   itemId?: string;
   item_id?: string;
+  /** Identifies the turn that owns a reusable runtime request ID. */
+  interactionScope?: string;
   answers: Record<string, RequestUserInputResponseAnswer>;
 }
 
@@ -339,6 +391,10 @@ export interface RequestUserInputPayload {
   itemId?: string;
   interactionKind?: string;
   interaction_kind?: string;
+  interactionScope?: string;
+  interactionStatus?: "pending" | "answered" | "cancelled" | "expired";
+  expiresAtUnixMs?: number;
+  settledAtUnixMs?: number;
   mode?: "url" | "form";
   url?: string;
   elicitationId?: string;
@@ -346,6 +402,13 @@ export interface RequestUserInputPayload {
   message?: string;
   approvalKind?: string;
   approval_kind?: string;
+  /** Arguments supplied by the native MCP tool approval, bound to this request. */
+  toolArguments?: Record<string, unknown>;
+  toolTitle?: string;
+  /** Tool identity correlated by the host with the current native MCP call. */
+  toolName?: string;
+  /** Exact current native call correlated with this approval. */
+  toolCallId?: string;
   /** `async` marks a Codex question answered by the next user message. */
   delivery?: string;
   command?: string;

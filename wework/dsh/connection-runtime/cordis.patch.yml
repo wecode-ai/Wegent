@@ -1,0 +1,7 @@
+- insert:
+    - id: wework-connection-runtime
+      name: '@wegent/dsh-connection-runtime'
+      inject:
+        - weworkConnections
+        - weworkSecureStorage
+        - weworkPluginRuntime

@@ -2,9 +2,11 @@ import { ZipArchive } from 'archiver'
 import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
 import { dirname, join, resolve, sep } from 'node:path'
-import type { WorkbenchRuntimeLaunch } from '../runtime/workbench-runtime.js'
+import type {
+  WorkbenchRuntimeLaunch,
+  WorkbenchRuntimeSnapshot,
+} from '../runtime/workbench-runtime.js'
 import { cloudFetch } from './cloud-http.js'
 import {
   materializeManifestPackages,
@@ -30,6 +32,7 @@ import {
 import { SmartAppVerifier, type SmartAppPackResult } from './smart-app-verifier.js'
 import type { SmartAppVerificationReport } from './smart-app-verification-types.js'
 import { ensureDirectory } from './ensure-directory.js'
+import { observeSmartAppInstall } from './smart-app-install-diagnostics.js'
 import { decideDecisionModelGrant } from './smart-app-capability-policy.js'
 
 export interface SmartAppInstallation {
@@ -76,7 +79,7 @@ export interface SmartAppSavedExport extends SmartAppExport {
 }
 
 export interface SmartAppRuntimeHost {
-  open(launch: WorkbenchRuntimeLaunch): Promise<void>
+  open(launch: WorkbenchRuntimeLaunch): Promise<WorkbenchRuntimeSnapshot>
   close(tabId: string): Promise<void>
   runningTabIds(): ReadonlySet<string>
 }
@@ -89,7 +92,6 @@ export interface SmartAppManagerOptions {
   runtimeRoot: string
   environment: NodeJS.ProcessEnv
   runtimeHost: () => SmartAppRuntimeHost | null
-  ensureWorkbenchRuntime?: () => Promise<void>
   verificationService?: SmartAppVerificationService
 }
 
@@ -102,6 +104,36 @@ export interface SmartAppVerificationService {
 const DECISION_ROUTER_PROTOCOL_VERSION = 1
 const DECISION_ROUTER_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const DECISION_ROUTE_TOKEN = /^[A-Za-z0-9._~-]{8,200}$/
+const MODEL_ROUTE_PATH = /^\/v1\/harness-router\/([A-Za-z0-9._~-]{8,200})$/
+
+function validateAdditionalModelRoute(route: {
+  modelKey: string
+  displayName: string
+  baseUrl: string
+}): { modelKey: string; displayName: string; baseUrl: string } {
+  let url: URL
+  try {
+    url = new URL(route.baseUrl)
+  } catch {
+    throw new Error('Wework model router base URL is not a valid URL')
+  }
+  if (
+    url.protocol !== 'http:' ||
+    !DECISION_ROUTER_LOOPBACK_HOSTS.has(url.hostname) ||
+    Boolean(url.username || url.password || url.search || url.hash) ||
+    !MODEL_ROUTE_PATH.test(url.pathname)
+  ) {
+    throw new Error('Wework model router base URL must be a local harness route')
+  }
+  if (!route.modelKey.trim() || !route.displayName.trim()) {
+    throw new Error('Wework model router requires a model key and display name')
+  }
+  return {
+    modelKey: route.modelKey.trim(),
+    displayName: route.displayName.trim(),
+    baseUrl: url.href,
+  }
+}
 
 /**
  * Accepts only the loopback route Wework itself hands to a Smart app: an
@@ -142,6 +174,7 @@ function validateDecisionRouteUrl(raw: string): string {
 
 export class SmartAppManager {
   private readonly proxyTokens = new Map<string, string>()
+  private readonly additionalProxyTokens = new Map<string, string[]>()
   private readonly contextTokens = new Map<string, string>()
   private readonly decisionTokens = new Map<string, string>()
   private readonly verificationService: SmartAppVerificationService
@@ -406,8 +439,14 @@ export class SmartAppManager {
     smartAppId?: number | null
     releaseId?: number | null
   }): Promise<SmartAppInstallation> {
+    const observe = observeSmartAppInstall(this.options.environment)
+    observe?.('manager_received')
     return this.serial(async () => {
-      const preview = await this.preview(input.archivePath)
+      observe?.('serial_entered')
+      observe?.('preview_started')
+      const preview = await this.preview(input.archivePath).finally(() =>
+        observe?.('preview_finished')
+      )
       if (!preview.valid || !preview.manifest) {
         throw new Error(preview.issues.join('\n') || 'Smart app package is invalid')
       }
@@ -418,15 +457,19 @@ export class SmartAppManager {
         input.smartAppId === null || input.smartAppId === undefined
           ? preview.manifest.name
           : `market-${input.smartAppId}`
+      const running = this.options.runtimeHost()?.runningTabIds().has(tabId(id)) ?? false
+      observe?.('running_guard', running)
+      if (running) {
+        throw new Error('Stop the Smart app before installing a new version')
+      }
       const target = join(this.root(), 'packages', safeName(id), preview.manifest.version)
       const staging = join(this.root(), `.install-${process.pid}-${Date.now()}`)
-      await extractSmartAppArchive(preview.archivePath, staging)
-      const packageRoot = await findSmartAppManifestRoot(staging)
-      await mkdir(dirname(target), { recursive: true, mode: 0o700 })
-      if (await exists(target)) {
-        await rm(staging, { recursive: true, force: true })
-      } else {
-        await rename(packageRoot, target)
+      try {
+        await extractSmartAppArchive(preview.archivePath, staging)
+        const packageRoot = await findSmartAppManifestRoot(staging)
+        await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+        if (!(await exists(target))) await rename(packageRoot, target)
+      } finally {
         await rm(staging, { recursive: true, force: true })
       }
       const installations = await this.readRegistry()
@@ -450,12 +493,13 @@ export class SmartAppManager {
       this.syncGrantedCapabilities(installation)
       await this.writeRegistry([...installations.filter(item => item.id !== id), installation])
       return installation
-    })
+    }).finally(() => observe?.('manager_finished'))
   }
 
   async start(input: {
     installationId: string
     modelBaseUrl?: string | null
+    additionalModels?: Array<{ modelKey: string; displayName: string; baseUrl: string }>
     contextBaseUrl?: string | null
     contextToken?: string | null
     decisionBaseUrl?: string | null
@@ -465,6 +509,14 @@ export class SmartAppManager {
       const runtimeHost = this.requiredRuntimeHost()
       const installations = await this.readRegistry()
       const installation = requiredInstallation(installations, input.installationId)
+      const additionalModels = (input.additionalModels ?? []).map(validateAdditionalModelRoute)
+      const modelKeys = additionalModels.map(model => model.modelKey)
+      if (new Set(modelKeys).size !== modelKeys.length) {
+        throw new Error('Wework model router contains duplicate models')
+      }
+      if (additionalModels.length && !input.modelBaseUrl?.trim()) {
+        throw new Error('Wework model router requires a default model route')
+      }
       // Defense in depth: the renderer only registers a decision route for an
       // authorized installation, but the host re-validates the address and the
       // grant, so a compromised renderer cannot smuggle in another service.
@@ -477,9 +529,7 @@ export class SmartAppManager {
       if (runtimeHost.runningTabIds().has(id)) {
         return installation
       }
-      const port = await freePort()
       try {
-        await this.options.ensureWorkbenchRuntime?.()
         const prepared = await prepareWorkbenchDshLaunch({
           runtimeRoot: this.options.runtimeRoot,
           dataDirectory: this.options.dataDirectory,
@@ -487,14 +537,15 @@ export class SmartAppManager {
           packagePath: installation.packagePath,
           manifest: installation.manifest,
           environment: this.options.environment,
-          port,
+          port: 0,
           modelBaseUrl: input.modelBaseUrl,
+          additionalModels,
           contextBaseUrl: input.contextBaseUrl,
           contextToken: input.contextToken,
           decisionBaseUrl: decisionRoute?.baseUrl ?? null,
           decisionProtocolVersion: decisionRoute?.protocolVersion ?? null,
         })
-        await runtimeHost.open({
+        const runtime = await runtimeHost.open({
           tabId: id,
           url: prepared.url,
           command: prepared.command,
@@ -504,7 +555,7 @@ export class SmartAppManager {
           logDirectory: this.options.logDirectory,
         })
         installation.state = 'running'
-        installation.webUrl = prepared.url
+        installation.webUrl = runtime.url
         installation.runtimeVersion = prepared.version
         installation.error = null
         await this.writeRegistry(installations)
@@ -572,6 +623,7 @@ export class SmartAppManager {
         })
       }
       this.proxyTokens.delete(installationId)
+      this.additionalProxyTokens.delete(installationId)
       this.contextTokens.delete(installationId)
       this.decisionTokens.delete(installationId)
     })
@@ -662,6 +714,17 @@ export class SmartAppManager {
 
   takeProxyToken(installationId: string): string | null {
     return takeToken(this.proxyTokens, installationId)
+  }
+
+  storeAdditionalProxyTokens(installationId: string, tokens: string[]): void {
+    this.additionalProxyTokens.set(requiredText(installationId), tokens.map(requiredText))
+  }
+
+  takeAdditionalProxyTokens(installationId: string): string[] {
+    const key = requiredText(installationId)
+    const tokens = this.additionalProxyTokens.get(key) ?? []
+    this.additionalProxyTokens.delete(key)
+    return tokens
   }
 
   storeContextToken(installationId: string, token: string): void {
@@ -993,23 +1056,4 @@ async function uniquePath(directory: string, filename: string): Promise<string> 
     if (!(await exists(candidate))) return candidate
   }
   throw new Error('Downloads directory has too many Smart app exports with the same name')
-}
-
-function freePort(): Promise<number> {
-  return new Promise((resolvePromise, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      if (!address || typeof address === 'string') {
-        server.close()
-        reject(new Error('Failed to allocate a Smart app port'))
-        return
-      }
-      server.close(error => {
-        if (error) reject(error)
-        else resolvePromise(address.port)
-      })
-    })
-  })
 }

@@ -1,6 +1,53 @@
-import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
-import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/PluginTrialSelectionContext'
+import type { CloudProject } from '@/api/deliveries'
+import { Button } from '@/components/ui/button'
+import { X } from 'lucide-react'
+import type { QuickPhrase } from '@/desktop/appPreferences'
+import { buildRefinedPluginPrompt, buildTrialTemplatePrompt } from '@/features/plugins/pluginTrial'
+import type { PluginTrialRefinementRequest } from '@/features/plugins/usePluginTrialPromptRefinement'
+import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredictionProvider'
+import { requiresNewConversationForModelSwitch } from '@/features/workbench/runtimeModelSelection'
+import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
+import { useIsMobile } from '@/hooks/useIsMobile'
+import { useTranslation } from '@/hooks/useTranslation'
+import {
+  buildConversationMentionCandidates,
+  type ConversationMentionCandidate,
+} from '@/lib/conversation-mentions'
+import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
+import { visibleRuntimeGoal } from '@/lib/runtime-goal'
+import { runtimeProjectUiId } from '@/lib/runtime-project'
+import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
+import type { ProjectWorktreeAvailability } from '@/lib/worktree-availability'
+import type {
+  Attachment,
+  DeviceInfo,
+  LocalDeviceApp,
+  LocalDeviceSkill,
+  ModelOptions,
+  ModelSelectionConfig,
+  PluginPathComponent,
+  ProjectExecutionMode,
+  ProjectWithTasks,
+  RuntimeContextUsage,
+  RuntimeGoal,
+  RuntimeGoalExecutionStatus,
+  RuntimePlanEventPayload,
+  RuntimeTaskAddress,
+  RuntimeTaskInteractionStatus,
+  RuntimeWorkListResponse,
+  SkillRef,
+  UnifiedModel,
+  UnifiedSkill,
+} from '@/types/api'
+import type { GuidanceWorkbenchMessage, QueuedWorkbenchMessage } from '@/types/workbench'
+import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
+import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import { ComposerErrorBanner } from '@wegent/collaboration/composer'
+import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/PluginTrialSelectionContext'
+import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import type { ProjectWorkBarProps } from '@wegent/collaboration/controls/ProjectWorkBar'
+import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
 import {
   forwardRef,
   useContext,
@@ -11,53 +58,17 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Button } from '@/components/ui/button'
-import { useTranslation } from '@/hooks/useTranslation'
-import { visibleRuntimeGoal } from '@/lib/runtime-goal'
-import type {
-  Attachment,
-  DeviceInfo,
-  LocalDeviceApp,
-  LocalDeviceSkill,
-  ModelOptions,
-  PluginPathComponent,
-  ProjectExecutionMode,
-  ProjectWithTasks,
-  RuntimeContextUsage,
-  RuntimeGoal,
-  RuntimeGoalExecutionStatus,
-  RuntimePlanEventPayload,
-  RuntimeTaskAddress,
-  RuntimeWorkListResponse,
-  SkillRef,
-  UnifiedModel,
-  UnifiedSkill,
-} from '@/types/api'
-import type { GuidanceWorkbenchMessage, QueuedWorkbenchMessage } from '@/types/workbench'
-import type { ProjectWorktreeAvailability } from '@/lib/worktree-availability'
-import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
-import type { CloudProject } from '@/api/deliveries'
-import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
-import type { ComposerExternalMentionCandidate } from './composer/composerTextareaTypes'
-import {
-  buildConversationMentionCandidates,
-  type ConversationMentionCandidate,
-} from '@/lib/conversation-mentions'
 import { ConversationQueuePanel } from './ConversationQueuePanel'
+import { QuotaWaitStatus } from './QuotaWaitStatus'
 import { CompactChatComposer } from './composer/CompactChatComposer'
-import { GoalStatusBar } from './composer/GoalStatusBar'
+import { ComposerPluginIcon } from './composer/ComposerPluginIcon'
+import type { ComposerTextareaHandle } from './composer/ComposerTextarea'
+import { ConversationEventContext } from './composer/ConversationEventContext'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
-import { buildRefinedPluginPrompt, buildTrialTemplatePrompt } from '@/features/plugins/pluginTrial'
-import type { PluginTrialRefinementRequest } from '@/features/plugins/usePluginTrialPromptRefinement'
-import type { ComposerTextareaHandle } from './composer/ComposerTextarea'
-import { ComposerPluginIcon } from './composer/ComposerPluginIcon'
-import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
-import { runtimeProjectUiId } from '@/lib/runtime-project'
-import type { QuickPhrase } from '@/desktop/appPreferences'
-import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
-import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredictionProvider'
-import { CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME } from '@/features/model-settings/codexOfficialModels'
+import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
+import type { ComposerExternalMentionCandidate } from './composer/composerTextareaTypes'
+import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 
@@ -69,7 +80,15 @@ export interface ProjectChatControls {
   skills: UnifiedSkill[]
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  activeModelSelection?: ModelSelectionConfig | null
+  activeModelProvider?: string | null
+  supportsModelProviderSwitch?: boolean
+  modelSwitchMode?: 'session'
+  requiresNewSession?: boolean
+  onSessionStartConfirmed?(model: UnifiedModel): void
   selectedModelOptions: ModelOptions
+  permissionControls?: ComposerPermissionControls | null
+  permissionError?: { message: string; dismiss(): void }
   isModelSelectionReady?: boolean
   trialTemplates?: PluginPathComponent[]
   trialPluginName?: string
@@ -104,11 +123,14 @@ export interface ProjectChatControls {
   toggleSkill: (skill: SkillRef) => void
   handleFileSelect: (files: File | File[]) => Promise<void>
   removeAttachment: (attachmentId: number) => Promise<void>
+  dismissAttachmentError?: (filename: string) => void
   listLocalSkills: () => Promise<LocalDeviceSkill[]>
   listLocalApps?: () => Promise<LocalDeviceApp[]>
 }
 
 export interface ProjectWorkControls {
+  projectSelectorLabel?: string
+  projectMenuLabels?: ProjectWorkBarProps['menuLabels']
   projects: ProjectWithTasks[]
   devices: DeviceInfo[]
   runtimeWork?: RuntimeWorkListResponse | null
@@ -130,12 +152,9 @@ export interface ProjectWorkControls {
   onCreateProjectMode?: (mode: ProjectCreateMode) => void
   branchName?: string
   branchLoading?: boolean
-  onRefreshBranch?: () => Promise<void>
   onListBranches?: () => Promise<string[]>
   onCheckoutBranch?: (branchName: string) => Promise<void>
   onCreateBranch?: (branchName: string) => Promise<void>
-  onGenerateBranchName?: (sourceText: string) => Promise<string>
-  branchNameSource?: string
   worktreeBranch?: string | null
   onWorktreeBranchChange?: (branchName: string | null) => void
   // When false, the project trigger renders a static folder icon instead of the
@@ -148,7 +167,7 @@ export interface ProjectWorkControls {
 
 export interface ChatInputProps {
   predictionAddress?: RuntimeTaskAddress | null
-  presentation?: 'chat' | 'document'
+  presentation?: 'chat' | 'document' | 'configuration'
   value: string
   onChange: (value: string) => void
   onBlur?: () => void
@@ -159,16 +178,21 @@ export interface ChatInputProps {
     options?: ChatSubmitOptions
   ) => void | boolean | Promise<void | boolean>
   disabled: boolean
+  showPluginPicker?: boolean
   pluginPickerIconOnly?: boolean
   submitDisabled?: boolean
   requireText?: boolean
+  allowEmptySubmit?: boolean
   error?: string | null
+  onDismissError?: () => void
   disabledReason?: string
   placeholder?: string
   inputTestId?: string
   nativeEmptyCaret?: boolean
   submitButtonTestId?: string
   submitLabel?: string
+  showSubmitButton?: boolean
+  showAttachmentActions?: boolean
   variant?: 'compact' | 'desktop'
   collapseWhenIdle?: boolean
   alwaysShowComposerToolbar?: boolean
@@ -177,6 +201,7 @@ export interface ChatInputProps {
   projectWork?: ProjectWorkControls
   showProjectWorkBar?: boolean
   projectWorkBar?: ReactNode
+  showModelSelector?: boolean
   showExecutionTools?: boolean
   queuedMessages?: QueuedWorkbenchMessage[]
   guidanceMessages?: GuidanceWorkbenchMessage[]
@@ -207,6 +232,7 @@ export interface ChatInputProps {
   onSelectExternalMention?: (candidate: ComposerExternalMentionCandidate) => void
   onSelectCloudProject?: (project: CloudProject) => void
   isStreaming?: boolean
+  showPauseButton?: boolean
   onPause?: () => void
   showWorkspaceMenu?: boolean
   contextHeader?: ReactNode
@@ -221,6 +247,12 @@ export interface ChatInputProps {
   goal?: RuntimeGoal | null
   goalContinuing?: boolean
   goalExecutionStatus?: RuntimeGoalExecutionStatus | null
+  eventSubscriptions?: unknown
+  eventSubscriptionScope?: string
+  onCancelEventSubscription?: (key: string) => Promise<void>
+  eventCancellationUnavailable?: boolean
+  eventCancellationUnsupported?: boolean
+  interactionStatus?: RuntimeTaskInteractionStatus | null
   taskPlan?: RuntimePlanEventPayload | null
   goalDraftActive?: boolean
   onSetGoal?: () => void
@@ -248,34 +280,11 @@ interface PendingModelSelection {
   model: UnifiedModel | null
   options?: ModelOptions
   continueInNewConversation: boolean
+  onSessionStartConfirmed?: (model: UnifiedModel) => void
 }
 
 function isSameModel(left: UnifiedModel | null | undefined, right: UnifiedModel | null): boolean {
   return left?.name === right?.name && left?.type === right?.type
-}
-
-function codexConversationProvider(
-  model: UnifiedModel | null | undefined
-): 'openai' | 'router' | null {
-  if (!model || model.name === CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME) return null
-  const configuredKind =
-    typeof model.config?.weworkModelKind === 'string'
-      ? model.config.weworkModelKind
-      : typeof (model.config?.ui as Record<string, unknown> | undefined)?.family === 'string'
-        ? ((model.config?.ui as Record<string, unknown>).family as string)
-        : ''
-  if (configuredKind === 'codex-official') return 'openai'
-  if (configuredKind === 'codex-provider' || configuredKind === 'model-interface') return 'router'
-  return model.provider && model.provider !== 'local' ? 'router' : null
-}
-
-function requiresNewConversationForModelSwitch(
-  activeModel: UnifiedModel | null | undefined,
-  targetModel: UnifiedModel | null
-): boolean {
-  const activeProvider = codexConversationProvider(activeModel)
-  const targetProvider = codexConversationProvider(targetModel)
-  return Boolean(activeProvider && targetProvider && activeProvider !== targetProvider)
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
@@ -314,16 +323,21 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onCompositionEnd,
     onSubmit,
     disabled,
+    showPluginPicker = true,
     pluginPickerIconOnly = false,
     submitDisabled = false,
     requireText = false,
+    allowEmptySubmit = false,
     error,
+    onDismissError,
     disabledReason,
     placeholder,
     inputTestId,
     nativeEmptyCaret = false,
     submitButtonTestId,
     submitLabel,
+    showSubmitButton,
+    showAttachmentActions,
     variant = 'compact',
     collapseWhenIdle = false,
     alwaysShowComposerToolbar = false,
@@ -332,6 +346,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     projectWork,
     showProjectWorkBar = true,
     showExecutionTools = true,
+    showModelSelector,
     queuedMessages = [],
     guidanceMessages = [],
     codeComments = [],
@@ -358,6 +373,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onSelectExternalMention,
     onSelectCloudProject,
     isStreaming = false,
+    showPauseButton,
     onPause,
     showWorkspaceMenu,
     contextHeader,
@@ -373,6 +389,12 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     goal,
     goalContinuing = false,
     goalExecutionStatus = null,
+    eventSubscriptions,
+    eventSubscriptionScope,
+    onCancelEventSubscription,
+    eventCancellationUnavailable,
+    eventCancellationUnsupported,
+    interactionStatus,
     taskPlan,
     goalDraftActive = false,
     onSetGoal,
@@ -388,6 +410,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   ref
 ) {
   const { t } = useTranslation('common')
+  const isMobile = useIsMobile()
   const { t: tChat } = useTranslation('chat')
   const workbench = useContext(WorkbenchContext)
   const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
@@ -460,8 +483,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   )?.project
   const projectQuickPhrases =
     projectPhrases ??
-    (currentRuntimeProject?.source === 'local_project'
-      ? (currentRuntimeProject.aiSettings?.quickPhrases ?? [])
+    (isDeviceRuntimeProject(currentRuntimeProject)
+      ? (currentRuntimeProject?.aiSettings?.quickPhrases ?? [])
       : [])
   const applyTrialTemplate = (template: PluginPathComponent) => {
     const editor = composerRef.current
@@ -508,18 +531,27 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const requestModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     const selectionChangesModel = !isSameModel(controls.selectedModel, model)
+    const continueInNewConversation =
+      (controls.modelSwitchMode === 'session' && Boolean(controls.requiresNewSession && model)) ||
+      requiresNewConversationForModelSwitch(
+        controls.activeModel,
+        model,
+        controls.activeModelSelection,
+        controls.activeModelProvider,
+        controls.supportsModelProviderSwitch
+      )
     if (
-      selectionChangesModel &&
-      controls.activeModel &&
-      !isSameModel(controls.activeModel, model)
+      (controls.modelSwitchMode === 'session' && continueInNewConversation) ||
+      (selectionChangesModel &&
+        ((controls.activeModel && !isSameModel(controls.activeModel, model)) ||
+          continueInNewConversation))
     ) {
       setPendingModelSelection({
         model,
         options,
-        continueInNewConversation: requiresNewConversationForModelSwitch(
-          controls.activeModel,
-          model
-        ),
+        continueInNewConversation,
+        onSessionStartConfirmed:
+          controls.modelSwitchMode === 'session' ? controls.onSessionStartConfirmed : undefined,
       })
       return false
     }
@@ -529,9 +561,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const confirmModelSelection = () => {
     if (!pendingModelSelection) return
-    const { model, options, continueInNewConversation } = pendingModelSelection
+    const { model, options, continueInNewConversation, onSessionStartConfirmed } =
+      pendingModelSelection
     setPendingModelSelection(null)
-    if (continueInNewConversation && model) {
+    if (continueInNewConversation && controls.modelSwitchMode !== 'session' && model) {
       if (controls.continueInNewConversation) {
         controls.continueInNewConversation(model, options, { draft: value })
       } else {
@@ -545,6 +578,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       }
       return
     }
+    if (continueInNewConversation && model) onSessionStartConfirmed?.(model)
     applyModelSelection(model, options)
   }
   const cancelModelSelection = () => {
@@ -594,12 +628,15 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     disabled,
     submitDisabled,
     requireText,
+    allowEmptySubmit,
     disabledReason,
     placeholder: disabledReason ? '' : inputPlaceholder,
     inputTestId,
     nativeEmptyCaret,
     submitButtonTestId,
     submitLabel,
+    showSubmitButton,
+    showAttachmentActions,
     onOpenSkillFile,
     workspaceTarget,
     workspaceFileApi,
@@ -615,7 +652,37 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     followUpBehavior,
     isStreaming,
   }
-  const errorBanner = <ComposerErrorBanner error={error} />
+  const dismissError = controls.permissionError?.dismiss ?? onDismissError
+  const errorBanner = (
+    <ComposerErrorBanner
+      error={controls.permissionError?.message ?? error}
+      action={
+        dismissError && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
+            aria-label={t('workbench.dismiss_composer_error')}
+            title={t('workbench.dismiss_composer_error')}
+            data-testid="dismiss-chat-input-error"
+            onClick={dismissError}
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        )
+      }
+    />
+  )
+  const quotaWaitStatus = (
+    <QuotaWaitStatus
+      onCancel={onPause}
+      wait={
+        findRuntimeTask(projectWork?.runtimeWork, projectWork?.currentRuntimeTask)?.runtimeHandle
+          ?.quotaWait
+      }
+    />
+  )
   const queuePanel = (
     <ConversationQueuePanel
       queuedMessages={queuedMessages}
@@ -647,7 +714,12 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
         pendingModelSelection.model?.name ||
         t('workbench.model_auto_select', 'Auto select')
       }
-      continueInNewConversation={pendingModelSelection.continueInNewConversation}
+      continueInNewConversation={
+        pendingModelSelection.continueInNewConversation && controls.modelSwitchMode !== 'session'
+      }
+      startNewSession={
+        pendingModelSelection.continueInNewConversation && controls.modelSwitchMode === 'session'
+      }
       onCancel={cancelModelSelection}
       onConfirm={confirmModelSelection}
     />
@@ -656,9 +728,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   if (variant === 'desktop') {
     return (
       <PluginTrialSelectionContext.Provider value={controls.showTrialGuide}>
-        <div className="w-full">
+        <div className="w-full min-w-0">
           <TaskPlanProgress plan={taskPlan} />
           {queuePanel}
+          {quotaWaitStatus}
           {errorBanner}
           <PluginTrialTemplateStrip
             translate={(key, fallback, options) => t(key, fallback ?? key, options)}
@@ -683,39 +756,17 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onApplyRefinedPrompt={applyRefinedPrompt}
             onDismiss={controls.onDismissTrialGuide ?? controls.dismissTrialGuide}
           />
-          {(contextHeader || (displayedGoal && !goalDraftActive)) && (
-            <div
-              data-testid="composer-context-rail"
-              className={[
-                'mb-2 min-w-0 items-center divide-x divide-border/70 overflow-hidden rounded-xl border border-border/60 bg-muted/45 px-1 [&>*]:min-w-0 [&>*]:overflow-hidden',
-                contextHeader && displayedGoal && !goalDraftActive
-                  ? 'grid grid-cols-[minmax(0,1fr)_minmax(13rem,32%)]'
-                  : 'flex',
-              ].join(' ')}
-            >
-              {displayedGoal && !goalDraftActive && (
-                <GoalStatusBar
-                  integrated
-                  goal={displayedGoal}
-                  continuing={goalContinuing}
-                  executionStatus={goalExecutionStatus}
-                  onEditGoal={onEditGoal}
-                  onPauseGoal={onPauseGoal}
-                  onResumeGoal={onResumeGoal}
-                  onClearGoal={onClearGoal}
-                />
-              )}
-              {contextHeader}
-            </div>
-          )}
           <ProjectChatComposer
+            composerScopeKey={controls.scopeKey}
             ref={composerRef}
             {...composerProps}
+            showPluginPicker={showPluginPicker}
             pluginPickerIconOnly={pluginPickerIconOnly}
             models={controls.models}
             selectedModel={controls.selectedModel}
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
+            permissionControls={controls.permissionControls}
             modelSelectorOpenSignal={controls.modelSelectorOpenSignal}
             onModelSelectorOpenChange={controls.onModelSelectorOpenChange}
             isModelSelectionReady={controls.isModelSelectionReady ?? true}
@@ -723,6 +774,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             codeComments={codeComments}
             uploadingFiles={controls.uploadingFiles}
             attachmentErrors={controls.errors}
+            onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
             onSelectModel={model => requestModelSelection(model)}
             onSelectModelAndOptions={(model, options) => requestModelSelection(model, options)}
@@ -766,6 +818,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             projectPhrases={projectQuickPhrases}
             showProjectWorkBar={showProjectWorkBar}
             showExecutionTools={showExecutionTools}
+            showModelSelector={showModelSelector}
             projectWorkBarMiddleContext={projectWorkBarMiddleContext}
             projectWorkBar={projectWorkBar}
             projectWorkBarTrailingContext={projectWorkBarTrailingContext}
@@ -774,10 +827,47 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onListLocalSkills={controls.listLocalSkills}
             onListLocalApps={controls.listLocalApps}
             isStreaming={isStreaming}
+            showPauseButton={showPauseButton}
             onPause={onPause}
             showWorkspaceMenu={showWorkspaceMenu}
             collapseWhenIdle={collapseWhenIdle}
-            alwaysShowComposerToolbar={alwaysShowComposerToolbar}
+            alwaysShowComposerToolbar={alwaysShowComposerToolbar || isMobile}
+            contextHeader={
+              (contextHeader ||
+                onCancelEventSubscription ||
+                connectionEventSubscriptions(eventSubscriptions).length > 0 ||
+                (displayedGoal && !goalDraftActive)) && (
+                <div
+                  data-testid="composer-context-rail"
+                  className={[
+                    'mb-1 grid min-w-0 items-center text-sm text-text-secondary empty:hidden [&>*]:min-w-0 [&>*]:max-w-full',
+                    contextHeader && displayedGoal && !goalDraftActive
+                      ? 'grid-cols-[minmax(0,1fr)_minmax(13rem,32%)]'
+                      : 'grid-cols-1',
+                  ].join(' ')}
+                >
+                  <ConversationEventContext
+                    integrated
+                    goal={goal}
+                    goalDraftActive={goalDraftActive}
+                    continuing={goalContinuing}
+                    executionStatus={goalExecutionStatus}
+                    subscriptions={eventSubscriptions}
+                    eventSubscriptionScope={eventSubscriptionScope}
+                    onCancelEventSubscription={onCancelEventSubscription}
+                    eventCancellationUnavailable={eventCancellationUnavailable}
+                    eventCancellationUnsupported={eventCancellationUnsupported}
+                    interactionStatus={interactionStatus}
+                    onEditGoal={onEditGoal}
+                    onPauseGoal={onPauseGoal}
+                    onResumeGoal={onResumeGoal}
+                    onClearGoal={onClearGoal}
+                  >
+                    {contextHeader}
+                  </ConversationEventContext>
+                </div>
+              )
+            }
             inputLeadingContext={inputLeadingContext}
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={toolbarLeadingContext}
@@ -794,6 +884,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       <div className="w-full">
         <TaskPlanProgress plan={taskPlan} />
         {queuePanel}
+        {quotaWaitStatus}
         {errorBanner}
         <PluginTrialTemplateStrip
           translate={(key, fallback, options) => t(key, fallback ?? key, options)}
@@ -818,17 +909,22 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           onApplyRefinedPrompt={applyRefinedPrompt}
           onDismiss={controls.onDismissTrialGuide ?? controls.dismissTrialGuide}
         />
-        {displayedGoal && !goalDraftActive && (
-          <GoalStatusBar
-            goal={displayedGoal}
-            continuing={goalContinuing}
-            executionStatus={goalExecutionStatus}
-            onEditGoal={onEditGoal}
-            onPauseGoal={onPauseGoal}
-            onResumeGoal={onResumeGoal}
-            onClearGoal={onClearGoal}
-          />
-        )}
+        <ConversationEventContext
+          goal={goal}
+          goalDraftActive={goalDraftActive}
+          continuing={goalContinuing}
+          executionStatus={goalExecutionStatus}
+          subscriptions={eventSubscriptions}
+          eventSubscriptionScope={eventSubscriptionScope}
+          onCancelEventSubscription={onCancelEventSubscription}
+          eventCancellationUnavailable={eventCancellationUnavailable}
+          eventCancellationUnsupported={eventCancellationUnsupported}
+          interactionStatus={interactionStatus}
+          onEditGoal={onEditGoal}
+          onPauseGoal={onPauseGoal}
+          onResumeGoal={onResumeGoal}
+          onClearGoal={onClearGoal}
+        />
         <CompactChatComposer
           ref={composerRef}
           {...composerProps}
@@ -836,6 +932,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           codeComments={codeComments}
           uploadingFiles={controls.uploadingFiles}
           attachmentErrors={controls.errors}
+          onDismissAttachmentError={controls.dismissAttachmentError}
           onFileSelect={files => controls.handleFileSelect(files)}
           planModeActive={planModeActive}
           onSetPlanMode={handleSetPlanMode}
@@ -853,12 +950,14 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           selectedModel={controls.selectedModel}
           activeModel={controls.activeModel}
           selectedModelOptions={controls.selectedModelOptions}
+          permissionControls={controls.permissionControls}
           onSelectModel={model => requestModelSelection(model)}
           onSelectModelOption={controls.setSelectedModelOption}
           onBlockedModelSelect={controls.onBlockedModelSelect}
           isModelSelectionReady={controls.isModelSelectionReady ?? true}
           modelSelectorOverride={modelSelectorOverride}
           isStreaming={isStreaming}
+          showPauseButton={showPauseButton}
           onPause={onPause}
           projectPhrases={projectQuickPhrases}
         />
@@ -909,12 +1008,15 @@ function QueueResumeDialog({
       data-testid="paused-queue-send-dialog-overlay"
       className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 px-4"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="paused-queue-send-dialog-title"
-        data-testid="paused-queue-send-dialog"
-        className="w-full max-w-[360px] rounded-lg border border-border bg-popover p-4 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
+      <DialogSurface
+        onClose={onCancel}
+        render={
+          <div
+            aria-labelledby="paused-queue-send-dialog-title"
+            data-testid="paused-queue-send-dialog"
+            className="w-full max-w-[360px] rounded-lg border border-border bg-popover p-4 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
+          />
+        }
       >
         <h2
           id="paused-queue-send-dialog-title"
@@ -942,7 +1044,7 @@ function QueueResumeDialog({
             size="sm"
             data-testid="paused-queue-send-clear-button"
             onClick={onClear}
-            className="h-8 rounded-md border-red-200 bg-base px-3 text-xs text-red-600 hover:bg-red-50 hover:text-red-700"
+            className="h-8 rounded-md border-destructive/30 bg-base px-3 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive wework:border-red-200 wework:text-red-600 wework:hover:bg-red-50 wework:hover:text-red-700"
           >
             {t('queue.send_with_paused_clear')}
           </Button>
@@ -957,7 +1059,7 @@ function QueueResumeDialog({
             {t('queue.send_with_paused_preserve')}
           </Button>
         </div>
-      </div>
+      </DialogSurface>
     </div>,
     document.body
   )
@@ -967,12 +1069,14 @@ function ModelSwitchWarningDialog({
   t,
   targetModelLabel,
   continueInNewConversation,
+  startNewSession,
   onCancel,
   onConfirm,
 }: {
   t: ReturnType<typeof useTranslation>['t']
   targetModelLabel: string
   continueInNewConversation: boolean
+  startNewSession: boolean
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -981,13 +1085,16 @@ function ModelSwitchWarningDialog({
       data-testid="model-switch-warning-dialog-overlay"
       className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 px-4"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="model-switch-warning-dialog-title"
-        aria-describedby="model-switch-warning-dialog-description"
-        data-testid="model-switch-warning-dialog"
-        className="w-full max-w-[400px] rounded-2xl border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.24)]"
+      <DialogSurface
+        onClose={onCancel}
+        render={
+          <div
+            aria-labelledby="model-switch-warning-dialog-title"
+            aria-describedby="model-switch-warning-dialog-description"
+            data-testid="model-switch-warning-dialog"
+            className="w-full max-w-[400px] rounded-2xl border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.24)]"
+          />
+        }
       >
         <h2 id="model-switch-warning-dialog-title" className="heading-small text-text-primary">
           {continueInNewConversation
@@ -998,7 +1105,7 @@ function ModelSwitchWarningDialog({
           id="model-switch-warning-dialog-description"
           className="mt-2 text-sm leading-5 text-text-secondary"
         >
-          {continueInNewConversation
+          {continueInNewConversation || startNewSession
             ? t(
                 'workbench.model_switch_new_conversation_description',
                 '{{model}} uses a different model provider, so it cannot continue this Codex thread directly.',
@@ -1011,15 +1118,20 @@ function ModelSwitchWarningDialog({
               )}
         </p>
         <p className="mt-2 text-sm leading-5 text-text-secondary">
-          {continueInNewConversation
+          {startNewSession
             ? t(
-                'workbench.model_switch_new_conversation_effect',
-                'Wework will open a new conversation, reference this conversation, and preserve the current draft.'
+                'workbench.model_switch_new_session_effect',
+                'Your next message will start a new session here. Earlier messages and the current draft will remain available.'
               )
-            : t(
-                'workbench.model_switch_warning_effect',
-                'The new model will be used for the next message. If a response is in progress, it will continue with the current model.'
-              )}
+            : continueInNewConversation
+              ? t(
+                  'workbench.model_switch_new_conversation_effect',
+                  'Wework will open a new conversation, reference this conversation, and preserve the current draft.'
+                )
+              : t(
+                  'workbench.model_switch_warning_effect',
+                  'The new model will be used for the next message. If a response is in progress, it will continue with the current model.'
+                )}
         </p>
         <div className="mt-5 flex justify-end gap-2">
           <Button
@@ -1044,7 +1156,7 @@ function ModelSwitchWarningDialog({
               : t('workbench.model_switch_warning_confirm', 'Switch model')}
           </Button>
         </div>
-      </div>
+      </DialogSurface>
     </div>,
     document.body
   )

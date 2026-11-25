@@ -1,184 +1,187 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import i18n from '@/i18n'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
-import type { AppPreferences } from '@/desktop/appPreferences'
+import { beforeEach, expect, test, vi } from 'vitest'
+import { defaultAppPreferences } from '@/desktop/appPreferences'
 import { ContextSettingsPage } from './ContextSettingsPage'
 
-const defaultPreferences: AppPreferences = {
-  workbenchMode: 'developer',
-  closeToTrayEnabled: true,
-  showMainWindowOnLaunch: true,
-  systemDragEnabled: true,
-  preventSleepWhileTasksRunning: true,
-  closeToTrayHintSeen: false,
-  language: 'zh-CN',
-  terminalContextInjectionEnabled: true,
-  contextCompactionThreshold: 85,
-  supervisorPrinciples: '',
-  experimentalFeaturesEnabled: false,
-  telemetryEnabled: true,
-  trayUnreadEnabled: true,
-  trayRunningEnabled: true,
-  trayUsageEnabled: true,
-  trayWegentUsageEnabled: true,
-  browserExternalLinkTarget: 'system',
-  browserLocalLinkTarget: 'wework',
-  browserDownloadDirectory: null,
-  browserAskBeforeDownload: false,
-  appshotsPlaySound: true,
+const mocks = vi.hoisted(() => ({
+  preferences: vi.fn(),
+  update: vi.fn(),
+  instructions: vi.fn(),
+  saveInstructions: vi.fn(),
+}))
+vi.mock('@/desktop/appPreferences', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/desktop/appPreferences')>()),
+  getAppPreferences: mocks.preferences,
+  updateAppPreferences: mocks.update,
+}))
+vi.mock('@/api/local/codexInstructions', () => ({
+  getLocalCodexInstructions: mocks.instructions,
+  saveLocalCodexInstructions: mocks.saveInstructions,
+}))
+vi.mock('./CodexPersonalitySettings', () => ({ CodexPersonalitySettings: () => null }))
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  mocks.preferences.mockResolvedValue(defaultAppPreferences)
+  mocks.update.mockImplementation(async patch => ({ ...defaultAppPreferences, ...patch }))
+  mocks.instructions.mockResolvedValue({ instructions: 'Saved instructions', configPath: null })
+  mocks.saveInstructions.mockImplementation(async instructions => ({
+    instructions,
+    configPath: null,
+  }))
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => {
+    resolve = done
+  })
+  return { promise, resolve }
 }
 
-const getAppPreferencesMock = vi.hoisted(() => vi.fn())
-const updateAppPreferencesMock = vi.hoisted(() => vi.fn())
-const getLocalCodexInstructionsMock = vi.hoisted(() => vi.fn())
-const saveLocalCodexInstructionsMock = vi.hoisted(() => vi.fn())
-const translateMock = vi.hoisted(() => (key: string, fallback?: string) => fallback ?? key)
+test('loads custom instructions independently of pending preferences and keeps drafts across renders', async () => {
+  const pending = deferred<typeof defaultAppPreferences>()
+  mocks.preferences.mockReturnValue(pending.promise)
+  const { rerender } = render(<ContextSettingsPage />)
+  const editor = await screen.findByTestId('context-wework-instructions-textarea')
+  expect(editor).toHaveValue('Saved instructions')
+  expect(screen.getByTestId('context-terminal-injection-toggle')).toBeDisabled()
+  fireEvent.change(editor, { target: { value: 'Unsaved draft' } })
+  rerender(<ContextSettingsPage />)
+  await act(async () => pending.resolve(defaultAppPreferences))
+  expect(editor).toHaveValue('Unsaved draft')
+  expect(mocks.preferences).toHaveBeenCalledTimes(1)
+  expect(mocks.instructions).toHaveBeenCalledTimes(1)
+})
 
-vi.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: translateMock,
-  }),
-}))
-
-vi.mock('@/desktop/appPreferences', () => ({
-  defaultAppPreferences: {
-    workbenchMode: 'developer',
-    closeToTrayEnabled: true,
-    showMainWindowOnLaunch: true,
-    systemDragEnabled: true,
-    preventSleepWhileTasksRunning: true,
-    closeToTrayHintSeen: false,
-    language: 'zh-CN',
-    terminalContextInjectionEnabled: true,
-    contextCompactionThreshold: 85,
-    supervisorPrinciples: '',
-    experimentalFeaturesEnabled: false,
-    telemetryEnabled: true,
-    trayUnreadEnabled: true,
-    trayRunningEnabled: true,
-    trayUsageEnabled: true,
-    trayWegentUsageEnabled: true,
-    appshotsPlaySound: true,
-  },
-  CONTEXT_COMPACTION_THRESHOLD_MIN: 1,
-  CONTEXT_COMPACTION_THRESHOLD_MAX: 100,
-  clampContextCompactionThreshold: (value: number) => Math.min(100, Math.max(1, Math.round(value))),
-  getAppPreferences: getAppPreferencesMock,
-  updateAppPreferences: updateAppPreferencesMock,
-}))
-
-vi.mock('@/api/local/codexInstructions', () => ({
-  getLocalCodexInstructions: getLocalCodexInstructionsMock,
-  saveLocalCodexInstructions: saveLocalCodexInstructionsMock,
-}))
-
-describe('ContextSettingsPage', () => {
-  beforeEach(() => {
-    getAppPreferencesMock.mockReset()
-    updateAppPreferencesMock.mockReset()
-    getLocalCodexInstructionsMock.mockReset()
-    saveLocalCodexInstructionsMock.mockReset()
-    getAppPreferencesMock.mockResolvedValue(defaultPreferences)
-    updateAppPreferencesMock.mockImplementation(patch =>
-      Promise.resolve({ ...defaultPreferences, ...patch })
-    )
-    getLocalCodexInstructionsMock.mockResolvedValue({
-      instructions: 'Always answer in concise Chinese.',
-      configPath: '/Users/example/.codex/config.toml',
+test('makes preferences usable while instructions are pending', async () => {
+  mocks.instructions.mockReturnValue(new Promise(() => {}))
+  render(<ContextSettingsPage />)
+  const toggle = screen.getByTestId('context-terminal-injection-toggle')
+  await waitFor(() => expect(toggle).toBeEnabled())
+  await userEvent.click(toggle)
+  await waitFor(() =>
+    expect(mocks.update).toHaveBeenCalledWith({
+      terminalContextInjectionEnabled: !defaultAppPreferences.terminalContextInjectionEnabled,
     })
-    saveLocalCodexInstructionsMock.mockImplementation((instructions: string) =>
-      Promise.resolve({ instructions, configPath: '/Users/example/.codex/config.toml' })
-    )
+  )
+  expect(screen.queryByTestId('context-wework-instructions-textarea')).not.toBeInTheDocument()
+})
+
+test('does not overwrite instruction edits made while an earlier save is pending', async () => {
+  const pending = deferred<{ instructions: string; configPath: null }>()
+  mocks.saveInstructions.mockReturnValue(pending.promise)
+  render(<ContextSettingsPage />)
+  const editor = await screen.findByTestId('context-wework-instructions-textarea')
+  fireEvent.change(editor, { target: { value: 'Submitted draft' } })
+  await userEvent.click(screen.getByTestId('context-wework-instructions-save-button'))
+  expect(mocks.saveInstructions).toHaveBeenCalledWith('Submitted draft')
+  fireEvent.change(editor, { target: { value: 'Newer draft' } })
+  await act(async () => pending.resolve({ instructions: 'Normalized receipt', configPath: null }))
+  expect(editor).toHaveValue('Newer draft')
+  expect(screen.getByTestId('context-wework-instructions-save-button')).toBeEnabled()
+})
+
+test('preserves supervisor edits when another preference is saved', async () => {
+  const preferences = {
+    ...defaultAppPreferences,
+    experimentalFeaturesEnabled: true,
+    supervisorPrinciples: 'Saved principles',
+  }
+  mocks.preferences.mockResolvedValue(preferences)
+  mocks.update.mockImplementation(async patch => ({ ...preferences, ...patch }))
+  render(<ContextSettingsPage />)
+  const editor = await screen.findByTestId('context-supervisor-principles-textarea')
+  fireEvent.change(editor, { target: { value: 'Unsubmitted principles' } })
+  await userEvent.click(screen.getByTestId('context-terminal-injection-toggle'))
+  await waitFor(() => expect(screen.getByTestId('context-terminal-injection-toggle')).toBeEnabled())
+  expect(editor).toHaveValue('Unsubmitted principles')
+  expect(screen.getByTestId('context-supervisor-principles-save-button')).toBeEnabled()
+})
+
+test('rolls back a rejected optimistic toggle and leaves instructions usable', async () => {
+  mocks.update.mockRejectedValue(new Error('Write failed'))
+  render(<ContextSettingsPage />)
+  const toggle = screen.getByTestId('context-terminal-injection-toggle')
+  await waitFor(() => expect(toggle).toBeEnabled())
+  await userEvent.click(toggle)
+  await waitFor(() => expect(toggle).toBeEnabled())
+  expect(toggle).toHaveAttribute(
+    'aria-checked',
+    String(defaultAppPreferences.terminalContextInjectionEnabled)
+  )
+  expect(screen.getByTestId('context-settings-status')).toHaveTextContent('上下文设置保存失败')
+  expect(screen.getByTestId('context-wework-instructions-textarea')).toHaveValue(
+    'Saved instructions'
+  )
+})
+
+test('ignores an earlier mount read after reopening the page', async () => {
+  const pending = deferred<{ instructions: string; configPath: null }>()
+  mocks.instructions.mockReturnValueOnce(pending.promise)
+  const first = render(<ContextSettingsPage />)
+  await waitFor(() => expect(mocks.instructions).toHaveBeenCalledTimes(1))
+  first.unmount()
+  render(<ContextSettingsPage />)
+  const editor = await screen.findByTestId('context-wework-instructions-textarea')
+  await act(async () => pending.resolve({ instructions: 'Detached value', configPath: null }))
+  expect(editor).toHaveValue('Saved instructions')
+})
+
+test('initializes and clamps the compaction threshold, then uses the saved receipt', async () => {
+  mocks.preferences.mockResolvedValue({ ...defaultAppPreferences, contextCompactionThreshold: 73 })
+  mocks.update.mockResolvedValue({ ...defaultAppPreferences, contextCompactionThreshold: 95 })
+  render(<ContextSettingsPage />)
+  const input = screen.getByTestId('context-compaction-threshold-input')
+  await waitFor(() => expect(input).toHaveValue(73))
+  fireEvent.change(input, { target: { value: '999' } })
+  fireEvent.blur(input)
+  await waitFor(() => expect(input).toHaveValue(95))
+  expect(mocks.update).toHaveBeenCalledTimes(1)
+  expect(mocks.update).toHaveBeenCalledWith({ contextCompactionThreshold: 100 })
+})
+
+test('shows a preference read failure without blocking saved instructions', async () => {
+  mocks.preferences.mockRejectedValue(new Error('Unreadable preferences'))
+  render(<ContextSettingsPage />)
+  await waitFor(() =>
+    expect(screen.getByTestId('context-settings-status')).toHaveTextContent('上下文设置加载失败')
+  )
+  expect(await screen.findByTestId('context-wework-instructions-textarea')).toHaveValue(
+    'Saved instructions'
+  )
+})
+
+test('accepts the canonical instruction receipt when the draft has not changed', async () => {
+  mocks.saveInstructions.mockResolvedValue({
+    instructions: 'Normalized instructions',
+    configPath: null,
   })
+  render(<ContextSettingsPage />)
+  const editor = await screen.findByTestId('context-wework-instructions-textarea')
+  fireEvent.change(editor, { target: { value: 'Submitted' } })
+  await userEvent.click(screen.getByTestId('context-wework-instructions-save-button'))
+  await waitFor(() => expect(editor).toHaveValue('Normalized instructions'))
+  expect(screen.getByTestId('context-wework-instructions-save-button')).toBeDisabled()
+})
 
-  test('saves terminal context injection preference', async () => {
-    render(<ContextSettingsPage />)
-
-    const toggle = await screen.findByTestId('context-terminal-injection-toggle')
-    expect(toggle).toHaveAttribute('aria-checked', 'true')
-
-    await userEvent.click(toggle)
-
-    await waitFor(() => {
-      expect(updateAppPreferencesMock).toHaveBeenCalledWith({
-        terminalContextInjectionEnabled: false,
-      })
+test('keeps page drafts without rereading when the language changes', async () => {
+  render(<ContextSettingsPage />)
+  const editor = await screen.findByTestId('context-wework-instructions-textarea')
+  fireEvent.change(editor, { target: { value: 'Unsaved instructions' } })
+  const previousLanguage = i18n.language
+  try {
+    await act(async () => {
+      await i18n.changeLanguage(previousLanguage.startsWith('en') ? 'zh-CN' : 'en')
     })
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-  })
-
-  test('saves the context compaction threshold', async () => {
-    render(<ContextSettingsPage />)
-
-    const input = await screen.findByTestId('context-compaction-threshold-input')
-    expect(input).toHaveValue(85)
-    await waitFor(() => expect(input).toBeEnabled())
-
-    await userEvent.clear(input)
-    await userEvent.type(input, '90{Enter}')
-
-    await waitFor(() => {
-      expect(updateAppPreferencesMock).toHaveBeenCalledWith({ contextCompactionThreshold: 90 })
+    expect(editor).toHaveValue('Unsaved instructions')
+    expect(mocks.preferences).toHaveBeenCalledTimes(1)
+    expect(mocks.instructions).toHaveBeenCalledTimes(1)
+  } finally {
+    await act(async () => {
+      await i18n.changeLanguage(previousLanguage)
     })
-    expect(input).toHaveValue(90)
-  })
-
-  test('rounds the full numeric input before saving the threshold', async () => {
-    render(<ContextSettingsPage />)
-
-    const input = await screen.findByTestId('context-compaction-threshold-input')
-    fireEvent.change(input, { target: { value: '90.6' } })
-    fireEvent.blur(input)
-
-    await waitFor(() => {
-      expect(updateAppPreferencesMock).toHaveBeenCalledWith({ contextCompactionThreshold: 91 })
-    })
-  })
-
-  test('loads and saves Wework custom instructions', async () => {
-    render(<ContextSettingsPage />)
-
-    const textarea = await screen.findByTestId('context-wework-instructions-textarea')
-    expect(textarea).toHaveValue('Always answer in concise Chinese.')
-    expect(screen.getByTestId('context-wework-instructions-save-button')).toBeDisabled()
-
-    await userEvent.clear(textarea)
-    await userEvent.type(textarea, 'Prefer TypeScript examples.')
-    expect(screen.getByTestId('context-wework-instructions-save-button')).toBeEnabled()
-
-    await userEvent.click(screen.getByTestId('context-wework-instructions-save-button'))
-
-    await waitFor(() => {
-      expect(saveLocalCodexInstructionsMock).toHaveBeenCalledWith('Prefer TypeScript examples.')
-    })
-    expect(screen.getByTestId('context-wework-instructions-save-button')).toBeDisabled()
-  })
-
-  test('hides supervisor principles without experimental features', async () => {
-    render(<ContextSettingsPage />)
-
-    await screen.findByTestId('context-terminal-injection-toggle')
-    expect(screen.queryByTestId('context-supervisor-principles-textarea')).not.toBeInTheDocument()
-  })
-
-  test('shows and saves supervisor principles with experimental features', async () => {
-    getAppPreferencesMock.mockResolvedValue({
-      ...defaultPreferences,
-      experimentalFeaturesEnabled: true,
-    })
-    render(<ContextSettingsPage />)
-
-    const textarea = await screen.findByTestId('context-supervisor-principles-textarea')
-    expect(textarea).toHaveValue('')
-    expect(screen.getByTestId('context-supervisor-principles-save-button')).toBeDisabled()
-
-    await userEvent.type(textarea, '发现偏离目标时先给出最小纠正建议。')
-    await userEvent.click(screen.getByTestId('context-supervisor-principles-save-button'))
-
-    await waitFor(() => {
-      expect(updateAppPreferencesMock).toHaveBeenCalledWith({
-        supervisorPrinciples: '发现偏离目标时先给出最小纠正建议。',
-      })
-    })
-  })
+  }
 })

@@ -1,46 +1,60 @@
-import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Pin, Plus, X } from 'lucide-react'
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-  type DragEvent,
-  type RefObject,
-} from 'react'
-import { createPortal } from 'react-dom'
-import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
-import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
-import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
-import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
-import { useTranslation } from '@/hooks/useTranslation'
-import { navigateTo } from '@/lib/navigation'
-import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { useIssueAssignmentCount } from '@/features/todo/useIssueAssignmentCount'
+import { harnessAppsApi, type HarnessAppInstallation } from '@/api/local/harnessApps'
 import {
   getAppPreferences,
   type AppPreferences,
   type FixedWorkspaceTabPreference,
 } from '@/desktop/appPreferences'
-import { cn } from '@/lib/utils'
-import {
-  closeEmptyWorkspaceWindow,
-  openWorkspaceTabWindow,
-  returnWorkspaceTabToMain,
-} from './workspaceWindow'
-import { useWorkspaceTabs } from './workspaceTabsContextValue'
-import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
-import { harnessAppsApi, type HarnessAppInstallation } from '@/api/local/harnessApps'
-import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
-import { dshWorkspaceTabs, dshWorkspaceTabRoute } from '@/features/dsh-runtime/dshWorkspaceTabs'
+import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
+import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { COLLABORATION_EXP_PATH } from '@/features/collaboration-exp/collaborationExpFeature'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
+import { dshWorkspaceTabRoute, dshWorkspaceTabs } from '@/features/dsh-runtime/dshWorkspaceTabs'
+import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
+import { useAppPreferenceFeatureState } from '@/features/experimental-features/useAppPreferenceFeatureState'
+import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
+import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
+import {
+  INTERACTIONS_PATH,
+  useRuntimeInteractions,
+} from '@/features/notifications/RuntimeInteractionsContext'
+import { openRuntimeInteractionsTab } from '@/features/notifications/runtimeInteractionsNavigation'
+import { useTranslation } from '@/hooks/useTranslation'
+import { navigateTo } from '@/lib/navigation'
+import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { cn } from '@/lib/utils'
+import {
+  createAsyncResource,
+  getIdleResourceSnapshot,
+  subscribeIdleResource,
+} from '@wegent/chat-core/async-resource'
+import { ActionMenu } from '@wegent/collaboration/controls/ActionMenu'
+import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Pin, Plus, X } from 'lucide-react'
+import {
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type DragEvent,
+} from 'react'
 import {
   fixedWorkspaceTabPreference,
   fixedWorkspaceWindowLabel,
   saveFixedWorkspaceTabs,
 } from './fixedWorkspaceTabs'
+import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
+import { useWorkspaceTabs, useWorkspaceTabsSession } from './workspaceTabsContextValue'
+import {
+  closeEmptyWorkspaceWindow,
+  openWorkspaceTabWindow,
+  returnWorkspaceTabToMain,
+} from './workspaceWindow'
 
 type MenuPosition = CSSProperties & {
   left: number
@@ -55,6 +69,7 @@ const DEFAULT_AVAILABLE_KINDS: WorkspaceTabKind[] = ['task', 'board', 'agent', '
 
 interface WorkspaceTabStripProps {
   availableKinds?: readonly WorkspaceTabKind[]
+  className?: string
 }
 
 function tabKindIcon(tab: WorkspaceTab, unavailable = false) {
@@ -78,38 +93,11 @@ function tabKindIcon(tab: WorkspaceTab, unavailable = false) {
   return <CheckSquare2 aria-hidden="true" className="h-4 w-4 shrink-0 opacity-75" />
 }
 
-function menuPosition(trigger: HTMLElement, width: number): MenuPosition {
-  const rect = trigger.getBoundingClientRect()
-  return clampMenuPosition({ left: rect.left, top: rect.bottom + 4 }, width, 152)
-}
-
 function clampMenuPosition(position: MenuPosition, width: number, height: number): MenuPosition {
   return {
     left: Math.max(8, Math.min(position.left, window.innerWidth - width - 8)),
     top: Math.max(8, Math.min(position.top, window.innerHeight - height - 8)),
   }
-}
-
-function useOutsideMenu(
-  open: boolean,
-  menuRef: RefObject<HTMLDivElement | null>,
-  close: () => void
-) {
-  useEffect(() => {
-    if (!open) return
-    const handlePointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) close()
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close()
-    }
-    document.addEventListener('pointerdown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [close, menuRef, open])
 }
 
 function WorkspaceTabButton({
@@ -122,6 +110,7 @@ function WorkspaceTabButton({
   onContextMenu,
   agentAvailable,
   onUnavailableAgent,
+  issueAssignmentCount,
 }: {
   tab: WorkspaceTab
   active: boolean
@@ -132,14 +121,33 @@ function WorkspaceTabButton({
   onContextMenu: (position: MenuPosition, tabId: string) => void
   agentAvailable: boolean
   onUnavailableAgent: () => void
+  issueAssignmentCount: number | null
 }) {
   const { t } = useTranslation('common')
   const { selectTab, closeTab } = useWorkspaceTabs()
-  const closeLabel = t('workbench.workspace_tab_close', '关闭 {{title}}', { title: tab.title })
+  const interactions = useRuntimeInteractions()
+  const pendingTab = tab.contentRoute.split('?', 1)[0] === INTERACTIONS_PATH
+  const pendingCount =
+    interactions &&
+    pendingTab &&
+    (!interactions.projectItemsSupported || interactions.pendingProjectCount != null)
+      ? interactions.pending.length + (interactions.pendingProjectCount ?? 0)
+      : null
+  const label = pendingTab ? t('interactions.title', '待你处理') : tab.title
+  const title =
+    pendingCount !== null
+      ? t('interactions.tab_title_with_count', '待你处理（{{count}}）', {
+          count: pendingCount,
+        })
+      : issueAssignmentCount !== null
+        ? t('workbench.collaboration_assignment_count', {
+            title: label,
+            count: issueAssignmentCount,
+          })
+        : label
+  const closeLabel = t('workbench.workspace_tab_close', '关闭 {{title}}', { title })
   const unavailable = tab.kind === 'agent' && !agentAvailable
-  const tabTitle = unavailable
-    ? t('workbench.app_wegent_requires_cloud', '连接云端后可用')
-    : tab.title
+  const tabTitle = unavailable ? t('workbench.app_wegent_requires_cloud', '连接云端后可用') : title
 
   const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
     onDragStartTab(tab.id)
@@ -162,28 +170,44 @@ function WorkspaceTabButton({
         if (event.button === 1 && !tab.fixed) closeTab(tab.id)
       }}
       className={cn(
-        'group relative flex h-8 w-36 min-w-28 max-w-[188px] flex-none items-center rounded-md text-sm transition-[background-color,color,opacity] duration-150',
+        'group relative flex h-12 w-36 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center rounded-md text-sm transition-[background-color,color,opacity] duration-150 md:h-8',
+        pendingCount !== null && 'w-40',
         tab.contentRoute.startsWith('/app/harness-') && 'smart-app-workspace-tab-enter',
         active
-          ? 'border border-border/70 bg-white text-text-primary shadow-sm dark:bg-white/[0.09]'
-          : 'border border-transparent text-text-secondary hover:bg-black/[0.045] hover:text-text-primary dark:hover:bg-white/[0.06]',
+          ? 'border border-border/70 bg-surface text-text-primary shadow-sm wework:bg-white wework:dark:bg-white/[0.09]'
+          : 'border border-transparent text-text-secondary hover:bg-muted hover:text-text-primary wework:hover:bg-black/[0.045] wework:dark:hover:bg-white/[0.06]',
         draggedTabId === tab.id && 'opacity-55'
       )}
     >
-      <button
+      <TabsTab
+        appearance="surface"
+        value={tab.id}
         type="button"
-        role="tab"
-        aria-selected={active}
+        id={`workspace-tab-select-${tab.id}`}
+        aria-controls={`workspace-tab-content-${tab.id}`}
+        data-tab-id={tab.id}
         data-testid={`workspace-tab-select-${tab.id}`}
+        data-pending-question-count={pendingTab ? interactions?.pending.length : undefined}
+        data-project-pending-count={
+          pendingTab
+            ? interactions?.projectItemsSupported
+              ? (interactions.pendingProjectCount ?? undefined)
+              : 0
+            : undefined
+        }
+        data-project-count-state={
+          pendingTab
+            ? !interactions
+              ? 'loading'
+              : !interactions.projectItemsSupported
+                ? 'unsupported'
+                : interactions.pendingProjectCount == null
+                  ? 'unknown'
+                  : 'known'
+            : undefined
+        }
         data-tab-kind={tab.kind}
         data-unavailable={unavailable || undefined}
-        onClick={() => {
-          if (unavailable) {
-            onUnavailableAgent()
-            return
-          }
-          selectTab(tab.id)
-        }}
         onContextMenu={event => {
           event.preventDefault()
           onContextMenu(
@@ -200,37 +224,64 @@ function WorkspaceTabButton({
             tab.id
           )
         }}
-        className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+        className="flex h-full min-w-11 flex-1 items-center gap-1.5 px-2.5 text-left outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:min-w-0 wework:keyboard:focus-visible:ring-blue-500"
         title={tabTitle}
+        onClick={() => {
+          if (!active) return
+          if (unavailable) onUnavailableAgent()
+          else selectTab(tab.id)
+        }}
       >
         {tabKindIcon(tab, unavailable)}
-        <span className={cn('truncate', active && 'font-medium')}>{tab.title}</span>
+        <span className={cn('flex min-w-0 items-center', active && 'font-medium')}>
+          <span className="truncate">{label}</span>
+          {pendingCount !== null ? (
+            <span
+              data-testid={`workspace-tab-pending-count-${tab.id}`}
+              className="shrink-0 whitespace-pre tabular-nums"
+            >
+              {t('interactions.tab_pending_count', '（{{count}}）', { count: pendingCount })}
+            </span>
+          ) : null}
+          {issueAssignmentCount !== null && (
+            <span
+              data-testid="workspace-tab-issue-assignment-count"
+              className="shrink-0 whitespace-pre tabular-nums"
+            >
+              {t('interactions.tab_pending_count', '（{{count}}）', {
+                count: issueAssignmentCount,
+              })}
+            </span>
+          )}
+        </span>
         {tab.fixed ? (
           <Pin
             aria-label={t('workbench.workspace_tab_fixed', '固定标签页')}
             className="ml-auto h-3 w-3 shrink-0 opacity-55"
           />
         ) : null}
-      </button>
+      </TabsTab>
       {!tab.fixed ? (
-        <button
+        <ControlButton
+          variant="unstyled"
           type="button"
           data-testid={`workspace-tab-close-${tab.id}`}
+          tabIndex={active ? 0 : -1}
           onClick={event => {
             event.stopPropagation()
             closeTab(tab.id)
           }}
           className={cn(
-            'mr-1.5 flex h-5 w-5 shrink-0 items-center justify-center rounded outline-none transition-[background-color,color,opacity] hover:bg-black/[0.06] focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:bg-white/[0.08]',
+            'flex h-11 w-11 shrink-0 items-center justify-center rounded outline-none transition-[background-color,color,opacity] hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:mr-1.5 md:h-6 md:w-6 wework:hover:bg-black/[0.06] wework:keyboard:focus-visible:ring-blue-500 wework:dark:hover:bg-white/[0.08]',
             active
               ? 'text-text-secondary'
-              : 'opacity-0 text-text-muted group-hover:opacity-100 group-hover:text-text-secondary group-focus-within:opacity-100'
+              : 'text-text-secondary md:opacity-0 group-hover:opacity-100 group-hover:text-text-secondary group-focus-within:opacity-100'
           )}
           aria-label={closeLabel}
           title={closeLabel}
         >
           <X aria-hidden="true" className="h-3 w-3" />
-        </button>
+        </ControlButton>
       ) : null}
     </div>
   )
@@ -238,14 +289,16 @@ function WorkspaceTabButton({
 
 export function WorkspaceTabStrip({
   availableKinds = DEFAULT_AVAILABLE_KINDS,
+  className,
 }: WorkspaceTabStripProps) {
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
+  const issueAssignmentCount = useIssueAssignmentCount(cloud, availableKinds.includes('board'))
   const appPreferences = useAppPreferencesState()
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
+  const collaborationExperience = useAppPreferenceFeatureState('collaborationExperienceEnabled')
   const {
     tabs,
-    activeTabId,
     openTab,
     selectTab,
     closeTab,
@@ -254,14 +307,28 @@ export function WorkspaceTabStrip({
     restoreClosedTab,
     moveTab,
   } = useWorkspaceTabs()
-  const addButtonRef = useRef<HTMLButtonElement>(null)
-  const addMenuRef = useRef<HTMLDivElement>(null)
-  const contextMenuRef = useRef<HTMLDivElement>(null)
-  const [addMenuPosition, setAddMenuPosition] = useState<MenuPosition | null>(null)
+  const [focusedTabId, setFocusedTabId] = useState<string | null>(null)
+  const [addMenuOpen, setAddMenuOpen] = useState(false)
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null)
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null)
   const [cloudConnectionOpen, setCloudConnectionOpen] = useState(false)
-  const [installedSmartApps, setInstalledSmartApps] = useState<HarnessAppInstallation[]>([])
+  const installedAppsResource = useMemo(
+    () =>
+      createAsyncResource('workspace-tab-installed-apps', () => harnessAppsApi.list(), {
+        refreshOnSubscribe: true,
+        failure: error =>
+          console.warn('[Wework] failed to load installed Smart apps for the tab menu', error),
+      }),
+    []
+  )
+  const installedApps = useSyncExternalStore(
+    addMenuOpen && experimentalFeaturesEnabled
+      ? installedAppsResource.subscribe
+      : subscribeIdleResource,
+    installedAppsResource.getSnapshot,
+    getIdleResourceSnapshot
+  )
+  const installedSmartApps = installedApps.data ?? []
   const registeredDshTabs = useSyncExternalStore(
     dshWorkspaceTabs.subscribe,
     dshWorkspaceTabs.getTabs,
@@ -269,86 +336,77 @@ export function WorkspaceTabStrip({
   )
   const agentAvailable = Boolean(cloud.isConnected && cloud.webUrl)
   const availableKindSet = useMemo(() => new Set(availableKinds), [availableKinds])
-  const visibleTabs = useMemo(
-    () => tabs.filter(tab => availableKindSet.has(tab.kind)),
-    [availableKindSet, tabs]
+  const session = useWorkspaceTabsSession()
+  const availableTabs = useMemo(
+    () => session.observeAvailableTabs(availableKinds),
+    [session, availableKinds]
   )
-  const visibleActiveTabId =
-    visibleTabs.find(tab => tab.id === activeTabId)?.id ?? visibleTabs[0]?.id ?? activeTabId
-  useOutsideMenu(Boolean(addMenuPosition), addMenuRef, () => setAddMenuPosition(null))
-  useOutsideMenu(Boolean(contextMenu), contextMenuRef, () => setContextMenu(null))
+  const { tabs: visibleTabs, activeTabId: visibleActiveTabId } = useSyncExternalStore(
+    availableTabs.subscribe,
+    availableTabs.getSnapshot,
+    availableTabs.getSnapshot
+  )
+  const rovingTabId = visibleTabs.some(tab => tab.id === focusedTabId)
+    ? focusedTabId
+    : visibleActiveTabId
 
-  useEffect(() => {
-    if (!addMenuPosition || !experimentalFeaturesEnabled) return
-    let cancelled = false
-    void harnessAppsApi
-      .list()
-      .then(apps => {
-        if (!cancelled) setInstalledSmartApps(apps)
-      })
-      .catch(error => {
-        console.warn('[Wework] failed to load installed Smart apps for the tab menu', error)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [addMenuPosition, experimentalFeaturesEnabled])
+  const bindTabStrip = useCallback(
+    (strip: HTMLDivElement | null) => {
+      if (!strip) return
+      const revealTab = () => {
+        const width = strip.clientWidth
+        if (!width) return
+        strip.style.setProperty('--workspace-tab-viewport-width', `${width}px`)
+        const targetId = visibleTabs.find(tab => tab.id === rovingTabId)?.id ?? visibleActiveTabId
+        const active = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+          tab => tab.dataset.tabId === targetId
+        )?.parentElement
+        if (!active) return
+        const viewport = strip.getBoundingClientRect()
+        const tab = active.getBoundingClientRect()
+        if (tab.left < viewport.left) strip.scrollLeft += tab.left - viewport.left
+        else if (tab.right > viewport.right) strip.scrollLeft += tab.right - viewport.right
+      }
+      revealTab()
+      const observer = new ResizeObserver(revealTab)
+      observer.observe(strip)
+      return () => observer.disconnect()
+    },
+    [rovingTabId, visibleActiveTabId, visibleTabs]
+  )
 
-  useEffect(() => {
-    if (tabs.length > 0 && visibleTabs.length === 0) {
-      const fallbackKind =
-        availableKinds.find(kind => kind !== 'auxiliary' && kind !== 'board') ?? availableKinds[0]
-      if (fallbackKind) openTab(fallbackKind)
+  useDOMEvent<KeyboardEvent>('window', 'keydown', event => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+    if (event.key.toLowerCase() === 'w' && !event.shiftKey) {
+      event.preventDefault()
+      closeTab(visibleActiveTabId)
       return
     }
-    if (visibleActiveTabId === activeTabId) return
-    selectTab(visibleActiveTabId)
-  }, [
-    activeTabId,
-    availableKinds,
-    openTab,
-    selectTab,
-    tabs.length,
-    visibleActiveTabId,
-    visibleTabs.length,
-  ])
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
-      if (event.key.toLowerCase() === 'w' && !event.shiftKey) {
-        event.preventDefault()
-        closeTab(visibleActiveTabId)
-        return
-      }
-      if (event.key.toLowerCase() === 't' && event.shiftKey) {
-        event.preventDefault()
-        restoreClosedTab()
-        return
-      }
-      if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
-        const index = event.key === '9' ? visibleTabs.length - 1 : Number(event.key) - 1
-        const tab = visibleTabs[index]
-        if (!tab) return
-        event.preventDefault()
-        selectTab(tab.id)
-      }
+    if (event.key.toLowerCase() === 't' && event.shiftKey) {
+      event.preventDefault()
+      restoreClosedTab()
+      return
     }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [activeTabId, closeTab, restoreClosedTab, selectTab, visibleActiveTabId, visibleTabs])
+    if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
+      const index = event.key === '9' ? visibleTabs.length - 1 : Number(event.key) - 1
+      const tab = visibleTabs[index]
+      if (!tab) return
+      event.preventDefault()
+      selectTab(tab.id)
+    }
+  })
 
   const openNewTab = (kind: WorkspaceTabKind) => {
     if (!availableKindSet.has(kind)) return
     openTab(kind)
-    setAddMenuPosition(null)
+    setAddMenuOpen(false)
   }
   const openSmartApps = () => {
     openTab('auxiliary', {
       title: t('workbench.workspace_tab_sites', '应用'),
       contentRoute: '/sites?app_type=smart_app',
     })
-    setAddMenuPosition(null)
+    setAddMenuOpen(false)
   }
   const openInstalledSmartApp = (installation: HarnessAppInstallation) => {
     const route = harnessAppRoute(installation.id)
@@ -361,14 +419,14 @@ export function WorkspaceTabStrip({
         contentRoute: route,
       })
     }
-    setAddMenuPosition(null)
+    setAddMenuOpen(false)
   }
   const openDshWorkspaceTab = (id: string, title: string) => {
     const route = dshWorkspaceTabRoute(id)
     const existing = tabs.find(tab => tab.contentRoute === route)
     if (existing) selectTab(existing.id)
     else openTab('auxiliary', { title, contentRoute: route })
-    setAddMenuPosition(null)
+    setAddMenuOpen(false)
   }
   const contextTab = visibleTabs.find(tab => tab.id === contextMenu?.tabId) ?? null
   const detachedWindow = getDesktopWindowLabel().startsWith('workspace-')
@@ -455,7 +513,7 @@ export function WorkspaceTabStrip({
   const addMenuKinds = (
     [
       ['task', CheckSquare2, t('workbench.workspace_tab_task', '任务')],
-      ['board', Columns3, t('workbench.workspace_tab_board', '协作 (Beta)')],
+      ['board', Columns3, t('workbench.workspace_tab_board', '协作')],
       ['agent', Bot, t('workbench.workspace_tab_agent', '智能体')],
     ] as const
   ).filter(([kind]) => availableKindSet.has(kind))
@@ -464,220 +522,226 @@ export function WorkspaceTabStrip({
     <>
       <div
         data-testid="workspace-tab-strip-container"
-        className="flex h-full min-w-0 flex-1 items-center px-2"
+        className={cn('flex h-full min-w-0 flex-1 items-center px-2', className)}
       >
-        <div
-          role="tablist"
-          data-testid="workspace-tab-strip"
-          aria-label={t('workbench.workspace_tabs', '工作区标签页')}
-          className="workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-2rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden"
-        >
-          {visibleTabs.map((tab, index) => (
-            <div
-              key={tab.id}
-              className={cn(
-                'flex h-full items-center',
-                index > 0 &&
-                  !tab.fixed &&
-                  visibleTabs[index - 1]?.fixed &&
-                  'ml-1 border-l border-border/70 pl-1'
-              )}
-            >
-              <WorkspaceTabButton
-                tab={tab}
-                active={tab.id === visibleActiveTabId}
-                draggedTabId={draggedTabId}
-                onDragStartTab={setDraggedTabId}
-                onDragEndTab={() => setDraggedTabId(null)}
-                onDragOverTab={targetId => {
-                  if (draggedTabId) moveTab(draggedTabId, targetId)
-                }}
-                onContextMenu={(position, tabId) => {
-                  setAddMenuPosition(null)
-                  setContextMenu({ tabId, ...position })
-                }}
-                agentAvailable={agentAvailable}
-                onUnavailableAgent={() => setCloudConnectionOpen(true)}
-              />
-            </div>
-          ))}
-        </div>
-        <button
-          ref={addButtonRef}
-          type="button"
-          data-testid="workspace-tab-add"
-          onClick={() => {
-            const trigger = addButtonRef.current
-            if (!trigger) return
-            setContextMenu(null)
-            setAddMenuPosition(current => (current ? null : menuPosition(trigger, 220)))
+        <TabsRoot
+          value={visibleActiveTabId}
+          activation="manual"
+          onValueChange={(next, details) => {
+            if (!next) return
+            const tab = visibleTabs.find(tab => tab.id === next)
+            if (tab?.kind === 'agent' && !agentAvailable) {
+              details.cancel()
+              setCloudConnectionOpen(true)
+              return
+            }
+            selectTab(next)
           }}
-          className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-secondary outline-none transition-colors hover:bg-black/[0.04] hover:text-text-primary focus-visible:ring-2 focus-visible:ring-blue-500"
-          aria-label={t('workbench.workspace_tab_new', '新建标签页')}
-          title={t('workbench.workspace_tab_new', '新建标签页')}
+          render={<div className="contents" />}
         >
-          <Plus aria-hidden="true" className="h-4 w-4" />
-        </button>
+          <TabsList
+            appearance="surface"
+            render={<div />}
+            ref={bindTabStrip}
+            data-testid="workspace-tab-strip"
+            aria-label={t('workbench.workspace_tabs', '工作区标签页')}
+            className="workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]"
+            onFocusCapture={event => {
+              if (
+                event.target instanceof HTMLElement &&
+                event.target.getAttribute('role') === 'tab'
+              ) {
+                setFocusedTabId(event.target.dataset.tabId ?? null)
+              }
+            }}
+            onBlurCapture={event => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null)
+            }}
+          >
+            {visibleTabs.map((tab, index) => (
+              <div
+                key={tab.id}
+                className={cn(
+                  'flex h-full items-center',
+                  index > 0 &&
+                    !tab.fixed &&
+                    visibleTabs[index - 1]?.fixed &&
+                    'ml-1 border-l border-border/70 pl-1'
+                )}
+              >
+                <WorkspaceTabButton
+                  tab={tab}
+                  issueAssignmentCount={
+                    tab.kind === 'board' && tab.fixed ? issueAssignmentCount : null
+                  }
+                  active={tab.id === visibleActiveTabId}
+                  draggedTabId={draggedTabId}
+                  onDragStartTab={setDraggedTabId}
+                  onDragEndTab={() => setDraggedTabId(null)}
+                  onDragOverTab={targetId => {
+                    if (draggedTabId) moveTab(draggedTabId, targetId)
+                  }}
+                  onContextMenu={(position, tabId) => {
+                    setAddMenuOpen(false)
+                    setContextMenu({ tabId, ...position })
+                  }}
+                  agentAvailable={agentAvailable}
+                  onUnavailableAgent={() => setCloudConnectionOpen(true)}
+                />
+              </div>
+            ))}
+          </TabsList>
+        </TabsRoot>
+        <ActionMenu
+          testId="workspace-tab-add"
+          icon={Plus}
+          density="dense"
+          triggerClassName="ml-1 shrink-0 transition-colors hover:text-text-primary wework:hover:bg-black/[0.04] wework:keyboard:focus-visible:ring-blue-500"
+          open={addMenuOpen}
+          onOpenChange={next => {
+            if (next) setContextMenu(null)
+            setAddMenuOpen(next)
+          }}
+          ariaLabel={t('workbench.workspace_tab_new', '新建标签页')}
+          menuTestId="workspace-tab-add-menu"
+          placement="bottom-start"
+          width={220}
+          items={[
+            ...addMenuKinds.map(([kind, Icon, label]) => ({
+              testId: `workspace-tab-add-${kind}`,
+              label,
+              icon: kind === 'agent' && !agentAvailable ? CloudOff : Icon,
+              onSelect: () => {
+                if (kind === 'agent' && !agentAvailable) {
+                  setAddMenuOpen(false)
+                  setCloudConnectionOpen(true)
+                  return
+                }
+                openNewTab(kind)
+              },
+            })),
+            ...(availableKindSet.has('auxiliary')
+              ? [
+                  {
+                    testId: 'workspace-tab-add-pending-interactions',
+                    label: t('interactions.title', '待你处理'),
+                    icon: CheckSquare2,
+                    onSelect: () => {
+                      openRuntimeInteractionsTab(
+                        { tabs, selectTab, openTab },
+                        t('interactions.title', '待你处理')
+                      )
+                      setAddMenuOpen(false)
+                    },
+                  },
+                ]
+              : []),
+            ...(availableKindSet.has('auxiliary') && collaborationExperience.enabled
+              ? [
+                  {
+                    testId: 'workspace-tab-add-collaboration-exp',
+                    label: t('workbench.workspace_tab_collaboration_exp', '协作 exp'),
+                    icon: Columns3,
+                    onSelect: () => {
+                      openTab('auxiliary', {
+                        contentRoute: COLLABORATION_EXP_PATH,
+                        title: t('workbench.workspace_tab_collaboration_exp', '协作 exp'),
+                      })
+                      setAddMenuOpen(false)
+                    },
+                  },
+                ]
+              : []),
+            ...(availableKindSet.has('auxiliary') && experimentalFeaturesEnabled
+              ? [
+                  ...installedSmartApps.map(installation => ({
+                    testId: `workspace-tab-add-smart-app-${installation.id}`,
+                    label: installation.manifest.displayName,
+                    icon: Boxes,
+                    onSelect: () => openInstalledSmartApp(installation),
+                  })),
+                  {
+                    testId: 'workspace-tab-add-smart-app',
+                    label: (
+                      <>
+                        {t('workbench.smart_apps_manage', '管理智能工作台')}
+                        <ExperimentalBadge
+                          testId="workspace-tab-add-smart-app-experimental-badge"
+                          className="ml-auto"
+                        />
+                      </>
+                    ),
+                    icon: Boxes,
+                    onSelect: openSmartApps,
+                  },
+                ]
+              : []),
+            ...(availableKindSet.has('auxiliary')
+              ? [...registeredDshTabs]
+                  .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+                  .map(descriptor => ({
+                    testId: `workspace-tab-add-dsh-${descriptor.id}`,
+                    label: descriptor.title,
+                    icon: Boxes,
+                    onSelect: () => openDshWorkspaceTab(descriptor.id, descriptor.title),
+                  }))
+              : []),
+          ]}
+        />
         <div className="electron-titlebar-drag-region min-w-0 flex-1 self-stretch" />
       </div>
-      {addMenuPosition
-        ? createPortal(
-            <div
-              ref={addMenuRef}
-              role="menu"
-              data-testid="workspace-tab-add-menu"
-              className="fixed z-system-popover max-h-[70vh] w-[220px] overflow-y-auto rounded-xl border border-border/70 bg-popover/95 p-1 text-text-primary shadow-lg backdrop-blur-md"
-              style={addMenuPosition}
-            >
-              {addMenuKinds.map(([kind, Icon, label]) => (
-                <button
-                  key={kind}
-                  type="button"
-                  role="menuitem"
-                  data-testid={`workspace-tab-add-${kind}`}
-                  onClick={() => {
-                    if (kind === 'agent' && !agentAvailable) {
-                      setAddMenuPosition(null)
-                      setCloudConnectionOpen(true)
-                      return
-                    }
-                    openNewTab(kind)
-                  }}
-                  className="flex h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-text-primary hover:bg-black/[0.04] md:h-8"
-                >
-                  {kind === 'agent' && !agentAvailable ? (
-                    <CloudOff aria-hidden="true" className="h-4 w-4 text-text-muted" />
-                  ) : (
-                    <Icon aria-hidden="true" className="h-4 w-4 text-text-secondary" />
-                  )}
-                  {label}
-                </button>
-              ))}
-              {availableKindSet.has('auxiliary') && experimentalFeaturesEnabled ? (
-                <>
-                  {installedSmartApps.map(installation => (
-                    <button
-                      key={installation.id}
-                      type="button"
-                      role="menuitem"
-                      data-testid={`workspace-tab-add-smart-app-${installation.id}`}
-                      onClick={() => openInstalledSmartApp(installation)}
-                      className="flex h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-text-primary hover:bg-black/[0.04] md:h-8"
-                    >
-                      <Boxes aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />
-                      <span className="truncate">{installation.manifest.displayName}</span>
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="workspace-tab-add-smart-app"
-                    onClick={openSmartApps}
-                    className="flex h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-text-primary hover:bg-black/[0.04] md:h-8"
-                  >
-                    <Boxes aria-hidden="true" className="h-4 w-4 text-text-secondary" />
-                    {t('workbench.smart_apps_manage', '管理智能工作台')}
-                    <ExperimentalBadge
-                      testId="workspace-tab-add-smart-app-experimental-badge"
-                      className="ml-auto"
-                    />
-                  </button>
-                </>
-              ) : null}
-              {availableKindSet.has('auxiliary')
-                ? [...registeredDshTabs]
-                    .sort((left, right) => (left.order ?? 100) - (right.order ?? 100))
-                    .map(descriptor => (
-                      <button
-                        key={descriptor.id}
-                        type="button"
-                        role="menuitem"
-                        data-testid={`workspace-tab-add-dsh-${descriptor.id}`}
-                        onClick={() => openDshWorkspaceTab(descriptor.id, descriptor.title)}
-                        className="flex h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-text-primary hover:bg-black/[0.04] md:h-8"
-                      >
-                        <Boxes
-                          aria-hidden="true"
-                          className="h-4 w-4 shrink-0 text-text-secondary"
-                        />
-                        <span className="truncate">{descriptor.title}</span>
-                      </button>
-                    ))
-                : null}
-            </div>,
-            document.body
-          )
-        : null}
-      {contextMenu && contextTab
-        ? createPortal(
-            <div
-              ref={contextMenuRef}
-              role="menu"
-              data-testid="workspace-tab-context-menu"
-              className="fixed z-system-popover w-[196px] rounded-xl border border-border/70 bg-popover/95 p-1 text-text-primary shadow-lg backdrop-blur-md"
-              style={{ left: contextMenu.left, top: contextMenu.top }}
-            >
-              {contextTab.fixed ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="workspace-tab-unpin"
-                  disabled={!appPreferences?.loaded}
-                  onClick={() => void unpinContextTab()}
-                  className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-text-primary hover:bg-muted disabled:opacity-50"
-                >
-                  <Pin aria-hidden="true" className="h-4 w-4 text-text-secondary" />
-                  {t('workbench.workspace_tab_unpin', '取消固定标签页')}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="workspace-tab-pin"
-                  disabled={!appPreferences?.loaded}
-                  onClick={() => void pinContextTab()}
-                  className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-text-primary hover:bg-muted disabled:opacity-50"
-                >
-                  <Pin aria-hidden="true" className="h-4 w-4 text-text-secondary" />
-                  {t('workbench.workspace_tab_pin', '固定标签页')}
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="workspace-tab-open-new-window"
-                onClick={() => void openContextTabInNewWindow()}
-                className="flex h-8 w-full items-center rounded-lg px-2 text-left text-sm text-text-primary hover:bg-muted"
-              >
-                {t('workbench.workspace_tab_open_new_window', '在新窗口中打开')}
-              </button>
-              {detachedWindow ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="workspace-tab-return-to-main"
-                  onClick={() => void returnContextTabToMain()}
-                  className="flex h-8 w-full items-center rounded-lg px-2 text-left text-sm text-text-primary hover:bg-muted"
-                >
-                  {t('workbench.workspace_tab_return_to_main', '移回主窗口')}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="workspace-tab-close-others"
-                onClick={() => {
-                  closeOtherTabs(contextTab.id)
-                  setContextMenu(null)
-                }}
-                className="flex h-8 w-full items-center rounded-lg px-2 text-left text-sm text-text-primary hover:bg-muted"
-              >
-                {t('workbench.workspace_tab_close_others', '关闭其他标签页')}
-              </button>
-            </div>,
-            document.body
-          )
-        : null}
+      {
+        <ActionMenu
+          hideTrigger
+          contextMenuPosition={contextMenu && contextTab ? contextMenu : null}
+          onContextMenuClose={() => setContextMenu(null)}
+          ariaLabel={contextTab?.title ?? t('workbench.workspace_tabs', '工作区标签页')}
+          menuTestId="workspace-tab-context-menu"
+          width={196}
+          items={
+            contextTab
+              ? [
+                  {
+                    testId: contextTab.fixed ? 'workspace-tab-unpin' : 'workspace-tab-pin',
+                    label: t(
+                      contextTab.fixed
+                        ? 'workbench.workspace_tab_unpin'
+                        : 'workbench.workspace_tab_pin'
+                    ),
+                    icon: Pin,
+                    disabled: !appPreferences?.loaded,
+                    onSelect: () => {
+                      if (contextTab.fixed) void unpinContextTab()
+                      else void pinContextTab()
+                    },
+                  },
+                  {
+                    testId: 'workspace-tab-open-new-window',
+                    label: t('workbench.workspace_tab_open_new_window', '在新窗口中打开'),
+                    onSelect: () => void openContextTabInNewWindow(),
+                  },
+                  ...(detachedWindow
+                    ? [
+                        {
+                          testId: 'workspace-tab-return-to-main',
+                          label: t('workbench.workspace_tab_return_to_main', '移回主窗口'),
+                          onSelect: () => void returnContextTabToMain(),
+                        },
+                      ]
+                    : []),
+                  {
+                    testId: 'workspace-tab-close-others',
+                    label: t('workbench.workspace_tab_close_others', '关闭其他标签页'),
+                    onSelect: () => {
+                      closeOtherTabs(contextTab.id)
+                      setContextMenu(null)
+                    },
+                  },
+                ]
+              : []
+          }
+        />
+      }
       <CloudConnectionDialog
         open={cloudConnectionOpen}
         onlineCloudDeviceCount={0}

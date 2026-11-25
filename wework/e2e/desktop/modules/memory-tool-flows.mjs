@@ -12,11 +12,6 @@ import {
   CONCURRENT_MEMORY_MAX_SETTLED_SAMPLE_RANGE_KIB,
   CONCURRENT_MEMORY_TASK_COUNT,
   DEFAULT_STEP_TIMEOUT_MS,
-  EARLIER_TOOL_BLOCK_ID,
-  GENERIC_MCP_TOOL_BLOCK_ID,
-  LATER_TOOL_BLOCK_ID,
-  LOCAL_MARKDOWN_IMAGE_FILENAME,
-  LOCAL_MARKDOWN_IMAGE_PROMPT,
   MEMORY_COMPLETION_TEXT,
   MEMORY_MAX_BASELINE_SAMPLES,
   MEMORY_MAX_PEAK_GROWTH_KIB,
@@ -30,28 +25,17 @@ import {
   MEMORY_PROMPT,
   MEMORY_SAMPLE_INTERVAL_MS,
   MEMORY_SAMPLE_WINDOW_SIZE,
-  NODE_REPL_TOOL_BLOCK_ID,
-  TOOL_BLOCK_ORDER_COMPLETION_TEXT,
-  TOOL_BLOCK_ORDER_PROMPT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
   join,
   resultDir,
-  rm,
-  selectE2EModel,
   sendPromptUntilScenarioRequest,
-  withTimeout,
   writeFile,
 } from './shared.mjs'
-import { tmpdir } from 'node:os'
 
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 
 const MEMORY_RESPONSE_TIMEOUT_MS = 30_000
-const ONE_PIXEL_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-  'base64'
-)
 
 async function ensureTaskRowVisible(control, taskRowTestId) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -119,153 +103,6 @@ async function ensureToggleExpanded(control, selector) {
     stableMs: 500,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-}
-
-async function verifyToolBlockChronologicalOrder({ composerSelector, control }) {
-  control.setScenario('tool_block_order')
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await control.command('waitFor', composerSelector, {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await selectE2EModel(control)
-  await sendPromptUntilScenarioRequest(
-    control,
-    composerSelector,
-    TOOL_BLOCK_ORDER_PROMPT,
-    'tool_block_order'
-  )
-
-  await withTimeout(
-    control.guard(control.toolBlockNodeOutputObserved),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The Node REPL output did not return to the real model request'
-  )
-  const nodeReplSelector = `[data-processing-block-id="${NODE_REPL_TOOL_BLOCK_ID}"]`
-  await control.command('waitFor', nodeReplSelector, {
-    visible: true,
-    stableMs: 500,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await verifyExpandedToolDetail(control, {
-    selector: nodeReplSelector,
-    detailText: 'node_repl.js',
-    inputText: "nodeRepl.write({ status: 'ready', value: 42 })",
-    outputText: "{ status: 'executed', result: 84 }",
-    screenshotName: 'tool-block-details-02-node-repl-expanded.png',
-  })
-  control.releaseToolBlockNode()
-
-  await withTimeout(
-    control.guard(control.toolBlockGenericOutputObserved),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The generic MCP output did not return to the real model request'
-  )
-  const genericMcpSelector = `[data-processing-block-id="${GENERIC_MCP_TOOL_BLOCK_ID}"]`
-  await control.command('waitFor', genericMcpSelector, {
-    visible: true,
-    stableMs: 500,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await verifyExpandedToolDetail(control, {
-    selector: genericMcpSelector,
-    detailText: 'github__issues.get_issue_details',
-    inputText: '"issue_number": 123',
-    outputText: '"title": "Tool detail verification"',
-    screenshotName: 'tool-block-details-03-generic-mcp-expanded.png',
-  })
-  control.releaseToolBlockGeneric()
-
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: TOOL_BLOCK_ORDER_COMPLETION_TEXT,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await ensureToggleExpanded(control, '[data-testid="final-processing-toggle"]')
-  await ensureToggleExpanded(control, '[data-testid="processing-summary-toggle"]')
-
-  const earlierSelector = `[data-processing-block-id="${EARLIER_TOOL_BLOCK_ID}"]`
-  const laterSelector = `[data-processing-block-id="${LATER_TOOL_BLOCK_ID}"]`
-  await control.command('waitFor', earlierSelector, {
-    visible: true,
-    stableMs: 500,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', laterSelector, {
-    visible: true,
-    stableMs: 500,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', nodeReplSelector, {
-    visible: true,
-    stableMs: 500,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', genericMcpSelector, {
-    visible: true,
-    stableMs: 500,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  const [earlierMetrics] = JSON.parse(await control.command('getElementMetrics', earlierSelector))
-  const [nodeReplMetrics] = JSON.parse(await control.command('getElementMetrics', nodeReplSelector))
-  const [genericMcpMetrics] = JSON.parse(
-    await control.command('getElementMetrics', genericMcpSelector)
-  )
-  const [laterMetrics] = JSON.parse(await control.command('getElementMetrics', laterSelector))
-  assert.ok(
-    earlierMetrics.top < nodeReplMetrics.top &&
-      nodeReplMetrics.top < genericMcpMetrics.top &&
-      genericMcpMetrics.top < laterMetrics.top,
-    `Tool activities were not chronological (${earlierMetrics.top}, ${nodeReplMetrics.top}, ${genericMcpMetrics.top}, ${laterMetrics.top})`
-  )
-  await control.command('scrollIntoView', earlierSelector)
-  await captureVerificationScreenshot(
-    control,
-    'tool-block-order-01-chronological.png',
-    '[data-testid="final-processing-timeline"]'
-  )
-  await captureVerificationScreenshot(
-    control,
-    'tool-block-order-04-later-command.png',
-    laterSelector
-  )
-}
-
-async function verifyLocalMarkdownImage({ composerSelector, control }) {
-  const imagePath = join(tmpdir(), LOCAL_MARKDOWN_IMAGE_FILENAME)
-  await writeFile(imagePath, ONE_PIXEL_PNG)
-  try {
-    control.setScenario('local_markdown_image')
-    await control.command('click', '[data-testid="new-chat-button"]')
-    await control.command('waitFor', composerSelector, {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-    await selectE2EModel(control)
-    await sendPromptUntilScenarioRequest(
-      control,
-      composerSelector,
-      LOCAL_MARKDOWN_IMAGE_PROMPT,
-      'local_markdown_image'
-    )
-    const imageSelector = '[data-testid="assistant-markdown-image"]'
-    await control.command('waitFor', imageSelector, {
-      visible: true,
-      stableMs: 500,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-    const imageSrc = await control.command('getAttribute', imageSelector, { value: 'src' })
-    assert.ok(
-      imageSrc.startsWith('blob:'),
-      `The local Markdown image did not render through a Blob URL: ${imageSrc}`
-    )
-    assert.equal(
-      Number(
-        await control.command('getElementCount', '[data-testid="assistant-markdown-image-error"]')
-      ),
-      0,
-      'The local Markdown image rendered an error placeholder'
-    )
-  } finally {
-    await rm(imagePath, { force: true })
-  }
 }
 
 async function waitForBlankConversation(control, composerSelector) {
@@ -530,6 +367,22 @@ async function verifyMemoryGrowth({ composerSelector, control }) {
     settledDomNodeGrowth <= MEMORY_MAX_SETTLED_DOM_NODE_GROWTH,
     `WebContent DOM retained ${settledDomNodeGrowth} additional nodes after rendering the long response`
   )
+  for (const sample of settledWindow) {
+    const displayItems = sample.activeRuntimeAssistant?.displayItems
+    assert.ok(displayItems?.length, 'The settled reply has no native display items')
+    assert.equal(
+      new Set(displayItems.map(item => item.id)).size,
+      displayItems.length,
+      'The settled reply contains duplicate native item identities'
+    )
+    const chunks = sample.assistantDom.markdownChunks
+    if (chunks.length > 2) {
+      assert.ok(
+        chunks.some(chunk => chunk.placeholder),
+        'The settled long response kept every Markdown chunk mounted'
+      )
+    }
+  }
   assert.ok(
     settledGrowthKiB <= MEMORY_MAX_SETTLED_GROWTH_KIB,
     `WebContent settled physical footprint grew by ${settledGrowthKiB} KiB`
@@ -598,8 +451,6 @@ export {
   ensureTaskRowVisible,
   verifyExpandedToolDetail,
   ensureToggleExpanded,
-  verifyToolBlockChronologicalOrder,
-  verifyLocalMarkdownImage,
   waitForBlankConversation,
   verifyConcurrentTaskMemory,
   verifyMemoryGrowth,

@@ -4,99 +4,90 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  handleEmptyReplyPrediction,
   mcpToolRequestEvents,
   readRequestBody,
   responseCompleted,
   responseCreated,
   requestContainsToolOutput,
+  toolOutputText,
 } from '../modules/response-protocol.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
+  openDirectProjectCreation,
+  openProjectAgentCreator,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationDomain,
   selectCloudAgentModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
 import { REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
+import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import { createGuidedReplies } from '../modules/collaboration-guided-replies.mjs'
+import {
+  assertManagerComment,
+  verifyRecordedMemberTranscript,
+  assignStoryGroup,
+  issueExecution,
+  runtimeDeviceId,
+  terminalExecution,
+  requestJson,
+  waitForValue,
+  waitForIssueStatus,
+  dismissTelemetryConsent,
+  waitForCompletedMemberTasks,
+  waitForPromise,
+  waitForCondition,
+  firstRoundPlan,
+} from '../modules/collaboration-cloud-story-checks.mjs'
+import {
+  createCollaborationIssueReplies,
+  MANAGER_RESUME_QUESTION,
+  updateStatusArguments,
+} from '../modules/collaboration-manager-resume-input.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const MODEL = 'desktop-e2e-cloud-responses'
-const MODEL_LABEL = 'gpt-6-astra'
 const WORKSPACE = `远程协作调度空间-${process.pid}`
 const PROJECT = `远程协作调度项目-${process.pid}`
 const LEADER = `远程负责人智能体-${process.pid}`
 const COLLECTOR = `远程采集智能体-${process.pid}`
 const REVIEWER = `远程复核智能体-${process.pid}`
 const GROUP = `远程并发执行小组-${process.pid}`
-const ISSUE = `核验远程协作调度-${process.pid}`
+const ISSUE = `给用户隐私设置增加一个开关-${process.pid}`
 const FIRST_TASK = `远程采集运行证据-${process.pid}`
 const SECOND_TASK = `远程独立复核结论-${process.pid}`
-const THIRD_TASK = `远程补充最终验收证据-${process.pid}`
 const MARKER = `REMOTE_GROUP_COORDINATE_${process.pid}`
 const MANAGER_REPLY = `${MARKER} 请负责人继续说明最终结论。`
 const MANAGER_REPLY_RESULT = '负责人已收到你的回复，并沿用原协作小组会话继续回答。'
 const MEMBER_REPLY = `${MARKER} 请采集成员继续检查 CPU。`
 const MEMBER_REPLY_RESULT = '采集成员已收到你的回复，并沿用原成员会话继续回答 CPU 情况。'
+const SECOND_MEMBER_REPLY = `${MARKER} 请同时核对证据的时间范围。`
+const SECOND_MEMBER_REPLY_RESULT = '已单独核对时间范围，采样和结果来自同一窗口。'
+const MEMBER_PROGRESS = '准备好了待复核的执行证据。'
+const INITIAL_MANAGER_OUTPUT = '第一轮两个任务已交给 Executor 并发执行，等待全部结果。'
+const MANAGER_ROOT_COMMENT = '负责人已收到两份交付，正在核对一致性。'
 const MANAGER_REQUEST_CONTEXT = 'You are the manager for one project Issue.'
-const GROUP_RULES = `${MARKER} 协作规则：每轮任务必须独立可验收，全部返回后由负责人继续决策。`
+const GROUP_RULES = `${MARKER} 协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
+const MANAGER_DECISION = '确认保持存量用户现状，限定本仓并新增隐私项。'
 const CALLS = {
+  rootComment: `${MARKER}-root-comment`,
+  businessQuestion: `${MARKER}-business-question`,
   firstPlan: `${MARKER}-plan-1`,
-  secondPlan: `${MARKER}-plan-2`,
   updateStatus: `${MARKER}-update-status`,
+  deliveryRequirements: `${MARKER}-delivery-requirements`,
+  createDelivery: `${MARKER}-create-delivery`,
+  finalizeDelivery: `${MARKER}-finalize-delivery`,
 }
 
-function scoped(selector) {
-  return `${CONTENT} ${selector}`
-}
-
-async function replyToActivity(control, cardTestId, text) {
-  const messageId = cardTestId.slice('cloud-task-activity-card-'.length)
-  await control.command('scrollIntoView', scoped(`[data-testid="${cardTestId}"]`))
-  await control.command(
-    'click',
-    scoped(`[data-testid="cloud-task-activity-reply-toggle-${messageId}"]`)
-  )
-  const composer = scoped('[data-testid="issue-reply-composer"]')
-  await control.command('fill', `${composer} [data-testid="cloud-task-activity-composer"]`, {
-    value: text,
-  })
-  await control.command('clickWhenEnabled', `${composer} [data-testid="send-message-button"]`)
-}
+const { scoped, replyToActivity, replyToManagerConclusion } = createCollaborationIssueReplies(
+  CONTENT,
+  MANAGER_REPLY_RESULT
+)
 
 function writeEvents(response, responseId, events) {
   response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
   response.end(createSse([responseCreated(responseId), ...events, responseCompleted(responseId)]))
-}
-
-async function requestJson(baseUrl, token, pathname, options = {}) {
-  const response = await fetch(`${baseUrl}${pathname}`, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...options.headers,
-    },
-  })
-  const text = await response.text()
-  const body = text ? JSON.parse(text) : null
-  assert.equal(
-    response.ok,
-    true,
-    `${options.method ?? 'GET'} ${pathname} failed with HTTP ${response.status}: ${text}`
-  )
-  return body
-}
-
-async function waitForValue(load, predicate, message, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let latest = null
-  while (Date.now() < deadline) {
-    latest = await load()
-    const result = predicate(latest)
-    if (result) return result === true ? latest : result
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`${message}: ${JSON.stringify(latest)}`)
 }
 
 function managerToolEvents(body, toolName, toolCallId, argumentsValue) {
@@ -114,58 +105,6 @@ function collaborationRequestRole(body) {
   if (requestText.includes(MANAGER_REQUEST_CONTEXT)) return 'manager'
 
   return null
-}
-
-function firstRoundPlan(collectorAgentId, reviewerAgentId) {
-  return {
-    plan: {
-      round_id: `${MARKER}-round-1`,
-      summary: '并发采集运行证据并独立复核结论。',
-      items: [
-        {
-          assignment_id: `${MARKER}-assignment-1`,
-          title: FIRST_TASK,
-          instructions: `${MARKER}。采集可复核运行证据，不修改 Issue 状态。`,
-          assignee_type: 'agent',
-          assignee_id: collectorAgentId,
-        },
-        {
-          assignment_id: `${MARKER}-assignment-2`,
-          title: SECOND_TASK,
-          instructions: `${MARKER}。独立复核第一项工作的目标和证据，不修改 Issue 状态。`,
-          assignee_type: 'agent',
-          assignee_id: reviewerAgentId,
-        },
-      ],
-    },
-  }
-}
-
-function secondRoundPlan(reviewerAgentId) {
-  return {
-    plan: {
-      round_id: `${MARKER}-round-2`,
-      summary: '根据第一轮两项结果补充最终验收证据。',
-      items: [
-        {
-          assignment_id: `${MARKER}-assignment-3`,
-          title: THIRD_TASK,
-          instructions: `${MARKER}。根据第一轮两项结果补充最终验收证据，不修改 Issue 状态。`,
-          assignee_type: 'agent',
-          assignee_id: reviewerAgentId,
-        },
-      ],
-    },
-  }
-}
-
-function updateStatusArguments() {
-  return {
-    idempotency_key: `${MARKER}-final-status`,
-    status: 'in_review',
-    reason: '第一轮两个并发子任务和第二轮补充任务均已完成，负责人已综合核验。',
-    comment: '负责人已核验两轮三个任务的执行证据，提交 Issue 待确认。',
-  }
 }
 
 async function createWorkspaceAndProject(control, request, timeoutMs) {
@@ -188,8 +127,7 @@ async function createWorkspaceAndProject(control, request, timeoutMs) {
     timeoutMs
   )
 
-  await control.command('click', scoped('[data-testid="collaboration-workspace-project-create"]'))
-  await control.command('click', '[data-testid="collaboration-workspace-project-create-blank"]')
+  await openDirectProjectCreation(control, CONTENT)
   await control.command('fill', scoped('[data-testid="collaboration-project-name-input"]'), {
     value: PROJECT,
   })
@@ -209,13 +147,22 @@ async function createWorkspaceAndProject(control, request, timeoutMs) {
 }
 
 async function addAgent(control, request, projectId, name, prompt, timeoutMs, environmentId) {
+  // Native catalog initialization is a network prerequisite, not a UI step.
+  // Establish it before the form starts its own catalog refresh and 10-second waits.
+  const environments = await request(
+    `/api/v1/resources/execution-environments?project_id=${encodeURIComponent(projectId)}`
+  )
+  assert.ok(
+    environments.some(environment => environment.id === String(environmentId)),
+    'The remote execution environment must be authorized before creating its Agent'
+  )
   await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
-  await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'), {
+  await openProjectAgentCreator(
+    control,
+    scoped('[data-testid="project-agent-add"]'),
     timeoutMs,
-  })
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    timeoutMs,
-  })
+    'wework-agent-resource-creator'
+  )
   await control.command('fill', '[data-testid="wework-agent-display-name"]', {
     value: name,
   })
@@ -330,13 +277,13 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
 }
 
 async function createIssue(control, request, projectId, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-tab-board"]'))
-  await control.command('click', scoped('[data-testid="collaboration-issue-create"]'))
+  await selectCollaborationProjectView(control, CONTENT, 'board')
+  await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
     value: ISSUE,
   })
   await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
-    value: `${MARKER}。负责人必须并发分配两个子任务，等待结果后显式更新 Issue 状态。`,
+    value: `${MARKER}。给用户隐私设置增加一个开关。请整理可验收的隐私规则和证据，独立复核风险，并随 Issue 提交交付。`,
   })
   await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-confirm"]'), {
     timeoutMs,
@@ -353,35 +300,8 @@ async function createIssue(control, request, projectId, timeoutMs) {
   )
 }
 
-async function assignGroup(control, groupId, timeoutMs) {
-  await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
-  await control.command(
-    'click',
-    `[data-testid="cloud-todo-detail-assignee-option-group:${groupId}"]`
-  )
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-save"]'), {
-    timeoutMs,
-  })
-  await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: GROUP,
-    timeoutMs,
-  })
-}
-
-function issueExecution(execution, issueId) {
-  return String(execution.loopItemId ?? execution.loop_item_id) === String(issueId)
-}
-
-function runtimeDeviceId(execution) {
-  return execution.runtimeDeviceId ?? execution.runtime_device_id
-}
-
 function collaborationGroupAgentId(agent) {
   return agent.wegentTeamId ?? agent.wegent_team_id ?? agent.teamId ?? agent.team_id ?? agent.id
-}
-
-function terminalExecution(execution) {
-  return ['completed', 'succeeded'].includes(execution.status)
 }
 
 async function waitForActivityText(control, text, timeoutMs) {
@@ -391,81 +311,13 @@ async function waitForActivityText(control, text, timeoutMs) {
   })
 }
 
-async function waitForIssueStatus(control, expected, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let latest = null
-  while (Date.now() < deadline) {
-    latest = await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]'))
-    if (latest === expected) return
-    await new Promise(resolve => setTimeout(resolve, 200))
-  }
-  assert.fail(`Issue status did not become ${expected}. Last value: ${latest}`)
-}
-
-async function dismissTelemetryConsent(control, timeoutMs) {
-  const overlay = '[data-testid="telemetry-consent-overlay"]'
-  const count = Number(await control.command('getElementCount', overlay, { visible: true }))
-  if (count === 0) return
-  await control.command('clickWhenEnabled', '[data-testid="telemetry-consent-decline"]', {
-    timeoutMs,
-  })
-  await control.command('waitForHidden', overlay, { timeoutMs })
-}
-
-async function waitForCompletedMemberTasks(control, expected, timeoutMs) {
-  const activity = scoped('[data-testid="cloud-task-activity-list"]')
-  const deadline = Date.now() + timeoutMs
-  let completed = 0
-  while (Date.now() < deadline) {
-    const snapshot = JSON.parse(await control.command('snapshot', activity))
-    const taskSummaries = snapshot.testIds.filter(testId =>
-      testId.startsWith('cloud-task-activity-task-summary-')
-    )
-    completed = 0
-    for (const taskSummaryTestId of taskSummaries) {
-      const activityId = taskSummaryTestId.slice('cloud-task-activity-task-summary-'.length)
-      const badgeTestId = `cloud-task-activity-execution-badge-${activityId}`
-      if (!snapshot.testIds.includes(badgeTestId)) continue
-      const text = await control.command('getText', `[data-testid="${badgeTestId}"]`)
-      if (text.includes('已完成')) completed += 1
-    }
-    if (completed === expected) return
-    await new Promise(resolve => setTimeout(resolve, 200))
-  }
-  assert.fail(`Expected ${expected} completed member tasks, received ${completed}`)
-}
-
-async function waitForPromise(promise, timeoutMs, message) {
-  let timer
-  try {
-    await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-async function waitForCondition(read, predicate, timeoutMs, message) {
-  const deadline = Date.now() + timeoutMs
-  let latest
-  while (Date.now() < deadline) {
-    latest = read()
-    if (predicate(latest)) return latest
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`${message}. Last value: ${JSON.stringify(latest)}`)
-}
-
 export async function createDesktopScenario({
   captureScreenshot,
   modelResponseTimeoutMs,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
   verifyManagerPlanning,
+  verifyMemberActivity,
 }) {
   let active = false
   let backendUrl = ''
@@ -479,14 +331,19 @@ export async function createDesktopScenario({
   let reviewerAgentId = ''
   let managerRuns = 0
   let managerReplyRequests = 0
-  let memberReplyRequests = 0
+  let managerRootCommentPosted = false
+  const guidedReplies = createGuidedReplies({
+    marker: MARKER,
+    firstQuestion: MEMBER_REPLY,
+    firstAnswer: MEMBER_REPLY_RESULT,
+    secondQuestion: SECOND_MEMBER_REPLY,
+    secondAnswer: SECOND_MEMBER_REPLY_RESULT,
+  })
   let childRequests = 0
   let childCompletions = 0
   let releaseFirstChild
   let releaseSecondChild
-  let releaseThirdChild
   let resolveBothChildrenStarted
-  let resolveThirdChildStarted
   let releaseManagerPlanning
   let resolveManagerPlanningStarted
   const managerPlanningRelease = new Promise(resolve => {
@@ -501,16 +358,13 @@ export async function createDesktopScenario({
   const secondChildRelease = new Promise(resolve => {
     releaseSecondChild = resolve
   })
-  const thirdChildRelease = new Promise(resolve => {
-    releaseThirdChild = resolve
-  })
   const bothChildrenStarted = new Promise(resolve => {
     resolveBothChildrenStarted = resolve
   })
-  const thirdChildStarted = new Promise(resolve => {
-    resolveThirdChildStarted = resolve
-  })
-  const request = (pathname, options) => requestJson(backendUrl, authToken, pathname, options)
+  const request = (pathname, options, deferTranscriptBusy) =>
+    requestJson(backendUrl, authToken, pathname, options, deferTranscriptBusy)
+  const listComments = () =>
+    request(`/api/v1/cloud-projects/${project.id}/loop-items/${rootIssue.id}/activity-comments`)
 
   return {
     requiresCloudEnvironment: true,
@@ -534,6 +388,7 @@ export async function createDesktopScenario({
         return false
       }
       const body = await readRequestBody(request)
+      if (handleEmptyReplyPrediction(body, response)) return true
       const requestText = JSON.stringify(body)
       const responseId = `remote-group-coordinate-${Date.now()}-${childRequests}`
       const kind = codexRequestKind(body)
@@ -550,35 +405,68 @@ export async function createDesktopScenario({
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
       if (requestRole === 'member') {
         if (requestText.includes(MEMBER_REPLY)) {
-          memberReplyRequests += 1
           assert.ok(requestText.includes(FIRST_TASK), '成员回复丢失了原分配任务上下文')
-          writeEvents(response, responseId, [assistantMessage(MEMBER_REPLY_RESULT)])
+          const events = await guidedReplies.modelEvents(
+            body,
+            requestText,
+            { space_id: String(project.id), item_id: rootIssue.id },
+            listComments
+          )
+          writeEvents(response, responseId, events)
           return true
         }
-        childRequests += 1
+        assert.ok(
+          requestText.includes('Delegate a single nontrivial task to one subagent'),
+          '成员运行必须收到单个复杂任务默认使用 subagent 的英文指引'
+        )
         const childOrdinal = requestText.includes(FIRST_TASK)
           ? 1
           : requestText.includes(SECOND_TASK)
             ? 2
-            : requestText.includes(THIRD_TASK)
-              ? 3
-              : 0
+            : 0
         assert.notEqual(childOrdinal, 0, '执行成员请求没有包含负责人分配的任务标题')
-        if (childRequests === 2) resolveBothChildrenStarted()
-        if (childOrdinal === 3) resolveThirdChildStarted()
-        await (childOrdinal === 1
-          ? firstChildRelease
-          : childOrdinal === 2
-            ? secondChildRelease
-            : thirdChildRelease)
+        const deliveryCall = Object.values(CALLS)
+          .slice(2)
+          .some(call => [call, `${call}-search`].some(id => requestContainsToolOutput(body, id)))
+        if (!deliveryCall) {
+          childRequests += 1
+          assert.ok(childRequests <= 2, '纯 AI 小组完成后不应再派发成员任务')
+          if (childRequests === 2) resolveBothChildrenStarted()
+          await (childOrdinal === 1 ? firstChildRelease : secondChildRelease)
+        }
+        if (childOrdinal === 1 && !requestContainsToolOutput(body, CALLS.finalizeDelivery)) {
+          const scope = { space_id: String(project.id), item_id: rootIssue.id }
+          const draft = toolOutputText(body, CALLS.createDelivery)
+          const requirements = toolOutputText(body, CALLS.deliveryRequirements)
+          const selection = draft
+            ? managerToolEvents(body, 'finalize_delivery', CALLS.finalizeDelivery, {
+                ...scope,
+                delivery_id: JSON.parse(draft).id,
+                fulfillments: [],
+              })
+            : requirements
+              ? managerToolEvents(body, 'create_delivery', CALLS.createDelivery, {
+                  ...scope,
+                  markdown: `# ${FIRST_TASK}\n\n证据完整，已整理待复核。`,
+                })
+              : managerToolEvents(
+                  body,
+                  'get_delivery_requirements',
+                  CALLS.deliveryRequirements,
+                  scope
+                )
+          writeEvents(response, responseId, selection.events)
+          return true
+        }
         childCompletions += 1
+        const progress = assistantMessage(MEMBER_PROGRESS)
+        progress.item.phase = 'commentary'
         writeEvents(response, responseId, [
+          ...(childOrdinal === 1 ? [progress] : []),
           assistantMessage(
             childOrdinal === 1
               ? `${FIRST_TASK} 已完成：证据完整。`
-              : childOrdinal === 2
-                ? `${SECOND_TASK} 已完成：复核通过。`
-                : `${THIRD_TASK} 已完成：验收证据齐全。`
+              : `${SECOND_TASK} 已完成：复核通过。`
           ),
         ])
         return true
@@ -593,23 +481,15 @@ export async function createDesktopScenario({
       }
       if (requestContainsToolOutput(body, CALLS.updateStatus)) {
         parentStage = 'complete'
-        writeEvents(response, responseId, [
-          assistantMessage('负责人已综合两轮执行结果，并将 Issue 提交待确认。'),
-        ])
+        writeEvents(response, responseId, [assistantMessage(updateStatusArguments().comment)])
         return true
       }
-      if (requestContainsToolOutput(body, CALLS.secondPlan)) {
-        parentStage = 'second-round-dispatched'
-        writeEvents(response, responseId, [
-          assistantMessage('第二轮任务已交给 Executor，等待独立执行结果。'),
-        ])
-        return true
-      }
-      if (requestContainsToolOutput(body, CALLS.firstPlan)) {
+      if (
+        requestContainsToolOutput(body, CALLS.firstPlan) &&
+        !requestText.includes('<collaboration_round_results>')
+      ) {
         parentStage = 'first-round-dispatched'
-        writeEvents(response, responseId, [
-          assistantMessage('第一轮两个任务已交给 Executor 并发执行，等待全部结果。'),
-        ])
+        writeEvents(response, responseId, [assistantMessage(INITIAL_MANAGER_OUTPUT)])
         return true
       }
 
@@ -626,7 +506,13 @@ export async function createDesktopScenario({
           body,
           'submit_workflow_plan',
           CALLS.firstPlan,
-          firstRoundPlan(collectorAgentId, reviewerAgentId)
+          firstRoundPlan({
+            marker: MARKER,
+            firstTask: FIRST_TASK,
+            secondTask: SECOND_TASK,
+            collectorAgentId,
+            reviewerAgentId,
+          })
         )
         if (selection.mode === 'direct') {
           managerRuns += 1
@@ -637,50 +523,49 @@ export async function createDesktopScenario({
       }
 
       if (parentStage === 'first-round-dispatched') {
-        assert.equal(
-          requestContainsToolOutput(body, CALLS.firstPlan),
-          false,
-          '第一轮 barrier 后恢复了旧负责人会话，而不是启动新的 Runtime Task'
-        )
-        assert.equal(
-          requestText.includes(CALLS.firstPlan),
-          false,
-          '第一轮 barrier 后的新负责人运行仍携带上一轮工具调用历史'
-        )
-        assert.ok(
-          requestText.includes(`${FIRST_TASK} 已完成：证据完整。`) &&
-            requestText.includes(`${SECOND_TASK} 已完成：复核通过。`),
-          '第一轮 barrier 后的新负责人运行没有收到两项执行结果'
+        assert.ok(requestText.includes(`${FIRST_TASK} 已完成：证据完整。`))
+        assert.ok(requestText.includes(`${SECOND_TASK} 已完成：复核通过。`))
+        if (!managerRootCommentPosted) {
+          if (!requestContainsToolOutput(body, CALLS.rootComment)) {
+            const selection = managerToolEvents(body, 'add_board_item_comment', CALLS.rootComment, {
+              space_id: String(project.id),
+              item_id: rootIssue.id,
+              body: MANAGER_ROOT_COMMENT,
+            })
+            writeEvents(response, responseId, selection.events)
+            return true
+          }
+          managerRootCommentPosted = true
+        }
+        if (requestContainsToolOutput(body, CALLS.businessQuestion)) {
+          parentStage = 'awaiting-issue-reply'
+          writeEvents(response, responseId, [
+            assistantMessage('已在本轮开始评论下提出待确认事项。'),
+          ])
+          return true
+        }
+        const start = await waitForValue(
+          listComments,
+          rows => rows.filter(row => row.author === LEADER && row.body === '开始处理').at(1),
+          '负责人续轮应收到可回复的开始评论',
+          modelResponseTimeoutMs
         )
         const selection = managerToolEvents(
           body,
-          'submit_workflow_plan',
-          CALLS.secondPlan,
-          secondRoundPlan(reviewerAgentId)
+          'add_board_item_comment',
+          CALLS.businessQuestion,
+          {
+            space_id: String(project.id),
+            item_id: rootIssue.id,
+            body: MANAGER_RESUME_QUESTION,
+            reply_to_comment_id: start.id,
+          }
         )
-        if (selection.mode === 'direct') {
-          managerRuns += 1
-          parentStage = 'second-round-dispatched'
-        }
         writeEvents(response, responseId, selection.events)
         return true
       }
-
-      if (parentStage === 'second-round-dispatched') {
-        assert.equal(
-          requestContainsToolOutput(body, CALLS.secondPlan),
-          false,
-          '第二轮 barrier 后恢复了旧负责人会话，而不是启动新的 Runtime Task'
-        )
-        assert.equal(
-          requestText.includes(CALLS.secondPlan),
-          false,
-          '第二轮 barrier 后的新负责人运行仍携带上一轮工具调用历史'
-        )
-        assert.ok(
-          requestText.includes(`${THIRD_TASK} 已完成：验收证据齐全。`),
-          '第二轮 barrier 后的新负责人运行没有收到执行结果'
-        )
+      if (parentStage === 'awaiting-issue-reply') {
+        assert.ok(requestText.includes(MANAGER_DECISION), '必须收到同楼层的用户回复才能继续')
         const selection = managerToolEvents(
           body,
           'update_issue_status',
@@ -727,7 +612,7 @@ export async function createDesktopScenario({
         request,
         project.id,
         LEADER,
-        `${MARKER}。你是负责人，每轮必须通过 wework_space.submit_workflow_plan 分配独立任务；Executor 在整轮 barrier 后启动新的负责人运行，最终由你显式调用 update_issue_status。`,
+        `${MARKER}。你是负责人，通过 wework_space.submit_workflow_plan 分配独立任务，Executor 在本轮结果到齐后启动新的负责人运行，最终由你显式调用 update_issue_status。`,
         uiTimeoutMs,
         remoteDevice.id
       )
@@ -755,8 +640,9 @@ export async function createDesktopScenario({
       assert.equal(String(group.reviewerId), String(collaborationGroupAgentId(reviewer)))
       collectorAgentId = group.collectorId
       reviewerAgentId = group.reviewerId
+      const creationStartedAt = Date.now()
       rootIssue = await createIssue(control, request, project.id, uiTimeoutMs)
-      await assignGroup(control, group.id, uiTimeoutMs)
+      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
 
       if (verifyManagerPlanning) {
         await waitForPromise(
@@ -764,7 +650,11 @@ export async function createDesktopScenario({
           modelResponseTimeoutMs,
           '远程负责人没有开始规划任务'
         )
-        await verifyManagerPlanning(control, { groupRules: GROUP_RULES, leader: LEADER })
+        await verifyManagerPlanning(control, {
+          groupRules: GROUP_RULES,
+          leader: LEADER,
+          creationStartedAt,
+        })
         releaseManagerPlanning()
       }
 
@@ -798,10 +688,45 @@ export async function createDesktopScenario({
         REMOTE_DOCKER_DEVICE_ID,
         '协作小组根 execution 没有被远程 Executor claim'
       )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
+      await waitForIssueStatus(control, scoped, 'in_progress', modelResponseTimeoutMs)
       await waitForActivityText(control, FIRST_TASK, modelResponseTimeoutMs)
       await waitForActivityText(control, SECOND_TASK, modelResponseTimeoutMs)
-      await waitForActivityText(control, `${LEADER} 负责人 · 分配任务：`, modelResponseTimeoutMs)
+      await verifyMemberActivity?.(control, {
+        backendUrl,
+        authToken,
+        projectId: project.id,
+        issueId: rootIssue.id,
+        creationStartedAt,
+        phase: 'running',
+        timeoutMs: uiTimeoutMs,
+      })
+      const assignmentText = `${LEADER} 将「${FIRST_TASK}」分配给${COLLECTOR}`
+      await waitForActivityText(control, assignmentText, modelResponseTimeoutMs)
+      const assignmentEventId = await waitForTestIdByText(
+        control,
+        CONTENT,
+        'cloud-task-manager-event-',
+        assignmentText,
+        uiTimeoutMs
+      )
+      const assignmentEvent = `[data-testid="${assignmentEventId}"]`
+      const assignmentCard = `[data-testid^="cloud-task-activity-card-"]:has(> [data-activity-sequence] > ${assignmentEvent})`
+      await control.command('scrollIntoView', scoped(`${assignmentEvent} time`))
+      await control.command(
+        'waitFor',
+        scoped(
+          `${assignmentCard}:not(:has(> .task-detail-thread-actions > time)) > [data-activity-sequence] > ${assignmentEvent} time`
+        ),
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      const assignedIssue = await request(`/api/v1/loop-items/${rootIssue.id}`)
+      const assignment = assignedIssue.assignment_history.find(
+        entry => entry.to_type === 'agent' && entry.to_name === COLLECTOR
+      )
+      assert.equal(assignment?.by_agent_name, LEADER, '分派记录应显示发起分派的智能体')
       assert.equal(
         await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
         'in_progress',
@@ -820,7 +745,48 @@ export async function createDesktopScenario({
         modelResponseTimeoutMs,
         '第一个并发子任务没有完成'
       )
-      await waitForCompletedMemberTasks(control, 1, modelResponseTimeoutMs)
+      await waitForCompletedMemberTasks(
+        control,
+        scoped,
+        [FIRST_TASK, SECOND_TASK],
+        1,
+        modelResponseTimeoutMs
+      )
+      await waitForValue(
+        () => request(`/api/v1/loop-items/${rootIssue.id}/deliveries`),
+        result =>
+          result.items?.find(
+            item =>
+              item.status === 'delivered' &&
+              item.source_task_snapshot?.assignmentId === `${MARKER}-assignment-1`
+          ),
+        '成员的正式交付应绑定到同一 Issue 和分配',
+        modelResponseTimeoutMs
+      )
+      const comments = await waitForValue(
+        listComments,
+        rows =>
+          rows.find(row => row.body === INITIAL_MANAGER_OUTPUT) &&
+          rows.find(row => row.body === `${FIRST_TASK} 已完成：证据完整。`) &&
+          rows,
+        '项目评论应收到负责人和成员的最终输出',
+        modelResponseTimeoutMs
+      )
+      const memberStarts = comments.filter(
+        row => row.author === COLLECTOR && row.body === '开始处理'
+      )
+      assert.equal(memberStarts.length, 1, '成员一轮只发布一条开始评论')
+      const memberFinal = comments.find(row => row.body === `${FIRST_TASK} 已完成：证据完整。`)
+      assert.equal(memberFinal.reply_to_comment_id, memberStarts[0].id, '最终输出应引用开始评论')
+      assert.ok(!comments.some(row => row.body.includes(MEMBER_PROGRESS)), '例行过程不发布成评论')
+      await assertManagerComment(
+        cloudEnvironment,
+        project.id,
+        rootIssue.id,
+        comments,
+        INITIAL_MANAGER_OUTPUT,
+        LEADER
+      )
       assert.equal(
         await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
         'in_progress',
@@ -833,44 +799,55 @@ export async function createDesktopScenario({
       )
 
       releaseSecondChild()
-      await waitForPromise(
-        thirdChildStarted,
-        modelResponseTimeoutMs,
-        '第一轮并发子任务完成后，同一负责人没有继续分配第二轮任务'
-      )
-      await waitForActivityText(control, THIRD_TASK, modelResponseTimeoutMs)
-      await waitForCompletedMemberTasks(control, 2, modelResponseTimeoutMs)
-      assert.equal(
-        await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
-        'in_progress',
-        '第二轮执行完成前 Issue 状态被错误迁移'
-      )
-      assert.equal(parentStage, 'second-round-dispatched', '负责人没有进入第二轮 barrier')
-      await captureScreenshot(
+      await waitForCompletedMemberTasks(
         control,
-        'remote-group-coordinate-03-manager-second-round.png',
-        CONTENT
-      )
-
-      releaseThirdChild()
-      await waitForCompletedMemberTasks(control, 3, modelResponseTimeoutMs)
-      await waitForIssueStatus(control, 'in_review', modelResponseTimeoutMs)
-      await waitForActivityText(control, '待确认', modelResponseTimeoutMs)
-      await waitForActivityText(
-        control,
-        '负责人已核验两轮三个任务的执行证据，提交 Issue 待确认。',
+        scoped,
+        [FIRST_TASK, SECOND_TASK],
+        2,
         modelResponseTimeoutMs
       )
+      const decisionQuestion = await waitForValue(
+        listComments,
+        rows => rows.find(row => row.body === MANAGER_RESUME_QUESTION && row.reply_to_comment_id),
+        '负责人应在本轮开始评论下提问',
+        modelResponseTimeoutMs
+      )
+      const rootComment = (await listComments()).find(row => row.body === MANAGER_ROOT_COMMENT)
+      assert.equal(rootComment?.author, LEADER, '顶层评论应署名为负责人智能体')
+      assert.equal(rootComment.publication_source, 'ai')
+      assert.equal(rootComment.reply_to_comment_id, null)
+      await waitForActivityText(control, MANAGER_ROOT_COMMENT, uiTimeoutMs)
+      const decisionCard = `cloud-task-activity-card-${decisionQuestion.root_comment_id}`
+      await control.command('waitFor', scoped(`[data-testid="${decisionCard}"]`), {
+        text: MANAGER_RESUME_QUESTION,
+        timeoutMs: uiTimeoutMs,
+      })
+      await replyToActivity(control, decisionCard, MANAGER_DECISION)
+      await waitForIssueStatus(control, scoped, 'in_review', modelResponseTimeoutMs)
+      await waitForActivityText(control, '待确认', modelResponseTimeoutMs)
       await waitForCondition(
         () => parentStage,
         value => value === 'complete',
         modelResponseTimeoutMs,
-        '负责人未在成员完成后继续运行并完成显式决策'
+        '本轮结果到齐后负责人没有恢复并显式提交待确认'
       )
-      assert.equal(parentStage, 'complete', '负责人未在成员完成后继续运行并完成显式决策')
-      assert.equal(managerRuns, 3, 'Executor 没有为两次 barrier 各启动一次新的负责人运行')
-      assert.equal(childRequests, 3, '负责人没有按两轮启动三个子任务')
-      assert.equal(childCompletions, 3, '两轮三个子任务没有全部完成')
+      assert.equal(managerRuns, 2, '本轮 barrier 后应恰好启动一次新的负责人运行')
+      assert.equal(childRequests, 2, '应仅启动最初派发的两个成员任务')
+      assert.equal(childCompletions, 2, '两个成员任务都应完成')
+      await verifyMemberActivity?.(control, {
+        backendUrl,
+        authToken,
+        projectId: project.id,
+        issueId: rootIssue.id,
+        creationStartedAt,
+        phase: 'completed',
+        timeoutMs: uiTimeoutMs,
+      })
+      await captureScreenshot(
+        control,
+        'remote-group-coordinate-03-agent-owner-awaiting-review.png',
+        CONTENT
+      )
 
       const executionResponse = await waitForValue(
         () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
@@ -878,7 +855,12 @@ export async function createDesktopScenario({
           const related = response.items.filter(candidate =>
             issueExecution(candidate, rootIssue.id)
           )
-          return related.length === 1 && related.every(terminalExecution) ? related : null
+          const groupDispatches = related.filter(
+            candidate => candidate.executorType === 'collaboration_group_dispatch'
+          )
+          return groupDispatches.length === 1 && related.every(terminalExecution)
+            ? groupDispatches
+            : null
         },
         'The real remote Executor did not finish the single root group dispatch',
         modelResponseTimeoutMs
@@ -916,39 +898,54 @@ export async function createDesktopScenario({
 
       await captureScreenshot(
         control,
-        'remote-group-coordinate-04-manager-status-decision.png',
+        'remote-group-coordinate-04-round-awaiting-human-review.png',
         'body'
       )
 
-      const decisionCard = await waitForTestIdByText(
+      const managerConclusionCard = await waitForTestIdByText(
         control,
         CONTENT,
         'cloud-task-activity-card-',
         updateStatusArguments().comment,
         uiTimeoutMs
       )
-      const managerTaskId = `${initialManagerTaskId}-manager-after-${MARKER}-round-1-manager-after-${MARKER}-round-2`
+      const managerTaskId = initialManagerTaskId
       const bindingsBeforeReply = await request(`/api/v1/loop-items/${rootIssue.id}/tasks`)
       assert.ok(
         bindingsBeforeReply.some(binding => binding.task_id === managerTaskId),
-        '负责人最终动态没有绑定实际等待回复的会话'
+        '负责人评估动态没有复用首次分派的会话'
       )
-      await replyToActivity(control, decisionCard, MANAGER_REPLY)
-      await waitForActivityText(control, MANAGER_REPLY_RESULT, modelResponseTimeoutMs)
-      const continuation = await waitForValue(
-        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
-        response =>
-          response.items.find(
-            candidate =>
-              issueExecution(candidate, rootIssue.id) &&
-              candidate.id !== dispatch.id &&
-              candidate.runtimeTaskId === managerTaskId &&
-              terminalExecution(candidate)
-          ),
-        '回复没有通过真实队列完成原负责人会话的续聊',
+      await replyToManagerConclusion(
+        control,
+        managerConclusionCard,
+        MANAGER_REPLY,
         modelResponseTimeoutMs
       )
-      assert.equal(runtimeDeviceId(continuation), REMOTE_DOCKER_DEVICE_ID)
+      // Closed popup readers retain worker admission until cancellation completes.
+      const continuedTranscript = await waitForValue(
+        () =>
+          request(
+            '/api/runtime-work/transcript',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                deviceId: runtimeDeviceId(dispatch),
+                taskId: managerTaskId,
+              }),
+            },
+            true
+          ),
+        Boolean,
+        'The continued manager transcript did not regain read admission',
+        uiTimeoutMs
+      )
+      assert.equal(continuedTranscript.taskId, managerTaskId)
+      assert.ok(
+        JSON.stringify(continuedTranscript.turns).includes(updateStatusArguments().comment),
+        'The continued manager session must retain its original conversation'
+      )
+      assert.ok(JSON.stringify(continuedTranscript.turns).includes(MANAGER_REPLY))
+      assert.ok(JSON.stringify(continuedTranscript.turns).includes(MANAGER_REPLY_RESULT))
       assert.equal(managerReplyRequests, 1, '负责人回复被重复执行')
       const bindingsAfterReply = await request(`/api/v1/loop-items/${rootIssue.id}/tasks`)
       assert.deepEqual(
@@ -958,27 +955,66 @@ export async function createDesktopScenario({
       )
       await captureScreenshot(control, 'remote-group-coordinate-05-manager-reply.png', 'body')
 
-      const memberCard = await waitForTestIdByText(
+      const memberTitle = await waitForTestIdByText(
         control,
         CONTENT,
-        'cloud-task-activity-card-',
-        `${FIRST_TASK} 已完成：证据完整。`,
+        'cloud-task-activity-task-title-',
+        FIRST_TASK,
         uiTimeoutMs
       )
+      const memberMessageId = memberTitle.slice('cloud-task-activity-task-title-'.length)
+      const memberCard = `cloud-task-activity-card-${memberMessageId}`
       const memberTaskId = `${dispatch.runtimeTaskId}-member-${MARKER}-round-1-${MARKER}-assignment-1`
       const memberBinding = bindingsAfterReply.find(binding => binding.task_id === memberTaskId)
       assert.ok(memberBinding, '成员动态没有绑定实际成员会话')
-      const memberTranscript = await request('/api/runtime-work/transcript', {
-        method: 'POST',
-        body: JSON.stringify({
-          deviceId: memberBinding.device_id,
-          taskId: memberTaskId,
-          projectSession: { projectId: String(project.id), issueId: rootIssue.id },
-        }),
+      await verifyRecordedMemberTranscript({
+        request,
+        backendUrl,
+        projectId: project.id,
+        issueId: rootIssue.id,
+        memberBinding,
+        timeoutMs: uiTimeoutMs,
       })
-      assert.equal(memberTranscript.taskId, memberTaskId, '成员详情指向了其他会话')
-      await replyToActivity(control, memberCard, MEMBER_REPLY)
-      await waitForActivityText(control, MEMBER_REPLY_RESULT, modelResponseTimeoutMs)
+      const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)
+      await control.command('scrollIntoView', scoped(`[data-testid="${memberCard}"]`))
+      await control.command('clickWhenEnabled', memberLink, { timeoutMs: uiTimeoutMs })
+      const memberPanel = scoped('[data-testid="work-item-task-chat-panel"]')
+      await control.command('waitFor', `${memberPanel} [data-testid="message-assistant"]`, {
+        text: `${FIRST_TASK} 已完成：证据完整。`,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', scoped('[data-testid="ai-chat-modal-close"]'))
+      await control.command('waitFor', memberPanel, { visible: false, timeoutMs: uiTimeoutMs })
+      assert.equal(memberMessageId, memberStarts[0].id, '执行入口应位于开始处理评论')
+      const [recordedDispatch] = await cloudEnvironment.queryDatabase(
+        "SELECT JSON_UNQUOTE(JSON_EXTRACT(execution_payload, '$.origin_context.dispatch_id')) AS dispatch_id FROM loop_item_executions WHERE id = %s",
+        [dispatch.id]
+      )
+      const otherDiscussion = await request(
+        `/api/v1/cloud-projects/${project.id}/loop-items/${rootIssue.id}/activity-comments`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            body: '请在这条独立讨论里核对采样时间。',
+            collaboration: {
+              dispatch_id: recordedDispatch.dispatch_id,
+              device_id: runtimeDeviceId(dispatch),
+              task_id: memberTaskId,
+              message_id: `${MARKER}-independent-discussion`,
+            },
+          }),
+        }
+      )
+      await guidedReplies.verify({
+        control,
+        reply: (card, text) => replyToActivity(control, card, text),
+        firstCard: `cloud-task-activity-card-${memberStarts[0].id}`,
+        secondCard: `cloud-task-activity-card-${otherDiscussion.id}`,
+        executorLog: cloudEnvironment.remoteDockerExecutorRuntimeLogPath,
+        memberTaskId,
+        listComments,
+        timeoutMs: modelResponseTimeoutMs,
+      })
       const memberContinuation = await waitForValue(
         () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
         response =>
@@ -992,13 +1028,19 @@ export async function createDesktopScenario({
         modelResponseTimeoutMs
       )
       assert.equal(runtimeDeviceId(memberContinuation), REMOTE_DOCKER_DEVICE_ID)
-      assert.equal(memberReplyRequests, 1, '成员回复被重复执行')
-      assert.equal(childRequests, 3, '成员回复创建了新的协作分配任务')
+      assert.equal(childRequests, 2, '成员回复创建了新的协作分配任务')
+      assert.equal(managerRuns, 2, '显式续聊不应重新运行协作调度')
       const bindingsAfterMemberReply = await request(`/api/v1/loop-items/${rootIssue.id}/tasks`)
       assert.deepEqual(
         bindingsAfterMemberReply.map(binding => [binding.device_id, binding.task_id]).sort(),
         bindingsAfterReply.map(binding => [binding.device_id, binding.task_id]).sort(),
         '成员回复创建了替代会话'
+      )
+      await guidedReplies.verifyPublishedSummary(
+        control,
+        scoped('[data-testid="cloud-task-activity-list"]'),
+        listComments,
+        uiTimeoutMs
       )
       await captureScreenshot(control, 'remote-group-coordinate-06-member-reply.png', 'body')
     },
@@ -1007,7 +1049,6 @@ export async function createDesktopScenario({
       releaseManagerPlanning()
       releaseFirstChild()
       releaseSecondChild()
-      releaseThirdChild()
     },
 
     diagnostics() {
@@ -1018,7 +1059,7 @@ export async function createDesktopScenario({
         issue: ISSUE,
         managerRuns,
         managerReplyRequests,
-        memberReplyRequests,
+        memberReplyNativeTurns: guidedReplies.nativeTurns,
         parentStage,
         projectId: project?.id ?? null,
         remoteDeviceId: remoteDevice?.device_id ?? null,

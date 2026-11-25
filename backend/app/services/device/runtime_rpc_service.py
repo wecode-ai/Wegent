@@ -8,11 +8,13 @@ import asyncio
 import base64
 import copy
 import gzip
+import hashlib
 import json
 import logging
 import time
 from typing import Any, Optional
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from socketio.exceptions import BadNamespaceError, DisconnectedError
 from socketio.exceptions import TimeoutError as SocketTimeoutError
@@ -21,7 +23,9 @@ from app.core.socketio import get_sio
 from app.db.session import get_db_session
 from app.schemas.device import DeviceType
 from app.services.device.remote_control_policy import (
+    APP_REMOTE_TASK_METHODS,
     REMOTE_CONTROL_DISABLED_MESSAGE,
+    app_remote_task_access_enabled,
     remote_control_is_enabled,
 )
 from app.services.device.runtime_route import (
@@ -57,6 +61,7 @@ RUNTIME_MODEL_CONFIG_METHODS = frozenset(
     {
         "runtime.text.generate",
         "runtime.tasks.create",
+        "runtime.tasks.create_from_intent",
         "runtime.tasks.send",
         "runtime.tasks.rollback",
         "runtime.tasks.interrupt_and_send",
@@ -67,6 +72,9 @@ RUNTIME_MODEL_CONFIG_METHODS = frozenset(
 )
 RUNTIME_MODEL_CONFIG_KEYS = frozenset({"model_config", "modelConfig"})
 APP_DEVICE_TASK_MESSAGE_METHODS = frozenset({"runtime.tasks.send"})
+APP_DEVICE_TASK_READ_METHODS = frozenset(
+    {"runtime.tasks.transcript", "runtime.tasks.transcript.search"}
+)
 
 
 def _load_remote_runtime_proxy_url(user_id: int) -> str:
@@ -151,6 +159,9 @@ async def _enforce_remote_runtime_proxy(
         return payload
 
     proxy_url = await asyncio.to_thread(_load_remote_runtime_proxy_url, user_id)
+    if method == "runtime.tasks.create_from_intent":
+        # Target-side model compilation must apply this policy after resolving profiles.
+        next_payload["creationProxyPolicy"] = {"url": proxy_url or None}
     for model_config in model_configs:
         _set_runtime_proxy(model_config, proxy_url)
     logger.info(
@@ -204,6 +215,7 @@ class RuntimeRpcService:
         allow_app_device_task_messaging: bool = False,
         allow_app_device_task_reading: bool = False,
         allow_app_device_catalog_reading: bool = False,
+        allow_app_device_stand_in: bool = False,
     ) -> dict[str, Any]:
         """Call `runtime:rpc` on an online local executor and return its result."""
 
@@ -229,18 +241,31 @@ class RuntimeRpcService:
         app_task_reading_allowed = (
             allow_app_device_task_reading
             and route.device_type == DeviceType.APP
-            and method == "runtime.tasks.transcript"
+            and method in APP_DEVICE_TASK_READ_METHODS
         )
         app_catalog_reading_allowed = (
             allow_app_device_catalog_reading
             and route.device_type == DeviceType.APP
             and method == "runtime.runner.catalog"
         )
+        app_stand_in_allowed = (
+            allow_app_device_stand_in
+            and route.device_type == DeviceType.APP
+            and method == "runtime.stand_in.conversation"
+            and payload.get("userId") == user_id
+        )
+        personal_task_access_allowed = (
+            route.device_type == DeviceType.APP
+            and method in APP_REMOTE_TASK_METHODS
+            and app_remote_task_access_enabled(route.online_info)
+        )
         if (
             not remote_control_is_enabled(route.device_type)
             and not app_task_messaging_allowed
             and not app_task_reading_allowed
             and not app_catalog_reading_allowed
+            and not app_stand_in_allowed
+            and not personal_task_access_allowed
         ):
             raise RuntimeRpcError(
                 REMOTE_CONTROL_DISABLED_MESSAGE,
@@ -249,11 +274,14 @@ class RuntimeRpcService:
                 details={"deviceId": route.logical_device_id},
             )
 
-        if method == "runtime.tasks.create":
+        if method in {"runtime.tasks.create", "runtime.tasks.create_from_intent"}:
             try:
                 payload = negotiate_runtime_task_create_payload(
                     payload,
                     route.online_info.get("runtime_features"),
+                    require_intent_compilation=(
+                        method == "runtime.tasks.create_from_intent"
+                    ),
                 )
             except RuntimeTaskCreateProtocolError as exc:
                 raise RuntimeRpcError(
@@ -290,15 +318,67 @@ class RuntimeRpcService:
 
         sio = get_sio()
         request = {"method": method, "payload": payload}
+        if method in {
+            "runtime.tasks.create",
+            "runtime.tasks.send",
+            "runtime.tasks.rollback",
+            "runtime.tasks.interrupt_and_send",
+        }:
+            execution = payload.get("executionRequest", {})
+            if not isinstance(execution, dict):
+                raise RuntimeRpcError(
+                    "executionRequest must be an object", code="bad_request"
+                )
+            config = execution.get("model_config", {})
+            if not isinstance(config, dict):
+                raise RuntimeRpcError(
+                    "model_config must be an object", code="bad_request"
+                )
+            if config.get("wework_model_kind") == "model-interface":
+                payload = copy.deepcopy(payload)
+                task_id = payload.get("taskId") or payload.get("task_id")
+                if not task_id:
+                    address = payload.get("address", {})
+                    if not isinstance(address, dict):
+                        raise RuntimeRpcError(
+                            "address must be an object", code="bad_request"
+                        )
+                    task_id = address.get("taskId") or address.get("task_id")
+                if not task_id and method == "runtime.tasks.create":
+                    task_id = f"remote-task-{uuid4()}"
+                    payload["taskId"] = task_id
+                command_id = payload.get("commandId") or f"remote-command-{uuid4()}"
+                payload["commandId"] = command_id
+                request = {
+                    "method": method,
+                    "payload": payload,
+                    "modelBinding": {
+                        "kind": "submitted_interface",
+                        "actorUserId": user_id,
+                        "deviceId": route.runtime_device_id,
+                        "taskId": task_id,
+                        "commandId": command_id,
+                        "modelConfig": copy.deepcopy(config),
+                    },
+                }
+        if app_task_messaging_allowed or app_task_reading_allowed:
+            request["appTaskAccessScope"] = "project-session"
+        elif app_stand_in_allowed:
+            request["appTaskAccessScope"] = "stand-in-conversation"
+        request_id = uuid4().hex
+        request["request_id"] = request_id
+        socket_ref = hashlib.sha256(route.socket_id.encode()).hexdigest()[:12]
         started_at = time.perf_counter()
         logger.info(
             "[RuntimeRpcService] Sending runtime RPC: user_id=%s "
             "logical_device_id=%s runtime_device_id=%s method=%s "
-            "timeout_seconds=%s payload_keys=%s",
+            "request_id=%s socket_ref=%s timeout_seconds=%s payload_keys=%s",
             user_id,
             route.logical_device_id,
             route.runtime_device_id,
             method,
+            request_id,
+            socket_ref,
             normalized_timeout + SOCKET_ACK_GRACE_SECONDS,
             sorted(payload.keys()),
         )
@@ -315,11 +395,13 @@ class RuntimeRpcService:
             logger.warning(
                 "[RuntimeRpcService] Runtime RPC failed: user_id=%s "
                 "logical_device_id=%s runtime_device_id=%s method=%s "
-                "elapsed_ms=%s error_type=%s",
+                "request_id=%s socket_ref=%s elapsed_ms=%s error_type=%s",
                 user_id,
                 route.logical_device_id,
                 route.runtime_device_id,
                 method,
+                request_id,
+                socket_ref,
                 elapsed_ms,
                 exc.__class__.__name__,
             )
@@ -350,17 +432,23 @@ class RuntimeRpcService:
             result,
             method=method,
             logical_device_id=route.logical_device_id,
-            runtime_device_id=route.runtime_device_id,
+            runtime_device_id=(
+                route.app_device_id or route.runtime_device_id
+                if route.device_type == DeviceType.APP
+                else route.runtime_device_id
+            ),
         )
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
         logger.info(
             "[RuntimeRpcService] Runtime RPC completed: user_id=%s "
             "logical_device_id=%s runtime_device_id=%s method=%s "
-            "elapsed_ms=%s result_keys=%s",
+            "request_id=%s socket_ref=%s elapsed_ms=%s result_keys=%s",
             user_id,
             route.logical_device_id,
             route.runtime_device_id,
             method,
+            request_id,
+            socket_ref,
             elapsed_ms,
             sorted(result.keys()),
         )
@@ -382,7 +470,10 @@ class RuntimeRpcService:
             if projected.get(key) == runtime_device_id:
                 projected[key] = logical_device_id
 
-        if not method.startswith("runtime.worktrees."):
+        if not (
+            method.startswith("runtime.worktrees.")
+            or method == "runtime.archived_conversations.list"
+        ):
             return projected
 
         return cls._project_nested_device_ids(

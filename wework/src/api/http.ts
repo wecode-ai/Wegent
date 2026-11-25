@@ -86,15 +86,19 @@ export interface HttpClientOptions {
   baseUrl: string
   getToken?: () => string | null
   redirectOnUnauthorized?: boolean
+  signal?: AbortSignal
 }
 
 export interface HttpRequestOptions {
   redirectOnUnauthorized?: boolean
+  expectedErrorStatuses?: readonly number[]
   signal?: AbortSignal
   headers?: HeadersInit
+  cache?: RequestCache
 }
 
 export interface HttpClient {
+  getCacheScope?(): unknown
   get<T>(endpoint: string, options?: HttpRequestOptions): Promise<T>
   getBlob(endpoint: string): Promise<Blob>
   post<T>(endpoint: string, data?: unknown, options?: HttpRequestOptions): Promise<T>
@@ -152,14 +156,19 @@ async function parseError(response: Response): Promise<ApiError> {
 
 export function createHttpClient(options: HttpClientOptions): HttpClient {
   const getToken = options.getToken ?? defaultGetToken
-  const inFlightGetRequests = new Map<string, Promise<unknown>>()
+  let cacheToken: string | null | undefined
+  let cacheScope = 0
 
   async function fetchWithDiagnostics(
     endpoint: string,
     init: RequestInit,
     fetchOptions: HttpFetchOptions
   ): Promise<HttpResponseDiagnostics> {
-    const { token, signal } = fetchOptions
+    const { token } = fetchOptions
+    const signal =
+      fetchOptions.signal && options.signal && fetchOptions.signal !== options.signal
+        ? AbortSignal.any([options.signal, fetchOptions.signal])
+        : (fetchOptions.signal ?? options.signal)
     const isFormData = init.body instanceof FormData
     const method = init.method ?? 'GET'
     const startedAt = nowMs()
@@ -201,8 +210,9 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
       })
     } catch (error) {
       window.clearTimeout(slowTimer)
-      console.warn(
-        `[Wework] HTTP ${method} ${endpoint} failed.`,
+      const report = signal?.aborted ? console.debug : console.warn
+      report(
+        `[Wework] HTTP ${method} ${endpoint} ${signal?.aborted ? 'cancelled' : 'failed'}.`,
         requestLogFields(logContext, {
           phase: 'transport',
           error: errorDetails(error),
@@ -238,10 +248,12 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 
   async function parseAndLogHttpError(
     response: Response,
-    diagnostics: HttpResponseDiagnostics
+    diagnostics: HttpResponseDiagnostics,
+    expected = false
   ): Promise<ApiError> {
     const error = await parseError(response)
-    console.warn(
+    const report = expected ? console.debug : console.warn
+    report(
       `[Wework] HTTP ${diagnostics.logContext.method} ${diagnostics.logContext.endpoint} returned ${response.status}.`,
       requestLogFields(diagnostics.logContext, {
         phase: 'http_error',
@@ -259,14 +271,25 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
     requestOptions: HttpRequestOptions = {},
     selectionAttempted = false
   ): Promise<T> {
-    const diagnostics = await fetchWithDiagnostics(endpoint, init, {
-      token: getToken(),
-      signal: requestOptions.signal,
-    })
+    const diagnostics = await fetchWithDiagnostics(
+      endpoint,
+      {
+        ...init,
+        ...(requestOptions.cache ? { cache: requestOptions.cache } : {}),
+      },
+      {
+        token: getToken(),
+        signal: requestOptions.signal,
+      }
+    )
     const { response } = diagnostics
 
     if (!response.ok) {
-      const error = await parseAndLogHttpError(response, diagnostics)
+      const error = await parseAndLogHttpError(
+        response,
+        diagnostics,
+        requestOptions.expectedErrorStatuses?.includes(response.status)
+      )
       const redirectOnUnauthorized =
         requestOptions.redirectOnUnauthorized ?? options.redirectOnUnauthorized ?? true
       if (response.status === 401 && redirectOnUnauthorized) {
@@ -280,7 +303,9 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
         typeof init.body === 'string' &&
         ['POST', 'PATCH'].includes(init.method ?? '')
       ) {
-        const selection = await requestRunnerSelection(selectionRequest)
+        const selection = await requestRunnerSelection(selectionRequest).catch(cause => {
+          throw selectionRequest.recovery_from_environment_id ? error : cause
+        })
         const body = JSON.parse(init.body) as Record<string, unknown>
         delete body.runnerSelection
         delete body.runner_selection
@@ -302,29 +327,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
   }
 
   function get<T>(endpoint: string, requestOptions: HttpRequestOptions = {}): Promise<T> {
-    const token = getToken()
-    const redirectKey = requestOptions.redirectOnUnauthorized === false ? 'no-redirect' : 'redirect'
-    const cacheKey = `${redirectKey}:${token ?? ''}:${endpoint}`
-    if (!requestOptions.signal) {
-      const currentRequest = inFlightGetRequests.get(cacheKey)
-      if (currentRequest) {
-        return currentRequest as Promise<T>
-      }
-    }
-
-    const nextRequest = request<T>(
-      endpoint,
-      { method: 'GET', headers: requestOptions.headers },
-      requestOptions
-    ).finally(() => {
-      if (!requestOptions.signal) {
-        inFlightGetRequests.delete(cacheKey)
-      }
-    })
-    if (!requestOptions.signal) {
-      inFlightGetRequests.set(cacheKey, nextRequest)
-    }
-    return nextRequest
+    return request<T>(endpoint, { method: 'GET', headers: requestOptions.headers }, requestOptions)
   }
 
   async function getBlob(endpoint: string): Promise<Blob> {
@@ -349,6 +352,14 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
   }
 
   return {
+    getCacheScope() {
+      const token = getToken()
+      if (cacheToken !== token) {
+        cacheToken = token
+        cacheScope++
+      }
+      return cacheScope
+    },
     get,
     getBlob,
     post: (endpoint, data, requestOptions = {}) =>

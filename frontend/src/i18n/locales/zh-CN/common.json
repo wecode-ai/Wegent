@@ -1,4 +1,13 @@
 {
+  "workbench": {
+    "git_access_credentials_required": "仓库 {{domain}} 需要目标设备上的 Git 凭据。请在设置 → 集成 → Git 账户中配置对应域后重新准备。",
+    "git_access_ssh_authentication_failed": "{{domain}} 的 SSH 认证被拒绝，请配置目标设备的 SSH 密钥后重试；云端 Git 令牌不能替代 SSH 密钥。",
+    "git_access_authentication_failed": "{{domain}} 的 Git 认证被拒绝。请检查设置 → 集成 → Git 账户中的令牌或目标设备的 SSH 密钥后重试。",
+    "git_access_repository_inaccessible": "请检查仓库地址和账户的仓库访问权限；不一定是登录问题。",
+    "git_access_network_error": "请检查目标设备网络、代理、TLS 证书和 SSH 主机信任。",
+    "git_access_git_unavailable": "目标设备无法启动 Git，请安装或修复 Git 后重试。",
+    "git_access_invalid_url": "请使用不含凭据或查询参数的合法仓库地址。"
+  },
   "extension": {
     "name": "Wegent AI 助手",
     "description": "浏览器中的完整 AI 团队。"
@@ -669,18 +678,55 @@
     "no_tokens": "没有配置 Git 令牌",
     "new_token": "新建令牌",
     "drag_to_reorder": "拖拽排序",
-    "reorder_failed": "Git 令牌排序失败"
+    "reorder_failed": "Git 令牌排序失败",
+    "connector_apps": {
+      "title": "应用连接",
+      "description": "管理员接入的外部应用，授权后即可在任务中使用。",
+      "empty": "暂无可用的应用",
+      "search_placeholder": "搜索应用名称、标识或描述",
+      "search_empty": "没有匹配的应用",
+      "load_failed": "加载应用失败",
+      "authorize": "OAuth 授权",
+      "authorized": "应用授权成功",
+      "disconnect": "断开连接",
+      "disconnected": "已断开连接",
+      "disconnect_failed": "断开连接失败",
+      "confirm_disconnect_title": "断开应用连接",
+      "confirm_disconnect": "断开“{{name}}”后需要重新授权才能继续使用，确定断开吗？",
+      "retry": "重试",
+      "retry_succeeded": "连接已恢复",
+      "retry_failed": "重试失败，上游仍不可用",
+      "upstream_error": "上游异常：{{message}}",
+      "missing_slug_title": "缺少应用标识",
+      "missing_slug_description": "授权链接中没有包含应用信息。",
+      "dialog_title": "授权应用 {{name}}",
+      "dialog_description": "完成授权后，就可以在对话中使用这个应用提供的能力。",
+      "unavailable": "这个应用当前不可用，可能已被管理员停用或移除了访问权限。",
+      "account": "授权账号：{{name}}",
+      "popup_blocked": "浏览器拦截了授权窗口，请允许弹出窗口后重试",
+      "authorization_failed": "应用授权失败",
+      "authorization_declined": "已取消授权",
+      "authorization_timeout": "授权超时，请重试",
+      "status": {
+        "disconnected": "未授权",
+        "pending": "授权中",
+        "connected": "已授权",
+        "expired": "已过期",
+        "error": "异常"
+      }
+    }
   },
   "dingtalk": {
     "loading": "加载钉钉配置中...",
     "url_label": "MCP URL",
     "url_placeholder": "请粘贴 StreamableHttp URL",
-    "url_hint": "请打开钉钉 MCP 页面，点击“获取MCP Server配置”按钮，然后复制页面中的“StreamableHttp URL”并粘贴到这里，不需要粘贴整段 JSON 配置。该 URL 会按用户级敏感凭据加密存储。",
+    "url_hint": "请打开对应服务的钉钉 MCP 页面，点击“查看 MCP Server 配置”，切换到“API Key”页签并复制“StreamableHttp URL”粘贴到这里，不需要粘贴整段 JSON 配置。该 URL 会按用户级敏感凭据加密存储。",
     "auth_mode_label": "认证方式",
-    "auth_mode_url": "个人 StreamableHttp URL",
+    "auth_mode_url": "API Key / StreamableHttp URL",
     "auth_mode_oauth": "OAuth 2.0 授权",
     "oauth_url_label": "MCP OAuth 地址",
-    "oauth_url_hint": "请粘贴钉钉 MCP 页面提供的 OAuth 地址。Wegent 会代为完成授权并自动刷新，不再受个人 URL 有效期限制。",
+    "oauth_url_placeholder": "请粘贴 OAuth 2.0 授权地址",
+    "oauth_url_hint": "请粘贴钉钉 MCP 页面 OAuth 2.0 页签中的“MCP OAuth 地址”。Wegent 会代为完成授权并自动刷新，不再受个人 URL 有效期限制。",
     "oauth_connect": "连接并授权",
     "oauth_connecting": "等待授权…",
     "oauth_connected": "已连接",
@@ -689,20 +735,25 @@
     "oauth_disconnect_success": "已断开钉钉 MCP 授权",
     "oauth_disconnect_failed": "断开钉钉 MCP 授权失败",
     "oauth_failed": "钉钉 MCP 授权失败",
+    "oauth_restore_failed": "授权失败，恢复原配置也失败，请检查钉钉 MCP 配置",
     "open_link": "获取钉钉 URL",
     "save": "保存",
     "saving": "保存中",
     "load_failed": "加载钉钉配置失败",
     "modal": {
       "title": "配置钉钉 MCP",
-      "description": "当前会话还没有可用的 {{service}} MCP。请先获取 StreamableHttp URL 并保存。",
+      "description": "当前会话还没有可用的 {{service}} MCP。推荐通过 OAuth 2.0 完成授权。",
       "steps_intro": "请按以下步骤完成配置：",
-      "step_open_home": "打开钉钉 MCP 页面",
-      "step_choose_service": "选择“{{service}}”相关的 MCP 服务",
-      "step_get_config": "点击“获取MCP Server配置”",
-      "step_confirm": "如有弹窗，确认开通",
-      "step_copy_url": "复制其中的 StreamableHttp URL",
-      "open_home": "打开钉钉 MCP 页面",
+      "step_open_home": "打开“{{service}}” MCP 页面",
+      "step_get_config": "点击“查看 MCP Server 配置”（如未开通，先按页面提示开通）",
+      "step_copy_url": "切换到“API Key”页签，复制“StreamableHttp URL”",
+      "step_copy_oauth_url": "在“OAuth 2.0”页签中复制“MCP OAuth 地址”",
+      "step_paste_url": "将地址粘贴到下方“MCP URL”",
+      "step_paste_oauth_url": "将地址粘贴到下方“MCP OAuth 地址”",
+      "step_connect_oauth": "点击“连接并授权”，完成钉钉授权",
+      "step_save_url": "点击“保存并启用”",
+      "step_save_oauth": "授权成功后，点击“保存并启用”",
+      "open_home": "打开“{{service}}” MCP 页面",
       "save": "保存并启用",
       "save_success": "钉钉 MCP 已保存并启用"
     },
@@ -758,6 +809,8 @@
       "loading_description": "如果尚未登录，将自动跳转到 Wegent 登录页。",
       "approved_title": "已授权 Wework",
       "approved_description": "可以回到 Wework，本地客户端会自动完成云端连接。",
+      "close_countdown": "此页面将在 {{count}} 秒后自动关闭。",
+      "close_manually": "如果页面未自动关闭，请手动关闭并返回 Wework。",
       "declined_title": "已取消授权",
       "declined_description": "Wework 不会连接此云端账号。",
       "title": "授权 Wework 连接 Wegent",
@@ -838,6 +891,7 @@
     "rename_empty_error": "任务名称不能为空",
     "rename_save_error": "保存失败，请重试",
     "searching": "搜索中...",
+    "search_failed": "搜索失败，点击重试",
     "refreshing": "同步中...",
     "press_enter_to_search": "按 Enter 键搜索",
     "search_hint": "输入关键词搜索对话",
@@ -1079,9 +1133,11 @@
   },
   "appPreview": {
     "button": "预览",
-    "title": "应用预览"
+    "title": "应用预览",
+    "unavailable": "应用预览地址不可用。"
   },
   "userSearch": {
+    "searchFailed": "搜索失败，请重试。",
     "placeholder": "搜索用户名或邮箱...",
     "selectedUsers": "已选择 {{count}} 个用户",
     "noResults": "未找到用户"
@@ -1304,6 +1360,7 @@
     "batch_updating": "正在批量更新..."
   },
   "models": {
+    "group_icons_load_failed": "无法加载分组图标",
     "label": "模型",
     "title": "模型管理",
     "description": "管理您的 AI 模型配置",
@@ -1392,6 +1449,8 @@
     "model_category_type_rerank": "重排序 (Rerank)",
     "model_category_type_video": "视频生成",
     "model_category_type_image": "图片生成",
+    "model_category_type_decision": "决策模型",
+    "decision_manual_model_id": "请填写决策服务提供的模型 ID",
     "image_config_title": "图片生成配置",
     "image_size": "图像尺寸",
     "image_size_hint": "生成图像的分辨率",
@@ -1735,6 +1794,7 @@
   "attachment": {
     "errors": {
       "unsupported_type": "文件格式不支持",
+      "empty_file": "文件内容为空，请选择非空文件或重新复制图片后上传。",
       "unsupported_type_hint": "请上传以下格式的文件：{{types}}",
       "unrecognized_type": "文件类型无法识别",
       "unrecognized_type_hint": "请上传文档、图片或文本类文件",

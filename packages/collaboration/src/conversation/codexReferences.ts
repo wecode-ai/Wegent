@@ -1,3 +1,4 @@
+import { normalizeWorkspaceSeparators } from "@wegent/chat-core/workspace-file-contract";
 import type {
   CodexReference,
   TurnFileChangesSummary,
@@ -7,6 +8,10 @@ import {
   extractMarkdownLinks,
   splitMarkdownFileLineSuffix,
 } from "../markdown/assistantMarkdownLinks";
+import {
+  extractAssistantFileCitations,
+  type AssistantFileCitation,
+} from "../markdown/assistantAnnotations";
 const CODEX_REFERENCE_DOCUMENT_EXTENSIONS = new Set([
   "doc",
   "docx",
@@ -26,24 +31,36 @@ export function getAssistantReferences(
   references: CodexReference[] | null | undefined,
   content: string,
   fileChanges?: TurnFileChangesSummary | null,
+  citations: readonly AssistantFileCitation[] = extractAssistantFileCitations(
+    content,
+  ),
 ): CodexReference[] {
   const explicitReferences =
     references?.filter(
       (reference) => reference.path && reference.path.trim(),
     ) ?? [];
-  return filterCodexDocumentReferences(
+  const result = filterCodexDocumentReferences(
     uniqueCodexReferences([
       ...explicitReferences,
       ...extractFileChangeReferences(fileChanges),
       ...extractAssistantFileReferences(content),
     ]),
   );
-}
-
-export function getDisplayCodexReferences(
-  references: CodexReference[],
-): CodexReference[] {
-  return filterCodexDocumentReferences(uniqueCodexReferences(references));
+  for (const citation of citations) {
+    if (citation.purpose !== "output") continue;
+    const reference = {
+      path: citation.path,
+      title: basename(citation.path),
+      lineStart: citation.lineStart,
+      lineEnd: citation.lineEnd,
+    };
+    const index = result.findIndex((item) =>
+      referencePathsMatch(item.path, citation.path),
+    );
+    if (index < 0) result.push(reference);
+    else result[index] = mergeCodexReferences(result[index], reference);
+  }
+  return result;
 }
 
 function extractAssistantFileReferences(content: string): CodexReference[] {
@@ -62,7 +79,7 @@ function extractAssistantFileReferences(content: string): CodexReference[] {
       lineEnd: target.lineEnd,
     });
   }
-  return uniqueCodexReferences(references);
+  return references;
 }
 
 function extractFileChangeReferences(
@@ -136,8 +153,8 @@ function isMoreSpecificReferencePath(
   candidatePath: string,
   currentPath: string,
 ): boolean {
-  const candidate = normalizeReferencePath(candidatePath);
-  const current = normalizeReferencePath(currentPath);
+  const candidate = normalizeReferencePath(candidatePath, currentPath);
+  const current = normalizeReferencePath(currentPath, candidatePath);
   const candidateAbsolute = isAbsoluteReferencePath(candidate);
   const currentAbsolute = isAbsoluteReferencePath(current);
   if (candidateAbsolute !== currentAbsolute) return candidateAbsolute;
@@ -145,12 +162,12 @@ function isMoreSpecificReferencePath(
 }
 
 function isAbsoluteReferencePath(path: string): boolean {
-  return path.startsWith("/") || /^[a-zA-Z]:\//.test(path);
+  return path.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(path);
 }
 
 function referencePathsMatch(left: string, right: string): boolean {
-  const normalizedLeft = normalizeReferencePath(left);
-  const normalizedRight = normalizeReferencePath(right);
+  const normalizedLeft = normalizeReferencePath(left, right);
+  const normalizedRight = normalizeReferencePath(right, left);
   return (
     normalizedLeft === normalizedRight ||
     normalizedLeft.endsWith(`/${normalizedRight}`) ||
@@ -158,8 +175,12 @@ function referencePathsMatch(left: string, right: string): boolean {
   );
 }
 
-function normalizeReferencePath(path: string): string {
-  const normalized = path.trim().replace(/\\/g, "/").replace(/\/+/g, "/");
+function normalizeReferencePath(path: string, relatedPath: string): string {
+  const style = isAbsoluteReferencePath(path) ? path : relatedPath;
+  const normalized = normalizeWorkspaceSeparators(path.trim(), style).replace(
+    /\/+/g,
+    "/",
+  );
   const drive = normalized.match(/^[a-zA-Z]:\//)?.[0];
   const absolute = normalized.startsWith("/") || Boolean(drive);
   const segments: string[] = [];
@@ -206,5 +227,7 @@ export function fileExtension(path: string): string {
 }
 
 export function basename(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() || path;
+  return (
+    normalizeWorkspaceSeparators(path).split("/").filter(Boolean).pop() || path
+  );
 }

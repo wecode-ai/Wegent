@@ -7,6 +7,7 @@
 import React, { memo, useState } from 'react'
 import type {
   TaskDetail,
+  Task,
   Team,
   GitRepoInfo,
   GitBranch,
@@ -35,11 +36,12 @@ import MixedContentView from './thinking/MixedContentView'
 import ThinkingDisplay from './thinking/ThinkingDisplay'
 import FinalPromptMessage from './FinalPromptMessage'
 import { parseMarkdownFinalPrompt } from './finalPromptParser'
+import { connectorAuthSlug, stripConnectorAuthMarkers } from '@/lib/connectorAuthMarkers'
 import ClarificationAnswerSummary from '../clarification/ClarificationAnswerSummary'
 import ContextBadgeList from './ContextBadgeList'
 import StreamingWaitIndicator from './StreamingWaitIndicator'
 import BubbleTools, { CopyButton, EditButton } from './BubbleTools'
-import InlineMessageEdit from './InlineMessageEdit'
+import InlineMessageEdit, { type InlineConversationRef } from './InlineMessageEdit'
 import { SourceReferences } from '../chat/SourceReferences'
 import { GeminiAnnotations } from '../chat/GeminiAnnotations'
 import CollapsibleMessage from './CollapsibleMessage'
@@ -69,6 +71,7 @@ export interface Message {
   thinking?: ThinkingStep[] | null
   /** Full result data from backend (for code executor with workbench, or chat with shell_type) */
   result?: {
+    error_info?: import('@wegent/chat-core').ChatErrorInfo
     value?: string
     thinking?: unknown[]
     workbench?: Record<string, unknown>
@@ -199,7 +202,13 @@ export interface MessageBubbleProps {
   /** Callback when user clicks the edit button */
   onEdit?: (msg: Message) => void
   /** Callback when user saves edited message */
-  onEditSave?: (content: string) => Promise<void>
+  onEditSave?: (content: string, refs?: InlineConversationRef[]) => Promise<void>
+  /** Previous tasks available from the @ menu for context handoff while editing. */
+  mentionTasks?: Task[]
+  /** Current task ID, excluded from the @ menu. */
+  currentTaskId?: number | null
+  /** Whether editing supports @ references to previous tasks. */
+  enableTaskMentions?: boolean
   /** Callback when user cancels editing */
   onEditCancel?: () => void
   /** Whether this is the last AI message */
@@ -355,11 +364,13 @@ function canSaveToKnowledge(
  * The full content is stored across all TextBlock entries in msg.result.blocks.
  */
 function getCopyableContentFromBlocks(blocks: MessageBlock[]): string {
-  return blocks
-    .filter(isTextBlock)
-    .map(b => b.content)
-    .join('\n\n')
-    .trim()
+  return stripConnectorAuthMarkers(
+    blocks
+      .filter(isTextBlock)
+      .map(b => b.content)
+      .join('\n\n')
+      .trim()
+  )
 }
 
 function getSaveableMarkdown(
@@ -419,6 +430,9 @@ const MessageBubble = memo(
     onEdit,
     onEditSave,
     onEditCancel,
+    mentionTasks,
+    currentTaskId,
+    enableTaskMentions,
     isLastAiMessage,
     onRegenerate,
     isRegenerating,
@@ -451,6 +465,8 @@ const MessageBubble = memo(
 
     // Determine if this is a user-type message (for styling purposes)
     const isUserTypeMessage = msg.type === 'user'
+    const isCancelled = !isUserTypeMessage && msg.subtaskStatus === 'CANCELLED'
+    const isWaitingForContent = !isCancelled && (isWaiting || msg.isWaiting)
 
     // Determine if this message should be right-aligned (current user's message)
     // For group chat: only current user's messages are right-aligned
@@ -513,8 +529,7 @@ const MessageBubble = memo(
       msg.subtaskStatus === 'RUNNING' ||
       msg.subtaskStatus === 'PENDING' ||
       msg.subtaskStatus === 'PROCESSING' ||
-      isWaiting ||
-      msg.isWaiting
+      isWaitingForContent
 
     const inlineThinkingBlocks = React.useMemo(
       () =>
@@ -561,15 +576,16 @@ const MessageBubble = memo(
     const explicitReasoningContent =
       msg.reasoningContent || msg.result?.reasoning_content || inlineThinkingContent
     const waitingReasoningContent =
-      !explicitReasoningContent && !isUserTypeMessage && (isWaiting || msg.isWaiting)
+      !explicitReasoningContent && !isUserTypeMessage && isWaitingForContent
         ? waitingMessage || t('tasks:streaming_wait.thinking') || '正在思考'
         : ''
     const displayReasoningContent = explicitReasoningContent || waitingReasoningContent
     const isUsingReasoningWaitDisplay = Boolean(waitingReasoningContent)
     const isDisplayReasoningStreaming =
-      Boolean(msg.isReasoningStreaming) ||
-      inlineThinkingBlocks.some(block => block.status === 'streaming') ||
-      isUsingReasoningWaitDisplay
+      !isCancelled &&
+      (Boolean(msg.isReasoningStreaming) ||
+        inlineThinkingBlocks.some(block => block.status === 'streaming') ||
+        isUsingReasoningWaitDisplay)
 
     const renderProgressBar = (status: string, progress: number) => {
       const normalizedStatus = (status ?? '').toUpperCase()
@@ -678,14 +694,18 @@ const MessageBubble = memo(
     }
 
     const renderMarkdownResult = (rawResult: string, promptPart?: string) => {
-      const trimmed = (rawResult ?? '').trim()
-      const fencedMatch = trimmed.match(/^```(?:\s*(?:markdown|md))?\s*\n([\s\S]*?)\n```$/)
-      const rawMarkdownResult = fencedMatch ? fencedMatch[1] : trimmed
+      const rawMarkdownResult = (rawResult ?? '').trim()
 
       // Process [cite: X, Y, Z] patterns to clickable markdown links
       // Only process when annotations are available from Gemini Deep Research
       const annotations = msg.result?.annotations
-      const normalizedResult = getSaveableMarkdown(rawMarkdownResult, annotations)
+      const connectorSlug = connectorAuthSlug(rawMarkdownResult)
+      let visibleResult = stripConnectorAuthMarkers(rawMarkdownResult)
+      if (connectorSlug && !visibleResult.includes('wegent://modal/connector-oauth')) {
+        const authorizeLabel = t('chat:actions.authorize_connector')
+        visibleResult = `${visibleResult}\n\n[${authorizeLabel}](wegent://modal/connector-oauth?slug=${encodeURIComponent(connectorSlug)})`
+      }
+      const normalizedResult = getSaveableMarkdown(visibleResult, annotations)
       const saveableMarkdown = `${promptPart ? promptPart + '\n\n' : ''}${normalizedResult}`
 
       const progressMatch = normalizedResult.match(/^__PROGRESS_BAR__:(.*?):(\d+)$/)
@@ -1130,6 +1150,15 @@ const MessageBubble = memo(
                   {headerIcon}
                   <span className="font-semibold">{headerLabel}</span>
                   {timestampLabel && <span>{timestampLabel}</span>}
+                  {isCancelled && (
+                    <span
+                      role="status"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-fill-tert px-2 py-0.5 text-text-secondary"
+                    >
+                      <Ban className="h-3 w-3" aria-hidden="true" />
+                      {t('chat:messages.status_cancelled')}
+                    </span>
+                  )}
                   {msg.isRecovered && (
                     <span className="text-primary text-xs">
                       ({t('messages.recovered') || '已恢复'})
@@ -1200,7 +1229,7 @@ const MessageBubble = memo(
                 displayGeneratedMedia={!isUserTypeMessage}
               />
               {/* Show waiting indicator when streaming but no content yet */}
-              {isWaiting || msg.isWaiting ? (
+              {isWaitingForContent ? (
                 isUsingReasoningWaitDisplay ? null : (
                   <StreamingWaitIndicator isWaiting={true} message={waitingMessage} />
                 )
@@ -1210,6 +1239,20 @@ const MessageBubble = memo(
                   initialContent={msg.content}
                   onSave={onEditSave}
                   onCancel={onEditCancel}
+                  mentionTasks={mentionTasks}
+                  currentTaskId={currentTaskId}
+                  enableTaskMentions={enableTaskMentions}
+                  initialConversationRefs={msg.contexts?.flatMap(ctx =>
+                    ctx.context_type === 'conversation' && ctx.task_id
+                      ? [
+                          {
+                            task_id: ctx.task_id,
+                            name: ctx.name,
+                            task_updated_at: ctx.task_updated_at ?? undefined,
+                          },
+                        ]
+                      : []
+                  )}
                 />
               ) : (
                 <>
@@ -1334,6 +1377,7 @@ const MessageBubble = memo(
                   <ErrorCard
                     error={msg.error}
                     errorType={msg.errorType}
+                    errorInfo={msg.result?.error_info}
                     subtaskId={msg.subtaskId}
                     taskId={selectedTaskDetail?.id}
                     timestamp={msg.timestamp || Date.now()}
@@ -1429,6 +1473,8 @@ const MessageBubble = memo(
       prevProps.msg.status === nextProps.msg.status &&
       prevProps.msg.error === nextProps.msg.error &&
       prevProps.msg.errorType === nextProps.msg.errorType &&
+      prevProps.msg.result?.error_info?.retry_policy ===
+        nextProps.msg.result?.error_info?.retry_policy &&
       prevProps.isPendingConfirmation === nextProps.isPendingConfirmation &&
       prevProps.isEditing === nextProps.isEditing &&
       prevProps.isLastAiMessage === nextProps.isLastAiMessage &&

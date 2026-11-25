@@ -47,6 +47,11 @@ from app.services.loop_items.provider_router import loop_item_provider_router
 from app.services.loop_items.service import loop_item_service
 from app.services.project_chat.service import project_chat_service
 from tests.utils.agent_resources import create_runnable_wegent_team
+from tests.utils.collaboration import (
+    authorize_project,
+    authorize_project_agent,
+    authorize_resource,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +74,7 @@ def _make_gitlab_project(db: Session, user: User) -> CloudProject:
             "provider_config": {"repository": "group/project"},
         },
     )
+    authorize_project(db, project)
     db.add(project)
     db.commit()
     db.refresh(project)
@@ -112,7 +118,18 @@ def _make_bot(
             "visibility": "public",
         },
     )
+    authorize_project_agent(db, bot)
     db.add(bot)
+    db.flush()
+    authorize_resource(
+        db,
+        project,
+        db.query(Kind)
+        .filter_by(kind="Device", name=device_id, namespace="default", user_id=user.id)
+        .one(),
+    )
+    if wegent_team_id:
+        authorize_resource(db, project, db.get(Kind, wegent_team_id))
     db.commit()
     db.refresh(bot)
     return bot
@@ -151,6 +168,8 @@ def _mock_issue(monkeypatch: pytest.MonkeyPatch) -> None:
             issue["title"] = payload["title"]
         if payload.get("state_event") == "close":
             issue["state"] = "closed"
+        if "state" in payload:
+            issue["state"] = payload["state"]
         issue["updated_at"] = "2026-08-07T00:01:00Z"
         state["issue"] = issue
         return dict(issue)
@@ -546,8 +565,14 @@ def test_external_parent_remains_stored_in_description(
     assert created["description"] == "Child details"
 
 
-def test_completed_external_issue_stays_open_and_archive_closes_it(
-    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "issue_status", ["inbox", "in_progress", "in_review", "completed"]
+)
+def test_editable_external_issue_stays_open_and_archive_closes_it(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    issue_status: str,
 ) -> None:
     project = _make_gitlab_project(test_db, test_user)
     issue = _issue()
@@ -573,14 +598,32 @@ def test_completed_external_issue_stays_open_and_archive_closes_it(
         test_db,
         _item_id(project),
         test_user.id,
-        LoopItemUpdate(version=1, status="completed"),
+        LoopItemUpdate(version=1, status=issue_status),
     )
     external_loop_item_provider.archive(test_db, _item_id(project), test_user.id)
 
-    assert updated["status"] == "completed"
+    assert updated["status"] == issue_status
     assert writes[0]["state"] == "opened"
-    assert "wegent:status:completed" in writes[0]["labels"]
+    assert f"wegent:status:{issue_status}" in writes[0]["labels"]
     assert writes[1] == {"state": "closed"}
+    monkeypatch.setattr(
+        external_loop_item_provider,
+        "_list_issues_state",
+        lambda _project, requested_state: (
+            [issue] if issue["state"] == requested_state else []
+        ),
+    )
+    archived, next_cursor = external_loop_item_provider.list_archived(
+        test_db, project.id, test_user.id, offset=0, limit=50
+    )
+    assert next_cursor is None
+    assert [item["id"] for item in archived] == [_item_id(project)]
+    assert archived[0]["status"] == issue_status
+    restored = external_loop_item_provider.restore(
+        test_db, _item_id(project), test_user.id
+    )
+    assert restored[0]["status"] == issue_status
+    assert issue["state"] == "opened"
 
 
 def test_external_restore_compensates_reopened_issues_on_failure(
@@ -763,7 +806,7 @@ def test_create_gitlab_item_with_collaboration_group_preserves_group_owner(
         "created_at": datetime.now(),
     }
     monkeypatch.setattr(
-        "app.services.workspaces.workspace_service.list_project_collaboration_groups",
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
         lambda _db, _project_id, _user_id: [group],
     )
 
@@ -795,6 +838,11 @@ def test_create_gitlab_item_with_collaboration_group_preserves_group_owner(
     )
     assert notification.payload["action"] == "coordinate_collaboration_group"
     assert notification.payload["itemId"] == created.values["id"]
+    assert notification.payload["projectName"] == project.name
+    assert notification.payload["itemKey"] == created.values["id"]
+    assert notification.payload["itemTitle"] == "Created for collaboration group"
+    assert notification.payload["itemStatus"] == "收集箱"
+    assert notification.payload["assigneeName"] == test_user.user_name
 
 
 def test_reassigning_same_external_collaboration_group_dispatches_once(
@@ -822,14 +870,43 @@ def test_reassigning_same_external_collaboration_group_dispatches_once(
         "stages": [],
         "created_at": datetime.now(),
     }
+    from app.models.resource_member import ResourceMember
+
+    record = Kind(
+        kind="CollaborationGroup",
+        name="External group",
+        namespace=f"projects/{project.id}",
+        user_id=test_user.id,
+        is_active=True,
+        json={
+            "spec": {
+                key: group[key]
+                for key in ("leader", "members", "stages", "instructions")
+            }
+        },
+    )
+    test_db.add(record)
+    test_db.flush()
+    group["id"] = str(record.id)
+    test_db.add(
+        ResourceMember.create(
+            resource_type="CollaborationGroup",
+            resource_id=record.id,
+            entity_type="project",
+            entity_id=str(project.id),
+            role="Developer",
+            status="approved",
+        )
+    )
+    test_db.commit()
     monkeypatch.setattr(
-        "app.services.workspaces.workspace_service.list_project_collaboration_groups",
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
         lambda _db, _project_id, _user_id: [group],
     )
     assignment = LoopItemAssign(
         version=1,
         assignee_type="group",
-        assignee_id="group-1",
+        assignee_id=str(group["id"]),
     )
 
     external_loop_item_provider.assign(
@@ -907,6 +984,11 @@ def test_assign_user_on_gitlab_creates_index_row_without_execution(
     assert notify.call_args.kwargs["task_title"] == "External task 1"
     assert notify.call_args.kwargs["instructions"] == "Do the thing"
     assert notify.call_args.kwargs["assignment_id"]
+    target_payload = notify.call_args.kwargs["notification_target"].payload()
+    assert target_payload["projectName"] == "GitLab board"
+    assert target_payload["itemKey"] == _item_id(project)
+    assert target_payload["itemTitle"] == "External task 1"
+    assert target_payload["itemStatus"] == "待开始"
     row = test_db.get(LoopItem, _item_id(project))
     assert row is not None
     assert notify.call_args.kwargs["issue"] == row
@@ -1242,3 +1324,38 @@ def test_external_assigned_task_chat_start_creates_message(
     )
     assert row is not None
     assert row.runtime_task_id == "codex-queue-test"
+
+
+@pytest.mark.parametrize("execution_status", ["queued", "waiting_runtime"])
+def test_external_archive_cancels_unstarted_execution(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    execution_status: str,
+) -> None:
+    project = _make_gitlab_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    _mock_issue(monkeypatch)
+    monkeypatch.setattr(
+        external_loop_item_provider,
+        "_list_issues",
+        lambda target: [external_loop_item_provider._get_issue(target, 1)],
+    )
+    external_loop_item_provider.assign(
+        test_db,
+        _item_id(project),
+        test_user.id,
+        LoopItemAssign(version=1, assignee_type="agent", assignee_id=bot.id),
+    )
+    execution = _active_execution(test_db, _item_id(project))
+    assert execution is not None
+
+    execution.status = execution_status
+    test_db.commit()
+
+    external_loop_item_provider.archive(test_db, _item_id(project), test_user.id)
+
+    test_db.refresh(execution)
+    assert execution.status == "cancelled"
+    assert _active_execution(test_db, _item_id(project)) is None
+    assert external_loop_item_provider._get_issue(project, 1)["state"] == "closed"

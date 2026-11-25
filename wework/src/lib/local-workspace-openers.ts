@@ -3,7 +3,7 @@ import type { DesktopPlatform } from './platform'
 export type OpenerCategory = 'general' | 'fileManager' | 'terminal' | 'macOnly' | 'winOnly'
 
 export interface LocalWorkspaceOpenerDef {
-  id: string
+  id: LocalWorkspaceOpenerId
   label: string
   category: OpenerCategory
 }
@@ -30,6 +30,16 @@ export const LOCAL_WORKSPACE_OPENERS = [
 export type LocalWorkspaceOpenerId = (typeof LOCAL_WORKSPACE_OPENERS)[number]['id']
 
 export const DEFAULT_LOCAL_WORKSPACE_OPENER_ID: LocalWorkspaceOpenerId = 'vscode'
+
+export function prioritizeWorkspaceOpener<T extends { id: string }>(
+  openers: readonly T[],
+  preferred: LocalWorkspaceOpenerId | null
+): T[] {
+  return [
+    ...openers.filter(opener => opener.id === preferred),
+    ...openers.filter(opener => opener.id !== preferred),
+  ]
+}
 
 export function visibleOpenersForPlatform(platform: DesktopPlatform): LocalWorkspaceOpenerDef[] {
   return LOCAL_WORKSPACE_OPENERS.filter(opener => {

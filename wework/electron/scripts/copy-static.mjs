@@ -1,14 +1,58 @@
-import { cp, mkdir, rm } from 'node:fs/promises'
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// Native decisions consume the same immutable translations as the workbench.
+for (const language of ['en', 'zh-CN']) {
+  const { workbench } = JSON.parse(
+    await readFile(resolve(root, `../src/i18n/locales/${language}/common.json`), 'utf8')
+  )
+  const copy = Object.fromEntries(
+    Object.entries(workbench).filter(([key]) => key.startsWith('core_dsh_plugins_'))
+  )
+  await mkdir(resolve(root, 'dist/locales'), { recursive: true })
+  await writeFile(resolve(root, `dist/locales/${language}.json`), JSON.stringify(copy))
+}
+await mkdir(resolve(root, 'dist/runtime'), { recursive: true })
+await cp(
+  resolve(root, 'src/runtime/legacy-release-layout.mjs'),
+  resolve(root, 'dist/runtime/legacy-release-layout.mjs')
+)
+await cp(
+  resolve(root, 'src/runtime/legacy-dsh-browser-auth.cjs'),
+  resolve(root, 'dist/runtime/legacy-dsh-browser-auth.cjs')
+)
+await cp(
+  resolve(root, 'src/runtime/upgrade-policy.mjs'),
+  resolve(root, 'dist/runtime/upgrade-policy.mjs')
+)
+await cp(
+  resolve(root, 'src/runtime/release-block-map.mjs'),
+  resolve(root, 'dist/runtime/release-block-map.mjs')
+)
+await cp(
+  resolve(root, 'src/runtime/release-preparation-progress.mjs'),
+  resolve(root, 'dist/runtime/release-preparation-progress.mjs')
+)
 await mkdir(resolve(root, 'dist/shell'), { recursive: true })
 await cp(resolve(root, 'src/shell'), resolve(root, 'dist/shell'), {
   recursive: true,
 })
+await cp(
+  resolve(root, '../../packages/collaboration/src/controls/offline-actions.css'),
+  resolve(root, 'dist/shell/offline-actions.css')
+)
 await mkdir(resolve(root, 'dist/host/browser-runtime'), { recursive: true })
+await cp(
+  resolve(root, '../dsh/electron-host/json-line-reader.js'),
+  resolve(root, 'dist/host/json-line-reader.mjs')
+)
+await cp(
+  resolve(root, 'src/host/macos-quit-workaround.mjs'),
+  resolve(root, 'dist/host/macos-quit-workaround.mjs')
+)
 await cp(
   resolve(root, 'src/host/browser-runtime/embedded_browser_inspect.js'),
   resolve(root, 'dist/host/browser-runtime/embedded_browser_inspect.js')

@@ -1,6 +1,8 @@
 import type { InstalledPlugin } from './installed-plugin-types'
-import type { RuntimeTaskAddress } from './runtime'
-import { decodeRuntimeComposerSnapshot } from './runtime-composer-snapshot'
+import {
+  decodeRuntimeComposerSnapshot,
+  type RuntimeComposerCatalogTarget,
+} from './runtime-composer-snapshot'
 import type { LocalDeviceSkill } from './runtime-composer-catalog'
 import type { CloudRuntimeIpcClient } from './runtime-ipc'
 import type { RuntimeWorkspaceSearchResponse } from './runtime-workspace-search'
@@ -40,18 +42,41 @@ export function createRuntimeComposerApi(
   listCloudInstalledPlugins: (deviceId: string) => Promise<InstalledPlugin[]>
 ) {
   return {
-    readCatalog: async (address: RuntimeTaskAddress, forceRefresh = false) => {
-      if (!address.deviceId.trim() || !address.taskId.trim())
+    readCatalog: async (address: RuntimeComposerCatalogTarget, forceRefresh = false) => {
+      if (!address.deviceId.trim() || (!('scope' in address) && !address.taskId.trim()))
         throw new Error('Composer device and task are required')
-      const [response, installed] = await Promise.all([
+      const [response, cloudInventory] = await Promise.all([
         ipc.request<unknown>(
           'runtime.composer.catalog.read',
-          { taskId: address.taskId, forceRefresh },
+          {
+            ...('scope' in address
+              ? { scope: address.scope, workspacePath: address.workspacePath }
+              : { taskId: address.taskId }),
+            forceRefresh,
+          },
           address.deviceId
         ),
-        listCloudInstalledPlugins(address.deviceId),
+        listCloudInstalledPlugins(address.deviceId).then(
+          items => ({ items, error: null }),
+          error => ({
+            items: [] as InstalledPlugin[],
+            error: error instanceof Error ? error : new Error(String(error)),
+          })
+        )
       ])
-      return decodeRuntimeComposerSnapshot(address, response, installed)
+      const snapshot = decodeRuntimeComposerSnapshot(address, response, cloudInventory.items)
+      if (!cloudInventory.error) return snapshot
+      console.warn(
+        '[Wework] Failed to read cloud plugin membership; keeping the runtime catalog.',
+        cloudInventory.error
+      )
+      return {
+        ...snapshot,
+        partial: true,
+        unavailableSources: [
+          ...new Set([...(snapshot.unavailableSources ?? []), 'cloud-installed-plugins']),
+        ],
+      }
     },
     searchWorkspaceEntries: (
       deviceId: string,

@@ -1,142 +1,20 @@
-import { Bot, Plus, X } from 'lucide-react'
-import { createPortal } from 'react-dom'
-import type { ProjectAgentConfigurationHost, ProjectAgentMode } from '@wegent/collaboration'
+import {
+  cloudRunnerModels,
+  runnerSupportsModel,
+  type ProjectAgentConfigurationHost,
+  type SharedWorkspaceApi,
+} from '@wegent/collaboration'
 
-import { Button } from '@/components/ui/button'
 import type { createAgentResourceApi } from '@/api/agentResources'
 import type { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { ProjectChatAgentEditor } from '@/features/todo/ProjectChatAgentEditor'
-import { cn } from '@/lib/utils'
+import { WeworkAgentPickerDialog } from './WeworkAgentPickerDialog'
 import { WeworkAgentResourceForm } from './WeworkAgentResourceForm'
-
-const modeIcons = {
-  create: Plus,
-  existing: Bot,
-} as const
-
-const controlClassName =
-  'w-full rounded-lg border border-border bg-background px-3 text-sm text-text-primary outline-none placeholder:text-text-muted focus:border-focus focus:ring-2 focus:ring-focus/20'
+import { createProjectAgentEditorApi } from './projectAgentEditorApi'
 
 export const weworkProjectAgentConfigurationHost: ProjectAgentConfigurationHost = {
-  renderDialog({ busy, children, closeLabel, description, onClose, testIds, title }) {
-    return createPortal(
-      <div
-        className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 p-6"
-        data-testid={testIds.backdrop}
-        onMouseDown={event => {
-          if (event.target === event.currentTarget && !busy) onClose()
-        }}
-      >
-        <section
-          aria-labelledby="wework-project-agent-dialog-title"
-          aria-modal="true"
-          className="flex max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-[20px] border border-border bg-popover text-text-primary shadow-xl"
-          data-testid={testIds.dialog}
-          role="dialog"
-        >
-          <header className="flex items-start justify-between gap-4 border-b border-border px-5 pb-4 pt-5">
-            <div className="min-w-0 space-y-1">
-              <h2
-                className="text-heading-sm font-medium text-text-primary"
-                id="wework-project-agent-dialog-title"
-              >
-                {title}
-              </h2>
-              <p className="text-sm leading-5 text-text-muted">{description}</p>
-            </div>
-            <button
-              aria-label={closeLabel}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-muted hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
-              data-testid={testIds.close}
-              disabled={busy}
-              onClick={onClose}
-              type="button"
-            >
-              <X aria-hidden="true" className="h-4 w-4" />
-            </button>
-          </header>
-          <div className="min-h-0 overflow-y-auto px-5 pb-5">{children}</div>
-        </section>
-      </div>,
-      document.body
-    )
-  },
-  renderModePicker({ onChange, options, value }) {
-    return (
-      <div className="grid grid-cols-2 gap-2" role="radiogroup">
-        {options.map(option => {
-          const Icon = modeIcons[option.value]
-          const selected = option.value === value
-          return (
-            <label
-              className={cn(
-                'flex min-h-[84px] cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors',
-                selected
-                  ? 'border-focus bg-focus/5 ring-1 ring-focus/20'
-                  : 'border-border bg-background hover:border-focus/40 hover:bg-surface'
-              )}
-              data-testid={`${option.testId}-card`}
-              key={option.value}
-            >
-              <input
-                aria-label={option.label}
-                autoFocus={selected}
-                checked={selected}
-                className="sr-only"
-                data-testid={option.testId}
-                name="project-agent-mode"
-                onChange={() => onChange(option.value as ProjectAgentMode)}
-                type="radio"
-                value={option.value}
-              />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2 text-sm font-medium text-text-primary">
-                  <Icon aria-hidden="true" className="h-4 w-4 text-focus" />
-                  {option.label}
-                </span>
-                <span className="mt-1 block text-xs leading-5 text-text-secondary">
-                  {option.description}
-                </span>
-              </span>
-            </label>
-          )
-        })}
-      </div>
-    )
-  },
-  renderSelect({ ariaLabel, onChange, options, placeholder, testId, value }) {
-    return (
-      <select
-        aria-label={ariaLabel}
-        className={cn('wework-native-select h-10', controlClassName)}
-        data-testid={testId}
-        onChange={event => onChange(event.target.value)}
-        value={value}
-      >
-        <option value="">{placeholder}</option>
-        {options.map(option => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    )
-  },
-  renderPrimaryAction({ children, disabled, onClick, testId }) {
-    return (
-      <Button
-        className="h-10 rounded-lg"
-        data-testid={testId}
-        disabled={disabled}
-        onClick={onClick}
-        type="button"
-        variant="primary"
-      >
-        {children}
-      </Button>
-    )
-  },
+  renderDialog: props => <WeworkAgentPickerDialog {...props} />,
 }
 
 /**
@@ -148,14 +26,110 @@ export function createWeworkProjectAgentConfigurationHost(
   localAgentApi?: ReturnType<typeof createLocalProjectChatAgentApi>,
   localModelApi?: WorkbenchServices['modelApi'],
   pluginApi?: WorkbenchServices['pluginApi'],
-  deviceApi?: Pick<WorkbenchServices['deviceApi'], 'listDevices' | 'listSkills'>
+  deviceApi?: Pick<WorkbenchServices['deviceApi'], 'listDevices' | 'listSkills'>,
+  projectDefinition?: {
+    agents: SharedWorkspaceApi['agents']
+    modelApi: WorkbenchServices['modelApi']
+    name: string
+  }
 ): ProjectAgentConfigurationHost {
+  const editor =
+    projectDefinition && agentResourceApi
+      ? {
+          api: createProjectAgentEditorApi(projectDefinition.agents, agentResourceApi),
+          modelApi: projectDefinition.modelApi,
+          ownerLabel: projectDefinition.name,
+        }
+      : localAgentApi && localModelApi
+        ? { api: localAgentApi, modelApi: localModelApi, ownerLabel: undefined }
+        : undefined
   return {
     ...weworkProjectAgentConfigurationHost,
+    ...(localAgentApi
+      ? {
+          async listTemplateAgentEnvironments(projectId, location) {
+            const environments =
+              location === 'cloud'
+                ? await agentResourceApi!.listEnvironments(projectId)
+                : await localAgentApi.listEnvironments(projectId)
+            return environments
+              .filter(item => location !== 'cloud' || item.project_authorized)
+              .map(item => ({
+                id: item.id,
+                device_key: item.device_key,
+                name: item.name,
+                kind: 'local_device' as const,
+                coding_tools: item.runtimes ?? [],
+                owner_type: item.owner_type,
+                owner_id: item.owner_id,
+                owner_name: '',
+                status: item.status === 'unknown' ? ('offline' as const) : item.status,
+                updated_at: '',
+                can_use: location !== 'cloud' || item.project_authorized,
+              }))
+          },
+          async listTemplateAgentModels(runtime, context) {
+            if (context?.environmentId) {
+              const source = context.location === 'cloud' ? agentResourceApi! : localAgentApi
+              const environments = await source.listEnvironments(context.projectId)
+              const selected = environments.find(item => item.id === context.environmentId)
+              if (!selected || (context.location === 'cloud' && !selected.project_authorized))
+                throw new Error('RUNNER_ENVIRONMENT_UNAVAILABLE')
+              const catalog = await source.listNativeModels(selected, context.projectId)
+              if (catalog.catalog_error) throw new Error(catalog.catalog_error)
+              return { models: catalog.models.filter(model => model.runtime === runtime) }
+            }
+            const environments = await localAgentApi.listRunnerEnvironments()
+            const current = environments.length === 1 ? environments[0] : undefined
+            if (!current) throw new Error('template_environment_unavailable')
+            return { models: current.models.filter(model => model.runtime === runtime) }
+          },
+          async listTemplateCloudAgentModels(runtime) {
+            const [environments, models] = await Promise.all([
+              localAgentApi.listRunnerEnvironments(),
+              localAgentApi.listModels(),
+            ])
+            const current = environments.length === 1 ? environments[0] : undefined
+            if (!current) throw new Error('template_environment_unavailable')
+            return cloudRunnerModels(models).filter(
+              model => model.runtime === runtime && runnerSupportsModel(current, model)
+            )
+          },
+        }
+      : {}),
     ...(agentResourceApi
       ? {
-          supportsExistingAgentSelection: false,
-          supportsCrossLocationAgentSelection: true,
+          supportsExistingAgentSelection: true,
+          async createTemplateAgent(agent, namespace, routing) {
+            const created = await agentResourceApi.createAgent({
+              ...routing,
+              name: `template-${crypto.randomUUID()}`,
+              displayName: agent.name,
+              namespace,
+              runtime: agent.runtime === 'codex' ? 'Codex' : 'ClaudeCode',
+              systemPrompt: agent.systemPrompt,
+              capabilityMode: 'follow_device',
+              model: { name: '' },
+              skills: [],
+              plugins: [],
+              mcpServers: {},
+            })
+            return { id: String(created.id), name: agent.name }
+          },
+          async readTemplateAgent(teamId) {
+            const agent = await agentResourceApi.getAgent(teamId)
+            if (agent.botCount && agent.botCount > 1)
+              throw new Error(
+                'Multi-Bot Agents cannot be represented by a native template definition'
+              )
+            if (!agent.runtime) throw new Error('template_agent_runtime_unsupported')
+            return {
+              name: agent.displayName || agent.name,
+              runtime: agent.runtime === 'Codex' ? 'codex' : 'claude_code',
+              systemPrompt: agent.systemPrompt,
+              capabilityDescription: '',
+            }
+          },
           renderAgentCreator({
             projectId,
             namespace,
@@ -212,14 +186,19 @@ export function createWeworkProjectAgentConfigurationHost(
               />
             )
           },
-          renderLocalAgentEditor({ projectId, resourceId, onClose, onSaved }) {
+        }
+      : {}),
+    ...(editor
+      ? {
+          renderProjectAgentEditor({ projectId, resourceId, onClose, onSaved }) {
             return (
               <ProjectChatAgentEditor
-                api={localAgentApi}
+                api={editor.api}
                 deviceApi={deviceApi}
                 editingAgentId={resourceId}
                 key={resourceId}
-                modelApi={localModelApi}
+                modelApi={editor.modelApi}
+                ownerLabel={editor.ownerLabel}
                 pluginApi={pluginApi}
                 projectId={projectId}
                 skillApi={agentResourceApi}

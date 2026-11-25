@@ -2,10 +2,10 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import {
   abortRuntimeConversationHydration,
   appendOptimisticRuntimeConversationGuidance,
-  applyRuntimeConversationGoalContinuation,
   applyRuntimeConversationSubagentActivity,
   applyRuntimeConversationAction,
   beginRuntimeConversationHydration,
+  beginRuntimeConversationOperation,
   beginRuntimeGoalSnapshot,
   cacheConversationScrollSnapshot,
   cacheConversationVirtualMeasurements,
@@ -26,11 +26,11 @@ import {
   isRuntimeGoalSnapshotCurrent,
   markRuntimeConversationGuidanceInterrupted,
   optimisticallyInterruptRuntimeConversation,
+  settleOptimisticallyInterruptedRuntimeConversation,
   reconcileRuntimeConversationSnapshot,
   removeOptimisticRuntimeConversationGuidance,
   reconcileRuntimeConversationQueueAfterTransportReplacement,
   replaceRuntimeConversationSnapshot,
-  markRuntimeConversationAssistantStarted,
   runtimeConversationSnapshotSettlesLatestTurn,
   subscribeRuntimeConversation,
   settleRuntimeConversationAcceptedMessage,
@@ -55,6 +55,8 @@ describe('runtimeConversationCache', () => {
   afterEach(() => {
     clearRuntimeConversationCacheForTests()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
   })
 
   test('keeps transcript data independently from a mounted pane', () => {
@@ -127,22 +129,23 @@ describe('runtimeConversationCache', () => {
   })
 
   test('reuses the projection while the canonical turns are unchanged', () => {
-    const projected = applyRuntimeConversationAction(address, {
+    applyRuntimeConversationAction(address, {
       type: 'assistant_started',
       taskId: address.taskId,
       subtaskId: 'turn-1',
     })
 
-    expect(getRuntimeConversationMessages(address)).toBe(projected)
+    const projected = getRuntimeConversationMessages(address)
     expect(getRuntimeConversationMessages(address)).toBe(projected)
 
-    const updated = applyRuntimeConversationAction(address, {
+    applyRuntimeConversationAction(address, {
       type: 'assistant_chunk',
       subtaskId: 'turn-1',
       itemId: 'assistant-1',
       content: 'next',
     })
 
+    const updated = getRuntimeConversationMessages(address)
     expect(updated).not.toBe(projected)
     expect(getRuntimeConversationMessages(address)).toBe(updated)
   })
@@ -468,25 +471,61 @@ describe('runtimeConversationCache', () => {
     expect(getRuntimeConversationMessages(address)[0]?.content).toBe('updated projection')
   })
 
-  test('evicts an unobserved terminal conversation after the idle ttl', () => {
-    vi.useFakeTimers()
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_started',
-      taskId: address.taskId,
-      subtaskId: 'turn-1',
-    })
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_done',
-      subtaskId: 'turn-1',
-    })
+  test.each([
+    { name: 'production default', config: undefined, ttlMs: 300_000 },
+    {
+      name: 'active E2E cadence',
+      config: { controlUrl: 'http://127.0.0.1:43111', conversationCacheIdleTtlMs: 10_000 },
+      ttlMs: 10_000,
+    },
+    {
+      name: 'disabled E2E',
+      config: {
+        controlUrl: 'http://127.0.0.1:43111',
+        disabled: true,
+        conversationCacheIdleTtlMs: 10_000,
+      },
+      ttlMs: 300_000,
+    },
+    { name: 'no E2E controller', config: { conversationCacheIdleTtlMs: 10_000 }, ttlMs: 300_000 },
+    {
+      name: 'nonpositive cadence',
+      config: { controlUrl: 'http://127.0.0.1:43111', conversationCacheIdleTtlMs: 0 },
+      ttlMs: 300_000,
+    },
+    {
+      name: 'fractional cadence',
+      config: { controlUrl: 'http://127.0.0.1:43111', conversationCacheIdleTtlMs: 0.5 },
+      ttlMs: 300_000,
+    },
+    {
+      name: 'nonfinite cadence',
+      config: { controlUrl: 'http://127.0.0.1:43111', conversationCacheIdleTtlMs: Infinity },
+      ttlMs: 300_000,
+    },
+  ])(
+    'evicts an unobserved terminal conversation after the idle ttl: $name',
+    ({ config, ttlMs }) => {
+      vi.useFakeTimers()
+      vi.stubGlobal('__WEWORK_DESKTOP_E2E_RUNTIME_CONFIG__', config)
+      applyRuntimeConversationAction(address, {
+        type: 'assistant_started',
+        taskId: address.taskId,
+        subtaskId: 'turn-1',
+      })
+      applyRuntimeConversationAction(address, {
+        type: 'assistant_done',
+        subtaskId: 'turn-1',
+      })
 
-    vi.advanceTimersByTime(5 * 60 * 1000 - 1)
-    expect(getRuntimeConversationCacheStats().messageEntries).toBe(1)
+      vi.advanceTimersByTime(ttlMs - 1)
+      expect(getRuntimeConversationCacheStats().messageEntries).toBe(1)
 
-    vi.advanceTimersByTime(1)
-    expect(getRuntimeConversationCacheStats().messageEntries).toBe(0)
-    vi.useRealTimers()
-  })
+      vi.advanceTimersByTime(1)
+      expect(getRuntimeConversationCacheStats().messageEntries).toBe(0)
+      vi.useRealTimers()
+    }
+  )
 
   test('keeps a terminal conversation while a view is subscribed', () => {
     vi.useFakeTimers()
@@ -561,6 +600,39 @@ describe('runtimeConversationCache', () => {
     ).toBe('replacement request activity')
   })
 
+  test.each(['abort', 'complete'] as const)(
+    'keeps task history when an overlapping drawer hydration finishes with %s',
+    finish => {
+      const drawerToken = beginRuntimeConversationHydration(address)
+      applyRuntimeConversationAction(address, {
+        type: 'user_added',
+        message: {
+          id: 'follow-up',
+          role: 'user',
+          content: 'Buffered follow up',
+          status: 'done',
+          createdAt: '2026-10-21T00:00:01Z',
+        },
+      })
+      const paneToken = beginRuntimeConversationHydration(address)
+
+      if (finish === 'abort') abortRuntimeConversationHydration(address, drawerToken)
+      else completeRuntimeConversationHydration(address, drawerToken, [])
+
+      const messages = completeRuntimeConversationHydration(address, paneToken, [
+        {
+          id: 'history-turn',
+          createdAt: '2026-10-21T00:00:00Z',
+          items: [{ id: 'history-text', type: 'assistant_text', content: 'History' }],
+          status: 'done',
+        },
+      ])
+
+      expect(messages.map(message => message.content)).toEqual(['History', 'Buffered follow up'])
+      expect(getRuntimeConversationMessages(address)).toBe(messages)
+    }
+  )
+
   test('reconciles buffered completion with the canonical hydration snapshot', () => {
     const hydrationToken = beginRuntimeConversationHydration(address)
     const content = 'Completed while the transcript was loading'
@@ -610,6 +682,23 @@ describe('runtimeConversationCache', () => {
       },
     ])
   })
+
+  test.each(['complete', 'abort'])(
+    'publishes each live action only once when hydration ends with %s',
+    end => {
+      const listener = vi.fn()
+      const unsubscribe = subscribeRuntimeConversation(address, listener)
+      const token = beginRuntimeConversationHydration(address)
+      applyRuntimeConversationAction(address, { type: 'assistant_started', subtaskId: 'turn-once' })
+      if (end === 'complete') completeRuntimeConversationHydration(address, token, [])
+      else abortRuntimeConversationHydration(address, token)
+      expect(listener.mock.calls.map(([action]) => action?.type)).toEqual([
+        'assistant_started',
+        undefined,
+      ])
+      unsubscribe()
+    }
+  )
 
   test('notifies conversation subscribers when the follow-up queue pause changes', () => {
     let notifications = 0
@@ -667,18 +756,9 @@ describe('runtimeConversationCache', () => {
   })
 
   test('cancels a pending streaming notification when bounded eviction removes its turn', () => {
-    const animationFrames = new Map<number, FrameRequestCallback>()
-    let nextFrameId = 1
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-      const frameId = nextFrameId++
-      animationFrames.set(frameId, callback)
-      return frameId
-    })
-    const cancelAnimationFrame = vi.fn((frameId: number) => {
-      animationFrames.delete(frameId)
-    })
-    vi.stubGlobal('cancelAnimationFrame', cancelAnimationFrame)
-
+    vi.useFakeTimers()
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
     applyRuntimeConversationAction(address, {
       type: 'assistant_started',
       taskId: address.taskId,
@@ -693,7 +773,8 @@ describe('runtimeConversationCache', () => {
       content: 'pending update',
     })
 
-    expect(animationFrames.size).toBe(1)
+    expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 100)
+    const streamingTimer = setTimeoutSpy.mock.results.at(-1)!.value
 
     for (let index = 0; index < 50; index += 1) {
       const otherAddress = { ...address, taskId: `other-task-${index}` }
@@ -709,8 +790,8 @@ describe('runtimeConversationCache', () => {
     }
 
     expect(getRuntimeConversationMessages(address)).toEqual([])
-    expect(cancelAnimationFrame).toHaveBeenCalledOnce()
-    expect(animationFrames.size).toBe(0)
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(streamingTimer)
+    vi.advanceTimersByTime(100)
     expect(listener).not.toHaveBeenCalled()
     unsubscribe()
   })
@@ -791,7 +872,7 @@ describe('runtimeConversationCache', () => {
     expect(getRuntimeConversationQueuedMessages(address)).toEqual([nextMessage])
   })
 
-  test('requeues an interrupted send and removes a send already present after transport replacement', () => {
+  test('retains unconfirmed sends and removes only accepted sends after transport replacement', () => {
     cacheRuntimeConversationQueuedMessages(address, [
       {
         id: 'accepted-message',
@@ -803,7 +884,7 @@ describe('runtimeConversationCache', () => {
       },
       {
         id: 'interrupted-message',
-        content: 'retry after replacement',
+        content: 'await confirmation after replacement',
         status: 'sending',
         deliveryMode: 'message',
         awaitingTurnStart: false,
@@ -811,27 +892,67 @@ describe('runtimeConversationCache', () => {
       },
     ])
 
-    reconcileRuntimeConversationQueueAfterTransportReplacement(address, [
+    reconcileRuntimeConversationQueueAfterTransportReplacement(
+      address,
+      [
+        {
+          id: 'turn-1',
+          status: 'done',
+          clientUserMessageId: 'accepted-message',
+          items: [],
+        },
+      ],
       {
-        id: 'turn-1',
-        status: 'done',
-        clientUserMessageId: 'accepted-message',
-        items: [],
-      },
-    ])
+        acceptedClientUserMessageIds: ['accepted-message'],
+      }
+    )
 
     expect(getRuntimeConversationQueuedMessages(address)).toEqual([
       {
         id: 'interrupted-message',
-        content: 'retry after replacement',
-        status: 'queued',
+        content: 'await confirmation after replacement',
+        status: 'sending',
         createdAt: '2026-08-21T00:00:01.000Z',
-        deliveryMode: undefined,
-        awaitingTurnStart: undefined,
-        error: undefined,
-        notice: undefined,
+        deliveryMode: 'message',
+        awaitingTurnStart: false,
       },
     ])
+  })
+
+  test('receipt confirmation acknowledges off-page sends without requeuing a newer send', () => {
+    const queued = ['off-page', 'unconfirmed', 'newer-send'].map(id => ({
+      id,
+      content: id,
+      status: 'sending' as const,
+      createdAt: '2026-11-03T00:00:00.000Z',
+    }))
+    cacheRuntimeConversationQueuedMessages(address, queued)
+
+    reconcileRuntimeConversationQueueAfterTransportReplacement(address, [], {
+      acceptedClientUserMessageIds: ['off-page'],
+    })
+
+    expect(getRuntimeConversationQueuedMessages(address)).toEqual([queued[1], queued[2]])
+  })
+
+  test('preserves a pending send and its queue snapshot when receipts are empty', () => {
+    const queued = [
+      {
+        id: 'accepted-but-not-started',
+        content: 'Already queued on the executor',
+        status: 'sending' as const,
+        deliveryMode: 'message' as const,
+        awaitingTurnStart: true,
+        createdAt: '2026-11-03T00:00:00.000Z',
+      },
+    ]
+    cacheRuntimeConversationQueuedMessages(address, queued)
+
+    reconcileRuntimeConversationQueueAfterTransportReplacement(address, [], {
+      acceptedClientUserMessageIds: [],
+    })
+
+    expect(getRuntimeConversationQueuedMessages(address)).toBe(queued)
   })
 
   test('keeps goal, plan, and subagent state independently from a mounted pane', () => {
@@ -858,17 +979,9 @@ describe('runtimeConversationCache', () => {
       agentPath: 'agents/agent-1',
       status: 'running',
     })
-    markRuntimeConversationAssistantStarted(address)
-    applyRuntimeConversationGoalContinuation(address, {
-      deviceId: address.deviceId,
-      taskId: address.taskId,
-      turnId: 'turn-1',
-      status: 'started',
-    })
 
     expect(getRuntimeConversationMetadata(address)).toMatchObject({
       goal: { objective: 'Finish the fix', status: 'active' },
-      goalContinuation: { turnId: 'turn-1', status: 'started' },
       taskPlan: {
         turnId: 'turn-1',
         plan: [{ step: 'Implement', status: 'inProgress' }],
@@ -1031,6 +1144,62 @@ describe('runtimeConversationCache', () => {
     evictRuntimeConversation(address)
 
     expect(getRuntimeConversationCacheStats().messageEntries).toBe(0)
+  })
+
+  test('invalidates only archived operations and keeps a restored task independent', () => {
+    const old = beginRuntimeConversationOperation(address)
+    const other = beginRuntimeConversationOperation({ ...address, taskId: 'other-task' })
+
+    evictRuntimeConversation(address)
+    const restored = beginRuntimeConversationOperation(address)
+    old.dispose()
+
+    expect(old.isCurrent()).toBe(false)
+    expect(restored.isCurrent()).toBe(true)
+    expect(other.isCurrent()).toBe(true)
+    restored.dispose()
+    other.dispose()
+  })
+
+  test('matches pending operations through device aliases registered after send began', () => {
+    const operation = beginRuntimeConversationOperation({ ...address, deviceId: 'binding-device' })
+    syncRuntimeConversationDeviceAliases([
+      {
+        id: 0,
+        device_id: 'executor-device',
+        socket_device_id: 'binding-device',
+        name: 'Test executor',
+        status: 'online',
+        is_default: false,
+      },
+    ])
+
+    evictRuntimeConversation({ ...address, deviceId: 'executor-device' })
+
+    expect(operation.isCurrent()).toBe(false)
+  })
+
+  test('keeps pending writes valid when transcript entries are evicted by LRU', () => {
+    const operation = beginRuntimeConversationOperation(address)
+    for (let index = 0; index <= 50; index += 1) {
+      applyRuntimeConversationAction(
+        index === 0 ? address : { ...address, taskId: `lru-task-${index}` },
+        {
+          type: 'user_added',
+          message: {
+            id: `lru-user-${index}`,
+            role: 'user',
+            content: 'test message',
+            status: 'done',
+            createdAt: '2026-10-19T00:00:00Z',
+          },
+        }
+      )
+    }
+
+    expect(getRuntimeConversationMessages(address)).toEqual([])
+    expect(operation.isCurrent()).toBe(true)
+    operation.dispose()
   })
 
   test('continues reducing assistant stream events while the pane is unmounted', () => {
@@ -1430,7 +1599,7 @@ describe('runtimeConversationCache', () => {
     })
   })
 
-  test('keeps a cancelled optimistic turn stopped when late stream events bind it', () => {
+  test('keeps an acknowledged cancelled turn stopped when late stream events bind it', () => {
     applyRuntimeConversationAction(address, {
       type: 'user_added',
       message: {
@@ -1447,6 +1616,7 @@ describe('runtimeConversationCache', () => {
       clientUserMessageId: 'client-user-cancelled',
       status: 'pending',
     })
+    settleOptimisticallyInterruptedRuntimeConversation(address, interruption!)
 
     applyRuntimeConversationAction(address, {
       type: 'assistant_started',
@@ -1479,6 +1649,123 @@ describe('runtimeConversationCache', () => {
         content: '',
       }),
     ])
+  })
+
+  test('records terminal completion while an optimistic cancellation awaits acknowledgement', () => {
+    applyRuntimeConversationAction(address, {
+      type: 'user_added',
+      message: {
+        id: 'client-user-completes',
+        role: 'user',
+        content: 'Finish before the cancellation acknowledgement',
+        status: 'done',
+      },
+    })
+
+    const interruption = optimisticallyInterruptRuntimeConversation(address)
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_started',
+      taskId: address.taskId,
+      subtaskId: 'turn-completes',
+      clientUserMessageId: 'client-user-completes',
+    })
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_done',
+      subtaskId: 'turn-completes',
+      itemId: 'assistant-completes',
+      content: 'Completed response',
+    })
+
+    expect(interruption).toMatchObject({ terminalObserved: true })
+    expect(getRuntimeConversationMessages(address)).toEqual([
+      expect.objectContaining({
+        id: 'client-user-completes',
+        role: 'user',
+      }),
+      expect.objectContaining({
+        role: 'assistant',
+        runtimeStatus: 'done',
+        content: 'Completed response',
+      }),
+    ])
+  })
+
+  test.each([
+    {
+      type: 'assistant_done' as const,
+      itemId: 'old-answer',
+      content: 'Stale completion',
+    },
+    {
+      type: 'assistant_error' as const,
+      error: 'stale failure',
+      errorType: 'runtime_error',
+    },
+  ])('ignores a late $type from another turn during cancellation', terminalAction => {
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_started',
+      taskId: address.taskId,
+      subtaskId: 'turn-old',
+    })
+    applyRuntimeConversationAction(address, {
+      type: 'user_added',
+      message: {
+        id: 'client-user-current',
+        role: 'user',
+        content: 'Stop this prompt',
+        status: 'done',
+      },
+    })
+
+    const interruption = optimisticallyInterruptRuntimeConversation(address)
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_started',
+      taskId: address.taskId,
+      subtaskId: 'turn-current',
+      clientUserMessageId: 'client-user-current',
+    })
+    applyRuntimeConversationAction(address, {
+      ...terminalAction,
+      subtaskId: 'turn-old',
+    })
+
+    expect(interruption).toMatchObject({ terminalObserved: false })
+    expect(getRuntimeConversationTurns(address).at(-1)).toMatchObject({
+      id: 'turn-current',
+      status: 'cancelled',
+      stoppedNotice: true,
+    })
+  })
+
+  test('ignores a late cancellation from another turn when cancellation is rejected', () => {
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_started',
+      taskId: address.taskId,
+      subtaskId: 'turn-old',
+    })
+    applyRuntimeConversationAction(address, {
+      type: 'user_added',
+      message: {
+        id: 'client-user-current-cancel',
+        role: 'user',
+        content: 'Keep this prompt after rejection',
+        status: 'done',
+      },
+    })
+
+    const interruption = optimisticallyInterruptRuntimeConversation(address)
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_cancelled',
+      subtaskId: 'turn-old',
+    })
+
+    expect(interruption).toMatchObject({ terminalObserved: false })
+    restoreOptimisticallyInterruptedRuntimeConversation(address, interruption!)
+    expect(getRuntimeConversationTurns(address).at(-1)).toMatchObject({
+      id: null,
+      clientUserMessageId: 'client-user-current-cancel',
+      status: 'pending',
+    })
   })
 
   test('keeps a cancelled turn stopped when a late assistant error arrives', () => {

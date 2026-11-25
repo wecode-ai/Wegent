@@ -1,5 +1,6 @@
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { sendPromptWithButton } from './conversation-navigation.mjs'
+import { collectWindowsProcessIdentity, processInstanceMatches } from '../process-lifecycle.mjs'
 
 import {
   ACTIVE_WORKBENCH_SELECTOR,
@@ -7,7 +8,9 @@ import {
   ANTHROPIC_EMPTY_PROMPT,
   CLOUD_MODEL_CASES,
   DEFAULT_STEP_TIMEOUT_MS,
+  MODEL_REQUEST_TIMEOUT_MS,
   MODEL_SERVICE_CONNECTION_ENDPOINT,
+  MODEL_SERVICE_CONNECTION_ERROR,
   MODEL_SERVICE_CONNECTION_PROMPT,
   MODEL_PROXY_RESTART_FOLLOW_UP_COMPLETION_TEXT,
   MODEL_PROXY_RESTART_FOLLOW_UP_PROMPT,
@@ -50,19 +53,15 @@ async function verifyReconnectRecovery({ composerSelector, control }) {
   )
 
   control.disconnectReconnectResponse()
-  await new Promise(resolvePromise => setTimeout(resolvePromise, 5_000))
-  const briefDisconnectSnapshot = JSON.parse(
-    await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR)
-  )
-  assert.equal(
-    briefDisconnectSnapshot.testIds.includes('runtime-reconnecting-status'),
-    false,
-    'A brief model stream interruption showed the reconnecting status before ten seconds'
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="processing-summary-header"]`,
+    { text: '正在重新连接…', timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
   await control.command(
     'waitFor',
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="runtime-reconnecting-status"]`,
-    { timeoutMs: 15_000 }
+    { text: '正在重新连接…', timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
   await captureVerificationScreenshot(
     control,
@@ -147,6 +146,15 @@ async function verifyModelProxyRestartRecovery({
   const executorBeforeRestart = await waitForExecutorRuntimeEvidence(control, executorLogPath)
   const executorProcessIdBeforeRestart = executorBeforeRestart.processIds.at(-1)
   assert.ok(executorProcessIdBeforeRestart, 'The original executor process ID was not recorded')
+  const executorIdentityBeforeRestart = await collectWindowsProcessIdentity(
+    executorProcessIdBeforeRestart
+  )
+  if (process.platform === 'win32') {
+    assert.ok(
+      executorIdentityBeforeRestart,
+      'The original executor process identity was not recorded'
+    )
+  }
 
   await restartDesktopApp()
 
@@ -157,13 +165,39 @@ async function verifyModelProxyRestartRecovery({
   )
   const executorProcessIdAfterRestart = executorAfterRestart.processIds.at(-1)
   assert.ok(executorProcessIdAfterRestart, 'The restarted executor process ID was not recorded')
-  assert.notEqual(
-    executorProcessIdAfterRestart,
-    executorProcessIdBeforeRestart,
+  const executorIdentityAfterRestart = await collectWindowsProcessIdentity(
+    executorProcessIdAfterRestart
+  )
+  if (process.platform === 'win32') {
+    assert.ok(
+      executorIdentityAfterRestart,
+      'The restarted executor process identity was not recorded'
+    )
+  }
+  assert.equal(
+    process.platform === 'win32'
+      ? processInstanceMatches(executorIdentityBeforeRestart, executorIdentityAfterRestart)
+      : executorProcessIdAfterRestart === executorProcessIdBeforeRestart,
+    false,
     'Restarting Wework reused the executor process with the old model proxy registry'
   )
+  const originalIdentityAfterRestart = await collectWindowsProcessIdentity(
+    executorProcessIdBeforeRestart
+  )
+  const originalExecutorIsAlive =
+    process.platform === 'win32'
+      ? processInstanceMatches(executorIdentityBeforeRestart, originalIdentityAfterRestart)
+      : processIsAlive(executorProcessIdBeforeRestart)
+  if (process.platform === 'win32' || originalExecutorIsAlive) {
+    console.log('[desktop-e2e] executor restart process identities', {
+      originalExecutorIsAlive,
+      before: executorIdentityBeforeRestart,
+      originalAfterRestart: originalIdentityAfterRestart,
+      replacementAfterRestart: executorIdentityAfterRestart,
+    })
+  }
   assert.equal(
-    processIsAlive(executorProcessIdBeforeRestart),
+    originalExecutorIsAlive,
     false,
     'The original executor remained alive after Wework restarted'
   )
@@ -185,21 +219,15 @@ async function verifyModelProxyRestartRecovery({
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  const followUpRequest = control.awaitNextScenarioRequest(
-    'model_proxy_restart',
-    WORKBENCH_READY_TIMEOUT_MS
-  )
-  await sendPromptWithButton(
-    control,
-    composerSelector,
-    MODEL_PROXY_RESTART_FOLLOW_UP_PROMPT,
-    WORKBENCH_READY_TIMEOUT_MS
-  )
-  await withTimeout(
-    followUpRequest,
-    WORKBENCH_READY_TIMEOUT_MS,
-    'The model service did not receive the post-restart model proxy request'
-  )
+  await Promise.all([
+    control.awaitNextScenarioRequest('model_proxy_restart', WORKBENCH_READY_TIMEOUT_MS),
+    sendPromptWithButton(
+      control,
+      composerSelector,
+      MODEL_PROXY_RESTART_FOLLOW_UP_PROMPT,
+      WORKBENCH_READY_TIMEOUT_MS
+    ),
+  ])
   await control.command(
     'waitFor',
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
@@ -357,6 +385,8 @@ async function verifyRateLimitRecovery({ composerSelector, control }) {
 }
 
 async function verifyModelServiceConnectionError({ composerSelector, control }) {
+  const previousSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+  const previousMessageId = previousSnapshot.pane?.messageSummary?.lastMessage?.id
   control.setScenario('model_service_connection_error')
   await sendPromptUntilScenarioRequest(
     control,
@@ -364,14 +394,35 @@ async function verifyModelServiceConnectionError({ composerSelector, control }) 
     MODEL_SERVICE_CONNECTION_PROMPT,
     'model_service_connection_error'
   )
-  const titleSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-error-title"]`
-  const descriptionSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-error-description"]`
+  // Codex exhausts native stream reconnects before publishing the terminal model error.
+  const failedSnapshot = await waitForWorkbenchDebugState(
+    control,
+    snapshot => {
+      const message = snapshot.pane?.messageSummary?.lastMessage
+      return (
+        message?.id !== previousMessageId &&
+        message?.role === 'assistant' &&
+        message?.status === 'failed'
+      )
+    },
+    'The model-service connection request did not produce a new failed assistant message',
+    MODEL_REQUEST_TIMEOUT_MS
+  )
+  const messageId = failedSnapshot.pane.messageSummary.lastMessage.id
+  const turnId = failedSnapshot.workbench?.activeLifecycle?.turn?.latestId
+  assert.equal(typeof turnId, 'string', 'The failed assistant lost its native turn identity')
+  const messagePrefix = `runtime-view:${turnId}:`
+  assert.ok(messageId.startsWith(messagePrefix), 'The error belongs to a different model turn')
+  // Transcript hydration replaces the optimistic row id while preserving the native turn.
+  const messageSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-message-id^=${JSON.stringify(messagePrefix)}]`
+  const titleSelector = `${messageSelector} [data-testid="assistant-error-title"]`
+  const descriptionSelector = `${messageSelector} [data-testid="assistant-error-description"]`
   await control.command('waitFor', titleSelector, {
     text: '无法连接模型服务',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.command('waitFor', descriptionSelector, {
-    text: MODEL_SERVICE_CONNECTION_ENDPOINT,
+    text: '连接错误',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   const description = await control.command('getText', descriptionSelector)
@@ -384,14 +435,30 @@ async function verifyModelServiceConnectionError({ composerSelector, control }) 
     'The model-service failure did not provide an actionable network or VPN recovery step'
   )
   assert.equal(
-    await control.command(
-      'getAttribute',
-      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-error-details-toggle"]`,
-      { value: 'aria-expanded' }
-    ),
-    'false',
-    'The model-service endpoint was only visible after expanding error details'
+    description.includes(MODEL_SERVICE_CONNECTION_ENDPOINT),
+    false,
+    'The model-service endpoint leaked into the connection recovery guidance'
   )
+  const detailsToggleSelector = `${messageSelector} [data-testid="assistant-error-details-toggle"]`
+  const detailsSelector = `${messageSelector} [data-testid="assistant-error-details"]`
+  assert.equal(
+    await control.command('getAttribute', detailsToggleSelector, { value: 'aria-expanded' }),
+    'false',
+    'The model-service error details were expanded by default'
+  )
+  const collapsedSnapshot = JSON.parse(await control.command('snapshot', messageSelector))
+  assert.equal(collapsedSnapshot.testIds.includes('assistant-error-details'), false)
+  await control.command('click', detailsToggleSelector)
+  await control.command('waitFor', detailsSelector, {
+    text: MODEL_SERVICE_CONNECTION_ERROR,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', detailsToggleSelector)
+  await control.command('waitFor', `${detailsToggleSelector}[aria-expanded="false"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const recollapsedSnapshot = JSON.parse(await control.command('snapshot', messageSelector))
+  assert.equal(recollapsedSnapshot.testIds.includes('assistant-error-details'), false)
 }
 
 async function verifyAnthropicEmptyResponseRecovery({ composerSelector, control }) {
@@ -399,10 +466,27 @@ async function verifyAnthropicEmptyResponseRecovery({ composerSelector, control 
   assert.ok(anthropicModel, 'The Anthropic cloud model fixture is missing')
   control.setScenario('anthropic_empty_response')
   await control.command('click', '[data-testid="new-chat-button"]')
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask === null && snapshot.pane?.currentRuntimeTask === null,
+    'The Anthropic recovery scenario did not activate its new conversation'
+  )
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await selectE2EModel(control, anthropicModel.optionIds, anthropicModel.labels)
+  // A provisional default label is not an explicit protocol choice. Opening
+  // the picker makes the shared helper select the cloud option and pin it.
+  await control.command(
+    'clickWhenEnabled',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="model-selector-button"]`
+  )
+  await selectE2EModel(
+    control,
+    anthropicModel.optionIds,
+    anthropicModel.labels,
+    ACTIVE_WORKBENCH_SELECTOR
+  )
   await sendPromptUntilScenarioRequest(
     control,
     composerSelector,

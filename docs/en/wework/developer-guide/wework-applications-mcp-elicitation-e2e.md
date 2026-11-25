@@ -184,7 +184,7 @@ args = ["<absolute fixture path>", "<absolute evidence path>"]
 default_tools_approval_mode = "approve"
 ```
 
-Do not change the base configuration to granular just to pass this test. After the user enables Full access in the UI, Executor must override `thread/start`, `thread/resume`, `thread/fork`, and `turn/start` with a granular policy that disables execution-safety approvals while preserving `mcp_elicitations: true`.
+Do not change the base configuration to granular just to pass this test. After the user enables Full access in the UI, Executor must override `thread/start`, `thread/resume`, `thread/fork`, and `turn/start` with a granular policy that enables `sandbox_approval: true` and preserves `mcp_elicitations: true`.
 
 ### Model and Protocol Steps
 
@@ -230,6 +230,31 @@ Run this scenario after `permission-modes` confirms Full access and before switc
   }
 }
 ```
+
+## Real Timeout Verification
+
+`permission-modes` sets `WEGENT_CODEX_MCP_URL_TIMEOUT_MS=12000` and
+`WEGENT_CODEX_MCP_FORM_TIMEOUT_MS=60000` for its isolated application and Executor.
+The real 12-second URL timer allows desktop control commands to reach the app
+in the manual cancellation cases. Concurrent and ordinary forms each use 60 seconds.
+Forms must survive the ordinary answer, two pending-card reloads, and state
+assertions before expiry.
+Other checkpoints do not automatically set this
+configuration. With no valid override, production defaults remain ten minutes
+for URLs and five minutes for forms. Ordinary execution approval timeouts are
+unaffected.
+
+The test does not change clocks or simulate cancellation results. The UI countdown
+and Executor wait share one deadline. The MCP fixture records actual elapsed time
+and rejects early cancellation. Full-chain assertions remain in place:
+
+- The real MCP server receives exactly one `action=cancel`, and the session stops waiting.
+- A concurrent ordinary question stays pending until the user answers it.
+- Expired cards expose no actions, and the Executor rejects late answers.
+- Reload preserves expiry without sending another response to the MCP server.
+
+Rust unit tests separately assert the ten/five-minute defaults, short timeout
+configuration, and invalid configuration handling.
 
 ## Evidence and Failure Diagnosis
 

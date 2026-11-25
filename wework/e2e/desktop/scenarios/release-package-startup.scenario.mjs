@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
+import { packagedComponentRoots } from '../modules/packaged-component-resources.mjs'
 
 const PROFILE_NAME = 'wework-core'
 const NATIVE_PROVIDER = '@wework-e2e/native-dsh-provider'
@@ -61,7 +62,7 @@ async function seedNativeDshProfile(userDataDirectory) {
       dsh: {
         bundle: { patch: './cordis.patch.yml' },
         client: {
-          inject: ['@deepseek-ai/dsh-client-runtime'],
+          inject: ['@deepseek-ai/dsh-client-ui-renderer'],
           platform: 'web',
         },
       },
@@ -116,7 +117,7 @@ async function seedNativeDshProfile(userDataDirectory) {
       dsh: {
         bundle: { patch: './cordis.patch.yml' },
         client: {
-          inject: ['@deepseek-ai/dsh-client-runtime'],
+          inject: ['@deepseek-ai/dsh-client-ui-renderer'],
           platform: 'web',
         },
       },
@@ -151,13 +152,30 @@ export function apply(ctx) {
   )
 }
 
-async function assertReleasePackageResources() {
+async function assertReleasePackageResources(resultDir) {
   const appBinary = resolve(process.env.WEWORK_E2E_APP_BIN ?? '')
   const resourcesRoot =
     process.platform === 'darwin'
       ? resolve(appBinary, '..', '..', 'Resources')
       : resolve(appBinary, '..', 'resources')
   const components = JSON.parse(await readFile(join(resourcesRoot, 'components.json'), 'utf8'))
+  const catalog = JSON.parse(
+    await readFile(join(resourcesRoot, 'harness-runtime', 'runtimes.json'), 'utf8')
+  )
+  const currentRuntimes = catalog.runtimes.filter(runtime => runtime.dshVersion === '0.2.0-rc.2')
+  assert.deepEqual(currentRuntimes.map(runtime => runtime.role).sort(), ['core', 'workbench'])
+  assert.equal(new Set(currentRuntimes.map(runtime => runtime.sourceFingerprint)).size, 1)
+  assert.equal(new Set(currentRuntimes.map(runtime => runtime.assetName)).size, 1)
+  assert.equal(new Set(currentRuntimes.map(runtime => runtime.archiveSha256)).size, 1)
+  assert.equal(new Set(currentRuntimes.map(runtime => runtime.archiveBytes)).size, 1)
+  assert.deepEqual(catalog.runtimes, currentRuntimes)
+  const legacy = catalog.downloadableRuntimes.find(
+    runtime => runtime.role === 'workbench' && runtime.dshVersion === '0.1.0-rc.8'
+  )
+  assert.ok(legacy, 'The packaged catalog must retain the legacy Smart app download descriptor')
+  await assert.rejects(lstat(join(resourcesRoot, 'harness-runtime', legacy.assetName)), {
+    code: 'ENOENT',
+  })
   assert.match(
     components.sourceSha,
     /^[0-9a-f]{40,64}$/i,
@@ -173,20 +191,18 @@ async function assertReleasePackageResources() {
     `Release startup E2E was not given a formal release binary: ${appBinary}`
   )
   if (process.platform === 'darwin') await assertMacosMicrophoneSigning(appBinary)
+  const roots = await packagedComponentRoots({
+    appBinary,
+    resourcesRoot,
+    components: components.components,
+    resultDir,
+  })
   await Promise.all([
     readFile(join(resourcesRoot, 'harness-runtime', 'runtimes.json')),
     readFile(join(resourcesRoot, 'codex', 'WEGENT_CODEX_BINARY.json')),
-    readFile(join(resourcesRoot, 'wework-core-plugins', 'wework-app', 'package.json')),
-    readFile(join(resourcesRoot, 'wework-app-static', 'wasm', 'data', 'sql-wasm.wasm')),
-    readFile(
-      join(
-        resourcesRoot,
-        'bundled-plugins',
-        'wework-personal',
-        '.claude-plugin',
-        'marketplace.json'
-      )
-    ),
+    readFile(join(roots.weworkCorePlugins, 'wework-app', 'package.json')),
+    readFile(join(roots.weworkAppStatic, 'wasm', 'data', 'sql-wasm.wasm')),
+    readFile(join(roots.bundledPlugins, 'wework-personal', '.claude-plugin', 'marketplace.json')),
     readFile(
       join(
         resourcesRoot,
@@ -297,7 +313,7 @@ export async function createDesktopScenario({
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
 }) {
-  const packagedComponents = await assertReleasePackageResources()
+  const packagedComponents = await assertReleasePackageResources(resultDir)
   const hostUpdateCompression = await assertCompressedHostUpdatePackage(
     packagedComponents.appVersion
   )
@@ -354,7 +370,7 @@ export async function createDesktopScenario({
           2
         )}\n`
       )
-      await verifyWindowsProfileDirectoryLinks(electronUserDataDirectory)
+      await verifyWindowsProfileOwnedAssets(electronUserDataDirectory)
       await verifyEmbeddedNodeSkillRuntime(electronUserDataDirectory, resultDir)
       await control.command('waitFor', 'body[data-native-dsh-provider-loaded]', {
         timeoutMs: uiTimeoutMs,
@@ -400,7 +416,7 @@ export async function createDesktopScenario({
   }
 }
 
-async function verifyWindowsProfileDirectoryLinks(userDataDirectory) {
+async function verifyWindowsProfileOwnedAssets(userDataDirectory) {
   if (process.platform !== 'win32') return
   const assets = join(
     userDataDirectory,
@@ -413,66 +429,40 @@ async function verifyWindowsProfileDirectoryLinks(userDataDirectory) {
     'web',
     'assets'
   )
-  const linkType = await captureCommand(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      '[Console]::Out.Write((Get-Item -LiteralPath $env:WEWORK_E2E_PROFILE_ASSETS -Force).LinkType)',
-    ],
-    {
-      env: {
-        ...process.env,
-        WEWORK_E2E_PROFILE_ASSETS: assets,
-      },
-    }
-  )
+  const metadata = await lstat(assets)
+  assert.equal(metadata.isDirectory(), true, 'Windows Core DSH profile assets must be a directory')
   assert.equal(
-    linkType.trim(),
-    'Junction',
-    'Windows Core DSH profile assets must use a junction that does not require symlink privilege'
+    metadata.isSymbolicLink(),
+    false,
+    'Windows Core DSH profile assets must own their files so pnpm cannot delete shared resources'
   )
+  assert.ok((await readdir(assets)).length > 0, 'Windows Core DSH profile assets must not be empty')
 }
 
-async function verifyEmbeddedNodeSkillRuntime(userDataDirectory, resultDir) {
-  const binDirectory = join(userDataDirectory, 'managed-runtimes', 'electron-node', 'bin')
+export async function verifyEmbeddedNodeSkillRuntime(userDataDirectory, resultDir) {
+  const binDirectory = join(userDataDirectory, 'runtime', 'bin')
+  const launcher = join(binDirectory, process.platform === 'win32' ? 'node.cmd' : 'node')
+  assert.ok((await lstat(launcher)).isFile(), 'The packaged Node launcher must exist')
   const skillScript = join(resultDir, 'embedded-node-skill.ts')
   await writeFile(
     skillScript,
-    'const runtime: string = `electron-node:${process.versions.node}`\nconsole.log(runtime)\n'
+    'const runtime: NodeJS.ProcessVersions = process.versions\nconsole.log(JSON.stringify({ node: runtime.node, electron: runtime.electron, availableMemoryBytes: process.availableMemory() }))\n'
   )
   const output = await runNodeSkill(skillScript, binDirectory)
+  const runtime = JSON.parse(output)
+  const electronPackage = JSON.parse(
+    await readFile(new URL('../../../electron/package.json', import.meta.url), 'utf8')
+  )
+  // DSH's native loader accepts exact Electron fingerprints, not an entire major range.
+  assert.equal(runtime.electron, electronPackage.devDependencies.electron)
+  assert.match(runtime.electron, /^43\./, 'The release package must support Electron 43')
+  assert.ok(Number.isFinite(runtime.availableMemoryBytes) && runtime.availableMemoryBytes >= 0)
   assert.match(
-    output,
-    /^electron-node:\d+\.\d+\.\d+$/m,
+    runtime.node,
+    /^\d+\.\d+\.\d+$/,
     'A Codex skill TypeScript script did not run through Electron embedded Node'
   )
-}
-
-function captureCommand(command, args, options = {}) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(command, args, {
-      ...options,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', chunk => {
-      stdout += String(chunk)
-    })
-    child.stderr.on('data', chunk => {
-      stderr += String(chunk)
-    })
-    child.once('error', reject)
-    child.once('close', code => {
-      if (code === 0) resolvePromise(stdout)
-      else reject(new Error(`${command} exited with code ${code ?? 'unknown'}: ${stderr.trim()}`))
-    })
-  })
+  await writeFile(join(resultDir, 'embedded-node-versions.json'), `${JSON.stringify(runtime)}\n`)
 }
 
 function runNodeSkill(script, binDirectory) {

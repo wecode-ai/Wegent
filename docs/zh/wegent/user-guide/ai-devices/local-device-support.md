@@ -57,14 +57,20 @@ sidebar_position: 10
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://github.com/wecode-ai/Wegent/releases/latest/download/local_executor_install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/executor/scripts/local_executor_install.sh | bash
 ```
 
 **Windows (PowerShell)：**
 
 ```powershell
-irm https://github.com/wecode-ai/Wegent/releases/latest/download/local_executor_install.ps1 | iex
+irm https://raw.githubusercontent.com/wecode-ai/Wegent/main/executor/scripts/local_executor_install.ps1 | iex
 ```
+
+安装器默认选择稳定的 `vX.Y.Z` Wegent 平台 Release，与 Wework 桌面应用发布通道独立。显式版本参数继续使用指定版本；GitHub 元数据请求失败或最新平台 Release 缺少当前平台文件时会报错并停止。
+
+执行器内置的 GitHub 升级检查也使用平台发布通道，并按当前操作系统匹配资产（Windows 使用 `.exe` 文件）。最新平台版本缺少匹配文件时不会退回安装旧版本。
+
+服务端设备版本提示同样查询平台通道；远程进程启动命令和根安装脚本使用上述安装入口。
 
 安装脚本将会：
 
@@ -162,6 +168,10 @@ Backend 会在 Cloud/Remote 设备首次注册时固定 `runtimeInstanceId`。�
 
 ### 添加远程 Docker 设备
 
+Wegent 设备列表中的 Wework 设备需要在 Wework 中升级。远程 Docker 设备显示新版本提示时，请重新拉取镜像并使用原有数据卷与设备身份重建容器。设备镜像包含 SSH 客户端并使用 `Asia/Shanghai` 时区。启动命令会显式设置 `WEGENT_WORKBENCH_HOME=/home/wegent/.wegent/workbench`，宿主机进程模式不使用这一容器路径。
+
+Wework 云端连接页的设备数量包含服务端返回的在线与离线云设备和远程设备，不包含本地设备或 Wework 自身注册。
+
 远程 Docker 设备适合把一台自管服务器或容器主机接入 Wegent。它和云设备一样通过设备 WebSocket 协议接收任务，并支持终端与 code-server 会话；区别是容器生命周期由用户自己管理，Wegent 不会自动创建、重启或销毁这台 Docker 容器。
 
 每个用户最多只能创建一台云设备。如果已经存在云设备，添加设备弹窗会禁用云设备创建入口，但仍可继续生成远程 Docker 设备命令。
@@ -235,7 +245,7 @@ curl -fsSL https://github.com/wecode-ai/Wegent/releases/download/v1.0.0/local_ex
 **Windows (PowerShell)：**
 
 ```powershell
-$env:WEGENT_VERSION='v1.0.0'; irm https://github.com/wecode-ai/Wegent/releases/latest/download/local_executor_install.ps1 | iex
+$env:WEGENT_VERSION='v1.0.0'; irm https://raw.githubusercontent.com/wecode-ai/Wegent/main/executor/scripts/local_executor_install.ps1 | iex
 ```
 
 #### 手动安装（开发环境）
@@ -386,7 +396,7 @@ wegent-executor
 
 ### 系统管理设备监控
 
-管理员可在 **系统管理** → **设备监控** 查看所有用户的设备。该页面支持按状态、设备类型、Shell 类型、版本和关键词筛选设备，并提供单设备升级、云设备重启等操作。
+管理员可在 **系统管理** → **设备监控** 查看所有用户的设备。该页面支持按状态、设备类型、Shell 类型、版本和关键词筛选设备，并提供云设备重启和其他受支持设备的升级操作。
 
 页面顶部提供两个批量操作：
 
@@ -421,6 +431,12 @@ wegent-executor
 > **注意**：本地设备的删除只是移除注册记录。如果设备重新连接，它会自动重新注册。云设备在连接设置页删除时会释放对应云资源。
 
 ### 离线设备处理
+
+<a id="offline-device-cleanup"></a>
+
+在 **协作 → 设备** 中仅显示在线设备，名称旁的注册编号用于区分同名设备。不同的在线应用实例会分别保留。
+
+没有排队或运行中工作的离线注册记录，超过七天会自动停用。任务、执行历史和设备上的文件会保留，设备重新连接后可再次注册。托管云设备记录会保留，便于继续管理云端资源。
 
 当设备离线时：
 

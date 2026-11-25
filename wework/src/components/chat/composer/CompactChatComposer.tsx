@@ -1,3 +1,28 @@
+import type { CloudProject } from '@/api/deliveries'
+import { ActionMenu } from '@/components/common/ActionMenu'
+import type { QuickPhrase } from '@/desktop/appPreferences'
+import {
+  RUNTIME_COMMAND_APPROVAL_OPTION,
+  RUNTIME_PERMISSION_MODE_OPTION,
+  runtimeCommandApprovalMode,
+  runtimePermissionMode,
+} from '@/features/workbench/runtimePermissionMode'
+import { useTranslation } from '@/hooks/useTranslation'
+import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
+import type {
+  Attachment,
+  LocalDeviceApp,
+  LocalDeviceSkill,
+  ModelOptions,
+  UnifiedModel,
+} from '@/types/api'
+import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
+import { ComposerErrorBanner } from '@wegent/collaboration/composer'
+import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
+import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
+import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
+import { useElementGeometry } from '@wegent/collaboration/dom-events'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowUp,
   Camera,
@@ -8,65 +33,45 @@ import {
   Image,
   Maximize2,
   Minimize2,
-  Plus,
   PencilLine,
-  Square,
+  Plus,
   ShieldCheck,
+  Square,
   Target,
   Zap,
 } from 'lucide-react'
-import { ActionMenu } from '@/components/common/ActionMenu'
-import { useComposerModelSelector } from './useComposerModelSelector'
-import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
-import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import {
   forwardRef,
   useCallback,
-  useEffect,
   useImperativeHandle,
   useRef,
   useState,
   type ChangeEvent,
   type ReactNode,
 } from 'react'
-import { useTranslation } from '@/hooks/useTranslation'
-import type {
-  Attachment,
-  LocalDeviceApp,
-  LocalDeviceSkill,
-  ModelOptions,
-  UnifiedModel,
-} from '@/types/api'
-import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
 import { AttachmentBadges } from './AttachmentBadges'
+import { debugComposerEvent, textMetrics } from './composerDebug'
+import type {
+  ComposerCloudMentionCandidate,
+  ComposerConversationMentionCandidate,
+} from './composerMentionCandidates'
+import { applyWorkspacePathTransfer } from './composerPathTransfer'
 import {
   ComposerTextarea,
   type ComposerSubmitOptions,
   type ComposerTextareaHandle,
 } from './ComposerTextarea'
-import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
-import { useAutoResizeTextarea } from './useAutoResizeTextarea'
-import { debugComposerEvent, textMetrics } from './composerDebug'
-import { QuickPhraseMenu } from './QuickPhraseMenu'
-import { ModelSelector } from './ModelSelector'
-import type { QuickPhrase } from '@/desktop/appPreferences'
-import type { CloudProject } from '@/api/deliveries'
-import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
-import type {
-  ComposerCloudMentionCandidate,
-  ComposerConversationMentionCandidate,
-} from './composerMentionCandidates'
 import {
   primaryComposerSubmitOptions,
   type ComposerFollowUpBehavior,
 } from './composerTextareaTypes'
-import { applyWorkspacePathTransfer } from './composerPathTransfer'
+import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
+import { ModelSelector } from './ModelSelector'
 import { PermissionModeSelector } from './PermissionModeSelector'
+import { QuickPhraseMenu } from './QuickPhraseMenu'
+import { useAutoResizeTextarea } from './useAutoResizeTextarea'
 import { useComposerDrawing } from './useComposerDrawing'
-import {
-  RUNTIME_PERMISSION_MODE_OPTION,
-  runtimePermissionMode,
-} from '@/features/workbench/runtimePermissionMode'
+import { useComposerModelSelector } from './useComposerModelSelector'
 
 interface CompactChatComposerProps {
   value: string
@@ -81,10 +86,13 @@ interface CompactChatComposerProps {
   placeholder: string
   inputTestId?: string
   submitButtonTestId?: string
+  showSubmitButton?: boolean
+  showAttachmentActions?: boolean
   attachments?: Attachment[]
   codeComments?: CodeCommentContext[]
   uploadingFiles?: Map<string, { file: File; progress: number }>
   attachmentErrors?: Map<string, string>
+  onDismissAttachmentError?: (filename: string) => void
   onFileSelect?: (files: File | File[]) => void
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceTarget | null
@@ -108,12 +116,14 @@ interface CompactChatComposerProps {
   selectedModel?: UnifiedModel | null
   activeModel?: UnifiedModel | null
   selectedModelOptions?: ModelOptions
+  permissionControls?: ComposerPermissionControls | null
   onSelectModel?: (model: UnifiedModel | null) => boolean | void
   onSelectModelOption?: (optionId: string, value: string) => void
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
   modelSelectorOverride?: ReactNode
   isModelSelectionReady?: boolean
   isStreaming?: boolean
+  showPauseButton?: boolean
   onPause?: () => void
   projectPhrases?: QuickPhrase[]
   sendKey?: 'enter' | 'cmd_enter'
@@ -135,10 +145,13 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       placeholder,
       inputTestId,
       submitButtonTestId = 'send-message-button',
+      showSubmitButton = true,
+      showAttachmentActions = true,
       attachments = [],
       codeComments = [],
       uploadingFiles = new Map(),
       attachmentErrors = new Map(),
+      onDismissAttachmentError,
       onFileSelect,
       onOpenSkillFile,
       workspaceTarget,
@@ -162,12 +175,14 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       selectedModel,
       activeModel,
       selectedModelOptions = {},
+      permissionControls,
       onSelectModel,
       onSelectModelOption,
       onBlockedModelSelect,
       modelSelectorOverride,
       isModelSelectionReady = true,
       isStreaming = false,
+      showPauseButton = true,
       onPause,
       projectPhrases = [],
       sendKey = 'enter',
@@ -187,9 +202,28 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     const fullscreenInputRef = useRef<HTMLElement>(null)
     const [contextSheetOpen, setContextSheetOpen] = useState(false)
     const [fullscreenInputOpen, setFullscreenInputOpen] = useState(false)
-    const [canExpandInput, setCanExpandInput] = useState(false)
-    const [hasText, setHasText] = useState(value.trim().length > 0)
+    const geometry = useElementGeometry([textareaRef])
+    const [textState, setTextState] = useState({
+      external: value,
+      hasText: value.trim().length > 0,
+    })
+    if (textState.external !== value)
+      setTextState({ external: value, hasText: value.trim().length > 0 })
+    const hasText = textState.hasText
     const [phraseError, setPhraseError] = useState<string | null>(null)
+    const selectedPermissionControls: ComposerPermissionControls | null | undefined =
+      permissionControls === undefined && onSelectModelOption
+        ? {
+            value: runtimePermissionMode(selectedModelOptions),
+            commandApproval: runtimeCommandApprovalMode(selectedModelOptions),
+            onCommandApprovalChange: mode =>
+              onSelectModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode),
+            onChange: (mode, approval) => {
+              if (approval) onSelectModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, approval)
+              onSelectModelOption(RUNTIME_PERMISSION_MODE_OPTION, mode)
+            },
+          }
+        : permissionControls
 
     useImperativeHandle(
       ref,
@@ -251,15 +285,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       !submitDisabled
     const explicitLineCount = value.split('\n').length
 
-    useEffect(() => {
-      // Sync local hasText with external value changes (e.g. clear after submit).
-
-      setHasText(value.trim().length > 0)
-    }, [value])
-
     const handleComposerChange = useCallback(
       (nextValue: string) => {
-        setHasText(nextValue.trim().length > 0)
+        setTextState(current => ({ ...current, hasText: nextValue.trim().length > 0 }))
         onChange(nextValue)
       },
       [onChange]
@@ -318,15 +346,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       onSetPlanMode?.()
     }
 
-    useEffect(() => {
-      const textarea = textareaRef.current
-      if (!textarea) {
-        setCanExpandInput(explicitLineCount > 4)
-        return
-      }
-
-      setCanExpandInput(explicitLineCount > 4 || textarea.scrollHeight > 124)
-    }, [explicitLineCount, textareaRef, value])
+    const canExpandInput = explicitLineCount > 4 || (geometry?.elements[0]?.scrollHeight ?? 0) > 124
 
     const renderModelSelector = (control: ReturnType<typeof useComposerModelSelector>) => (
       <ModelSelector
@@ -352,12 +372,13 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
           attachments={attachments}
           uploadingFiles={uploadingFiles}
           errors={attachmentErrors}
+          onDismissAttachmentError={onDismissAttachmentError}
           codeComments={codeComments}
           onRemoveAttachment={onRemoveAttachment}
           onShowTextAttachment={handleShowTextAttachment}
           onClearCodeComments={onClearCodeComments}
         />
-        <input
+        <ControlInput
           ref={imageInputRef}
           type="file"
           multiple
@@ -365,7 +386,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
           data-testid="mobile-image-file-input"
           onChange={handleImageChange}
         />
-        <input
+        <ControlInput
           ref={cameraInputRef}
           type="file"
           accept="image/*"
@@ -427,17 +448,21 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             }
           }}
         >
-          <button
-            type="button"
-            data-testid="add-context-button"
-            onClick={() => !disabled && setContextSheetOpen(true)}
-            disabled={disabled}
-            className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[26px] border border-border bg-background p-0 text-text-secondary shadow-[0_8px_28px_rgba(0,0,0,0.08)] hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-            aria-expanded={contextSheetOpen}
-            aria-label={t('workbench.add_context', '添加上下文')}
-          >
-            <Plus className="h-6 w-6" />
-          </button>
+          {showAttachmentActions && (
+            <ControlButton
+              variant="outline"
+              size="sm"
+              type="button"
+              data-testid="add-context-button"
+              onClick={() => !disabled && setContextSheetOpen(true)}
+              disabled={disabled}
+              className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[26px] border border-border bg-background p-0 text-text-secondary shadow-[0_8px_28px_rgba(0,0,0,0.08)] hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+              aria-expanded={contextSheetOpen}
+              aria-label={t('workbench.add_context', '添加上下文')}
+            >
+              <Plus className="h-6 w-6" />
+            </ControlButton>
+          )}
           <QuickPhraseMenu
             compact
             disabled={disabled}
@@ -499,7 +524,8 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               isStreaming={isStreaming}
             />
             {canExpandInput && (
-              <button
+              <ControlButton
+                variant="unstyled"
                 type="button"
                 data-testid="expand-input-button"
                 onClick={() => setFullscreenInputOpen(true)}
@@ -507,87 +533,97 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 aria-label={t('workbench.expand_input', '展开输入框')}
               >
                 <Maximize2 className="h-4 w-4" />
-              </button>
+              </ControlButton>
             )}
-            {isStreaming && !canSend ? (
-              <button
-                type="button"
-                data-testid="pause-response-button"
-                onClick={onPause}
-                className="absolute bottom-1 right-1 flex h-11 w-11 items-center justify-center rounded-[22px] bg-text-primary p-0 text-background hover:bg-text-primary/90"
-                aria-label={t('workbench.pause_response', '暂停回复')}
-              >
-                <Square className="h-4 w-4 fill-current" />
-              </button>
-            ) : isStreaming && canSend ? (
-              <div className="absolute bottom-1 right-1 flex items-center rounded-[22px] bg-text-primary text-background">
-                <button
+            {showSubmitButton &&
+              (showPauseButton && isStreaming && !canSend ? (
+                <ControlButton
+                  variant="primary"
+                  size="sm"
+                  type="button"
+                  data-testid="pause-response-button"
+                  onClick={onPause}
+                  className="absolute bottom-1 right-1 flex h-11 w-11 items-center justify-center rounded-[22px] bg-text-primary p-0 text-background hover:bg-text-primary/90"
+                  aria-label={t('workbench.pause_response', '暂停回复')}
+                >
+                  <Square className="h-4 w-4 fill-current" />
+                </ControlButton>
+              ) : isStreaming && canSend ? (
+                <div className="absolute bottom-1 right-1 flex items-center rounded-[22px] bg-text-primary text-background">
+                  <ControlButton
+                    variant="primary"
+                    size="sm"
+                    type="submit"
+                    data-testid={submitButtonTestId}
+                    className="flex h-11 w-11 items-center justify-center rounded-l-[22px] hover:bg-text-primary/90"
+                    aria-label={primaryBusyLabel}
+                  >
+                    <ArrowUp className="h-5 w-5" />
+                  </ControlButton>
+                  <ActionMenu
+                    ariaLabel={t('workbench.choose_send_mode', '选择发送方式')}
+                    testId="send-mode-menu-button"
+                    icon={ChevronDown}
+                    density="dense"
+                    triggerClassName="flex items-center justify-center rounded-r-[22px] border-l border-background/20 hover:bg-text-primary/90"
+                    items={[
+                      {
+                        label: t('workbench.send_after_turn', '当前回复结束后发送'),
+                        icon: Clock3,
+                        testId: 'send-after-turn-option',
+                        onSelect: () => onSubmit(composerRef.current?.getValue() ?? value),
+                        shortcut: followUpBehavior === 'queue' ? primarySendShortcut : undefined,
+                      },
+                      {
+                        label:
+                          modelChangePending && activeModelLabel
+                            ? t(
+                                'workbench.guide_current_turn_with_model',
+                                'Guide current response · {{model}}',
+                                { model: activeModelLabel }
+                              )
+                            : t('workbench.guide_current_turn', '引导当前回复'),
+                        icon: CornerDownRight,
+                        testId: 'guide-current-turn-option',
+                        onSelect: () =>
+                          onSubmit(composerRef.current?.getValue() ?? value, {
+                            guideWhenBusy: true,
+                          }),
+                        shortcut: followUpBehavior === 'guide' ? primarySendShortcut : undefined,
+                      },
+                      {
+                        label:
+                          modelChangePending && selectedModelLabel
+                            ? t(
+                                'workbench.interrupt_and_send_with_model',
+                                'Interrupt and use {{model}}',
+                                { model: selectedModelLabel }
+                              )
+                            : t('workbench.interrupt_and_send', '打断并立即发送'),
+                        icon: Zap,
+                        testId: 'interrupt-and-send-option',
+                        onSelect: () =>
+                          onSubmit(composerRef.current?.getValue() ?? value, {
+                            interruptWhenBusy: true,
+                          }),
+                        shortcut: 'Command+Shift+Enter',
+                      },
+                    ]}
+                  />
+                </div>
+              ) : (
+                <ControlButton
+                  variant="primary"
+                  size="sm"
                   type="submit"
                   data-testid={submitButtonTestId}
-                  className="flex h-11 w-11 items-center justify-center rounded-l-[22px] hover:bg-text-primary/90"
-                  aria-label={primaryBusyLabel}
+                  disabled={!canSend}
+                  className="absolute bottom-1 right-1 flex h-11 w-11 items-center justify-center rounded-[22px] bg-text-primary p-0 text-background disabled:bg-text-muted"
+                  aria-label={t('workbench.send_message', '发送消息')}
                 >
                   <ArrowUp className="h-5 w-5" />
-                </button>
-                <ActionMenu
-                  ariaLabel={t('workbench.choose_send_mode', '选择发送方式')}
-                  testId="send-mode-menu-button"
-                  icon={ChevronDown}
-                  triggerClassName="flex h-11 w-11 items-center justify-center rounded-r-[22px] border-l border-background/20 hover:bg-text-primary/90"
-                  items={[
-                    {
-                      label: t('workbench.send_after_turn', '当前回复结束后发送'),
-                      icon: Clock3,
-                      testId: 'send-after-turn-option',
-                      onSelect: () => onSubmit(composerRef.current?.getValue() ?? value),
-                      shortcut: followUpBehavior === 'queue' ? primarySendShortcut : undefined,
-                    },
-                    {
-                      label:
-                        modelChangePending && activeModelLabel
-                          ? t(
-                              'workbench.guide_current_turn_with_model',
-                              'Guide current response · {{model}}',
-                              { model: activeModelLabel }
-                            )
-                          : t('workbench.guide_current_turn', '引导当前回复'),
-                      icon: CornerDownRight,
-                      testId: 'guide-current-turn-option',
-                      onSelect: () =>
-                        onSubmit(composerRef.current?.getValue() ?? value, { guideWhenBusy: true }),
-                      shortcut: followUpBehavior === 'guide' ? primarySendShortcut : undefined,
-                    },
-                    {
-                      label:
-                        modelChangePending && selectedModelLabel
-                          ? t(
-                              'workbench.interrupt_and_send_with_model',
-                              'Interrupt and use {{model}}',
-                              { model: selectedModelLabel }
-                            )
-                          : t('workbench.interrupt_and_send', '打断并立即发送'),
-                      icon: Zap,
-                      testId: 'interrupt-and-send-option',
-                      onSelect: () =>
-                        onSubmit(composerRef.current?.getValue() ?? value, {
-                          interruptWhenBusy: true,
-                        }),
-                      shortcut: 'Command+Shift+Enter',
-                    },
-                  ]}
-                />
-              </div>
-            ) : (
-              <button
-                type="submit"
-                data-testid={submitButtonTestId}
-                disabled={!canSend}
-                className="absolute bottom-1 right-1 flex h-11 w-11 items-center justify-center rounded-[22px] bg-text-primary p-0 text-background disabled:bg-text-muted"
-                aria-label={t('workbench.send_message', '发送消息')}
-              >
-                <ArrowUp className="h-5 w-5" />
-              </button>
-            )}
+                </ControlButton>
+              ))}
           </div>
         </form>
         {contextSheetOpen && (
@@ -598,11 +634,12 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
           >
             <div
               data-testid="mobile-context-sheet"
-              className="absolute bottom-0 left-0 right-0 rounded-t-[28px] border border-white/10 bg-background px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[0_-20px_60px_rgba(0,0,0,0.18)]"
+              className="absolute bottom-0 left-0 right-0 rounded-t-[28px] border border-border bg-background px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[0_-20px_60px_rgba(0,0,0,0.18)] wework:border-white/10"
               onClick={event => event.stopPropagation()}
             >
               <div className="mx-auto mb-4 h-1 w-12 rounded-full bg-border" />
-              <button
+              <ControlButton
+                variant="unstyled"
                 type="button"
                 data-testid="mobile-take-photo-button"
                 onClick={() => cameraInputRef.current?.click()}
@@ -610,8 +647,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               >
                 <Camera className="h-6 w-6 shrink-0 text-text-secondary" />
                 <span>{t('workbench.take_photo', '拍照')}</span>
-              </button>
-              <button
+              </ControlButton>
+              <ControlButton
+                variant="unstyled"
                 type="button"
                 data-testid="mobile-upload-image-button"
                 onClick={() => imageInputRef.current?.click()}
@@ -619,9 +657,10 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               >
                 <Image className="h-6 w-6 shrink-0 text-text-secondary" />
                 <span>{t('workbench.upload_image', '上传文件')}</span>
-              </button>
+              </ControlButton>
               {openDrawing && (
-                <button
+                <ControlButton
+                  variant="unstyled"
                   type="button"
                   data-testid="mobile-draw-attachment-button"
                   onClick={() => {
@@ -632,10 +671,11 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 >
                   <PencilLine className="h-6 w-6 shrink-0 text-text-secondary" />
                   <span>{t('workbench.drawing.title')}</span>
-                </button>
+                </ControlButton>
               )}
               {onSetPlanMode && !planModeActive && (
-                <button
+                <ControlButton
+                  variant="unstyled"
                   type="button"
                   data-testid="mobile-set-plan-mode-button"
                   onClick={handleSetPlanMode}
@@ -643,10 +683,11 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 >
                   <ClipboardList className="h-6 w-6 shrink-0 text-text-secondary" />
                   <span>{t('workbench.plan_mode', '计划模式')}</span>
-                </button>
+                </ControlButton>
               )}
               {onSetGoal && (
-                <button
+                <ControlButton
+                  variant="unstyled"
                   type="button"
                   data-testid="mobile-set-goal-button"
                   onClick={handleSetGoal}
@@ -654,9 +695,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 >
                   <Target className="h-6 w-6 shrink-0 text-primary" />
                   <span>{t('workbench.pursue_goal', '追求目标')}</span>
-                </button>
+                </ControlButton>
               )}
-              {onSelectModelOption ? (
+              {selectedPermissionControls ? (
                 <div
                   data-testid="mobile-permission-mode-row"
                   className="flex h-14 w-full items-center justify-between gap-4 rounded-2xl px-4 text-text-primary"
@@ -666,9 +707,8 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                     <span>{t('workbench.permission_mode', '权限模式')}</span>
                   </span>
                   <PermissionModeSelector
-                    value={runtimePermissionMode(selectedModelOptions)}
-                    disabled={disabled}
-                    onChange={mode => onSelectModelOption(RUNTIME_PERMISSION_MODE_OPTION, mode)}
+                    {...selectedPermissionControls}
+                    disabled={disabled || selectedPermissionControls.disabled}
                   />
                 </div>
               ) : null}
@@ -684,7 +724,8 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               {renderModelSelector(fullscreenModelSelectorControl)}
             </div>
             <div className="relative min-h-0 flex-1">
-              <button
+              <ControlButton
+                variant="unstyled"
                 type="button"
                 data-testid="collapse-input-button"
                 onClick={() => setFullscreenInputOpen(false)}
@@ -692,7 +733,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 aria-label={t('workbench.collapse_input', '折叠输入框')}
               >
                 <Minimize2 className="h-5 w-5" />
-              </button>
+              </ControlButton>
               <ComposerTextarea
                 ref={fullscreenComposerRef}
                 onOpenModelSelector={fullscreenModelSelectorControl.requestOpen}

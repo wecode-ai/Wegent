@@ -1,43 +1,53 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { act, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, test, vi } from 'vitest'
+import '@/i18n'
+import {
+  defaultAppPreferences,
+  emitAppPreferencesChanged,
+  type AppPreferencesPatch,
+} from '@/desktop/appPreferences'
+import { AppPreferencesProvider } from '@/features/app-preferences/AppPreferencesProvider'
 import { QuickPhrasesSettingsPage } from './QuickPhrasesSettingsPage'
 
-const getAppPreferences = vi.hoisted(() => vi.fn())
-const updateAppPreferences = vi.hoisted(() => vi.fn())
+const api = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }))
+vi.mock('@/desktop/appPreferences', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/desktop/appPreferences')>()),
+  getAppPreferences: api.get,
+  updateAppPreferences: api.update,
+}))
+vi.mock('@/telemetry/client', () => ({ track: vi.fn() }))
 
-vi.mock('@/desktop/appPreferences', async importOriginal => {
-  const actual = await importOriginal<typeof import('@/desktop/appPreferences')>()
-  return { ...actual, getAppPreferences, updateAppPreferences }
-})
-
-describe('QuickPhrasesSettingsPage', () => {
-  beforeEach(() => {
-    getAppPreferences.mockResolvedValue({ quickPhrases: [] })
-    updateAppPreferences.mockImplementation(async patch => ({ quickPhrases: patch.quickPhrases }))
+test('shares preferences with the application and reflects saves and external edits', async () => {
+  const phrase = { id: 'custom', title: 'Saved phrase', content: 'Hello', mode: 'normal' as const }
+  api.get.mockResolvedValue({ ...defaultAppPreferences, quickPhrases: [phrase] })
+  api.update.mockImplementation(async (patch: AppPreferencesPatch) => {
+    const preferences = { ...defaultAppPreferences, ...patch }
+    emitAppPreferencesChanged(preferences)
+    return preferences
   })
-
-  test('creates a plan-mode phrase', async () => {
-    render(<QuickPhrasesSettingsPage />)
-    fireEvent.click(screen.getByTestId('add-quick-phrase-button'))
-    fireEvent.change(screen.getByTestId('quick-phrase-title-input'), {
-      target: { value: '制定计划' },
+  render(
+    <AppPreferencesProvider>
+      <QuickPhrasesSettingsPage />
+    </AppPreferencesProvider>
+  )
+  await screen.findByText('Saved phrase')
+  expect(api.get).toHaveBeenCalledTimes(1)
+  await act(async () =>
+    emitAppPreferencesChanged({
+      ...defaultAppPreferences,
+      quickPhrases: [{ ...phrase, title: 'External edit' }],
     })
-    fireEvent.change(screen.getByTestId('quick-phrase-content-input'), {
-      target: { value: '请制定实施计划' },
-    })
-    fireEvent.click(screen.getByTestId('quick-phrase-mode-plan'))
-    fireEvent.click(screen.getByTestId('quick-phrase-save-button'))
-
-    await waitFor(() =>
-      expect(updateAppPreferences).toHaveBeenCalledWith({
-        quickPhrases: [
-          expect.objectContaining({
-            title: '制定计划',
-            content: '请制定实施计划',
-            mode: 'plan',
-          }),
-        ],
-      })
-    )
+  )
+  expect(screen.getByText('External edit')).toBeInTheDocument()
+  await userEvent.click(screen.getByTestId('quick-phrase-edit-custom'))
+  const title = screen.getByTestId('quick-phrase-title-input')
+  await userEvent.clear(title)
+  await userEvent.type(title, 'Updated phrase')
+  await userEvent.click(screen.getByTestId('quick-phrase-save-button'))
+  await screen.findByText('Updated phrase')
+  expect(api.update).toHaveBeenCalledWith({
+    quickPhrases: [{ ...phrase, title: 'Updated phrase' }],
   })
+  expect(api.get).toHaveBeenCalledTimes(1)
 })

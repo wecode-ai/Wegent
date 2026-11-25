@@ -1,4 +1,5 @@
-import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react'
+export { SettingsGroup, SettingsRow } from '@wegent/collaboration/controls/SettingsLayout'
+import type { HTMLAttributes, ReactNode } from 'react'
 
 type SettingsPageWidth = 'standard' | 'narrow'
 
@@ -46,92 +47,6 @@ export function SettingsPageHeader({
   )
 }
 
-export function SettingsGroup({ className = '', ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={`flex flex-col overflow-hidden rounded-2xl border border-border bg-surface/70 [&>*:not(:last-child)]:relative [&>*:not(:last-child)]:after:pointer-events-none [&>*:not(:last-child)]:after:absolute [&>*:not(:last-child)]:after:inset-x-4 [&>*:not(:last-child)]:after:bottom-0 [&>*:not(:last-child)]:after:h-px [&>*:not(:last-child)]:after:bg-border [&>*:not(:last-child)]:after:content-[''] ${className}`.trim()}
-      {...props}
-    />
-  )
-}
+export { SegmentedControl as SettingsSegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
 
-interface SettingsRowProps extends HTMLAttributes<HTMLDivElement> {
-  label: ReactNode
-  description?: ReactNode
-  control?: ReactNode
-  labelClassName?: string
-}
-
-export function SettingsRow({
-  label,
-  description,
-  control,
-  labelClassName = '',
-  className = '',
-  ...props
-}: SettingsRowProps) {
-  return (
-    <div
-      className={`flex items-center justify-between gap-6 px-4 py-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-3 ${className}`.trim()}
-      {...props}
-    >
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className={`min-w-0 text-sm font-medium text-text-primary ${labelClassName}`.trim()}>
-          {label}
-        </div>
-        {description && (
-          <div className="min-w-0 text-xs leading-4 text-text-secondary">{description}</div>
-        )}
-      </div>
-      {control && (
-        <div className="flex max-w-full shrink-0 items-center gap-2 max-sm:justify-end">
-          {control}
-        </div>
-      )}
-    </div>
-  )
-}
-
-interface SettingsSwitchProps extends Omit<
-  ButtonHTMLAttributes<HTMLButtonElement>,
-  'aria-checked' | 'onChange' | 'onClick' | 'role'
-> {
-  checked: boolean
-  onCheckedChange: (checked: boolean) => void
-}
-
-export function SettingsSwitch({
-  checked,
-  onCheckedChange,
-  className = '',
-  disabled,
-  ...props
-}: SettingsSwitchProps) {
-  const state = checked ? 'checked' : 'unchecked'
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      data-state={state}
-      disabled={disabled}
-      onClick={() => onCheckedChange(!checked)}
-      className={`inline-flex items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-60 ${className}`.trim()}
-      {...props}
-    >
-      <span
-        data-state={state}
-        className={`relative inline-flex h-5 w-8 shrink-0 items-center overflow-hidden rounded-full transition-colors ${
-          checked ? 'bg-blue-500' : 'bg-text-muted/30'
-        }`}
-      >
-        <span
-          data-state={state}
-          className={`block h-4 w-4 rounded-full border border-white bg-white shadow-sm transition-transform ${
-            checked ? 'translate-x-[14px]' : 'translate-x-0.5'
-          }`}
-        />
-      </span>
-    </button>
-  )
-}
+export { Switch as SettingsSwitch } from '@wegent/collaboration/controls/Switch'

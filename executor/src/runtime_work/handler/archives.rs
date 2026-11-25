@@ -4,6 +4,13 @@
 
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ArchivedDeleteOutcome {
+    Completed,
+    Deferred,
+    Failed,
+}
+
 pub(super) async fn run_worktree_restore_blocking<F>(restore: F) -> Result<bool, String>
 where
     F: FnOnce() -> Result<bool, String> + Send + 'static,
@@ -15,6 +22,36 @@ where
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn archive_task(&self, payload: Value) -> Result<Value, AppIpcError> {
+        let cleanup = bool_field(&payload, "cleanupWorktree").unwrap_or(false);
+        let mut result = self.archive_task_only(payload).await?;
+        if cleanup && result["accepted"] == true {
+            // Resolve managed paths from the archived task, never from client-supplied paths.
+            // Shared worktrees remain until all linked tasks have been archived.
+            let task_id = result["taskId"].as_str().ok_or_else(|| {
+                AppIpcError::new(
+                    "archive_task_id_missing",
+                    "Archived task identity is missing",
+                )
+            })?;
+            let workspace_path = result["workspacePath"].as_str().ok_or_else(|| {
+                AppIpcError::new(
+                    "archive_task_path_missing",
+                    "Archived task workspace is missing",
+                )
+            })?;
+            if let Err(error) = Box::pin(self.cleanup_worktrees_for_tasks(
+                HashSet::from([task_id.to_owned()]),
+                Some(workspace_path),
+            ))
+            .await
+            {
+                result["cleanupError"] = json!(error.message);
+            }
+        }
+        Ok(result)
+    }
+
+    async fn archive_task_only(&self, payload: Value) -> Result<Value, AppIpcError> {
         log_executor_event(
             "runtime task archive requested",
             &[
@@ -107,6 +144,7 @@ impl RuntimeWorkRpcHandler {
         link.updated_at = now_ms();
         self.upsert_local_task(link.clone());
         log_runtime_archive_link("runtime task archive stored link", &link, true);
+        emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
         Ok(task_action_success(&link))
     }
 
@@ -116,6 +154,9 @@ impl RuntimeWorkRpcHandler {
         thread_id: &str,
         archive_error: String,
     ) -> Value {
+        if let Err(error) = self.mark_archived_link_deleted(link) {
+            return task_action_failure(link, error.to_string());
+        }
         let started_at = Instant::now();
         let delete_result = self
             .call_codex_thread_method_without_list_invalidation(
@@ -143,7 +184,6 @@ impl RuntimeWorkRpcHandler {
             ),
         }
 
-        self.mark_archived_link_deleted(link);
         self.store.delete_task(&link.local_task_id);
         let mut response = task_action_success(link);
         response["cleaned"] = json!(true);
@@ -247,6 +287,14 @@ impl RuntimeWorkRpcHandler {
         link.continuable = true;
         link.updated_at = now_ms();
         self.upsert_local_task(link.clone());
+        emit_response_event(
+            &self.event_tx,
+            &self.device_id,
+            "runtime.work.changed",
+            &link.local_task_id,
+            &runtime_event_request_from_link(&link),
+            json!({"taskId":link.local_task_id,"archived":false}),
+        );
         Ok(task_action_success(&link))
     }
 
@@ -255,6 +303,13 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| string_field(&payload, "name"))
             .ok_or_else(|| AppIpcError::new("bad_request", "title is required"))?;
         let mut link = self.task_link_from_payload(&payload, false).await?;
+        link = self
+            .store
+            .materialize_discovered_task(link)
+            .map_err(|error| AppIpcError::new("task_state_update_failed", error.to_string()))?
+            .ok_or_else(|| {
+                AppIpcError::new("task_not_found", "Task was deleted before its rename")
+            })?;
         if let Some(thread_id) = link.thread_id.as_deref() {
             if let Err(error) = self
                 .call_codex_thread_method(
@@ -267,9 +322,8 @@ impl RuntimeWorkRpcHandler {
             }
         }
 
-        link.title = title;
-        link.updated_at = now_ms();
-        self.upsert_local_task(link.clone());
+        link = self.commit_runtime_task_title(link, title, None)?;
+
         let mut response = task_action_success(&link);
         response["codexRename"] = json!({"stateUpdated": true});
         Ok(response)
@@ -286,6 +340,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&link));
         };
 
+        let projection = self.begin_goal_status_read(&link.local_task_id);
         match self
             .call_codex_thread_method("thread/goal/get", json!({"threadId": thread_id}))
             .await
@@ -296,10 +351,17 @@ impl RuntimeWorkRpcHandler {
                     .cloned()
                     .map(normalize_runtime_goal_timestamps)
                     .unwrap_or(Value::Null);
-                self.hydrate_runtime_task_goal_status(
-                    &link.local_task_id,
-                    string_field(&goal, "status"),
-                );
+                if !projection.apply_if_current(|| {
+                    self.hydrate_runtime_task_goal_status(
+                        &link.local_task_id,
+                        string_field(&goal, "status"),
+                    );
+                }) {
+                    log_executor_event(
+                        "runtime work Goal snapshot projection skipped",
+                        &[("local_task_id", link.local_task_id.clone())],
+                    );
+                }
                 let mut response = task_action_success(&link);
                 response["goal"] = goal;
                 Ok(response)
@@ -310,8 +372,35 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn set_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
+        let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
+        let _guard = gate.lock().await;
+        let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
+        let link = self
+            .store
+            .get_task(&link.local_task_id)
+            .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?;
+        if let Some(expected) = payload.get("eventGoalExpected") {
+            let current = self
+                .get_task_goal(json!({"taskId":link.local_task_id}))
+                .await?;
+            if current["accepted"] != true
+                || current["goal"]["status"] != expected["status"]
+                || super::control::connection_events::goal_identity(&current["goal"])
+                    != super::control::connection_events::goal_identity(expected)
+            {
+                return Err(AppIpcError::new(
+                    "goal_changed",
+                    "The user changed the waiting Goal",
+                ));
+            }
+        }
         if is_claude_runtime(&link.runtime) {
             let goal = self.set_claude_goal(&link, &payload);
+            self.sync_runtime_task_goal_status(
+                &link.local_task_id,
+                string_field(&goal, "status"),
+                Some(&goal),
+            );
             let mut response = task_action_success(&link);
             response["goal"] = goal;
             return Ok(response);
@@ -320,8 +409,14 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&link));
         };
 
+        if let Err(error) = self
+            .prepare_goal_model_route(&link, &thread_id, &payload)
+            .await
+        {
+            return Ok(task_action_failure(&link, error.message));
+        }
         let mut params = Map::new();
-        params.insert("threadId".to_owned(), Value::String(thread_id));
+        params.insert("threadId".to_owned(), Value::String(thread_id.clone()));
         if let Some(objective) = payload.get("objective").cloned() {
             params.insert("objective".to_owned(), objective);
         }
@@ -341,6 +436,26 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             Ok(result) => {
+                log_executor_event(
+                    "runtime Goal mutation result",
+                    &[
+                        ("local_task_id", link.local_task_id.clone()),
+                        (
+                            "thread_id",
+                            result["goal"]["threadId"]
+                                .as_str()
+                                .unwrap_or("none")
+                                .to_owned(),
+                        ),
+                        (
+                            "goal_status",
+                            result["goal"]["status"]
+                                .as_str()
+                                .unwrap_or("none")
+                                .to_owned(),
+                        ),
+                    ],
+                );
                 let goal = result
                     .get("goal")
                     .cloned()
@@ -349,27 +464,37 @@ impl RuntimeWorkRpcHandler {
                 self.sync_runtime_task_goal_status(
                     &link.local_task_id,
                     string_field(&goal, "status"),
+                    Some(&goal),
                 );
-                let resumed = if string_field(&goal, "status").as_deref() == Some("active") {
-                    self.resume_goal_needing_attention(&link.local_task_id)
-                        .await
-                        .unwrap_or(false)
-                } else {
-                    false
-                };
+                if string_field(&goal, "status").as_deref() == Some("active") {
+                    self.journal_active_goal_turn(
+                        &link.local_task_id,
+                        self.active_codex_turn(&link.local_task_id).as_ref(),
+                    );
+                    // A successful activation must survive shutdown even when
+                    // no local send still owns the native continuation.
+                    self.persist_current_turn_state().await?;
+                    // Route preparation loaded the session before activation; native Goal owns continuation.
+                }
                 let mut response = task_action_success(&link);
                 response["goal"] = goal;
-                response["resumed"] = Value::Bool(resumed);
+                response["resumed"] = Value::Bool(false);
                 Ok(response)
             }
+            // A timed-out mutation can still activate the native Goal. Only an
+            // authoritative inactive Goal snapshot may release its route lease.
             Err(error) => Ok(task_action_failure(&link, error)),
         }
     }
 
     pub(super) async fn clear_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
+        let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
+        let _guard = gate.lock().await;
+        let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
         if is_claude_runtime(&link.runtime) {
             let cleared = self.clear_claude_goal(&link);
+            self.sync_runtime_task_goal_status(&link.local_task_id, None, None);
             let mut response = task_action_success(&link);
             response["cleared"] = Value::Bool(cleared);
             return Ok(response);
@@ -383,7 +508,7 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             Ok(result) => {
-                self.sync_runtime_task_goal_status(&link.local_task_id, None);
+                self.sync_runtime_task_goal_status(&link.local_task_id, None, None);
                 let mut response = task_action_success(&link);
                 response["cleared"] = result.get("cleared").cloned().unwrap_or(Value::Bool(false));
                 Ok(response)
@@ -398,7 +523,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn delete_archived_link(&self, link: RuntimeTaskLink) -> Value {
-        self.mark_archived_link_deleted(&link);
+        self.store.upsert_task(link.clone());
+        if let Err(error) = self.mark_archived_link_deleted(&link) {
+            return task_action_failure(&link, error.to_string());
+        }
         let background = match self.archived_delete_tx.send(link.clone()) {
             Ok(()) => true,
             Err(error) => {
@@ -409,7 +537,8 @@ impl RuntimeWorkRpcHandler {
                         ("error", error.to_string()),
                     ],
                 );
-                self.delete_archived_link_background(link.clone()).await;
+                self.delete_archived_link_background(link.clone(), false)
+                    .await;
                 false
             }
         };
@@ -432,55 +561,77 @@ impl RuntimeWorkRpcHandler {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        // Snapshot before accepting new requests so queued work is not replayed twice.
+        let interrupted = self
+            .store
+            .list_task_summaries(true)
+            .into_iter()
+            .filter(|link| link.status == "archived" && self.archived_link_is_deleted(link))
+            .collect::<Vec<_>>();
         handle.spawn(async move {
-            while let Some(link) = rx.recv().await {
-                handler.delete_archived_link_background(link).await;
+            // A parent thread can be queued before the fork that references it.
+            // Defer only that conflict until incoming cleanup work has drained,
+            // then retry the parent so a bulk delete can finish.
+            let mut deferred = VecDeque::new();
+            for link in interrupted {
+                if handler
+                    .delete_archived_link_background(link.clone(), true)
+                    .await
+                    == ArchivedDeleteOutcome::Deferred
+                {
+                    deferred.push_back((link, 1_usize));
+                }
+            }
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    message = rx.recv() => match message {
+                        Some(link) => Some((link, 0_usize)),
+                        None => break,
+                    },
+                    _ = sleep(ARCHIVED_BACKGROUND_FORK_RETRY_DELAY), if !deferred.is_empty() => {
+                        deferred.pop_front()
+                    }
+                };
+                let Some((link, attempt)) = next else {
+                    continue;
+                };
+                let allow_retry = attempt < ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT;
+                match handler
+                    .delete_archived_link_background(link.clone(), allow_retry)
+                    .await
+                {
+                    ArchivedDeleteOutcome::Deferred => {
+                        deferred.push_back((link, attempt + 1));
+                    }
+                    ArchivedDeleteOutcome::Completed => {
+                        // A deletion can release parents that were originally
+                        // queued first. Reset their retry budgets so dependency
+                        // chains of any depth converge instead of exhausting a
+                        // fixed number of attempts while children are removed.
+                        reset_deferred_fork_retry_attempts(&mut deferred);
+                    }
+                    ArchivedDeleteOutcome::Failed => {}
+                }
                 sleep(ARCHIVED_BACKGROUND_DELETE_INTERVAL).await;
+            }
+            while let Some((link, _)) = deferred.pop_front() {
+                handler.delete_archived_link_background(link, false).await;
             }
         });
     }
 
-    pub(super) async fn delete_archived_link_background(&self, link: RuntimeTaskLink) {
-        if let Some(thread_id) = link.thread_id.as_deref() {
-            let started_at = Instant::now();
-            match self
-                .call_codex_thread_method_without_list_invalidation(
-                    "thread/delete",
-                    json!({"threadId": thread_id}),
-                )
-                .await
-            {
-                Ok(_) => {
-                    let elapsed = started_at.elapsed();
-                    if elapsed >= ARCHIVED_BACKGROUND_THREAD_DELETE_SLOW_THRESHOLD {
-                        log_executor_event(
-                            "runtime archived conversation background thread delete slow",
-                            &[
-                                ("local_task_id", link.local_task_id.clone()),
-                                ("thread_id", thread_id.to_owned()),
-                                ("elapsed_ms", elapsed.as_millis().to_string()),
-                            ],
-                        );
-                    }
-                }
-                Err(error) => {
-                    log_executor_event(
-                        "runtime archived conversation background thread delete failed",
-                        &[
-                            ("local_task_id", link.local_task_id.clone()),
-                            ("thread_id", thread_id.to_owned()),
-                            ("elapsed_ms", started_at.elapsed().as_millis().to_string()),
-                            ("error", error),
-                        ],
-                    );
-                }
-            }
-        }
+    pub(super) async fn delete_archived_link_background(
+        &self,
+        link: RuntimeTaskLink,
+        allow_fork_reference_retry: bool,
+    ) -> ArchivedDeleteOutcome {
+        let mut errors = Vec::new();
 
-        self.store.delete_task(&link.local_task_id);
         let has_other_link = self.store.list_task_summaries(true).iter().any(|task| {
-            normalize_workspace_path(&task.workspace_path)
-                == normalize_workspace_path(&link.workspace_path)
+            task.local_task_id != link.local_task_id
+                && normalize_workspace_path(&task.workspace_path)
+                    == normalize_workspace_path(&link.workspace_path)
         });
         let cleanup_link = link.clone();
         let worktrees = self.worktrees.clone();
@@ -515,7 +666,72 @@ impl RuntimeWorkRpcHandler {
                 ),
             ],
         );
-        if !has_other_link {
+        if let Some(error) = cleanup.get("error").and_then(Value::as_str) {
+            errors.push(error.to_owned());
+        }
+        if let Some(items) = cleanup.get("items").and_then(Value::as_array) {
+            errors.extend(items.iter().filter_map(|item| {
+                item.get("error").and_then(Value::as_str).map(|error| {
+                    format!(
+                        "{}: {error}",
+                        item["path"].as_str().unwrap_or(&link.workspace_path)
+                    )
+                })
+            }));
+        }
+        if let Some(thread_id) = link.thread_id.as_deref().filter(|_| errors.is_empty()) {
+            let started_at = Instant::now();
+            match self
+                .call_codex_thread_method_without_list_invalidation(
+                    "thread/delete",
+                    json!({"threadId": thread_id}),
+                )
+                .await
+            {
+                Ok(_) => {
+                    let elapsed = started_at.elapsed();
+                    if elapsed >= ARCHIVED_BACKGROUND_THREAD_DELETE_SLOW_THRESHOLD {
+                        log_executor_event(
+                            "runtime archived conversation background thread delete slow",
+                            &[
+                                ("local_task_id", link.local_task_id.clone()),
+                                ("thread_id", thread_id.to_owned()),
+                                ("elapsed_ms", elapsed.as_millis().to_string()),
+                            ],
+                        );
+                    }
+                }
+                Err(error) if codex_thread_is_already_deleted(&error, thread_id) => {}
+                Err(error)
+                    if allow_fork_reference_retry
+                        && codex_thread_has_fork_history_reference(&error) =>
+                {
+                    log_executor_event(
+                        "runtime archived conversation thread delete deferred",
+                        &[
+                            ("local_task_id", link.local_task_id.clone()),
+                            ("thread_id", thread_id.to_owned()),
+                            ("error", error),
+                        ],
+                    );
+                    return ArchivedDeleteOutcome::Deferred;
+                }
+                Err(error) => {
+                    errors.push(error.clone());
+                    log_executor_event(
+                        "runtime archived conversation background thread delete failed",
+                        &[
+                            ("local_task_id", link.local_task_id.clone()),
+                            ("thread_id", thread_id.to_owned()),
+                            ("elapsed_ms", started_at.elapsed().as_millis().to_string()),
+                            ("error", error),
+                        ],
+                    );
+                }
+            }
+        }
+
+        if errors.is_empty() && !has_other_link {
             let worktrees = self.worktrees.clone();
             let workspace_path = PathBuf::from(&link.workspace_path);
             let forgotten =
@@ -525,11 +741,54 @@ impl RuntimeWorkRpcHandler {
                 .map_err(|error| error.to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()))
             {
+                errors.push(error.clone());
                 log_executor_event(
                     "runtime archived conversation worktree snapshot cleanup failed",
-                    &[("local_task_id", link.local_task_id), ("error", error)],
+                    &[
+                        ("local_task_id", link.local_task_id.clone()),
+                        ("error", error),
+                    ],
                 );
             }
+        }
+        if errors.is_empty() {
+            self.store.delete_task(&link.local_task_id);
+        } else {
+            log_executor_event(
+                "runtime archived conversation background cleanup failed",
+                &[
+                    ("local_task_id", link.local_task_id.clone()),
+                    ("error", errors.join("; ")),
+                ],
+            );
+            // Preserve the archived task and worktree metadata so cleanup can be retried.
+            let mut ids = vec![link.local_task_id.clone()];
+            ids.extend(link.thread_id.iter().cloned());
+            self.store.unmark_deleted_archived_task_ids(&ids);
+        }
+        if let Some(event_tx) = &self.event_tx {
+            let _ = event_tx.send(json!({
+                "type": "event",
+                "event": "runtime.work.changed",
+                "payload": {
+                    "event_type": "runtime.work.changed",
+                    "taskId": link.local_task_id,
+                    "deviceId": self.device_id,
+                    "runtime": link.runtime,
+                    "eventSeq": next_runtime_event_sequence(),
+                    "data": {
+                        "archiveCleanup": {
+                            "workspacePath": link.workspace_path,
+                            "errors": errors,
+                        },
+                    },
+                },
+            }));
+        }
+        if errors.is_empty() {
+            ArchivedDeleteOutcome::Completed
+        } else {
+            ArchivedDeleteOutcome::Failed
         }
     }
 
@@ -608,6 +867,21 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+fn codex_thread_is_already_deleted(error: &str, thread_id: &str) -> bool {
+    codex_error_is_missing_rollout(error, thread_id)
+        || error.contains(&format!("thread not found: {thread_id}"))
+}
+
+fn codex_thread_has_fork_history_reference(error: &str) -> bool {
+    error.contains("forked history still references it")
+}
+
+fn reset_deferred_fork_retry_attempts(deferred: &mut VecDeque<(RuntimeTaskLink, usize)>) {
+    for (_, attempt) in deferred {
+        *attempt = 0;
+    }
+}
+
 fn cleanup_join_error_response(link: &RuntimeTaskLink, error: tokio::task::JoinError) -> Value {
     json!({
         "taskId": link.local_task_id,
@@ -620,4 +894,30 @@ fn cleanup_join_error_response(link: &RuntimeTaskLink, error: tokio::task::JoinE
         "items": [],
         "error": error.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_fork_leaf_resets_retry_budgets_for_queued_parents() {
+        let mut deferred = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|id| {
+                (
+                    RuntimeTaskLink::new_pending(
+                        id.to_owned(),
+                        format!("/tmp/{id}"),
+                        id.to_owned(),
+                    ),
+                    ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT,
+                )
+            })
+            .collect::<VecDeque<_>>();
+
+        reset_deferred_fork_retry_attempts(&mut deferred);
+
+        assert!(deferred.iter().all(|(_, attempt)| *attempt == 0));
+    }
 }

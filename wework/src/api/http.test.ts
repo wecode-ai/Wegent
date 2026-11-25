@@ -18,6 +18,22 @@ describe('createHttpClient', () => {
     vi.unstubAllGlobals()
   })
 
+  test('reports an absent cloud task binding without warning or changing the error', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      fetchMock.mockImplementation(async () => new Response('{}', { status: 404 }))
+      const client = createHttpClient({ baseUrl: '/api' })
+      await expect(
+        createDeliveryApi(client).findCloudContextForTask({ deviceId: 'device', taskId: 'task' })
+      ).rejects.toMatchObject({ status: 404 })
+      expect(warn).not.toHaveBeenCalled()
+      await expect(client.get('/unavailable')).rejects.toMatchObject({ status: 404 })
+      expect(warn).toHaveBeenCalledOnce()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   test('replays a missing runner selection once without duplicate aliases', async () => {
     const selection = { execution_policy: { mode: 'project_pool' as const } }
     const unregister = registerRunnerSelectionHandler(async () => selection)
@@ -57,6 +73,146 @@ describe('createHttpClient', () => {
     } finally {
       unregister()
     }
+  })
+
+  test('replays failed-assignment recovery only after the user confirms the selection', async () => {
+    const choose = vi.fn(async () => ({}))
+    const unregister = registerRunnerSelectionHandler(choose)
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 422,
+        text: async () =>
+          JSON.stringify({
+            detail: {
+              error_code: 'ISSUE_RUNNER_CONFLICT',
+              message: 'Bound runner differs',
+              runner_selection_request: {
+                runtime: 'codex',
+                execution_policy: { mode: 'fixed', environment_id: '2' },
+                model_policy: { mode: 'user_select' },
+                environments: [],
+                cloud_models: [],
+                cloud_only: false,
+                recovery_from_environment_id: '1',
+              },
+            },
+          }),
+      })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ version: 2 }) })
+    try {
+      await createHttpClient({ baseUrl: 'https://cloud.example/api' }).post('/assignments', {
+        version: 1,
+      })
+      expect(choose).toHaveBeenCalledOnce()
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ version: 1 })
+      expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+        version: 1,
+        runner_selection: { recovery_from_environment_id: '1' },
+      })
+    } finally {
+      unregister()
+    }
+  })
+
+  test('cancelling recovery keeps the original routing rejection and never replays', async () => {
+    const unregister = registerRunnerSelectionHandler(async () => {
+      throw new Error('Cancelled')
+    })
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      text: async () =>
+        JSON.stringify({
+          detail: {
+            error_code: 'ISSUE_RUNNER_CONFLICT',
+            message: 'Bound runner differs',
+            runner_selection_request: {
+              runtime: 'codex',
+              execution_policy: { mode: 'fixed', environment_id: '2' },
+              model_policy: { mode: 'user_select' },
+              environments: [],
+              cloud_models: [],
+              cloud_only: false,
+              recovery_from_environment_id: '1',
+            },
+          },
+        }),
+    })
+    try {
+      await expect(
+        createHttpClient({ baseUrl: 'https://cloud.example/api' }).post('/assignments', {
+          version: 1,
+        })
+      ).rejects.toMatchObject({ detail: { error_code: 'ISSUE_RUNNER_CONFLICT' } })
+      expect(fetchMock).toHaveBeenCalledOnce()
+    } finally {
+      unregister()
+    }
+  })
+
+  test('cancels account-owned requests through the client lifetime signal', async () => {
+    const controller = new AbortController()
+    fetchMock.mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason))
+        })
+    )
+    const client = createHttpClient({ baseUrl: '/api', signal: controller.signal })
+    const pending = client.post('/plugins/installed/sync-device')
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+
+    controller.abort()
+
+    await rejected
+    expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal)
+  })
+
+  test.each(['account', 'request'] as const)(
+    'preserves %s cancellation when a request has both lifetime and view signals',
+    async owner => {
+      const account = new AbortController()
+      const request = new AbortController()
+      fetchMock.mockImplementation(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.throwIfAborted()
+            init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+          })
+      )
+      const client = createHttpClient({ baseUrl: '/api', signal: account.signal })
+      const pending = client.post('/runtime-work/transcript', {}, { signal: request.signal })
+      const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      const active = owner === 'account' ? account : request
+      const other = owner === 'account' ? request : account
+      active.abort()
+      await rejected
+      expect(other.signal.aborted).toBe(false)
+      expect(fetchMock.mock.calls[0][1].signal.reason).toBe(active.signal.reason)
+    }
+  )
+
+  test('cancelling a view leaves another account-owned request usable', async () => {
+    const account = new AbortController()
+    const view = new AbortController()
+    const completions: Array<(value: unknown) => void> = []
+    fetchMock.mockImplementation(
+      (_url, init) =>
+        new Promise((resolve, reject) => {
+          completions.push(resolve)
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        })
+    )
+    const client = createHttpClient({ baseUrl: '/api', signal: account.signal })
+    const read = client.post('/runtime-work/transcript', {}, { signal: view.signal })
+    const readRejected = expect(read).rejects.toMatchObject({ name: 'AbortError' })
+    const control = client.get('/runtime-work')
+    view.abort()
+    await readRejected
+    expect(account.signal.aborted).toBe(false)
+    completions[1]({ ok: true, status: 200, json: async () => ({ tasks: [] }) })
+    await expect(control).resolves.toEqual({ tasks: [] })
   })
 
   test('adds auth token and parses json responses', async () => {
@@ -173,13 +329,19 @@ describe('createHttpClient', () => {
     })
   })
 
-  test('deduplicates concurrent get requests for the same endpoint and token', async () => {
+  test('keeps concurrent reads of the same endpoint independent', async () => {
     localStorage.setItem('auth_token', 'token-1')
-    fetchMock.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({ items: [1, 2, 3] }),
-    })
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ items: [1] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ items: [2] }),
+      })
 
     const client = createHttpClient({ baseUrl: '/api' })
     const [firstResult, secondResult] = await Promise.all([
@@ -187,9 +349,9 @@ describe('createHttpClient', () => {
       client.get<{ items: number[] }>('/projects'),
     ])
 
-    expect(firstResult).toEqual({ items: [1, 2, 3] })
-    expect(secondResult).toEqual({ items: [1, 2, 3] })
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(firstResult).toEqual({ items: [1] })
+    expect(secondResult).toEqual({ items: [2] })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(fetchMock).toHaveBeenCalledWith('/api/projects', {
       method: 'GET',
       headers: {
@@ -200,7 +362,23 @@ describe('createHttpClient', () => {
     })
   })
 
-  test('clears get dedupe after the request settles', async () => {
+  test('preserves headers on concurrent reads of the same endpoint', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ language: new Headers(init.headers).get('Accept-Language') }),
+    }))
+    const client = createHttpClient({ baseUrl: '/api' })
+
+    const results = await Promise.all([
+      client.get('/projects', { headers: { 'Accept-Language': 'zh-CN' } }),
+      client.get('/projects', { headers: { 'Accept-Language': 'en' } }),
+    ])
+
+    expect(results).toEqual([{ language: 'zh-CN' }, { language: 'en' }])
+  })
+
+  test('fetches a new response for each sequential read', async () => {
     fetchMock
       .mockResolvedValueOnce({
         ok: true,

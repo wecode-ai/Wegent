@@ -1,316 +1,208 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { FileTree as PierreFileTree } from '@pierre/trees'
-import { describe, expect, test, vi } from 'vitest'
-import '@/i18n'
-import { WorkspaceFileTree } from './WorkspaceFileTree'
-import {
-  createWorkspaceTreeModel,
-  getEntryByTreePath,
-  workspaceFileAncestorPaths,
-} from './workspaceFileTreeModel'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type {
+  WorkspaceFileApi,
+  WorkspaceFileEntry,
+  WorkspaceTreeResponse,
+} from '@/types/workspace-files'
 import { WORKSPACE_PATH_DRAG_TYPE } from '@/lib/workspace-path-transfer'
-import type { WorkspaceFileEntry } from '@/types/workspace-files'
+import { WorkspaceFileTree } from './WorkspaceFileTree'
+import { WorkspaceDirectoryPicker } from './WorkspaceDirectoryPicker'
+import { ReviewFileTree } from '../../chat/FileChangesReviewTree'
 
-function createFileEntry(index: number): WorkspaceFileEntry {
-  return {
-    name: `file-${index.toString().padStart(4, '0')}.ts`,
-    path: `/workspace/project/file-${index.toString().padStart(4, '0')}.ts`,
-    isDirectory: false,
-    size: index,
-    modifiedAt: '2026-06-15T00:00:00.000Z',
-  }
+const originalScrollTo = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo')
+beforeEach(() => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+    configurable: true,
+    value(this: HTMLElement, options?: ScrollToOptions | number, y?: number) {
+      this.scrollTop = typeof options === 'number' ? (y ?? 0) : (options?.top ?? this.scrollTop)
+      this.dispatchEvent(new Event('scroll'))
+    },
+  })
+})
+afterEach(() => {
+  cleanup()
+  if (originalScrollTo) Object.defineProperty(HTMLElement.prototype, 'scrollTo', originalScrollTo)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo')
+})
+
+function entry(name: string, isDirectory = false): WorkspaceFileEntry {
+  return { name, path: `/repo/${name}`, isDirectory, size: 0 }
+}
+function row(path: string) {
+  const element = document.querySelector<HTMLButtonElement>(`[data-item-path="${path}"]`)
+  if (!element) throw new Error(`Missing tree row ${path}`)
+  return element
+}
+function press(element: HTMLElement, key: string, shiftKey = false) {
+  return fireEvent.keyDown(element, { key, code: key, shiftKey, bubbles: true, cancelable: true })
 }
 
-describe('WorkspaceFileTree', () => {
-  test('uses Pierre tree for large directory listings', async () => {
-    const entries = Array.from({ length: 1000 }, (_, index) => createFileEntry(index))
-
+test('reveals an external file without taking editor focus, then navigates to an unmounted row and exports its path', async () => {
+  const files = Array.from({ length: 200 }, (_, index) =>
+    entry(`file-${String(index).padStart(3, '0')}.ts`)
+  )
+  const onOpenFile = vi.fn()
+  const editor = document.createElement('textarea')
+  document.body.append(editor)
+  editor.focus()
+  try {
     render(
       <WorkspaceFileTree
-        rootPath="/workspace/project"
-        activeDirectoryPath="/workspace/project"
-        entriesByPath={{ '/workspace/project': entries }}
+        rootPath="/repo"
+        activeDirectoryPath="/repo"
+        entriesByPath={{ '/repo': files }}
         expandedPaths={new Set()}
-        selectedPath={null}
+        selectedPath="/repo/file-150.ts"
         loadingPaths={new Set()}
-        error={null}
         onOpenDirectory={vi.fn()}
-        onOpenFile={vi.fn()}
+        onOpenFile={onOpenFile}
         onRefresh={vi.fn()}
       />
     )
-
-    const tree = await screen.findByTestId('workspace-file-tree-pierre')
-    expect(tree).toBeInTheDocument()
-    await waitFor(() => {
-      const css = tree.shadowRoot?.querySelector('[data-file-tree-unsafe-css]')?.textContent
-      expect(css).toContain('--trees-fg-override: rgb(var(--color-text-primary))')
-      expect(css).not.toMatch(/--trees-(?:file-icon-color|icon-blue)\s*:/)
-    })
-    expect(tree.shadowRoot?.querySelector('[data-file-tree-colored-icons="true"]')).not.toBeNull()
-  })
-
-  test('reveals and selects a changed file without reopening it or stealing focus', async () => {
-    const scroll = vi.spyOn(PierreFileTree.prototype, 'scrollToPath')
-    const entries = [
-      { name: 'a.py', path: '/fixture/repo/src/a.py', isDirectory: false, size: 1 },
-      { name: 'b.py', path: '/fixture/repo/src/b.py', isDirectory: false, size: 1 },
-    ]
-    const props = {
-      rootPath: '/fixture/repo',
-      activeDirectoryPath: '/fixture/repo',
-      entriesByPath: { '/fixture/repo/src': entries },
-      expandedPaths: new Set<string>(),
-      loadingPaths: new Set<string>(),
-      error: null,
-      onOpenDirectory: vi.fn(),
-      onOpenFile: vi.fn(),
-      onRefresh: vi.fn(),
-    }
-    const { rerender } = render(<WorkspaceFileTree {...props} selectedPath={entries[0].path} />)
-    await waitFor(() =>
-      expect(scroll).toHaveBeenCalledWith('src/a.py', { offset: 'center', focus: false })
+    await waitFor(() => expect(row('file-150.ts')).toBeInTheDocument())
+    expect(document.activeElement).toBe(editor)
+    expect(screen.getAllByRole('treeitem').length).toBeLessThan(40)
+    act(() => row('file-150.ts').focus())
+    press(row('file-150.ts'), 'End')
+    await waitFor(() => expect(document.activeElement).toBe(row('file-199.ts')))
+    expect(onOpenFile).toHaveBeenLastCalledWith(files[199])
+    const dataTransfer = { setData: vi.fn(), effectAllowed: '' }
+    fireEvent.dragStart(row('file-199.ts'), { dataTransfer })
+    expect(dataTransfer.setData).toHaveBeenCalledWith(
+      WORKSPACE_PATH_DRAG_TYPE,
+      JSON.stringify([{ path: '/repo/file-199.ts', isDirectory: false }])
     )
-    fireEvent.change(screen.getByTestId('workspace-file-search-input'), {
-      target: { value: 'a.py' },
-    })
-    scroll.mockClear()
-    rerender(<WorkspaceFileTree {...props} selectedPath={entries[1].path} />)
-    await waitFor(() => {
-      const shadow = screen.getByTestId('workspace-file-tree-pierre').shadowRoot!
-      expect(shadow.querySelector('[data-item-path="src/b.py"]')).toHaveAttribute(
-        'data-item-selected',
-        'true'
-      )
-      expect(shadow.querySelector('[data-item-path="src/a.py"]')).not.toHaveAttribute(
-        'data-item-selected',
-        'true'
-      )
-    })
-    expect(screen.getByTestId('workspace-file-search-input')).toHaveValue('')
-    expect(scroll).toHaveBeenCalledWith('src/b.py', { offset: 'center', focus: false })
-    expect(props.onOpenFile).not.toHaveBeenCalled()
-    expect(props.onOpenDirectory).not.toHaveBeenCalled()
-    scroll.mockClear()
-    rerender(<WorkspaceFileTree {...props} selectedPath={entries[0].path} visible={false} />)
-    expect(scroll).not.toHaveBeenCalled()
-    rerender(<WorkspaceFileTree {...props} selectedPath={entries[0].path} visible />)
-    await waitFor(() =>
-      expect(scroll).toHaveBeenCalledWith('src/a.py', { offset: 'center', focus: false })
-    )
-    scroll.mockRestore()
-  })
-
-  test.each([
-    ['/fixture/repo', '/fixture/repo/src/api/a.py', ['/fixture/repo/src', '/fixture/repo/src/api']],
-    ['/fixture/repo', '/fixture/repo/a.py', []],
-    ['/fixture/repo', '/fixture/repo-other/src/a.py', []],
-    ['/', '/fixture/src/a.py', ['/fixture', '/fixture/src']],
-    ['C:\\fixture\\repo', 'c:\\FIXTURE\\REPO\\src\\a.py', ['C:/fixture/repo/src']],
-    ['//server/share', '//server/share/src/a.py', ['//server/share/src']],
-  ])('finds scoped ancestors for %s and %s', (root, path, expected) => {
-    expect(workspaceFileAncestorPaths(root, path)).toEqual(expected)
-  })
-
-  test('deduplicates conflicting directory paths before creating the Pierre tree', async () => {
-    const directory: WorkspaceFileEntry = {
-      name: 'tmp',
-      path: '/workspace/project/tmp',
-      isDirectory: true,
-      size: 0,
-      modifiedAt: '2026-06-15T00:00:00.000Z',
-    }
-    const staleFile: WorkspaceFileEntry = {
-      ...directory,
-      isDirectory: false,
-      size: 12,
-    }
-
-    render(
-      <WorkspaceFileTree
-        rootPath="/workspace/project"
-        activeDirectoryPath="/workspace/project"
-        entriesByPath={{ '/workspace/project': [directory, staleFile] }}
-        expandedPaths={new Set()}
-        selectedPath={null}
-        loadingPaths={new Set()}
-        error={null}
-        onOpenDirectory={vi.fn()}
-        onOpenFile={vi.fn()}
-        onRefresh={vi.fn()}
-      />
-    )
-
-    expect(await screen.findByTestId('workspace-file-tree-pierre')).toBeInTheDocument()
-  })
-
-  test('renders Windows entries relative to the workspace root', async () => {
-    const model = createWorkspaceTreeModel({
-      rootPath: String.raw`c:\work\Wegent`,
-      activeDirectoryPath: String.raw`c:\work\Wegent`,
-      entriesByPath: {
-        [String.raw`C:\work\Wegent`]: [
-          {
-            name: 'src',
-            path: String.raw`C:\work\Wegent\src`,
-            isDirectory: true,
-            size: 0,
-            modifiedAt: null,
-          },
-        ],
-      },
-      expandedPaths: new Set(),
-      selectedPath: null,
-    })
-
-    expect(model.paths).toEqual(['src/'])
-  })
-
-  test('uses case-insensitive Windows tree keys while preserving display casing', () => {
-    const sourceDirectory: WorkspaceFileEntry = {
-      name: 'Src',
-      path: String.raw`C:\Work\Wegent\Src`,
-      isDirectory: true,
-      size: 0,
-      modifiedAt: null,
-    }
-    const sourceFile: WorkspaceFileEntry = {
-      name: 'Index.ts',
-      path: String.raw`c:\work\wegent\src\Index.ts`,
-      isDirectory: false,
-      size: 12,
-      modifiedAt: null,
-    }
-    const model = createWorkspaceTreeModel({
-      rootPath: String.raw`C:\Work\Wegent`,
-      activeDirectoryPath: String.raw`c:\work\wegent\src`,
-      entriesByPath: {
-        [String.raw`C:\Work\Wegent`]: [sourceDirectory],
-        [String.raw`c:\work\wegent\src`]: [sourceFile],
-      },
-      expandedPaths: new Set([String.raw`c:\work\wegent\SRC`]),
-      selectedPath: String.raw`C:\WORK\WEGENT\SRC\INDEX.TS`,
-    })
-
-    expect(model.paths).toEqual(['Src/', 'Src/Index.ts'])
-    expect(model.expandedTreePaths).toEqual(['Src/'])
-    expect(model.selectedTreePath).toBe('Src/Index.ts')
-    expect(getEntryByTreePath(model.entryByTreePath, 'SRC/index.ts', true)).toBe(sourceFile)
-  })
-
-  test('renders files relative to a Windows drive root', () => {
-    const model = createWorkspaceTreeModel({
-      rootPath: 'C:\\',
-      activeDirectoryPath: 'C:\\',
-      entriesByPath: {
-        'C:\\': [
-          {
-            name: 'README.md',
-            path: String.raw`c:\README.md`,
-            isDirectory: false,
-            size: 12,
-            modifiedAt: null,
-          },
-        ],
-      },
-      expandedPaths: new Set(),
-      selectedPath: String.raw`C:\README.md`,
-    })
-
-    expect(model.paths).toEqual(['README.md'])
-    expect(model.selectedTreePath).toBe('README.md')
-    expect(model.caseInsensitivePaths).toBe(true)
-  })
-
-  test('keeps POSIX tree keys case-sensitive', () => {
-    const lowerCaseFile: WorkspaceFileEntry = {
-      name: 'index.ts',
-      path: '/workspace/project/src/index.ts',
-      isDirectory: false,
-      size: 12,
-      modifiedAt: null,
-    }
-    const upperCaseFile: WorkspaceFileEntry = {
-      ...lowerCaseFile,
-      name: 'Index.ts',
-      path: '/workspace/project/Src/Index.ts',
-    }
-    const model = createWorkspaceTreeModel({
-      rootPath: '/workspace/project',
-      activeDirectoryPath: '/workspace/project',
-      entriesByPath: {
-        '/workspace/project': [lowerCaseFile, upperCaseFile],
-      },
-      expandedPaths: new Set(),
-      selectedPath: null,
-    })
-
-    expect(model.paths).toEqual(['src/index.ts', 'Src/Index.ts'])
-    expect(getEntryByTreePath(model.entryByTreePath, 'SRC/INDEX.TS')).toBeNull()
-  })
-
-  test('keeps nested paths when the tree starts at the POSIX filesystem root', () => {
-    const entry = { name: 'a.ts', path: '/fixture/src/a.ts', isDirectory: false, size: 1 }
-    const model = createWorkspaceTreeModel({
-      rootPath: '/',
-      activeDirectoryPath: '/',
-      entriesByPath: { '/fixture/src': [entry] },
-      expandedPaths: new Set(['/fixture', '/fixture/src']),
-      selectedPath: entry.path,
-    })
-    expect(model.paths).toEqual(['fixture/src/a.ts'])
-    expect(model.selectedTreePath).toBe('fixture/src/a.ts')
-    expect(model.expandedTreePaths).toEqual(['fixture/', 'fixture/src/'])
-  })
-
-  test('exposes workspace path data when a file row is dragged toward the conversation', async () => {
-    const entry = createFileEntry(1)
-
-    render(
-      <WorkspaceFileTree
-        rootPath="/workspace/project"
-        activeDirectoryPath="/workspace/project"
-        entriesByPath={{ '/workspace/project': [entry] }}
-        expandedPaths={new Set()}
-        selectedPath={null}
-        loadingPaths={new Set()}
-        error={null}
-        onOpenDirectory={vi.fn()}
-        onOpenFile={vi.fn()}
-        onRefresh={vi.fn()}
-      />
-    )
-
-    const tree = await screen.findByTestId('workspace-file-tree-pierre')
-    const row = await waitFor(() => {
-      const candidate = tree.shadowRoot?.querySelector<HTMLElement>('[data-item-path]')
-      expect(candidate).not.toBeNull()
-      return candidate!
-    })
-    const values = new Map<string, string>()
-    const dataTransfer = {
-      types: [] as string[],
-      effectAllowed: 'move',
-      dropEffect: 'none',
-      setData: (type: string, value: string) => {
-        values.set(type, value)
-        if (!dataTransfer.types.includes(type)) dataTransfer.types.push(type)
-      },
-      getData: (type: string) => values.get(type) ?? '',
-      setDragImage: vi.fn(),
-    } as unknown as DataTransfer
-    const event = new Event('dragstart', {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-    }) as DragEvent
-    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
-
-    row.dispatchEvent(event)
-
     expect(dataTransfer.effectAllowed).toBe('copy')
-    expect(JSON.parse(dataTransfer.getData(WORKSPACE_PATH_DRAG_TYPE))).toEqual([
-      { path: entry.path, isDirectory: false },
-    ])
+  } finally {
+    editor.remove()
+  }
+})
+
+test('loads and retries a directory through SDK expansion, retains its children and opens the SDK keyboard context trigger', async () => {
+  let rejectLoad: (error: Error) => void = () => {}
+  const listWorkspaceEntries = vi.fn(
+    async (_deviceId: string, path: string): Promise<WorkspaceTreeResponse> => {
+      if (path === '/repo') return { path, entries: [entry('src', true)] }
+      return new Promise((_resolve, reject) => {
+        rejectLoad = reject
+      })
+    }
+  )
+  const api: WorkspaceFileApi = { listWorkspaceEntries, readWorkspaceTextFile: vi.fn() }
+  const onSelect = vi.fn()
+  const onPathContextMenu = vi.fn()
+  render(
+    <WorkspaceDirectoryPicker
+      directoryPath="/repo"
+      activePath={null}
+      expandActive={false}
+      target={{ deviceId: 'device', path: '/repo', source: 'project' }}
+      api={api}
+      onSelect={onSelect}
+      onPathContextMenu={onPathContextMenu}
+    />
+  )
+  await waitFor(() => expect(row('src/')).toBeInTheDocument())
+  act(() => row('src/').focus())
+  press(row('src/'), 'ArrowRight')
+  await waitFor(() =>
+    expect(listWorkspaceEntries).toHaveBeenCalledWith('device', '/repo/src', '/repo')
+  )
+  expect(row('src/')).toHaveAttribute('data-loading')
+  await act(async () => rejectLoad(new Error('Directory unavailable')))
+  expect(screen.getByRole('alert')).toHaveTextContent('Directory unavailable')
+  expect(row('src/')).toHaveAttribute('data-failed')
+  listWorkspaceEntries.mockResolvedValueOnce({
+    path: '/repo/src',
+    entries: [{ ...entry('src/a.ts'), name: 'a.ts' }],
   })
+  fireEvent.click(screen.getByTestId('workspace-file-siblings-retry'))
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  press(row('src/'), 'ArrowRight')
+  await waitFor(() => expect(row('src/a.ts')).toBeInTheDocument())
+  act(() => row('src/a.ts').focus())
+  expect(press(row('src/a.ts'), 'F10', true)).toBe(true)
+  // Browsers emit contextmenu as the default action of Shift+F10; jsdom does not.
+  fireEvent.contextMenu(row('src/a.ts'), { clientX: 0, clientY: 0, detail: 0, button: 0 })
+  expect(onPathContextMenu).toHaveBeenCalledOnce()
+  expect(onPathContextMenu).toHaveBeenCalledWith(
+    '/repo/src/a.ts',
+    false,
+    expect.objectContaining({ left: expect.any(Number), top: expect.any(Number) })
+  )
+  fireEvent.contextMenu(row('src/a.ts'), { clientX: 20, clientY: 40, button: 2 })
+  expect(onPathContextMenu).toHaveBeenLastCalledWith('/repo/src/a.ts', false, { left: 20, top: 40 })
+  fireEvent.click(row('src/a.ts'))
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ path: '/repo/src/a.ts' }))
+})
+
+test('keeps compact directory labels and Git status while filtering changed files and selecting the original section', async () => {
+  const sections = [
+    {
+      path: 'src/features/a.ts',
+      lines: [
+        'diff --git a/src/features/a.ts b/src/features/a.ts',
+        '--- a/src/features/a.ts',
+        '+++ b/src/features/a.ts',
+        '@@ -1 +1 @@',
+        '-old',
+        '+new',
+      ],
+    },
+    {
+      path: 'src/features/b.ts',
+      lines: [
+        'diff --git a/src/features/b.ts b/src/features/b.ts',
+        'deleted file mode 100644',
+        '--- a/src/features/b.ts',
+        '+++ /dev/null',
+      ],
+    },
+  ]
+  const onSelectSection = vi.fn()
+  render(
+    <ReviewFileTree
+      visible
+      sections={sections}
+      selectedSection={sections[0]}
+      onSelectSection={onSelectSection}
+    />
+  )
+  expect(row('src/features/')).toHaveAttribute('aria-label', 'src/features')
+  expect(row('src/features/b.ts').querySelector('[data-git-status="deleted"]')).not.toBeNull()
+  fireEvent.click(row('src/features/b.ts'))
+  expect(onSelectSection).toHaveBeenCalledWith(1)
+  fireEvent.change(screen.getByTestId('file-changes-review-file-search-input'), {
+    target: { value: 'a.ts' },
+  })
+  await waitFor(() =>
+    expect(document.querySelector('[data-item-path="src/features/b.ts"]')).toBeNull()
+  )
+  expect(row('src/features/a.ts')).toBeInTheDocument()
+  expect(row('src/features/')).toBeInTheDocument()
+})
+
+test('loads an initially expanded breadcrumb directory and retains its branch when children arrive', async () => {
+  const listWorkspaceEntries = vi.fn(
+    async (_deviceId: string, path: string): Promise<WorkspaceTreeResponse> => ({
+      path,
+      entries: path === '/repo' ? [entry('src', true)] : [{ ...entry('src/a.ts'), name: 'a.ts' }],
+    })
+  )
+  const api: WorkspaceFileApi = { listWorkspaceEntries, readWorkspaceTextFile: vi.fn() }
+  render(
+    <WorkspaceDirectoryPicker
+      directoryPath="/repo"
+      activePath="/repo/src"
+      expandActive
+      target={{ deviceId: 'device', path: '/repo', source: 'project' }}
+      api={api}
+      onSelect={vi.fn()}
+      onPathContextMenu={vi.fn()}
+    />
+  )
+  await waitFor(() => expect(row('src/a.ts')).toBeInTheDocument())
+  expect(row('src/')).toHaveAttribute('aria-expanded', 'true')
+  expect(listWorkspaceEntries).toHaveBeenCalledTimes(2)
 })

@@ -49,17 +49,24 @@ RUN if [ -n "$DEVICE_APT_MIRROR" ]; then \
 
 RUN if [ -n "$RUSTUP_DIST_SERVER" ]; then export RUSTUP_DIST_SERVER; fi; \
     if [ -n "$RUSTUP_UPDATE_ROOT" ]; then export RUSTUP_UPDATE_ROOT; fi; \
-    curl --proto '=https' --tlsv1.2 -sSf "$RUSTUP_INIT_URL" \
-    | sh -s -- -y --profile minimal --default-toolchain stable
+    curl --proto '=https' --tlsv1.2 -fsS --retry 3 --connect-timeout 10 --max-time 60 \
+        -o /tmp/wegent-rustup-init.sh "$RUSTUP_INIT_URL" \
+    && sh /tmp/wegent-rustup-init.sh -y --profile minimal --default-toolchain stable \
+    && rm -f /tmp/wegent-rustup-init.sh \
+    && /root/.cargo/bin/cargo --version
 
 ENV PATH=/root/.cargo/bin:${PATH}
 
 WORKDIR /build/executor
 COPY executor/Cargo.toml executor/Cargo.lock ./
+COPY executor/crates ./crates
+COPY shared/rust /build/shared/rust
+COPY executor/vendor ./vendor
 COPY executor/src ./src
 COPY sdk/plugin-auth /build/sdk/plugin-auth
 COPY sdk/plugin-creator /build/sdk/plugin-creator
 COPY shared/assets /build/shared/assets
+COPY shared/protocol /build/shared/protocol
 RUN if [ -n "$CARGO_REGISTRIES_CRATES_IO_INDEX" ]; then \
         export CARGO_REGISTRIES_CRATES_IO_INDEX; \
     fi; \
@@ -72,14 +79,14 @@ RUN if [ -n "$CARGO_REGISTRIES_CRATES_IO_INDEX" ]; then \
 # ---------------------------------------------------------------------------
 # Runtime stage: the actual device image.
 # ---------------------------------------------------------------------------
-FROM ${DEVICE_BASE_IMAGE}
+FROM ${DEVICE_BASE_IMAGE} AS node-runtime
 ARG TARGETPLATFORM
 ARG DEVICE_IMAGE_PLATFORM=${TARGETPLATFORM}
 ARG APP_VERSION=dev
 ARG VCS_REF=unknown
 ARG DEVICE_APT_MIRROR=
 ARG DEVICE_APT_PORTS_MIRROR=${DEVICE_APT_MIRROR}
-ARG NODE_VERSION=22.23.2
+ARG NODE_VERSION=22.23.4
 ARG NODE_DIST_MIRROR=https://nodejs.org/dist
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ARG GH_VERSION=2.100.0
@@ -90,6 +97,7 @@ ARG CODE_SERVER_HTTPS_PROXY=
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV WEGENT_EXECUTOR_VERSION=${APP_VERSION}
+ENV TZ=Asia/Shanghai
 
 LABEL org.opencontainers.image.version=${APP_VERSION} \
       org.opencontainers.image.revision=${VCS_REF}
@@ -113,8 +121,10 @@ RUN if [ -n "$DEVICE_APT_MIRROR" ]; then \
     curl \
     file \
     git \
+    openssh-client \
     python3 \
     python3-pip \
+    tzdata \
     util-linux \
     xz-utils \
     && case "$DEVICE_IMAGE_PLATFORM" in \
@@ -126,11 +136,35 @@ RUN if [ -n "$DEVICE_APT_MIRROR" ]; then \
       "${NODE_DIST_MIRROR%/}/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
       | tar -xJ --strip-components=1 -C /usr/local \
     && ln -sf /usr/bin/python3 /usr/bin/python \
+    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
+    && echo "$TZ" > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
+
+# Build the same locked DSH runtime shipped by Wework, outside the final image.
+FROM node-runtime AS connection-runtime-builder
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g --registry "$NPM_REGISTRY" pnpm@11.7.0
+WORKDIR /build/wework
+RUN npm install --prefix /build/wework --ignore-scripts --no-save --registry "$NPM_REGISTRY" tar@7.5.20
+COPY wework/harness-runtime ./harness-runtime
+COPY wework/scripts/prepare-harness-runtime.mjs wework/scripts/child-process-command.mjs ./scripts/
+COPY wework/scripts/lib ./scripts/lib
+ENV WEWORK_HARNESS_RUNTIME_CACHE_ROOT=/build/runtime-cache
+RUN npm_config_registry="$NPM_REGISTRY" node scripts/prepare-harness-runtime.mjs --materialize
+COPY wework/scripts/package-connection-runtime.mjs ./scripts/
+COPY wework/dsh ./dsh
+RUN node scripts/package-connection-runtime.mjs \
+      /build/runtime-cache/harness-runtime-dev /usr/local/bin/node /opt/wegent/connection-runtime
+
+FROM scratch AS connection-runtime-export
+COPY --from=connection-runtime-builder /opt/wegent/connection-runtime /connection-runtime
+
+FROM node-runtime AS device-runtime
 
 # Install the agent CLIs from the selected npm registry.
 RUN npm install -g --registry "$NPM_REGISTRY" \
-      @anthropic-ai/claude-code@2.1.277 @openai/codex@0.155.1 \
+      @anthropic-ai/claude-code@2.1.310 @openai/codex@0.155.1 \
     && npm cache clean --force
 
 # Install the GitHub (gh) and GitLab (glab) CLIs used by git hosting features.
@@ -225,6 +259,9 @@ RUN groupadd -r wegent \
 
 WORKDIR /app
 
+COPY --from=connection-runtime-builder /opt/wegent/connection-runtime /opt/wegent/connection-runtime
+RUN ln -s /opt/wegent/connection-runtime /app/connection-runtime
+
 # Keep both paths available:
 # - /app/executor is the executor-manager entrypoint-compatible path.
 # - ~/.wecode/wegent-executor/bin/wegent-executor is the local device install path.
@@ -243,6 +280,7 @@ RUN set -e; \
     && cp /app/executor /home/wegent/.wecode/wegent-executor/bin/wegent-executor \
     && chmod 0755 /app/executor /home/wegent/.wecode/wegent-executor/bin/wegent-executor \
     && ln -sf /home/wegent/.wecode/wegent-executor/bin/wegent-executor /usr/local/bin/wegent-executor \
+    && ln -s /opt/wegent/connection-runtime /home/wegent/.wecode/wegent-executor/bin/connection-runtime \
     && test "$(/app/executor --version)" = "${APP_VERSION}" \
     && chown -R wegent:wegent /app /home/wegent
 
@@ -304,6 +342,32 @@ if [ "$WEGENT_EXECUTOR_HOME" != "$EXPECTED_EXECUTOR_HOME" ] && [ "$WEGENT_EXECUT
     echo "WEGENT_EXECUTOR_HOME must remain at the stable mount path $EXPECTED_EXECUTOR_HOME" >&2
     exit 1
 fi
+# Links to the legacy home must retain their original mounted volume.
+if [ "$WEGENT_EXECUTOR_HOME" = "$EXPECTED_EXECUTOR_HOME" ] && [ -L "$EXPECTED_EXECUTOR_HOME" ]; then
+    if [ "$(realpath -m -- "$EXPECTED_EXECUTOR_HOME")" = "$LEGACY_EXECUTOR_HOME" ] && ! mountpoint -q "$LEGACY_EXECUTOR_HOME"; then
+        echo "Unified Executor Home requires its original legacy volume; refusing to reset identity" >&2
+        exit 1
+    fi
+fi
+# Reuse a mounted legacy Executor Home through its canonical path. This keeps
+# the persisted identity without making the active Executor Home a symlink.
+if [ "$WEGENT_EXECUTOR_HOME" = "$EXPECTED_EXECUTOR_HOME" ] && mountpoint -q "$LEGACY_EXECUTOR_HOME"; then
+    if [ -L "$EXPECTED_EXECUTOR_HOME" ]; then
+        if [ "$(realpath -m -- "$EXPECTED_EXECUTOR_HOME")" != "$LEGACY_EXECUTOR_HOME" ]; then
+            echo "Unified Executor Home points to a different volume" >&2
+            exit 1
+        fi
+    elif [ -e "$EXPECTED_EXECUTOR_HOME" ]; then
+        echo "Both legacy and unified Executor Homes exist; refusing to merge identities" >&2
+        exit 1
+    fi
+    WEGENT_EXECUTOR_HOME="$LEGACY_EXECUTOR_HOME"
+    export WEGENT_EXECUTOR_HOME
+fi
+# Keep project state and app-server configuration in the same persisted home.
+export CODEX_HOME="${CODEX_HOME:-${WEGENT_CODEX_HOME:-$WEGENT_EXECUTOR_HOME/codex}}"
+export WEGENT_CODEX_HOME="${WEGENT_CODEX_HOME:-$CODEX_HOME}"
+export ADDITIONAL_CODEX_HOME_LIST="${ADDITIONAL_CODEX_HOME_LIST:-$WEGENT_CODEX_HOME}"
 case "$LOCAL_WORKSPACE_ROOT/" in
     "$EXPECTED_DATA_ROOT/workspace/"* | "$WEGENT_EXECUTOR_HOME/workspace/"*) ;;
     *)
@@ -329,12 +393,22 @@ case "${WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED-true}" in
         if [ "$WEGENT_EXECUTOR_HOME" = "$LEGACY_EXECUTOR_HOME" ]; then
             storage_roots+=("$LEGACY_EXECUTOR_HOME")
         fi
+        resolved_executor_home="$(realpath -m -- "$WEGENT_EXECUTOR_HOME")"
         for storage_root in "${storage_roots[@]}"; do
             if ! mountpoint -q "$storage_root"; then
                 echo "Verified Worktree persistence requires a volume at $storage_root" >&2
                 exit 1
             fi
         done
+        # Resolve links first, then require a Home volume below container root.
+        home_mount="$resolved_executor_home"
+        while [ "$home_mount" != / ] && ! mountpoint -q "$home_mount"; do
+            home_mount="$(dirname -- "$home_mount")"
+        done
+        if [ "$home_mount" = / ]; then
+            echo "Verified Worktree persistence requires Executor Home inside a mounted storage root" >&2
+            exit 1
+        fi
         if [ -z "${WEGENT_EXECUTOR_HOME_ID:-}" ]; then
             echo "Verified Worktree persistence requires WEGENT_EXECUTOR_HOME_ID" >&2
             exit 1
@@ -346,29 +420,6 @@ case "${WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED-true}" in
         exit 1
         ;;
 esac
-
-# Reuse the existing device volume through a canonical path. Never copy its
-# installation identity into a second writable home during an image upgrade.
-if [ "$WEGENT_EXECUTOR_HOME" = "$EXPECTED_EXECUTOR_HOME" ] && [ -L "$EXPECTED_EXECUTOR_HOME" ]; then
-    if ! mountpoint -q "$LEGACY_EXECUTOR_HOME" || [ "$(realpath -m -- "$EXPECTED_EXECUTOR_HOME")" != "$LEGACY_EXECUTOR_HOME" ]; then
-        echo "Unified Executor Home requires its original legacy volume; refusing to reset identity" >&2
-        exit 1
-    fi
-fi
-if [ "$WEGENT_EXECUTOR_HOME" = "$EXPECTED_EXECUTOR_HOME" ] && mountpoint -q "$LEGACY_EXECUTOR_HOME"; then
-    if [ -L "$EXPECTED_EXECUTOR_HOME" ]; then
-        if [ "$(realpath -m -- "$EXPECTED_EXECUTOR_HOME")" != "$LEGACY_EXECUTOR_HOME" ]; then
-            echo "Unified Executor Home points to a different volume" >&2
-            exit 1
-        fi
-    elif [ -e "$EXPECTED_EXECUTOR_HOME" ]; then
-        echo "Both legacy and unified Executor Homes exist; refusing to merge identities" >&2
-        exit 1
-    else
-        mkdir -p "$(dirname "$EXPECTED_EXECUTOR_HOME")"
-        ln -s "$LEGACY_EXECUTOR_HOME" "$EXPECTED_EXECUTOR_HOME"
-    fi
-fi
 
 # A named volume mounted at WEGENT_EXECUTOR_HOME may contain an older binary.
 # Refresh only the binary from the current image and preserve the remaining data.
@@ -418,6 +469,7 @@ _write_probe="$WEGENT_EXECUTOR_HOME/.write-probe.$$"
 printf 'ok' >"$_write_probe"
 rm -f "$_write_probe"
 install -m 0755 /app/executor "$WEGENT_EXECUTOR_HOME/bin/wegent-executor"
+ln -sfn /opt/wegent/connection-runtime "$WEGENT_EXECUTOR_HOME/bin/connection-runtime"
 
 pids=()
 
@@ -437,7 +489,7 @@ if [ "$DEVICE_CODE_SERVER_ENABLED" = "true" ] && [ "$DEVICE_SESSION_GATEWAY_ENAB
 fi
 
 if [ -n "${WEGENT_AUTH_TOKEN:-}" ]; then
-    wegent-executor >"$DEVICE_LOG_DIR/wegent-executor.log" 2>&1 &
+    "$WEGENT_EXECUTOR_HOME/bin/wegent-executor" >"$DEVICE_LOG_DIR/wegent-executor.log" 2>&1 &
     pids+=("$!")
 else
     echo "WEGENT_AUTH_TOKEN is not set; skipping wegent-executor startup" >&2

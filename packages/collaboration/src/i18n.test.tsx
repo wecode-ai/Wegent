@@ -7,9 +7,76 @@ import { describe, expect, it } from "vitest";
 import {
   createCollaborationTranslator,
   localizeStandardStatuses,
+  localizeStandardStatusName,
 } from "./i18n";
 
 describe("collaboration i18n", () => {
+  it("keeps English project maintenance and rule configuration readable", () => {
+    const en = createCollaborationTranslator("en");
+    const zh = createCollaborationTranslator("zh-CN");
+    const labels = {
+      "todo.project_basic_information": "Basic information",
+      "todo.project_access": "Project access",
+      "todo.project_agents": "Agents",
+      "todo.archive_project_agent": "Deactivate",
+      "todo.project_execution_environments": "Execution environments",
+      "todo.automatic_processing": "Automatic processing",
+      "todo.create_automatic_processing": "Create automatic rule",
+      "todo.schedule_advanced": "Advanced settings (Cron)",
+      "todo.processing_target": "Processing target",
+    };
+    for (const [key, english] of Object.entries(labels)) {
+      expect(en(key, "中文回退")).toBe(english);
+      expect(zh(key)).not.toBe(key);
+    }
+  });
+
+  it("localizes canonical history names without changing custom or missing status names", () => {
+    const en = createCollaborationTranslator("en");
+    const zh = createCollaborationTranslator("zh-CN");
+    expect(localizeStandardStatusName("inbox", "收集箱", en)).toBe("Inbox");
+    expect(localizeStandardStatusName("in_progress", "进行中", en)).toBe(
+      "In progress",
+    );
+    expect(localizeStandardStatusName("in_review", "In review", zh)).toBe(
+      "待确认",
+    );
+    expect(localizeStandardStatusName("pending", "等待设计", en)).toBe(
+      "等待设计",
+    );
+    expect(localizeStandardStatusName("custom", "收集箱", en)).toBe("收集箱");
+    expect(localizeStandardStatusName("inbox", null, en)).toBe("");
+  });
+  it("localizes shared board controls without Chinese fallbacks in English", () => {
+    const en = createCollaborationTranslator("en");
+    const zh = createCollaborationTranslator("zh-CN");
+    expect(en("todo.board_all_groups", undefined, { group: "Status" })).toBe(
+      "All Status",
+    );
+    expect(zh("todo.board_all_groups", undefined, { group: "状态" })).toBe(
+      "全部状态",
+    );
+    const keys = [
+      "todo.board_all",
+      "todo.board_group_items",
+      "todo.board_filter_group",
+      "todo.board_issue_unit",
+      "todo.board_issue_unit_one",
+      "todo.focus_view",
+      "todo.focus_view_description",
+      "todo.exit_focus_view_description",
+    ];
+    for (const key of keys) {
+      expect(en(key)).not.toBe(key);
+      expect(en(key)).not.toMatch(/\p{Script=Han}/u);
+      expect(zh(key)).not.toBe(key);
+    }
+    expect(en("todo.focus_view")).toBe("Focus view");
+    expect(en("todo.board_issue_unit_one")).toBe("issue");
+    expect(en("todo.board_issue_unit")).toBe("issues");
+    expect(zh("todo.focus_view")).toBe("专注视图");
+  });
+
   it("localizes execution duration units with interpolation", () => {
     const english = createCollaborationTranslator("en");
     const chinese = createCollaborationTranslator("zh-CN");
@@ -61,6 +128,9 @@ describe("collaboration i18n", () => {
       "todo.project_member_capability",
       "todo.project_member_role",
       "todo.issue_detail",
+      "todo.issue_markdown_hint",
+      "todo.created_at_short",
+      "todo.automation_source",
       "todo.attachment",
       "todo.collaborators",
       "todo.execution_history",

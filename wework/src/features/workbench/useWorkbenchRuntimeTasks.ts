@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useRef } from 'react'
+import {
+  readRuntimeThreadConversation,
+  synchronizeRuntimeConversation,
+} from './runtimeConversationSynchronization'
+import { useCallback, useRef } from 'react'
 import type { Dispatch } from 'react'
 import type { ExecutorClient } from '@/api/executorAccess'
 import { stripAppBasePath } from '@/config/runtime'
@@ -6,17 +10,18 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { track } from '@/telemetry/client'
 import { buildRuntimeTaskRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
+import { getErrorMessage } from '@/lib/error-message'
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type {
   RuntimeTaskSummary,
   ProjectWithTasks,
   RuntimeGoalSetRequest,
-  RuntimeDeviceWorkspace,
   RuntimeTaskAddress,
   RuntimeTaskForkTarget,
   RuntimeTranscriptRequest,
+  RuntimeTranscriptSearchResponse,
   RuntimeWorkSearchRequest,
   ModelSelectionConfig,
-  User,
 } from '@/types/api'
 import type {
   RuntimePaneTranscript,
@@ -26,7 +31,6 @@ import type {
 import {
   createRuntimeTaskStreamHandlers,
   runtimeAddressDebug,
-  runtimeTranscriptDebug,
   type RuntimeTaskStreamHandlers,
 } from './runtimePaneMessages'
 import type { WorkbenchAction } from './workbenchReducer'
@@ -52,16 +56,17 @@ import type {
   RefreshWorkLists,
 } from './workbenchContextTypes'
 import {
+  archiveRuntimeConversation,
   beginRuntimeConversationHydration,
   completeRuntimeConversationHydration,
-  evictRuntimeConversation,
 } from './runtimeConversationCache'
 import { archiveRuntimeTaskAddresses, findFailedRuntimeTaskArchive } from './runtimeTaskArchive'
+import { logRuntimeQueueStage } from './runtimeQueueDiagnostics'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { projectRuntimePaneTranscript } from './runtimeTaskLifecycle/projection'
 
 interface UseWorkbenchRuntimeTasksOptions {
-  user: User
+  ownershipKey: string
   state: WorkbenchState
   dispatch: Dispatch<WorkbenchAction>
   executorClient: ExecutorClient
@@ -70,13 +75,13 @@ interface UseWorkbenchRuntimeTasksOptions {
   markRuntimeTasksArchived: (addresses: RuntimeTaskAddress[]) => void
   refreshWorkLists: RefreshWorkLists
   setComposerErrorForScope: (scopeKey: string, error: string | null) => void
+  getCurrentRuntimeTask(): RuntimeTaskAddress | null
+  isHeld(): boolean
   canNavigate?: () => boolean
 }
 
-const runtimeTranscriptRequests = new Map<string, Promise<RuntimePaneTranscript>>()
-
 export function useWorkbenchRuntimeTasks({
-  user,
+  ownershipKey,
   state,
   dispatch,
   executorClient,
@@ -85,25 +90,21 @@ export function useWorkbenchRuntimeTasks({
   markRuntimeTasksArchived,
   refreshWorkLists,
   setComposerErrorForScope,
+  getCurrentRuntimeTask,
+  isHeld,
   canNavigate = () => true,
 }: UseWorkbenchRuntimeTasksOptions) {
   const { t } = useTranslation('common')
   const openedRuntimeTaskKeysRef = useRef<Set<string>>(new Set())
-  const currentRuntimeTaskRef = useRef<RuntimeTaskAddress | null>(null)
-
-  useEffect(() => {
-    currentRuntimeTaskRef.current = state.currentRuntimeTask
-  }, [state.currentRuntimeTask])
-
+  const openGeneration = useRef(0)
   const openRuntimeTaskView = useCallback(
     (
       address: RuntimeTaskAddress,
       project: ProjectWithTasks | null,
       options?: { markOpened?: boolean; navigate?: boolean }
     ) => {
-      const reopeningCurrentTask = isSameRuntimeTaskIdentity(currentRuntimeTaskRef.current, address)
-      const openedAddress = mergeRuntimeTaskAddresses(currentRuntimeTaskRef.current, address)
-      currentRuntimeTaskRef.current = openedAddress
+      const reopeningCurrentTask = isSameRuntimeTaskIdentity(getCurrentRuntimeTask(), address)
+      const openedAddress = mergeRuntimeTaskAddresses(getCurrentRuntimeTask(), address)
       if (options?.markOpened !== false) {
         openedRuntimeTaskKeysRef.current.add(getRuntimeTaskRouteKey(openedAddress))
       }
@@ -121,21 +122,16 @@ export function useWorkbenchRuntimeTasks({
         navigateTo(buildRuntimeTaskRoute(openedAddress))
       }
     },
-    [canNavigate, dispatch]
+    [canNavigate, dispatch, getCurrentRuntimeTask]
   )
 
   const isCurrentRuntimeTask = useCallback(
-    (address: RuntimeTaskAddress) =>
-      isSameRuntimeTaskIdentity(currentRuntimeTaskRef.current, address),
-    []
+    (address: RuntimeTaskAddress) => isSameRuntimeTaskIdentity(getCurrentRuntimeTask(), address),
+    [getCurrentRuntimeTask]
   )
 
   const reconcileCurrentRuntimeTaskAddress = useCallback(
     (previousAddress: RuntimeTaskAddress, address: RuntimeTaskAddress) => {
-      currentRuntimeTaskRef.current = mergeRuntimeTaskAddresses(
-        currentRuntimeTaskRef.current,
-        address
-      )
       dispatch({
         type: 'runtime_task_address_reconciled',
         previousAddress,
@@ -147,7 +143,7 @@ export function useWorkbenchRuntimeTasks({
 
   const clearCurrentRuntimeTaskView = useCallback(
     (navigate = true) => {
-      currentRuntimeTaskRef.current = null
+      openGeneration.current += 1
       dispatch({ type: 'current_task_cleared' })
       if (navigate) navigateTo('/')
     },
@@ -159,34 +155,44 @@ export function useWorkbenchRuntimeTasks({
       address: RuntimeTaskAddress,
       options: RuntimePaneTranscriptLoadOptions = {}
     ): Promise<RuntimePaneTranscript> => {
-      const transcriptRequest: RuntimeTranscriptRequest = { ...address, ...options }
-      const transcriptKey = runtimeTranscriptRequestKey(address, options)
-      const inFlightTranscript = runtimeTranscriptRequests.get(transcriptKey)
-      if (inFlightTranscript) {
-        return inFlightTranscript
+      const { threadOnly, isolated, ...requestOptions } = options
+      const read = (request: RuntimeTranscriptRequest, readOptions?: { signal?: AbortSignal }) =>
+        readOptions
+          ? executorClient.runtime.getRuntimeTranscript(request, readOptions)
+          : executorClient.runtime.getRuntimeTranscript(request)
+      return threadOnly
+        ? readRuntimeThreadConversation(read, address, requestOptions)
+        : synchronizeRuntimeConversation(read, address, {
+            ...requestOptions,
+            isolated,
+            authorityScope: lifecycleStore.notificationScope,
+          })
+    },
+    [executorClient, lifecycleStore]
+  )
+
+  const searchRuntimeTranscriptForPane = useCallback(
+    async (
+      address: RuntimeTaskAddress,
+      query: string
+    ): Promise<RuntimeTranscriptSearchResponse> => {
+      const startedAt = performance.now()
+      try {
+        return await executorClient.runtime.searchRuntimeTranscript({
+          ...address,
+          query,
+          limit: 250,
+        })
+      } catch (error) {
+        logRuntimeTaskCreateStage('pane-transcript-search-failed', {
+          taskId: address.taskId,
+          deviceId: address.deviceId,
+          queryLength: query.length,
+          elapsedMs: Math.round(performance.now() - startedAt),
+          error: getErrorMessage(error, 'Unknown transcript search error'),
+        })
+        throw error
       }
-
-      const request = executorClient.runtime
-        .getRuntimeTranscript(transcriptRequest)
-        .then(transcript => {
-          if (!Array.isArray(transcript.turns)) {
-            console.error('[Wework] Runtime pane transcript response missing canonical turns', {
-              address: runtimeAddressDebug(address),
-              response: runtimeTranscriptDebug(transcript),
-              transcriptKey,
-            })
-            throw new Error('Runtime transcript response is missing canonical turns')
-          }
-
-          return projectRuntimePaneTranscript(transcript)
-        })
-        .finally(() => {
-          if (runtimeTranscriptRequests.get(transcriptKey) === request) {
-            runtimeTranscriptRequests.delete(transcriptKey)
-          }
-        })
-      runtimeTranscriptRequests.set(transcriptKey, request)
-      return request
     },
     [executorClient]
   )
@@ -202,27 +208,74 @@ export function useWorkbenchRuntimeTasks({
       address: RuntimeTaskAddress,
       options?: { fallbackProject?: ProjectWithTasks | null }
     ) => {
+      const generation = ++openGeneration.current
       const runtimeProjectWork = findRuntimeTaskProjectWork(state.runtimeWork, address)
       const project = runtimeProjectWork
         ? (state.projects.find(
             item => item.id === runtimeProjectUiId(runtimeProjectWork.project)
           ) ?? runtimeProjectToProject(runtimeProjectWork))
         : (options?.fallbackProject ?? null)
+      const listed = findRuntimeTask(state.runtimeWork, address)
+      const cached = listed ?? lifecycleStore.getTask(address)?.task
 
-      writeLastProjectId(user.id, project?.id ?? null)
-      openRuntimeTaskView(address, project, {
-        markOpened: !openedRuntimeTaskKeysRef.current.has(getRuntimeTaskRouteKey(address)),
-        navigate: true,
-      })
+      writeLastProjectId(ownershipKey, project?.id ?? null)
+      openRuntimeTaskView(
+        !listed && cached ? taskAddressWithMetadata(address, cached) : address,
+        project,
+        {
+          markOpened: !openedRuntimeTaskKeysRef.current.has(getRuntimeTaskRouteKey(address)),
+          navigate: true,
+        }
+      )
+      if (listed) return
+      const stillOpening = () => {
+        const route = parseRuntimeTaskRoute(
+          stripAppBasePath(window.location.pathname),
+          window.location.search
+        )
+        return (
+          isHeld() &&
+          generation === openGeneration.current &&
+          isCurrentRuntimeTask(address) &&
+          Boolean(route && isSameRuntimeTaskIdentity(address, route))
+        )
+      }
+      try {
+        const result = await services.standInApi?.readTask(address.deviceId, address.taskId)
+        if (!stillOpening()) return
+        if (
+          !result?.success ||
+          !result.task ||
+          result.task.taskId !== address.taskId ||
+          (address.workspacePath && result.task.workspacePath !== address.workspacePath)
+        ) {
+          throw new Error(t('workbench.runtime_task_load_failed'))
+        }
+        const task = result.task
+        if (!lifecycleStore.syncRuntimeTask(address, task)) return
+        openRuntimeTaskView(taskAddressWithMetadata(address, task), project, { navigate: true })
+      } catch {
+        if (!stillOpening()) return
+        dispatch({ type: 'error_set', error: t('workbench.runtime_task_load_failed') })
+      }
     },
-    [openRuntimeTaskView, state.projects, state.runtimeWork, user.id]
+    [
+      dispatch,
+      isCurrentRuntimeTask,
+      isHeld,
+      lifecycleStore,
+      openRuntimeTaskView,
+      services.standInApi,
+      state.projects,
+      state.runtimeWork,
+      t,
+      ownershipKey,
+    ]
   )
 
   const clearCurrentRuntimeTaskIfArchived = useCallback(
     (addresses: RuntimeTaskAddress[]) => {
-      if (
-        !addresses.some(address => isSameRuntimeTaskAddress(currentRuntimeTaskRef.current, address))
-      ) {
+      if (!addresses.some(address => isSameRuntimeTaskAddress(getCurrentRuntimeTask(), address))) {
         return
       }
       const activeRoute = parseRuntimeTaskRoute(
@@ -234,36 +287,7 @@ export function useWorkbenchRuntimeTasks({
       )
       clearCurrentRuntimeTaskView(shouldNavigateHome)
     },
-    [clearCurrentRuntimeTaskView]
-  )
-
-  const removeArchivedWorktrees = useCallback(
-    async (worktreeTargets: RuntimeTaskWorktreeTarget[]) => {
-      let succeeded = true
-      for (const target of uniqueRuntimeTaskWorktreeTargets(worktreeTargets)) {
-        try {
-          if (!services.runtimeWorkApi) throw new Error('Runtime work API is unavailable')
-          await services.runtimeWorkApi.deleteWorktree({
-            deviceId: target.deviceId,
-            path: target.path,
-            preserveSnapshot: true,
-          })
-        } catch (error) {
-          succeeded = false
-          dispatch({
-            type: 'error_set',
-            error:
-              error instanceof Error
-                ? t('workbench.archive_runtime_task_remove_failed_detail', {
-                    message: error.message,
-                  })
-                : t('workbench.archive_runtime_task_remove_failed'),
-          })
-        }
-      }
-      return succeeded
-    },
-    [dispatch, services.runtimeWorkApi, t]
+    [clearCurrentRuntimeTaskView, getCurrentRuntimeTask]
   )
 
   const archiveRuntimeConversations = useCallback(
@@ -281,23 +305,49 @@ export function useWorkbenchRuntimeTasks({
         address =>
           !localFailedTargets.some(localAddress => isSameRuntimeTaskAddress(localAddress, address))
       )
+      localFailedTargets.forEach(address =>
+        logRuntimeQueueStage(address, 'queue-archive-requested', { localOnly: true })
+      )
+      persistedTargets.forEach(address =>
+        logRuntimeQueueStage(address, 'queue-archive-requested', { localOnly: false })
+      )
       const archiveResults = await archiveRuntimeTaskAddresses(persistedTargets, address =>
-        executorClient.runtime.archiveConversation(address)
+        executorClient.runtime.archiveConversation({ ...address, cleanupWorktree: true })
+      )
+      localFailedTargets.forEach(address =>
+        logRuntimeQueueStage(address, 'queue-archive-result', {
+          localOnly: true,
+          accepted: true,
+          failed: false,
+        })
+      )
+      archiveResults.forEach(result =>
+        logRuntimeQueueStage(result.address, 'queue-archive-result', {
+          localOnly: false,
+          accepted: result.response?.accepted ?? false,
+          failed: !result.response,
+        })
       )
       const archivedAddresses = [
         ...localFailedTargets,
         ...archiveResults.flatMap(result => (result.response?.accepted ? [result.address] : [])),
       ]
       if (archivedAddresses.length > 0) {
-        archivedAddresses.forEach(evictRuntimeConversation)
-        archivedAddresses.forEach(address => lifecycleStore.remove(address))
+        archivedAddresses.forEach(archiveRuntimeConversation)
+        archivedAddresses.forEach(address => logRuntimeQueueStage(address, 'queue-archive-evicted'))
         markRuntimeTasksArchived(archivedAddresses)
-        const worktreeCleanupSucceeded = await removeArchivedWorktrees(
-          findRuntimeTaskWorktrees(state.runtimeWork, archivedAddresses)
-        )
+        const cleanupFailures = archiveResults.filter(result => result.response?.cleanupError)
+        for (const result of cleanupFailures) {
+          dispatch({
+            type: 'error_set',
+            error: t('workbench.archive_runtime_task_remove_failed_detail', {
+              message: result.response!.cleanupError!,
+            }),
+          })
+        }
         clearCurrentRuntimeTaskIfArchived(archivedAddresses)
         await refreshWorkLists({ syncCloud: false })
-        if (!worktreeCleanupSucceeded) {
+        if (cleanupFailures.length > 0) {
           track('operation_failed', { operation: 'worktree_archive_cleanup' })
         }
       }
@@ -319,11 +369,10 @@ export function useWorkbenchRuntimeTasks({
       clearCurrentRuntimeTaskIfArchived,
       dispatch,
       executorClient,
-      lifecycleStore,
       markRuntimeTasksArchived,
       refreshWorkLists,
-      removeArchivedWorktrees,
       state.runtimeWork,
+      t,
     ]
   )
 
@@ -586,6 +635,7 @@ export function useWorkbenchRuntimeTasks({
     reconcileCurrentRuntimeTaskAddress,
     clearCurrentRuntimeTaskView,
     loadRuntimeTranscriptForPane,
+    searchRuntimeTranscriptForPane,
     subscribeRuntimeTaskStream,
     openRuntimeTask,
     renameRuntimeTask,
@@ -601,91 +651,26 @@ export function useWorkbenchRuntimeTasks({
   }
 }
 
-type RuntimeTaskWorktreeTarget = { deviceId: string; path: string }
+function taskAddressWithMetadata(
+  address: RuntimeTaskAddress,
+  task: RuntimeTaskSummary
+): RuntimeTaskAddress {
+  return {
+    ...address,
+    runtime: address.runtime ?? task.runtime,
+    threadId: address.threadId ?? task.threadId,
+    workspacePath: address.workspacePath ?? task.workspacePath,
+    workspaceKind: address.workspaceKind ?? task.workspaceKind,
+    worktreeId: address.worktreeId ?? task.worktreeId,
+    runtimeHandle: task.runtimeHandle ?? address.runtimeHandle,
+  }
+}
 
 function uniqueRuntimeTaskAddresses(addresses: RuntimeTaskAddress[]): RuntimeTaskAddress[] {
   const uniqueAddresses = new Map(
     addresses.map(address => [getRuntimeTaskRouteKey(address), address])
   )
   return [...uniqueAddresses.values()]
-}
-
-function findRuntimeTaskWorktree(
-  runtimeWork: WorkbenchState['runtimeWork'],
-  address: RuntimeTaskAddress
-): RuntimeTaskWorktreeTarget | null {
-  if (!runtimeWork) return null
-  const workspaces = [
-    ...runtimeWork.chats,
-    ...runtimeWork.projects.flatMap(project => project.deviceWorkspaces),
-  ]
-
-  for (const workspace of workspaces) {
-    if (workspace.deviceId !== address.deviceId) continue
-    const task = workspace.tasks.find(item => item.taskId === address.taskId)
-    if (!task || !isRuntimeTaskWorktree(workspace, task)) continue
-    const path = getRuntimeTaskWorkspacePath(workspace, task)
-    if (address.workspacePath?.trim() && path !== address.workspacePath.trim()) continue
-    return {
-      deviceId: workspace.deviceId,
-      path,
-    }
-  }
-
-  return null
-}
-
-function findRuntimeTaskWorktrees(
-  runtimeWork: WorkbenchState['runtimeWork'],
-  addresses: RuntimeTaskAddress[]
-): RuntimeTaskWorktreeTarget[] {
-  return addresses
-    .map(address => findRuntimeTaskWorktree(runtimeWork, address))
-    .filter((target): target is RuntimeTaskWorktreeTarget => Boolean(target))
-}
-
-function uniqueRuntimeTaskWorktreeTargets(
-  targets: RuntimeTaskWorktreeTarget[]
-): RuntimeTaskWorktreeTarget[] {
-  const seen = new Set<string>()
-  const uniqueTargets: RuntimeTaskWorktreeTarget[] = []
-  for (const target of targets) {
-    const key = `${target.deviceId}:${target.path}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    uniqueTargets.push(target)
-  }
-  return uniqueTargets
-}
-
-function isRuntimeTaskWorktree(
-  workspace: RuntimeDeviceWorkspace,
-  task: RuntimeTaskSummary
-): boolean {
-  return (
-    workspace.workspaceKind === 'worktree' ||
-    Boolean(workspace.worktreeId) ||
-    task.workspaceKind === 'worktree' ||
-    Boolean(task.worktreeId)
-  )
-}
-
-function runtimeTranscriptRequestKey(
-  address: RuntimeTaskAddress,
-  options: RuntimePaneTranscriptLoadOptions
-): string {
-  return JSON.stringify({
-    address: getRuntimeTaskRouteKey(address),
-    projectSession: address.projectSession ?? null,
-    threadId: address.threadId ?? null,
-    limit: options.limit ?? null,
-    beforeCursor: options.beforeCursor ?? null,
-    afterCursor: options.afterCursor ?? null,
-    refresh: options.refresh ?? null,
-    includeFullContent: options.includeFullContent ?? null,
-    conversationContextOnly: options.conversationContextOnly ?? null,
-    navigationOnly: options.navigationOnly ?? null,
-  })
 }
 
 export type WorkbenchRuntimeTasks = ReturnType<typeof useWorkbenchRuntimeTasks>

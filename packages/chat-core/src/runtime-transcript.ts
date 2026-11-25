@@ -39,12 +39,17 @@ export function runtimeTranscriptTurnsToConversationTurns(
     const items: RuntimeConversationItem[] = [];
     for (const item of turn.items) {
       if (!item || typeof item.id !== "string" || !item.id.trim()) continue;
+      const position =
+        typeof item.position === "number" && Number.isSafeInteger(item.position)
+          ? item.position
+          : undefined;
       switch (item.type) {
         case "user_message": {
           const message = runtimeMessageToWorkbenchMessage(item.message);
           if (message.role === "user") {
             items.push({
               id: item.id,
+              position,
               type: "user_message",
               message: { ...message, role: "user" },
             });
@@ -55,6 +60,7 @@ export function runtimeTranscriptTurnsToConversationTurns(
           if (typeof item.content === "string") {
             items.push({
               id: item.id,
+              position,
               type: "assistant_text",
               content: stripCodexUiDirectives(item.content),
               createdAt: runtimeTimestampToIso(item.createdAt),
@@ -69,7 +75,8 @@ export function runtimeTranscriptTurnsToConversationTurns(
             0,
             fallbackTimestamp,
           );
-          if (block) items.push({ id: item.id, type: "block", block });
+          if (block)
+            items.push({ id: item.id, position, type: "block", block });
           break;
         }
       }
@@ -88,6 +95,9 @@ export function runtimeTranscriptTurnsToConversationTurns(
     return [
       {
         id: turn.id,
+        position:
+          turn.position ??
+          items.find((item) => item.position !== undefined)?.position,
         clientUserMessageId: items.find((item) => item.type === "user_message")
           ?.message.id,
         runtimeMessageIndex:
@@ -100,6 +110,7 @@ export function runtimeTranscriptTurnsToConversationTurns(
         completedAt: turn.completedAt,
         error: turn.error ?? undefined,
         errorType: turn.errorType ?? undefined,
+        errorInfo: turn.errorInfo ?? undefined,
         stoppedNotice: turn.stoppedNotice,
         fileChanges: normalizeTurnFileChanges(turn.fileChanges),
         references: turn.references ?? undefined,
@@ -140,10 +151,16 @@ export function runtimeMessageToWorkbenchMessage(
         : "done";
   const runtimeStatus = normalizedStatus === "cancelled" ? "cancelled" : status;
   const source =
-    role === "user" && message.source?.source === "im"
-      ? ({ ...message.source, source: "im" } as MessageSource)
+    role === "user" &&
+    (message.source?.source === "im" ||
+      message.source?.source === "connection_event" ||
+      message.source?.source === "stand_in_activity")
+      ? ({ ...message.source } as MessageSource)
       : undefined;
-  const createdAt = message.createdAt ?? new Date().toISOString();
+  const createdAt =
+    typeof message.createdAt === "string"
+      ? message.createdAt
+      : runtimeTimestampToIso(message.createdAt);
   const completedAt = message.completedAt ?? message.completed_at ?? undefined;
   const stoppedNotice =
     message.stoppedNotice ?? message.stopped_notice ?? undefined;
@@ -182,10 +199,14 @@ export function runtimeMessageToWorkbenchMessage(
     status,
     runtimeStatus,
     error: message.error ?? undefined,
-    errorType: message.errorType ?? message.error_type ?? undefined,
+    errorType:
+      message.errorCode ?? message.errorType ?? message.error_type ?? undefined,
+    errorInfo: message.errorInfo ?? message.error_info ?? undefined,
     source,
     attachments: message.attachments,
     runtimeGoalRequest: normalizeRuntimeGoalRequest(message),
+    runtimeGuidance:
+      message.runtimeGuidance ?? message.runtime_guidance ?? undefined,
     blocks: blocks.length > 0 ? blocks : undefined,
     fileChanges: normalizeTurnFileChanges(
       message.fileChanges ?? message.file_changes,

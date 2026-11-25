@@ -1,6 +1,8 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 
+const RETIRED_OPENAI_CATALOG_KEY = 'wework.plugins.openAiCatalog.v1'
+
 interface PendingStorageUpdate {
   clear: boolean
   changes: Map<string, string | null>
@@ -35,15 +37,60 @@ export async function initializeDesktopLocalStoragePersistence(): Promise<void> 
       entries: storageEntries(localStorage),
     }
   )
-  replaceStorage(localStorage, durableEntries)
+  const { [RETIRED_OPENAI_CATALOG_KEY]: retiredCatalog, ...browserEntries } = durableEntries
+  replaceStorage(localStorage, browserEntries)
+  // Discard the rebuildable catalog from builds that stored it in the shared file.
+  if (retiredCatalog !== undefined) queueChange(RETIRED_OPENAI_CATALOG_KEY, null)
   installPersistence(localStorage)
   installed = true
 }
 
 export async function flushDesktopLocalStoragePersistence(): Promise<void> {
   if (flushScheduled) flushPendingChanges()
+  else if (writeFailure !== null) enqueueStorageUpdate()
   await writeQueue
   if (writeFailure !== null) throw writeFailure
+}
+
+/** Durable commands read the host snapshot, not another window's pending browser cache. */
+export async function readCommittedLocalStorageValue(key: string): Promise<string | null> {
+  if (!isElectronRuntime()) return localStorage.getItem(key)
+  if (flushScheduled) flushPendingChanges()
+  await writeQueue
+  const entries = await invokeDesktopHost<Record<string, string>>('rendererStorage.initialize', {
+    entries: {},
+  })
+  return Object.hasOwn(entries, key) ? entries[key] : null
+}
+
+/** Publish the value only after the owning host has committed it. */
+export async function commitLocalStorageValue(key: string, value: string): Promise<void> {
+  if (!isElectronRuntime()) {
+    localStorage.setItem(key, value)
+    return
+  }
+  if (flushScheduled) flushPendingChanges()
+  const commit = writeQueue.then(async () => {
+    const update = { clear: false, changes: new Map([[key, value]]) }
+    const persisted = retryUpdate ? mergeUpdates(retryUpdate, update) : update
+    await invokeDesktopHost('rendererStorage.update', {
+      clear: persisted.clear,
+      changes: Object.fromEntries(persisted.changes),
+    })
+    retryUpdate = null
+    writeFailure = null
+    try {
+      const storage = window.localStorage
+      const prototype = storagePrototype(storage)
+      const methods = prototype[STORAGE_METHODS] ?? prototype
+      methods.setItem.call(storage, key, value)
+    } catch (error) {
+      console.error('[Wework] Could not publish committed localStorage value:', error)
+    }
+  })
+  // A rejected command is not a queued write to retry alongside unrelated changes.
+  writeQueue = commit.catch(() => {})
+  await commit
 }
 
 function storageEntries(storage: Storage): Record<string, string> {
@@ -77,8 +124,10 @@ function installPersistence(localStorage: Storage): void {
   })
 
   prototype.setItem = function setItem(key: string, value: string): void {
+    const previous = this === localStorage ? this.getItem(String(key)) : null
     methods.setItem.call(this, key, value)
-    if (this === localStorage) queueChange(String(key), String(value))
+    if (this === localStorage && (previous !== String(value) || writeFailure !== null))
+      queueChange(String(key), String(value))
   }
   prototype.removeItem = function removeItem(key: string): void {
     methods.removeItem.call(this, key)
@@ -134,9 +183,14 @@ function flushPendingChanges(): void {
     changes: new Map(),
   }
   if (!update.clear && update.changes.size === 0) return
+  enqueueStorageUpdate(update)
+}
 
+function enqueueStorageUpdate(update?: PendingStorageUpdate): void {
   writeQueue = writeQueue.then(async () => {
-    const persistedUpdate = retryUpdate ? mergeUpdates(retryUpdate, update) : update
+    const persistedUpdate =
+      retryUpdate && update ? mergeUpdates(retryUpdate, update) : (update ?? retryUpdate)
+    if (!persistedUpdate) return
     retryUpdate = null
     try {
       await invokeDesktopHost('rendererStorage.update', {

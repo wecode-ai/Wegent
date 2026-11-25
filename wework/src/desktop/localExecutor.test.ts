@@ -1,5 +1,9 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest'
-import { createLocalAppServices } from '@/api/local/localServices'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { createLocalAppServices, createRuntimeWorkApiFromIpc } from '@/api/local/localServices'
+import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
+import { updateRuntimeWorkProject } from '@/lib/runtime-project-update'
+import { getRuntimeProjectActivation, getRuntimeProjectOwner } from '@/lib/runtime-project-state'
+import { runtimeProjectUiId } from '@/lib/runtime-project'
 import {
   DshExecutorTransportError,
   describeDshExecutor,
@@ -11,6 +15,7 @@ import {
   saveLocalProxyUrl,
 } from '@/features/model-settings/localProxySettings'
 import {
+  awaitLocalExecutorRequestHoldForE2E,
   connectLocalExecutorToBackend,
   disconnectLocalExecutorFromBackend,
   ensureBundledPluginInstalled,
@@ -18,15 +23,20 @@ import {
   resumeBundledPluginUpdates,
   ensureLocalExecutorAvailable,
   ensureLocalExecutorStarted,
-  getInitializedBundledPluginMarketplace,
   getBundledPluginUpdateState,
+  getInitializedBundledPluginMarketplace,
+  getLocalExecutorRequestHoldSnapshotForE2E,
   getKnownLocalExecutorDeviceId,
   getLocalExecutorStatus,
+  holdLocalExecutorRequestsForE2E,
   readLocalExecutorLog,
+  releaseLocalExecutorRequestHoldForE2E,
   requestLocalExecutor,
   resetLocalExecutorStateForTests,
   subscribeLocalExecutorEvents,
 } from './localExecutor'
+import { marketplace, mockStartup } from './localExecutor.test-fixtures'
+import * as desktopHost from '@/api/dsh/desktopHost'
 
 vi.mock('@/api/dsh/executorTransport', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/dsh/executorTransport')>()),
@@ -38,36 +48,6 @@ vi.mock('@/api/dsh/executorTransport', async importOriginal => ({
 const describeDshExecutorMock = vi.mocked(describeDshExecutor)
 const requestDshExecutorMock = vi.mocked(requestDshExecutor)
 const subscribeDshExecutorEventsMock = vi.mocked(subscribeDshExecutorEvents)
-
-const marketplace = {
-  id: 'wework-personal',
-  path: '/Users/test/.wework/capabilities/bundled-marketplaces/wework-personal',
-  pluginCount: 1,
-  defaultPluginNames: ['smart-app-builder'],
-  contentHash: 'abc123',
-}
-
-function mockStartup(): void {
-  describeDshExecutorMock.mockResolvedValue({
-    protocol_version: 1,
-    device_id: 'electron-device',
-    runtime_instance_id: 'electron-runtime',
-    version: '1.8.6',
-    capabilities: ['executor.plugins'],
-    renderer_methods: ['runtime.*'],
-    transports: ['local-endpoint-ndjson'],
-  })
-  requestDshExecutorMock.mockImplementation(async method => {
-    if (method === 'runtime.codex.ensure_started') {
-      return { ready: true, started: true, initializeElapsedMs: 37 }
-    }
-    if (method === 'executor.plugins.initialize_bundled_marketplace') return marketplace
-    if (method === 'runtime.codex.plugin.reconcile_bundled_marketplace')
-      return { marketplaceName: marketplace.id, action: 'unchanged' }
-    if (method === 'runtime.codex.plugin.sync_bundled') return { status: 'ready', updated: false }
-    return {}
-  })
-}
 
 describe('localExecutor', () => {
   beforeEach(() => {
@@ -81,31 +61,61 @@ describe('localExecutor', () => {
     mockStartup()
   })
 
-  test('negotiates bounded transcript transport while accepting an older executor response', async () => {
-    const transcript = { messages: [], turns: [], fullContent: false }
-    requestDshExecutorMock.mockResolvedValue(transcript)
-    expect(await requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' })).toBe(
-      transcript
-    )
-    expect(requestDshExecutorMock).toHaveBeenCalledExactlyOnceWith('runtime.tasks.transcript', {
-      taskId: 'task-1',
-      transcriptProtocolVersion: 2,
-    })
+  test.each([
+    'runtime.text.generate',
+    'runtime.text.predict_reply',
+    'runtime.harness_proxy.register',
+  ])('keeps the metadata-only %s request inside the native credential owner', async method => {
+    const invoke = vi.spyOn(desktopHost, 'invokeDesktopHost').mockResolvedValue({ accepted: true })
+    const reference = {
+      wework_model_kind: 'model-interface',
+      wework_local_model_id: 'local-model:saved',
+      model_provider: 'local-saved',
+      api_key: 'dummy',
+    }
+    const params =
+      method === 'runtime.harness_proxy.register'
+        ? { upstream: reference }
+        : { modelConfig: reference }
+    try {
+      await expect(requestLocalExecutor(method, params)).resolves.toEqual({ accepted: true })
+      expect(invoke).toHaveBeenCalledWith('modelConfiguration.requestRuntime', { method, params })
+      expect(requestDshExecutorMock).not.toHaveBeenCalledWith(method, expect.anything())
+    } finally {
+      invoke.mockRestore()
+    }
   })
 
-  test('reports executor availability without starting Codex or copying plugins', async () => {
-    await expect(ensureLocalExecutorAvailable()).resolves.toEqual({
-      running: true,
-      ready: true,
-      deviceId: 'electron-device',
-      runtimeInstanceId: 'electron-runtime',
-      version: '1.8.6',
-    })
-
-    expect(describeDshExecutorMock).toHaveBeenCalledOnce()
-    expect(requestDshExecutorMock).not.toHaveBeenCalled()
-    expect(getInitializedBundledPluginMarketplace()).toBeNull()
-    expect(getKnownLocalExecutorDeviceId()).toBe('electron-device')
+  test.each([
+    'runtime.tasks.transcript',
+    'runtime.tasks.transcript.search',
+    'runtime.tasks.get',
+    'runtime.tasks.goal.get',
+    'runtime.tasks.cancel',
+    'todos.update',
+  ])('keeps %s on its existing transport when an address retains model metadata', async method => {
+    const invoke = vi.spyOn(desktopHost, 'invokeDesktopHost')
+    const params = {
+      taskId: 'task',
+      transcriptProtocolVersion: 1,
+      runtimeHandle: {
+        modelConfig: {
+          wework_model_kind: 'model-interface',
+          wework_local_model_id: 'local-model:deleted',
+          model_provider: 'local-deleted',
+        },
+      },
+    }
+    requestDshExecutorMock.mockResolvedValue({ accepted: true })
+    try {
+      await expect(requestLocalExecutor(method, params)).resolves.toEqual({ accepted: true })
+      expect(requestDshExecutorMock).toHaveBeenCalledWith(method, params)
+      expect(
+        invoke.mock.calls.some(([capability]) => capability === 'modelConfiguration.requestRuntime')
+      ).toBe(false)
+    } finally {
+      invoke.mockRestore()
+    }
   })
 
   test('starts the Electron-managed DSH executor and caches its marketplace', async () => {
@@ -161,6 +171,17 @@ describe('localExecutor', () => {
     expect(resolveProxy).not.toHaveBeenCalled()
   })
 
+  test('propagates optional native event protocol metadata without guessing support', async () => {
+    const description = await describeDshExecutorMock()
+    describeDshExecutorMock.mockResolvedValue({
+      ...description,
+      runtime_features: { schemaVersion: 4, connectionEvents: { protocolVersion: 1 } },
+    })
+    await expect(ensureLocalExecutorStarted()).resolves.toMatchObject({
+      runtimeFeatures: { schemaVersion: 4, connectionEvents: { protocolVersion: 1 } },
+    })
+  })
+
   test('reuses the initialized executor status for repeated startup checks', async () => {
     const first = await ensureLocalExecutorStarted()
 
@@ -173,6 +194,400 @@ describe('localExecutor', () => {
         ([method]) => method === 'runtime.codex.ensure_started'
       )
     ).toHaveLength(1)
+  })
+
+  test('refreshes a healthy cached IPC identity and revokes startup state on runtime replacement', async () => {
+    await ensureLocalExecutorStarted()
+    describeDshExecutorMock.mockResolvedValue({
+      protocol_version: 1,
+      device_id: 'electron-device',
+      runtime_instance_id: 'replacement-runtime',
+      version: '1.8.6',
+      capabilities: [],
+      renderer_methods: [],
+      transports: [],
+    })
+    await expect(ensureLocalExecutorAvailable({ refresh: true })).resolves.toMatchObject({
+      runtimeInstanceId: 'replacement-runtime',
+      running: true,
+      ready: true,
+    })
+    await ensureLocalExecutorStarted()
+    expect(
+      requestDshExecutorMock.mock.calls.filter(
+        ([method]) => method === 'runtime.codex.ensure_started'
+      )
+    ).toHaveLength(2)
+  })
+
+  test('uses the refreshed plugin route for the same Runtime without restarting Codex', async () => {
+    const description = {
+      protocol_version: 1,
+      device_id: 'electron-device',
+      runtime_instance_id: 'electron-runtime',
+      version: '1.8.6',
+      capabilities: ['executor.plugins'],
+      renderer_methods: ['runtime.*'],
+      transports: ['local-endpoint-ndjson'],
+    }
+    describeDshExecutorMock.mockResolvedValue({
+      ...description,
+      device_route_id: 'app-record-70',
+    })
+    const started = await ensureLocalExecutorStarted()
+    expect(started.deviceRouteId).toBe('app-record-70')
+    expect(getKnownLocalExecutorDeviceId()).toBe('electron-device')
+
+    describeDshExecutorMock.mockResolvedValue({
+      ...description,
+      device_route_id: ' app-record-71 ',
+    })
+    const refreshed = await ensureLocalExecutorAvailable({ refresh: true })
+
+    expect(refreshed.deviceId).toBe('electron-device')
+    expect(refreshed.runtimeInstanceId).toBe('electron-runtime')
+    expect(refreshed.deviceRouteId).toBe('app-record-71')
+    expect(getKnownLocalExecutorDeviceId()).toBe('electron-device')
+    await ensureLocalExecutorStarted()
+    expect(
+      requestDshExecutorMock.mock.calls.filter(
+        ([method]) => method === 'runtime.codex.ensure_started'
+      )
+    ).toHaveLength(1)
+  })
+
+  test('clears an initialized plugin route when a fresh description is no longer registered', async () => {
+    const description = await describeDshExecutorMock()
+    describeDshExecutorMock.mockResolvedValue({ ...description, device_route_id: 'app-record-70' })
+    const started = await ensureLocalExecutorStarted()
+    expect(started.deviceRouteId).toBe('app-record-70')
+
+    describeDshExecutorMock.mockResolvedValue(description)
+    const refreshed = await ensureLocalExecutorAvailable({ refresh: true })
+
+    expect(refreshed.deviceRouteId).toBeUndefined()
+    expect(getKnownLocalExecutorDeviceId()).toBe('electron-device')
+  })
+
+  test('retains the local plugin catalog cache across record-route changes and rejects another device', async () => {
+    const {
+      clearLocalCodexPluginsReadStateCache,
+      createLocalCodexPluginApi,
+      peekLocalCodexPluginsReadState,
+    } = await import('@/api/local/codexPlugins')
+    window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
+    clearLocalCodexPluginsReadStateCache()
+    const description = await describeDshExecutorMock()
+    describeDshExecutorMock.mockResolvedValue({ ...description, device_route_id: 'app-record-70' })
+    const defaultRequest = requestDshExecutorMock.getMockImplementation()!
+    requestDshExecutorMock.mockImplementation(async (...args) => {
+      if (args[0] === 'device.execute_command' && args[1]?.command_key === 'runtime_auth_status') {
+        return { success: true, stdout: { sha256: 'catalog-test-account' } }
+      }
+      if (args[0] === 'codex.app_server_request') return { marketplaces: [] }
+      if (args[0] === 'executor.plugins.links.list') return []
+      if (args[0] === 'executor.plugins.store.list') return { storePath: '/tmp/store', plugins: [] }
+      return defaultRequest(...args)
+    })
+    try {
+      const params = { mergeAllMarketplaces: true }
+      const state = await createLocalCodexPluginApi().readState(params)
+      expect(state.deviceId).toBe('electron-device')
+      expect(peekLocalCodexPluginsReadState(params)?.deviceId).toBe('electron-device')
+      const persisted = localStorage.getItem('wework.plugins.codexCatalog.v1')
+      expect(persisted).toBeTruthy()
+
+      describeDshExecutorMock.mockResolvedValue({
+        ...description,
+        device_route_id: 'app-record-71',
+      })
+      const refreshed = await ensureLocalExecutorAvailable({ refresh: true })
+      expect(refreshed.deviceRouteId).toBe('app-record-71')
+      expect(peekLocalCodexPluginsReadState(params)?.deviceId).toBe('electron-device')
+
+      clearLocalCodexPluginsReadStateCache()
+      localStorage.setItem('wework.plugins.codexCatalog.v1', persisted!)
+      requestDshExecutorMock.mockRejectedValue(new Error('Offline'))
+      expect(peekLocalCodexPluginsReadState(params)?.deviceId).toBe('electron-device')
+
+      describeDshExecutorMock.mockResolvedValue({ ...description, device_id: 'another-device' })
+      await ensureLocalExecutorAvailable({ refresh: true })
+      expect(peekLocalCodexPluginsReadState(params)).toBeNull()
+    } finally {
+      delete window.__WEWORK_RUNTIME_CONFIG__
+      clearLocalCodexPluginsReadStateCache()
+    }
+  })
+
+  test('rejects a fresh sidebar status check when a cached executor is no longer reachable', async () => {
+    await ensureLocalExecutorAvailable()
+    describeDshExecutorMock.mockRejectedValueOnce(new Error('IPC offline'))
+    await expect(ensureLocalExecutorAvailable({ refresh: true })).rejects.toThrow('IPC offline')
+  })
+
+  test('keeps qualified sidebar metadata off the local RPC wire and revalidates before dispatch', async () => {
+    const services = createLocalAppServices({ subscribe: () => () => undefined })
+    const identity = await services.getLocalRuntimeSidebarIdentity!()
+    const request = {
+      deviceId: 'electron-device',
+      projects: [{ id: 'sidebar-key', hostId: 'remote', remotePath: '/srv/repo' }],
+    }
+    requestDshExecutorMock.mockClear()
+    await services.runtimeWorkApi!.syncRuntimeRemoteProjects(request, {
+      localSidebarIdentity: identity!,
+    })
+    const activation = {
+      deviceId: 'electron-device',
+      projectKey: 'sidebar-key',
+      workspacePath: '/srv/repo',
+      remoteHostId: 'remote',
+    }
+    await services.runtimeWorkApi!.activateRuntimeProject(activation, {
+      localSidebarIdentity: identity!,
+    })
+    expect(requestDshExecutorMock).toHaveBeenCalledWith(
+      'runtime.sidebar.projects.activate',
+      activation
+    )
+    expect(requestDshExecutorMock).toHaveBeenCalledWith(
+      'runtime.sidebar.projects.sync_remote',
+      request
+    )
+    expect(JSON.stringify(requestDshExecutorMock.mock.calls)).not.toContain('localSidebarIdentity')
+    describeDshExecutorMock.mockResolvedValue({
+      protocol_version: 1,
+      device_id: 'electron-device',
+      runtime_instance_id: 'replacement',
+      capabilities: [],
+      renderer_methods: [],
+      transports: [],
+    })
+    requestDshExecutorMock.mockClear()
+    await expect(
+      services.runtimeWorkApi!.syncRuntimeRemoteProjects(request, {
+        localSidebarIdentity: identity!,
+      })
+    ).rejects.toThrow('local-sidebar-runtime-changed')
+    await expect(
+      services.runtimeWorkApi!.activateRuntimeProject(activation, {
+        localSidebarIdentity: identity!,
+      })
+    ).rejects.toThrow('local-sidebar-runtime-changed')
+    expect(requestDshExecutorMock).not.toHaveBeenCalled()
+  })
+
+  test('does not invent a sidebar owner from missing or offline local IPC status', async () => {
+    const missing = createLocalAppServices({ available: async () => ({ running: true }) })
+    await expect(missing.getLocalRuntimeSidebarIdentity!()).rejects.toThrow(
+      'local-sidebar-identity-unavailable'
+    )
+    const offline = createLocalAppServices({
+      available: async () => ({
+        running: false,
+        deviceId: 'old-device',
+        runtimeInstanceId: 'old-runtime',
+      }),
+    })
+    await expect(offline.getLocalRuntimeSidebarIdentity!()).rejects.toThrow(
+      'local-sidebar-executor-offline'
+    )
+  })
+
+  test('rejects a pure local list when the IPC runtime is replaced during its read', async () => {
+    let status = {
+      running: true,
+      ready: true,
+      deviceId: 'electron-device',
+      runtimeInstanceId: 'one',
+    }
+    let resolveList!: (value: unknown) => void
+    const request = vi.fn(
+      () =>
+        new Promise(resolve => {
+          resolveList = resolve
+        })
+    )
+    const services = createLocalAppServices({ available: async () => status, request })
+    const listing = services.runtimeWorkApi!.listRuntimeWork({ deviceId: 'app-alias' })
+    const rejected = expect(listing).rejects.toThrow('local-sidebar-runtime-changed')
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+    status = { ...status, runtimeInstanceId: 'replacement' }
+    resolveList({ workspaces: [] })
+    await rejected
+  })
+
+  test.each(['raw', 'normalized'])(
+    'binds explicit local APP %s readback to the canonical IPC owner and preserves remote ownership',
+    async format => {
+      const identity = {
+        deviceId: 'electron-device',
+        runtimeInstanceId: 'one',
+        provenance: 'local-ipc' as const,
+      }
+      const status = {
+        running: true,
+        ready: true,
+        deviceId: identity.deviceId,
+        runtimeInstanceId: identity.runtimeInstanceId,
+      }
+      const raw = {
+        workspaces: [
+          {
+            workspacePath: '/repo/local',
+            projectKey: 'local-key',
+            projectSource: 'local_project',
+            label: 'Local',
+            tasks: [],
+          },
+          {
+            workspacePath: '/srv/remote',
+            projectKey: 'legacy-mirror',
+            projectSource: 'remote_project',
+            workspaceSource: 'remote',
+            remoteHostId: 'remote-owner',
+            label: 'Remote',
+            tasks: [],
+          },
+        ],
+      }
+      const response =
+        format === 'normalized'
+          ? await createRuntimeWorkApiFromIpc(
+              vi.fn().mockResolvedValue(raw),
+              async () => 'app-alias'
+            ).listRuntimeWork()
+          : raw
+      const request = vi.fn().mockResolvedValue(response)
+      const available = vi.fn().mockResolvedValue(status)
+      const services = createLocalAppServices({ available, request })
+      const aliasWork = await services.runtimeWorkApi!.listRuntimeWork({ deviceId: 'app-alias' })
+      const canonicalWork = await services.runtimeWorkApi!.listRuntimeWork()
+      expect(request).toHaveBeenCalledWith('runtime.tasks.list', {})
+      const native = aliasWork.projects[0]
+      const remote = aliasWork.projects[1]
+      expect(getRuntimeProjectOwner(native)).toEqual({
+        deviceId: identity.deviceId,
+        projectKey: 'local-key',
+      })
+      expect(native.deviceWorkspaces[0].deviceId).toBe(identity.deviceId)
+      expect(getLocalRuntimeSourceIdentity(native.deviceWorkspaces[0])).toEqual(identity)
+      expect(getLocalRuntimeSourceIdentity(native.project)).toEqual(identity)
+      expect(remote.project).toMatchObject({
+        stateDeviceId: identity.deviceId,
+        ownerDeviceId: 'remote-owner',
+      })
+      expect(remote.deviceWorkspaces[0]).toMatchObject({
+        deviceId: 'remote-owner',
+        remoteHostId: 'remote-owner',
+      })
+      expect(getLocalRuntimeSourceIdentity(remote.deviceWorkspaces[0])).toBeUndefined()
+      expect(getLocalRuntimeSourceIdentity(remote.project)).toEqual(identity)
+      expect(runtimeProjectUiId(native.project)).toBe(
+        runtimeProjectUiId(canonicalWork.projects[0].project)
+      )
+      const projected = updateRuntimeWorkProject(
+        aliasWork,
+        {
+          deviceId: identity.deviceId,
+          projectKey: 'local-key',
+          name: 'Saved',
+          roots: ['/new-root'],
+          aiSettings: null,
+          defaultProjectSpace: null,
+        },
+        [
+          {
+            id: 1,
+            device_id: identity.deviceId,
+            runtime_instance_id: identity.runtimeInstanceId,
+            device_type: 'local',
+            name: 'Local',
+            status: 'online',
+            is_default: true,
+          },
+          {
+            id: 2,
+            device_id: 'remote-owner',
+            runtime_instance_id: 'remote-runtime',
+            device_type: 'remote',
+            name: 'Remote',
+            status: 'online',
+            is_default: false,
+          },
+        ]
+      )
+      expect(projected.projects[0].project.name).toBe('Saved')
+      expect(getLocalRuntimeSourceIdentity(projected.projects[0].project)).toEqual(identity)
+      const activation = getRuntimeProjectActivation(
+        projected,
+        runtimeProjectUiId(native.project),
+        identity.deviceId,
+        [],
+        identity
+      )
+      expect(activation).toEqual({
+        deviceId: identity.deviceId,
+        projectKey: 'local-key',
+        workspacePath: '/new-root',
+      })
+      await services.runtimeWorkApi!.activateRuntimeProject(activation!, {
+        localSidebarIdentity: identity,
+      })
+      await services.runtimeWorkApi!.removeRuntimeWorkspace({
+        deviceId: native.deviceWorkspaces[0].deviceId,
+        projectKey: native.project.key,
+        workspacePath: native.deviceWorkspaces[0].workspacePath,
+        runtime: 'codex',
+      })
+      expect(request).toHaveBeenCalledWith('runtime.sidebar.projects.activate', activation)
+      expect(request).toHaveBeenCalledWith(
+        'runtime.workspaces.remove',
+        expect.objectContaining({ deviceId: identity.deviceId, projectKey: 'local-key' })
+      )
+    }
+  )
+
+  test('keeps remote IPC adapters without a local source callback unchanged', async () => {
+    const request = vi.fn().mockResolvedValue({
+      workspaces: [{ workspacePath: '/srv/repo', projectKey: 'remote-key', tasks: [] }],
+    })
+    const api = createRuntimeWorkApiFromIpc(request, async () => 'remote-default')
+    const work = await api.listRuntimeWork({ deviceId: 'remote-alias' })
+    expect(work.projects[0].deviceWorkspaces[0].deviceId).toBe('remote-alias')
+    expect(getLocalRuntimeSourceIdentity(work.projects[0].project)).toBeUndefined()
+    expect(request).toHaveBeenCalledExactlyOnceWith('runtime.tasks.list', {}, 'remote-alias')
+  })
+
+  test('does not treat a present but unavailable local list source as a remote adapter', async () => {
+    const request = vi.fn().mockResolvedValue({ workspaces: [] })
+    const api = createRuntimeWorkApiFromIpc(request, async () => 'local-device', {
+      getLocalRuntimeSidebarIdentity: async () => null,
+    })
+    await expect(api.listRuntimeWork()).rejects.toThrow('local-sidebar-identity-unavailable')
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  test('revokes service-level cached identity after a malformed fresh IPC description', async () => {
+    const unavailable = new DshExecutorTransportError('protocol_mismatch', 'Invalid local identity')
+    const available = vi.fn().mockResolvedValue({
+      running: true,
+      ready: true,
+      deviceId: 'old-device',
+      runtimeInstanceId: 'old-runtime',
+    })
+    const request = vi
+      .fn()
+      .mockResolvedValue({ success: true, exit_code: 0, stdout: '', stderr: '' })
+    const services = createLocalAppServices({ available, request })
+    await services.getLocalRuntimeSidebarIdentity!()
+    available.mockRejectedValue(unavailable)
+    await expect(services.getLocalRuntimeSidebarIdentity!()).rejects.toThrow(
+      'Invalid local identity'
+    )
+    await expect(
+      services.deviceApi.executeCommand('old-device', { command_key: 'git_branch' })
+    ).rejects.toThrow('Invalid local identity')
+    expect(request).not.toHaveBeenCalled()
   })
 
   test('invalidates the initialized status after an executor request failure', async () => {
@@ -564,7 +979,8 @@ describe('localExecutor', () => {
       socketBaseUrl: 'wss://api.example.com',
       authToken: 'token',
       runtimeAuthToken: 'runtime-token',
-      deviceType: 'remote',
+      authenticatedUserId: 7,
+      deviceType: 'app',
     })
     resetLocalExecutorStateForTests()
     mockStartup()
@@ -575,7 +991,8 @@ describe('localExecutor', () => {
       socket_url: 'wss://api.example.com',
       auth_token: 'token',
       runtime_auth_token: 'runtime-token',
-      device_type: 'remote',
+      authenticated_user_id: 7,
+      device_type: 'app',
     })
     expect(requestDshExecutorMock).toHaveBeenCalledWith('executor.backend.configure', {})
   })
@@ -599,5 +1016,76 @@ describe('localExecutor', () => {
     })
     unlisten()
     expect(dispose).toHaveBeenCalledOnce()
+  })
+
+  describe('E2E request ordering holds', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+      resetLocalExecutorStateForTests()
+    })
+
+    test('keeps an accepted executor response pending until the gate opens', async () => {
+      vi.stubEnv('VITE_WEWORK_E2E', 'true')
+      requestDshExecutorMock.mockResolvedValue({ accepted: true })
+      holdLocalExecutorRequestsForE2E('runtime.tasks.send')
+      const request = requestLocalExecutor('runtime.tasks.send', { taskId: 'task-1' })
+      await expect(awaitLocalExecutorRequestHoldForE2E()).resolves.toBe(1)
+      expect(getLocalExecutorRequestHoldSnapshotForE2E()).toMatchObject({
+        completedCount: 0,
+        heldCount: 1,
+        phase: 'after-response',
+        released: false,
+      })
+
+      let resolved = false
+      void request.then(() => {
+        resolved = true
+      })
+      await Promise.resolve()
+      expect(resolved).toBe(false)
+
+      expect(releaseLocalExecutorRequestHoldForE2E()).toBe(true)
+      await expect(request).resolves.toEqual({ accepted: true })
+      expect(getLocalExecutorRequestHoldSnapshotForE2E()).toMatchObject({
+        completedCount: 1,
+        released: true,
+      })
+    })
+
+    test('can hold a stale executor request before dispatch', async () => {
+      vi.stubEnv('VITE_WEWORK_E2E', 'true')
+      requestDshExecutorMock.mockResolvedValue({ accepted: false })
+      holdLocalExecutorRequestsForE2E('runtime.tasks.send', 'before-dispatch')
+      const request = requestLocalExecutor('runtime.tasks.send', { taskId: 'task-1' })
+      await expect(awaitLocalExecutorRequestHoldForE2E()).resolves.toBe(1)
+      expect(requestDshExecutorMock).not.toHaveBeenCalled()
+
+      releaseLocalExecutorRequestHoldForE2E()
+      await expect(request).resolves.toEqual({ accepted: false })
+      expect(requestDshExecutorMock).toHaveBeenCalledExactlyOnceWith('runtime.tasks.send', {
+        taskId: 'task-1',
+      })
+    })
+
+    test('can hold only the old request while a new identity reaches the real executor', async () => {
+      vi.stubEnv('VITE_WEWORK_E2E', 'true')
+      requestDshExecutorMock.mockImplementation(async (_method, params) => params)
+      holdLocalExecutorRequestsForE2E('runtime.connectors.apps.sync', 'before-dispatch', 1)
+      const old = requestLocalExecutor('runtime.connectors.apps.sync', { syncRevision: 1 })
+      await expect(awaitLocalExecutorRequestHoldForE2E()).resolves.toBe(1)
+      await expect(
+        requestLocalExecutor('runtime.connectors.apps.sync', { syncRevision: 2 })
+      ).resolves.toEqual({ syncRevision: 2 })
+      expect(requestDshExecutorMock).toHaveBeenCalledExactlyOnceWith(
+        'runtime.connectors.apps.sync',
+        { syncRevision: 2 }
+      )
+      releaseLocalExecutorRequestHoldForE2E()
+      await expect(old).resolves.toEqual({ syncRevision: 1 })
+      expect(getLocalExecutorRequestHoldSnapshotForE2E()).toMatchObject({
+        heldCount: 1,
+        completedCount: 1,
+      })
+    })
   })
 })

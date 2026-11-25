@@ -1,0 +1,34 @@
+{
+  "order": 186000,
+  "scenario": "./scenarios/streaming-text.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "core": {
+      "order": 133000,
+      "shard": 4,
+      "position": 12000
+    }
+  },
+  "paths": [
+    "packages/collaboration/src/theme/*",
+    "packages/collaboration/src/markdown/*",
+    "wework/src/features/appearance/*",
+    "wework/src/styles/*",
+    "wework/src/components/chat/CodexInlineVisualizationHost*",
+    "wework/src/lib/visualization-theme*",
+    "wework/e2e/desktop/modules/appearance-theme.mjs",
+    "wework/e2e/desktop/modules/streaming-interactive-visualization.mjs",
+    "wework/src/lib/code-theme*",
+    "wework/src/lib/xterm-theme*",
+    "wework/electron/src/host/appearance-theme*",
+    "wework/src/components/code/PierreCodeProvider.tsx",
+    "wework/e2e/desktop/modules/streaming-text-completion.mjs",
+    "wework/e2e/desktop/modules/streaming-command-cancellation.mjs",
+    "packages/chat-core/src/response-api*",
+    "packages/chat-core/src/runtime-turns.ts",
+    "packages/chat-core/src/runtime-turn-updates.ts",
+    "packages/chat-core/src/workbench-message-reducer*",
+    "executor/src/runtime_work/events.rs",
+    "executor/src/local/event_stream.rs"
+  ]
+}

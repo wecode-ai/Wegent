@@ -9,7 +9,7 @@ import {
 export interface RuntimeConversationQueuePort<Lifecycle = unknown> {
   send(
     message: RuntimePaneQueuedMessage,
-  ): Promise<{ sent: boolean; error?: string | null }>;
+  ): Promise<{ sent: boolean; error?: string | null; guided?: boolean }>;
   guide(
     message: RuntimePaneQueuedMessage,
   ): Promise<{ sent: boolean; error?: string | null }>;
@@ -104,6 +104,7 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     try {
       const result = await port.send(message);
       if (result.sent) {
+        if (result.guided) this.awaitingNextTurn = null;
         this.remove(id);
         return true;
       }
@@ -220,12 +221,27 @@ export function runtimeQueuedMessageRequest(
   const modelOptions = message.modelOptions ?? context.modelOptions;
   return {
     ...context,
+    // Public (undefined) is also captured intent, never inherited from a later pane.
+    conversationContext: message.conversationContext,
+    ...(message.origin ? { origin: message.origin } : {}),
+    ...(message.cloudProjectId
+      ? { cloudProjectId: message.cloudProjectId }
+      : {}),
+    ...(message.additionalContext
+      ? { additionalContext: message.additionalContext }
+      : {}),
     message: message.content,
     clientUserMessageId: message.id,
     ...(message.modelId
       ? { modelId: message.modelId, modelType: message.modelType }
       : {}),
     ...(message.modelOptions ? { modelOptions: message.modelOptions } : {}),
+    ...(message.startNewSession !== undefined
+      ? { startNewSession: message.startNewSession }
+      : {}),
+    ...(message.expectedThreadId !== undefined
+      ? { expectedThreadId: message.expectedThreadId }
+      : {}),
     ...(modelId
       ? {
           modelSelection: {

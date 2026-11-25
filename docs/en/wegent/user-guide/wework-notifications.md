@@ -8,7 +8,7 @@ The bell beside Feedback is the single notification inbox. Its badge and the mac
 
 The bell opens a category popover with Task updates, Collaboration, and Other notifications. Each category shows its latest preview, time, and unread count; unrelated sources are not mixed into one list. Opening an entry marks it read. Entries with a destination open it, while entries without one keep the current page and notification content visible. Opening the popover alone does not clear unread state. Mark all read acknowledges unread entries from every available source.
 
-The settings button in the notification popover controls in-app, system, and IM delivery independently for Task updates, Collaboration, and Other notifications. Task in-app and system delivery remain editable while the app is locally offline; the signed-in account's saved preferences take over after Backend connection. Collaboration IM controls pushes for assignments, comment mentions, run updates, and human work to DingTalk and any other connected private IM session; Other IM controls general notification pushes. Disabling in-app delivery marks existing unread entries in that category as read without deleting history, and future notifications are not stored in the inbox. Cloud preferences follow the Wework account across devices. Task IM continues to use the current runtime-task notification setting.
+The settings button in the notification popover controls in-app, system, and IM delivery independently for Task updates, Collaboration, and Other notifications. Task in-app and system delivery remain editable while the app is locally offline; the signed-in account's saved preferences take over after Backend connection. Collaboration IM controls pushes for assignments, comment mentions, run updates, and human work to the DingTalk channels configured for notification cards; Other IM controls general notification pushes. Disabling in-app delivery marks existing unread entries in that category as read without deleting history, and future notifications are not stored in the inbox. Cloud preferences follow the Wework account across devices. Task IM continues to use the current runtime-task notification setting.
 
 Task reminder read state belongs to the local task lifecycle on this device. Cloud notifications are stored in Backend and remain available after sign-in or on another device. While offline, local task reminders remain available and cloud categories show that they cannot be loaded. Cloud entries return after reconnection; a failed refresh does not erase entries already loaded.
 
@@ -16,7 +16,11 @@ Issue cards on collaboration project boards do not show unread dots or unread ba
 
 Human assignments offer Notify or Do not notify before saving, including assignment through board lanes and Issue creation. Assigning the same person again does not duplicate the notification. Ordinary self-assignment stays quiet; AI handing an Issue back to its user sends a notification.
 
-Delivery also attempts the recipient's connected private IM sessions. IM failures do not remove the inbox entry or change the active IM task.
+Delivery reaches only the recipient's connected private IM channels that configured a notification card, such as the DingTalk WegentBot. A connected channel without that configuration receives no IM push; the in-app entry is unaffected. IM failures do not remove the inbox entry or change the active IM task.
+
+## Pending interaction reminders
+
+When AI needs your input, the reminder in the upper-right corner stays visible. It does not close after a timeout, when the pointer moves away, when the window loses focus, or when you open the pending interactions page. Its expanded reply form and draft are preserved as well. Clicking its close button dismisses only the popup; the request remains pending. Resolving that request in the original conversation, the pending interactions page, or another surface automatically removes the reminder.
 
 ## Mentioning members in comments
 
@@ -49,6 +53,8 @@ URL-encode each address segment. In-app Markdown links, inbox actions and Electr
 Native addresses remain queued in the Electron process until navigation is acknowledged. Renderer remounts and authentication restoration do not consume them prematurely.
 
 An Issue navigation request is marked as handled only when its detail view opens. The request remains pending while project data loads or a parent rerender cancels the scheduled operation, so clicking a notification does not stop at the board without opening the Issue.
+
+The board of the named project answers an assignment notification: the click switches the workbench to that project and its Issue even from another project or another tab, and that board then opens the personal task the assignee has to work on. The request stays pending until the project data is ready, so the click is never dropped.
 
 ## Architecture
 

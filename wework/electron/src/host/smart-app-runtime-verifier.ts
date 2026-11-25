@@ -1,11 +1,14 @@
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import semver from 'semver'
+import { traceSmartAppVerification } from './smart-app-verification-diagnostics.js'
 import { runtimeNodeArgs } from '../runtime/electron-node-runtime.js'
+import { dshBrowserAuthenticationCookies } from '../runtime/dsh-browser-auth.js'
 import {
   prepareWorkbenchDshLaunch,
+  WORKBENCH_DSH_VERSION,
   type PrepareWorkbenchDshOptions,
   type WorkbenchAppManifest,
   type WorkbenchDshLaunch,
@@ -37,6 +40,7 @@ const SAFE_ENVIRONMENT_KEYS = new Set([
   'WEWORK_NODE_PATH',
   'WEWORK_NODE_RUNTIME_KIND',
   'WEWORK_RUNTIME_BIN',
+  'WEWORK_HARNESS_RESOURCE_ROOT',
 ])
 
 export interface VerifySmartAppRuntimeOptions {
@@ -51,6 +55,7 @@ export interface VerifySmartAppRuntimeOptions {
 
 export interface SmartAppRuntimeHandle {
   start(): Promise<void>
+  url(): string
   stop(): Promise<void>
 }
 
@@ -65,9 +70,10 @@ export interface SmartAppRuntimeVerifierDependencies {
     environment: NodeJS.ProcessEnv
     script: string
     baseUrl: string
+    cookieHeader?: string
+    signal?: AbortSignal
   }) => Promise<{ issues: SmartAppVerificationIssue[] }>
   copyProject: (projectRoot: string, destination: string) => Promise<void>
-  reservePort: () => Promise<number>
 }
 
 const DEFAULT_DEPENDENCIES: SmartAppRuntimeVerifierDependencies = {
@@ -77,7 +83,6 @@ const DEFAULT_DEPENDENCIES: SmartAppRuntimeVerifierDependencies = {
   verifyPage: verifySmartAppPage,
   runProbe: runSmartAppRuntimeProbe,
   copyProject: copySmartAppDeliveryFiles,
-  reservePort,
 }
 
 export async function verifySmartAppRuntime(
@@ -91,38 +96,45 @@ export async function verifySmartAppRuntime(
     const home = join(temporaryRoot, 'home')
     await mkdir(home, { recursive: true, mode: 0o700 })
     const installationId = 'verification'
-    await createIsolatedCredentials(temporaryRoot, installationId)
+    await createIsolatedCredentials(
+      temporaryRoot,
+      installationId,
+      options.manifest.requirements.dsh
+    )
     const isolatedProject = join(temporaryRoot, 'project')
     await dependencies.copyProject(options.projectRoot, isolatedProject)
     const environment = isolatedVerificationEnvironment(options.environment, home)
-    const port = await dependencies.reservePort()
-    const launch = await dependencies.prepareLaunch({
-      runtimeRoot: options.runtimeRoot,
-      dataDirectory: temporaryRoot,
-      installationId,
-      packagePath: isolatedProject,
-      manifest: options.manifest,
-      environment,
-      port,
-      modelBaseUrl: null,
-      contextBaseUrl: null,
-      contextToken: null,
-      includeElectronHostBridge: false,
-      run: dependencies.runCommand,
-    })
+    const launch = await traceSmartAppVerification('runtime.prepare', () =>
+      dependencies.prepareLaunch({
+        runtimeRoot: options.runtimeRoot,
+        dataDirectory: temporaryRoot,
+        installationId,
+        packagePath: isolatedProject,
+        manifest: options.manifest,
+        environment,
+        port: 0,
+        modelBaseUrl: null,
+        contextBaseUrl: null,
+        contextToken: null,
+        includeElectronHostBridge: false,
+        run: dependencies.runCommand,
+      })
+    )
     stage = 'config'
-    await abortable(
-      dependencies.runCommand(
-        launch.command,
-        runtimeNodeArgs(launch.environment, [
-          launch.entry,
-          '--profile',
-          launch.profile,
-          '--dump-config',
-        ]),
-        { cwd: launch.cwd, env: launch.environment }
-      ),
-      options.signal
+    await traceSmartAppVerification('runtime.config', () =>
+      abortable(
+        dependencies.runCommand(
+          launch.command,
+          runtimeNodeArgs(launch.environment, [
+            launch.entry,
+            '--profile',
+            launch.profile,
+            '--dump-config',
+          ]),
+          { cwd: launch.cwd, env: launch.environment }
+        ),
+        options.signal
+      )
     )
     stage = 'start'
     runtime = dependencies.createRuntime({
@@ -136,13 +148,19 @@ export async function verifySmartAppRuntime(
       logDirectory: options.logDirectory,
       logFileName: 'runtime.log',
     })
-    await abortable(runtime.start(), options.signal)
-    const page = await dependencies.verifyPage({
-      baseUrl: launch.url,
-      path: options.contract.runtime.path,
-      readySelector: options.contract.runtime.readySelector,
-      signal: options.signal,
-    })
+    const activeRuntime = runtime
+    await traceSmartAppVerification('runtime.start', () =>
+      abortable(activeRuntime.start(), options.signal)
+    )
+    const baseUrl = activeRuntime.url()
+    const page = await traceSmartAppVerification('runtime.page', () =>
+      dependencies.verifyPage({
+        baseUrl,
+        path: options.contract.runtime.path,
+        readySelector: options.contract.runtime.readySelector,
+        signal: options.signal,
+      })
+    )
     if (page.issues.length) return page
     if (options.contract.capabilities.remote) {
       const script = options.contract.scripts.runtimeProbe
@@ -151,12 +169,20 @@ export async function verifySmartAppRuntime(
           issues: [runtimeIssue('SA-RUNTIME-PROBE-MISSING', 'Remote verification has no probe')],
         }
       }
-      return dependencies.runProbe({
+      let cookieHeader: string | undefined
+      if (launch.environment.WEWORK_DSH_BROWSER_AUTH === '1') {
+        const { session } = await import('electron')
+        const cookies = await dshBrowserAuthenticationCookies(session.defaultSession, baseUrl)
+        cookieHeader = cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
+      }
+      return await dependencies.runProbe({
         projectRoot: isolatedProject,
         runtimeRoot: options.runtimeRoot,
         environment,
         script,
-        baseUrl: launch.url,
+        baseUrl,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(cookieHeader ? { cookieHeader } : {}),
       })
     }
     return { issues: [] }
@@ -173,18 +199,26 @@ export async function verifySmartAppRuntime(
     }[stage]
     return { issues: [runtimeIssue(code, `Smart App runtime ${stage} failed`)] }
   } finally {
-    await runtime?.stop().catch(() => {})
+    await traceSmartAppVerification('runtime.stop', async () => {
+      await runtime?.stop().catch(() => {})
+    })
     await rm(temporaryRoot, { recursive: true, force: true })
   }
 }
 
 async function createIsolatedCredentials(
   dataDirectory: string,
-  installationId: string
+  installationId: string,
+  versionRequirement: string
 ): Promise<void> {
   const dshHome = join(dataDirectory, 'harness-apps', 'instances', installationId)
   await mkdir(dshHome, { recursive: true, mode: 0o700 })
-  await writeFile(join(dshHome, '.credentials.yaml'), 'version: "1"\n', { mode: 0o600 })
+  const version = semver.satisfies(WORKBENCH_DSH_VERSION, versionRequirement, {
+    includePrerelease: true,
+  })
+    ? '1'
+    : '"1"'
+  await writeFile(join(dshHome, '.credentials.yaml'), `version: ${version}\n`, { mode: 0o600 })
 }
 
 function isolatedVerificationEnvironment(
@@ -217,22 +251,6 @@ function runRuntimeCommand(
     child.once('exit', code => {
       if (code === 0) resolvePromise()
       else reject(new Error(`DSH preflight exited with code ${code ?? 'unknown'}`))
-    })
-  })
-}
-
-function reservePort(): Promise<number> {
-  return new Promise((resolvePromise, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      if (!address || typeof address === 'string') {
-        server.close()
-        reject(new Error('Failed to reserve a loopback port'))
-        return
-      }
-      server.close(error => (error ? reject(error) : resolvePromise(address.port)))
     })
   })
 }

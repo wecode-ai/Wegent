@@ -1,4 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ApplicationCapability, MiniProgram, Site } from '@/api/sites'
+import { useTranslation } from '@/hooks/useTranslation'
+import { openExternalUrl } from '@/lib/external-links'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   AlertCircle,
   Check,
@@ -12,10 +16,8 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import type { ApplicationCapability, MiniProgram, Site } from '@/api/sites'
-import { useTranslation } from '@/hooks/useTranslation'
-import { copyTextToClipboard } from '@/lib/clipboard'
-import { openExternalUrl } from '@/lib/external-links'
+import { useMemo, useState, useSyncExternalStore } from 'react'
+import { createMiniProgramLinkCopy } from './miniProgramLinkCopy'
 import { createQrCodeModules, qrCodeOffset, qrCodeViewBox } from './qrCodeSvg'
 import { SiteActionsMenu } from './SiteActionsMenu'
 
@@ -31,6 +33,7 @@ export interface ApplicationRowContext {
   onDelete: (site: Site) => void
   onManageCollaborators: (site: Site) => void
   onManageAccess: (site: Site) => void
+  onViewAnalytics: (site: Site) => void
 }
 
 function SiteThumbnail({ site }: { site: Site }) {
@@ -101,16 +104,17 @@ export function SiteApplicationRow({
           <h2 className="truncate text-base font-medium leading-5 text-text-primary">
             {site.name}
           </h2>
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             data-testid={`site-internal-url-${site.siteid}`}
             aria-label={t('open_internal', { name: site.name })}
             onClick={() => openUrl(site.internal_url)}
-            className="mt-1 flex max-w-full items-center gap-1 text-left text-sm leading-5 text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30"
+            className="mt-1 flex max-w-full items-center gap-1 text-left text-sm leading-5 text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30"
           >
             <span className="truncate">{site.internal_url}</span>
             <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          </button>
+          </ControlButton>
         </div>
       </div>
 
@@ -128,12 +132,14 @@ export function SiteApplicationRow({
             </span>
           ) : null}
         </div>
-        <button
+        <ControlButton
+          variant="outline"
+          size="sm"
           type="button"
           data-testid={`site-continue-development-${site.siteid}`}
           disabled={deleting || continuing}
           onClick={() => context.onContinueDevelopment(site)}
-          className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-sm font-medium text-text-primary transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 disabled:cursor-default disabled:text-text-secondary disabled:opacity-70"
+          className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-sm font-medium text-text-primary transition-colors hover:bg-surface focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30 disabled:cursor-default disabled:text-text-secondary disabled:opacity-70"
         >
           {continuing ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -141,11 +147,12 @@ export function SiteApplicationRow({
             <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           {t('continue_development', '继续开发')}
-        </button>
+        </ControlButton>
         {context.capabilities.has('publish') ||
         context.capabilities.has('edit') ||
         context.capabilities.has('configure_environment') ||
         context.capabilities.has('manage_access') ||
+        context.capabilities.has('view_analytics') ||
         context.capabilities.has('delete') ||
         site.access_role === 'owner' ? (
           <SiteActionsMenu
@@ -158,6 +165,8 @@ export function SiteApplicationRow({
             canEdit={context.capabilities.has('edit')}
             canConfigureEnvironment={context.capabilities.has('configure_environment')}
             canDelete={context.capabilities.has('delete')}
+            canViewAnalytics={context.capabilities.has('view_analytics')}
+            onViewAnalytics={context.onViewAnalytics}
             canManageCollaborators={site.access_role === 'owner'}
             canManageAccess={context.capabilities.has('manage_access') && network === 'inner'}
             onPublish={context.onPublish}
@@ -183,7 +192,6 @@ function QrCodeDialog({
   onClose: () => void
 }) {
   const { t } = useTranslation('sites')
-  const closeButtonRef = useRef<HTMLButtonElement>(null)
   const modules = useMemo(() => {
     try {
       return createQrCodeModules(url)
@@ -194,18 +202,6 @@ function QrCodeDialog({
   }, [url])
   const offset = qrCodeOffset()
 
-  useEffect(() => {
-    closeButtonRef.current?.focus()
-  }, [])
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
-
   return (
     <div
       className="fixed inset-0 z-modal flex items-center justify-center bg-black/40 px-4"
@@ -213,13 +209,17 @@ function QrCodeDialog({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="mini-program-qrcode-title"
-        data-testid="mini-program-qrcode-dialog"
-        className="w-full max-w-[360px] rounded-lg border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
-        onClick={event => event.stopPropagation()}
+      <DialogSurface
+        onClose={onClose}
+        initialFocus={'[data-testid="mini-program-qrcode-close"]'}
+        render={
+          <div
+            aria-labelledby="mini-program-qrcode-title"
+            data-testid="mini-program-qrcode-dialog"
+            className="w-full max-w-[360px] rounded-lg border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
+            onClick={event => event.stopPropagation()}
+          />
+        }
       >
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
@@ -231,16 +231,17 @@ function QrCodeDialog({
             </h2>
             <p className="mt-1 truncate text-xs leading-5 text-text-secondary">{url}</p>
           </div>
-          <button
-            ref={closeButtonRef}
+          <ControlButton
+            variant="outline"
+            size="sm"
             type="button"
             data-testid="mini-program-qrcode-close"
             onClick={onClose}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-sm font-medium text-text-primary shadow-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-sm font-medium text-text-primary shadow-sm transition-colors hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
             {t('close', '关闭')}
-          </button>
+          </ControlButton>
         </div>
         <div className="mt-5 flex justify-center">
           {modules ? (
@@ -267,7 +268,7 @@ function QrCodeDialog({
             </p>
           )}
         </div>
-      </div>
+      </DialogSurface>
     </div>
   )
 }
@@ -302,8 +303,6 @@ export function MiniProgramApplicationRow({
 }) {
   const { t } = useTranslation('sites')
   const [qrCodeOpen, setQrCodeOpen] = useState(false)
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const copyStateResetTimeoutRef = useRef<number | null>(null)
   const updatedAt = new Intl.DateTimeFormat(undefined, {
     year: 'numeric',
     month: 'short',
@@ -312,32 +311,9 @@ export function MiniProgramApplicationRow({
   const experienceUrl = program.experience_url ?? ''
   const canUseExperienceUrl = capabilities.has('open_experience') && experienceUrl
 
-  useEffect(
-    () => () => {
-      if (copyStateResetTimeoutRef.current !== null) {
-        window.clearTimeout(copyStateResetTimeoutRef.current)
-      }
-    },
-    []
-  )
-
-  const copyExperienceUrl = async () => {
-    if (!experienceUrl) return
-    try {
-      await copyTextToClipboard(experienceUrl)
-      setCopyState('copied')
-      if (copyStateResetTimeoutRef.current !== null) {
-        window.clearTimeout(copyStateResetTimeoutRef.current)
-      }
-      copyStateResetTimeoutRef.current = window.setTimeout(() => {
-        copyStateResetTimeoutRef.current = null
-        setCopyState('idle')
-      }, 1500)
-    } catch (error) {
-      console.error('Failed to copy mini program URL:', error)
-      setCopyState('failed')
-    }
-  }
+  const copy = useMemo(() => createMiniProgramLinkCopy(experienceUrl), [experienceUrl])
+  const copyState = useSyncExternalStore(copy.subscribe, copy.getSnapshot, copy.getSnapshot)
+  const copyExperienceUrl = copy.copy
 
   return (
     <article
@@ -365,15 +341,16 @@ export function MiniProgramApplicationRow({
         <span className="text-text-muted md:hidden">{t('qrcode_column', '二维码')}</span>
         {canUseExperienceUrl ? (
           <>
-            <button
+            <ControlButton
+              variant="unstyled"
               type="button"
               data-testid={`mini-program-qrcode-${program.siteid}`}
               onClick={() => setQrCodeOpen(true)}
-              className="inline-flex items-center gap-1.5 text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30"
+              className="inline-flex items-center gap-1.5 text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30"
             >
               <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
               {t('view_qrcode', '查看二维码')}
-            </button>
+            </ControlButton>
             {qrCodeOpen ? (
               <QrCodeDialog
                 title={program.name}
@@ -389,11 +366,12 @@ export function MiniProgramApplicationRow({
       <div className="flex items-center justify-between gap-4 pl-[62px] text-sm md:block md:pl-0">
         <span className="text-text-muted md:hidden">{t('link_column', '链接')}</span>
         {canUseExperienceUrl ? (
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             data-testid={`mini-program-copy-link-${program.siteid}`}
             onClick={copyExperienceUrl}
-            className="inline-flex items-center gap-1.5 text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30"
+            className="inline-flex items-center gap-1.5 text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30"
           >
             {copyState === 'copied' ? (
               <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -405,7 +383,7 @@ export function MiniProgramApplicationRow({
               : copyState === 'failed'
                 ? t('copy_link_failed', '复制失败')
                 : t('copy_link', '复制链接')}
-          </button>
+          </ControlButton>
         ) : (
           <span className="text-text-muted">—</span>
         )}

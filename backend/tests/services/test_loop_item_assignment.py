@@ -5,14 +5,27 @@
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
+from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Session
 
-from app.models.delivery import CloudProject, LoopItem, ProjectChatAgent
+from app.models.delivery import (
+    CloudProject,
+    LoopItem,
+    LoopItemActiveAssignment,
+    LoopItemComment,
+    LoopNode,
+    ProjectAutomationRule,
+    ProjectAutomationRun,
+    ProjectChatAgent,
+)
 from app.models.kind import Kind
 from app.models.loop_item_execution import LoopItemExecution
 from app.models.project_chat_message import ProjectChatMessage
@@ -22,15 +35,84 @@ from app.models.user import User
 from app.schemas.base_role import BaseRole
 from app.schemas.delivery import LoopItemCreate, LoopItemUpdate
 from app.schemas.project_chat import LoopItemApproval, LoopItemAssign
+from app.services.issue_assignments import issue_assignment_service
 from app.services.loop_item_executions.service import loop_item_execution_service
 from app.services.loop_items.service import loop_item_service
 from tests.utils.agent_resources import create_runnable_wegent_team
+from tests.utils.collaboration import (
+    authorize_project,
+    authorize_project_agent,
+    authorize_resource,
+)
 
 
 @pytest.fixture(autouse=True)
 def isolate_notification_delivery():
     with patch("app.core.async_utils.schedule_async_task"):
         yield
+
+
+@pytest.mark.parametrize("for_update", [False, True])
+def test_assignment_history_query_does_not_require_a_named_mysql_index(
+    for_update: bool,
+) -> None:
+    with (
+        Session() as db,
+        patch("sqlalchemy.orm.Query.all", autospec=True, return_value=[]) as read,
+    ):
+        assert (
+            issue_assignment_service._assignment_comments(
+                db, ["issue-with-history"], for_update=for_update
+            )
+            == []
+        )
+
+    query = read.call_args.args[0]
+    statement = str(
+        query.statement.compile(
+            dialect=mysql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "INDEX" not in statement
+    assert "loop_items.loop_item_id IN ('issue-with-history')" in statement
+    assert ("FOR UPDATE" in statement) is for_update
+    assert query.load_options._populate_existing is for_update
+    if for_update:
+        where_clause = statement.split("WHERE ", 1)[1].split(" ORDER BY", 1)[0]
+        assert where_clause == "loop_items.loop_item_id IN ('issue-with-history')"
+
+
+@pytest.mark.parametrize(
+    "deleted_at", [None, datetime(1970, 1, 1), datetime(1970, 1, 1, 0, 0, 1)]
+)
+def test_locking_assignment_history_filters_issue_nodes(
+    deleted_at: datetime | None,
+) -> None:
+    assignment = LoopItemComment(
+        id="assignment",
+        deleted_at=deleted_at,
+        metadata_json={"event_type": "assignment"},
+    )
+    nodes = [
+        LoopNode(
+            id="attachment",
+            resource_type="attachment",
+            metadata_json={"event_type": "assignment"},
+        ),
+        LoopItemComment(id="normal-comment", metadata_json={"event_type": "comment"}),
+        LoopItemComment(id="no-metadata", metadata_json=None),
+        LoopItemComment(id="invalid-metadata", metadata_json=[]),
+        LoopItemComment(
+            id="deleted",
+            deleted_at=datetime(2026, 11, 9),
+            metadata_json={"event_type": "assignment"},
+        ),
+        assignment,
+    ]
+    with Session() as db, patch("sqlalchemy.orm.Query.all", return_value=nodes):
+        assert issue_assignment_service._assignment_comments(
+            db, ["issue-with-history"], for_update=True
+        ) == [assignment]
 
 
 def _make_project(db: Session, user: User) -> CloudProject:
@@ -44,6 +126,7 @@ def _make_project(db: Session, user: User) -> CloudProject:
         storage_prefix=f"projects/{public_id}",
         metadata_json={},
     )
+    authorize_project(db, project)
     db.add(project)
     db.commit()
     db.refresh(project)
@@ -98,7 +181,17 @@ def _make_bot(
             "visibility": visibility,
         },
     )
+    authorize_project_agent(db, bot)
     db.add(bot)
+    db.flush()
+    device = (
+        db.query(Kind)
+        .filter_by(kind="Device", name=device_id, namespace="default", user_id=user.id)
+        .one()
+    )
+    authorize_resource(db, project, device)
+    if wegent_team_id:
+        authorize_resource(db, project, db.get(Kind, wegent_team_id))
     db.commit()
     db.refresh(bot)
     return bot
@@ -204,46 +297,76 @@ def _collaboration_group(
     )
     member.title = "Executor"
     db.commit()
-    return (
-        {
-            "id": group_id,
-            "name": "Delivery team",
-            "description": "Coordinate delivery.",
-            "instructions": "Assign verifiable tasks and review their evidence.",
-            "leader": {"kind": "agent", "id": leader.id},
-            "members": [
-                {
-                    "kind": "agent",
-                    "id": leader.id,
-                    "responsibility": "Plan and review.",
-                },
-                {
-                    "kind": "agent",
-                    "id": member.id,
-                    "name": "Executor",
-                    "responsibility": "Execute assigned work.",
-                },
-                {
-                    "kind": "human",
-                    "id": str(user.id),
-                    "name": user.user_name,
-                    "responsibility": "Provide the final business evidence.",
-                },
-            ],
-            "coordination_mode": "manager",
-            "stages": [
-                {
-                    "id": "implementation",
-                    "name": "Implementation",
-                    "description": "Produce the implementation evidence.",
-                }
-            ],
-            "created_at": datetime.now(),
-            "version": 1,
+    group = {
+        "id": group_id,
+        "name": "Delivery team",
+        "description": "Coordinate delivery.",
+        "instructions": "Assign verifiable tasks and review their evidence.",
+        "leader": {"kind": "agent", "id": leader.id},
+        "members": [
+            {
+                "kind": "agent",
+                "id": leader.id,
+                "responsibility": "Plan and review.",
+            },
+            {
+                "kind": "agent",
+                "id": member.id,
+                "name": "Executor",
+                "responsibility": "Execute assigned work.",
+            },
+            {
+                "kind": "human",
+                "id": str(user.id),
+                "name": user.user_name,
+                "responsibility": "Provide the final business evidence.",
+            },
+        ],
+        "coordination_mode": "manager",
+        "stages": [
+            {
+                "id": "implementation",
+                "name": "Implementation",
+                "description": "Produce the implementation evidence.",
+            }
+        ],
+        "created_at": datetime.now(),
+        "version": 1,
+    }
+    record = Kind(
+        kind="CollaborationGroup",
+        name=f"Delivery {group_id}",
+        namespace=f"projects/{project.id}",
+        user_id=user.id,
+        is_active=True,
+        json={
+            "spec": {
+                key: group[key]
+                for key in (
+                    "leader",
+                    "members",
+                    "stages",
+                    "instructions",
+                    "description",
+                )
+            }
         },
-        leader,
-        member,
     )
+    db.add(record)
+    db.flush()
+    group["id"] = str(record.id)
+    db.add(
+        ResourceMember.create(
+            resource_type="CollaborationGroup",
+            resource_id=record.id,
+            entity_type="project",
+            entity_id=str(project.id),
+            role="Developer",
+            status="approved",
+        )
+    )
+    db.commit()
+    return group, leader, member
 
 
 def _human_led_collaboration_group(
@@ -301,14 +424,14 @@ def test_collaboration_group_owner_is_project_scoped_and_persisted(
     item = _make_item(db, project, test_user)
     group, _leader, _member = _collaboration_group(db, project, test_user)
     with patch(
-        "app.services.workspaces.workspace_service.list_project_collaboration_groups",
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
         return_value=[group],
     ):
         updated = loop_item_service.update(
             db,
             item.id,
             test_user.id,
-            LoopItemUpdate(version=item.version, assignee_group_id="group-1"),
+            LoopItemUpdate(version=item.version, assignee_group_id=str(group["id"])),
         )
         assigned = loop_item_service.assign(
             db,
@@ -318,16 +441,16 @@ def test_collaboration_group_owner_is_project_scoped_and_persisted(
             values=LoopItemAssign(
                 version=updated.version,
                 assignee_type="group",
-                assignee_id="group-1",
+                assignee_id=str(group["id"]),
             ),
         )
     db.refresh(assigned)
-    assert assigned.metadata_json["collaboration_group"]["id"] == "group-1"
+    assert assigned.metadata_json["collaboration_group"]["id"] == str(group["id"])
     assert assigned.assignee_user_id is None
     values = loop_item_service.response_values(db, assigned, test_user.id)
     assert values["assignee_group_name"] == "Delivery team"
     with patch(
-        "app.services.workspaces.workspace_service.list_project_collaboration_groups",
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
         return_value=[],
     ):
         with pytest.raises(HTTPException) as error:
@@ -357,7 +480,7 @@ def test_create_with_collaboration_group_preserves_group_as_owner(
     group, _leader, _member = _collaboration_group(test_db, project, test_user)
 
     with patch(
-        "app.services.workspaces.workspace_service.list_project_collaboration_groups",
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
         return_value=[group],
     ):
         item = loop_item_service.create(
@@ -366,7 +489,7 @@ def test_create_with_collaboration_group_preserves_group_as_owner(
             test_user.id,
             LoopItemCreate(
                 title="Group-owned task",
-                assignee_group_id="group-1",
+                assignee_group_id=str(group["id"]),
             ),
         )
 
@@ -375,11 +498,11 @@ def test_create_with_collaboration_group_preserves_group_as_owner(
     assert item.assignee_team_id is None
     assert item.status == "in_progress"
     assert item.metadata_json["collaboration_group"] == {
-        "id": "group-1",
+        "id": str(group["id"]),
         "name": "Delivery team",
     }
     values = loop_item_service.response_values(test_db, item, test_user.id)
-    assert values["assignee_group_id"] == "group-1"
+    assert values["assignee_group_id"] == str(group["id"])
     assert values["assignee_group_name"] == "Delivery team"
 
 
@@ -391,7 +514,7 @@ def test_create_with_human_led_group_notifies_leader_without_executor_dispatch(
 
     with (
         patch(
-            "app.services.workspaces.workspace_service."
+            "app.services.workspaces.service.workspace_service."
             "list_project_collaboration_groups",
             return_value=[group],
         ),
@@ -419,6 +542,11 @@ def test_create_with_human_led_group_notifies_leader_without_executor_dispatch(
         f"group:{group['id']}:"
     )
     assert "Assign verifiable work" in payload["instructions"]
+    assert payload["projectName"] == project.name
+    assert payload["itemKey"] == item.id
+    assert payload["itemTitle"] == item.title
+    assert payload["itemStatus"] == "进行中"
+    assert payload["assigneeName"] == test_user.user_name
     assert payload.get("humanAssignmentId") is None
     assert item.status == "in_progress"
     assert _active_execution(test_db, item) is None
@@ -455,7 +583,7 @@ def test_collaboration_group_assignment_hands_one_dispatch_to_executor(
     test_db.commit()
 
     with patch(
-        "app.services.workspaces.workspace_service.list_project_collaboration_groups",
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
         return_value=[group],
     ):
         assigned = loop_item_service.assign(
@@ -586,7 +714,7 @@ def test_collaboration_group_execution_terminal_does_not_change_issue_status(
     group, _leader, _member = _collaboration_group(test_db, project, test_user)
 
     with patch(
-        "app.services.workspaces.workspace_service.list_project_collaboration_groups",
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
         return_value=[group],
     ):
         assigned = loop_item_service.assign(
@@ -639,10 +767,23 @@ def test_unbound_collaboration_dispatch_uses_claiming_executor_device(
             json={"spec": {"deviceType": "local"}},
         )
     )
+    test_db.flush()
+    authorize_resource(
+        test_db,
+        project,
+        test_db.query(Kind)
+        .filter_by(
+            kind="Device",
+            name=claim_device_id,
+            namespace="default",
+            user_id=test_user.id,
+        )
+        .one(),
+    )
     test_db.commit()
 
     with patch(
-        "app.services.workspaces.workspace_service.list_project_collaboration_groups",
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
         return_value=[group],
     ):
         loop_item_service.assign(
@@ -701,6 +842,7 @@ def test_collaboration_group_rejects_non_executor_runtime(
         user_id=test_user.id,
         name_prefix="group-leader",
     )
+    authorize_resource(test_db, project, leader_team)
     leader.device_id = None
     leader.metadata_json = {
         **dict(leader.metadata_json or {}),
@@ -710,7 +852,7 @@ def test_collaboration_group_rejects_non_executor_runtime(
     test_db.commit()
 
     with patch(
-        "app.services.workspaces.workspace_service.list_project_collaboration_groups",
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
         return_value=[group],
     ):
         with pytest.raises(
@@ -783,6 +925,226 @@ def test_assign_to_robot_enters_queue_with_history(
     assert execution.status == "queued"
     assert execution.agent_id == bot.id
     assert execution.assigner_user_id == test_user.id
+
+
+def test_assign_robot_from_inbox_starts_work_in_progress(
+    test_db: Session, test_user: User
+) -> None:
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    item = _make_item(test_db, project, test_user)
+    assert item.status == "inbox"
+
+    updated = loop_item_service.assign(
+        test_db,
+        project_id=int(project.id),
+        item_id=item.id,
+        user_id=test_user.id,
+        values=LoopItemAssign(
+            version=item.version, assignee_type="agent", assignee_id=bot.id
+        ),
+    )
+
+    assert updated.status == "in_progress"
+    history = (updated.metadata_json or {})["status_history"]
+    assert history[-1]["trigger"] == "robot_assignment"
+    assert history[-1]["from_status"] == "inbox"
+    assert history[-1]["to_status"] == "in_progress"
+    assert _active_execution(test_db, updated) is not None
+
+
+def test_update_assignee_robot_starts_run_from_inbox(
+    test_db: Session, test_user: User
+) -> None:
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    item = _make_item(test_db, project, test_user)
+
+    updated = loop_item_service.update(
+        test_db,
+        item.id,
+        test_user.id,
+        LoopItemUpdate(version=item.version, assignee_agent_id=bot.id),
+    )
+
+    assert updated.status == "in_progress"
+    assert updated.assignee_agent_id == bot.id
+    history = (updated.metadata_json or {})["status_history"]
+    assert history[-1]["trigger"] == "robot_assignment"
+    execution = _active_execution(test_db, updated)
+    assert execution is not None
+    assert execution.agent_id == bot.id
+
+
+def test_update_assignee_robot_respects_explicit_status(
+    test_db: Session, test_user: User
+) -> None:
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    item = _make_item(test_db, project, test_user)
+
+    updated = loop_item_service.update(
+        test_db,
+        item.id,
+        test_user.id,
+        LoopItemUpdate(version=item.version, assignee_agent_id=bot.id, status="inbox"),
+    )
+
+    assert updated.status == "inbox"
+    assert _active_execution(test_db, updated) is not None
+
+
+def test_update_assignee_robot_reenters_in_progress_from_review(
+    test_db: Session, test_user: User
+) -> None:
+    """Reassigning a robot starts new work, matching the executor's board."""
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    item = _make_item(test_db, project, test_user)
+    item.status = "in_review"
+    test_db.commit()
+
+    updated = loop_item_service.update(
+        test_db,
+        item.id,
+        test_user.id,
+        LoopItemUpdate(version=item.version, assignee_agent_id=bot.id),
+    )
+
+    assert updated.status == "in_progress"
+    assert _active_execution(test_db, updated) is not None
+
+
+def test_create_robot_assignee_starts_in_progress(
+    test_db: Session, test_user: User
+) -> None:
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+
+    item = loop_item_service.create(
+        test_db,
+        project.id,
+        test_user.id,
+        LoopItemCreate(title="Robot owned", assignee_agent_id=bot.id),
+    )
+
+    assert item.status == "in_progress"
+    assert _active_execution(test_db, item) is not None
+
+
+@pytest.mark.parametrize("target_type", ["agent", "team"])
+def test_create_completed_issue_does_not_start_execution(
+    test_db: Session, test_user: User, target_type: str
+) -> None:
+    project = _make_project(test_db, test_user)
+    if target_type == "agent":
+        bot = _make_bot(test_db, project, test_user)
+        assignment = {"assignee_agent_id": bot.id}
+    else:
+        team = create_runnable_wegent_team(
+            test_db, user_id=test_user.id, name_prefix="completed"
+        )
+        _make_bot(test_db, project, test_user, wegent_team_id=team.id)
+        assignment = {"assignee_team_id": team.id}
+
+    item = loop_item_service.create(
+        test_db,
+        project.id,
+        test_user.id,
+        LoopItemCreate(title="Already done", status="completed", **assignment),
+    )
+
+    assert item.status == "completed"
+    assert item.completed_at is not None
+    assert (
+        test_db.query(LoopItemExecution)
+        .filter(LoopItemExecution.loop_item_id == item.id)
+        .count()
+        == 0
+    )
+
+
+@pytest.mark.parametrize("target_status", ["in_review", "completed"])
+@pytest.mark.parametrize("target_type", ["agent", "team"])
+def test_status_automation_creates_new_runs_for_an_existing_agent_assignment(
+    test_db: Session, test_user: User, target_status: str, target_type: str
+) -> None:
+    project = _make_project(test_db, test_user)
+    if target_type == "agent":
+        bot = _make_bot(test_db, project, test_user)
+        target_id = bot.id
+    else:
+        team = create_runnable_wegent_team(
+            test_db, user_id=test_user.id, name_prefix="status-handler"
+        )
+        _make_bot(test_db, project, test_user, wegent_team_id=team.id)
+        target_id = str(team.id)
+    item = _make_item(test_db, project, test_user)
+    rule = ProjectAutomationRule(
+        cloud_project_id=project.id,
+        title="Status handler",
+        created_by_user_id=test_user.id,
+    )
+    test_db.add(rule)
+    test_db.flush()
+    run_ids = []
+    for _ in range(2):
+        run = ProjectAutomationRun(
+            cloud_project_id=project.id,
+            parent_id=rule.id,
+            created_by_user_id=test_user.id,
+        )
+        test_db.add(run)
+        item.status = target_status
+        test_db.commit()
+        run_ids.append(str(run.id))
+        loop_item_service.assign(
+            test_db,
+            project_id=project.id,
+            item_id=item.id,
+            user_id=test_user.id,
+            values=LoopItemAssign(
+                assignee_type=target_type,
+                assignee_id=target_id,
+                version=item.version,
+                trigger="automation",
+            ),
+            automation_context={
+                "run_id": str(run.id),
+                "event": {
+                    "type": "task.status_changed",
+                    "payload": {"status": target_status},
+                },
+            },
+        )
+
+    executions = (
+        test_db.query(LoopItemExecution)
+        .filter(LoopItemExecution.loop_item_id == item.id)
+        .all()
+    )
+    assert {row.automation_run_id for row in executions} == set(run_ids)
+    assert len(executions) == 2
+    if target_status == "completed":
+        assert item.status == "completed"
+
+
+def test_refresh_execution_configuration_starts_run_without_snapshot(
+    test_db: Session, test_user: User
+) -> None:
+    """Entering processing starts a Run even without an execution_config snapshot."""
+    project = _make_project(test_db, test_user)
+    bot = _make_bot(test_db, project, test_user)
+    item = _make_item(test_db, project, test_user)
+    item.assignee_agent_id = bot.id
+    item.status = "in_progress"
+    test_db.commit()
+
+    loop_item_service.refresh_agent_execution_configuration(
+        test_db, item=item, user_id=test_user.id
+    )
+
+    assert _active_execution(test_db, item) is not None
 
 
 def test_assign_to_wegent_runtime_robot_keeps_robot_as_queue_identity(
@@ -969,6 +1331,134 @@ def test_assign_to_self_does_not_send_notification(
         )
 
     notify.assert_not_called()
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_initial_assignment_inserts_complete_index_without_empty_range_locks(
+    test_db: Session, test_user: User, explicit: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _make_project(test_db, test_user)
+    history_lock_reads: list[bool] = []
+    deletes: list[str] = []
+    read_comments = issue_assignment_service._assignment_comments
+
+    def track_history(*args: Any, **kwargs: Any) -> list[LoopItemComment]:
+        history_lock_reads.append(kwargs.get("for_update", False))
+        return read_comments(*args, **kwargs)
+
+    def track_delete(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _parameters: Any,
+        _context: Any,
+        _executemany: bool,
+    ) -> None:
+        if statement.lstrip().upper().startswith("DELETE"):
+            deletes.append(statement)
+
+    monkeypatch.setattr(issue_assignment_service, "_assignment_comments", track_history)
+    engine = test_db.get_bind()
+    event.listen(engine, "before_cursor_execute", track_delete)
+    try:
+        item = loop_item_service.create(
+            test_db,
+            int(project.id),
+            test_user.id,
+            LoopItemCreate(
+                title="Initial assignment",
+                assignee_user_id=test_user.id if explicit else None,
+            ),
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", track_delete)
+
+    comments = (
+        test_db.query(LoopItemComment)
+        .filter(LoopItemComment.loop_item_id == item.id)
+        .all()
+    )
+    assert len(comments) == 1
+    assignment = comments[0]
+    assert assignment.metadata_json["action"] == "assign"
+    assert assignment.metadata_json["target_id"] == str(test_user.id)
+    assert assignment.metadata_json["receipt_tracking"] is True
+    assert assignment.metadata_json["trigger"] == ("manual" if explicit else "default")
+    index = (
+        test_db.query(LoopItemActiveAssignment)
+        .filter(LoopItemActiveAssignment.parent_id == item.id)
+        .all()
+    )
+    assert {row.id for row in index} == {
+        sha256(f"assignment-index:{item.id}".encode()).hexdigest(),
+        sha256(f"active-assignment:{assignment.id}".encode()).hexdigest(),
+    }
+    assert [row.loop_item_id for row in index if row.loop_item_id] == [assignment.id]
+    assert True not in history_lock_reads
+    assert deletes == []
+
+
+def test_existing_assignment_changes_keep_locked_current_history_and_rebuild_index(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _make_project(test_db, test_user)
+    item = loop_item_service.create(
+        test_db,
+        int(project.id),
+        test_user.id,
+        LoopItemCreate(title="Existing assignment"),
+    )
+    history_lock_reads: list[bool] = []
+    read_comments = issue_assignment_service._assignment_comments
+
+    def track_history(*args: Any, **kwargs: Any) -> list[LoopItemComment]:
+        history_lock_reads.append(kwargs.get("for_update", False))
+        return read_comments(*args, **kwargs)
+
+    monkeypatch.setattr(issue_assignment_service, "_assignment_comments", track_history)
+    with patch.object(
+        issue_assignment_service,
+        "_lock_issue",
+        wraps=issue_assignment_service._lock_issue,
+    ) as lock_issue:
+        assignment, created = issue_assignment_service.record(
+            test_db,
+            project_id=project.id,
+            issue_id=item.id,
+            member_type="user",
+            member_id=str(test_user.id),
+            assigned_by_user_id=test_user.id,
+            workflow_step=None,
+            notify=True,
+            trigger="manual",
+        )
+        assert created is True
+        assert history_lock_reads == [True, True]
+        index = (
+            test_db.query(LoopItemActiveAssignment)
+            .filter(
+                LoopItemActiveAssignment.parent_id == item.id,
+                LoopItemActiveAssignment.loop_item_id.isnot(None),
+            )
+            .all()
+        )
+        assert [row.loop_item_id for row in index] == [assignment.id]
+
+        history_lock_reads.clear()
+        issue_assignment_service.remove(
+            test_db,
+            project_id=int(project.id),
+            issue_id=item.id,
+            assignment_id=assignment.id,
+            user_id=test_user.id,
+        )
+        assert history_lock_reads == [True, True]
+        assert lock_issue.call_count == 2
+    assert (
+        test_db.query(LoopItemActiveAssignment)
+        .filter(LoopItemActiveAssignment.parent_id == item.id)
+        .count()
+    ) == 1
 
 
 def test_create_with_explicit_self_assignment_sends_dispatch_notification(
@@ -1184,13 +1674,13 @@ def test_reject_with_stale_version_has_no_side_effects(
     assert execution.approval_status == "pending"
 
 
-def test_assign_ignores_member_role_but_respects_bot_visibility(
+def test_assignment_requires_member_role_and_enabled_agent(
     test_db: Session, test_user: User
 ) -> None:
     """Only the creator or Developer+ may assign; the robot must stay visible."""
 
     project = _make_project(test_db, test_user)
-    private_bot = _make_bot(test_db, project, test_user, visibility="private")
+    private_bot = _make_bot(test_db, project, test_user)
     viewer = _make_member(test_db, project, "viewer", BaseRole.Viewer)
     developer = _make_member(test_db, project, "dev", BaseRole.Developer)
     maintainer = _make_member(test_db, project, "admin", BaseRole.Maintainer)
@@ -1210,18 +1700,16 @@ def test_assign_ignores_member_role_but_respects_bot_visibility(
         )
 
     for assigner in (developer, maintainer):
-        with pytest.raises(HTTPException, match="not visible"):
-            loop_item_service.assign(
-                test_db,
-                project_id=int(project.id),
-                item_id=item.id,
-                user_id=assigner.id,
-                values=LoopItemAssign(
-                    version=item.version,
-                    assignee_type="agent",
-                    assignee_id=private_bot.id,
-                ),
-            )
+        updated = loop_item_service.assign(
+            test_db,
+            project_id=int(project.id),
+            item_id=item.id,
+            user_id=assigner.id,
+            values=LoopItemAssign(
+                version=item.version, assignee_type="agent", assignee_id=private_bot.id
+            ),
+        )
+        assert updated.assignee_agent_id == private_bot.id
 
 
 def test_developer_can_assign_issue_to_member(
@@ -1249,7 +1737,7 @@ def test_developer_can_assign_issue_to_member(
     assert metadata["assignment_history"][-1]["by_user_id"] == developer.id
 
 
-def test_issue_creator_can_assign_regardless_of_role(
+def test_viewer_creator_cannot_assign_outside_role(
     test_db: Session, test_user: User
 ) -> None:
     project = _make_project(test_db, test_user)
@@ -1257,19 +1745,20 @@ def test_issue_creator_can_assign_regardless_of_role(
     creator = _make_member(test_db, project, "creator", BaseRole.Viewer)
     item = _make_item(test_db, project, creator)
 
-    updated = loop_item_service.assign(
-        test_db,
-        project_id=int(project.id),
-        item_id=item.id,
-        user_id=creator.id,
-        values=LoopItemAssign(
-            version=item.version,
-            assignee_type="agent",
-            assignee_id=bot.id,
-        ),
-    )
+    with pytest.raises(HTTPException, match="Insufficient permission"):
+        updated = loop_item_service.assign(
+            test_db,
+            project_id=int(project.id),
+            item_id=item.id,
+            user_id=creator.id,
+            values=LoopItemAssign(
+                version=item.version,
+                assignee_type="agent",
+                assignee_id=bot.id,
+            ),
+        )
 
-    assert updated.assignee_agent_id == bot.id
+    assert item.assignee_agent_id == ""
 
 
 def test_queue_listing_is_a_projection_of_assigned_tasks(
@@ -1459,14 +1948,15 @@ def test_update_requires_content_permission_for_mixed_change(
     test_db.refresh(item)
     assert item.title == original_title
 
-    updated = loop_item_service.update(
-        test_db,
-        item.id,
-        creator.id,
-        LoopItemUpdate(version=item.version, assignee_user_id=test_user.id),
-    )
+    with pytest.raises(HTTPException, match="Insufficient permission"):
+        updated = loop_item_service.update(
+            test_db,
+            item.id,
+            creator.id,
+            LoopItemUpdate(version=item.version, assignee_user_id=test_user.id),
+        )
 
-    assert updated.assignee_user_id == test_user.id
+    assert item.assignee_user_id is None
     test_db.refresh(item)
     assert item.title == original_title
 
@@ -1551,7 +2041,7 @@ def test_external_assign_preserves_creator_label(
     assert f"wegent:assignee:user:{assignee.id}" in labels
 
 
-def test_external_update_lets_creator_reroute_assignee_only(
+def test_external_update_denies_read_only_creator_for_all_writes(
     test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The creator can save an assignee-only change but not a content change."""
@@ -1578,22 +2068,19 @@ def test_external_update_lets_creator_reroute_assignee_only(
         external_loop_item_provider, "_apply_assignee_executions", MagicMock()
     )
 
-    external_loop_item_provider.update(
-        test_db,
-        f"{project.project_key}-7",
-        creator.id,
-        LoopItemUpdate(
-            version=1,
-            assignee_user_id=assignee.id,
-            notify_assignee=False,
-        ),
-    )
+    with pytest.raises(HTTPException, match="Insufficient permission"):
+        external_loop_item_provider.update(
+            test_db,
+            f"{project.project_key}-7",
+            creator.id,
+            LoopItemUpdate(
+                version=1,
+                assignee_user_id=assignee.id,
+                notify_assignee=False,
+            ),
+        )
 
-    assert update_issue.called
-    assert (
-        f"wegent:assignee:user:{assignee.id}"
-        in update_issue.call_args.args[2]["labels"]
-    )
+    update_issue.assert_not_called()
 
     with pytest.raises(HTTPException) as excinfo:
         external_loop_item_provider.update(

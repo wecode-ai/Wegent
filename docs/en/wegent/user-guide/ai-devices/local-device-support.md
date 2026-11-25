@@ -55,14 +55,20 @@ Before registering a local device, ensure you have:
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://github.com/wecode-ai/Wegent/releases/latest/download/local_executor_install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/executor/scripts/local_executor_install.sh | bash
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://github.com/wecode-ai/Wegent/releases/latest/download/local_executor_install.ps1 | iex
+irm https://raw.githubusercontent.com/wecode-ai/Wegent/main/executor/scripts/local_executor_install.ps1 | iex
 ```
+
+The installer selects a stable `vX.Y.Z` Wegent platform release independently of the Wework desktop release channel. Explicit version overrides remain supported. GitHub metadata failures or a missing artifact in the newest platform release stop installation with an error.
+
+The executor's built-in GitHub update checker uses the platform release channel too and matches the asset for the current operating system, including the `.exe` extension on Windows. It does not install an older release when the newest platform release lacks that asset.
+
+Server-side device version hints use the platform channel as well. Remote-process startup commands and the root installation script use the installer entry point above.
 
 The installation script will:
 
@@ -160,6 +166,10 @@ Backend pins `runtimeInstanceId` when a Cloud or Remote device first registers. 
 
 ### Adding a Remote Docker Device
 
+Upgrade Wework devices in Wework. When a remote Docker device reports an available update, pull the new image and recreate the container with its existing data volumes and device identity. Device images include an SSH client and use the `Asia/Shanghai` timezone. Generated Docker commands explicitly set `WEGENT_WORKBENCH_HOME=/home/wegent/.wegent/workbench`; host-process startup does not use this container path.
+
+The Wework cloud connection page counts both online and offline cloud and remote devices returned by the server, excluding local devices and Wework app registrations.
+
 Remote Docker devices are for connecting a self-managed server or container host to Wegent. They receive work through the same device WebSocket protocol as cloud devices and support terminal and code-server sessions. The difference is lifecycle ownership: users start, stop, restart, and remove the Docker container themselves; Wegent does not provision or destroy it.
 
 Each user can create at most one cloud device. If a cloud device already exists, the add-device dialog disables cloud device creation while still allowing remote Docker command generation.
@@ -233,7 +243,7 @@ curl -fsSL https://github.com/wecode-ai/Wegent/releases/download/v1.0.0/local_ex
 **Windows (PowerShell):**
 
 ```powershell
-$env:WEGENT_VERSION='v1.0.0'; irm https://github.com/wecode-ai/Wegent/releases/latest/download/local_executor_install.ps1 | iex
+$env:WEGENT_VERSION='v1.0.0'; irm https://raw.githubusercontent.com/wecode-ai/Wegent/main/executor/scripts/local_executor_install.ps1 | iex
 ```
 
 #### Manual Installation (Development)
@@ -384,7 +394,7 @@ The more menu contains lower-frequency management actions:
 
 ### System Administration Device Monitor
 
-Administrators can open **System Administration** -> **Device Monitor** to view devices across all users. The page supports filtering by status, device type, shell type, version, and keyword, and it includes single-device actions such as upgrade and cloud-device restart.
+Administrators can open **System Administration** -> **Device Monitor** to view devices across all users. The page supports filtering by status, device type, shell type, version, and keyword, and offers cloud-device restart and upgrades for other supported device types.
 
 The page header provides two bulk actions:
 
@@ -419,6 +429,12 @@ Each device shows:
 > **Note**: Deleting a local device only removes the registration. If the device reconnects, it will automatically re-register. Deleting a cloud device from the Connections settings page releases the corresponding cloud resources.
 
 ### Offline Device Handling
+
+<a id="offline-device-cleanup"></a>
+
+In **Collaboration → Devices**, only online devices are listed. Registration numbers distinguish devices with identical names. Distinct online application instances are retained.
+
+Offline registrations with no queued or running work are deactivated automatically after seven days. Tasks, execution history and files on the device are retained. A reconnecting device may register again. Provider-managed cloud records remain available for cloud-resource management.
 
 When a device goes offline:
 

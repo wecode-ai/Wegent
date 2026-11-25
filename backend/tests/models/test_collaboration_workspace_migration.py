@@ -17,8 +17,10 @@ from alembic.runtime.migration import MigrationContext
 
 def _load_migration() -> ModuleType:
     path = (
-        Path(__file__).parents[2]
-        / "alembic"
+        Path(__file__).parents[2].parent
+        / "backend-rs"
+        / "migrations"
+        / "reference"
         / "versions"
         / "20260911_b8e2c4f6a901_add_collaboration_workspaces.py"
     )
@@ -31,8 +33,8 @@ def _load_migration() -> ModuleType:
     return module
 
 
-def _legacy_engine() -> Engine:
-    engine = sa.create_engine("sqlite://")
+def _legacy_engine(url: str = "sqlite://") -> Engine:
+    engine = sa.create_engine(url)
     metadata = sa.MetaData()
     sa.Table(
         "loop_items",

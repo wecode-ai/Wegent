@@ -1,5 +1,6 @@
 import { APIRequestContext, expect, Page, request as playwrightRequest } from '@playwright/test'
 import { ADMIN_USER } from '../config/test-users'
+import { executorRequestMockUrl, executorRequestUser } from './executor-request-scope'
 import {
   createProviderNativeKnowledgeFixture,
   deleteProviderNativeKnowledgeFixture,
@@ -49,7 +50,11 @@ export interface RecordedTaskToolCall {
 }
 
 export interface ToolScenarioStep {
-  toolCalls?: Array<{ toolName: string; arguments: Record<string, unknown> }>
+  toolCalls?: Array<{
+    toolName: string
+    arguments: Record<string, unknown>
+    inspectToolNames?: string[]
+  }>
   responseContent?: string
   doneDelayMs?: number
 }
@@ -63,7 +68,8 @@ export async function createProviderNativeResources(
   prefix: string
 ): Promise<ProviderNativeResources> {
   const apiClient: ApiClient = createApiClient(request)
-  const login = await apiClient.login(ADMIN_USER.username, ADMIN_USER.password)
+  const user = executorRequestUser(request, ADMIN_USER)
+  const login = await apiClient.login(user.username, user.password)
   const token = login.data?.access_token || ''
   expect(token).toBeTruthy()
   const fixture = await createProviderNativeKnowledgeFixture(request, {
@@ -88,7 +94,7 @@ export async function createProviderNativeResources(
               model: 'openai',
               model_id: 'mock-provider-native-model',
               api_key: 'mock-api-key',
-              base_url: `${PROVIDER_NATIVE_MOCK_URL}/v1`,
+              base_url: `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/v1`,
             },
           },
         },
@@ -217,7 +223,9 @@ export async function configureDingTalkService(
       headers: authHeaders(token),
       data: {
         enabled,
-        url: enabled ? `${PROVIDER_NATIVE_MCP_URL}/mcp?service=${serviceId}` : '',
+        url: enabled
+          ? `${executorRequestMockUrl(request, PROVIDER_NATIVE_MCP_URL)}/mcp?service=${serviceId}`
+          : '',
       },
     }
   )
@@ -256,9 +264,12 @@ export async function configureToolScenario(
   steps: ToolScenarioStep[],
   options: ToolScenarioOptions = {}
 ): Promise<void> {
-  const response = await request.post(`${PROVIDER_NATIVE_MOCK_URL}/tool-scenarios`, {
-    data: { matchText, matchHeaders: options.matchHeaders, steps },
-  })
+  const response = await request.post(
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/tool-scenarios`,
+    {
+      data: { matchText, matchHeaders: options.matchHeaders, steps },
+    }
+  )
   expect(response.status(), await response.text()).toBe(200)
 }
 
@@ -267,12 +278,66 @@ export async function clearToolScenario(
   matchText: string
 ): Promise<void> {
   await request.delete(
-    `${PROVIDER_NATIVE_MOCK_URL}/tool-scenarios?matchText=${encodeURIComponent(matchText)}`
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/tool-scenarios?matchText=${encodeURIComponent(matchText)}`
   )
 }
 
+/** Configure a matching model response whose completion is held until the test releases it. */
+export async function configureHeldStreamResponse(
+  request: APIRequestContext,
+  matchText: string,
+  responseContent: string
+): Promise<() => Promise<void>> {
+  const response = await request.post(
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/stream-rules`,
+    { data: { matchText, responseContent, holdDone: true } }
+  )
+  expect(response.status(), await response.text()).toBe(200)
+  return async () => {
+    const deleted = await request.delete(
+      `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/stream-rules?matchText=${encodeURIComponent(matchText)}`
+    )
+    expect([200, 404]).toContain(deleted.status())
+  }
+}
+
+export async function waitForHeldStreamResponse(
+  request: APIRequestContext,
+  matchText: string
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const response = await request.get(
+          `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/stream-rules`
+        )
+        if (!response.ok()) return 0
+        const rules = (await response.json()) as Array<{
+          matchText?: string
+          pendingResponses?: number
+        }>
+        return rules.find(rule => rule.matchText === matchText)?.pendingResponses ?? 0
+      },
+      { timeout: 60_000, message: `Held model response did not arrive: ${matchText}` }
+    )
+    .toBeGreaterThan(0)
+}
+
+export async function releaseHeldStreamResponse(
+  request: APIRequestContext,
+  matchText: string
+): Promise<void> {
+  const response = await request.post(
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/stream-rules/release`,
+    { data: { matchText } }
+  )
+  expect(response.status(), await response.text()).toBe(200)
+}
+
 export async function resetMockMcp(request: APIRequestContext): Promise<void> {
-  const response = await request.post(`${PROVIDER_NATIVE_MOCK_URL}/mcp-control/reset`)
+  const response = await request.post(
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/mcp-control/reset`
+  )
   expect(response.status(), await response.text()).toBe(200)
 }
 
@@ -325,14 +390,19 @@ export async function configureMockMcp(
   request: APIRequestContext,
   config: { deniedNodeIds?: string[]; documentNames?: Record<string, string> }
 ): Promise<void> {
-  const response = await request.post(`${PROVIDER_NATIVE_MOCK_URL}/mcp-control/config`, {
-    data: config,
-  })
+  const response = await request.post(
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/mcp-control/config`,
+    {
+      data: config,
+    }
+  )
   expect(response.status(), await response.text()).toBe(200)
 }
 
 export async function getMcpCalls(request: APIRequestContext): Promise<RecordedProviderCall[]> {
-  const response = await request.get(`${PROVIDER_NATIVE_MOCK_URL}/mcp-control/calls`)
+  const response = await request.get(
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/mcp-control/calls`
+  )
   expect(response.status(), await response.text()).toBe(200)
   return (await response.json()) as RecordedProviderCall[]
 }
@@ -438,7 +508,7 @@ export async function getScenarioModelBodies(
   prompt: string
 ): Promise<Record<string, unknown>[]> {
   const response = await request.get(
-    `${PROVIDER_NATIVE_MOCK_URL}/tool-scenarios?matchText=${encodeURIComponent(prompt)}`
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/tool-scenarios?matchText=${encodeURIComponent(prompt)}`
   )
   expect(response.status(), await response.text()).toBe(200)
   const body = (await response.json()) as { capturedRequests: Record<string, unknown>[] }
@@ -450,7 +520,7 @@ export async function getScenarioRequestHeaders(
   prompt: string
 ): Promise<Array<Record<string, string | string[] | undefined>>> {
   const response = await request.get(
-    `${PROVIDER_NATIVE_MOCK_URL}/tool-scenarios?matchText=${encodeURIComponent(prompt)}`
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/tool-scenarios?matchText=${encodeURIComponent(prompt)}`
   )
   expect(response.status(), await response.text()).toBe(200)
   const body = (await response.json()) as {
@@ -464,7 +534,7 @@ export async function getToolScenarioState(
   prompt: string
 ): Promise<{ nextStep: number; capturedRequestCount: number }> {
   const response = await request.get(
-    `${PROVIDER_NATIVE_MOCK_URL}/tool-scenarios?matchText=${encodeURIComponent(prompt)}`
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/tool-scenarios?matchText=${encodeURIComponent(prompt)}`
   )
   expect(response.status(), await response.text()).toBe(200)
   const body = (await response.json()) as {

@@ -1,76 +1,77 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type Ref,
-  type ReactNode,
-} from "react";
-import type { Attachment } from "@wegent/chat-core/runtime";
-import type { ComposerExternalMentionCandidate } from "../composer/composerAutocompleteInputTypes";
-import {
-  ProjectComposerBody,
-  ComposerToolbar,
-  type ComposerInputHandle,
-} from "../composer";
-import { ComposerAutocompleteInput } from "../composer/ComposerAutocompleteInput";
-import {
-  ComposerAttachmentBadges,
-  type ComposerAttachment,
-} from "../issue-detail/ComposerAttachmentBadges";
-import type { AttachmentImageServices } from "../issue-detail/AttachmentImageView";
-import { ComposerErrorBanner } from "../composer/ComposerErrorBanner";
-import type { CollaborationTranslate } from "../i18n";
+import { useMemo, useState, useSyncExternalStore, type Ref, type ReactNode } from 'react'
+import type { Attachment } from '@wegent/chat-core/runtime'
+import { ComposerProjectSelector } from '../composer/ComposerProjectSelector'
+import type { ComposerExternalMentionCandidate } from '../composer/composerAutocompleteInputTypes'
+import { ProjectComposerBody, ComposerToolbar, type ComposerInputHandle } from '../composer'
+import { ComposerAutocompleteInput } from '../composer/ComposerAutocompleteInput'
+import { ComposerAttachmentBadges } from '../issue-detail/ComposerAttachmentBadges'
+import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
+import { ComposerErrorBanner } from '../composer/ComposerErrorBanner'
+import type { CollaborationTranslate } from '../i18n'
 import type {
   CollaborationMember,
   CollaborationProject,
   CollaborationWorkspace,
   CollaborationIssue,
-} from "../types";
-import { parseComposerMentions } from "../composer/composerMentions";
-import { IssueOwnerPicker } from "./IssueOwnerPicker";
-import { issueHomeOwners, type IssueHomeOwner } from "./issueHomeOwners";
-import type { CollaborationGroup } from "../types";
-import type { WorkspaceProjectAgent } from "../ports/SharedWorkspaceApi";
+} from '../types'
+import { parseComposerMentions } from '../composer/composerMentions'
+import { IssueOwnerPicker } from './IssueOwnerPicker'
+import {
+  createIssueHomeAttachmentDraft,
+  type IssueHomePendingFile,
+} from './issueHomeAttachmentDraft'
+import { issueHomeOwners, type IssueHomeOwner } from './issueHomeOwners'
+import type { CollaborationGroup } from '../types'
+import type { WorkspaceProjectAgent } from '../ports/SharedWorkspaceApi'
 
-const emptyAgents: WorkspaceProjectAgent[] = [];
-const emptyGroups: CollaborationGroup[] = [];
+const emptyAgents: WorkspaceProjectAgent[] = []
+const emptyGroups: CollaborationGroup[] = []
 
-type PendingFile = Attachment & ComposerAttachment & { id: number; file: File };
+type PendingFile = IssueHomePendingFile
 export interface IssueHomeTaskComposerProps {
-  projects: CollaborationProject[];
-  workspaces?: CollaborationWorkspace[];
-  projectId: string;
-  onSelectProject(id: string): void;
-  projectLabel: string;
-  ref: Ref<ComposerInputHandle>;
-  value: string;
-  onChange(value: string): void;
-  onDraftChange?(value: string): void;
-  ownerControl?: ReactNode;
-  environmentNotice?: ReactNode;
-  onSubmit(value: string): Promise<boolean>;
-  disabled: boolean;
-  placeholder: string;
-  error: string | null;
-  members: ComposerExternalMentionCandidate[];
-  attachments: Attachment[];
-  onFileSelect(files: File | File[]): void;
-  onRemoveAttachment(id: number): void;
+  active?: boolean
+  projects: CollaborationProject[]
+  workspaces?: CollaborationWorkspace[]
+  projectId: string
+  onSelectProject(id: string): void
+  projectLabel: string
+  ref: Ref<ComposerInputHandle>
+  value: string
+  onChange(value: string): void
+  onDraftChange?(value: string): void
+  ownerControl?: ReactNode
+  environmentNotice?: ReactNode
+  onSubmit(value: string, standInDeviceId?: string, standInId?: string): Promise<boolean>
+  disabled: boolean
+  placeholder: string
+  error: string | null
+  members: ComposerExternalMentionCandidate[]
+  attachments: Attachment[]
+  onFileSelect(files: File | File[]): void
+  onRemoveAttachment(id: number): void
+  pendingFiles?: File[]
+  onRemovePendingFile(file: File): void
+  onResetDraft?(): void
+  onPendingChange?(pending: boolean): void
+  projectControl?: ReactNode
+  onTaskCreated?(
+    issue: CollaborationIssue,
+    task: import('../ports/SharedWorkspaceApi').WorkspaceRuntimeTaskAddress
+  ): void
 }
 const images: AttachmentImageServices<PendingFile> = {
-  identity: (item) => String(item.id),
+  identity: item => String(item.id),
   async load(item) {
-    const url = URL.createObjectURL(item.file);
-    return { url, release: () => URL.revokeObjectURL(url) };
+    const url = URL.createObjectURL(item.file)
+    return { url, release: () => URL.revokeObjectURL(url) }
   },
   async download(_item, url, filename) {
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    link.click()
   },
-};
+}
 
 /** Issue creation uses the same editor, autocomplete, surface and toolbar as Tasks. */
 export function IssueHomeComposer({
@@ -93,171 +94,148 @@ export function IssueHomeComposer({
   error,
   environmentNotice,
   renderTaskComposer,
+  currentUserId,
 }: {
-  ref: Ref<ComposerInputHandle>;
-  value: string;
-  onChange(value: string): void;
+  currentUserId?: number
+  ref: Ref<ComposerInputHandle>
+  value: string
+  onChange(value: string): void
   onSubmit(
     content: string,
     owner: IssueHomeOwner | null,
     files: File[],
-  ): Promise<boolean>;
-  pending: boolean;
-  members: CollaborationMember[];
-  agents?: WorkspaceProjectAgent[];
-  groups?: CollaborationGroup[];
-  issues?: CollaborationIssue[];
-  projects: CollaborationProject[];
-  workspaces?: CollaborationWorkspace[];
-  projectId: string;
-  onSelectProject(id: string): void;
-  translate: CollaborationTranslate;
-  placeholder: string;
-  projectLabel: string;
-  memberLabel: string;
-  error: string | null;
-  environmentNotice?: ReactNode;
-  renderTaskComposer?(props: IssueHomeTaskComposerProps): ReactNode;
+    standInDeviceId?: string,
+    standInId?: string
+  ): Promise<boolean>
+  pending: boolean
+  members: CollaborationMember[]
+  agents?: WorkspaceProjectAgent[]
+  groups?: CollaborationGroup[]
+  issues?: CollaborationIssue[]
+  projects: CollaborationProject[]
+  workspaces?: CollaborationWorkspace[]
+  projectId: string
+  onSelectProject(id: string): void
+  translate: CollaborationTranslate
+  placeholder: string
+  projectLabel: string
+  memberLabel: string
+  error: string | null
+  environmentNotice?: ReactNode
+  renderTaskComposer?(props: IssueHomeTaskComposerProps): ReactNode
 }) {
-  const [files, setFiles] = useState<PendingFile[]>([]);
-  const [referenceError, setReferenceError] = useState(false);
-  const [automaticOwner, setAutomaticOwner] = useState<string | null>(null);
+  const [attachmentDraft] = useState(createIssueHomeAttachmentDraft)
+  const files = useSyncExternalStore(
+    attachmentDraft.subscribe,
+    attachmentDraft.getSnapshot,
+    attachmentDraft.getSnapshot
+  )
+  const [referenceError, setReferenceError] = useState(false)
+  const [draft, setDraft] = useState({ external: value, value })
+  if (draft.external !== value) setDraft({ external: value, value })
   const [ownerOverride, setOwnerOverride] = useState<{
-    projectId: string;
-    id: string | null;
-  } | null>(null);
-  const nextId = useRef(0);
-  const previews = useRef(new Set<string>());
-  useEffect(
-    () => () => {
-      for (const url of previews.current) URL.revokeObjectURL(url);
-    },
-    [],
-  );
+    projectId: string
+    id: string | null
+  } | null>(null)
   const candidates = useMemo(
-    () => issueHomeOwners(projectId, members, agents, groups, translate),
-    [members, agents, groups, projectId, translate],
-  );
-  const addFiles = (input: File | File[]) => {
-    const batch = (Array.isArray(input) ? input : [input]).map((file) => {
-      const preview = file.type.startsWith("image/")
-        ? URL.createObjectURL(file)
-        : undefined;
-      if (preview) previews.current.add(preview);
-      return {
-        id: ++nextId.current,
-        file,
-        filename: file.name,
-        mime_type: file.type,
-        file_extension: file.name.includes(".")
-          ? `.${file.name.split(".").pop()}`
-          : "",
-        file_size: file.size,
-        status: "ready" as const,
-        created_at: new Date().toISOString(),
-        local_preview_url: preview,
-      };
-    });
-    setFiles((current) => [...current, ...batch]);
-  };
-  const removeFile = (id: number | string) =>
-    setFiles((current) => current.filter((file) => file.id !== id));
-  const issueCandidates = issues.map((issue) => ({
+    () =>
+      issueHomeOwners(projectId, members, agents, groups, translate).map(candidate =>
+        candidate.owner.kind === 'user' && String(candidate.owner.id) === String(currentUserId)
+          ? {
+              ...candidate,
+              title: `${candidate.title} · ${translate('issue_creation.do_myself', '我来做')}`,
+            }
+          : candidate
+      ),
+    [members, agents, groups, projectId, translate, currentUserId]
+  )
+  const addFiles = attachmentDraft.add
+  const removeFiles = attachmentDraft.remove
+  const removeFile = (id: number | string) => removeFiles(item => item.id === id)
+  const issueCandidates = issues.map(issue => ({
     id: `issue-${issue.id}`,
-    type: "issue" as const,
+    type: 'issue' as const,
     title: `#${issue.sequence_number} ${issue.title}`,
-    metaLabel: "Issue",
-    reference: `[$#${issue.sequence_number} ${issue.title.replace(/[\[\]\n]/g, "")}](wework-issue://${encodeURIComponent(projectId)}/${encodeURIComponent(issue.id)})`,
+    metaLabel: 'Issue',
+    reference: `[$#${issue.sequence_number} ${issue.title.replace(/[[\]\n]/g, '')}](wework-issue://${encodeURIComponent(projectId)}/${encodeURIComponent(issue.id)})`,
     testId: `collaboration-home-mention-issue-${issue.id}`,
     searchAliases: [issue.title, String(issue.sequence_number)],
-  }));
+  }))
   const firstMentionedMember = (draft: string) => {
     for (const mention of parseComposerMentions(draft)) {
-      const member = candidates.find(
-        (candidate) => candidate.reference === mention.reference,
-      );
-      if (member) return member.id;
+      const member = candidates.find(candidate => candidate.reference === mention.reference)
+      if (member) return member.id
     }
-    return null;
-  };
-  const draftChanged = (draft: string) =>
-    setAutomaticOwner(firstMentionedMember(draft));
-  const ownerId =
-    ownerOverride?.projectId === projectId ? ownerOverride.id : automaticOwner;
+    return null
+  }
+  const draftChanged = (nextValue: string) => setDraft({ external: value, value: nextValue })
+  const automaticOwner = firstMentionedMember(draft.external === value ? draft.value : value)
+  const ownerId = ownerOverride?.projectId === projectId ? ownerOverride.id : automaticOwner
   const ownerControl = (
     <IssueOwnerPicker
+      showLabel={Boolean(renderTaskComposer)}
       owners={candidates}
       value={ownerId}
       disabled={pending}
       translate={translate}
-      onChange={(id) => setOwnerOverride({ projectId, id })}
+      onChange={id => setOwnerOverride({ projectId, id })}
     />
-  );
-  useEffect(() => {
-    setAutomaticOwner(firstMentionedMember(value));
-  }, [value, projectId, candidates]);
-  const submit = async (draft: string) => {
-    const mentions = parseComposerMentions(draft);
+  )
+  const submit = async (draft: string, standInDeviceId?: string, standInId?: string) => {
+    const mentions = parseComposerMentions(draft)
     if (
       mentions.some(
-        (mention) =>
-          /\]\(wework-(member|agent|group|issue):\/\//.test(
-            mention.reference,
-          ) &&
+        mention =>
+          /\]\(wework-(member|agent|group|issue):\/\//.test(mention.reference) &&
           ![...candidates, ...issueCandidates].some(
-            (candidate) => candidate.reference === mention.reference,
-          ),
+            candidate => candidate.reference === mention.reference
+          )
       )
     ) {
-      setReferenceError(true);
-      return false;
+      setReferenceError(true)
+      return false
     }
-    setReferenceError(false);
+    setReferenceError(false)
     const selectedOwner =
-      ownerOverride?.projectId === projectId
-        ? ownerOverride.id
-        : firstMentionedMember(draft);
-    if (
-      selectedOwner &&
-      !candidates.some((candidate) => candidate.id === selectedOwner)
-    ) {
-      setReferenceError(true);
-      return false;
+      ownerOverride?.projectId === projectId ? ownerOverride.id : firstMentionedMember(draft)
+    if (selectedOwner && !candidates.some(candidate => candidate.id === selectedOwner)) {
+      setReferenceError(true)
+      return false
     }
-    let content = draft;
+    let content = draft
     for (const mention of [...mentions].reverse()) {
       if (/\]\(wework-(member|agent|group):\/\//.test(mention.reference)) {
-        content =
-          content.slice(0, mention.start) +
-          mention.name +
-          content.slice(mention.end);
+        content = content.slice(0, mention.start) + mention.name + content.slice(mention.end)
       }
     }
-    return onSubmit(
+    const accepted = await onSubmit(
       content.trim(),
-      candidates.find((candidate) => candidate.id === selectedOwner)?.owner ??
-        null,
-      files.map((item) => item.file),
-    );
-  };
+      candidates.find(candidate => candidate.id === selectedOwner)?.owner ?? null,
+      files.map(item => item.file),
+      ...(standInDeviceId ? [standInDeviceId, ...(standInId ? [standInId] : [])] : [])
+    )
+    if (accepted) {
+      resetDraft()
+      onChange('')
+    }
+    return accepted
+  }
+  const resetDraft = () => {
+    attachmentDraft.reset()
+    setOwnerOverride(null)
+    setDraft({ external: value, value: '' })
+  }
   const projectSelector = (
-    <label className="mb-3 flex min-w-0 items-center justify-center gap-2 text-text-secondary">
-      <span className="sr-only">{projectLabel}</span>
-      <select
-        data-testid="collaboration-issue-project"
-        value={projectId}
-        disabled={pending}
-        className="max-w-48 cursor-pointer rounded-md border-0 bg-transparent px-2 py-1 text-base text-text-primary underline decoration-dotted underline-offset-4"
-        onChange={(event) => onSelectProject(event.target.value)}
-      >
-        {projects.map((project) => (
-          <option key={project.id} value={project.id}>
-            {project.name}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
+    <ComposerProjectSelector
+      testId="collaboration-issue-project"
+      labelTestId="collaboration-issue-project-label"
+      label={projectLabel}
+      value={projectId}
+      disabled={pending}
+      onChange={onSelectProject}
+      options={projects.map(project => ({ value: String(project.id), label: project.name }))}
+    />
+  )
   if (renderTaskComposer)
     return (
       <>
@@ -278,17 +256,20 @@ export function IssueHomeComposer({
           placeholder,
           error: referenceError
             ? translate(
-                "issue_creation.invalid_reference",
-                "The project changed. Remove or reselect mentions before creating the Issue.",
+                'issue_creation.invalid_reference',
+                'The project changed. Remove or reselect mentions before creating the Issue.'
               )
             : error,
           members: [...candidates, ...issueCandidates],
           attachments: files,
+          pendingFiles: files.map(item => item.file),
+          onRemovePendingFile: file => removeFiles(item => item.file === file),
+          onResetDraft: resetDraft,
           onFileSelect: addFiles,
           onRemoveAttachment: removeFile,
         })}
       </>
-    );
+    )
   return (
     <>
       <ComposerErrorBanner error={error} />
@@ -298,11 +279,11 @@ export function IssueHomeComposer({
         ref={ref}
         translate={translate}
         value={value}
-        onChange={(draft) => {
-          draftChanged(draft);
-          onChange(draft);
+        onChange={draft => {
+          draftChanged(draft)
+          onChange(draft)
         }}
-        onSubmit={submit}
+        onSubmit={value => submit(value)}
         disabled={pending}
         requireText
         isModelSelectionReady
@@ -321,14 +302,15 @@ export function IssueHomeComposer({
             onRemoveAttachment={removeFile}
             imageServices={images}
             labels={{
-              pastedText: translate("todo.pasted_text_attachment"),
-              addingText: translate("todo.adding_pasted_text_attachment"),
-              showText: translate("todo.show_text_attachment"),
-              appshot: translate("todo.appshot_attachment"),
+              removeAttachment: translate('todo.remove_attachment'),
+              pastedText: translate('todo.pasted_text_attachment'),
+              addingText: translate('todo.adding_pasted_text_attachment'),
+              showText: translate('todo.show_text_attachment'),
+              appshot: translate('todo.appshot_attachment'),
             }}
           />
         )}
-        renderEditor={(props) => (
+        renderEditor={props => (
           <ComposerAutocompleteInput
             {...props}
             translate={translate}
@@ -336,7 +318,7 @@ export function IssueHomeComposer({
             externalMentionCandidates={[...candidates, ...issueCandidates]}
           />
         )}
-        renderToolbar={(props) => (
+        renderToolbar={props => (
           <ComposerToolbar
             {...props}
             translate={translate}
@@ -356,5 +338,5 @@ export function IssueHomeComposer({
         )}
       />
     </>
-  );
+  )
 }

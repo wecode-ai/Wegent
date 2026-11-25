@@ -32,42 +32,49 @@ interface HarnessProps {
   availableChannels: NotificationChannelInfo[]
   onStartBinding: (channelId: number, bindPrivate: boolean, bindGroup: boolean) => Promise<void>
   onCancelBinding: (channelId: number) => Promise<void>
+  initialBindingConfigs?: NotificationChannelBindingConfig[]
 }
 
 function NotificationSectionHarness({
   availableChannels,
   onStartBinding,
   onCancelBinding,
+  initialBindingConfigs,
 }: HarnessProps) {
   const [devNotificationLevel, setDevNotificationLevel] = useState<NotificationLevel>('notify')
   const [devNotificationChannels, setDevNotificationChannels] = useState<number[]>([410])
   const [notificationWebhooks, setNotificationWebhooks] = useState<NotificationWebhook[]>([])
   const [channelBindingConfigs, setChannelBindingConfigs] = useState<
     NotificationChannelBindingConfig[]
-  >([
-    {
-      channel_id: 410,
-      bind_private: false,
-      bind_group: false,
-    },
-  ])
+  >(
+    initialBindingConfigs ?? [
+      {
+        channel_id: 410,
+        bind_private: false,
+        bind_group: false,
+      },
+    ]
+  )
 
   return (
-    <NotificationSection
-      devNotificationLevel={devNotificationLevel}
-      setDevNotificationLevel={setDevNotificationLevel}
-      devNotificationChannels={devNotificationChannels}
-      setDevNotificationChannels={setDevNotificationChannels}
-      devAvailableChannels={availableChannels}
-      devSettingsLoading={false}
-      notificationWebhooks={notificationWebhooks}
-      setNotificationWebhooks={setNotificationWebhooks}
-      channelBindingConfigs={channelBindingConfigs}
-      setChannelBindingConfigs={setChannelBindingConfigs}
-      onStartBinding={onStartBinding}
-      onCancelBinding={onCancelBinding}
-      bindingWaitingState={{}}
-    />
+    <>
+      <NotificationSection
+        devNotificationLevel={devNotificationLevel}
+        setDevNotificationLevel={setDevNotificationLevel}
+        devNotificationChannels={devNotificationChannels}
+        setDevNotificationChannels={setDevNotificationChannels}
+        devAvailableChannels={availableChannels}
+        devSettingsLoading={false}
+        notificationWebhooks={notificationWebhooks}
+        setNotificationWebhooks={setNotificationWebhooks}
+        channelBindingConfigs={channelBindingConfigs}
+        setChannelBindingConfigs={setChannelBindingConfigs}
+        onStartBinding={onStartBinding}
+        onCancelBinding={onCancelBinding}
+        bindingWaitingState={{}}
+      />
+      <output data-testid="binding-configs">{JSON.stringify(channelBindingConfigs)}</output>
+    </>
   )
 }
 
@@ -195,6 +202,38 @@ describe('NotificationSection private binding dialog', () => {
     expect(await screen.findByText('绑定成功')).toBeInTheDocument()
   })
 
+  test('stops waiting and allows retry when starting the binding fails', async () => {
+    const user = userEvent.setup()
+    const onStartBinding = jest.fn().mockRejectedValue(new Error('binding start failed'))
+    const onCancelBinding = jest.fn().mockResolvedValue(undefined)
+
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    render(
+      <NotificationSectionHarness
+        availableChannels={[
+          {
+            id: 410,
+            name: '钉钉',
+            channel_type: 'dingtalk',
+            is_bound: false,
+          },
+        ]}
+        onStartBinding={onStartBinding}
+        onCancelBinding={onCancelBinding}
+      />
+    )
+
+    await user.click(screen.getByRole('switch', { name: '未启用私聊' }))
+    await user.click(screen.getByTestId('private-binding-start-button'))
+
+    await waitFor(() => {
+      expect(onStartBinding).toHaveBeenCalledWith(410, true, false)
+    })
+    expect(screen.queryByText('正在等待绑定...')).not.toBeInTheDocument()
+    expect(screen.getByTestId('private-binding-start-button')).toBeEnabled()
+  })
+
   test('reuses existing group binding without opening the group binding dialog', async () => {
     const user = userEvent.setup()
     const onStartBinding = jest.fn().mockResolvedValue(undefined)
@@ -302,5 +341,78 @@ describe('NotificationSection private binding dialog', () => {
       'false'
     )
     expect(screen.getByTestId('group-delivery-title-410')).toHaveTextContent('未启用群聊')
+  })
+
+  test('shows group control instructions without a static mention list', () => {
+    render(
+      <NotificationSectionHarness
+        availableChannels={[
+          {
+            id: 410,
+            name: '钉钉',
+            channel_type: 'dingtalk',
+            is_bound: true,
+          },
+        ]}
+        onStartBinding={jest.fn().mockResolvedValue(undefined)}
+        onCancelBinding={jest.fn().mockResolvedValue(undefined)}
+        initialBindingConfigs={[
+          {
+            channel_id: 410,
+            bind_private: true,
+            bind_group: true,
+            group_conversation_id: 'group-123',
+            group_name: '测试机器人',
+          },
+        ]}
+      />
+    )
+
+    const help = screen.getByTestId('group-control-help-410')
+    expect(help).toHaveTextContent('群聊通知控制')
+    expect(help).toHaveTextContent('【静默】')
+    expect(help).toHaveTextContent('@指定用户')
+    expect(help).toHaveTextContent('【@列表:1234,1235】')
+    expect(help).toHaveTextContent('发送前会自动清理')
+    expect(screen.queryByTestId('group-mention-users-410')).not.toBeInTheDocument()
+  })
+
+  test('clears group binding when group delivery is disabled', async () => {
+    const user = userEvent.setup()
+    const onCancelBinding = jest.fn().mockResolvedValue(undefined)
+
+    render(
+      <NotificationSectionHarness
+        availableChannels={[
+          {
+            id: 410,
+            name: '钉钉',
+            channel_type: 'dingtalk',
+            is_bound: true,
+          },
+        ]}
+        onStartBinding={jest.fn().mockResolvedValue(undefined)}
+        onCancelBinding={onCancelBinding}
+        initialBindingConfigs={[
+          {
+            channel_id: 410,
+            bind_private: true,
+            bind_group: true,
+            group_conversation_id: 'group-123',
+            group_name: '测试机器人',
+          },
+        ]}
+      />
+    )
+
+    await user.click(screen.getByRole('switch', { name: '已启用群聊' }))
+    await waitFor(() => {
+      expect(onCancelBinding).toHaveBeenCalledWith(410)
+    })
+
+    const configs = JSON.parse(screen.getByTestId('binding-configs').textContent || '[]')
+    expect(configs[0]).toMatchObject({ bind_group: false })
+    expect(configs[0].group_conversation_id).toBeUndefined()
+    expect(configs[0]).not.toHaveProperty('group_mention_user_ids')
   })
 })

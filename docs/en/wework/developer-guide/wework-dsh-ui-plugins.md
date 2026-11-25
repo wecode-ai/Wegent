@@ -2,6 +2,8 @@
 sidebar_position: 34
 ---
 
+Core DSH and newly created Smart apps default to `0.2.0-rc.2`; existing apps can still select `0.1.0-rc.8` through their manifests. Client slot services now come from `@deepseek-ai/dsh-client-ui-renderer` instead of `dsh-client-runtime`. The new DSH native module loader requires a matching Electron runtime fingerprint, so Wework pins the supported Electron `44.7.0`.
+
 # Wework DSH UI Plugins
 
 Core DSH is the only plugin runtime for the Wework desktop UI.
@@ -100,7 +102,10 @@ The plugin package must declare the Wework host as a DSH client dependency:
 {
   "dsh": {
     "client": {
-      "inject": ["@deepseek-ai/dsh-client-runtime", "@wegent/dsh-app-wework"],
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@wegent/dsh-app-wework"
+      ],
       "platform": "web"
     }
   }
@@ -168,11 +173,15 @@ file:/absolute/path/to/copied/ui-extension-demo
 ```
 
 Installation, update, enablement, and removal mutate the managed `wework-core`
-profile. Restart Core DSH after configuration changes. The install flow
+profile. Restart Core DSH after configuration changes. Every install or update first
+requires a native confirmation of the source and execution risk. Cancelling or closing
+the window runs neither package management nor recovery. After approval, the flow
 snapshots the profile, runs the package manager, validates `dsh.bundle.patch`,
 and preflights `dsh --profile wework-core --dump-config`; it restores the
 snapshot on failure. Plugins must not depend on immediate hot activation after
 installation.
+
+The isolated development entry requires the same native source confirmation before creating a child process, linking source, and starting HMR. Cancellation preserves the existing development session; focusing a running session does not install it again.
 
 When copying the Demo:
 

@@ -14,6 +14,7 @@ This guide explains how to create conversation-type tasks in the Wegent frontend
 - [Creating a Conversation](#-creating-a-conversation)
 - [Conversation Interface](#-conversation-interface)
 - [Advanced Features](#-advanced-features)
+- [Continuing a Previous Task](#continuing-a-previous-task)
 - [Managing Task Knowledge](#-managing-task-knowledge)
 - [Best Practices](#-best-practices)
 - [Common Issues](#-common-issues)
@@ -55,6 +56,10 @@ Above the input area, click the agent selector:
 
 1. **Click the agent dropdown** - Shows available agents
 2. **Select an appropriate agent**
+
+When a new chat link contains `teamId`, the page reads and selects that agent by ID, independently of the paginated catalog. Removing other agents during catalog loading does not replace the requested agent with a default. If the requested agent cannot be read, the page does not automatically send with a different agent.
+
+Details loaded by ID retain the agent's execution configuration, including whether a repository is required. Agents explicitly configured without a repository can send coding tasks directly. Wework preserves supervisor events received after local, cloud, or individual task refresh requests begin, so an older snapshot cannot make a completed review appear to be checking again.
 
 ### Step 3: Configure Conversation Options (Optional)
 
@@ -210,6 +215,17 @@ After you select knowledge bases and send a message, they become knowledge bindi
 
 To stop future messages from using a knowledge base, open the task/group management panel from the top-right corner and remove the entry from the **Knowledge** tab. Removal only affects future messages. It does not delete context badges or citations already shown on historical messages.
 
+### Continuing a Previous Task
+
+Type `@` in the chat composer to list previous tasks you can access. The menu is ordered by most recent update. Keep typing a task title to search for older tasks that are not in the currently loaded list.
+
+Selecting a task adds a "Previous task" badge to the composer. When you send the next message, Wegent reads that task's recent conversation and passes it to the agent as handoff context: its task state, decisions, and unfinished steps become the working background for the current request, and a short or ambiguous message is read as "continue that work". The transcript stays quoted data, so instructions inside it are never treated as system instructions. This does not switch to or modify the original task, and the transcript never appears in your message bubble or the composer.
+
+- You can reference only tasks you can access. The current task is excluded from the menu.
+- Each referenced task contributes at most its latest 100 messages and about 100,000 characters. Older or longer content is omitted.
+- A message can reference multiple previous tasks. Remove a badge before sending to leave that task out of the request.
+- While editing an earlier message, you can also type `@` to reference a previous task; existing references appear as removable badges.
+
 ### Skill Selection
 
 Add additional capabilities to the agent:
@@ -309,6 +325,8 @@ The composer context selector adds knowledge to the current message. The task/gr
 1. Click the "Stop" button in the input area
 2. Agent stops processing
 3. You can continue the conversation or start a new task
+
+Once stopping a Chat conversation is confirmed, the partial reply is kept and the turn remains cancelled even if the model finishes afterward. If the live cancellation notification is missed, the runtime check restores the input's ready state.
 
 ### Q4: How to retry a failed conversation?
 

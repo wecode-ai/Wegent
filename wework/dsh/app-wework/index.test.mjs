@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   APP_BASE_PATH,
   coreDshDeepLinkLocation,
+  desktopWindowLabel,
   injectRuntimeConfig,
   resolveBackendUrl,
   resolveSocketUrl,
@@ -37,6 +38,7 @@ test('injects the same-origin DSH application runtime configuration', () => {
     WEWORK_E2E_LOCAL_MODELS_CATALOG_READY: 'false',
     WEWORK_E2E_POSTHOG_KEY: 'posthog-test-key',
     WEWORK_E2E_SEED_LOCAL_MODELS: 'true',
+    WEWORK_E2E_CONVERSATION_CACHE_IDLE_TTL_MS: '10000',
     WEWORK_E2E_TRANSCRIPT_PAGE_SIZE: '20',
     WEWORK_E2E_WORKTREE_CREATION_DELAY_MS: '1500',
   })
@@ -51,8 +53,10 @@ test('injects the same-origin DSH application runtime configuration', () => {
   assert.ok(html.includes('"controlToken":"control-token"'))
   assert.ok(html.includes('"controlUrl":"http://127.0.0.1:43111"'))
   assert.ok(html.includes('"posthogKey":"posthog-test-key"'))
+  assert.ok(!html.includes('"telemetryDistribution"'))
   assert.ok(html.includes('"localModelsCatalogReady":false'))
   assert.ok(html.includes('"seedLocalModels":true'))
+  assert.ok(html.includes('"conversationCacheIdleTtlMs":10000'))
   assert.ok(html.includes('"transcriptPageSize":20'))
   assert.ok(html.includes('"worktreeCreationDelayMs":1500'))
 })
@@ -63,6 +67,11 @@ test('redirects Wework deep links through the Core DSH root', () => {
     '/?__wework_route=%2Fwework%2Fapp%2Ftodo%3FprojectId%3Dproject-1%26workspaceTab%3Dboard-1'
   )
   assert.equal(coreDshDeepLinkLocation('/wework/app/'), '/?__wework_route=%2Fwework%2Fapp%2F')
+})
+
+test('accepts the Process Explorer window label from the runtime config request', () => {
+  assert.equal(desktopWindowLabel('process-explorer'), 'process-explorer')
+  assert.equal(desktopWindowLabel('unknown-window'), 'main')
 })
 
 test('injects the Electron workspace window label', () => {
@@ -76,7 +85,7 @@ test('injects the Electron workspace window label', () => {
 })
 
 test('injects Electron auxiliary window labels', () => {
-  for (const label of ['popout-window', 'system-drag-panel']) {
+  for (const label of ['popout-window', 'system-drag-panel', 'process-explorer']) {
     const html = injectRuntimeConfig('<html><head></head><body></body></html>', {}, label)
 
     assert.ok(html.includes(`"desktopWindowLabel":"${label}"`))
@@ -111,4 +120,13 @@ test('allows plugin development E2E to use an isolated control label', () => {
   assert.ok(html.includes('"controlUrl":"http://127.0.0.1:43111"'))
   assert.ok(html.includes('"windowLabel":"plugin-development-example"'))
   assert.ok(!html.includes('"disabled":true'))
+})
+
+test('passes the verification identity mode through the desktop runtime configuration', () => {
+  const html = injectRuntimeConfig('<html><head></head><body></body></html>', {
+    WEWORK_E2E_TELEMETRY_IDENTITY: 'email_prefix',
+  })
+  assert.ok(html.includes('"telemetryIdentity":"email_prefix"'))
+  const defaultHtml = injectRuntimeConfig('<html><head></head><body></body></html>', {})
+  assert.ok(!defaultHtml.includes('"telemetryIdentity"'))
 })

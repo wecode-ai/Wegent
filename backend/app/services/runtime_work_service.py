@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.constants import CLIENT_ORIGIN_WEWORK
+from app.db.session import get_db_session
 from app.models.im_session import IMPrivateSession
 from app.models.project import Project
 from app.models.subtask_context import ContextStatus, ContextType, SubtaskContext
@@ -32,13 +33,12 @@ from app.models.task import TaskResource
 from app.models.user import User
 from app.schemas.device import DeviceType
 from app.schemas.project import ProjectConfig
+from app.schemas.runtime_transcript_transport import RuntimeTranscriptChunkResponse
 from app.schemas.runtime_work import (
     ArchivedConversationItem,
     ArchivedConversationProjectGroup,
     ArchivedConversationsListRequest,
     ArchivedConversationsListResponse,
-    BindRuntimeTaskIMSessionsRequest,
-    BindRuntimeTaskIMSessionsResponse,
     DeviceWorkspacePrepareRequest,
     DeviceWorkspacePrepareResponse,
     DeviceWorkspaceResponse,
@@ -53,8 +53,6 @@ from app.schemas.runtime_work import (
     RuntimeGlobalIMNotificationUpdateRequest,
     RuntimeGuidanceRequest,
     RuntimeGuidanceResponse,
-    RuntimeIMNotificationPresenceResponse,
-    RuntimeIMNotificationPresenceUpdateRequest,
     RuntimeIMNotificationSession,
     RuntimeIMNotificationSettingsResponse,
     RuntimeModelSelection,
@@ -62,8 +60,10 @@ from app.schemas.runtime_work import (
     RuntimeProjectWork,
     RuntimeSendRequest,
     RuntimeSendResponse,
+    RuntimeSessionReadRequest,
     RuntimeSupervisorCreateInput,
     RuntimeTaskAddress,
+    RuntimeTaskArchiveRequest,
     RuntimeTaskArchiveResponse,
     RuntimeTaskCancelResponse,
     RuntimeTaskCreatePayload,
@@ -80,6 +80,7 @@ from app.schemas.runtime_work import (
     RuntimeTaskRenameRequest,
     RuntimeTranscriptRequest,
     RuntimeTranscriptResponse,
+    RuntimeTranscriptSearchRequest,
     RuntimeWorkListResponse,
     RuntimeWorkSearchItem,
     RuntimeWorkSearchProjectRef,
@@ -94,6 +95,7 @@ from app.schemas.runtime_work import (
 )
 from app.schemas.turn_file_changes import TurnFileChangesSummary
 from app.services.device.command_service import execute_configured_device_command
+from app.services.device.remote_control_policy import personal_task_devices
 from app.services.device.runtime_route import resolve_runtime_route_identity
 from app.services.device.runtime_rpc_service import (
     DEFAULT_RUNTIME_RPC_TIMEOUT_SECONDS,
@@ -101,12 +103,18 @@ from app.services.device.runtime_rpc_service import (
     runtime_rpc_service,
 )
 from app.services.device_service import device_service
-from app.services.im.notification_dispatcher import im_notification_dispatcher
 from app.services.im.session_service import (
-    IM_NOTIFICATION_PRESENCE_TTL_SECONDS,
     im_session_service,
 )
 from app.services.object_storage import object_storage_presign_service
+from app.services.runtime_continuation import (
+    authorize_execution_origin,
+    resolve_continuation_address,
+)
+from app.services.runtime_transcript_reader import (
+    RuntimeTranscriptTransferError,
+    read_complete_transcript,
+)
 from app.services.runtime_work_kind_store import (
     deactivate_device_workspace_kind,
     get_device_workspace_kind_by_id,
@@ -368,21 +376,24 @@ def delete_device_workspace(
     )
 
 
+@trace_async("runtime_work.list", tracer_name="backend")
 async def list_runtime_work(
     *,
     db: Session,
     user_id: int,
     device_id: str | None = None,
+    pending_only: bool = False,
 ) -> RuntimeWorkListResponse:
     """Return runtime-native work grouped by executor workspace."""
 
-    devices = await device_service.get_all_devices(db, user_id)
+    devices = personal_task_devices(await device_service.get_all_devices(db, user_id))
     if device_id is not None:
         devices = [device for device in devices if device.get("device_id") == device_id]
     devices_by_id = {str(device.get("device_id")): device for device in devices}
     runtime_workspaces = await _list_online_runtime_workspaces(
         user_id=user_id,
         devices=devices,
+        pending_only=pending_only,
     )
     device_order = _runtime_device_order(devices)
 
@@ -443,19 +454,81 @@ async def get_runtime_transcript(
     *,
     db: Session,
     user_id: int,
+    address: RuntimeTranscriptRequest | RuntimeTaskAddress,
+    allow_app_device_task_reading: bool = False,
+    identity_only: bool = False,
+) -> RuntimeTranscriptResponse | RuntimeTranscriptChunkResponse:
+    """Read a session transcript, assembling device chunks for legacy HTTP callers."""
+
+    if not isinstance(address, RuntimeTranscriptRequest):
+        address = RuntimeTranscriptRequest.model_validate(address.model_dump())
+
+    async def read(
+        request: RuntimeTranscriptRequest,
+    ) -> RuntimeTranscriptResponse | RuntimeTranscriptChunkResponse:
+        """Reauthorize the original caller before requesting each device packet."""
+        # A reused REPEATABLE READ transaction cannot observe committed revocation.
+        # Close each independent authorization transaction before awaiting the device.
+        with get_db_session() as read_db:
+            packet_user_id, normalized_address = _resolve_runtime_session_read(
+                read_db, user_id, request
+            )
+        return await _get_runtime_transcript_packet(
+            user_id=packet_user_id,
+            address=request,
+            normalized_address=normalized_address,
+            allow_app_device_task_reading=allow_app_device_task_reading,
+            identity_only=identity_only,
+        )
+
+    if address.transcript_protocol_version == 2:
+        return await read(address)
+    try:
+        return await asyncio.wait_for(
+            read_complete_transcript(address, read),
+            timeout=RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS,
+        )
+    except (RuntimeTranscriptTransferError, ValidationError) as exc:
+        reason = (
+            str(exc)
+            if isinstance(exc, RuntimeTranscriptTransferError)
+            else "invalid_transcript_response"
+        )
+        logger.warning(
+            "[RuntimeWork] Transcript transfer rejected: user_id=%s device_id=%s "
+            "task_id=%s code=%s",
+            user_id,
+            address.device_id,
+            address.local_task_id,
+            reason,
+        )
+        raise HTTPException(
+            502, "Runtime returned an invalid conversation response"
+        ) from exc
+    except asyncio.TimeoutError as exc:
+        logger.warning(
+            "[RuntimeWork] Transcript transfer timed out: user_id=%s device_id=%s "
+            "task_id=%s timeout_seconds=%s",
+            user_id,
+            address.device_id,
+            address.local_task_id,
+            RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS,
+        )
+        raise HTTPException(502, "Runtime transcript transfer timed out") from exc
+
+
+async def _get_runtime_transcript_packet(
+    *,
+    user_id: int,
     address: RuntimeTranscriptRequest,
-) -> RuntimeTranscriptResponse:
-    """Read a LocalTask transcript from the owning local executor."""
-
-    if getattr(address, "project_session", None) is not None:
-        from app.services.project_chat.session_access import resolve_project_transcript
-
-        user_id, normalized_address = resolve_project_transcript(db, user_id, address)
-    else:
-        normalized_address = _normalized_address(address)
-        _ensure_owned_device(db, user_id, normalized_address.device_id)
-        _touch_workspace_mapping(db, user_id, normalized_address)
+    normalized_address: RuntimeTaskAddress,
+    allow_app_device_task_reading: bool = False,
+    identity_only: bool = False,
+) -> RuntimeTranscriptResponse | RuntimeTranscriptChunkResponse:
+    """Read one authorized packet without holding its permission transaction open."""
     payload = _runtime_transcript_payload(address, normalized_address)
+    if identity_only:
+        payload["identityOnly"] = True
     started_at = time.perf_counter()
     logger.info(
         "[RuntimeWork] Requesting runtime transcript: user_id=%s device_id=%s local_task_id=%s workspace_path=%s limit=%s before_cursor=%s include_full_content=%s",
@@ -476,7 +549,8 @@ async def get_runtime_transcript(
             timeout_seconds=RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS,
             **(
                 {"allow_app_device_task_reading": True}
-                if getattr(address, "project_session", None) is not None
+                if allow_app_device_task_reading
+                or getattr(address, "project_session", None) is not None
                 else {}
             ),
         )
@@ -494,6 +568,23 @@ async def get_runtime_transcript(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),
         ) from exc
+    if result.get("success") is False:
+        code = result.get("code")
+        if not isinstance(code, str) or code not in {
+            "runtime_rpc_response_too_large",
+            "runtime_rpc_response_encoding_failed",
+            "unsupported_transcript_protocol",
+            "transcript_snapshot_expired",
+        }:
+            code = "runtime_rpc_failed"
+        logger.warning(
+            "[RuntimeWork] Runtime transcript device rejected request: user_id=%s "
+            "device_id=%s task_id=%s code=%s",
+            user_id,
+            normalized_address.device_id,
+            normalized_address.local_task_id,
+            code,
+        )
     _raise_runtime_rpc_failure(result)
     elapsed_ms = int((time.perf_counter() - started_at) * 1000)
     logger.info(
@@ -512,11 +603,24 @@ async def get_runtime_transcript(
         result.get("hasMoreBefore"),
         result.get("beforeCursor"),
     )
-    if not isinstance(result.get("turns"), list):
-        raise HTTPException(
-            502, "Runtime transcript response is missing canonical turns"
-        )
     try:
+        if "transcriptProtocolVersion" in result:
+            packet = RuntimeTranscriptChunkResponse.model_validate(result)
+            logger.info(
+                "[RuntimeWork] Transcript chunk received: user_id=%s device_id=%s "
+                "task_id=%s offset=%s total_bytes=%s base64_bytes=%s",
+                user_id,
+                normalized_address.device_id,
+                normalized_address.local_task_id,
+                packet.transfer.offset,
+                packet.transfer.total_bytes,
+                len(packet.transfer.payload),
+            )
+            return packet
+        if not isinstance(result.get("turns"), list):
+            raise HTTPException(
+                502, "Runtime transcript response is missing canonical turns"
+            )
         return RuntimeTranscriptResponse.model_validate(result)
     except ValidationError as exc:
         logger.error(
@@ -538,7 +642,7 @@ async def search_runtime_work(
 ) -> RuntimeWorkSearchResponse:
     """Search runtime transcripts on online or busy devices owned by the user."""
 
-    devices = await device_service.get_all_devices(db, user_id)
+    devices = personal_task_devices(await device_service.get_all_devices(db, user_id))
     searchable_devices: list[tuple[str, dict[str, Any]]] = []
     for device in devices:
         device_id = str(device.get("device_id") or "")
@@ -664,6 +768,7 @@ async def revert_runtime_file_changes(
     )
 
 
+@trace_async(span_name="runtime_work.send", tracer_name="backend.runtime_work")
 async def send_runtime_message(
     *,
     db: Session,
@@ -675,11 +780,20 @@ async def send_runtime_message(
 
     address = _normalized_address(request.address)
     _ensure_owned_device(db, user_id, address.device_id)
+    if request.im_question_answer is not None:
+        from app.services.im.question_context import submit_interpreted_answer
+
+        return await submit_interpreted_answer(db, user_id, request)
+
     _touch_workspace_mapping(db, user_id, address)
     payload = {
         **_runtime_task_address_payload(address),
         "message": request.message,
     }
+    if request.queue_if_busy:
+        payload["queueIfBusy"] = True
+    if request.resource_event_keys is not None:
+        payload["resourceEventKeys"] = request.resource_event_keys
     _apply_runtime_user_message_identity(payload, request)
     attachments = _runtime_attachment_payloads(db, user_id, request.attachment_ids)
     if attachments:
@@ -763,10 +877,34 @@ async def _dispatch_runtime_send(
     model config, user info, skills, etc.). Backend clients use the same compiler
     as Wework's Team materialization, preserving the original task binding and
     selected model. Unbound tasks use the direct Wework execution builder.
-    Request-user-input responses use a dedicated executor channel and do not
-    spawn a new turn, so they intentionally omit ``executionRequest``.
+    Blocking question responses use a dedicated executor channel. Async answers
+    reauthorize the native origin and let the Executor continue with its saved
+    execution profile. Both omit ``executionRequest`` from the backend RPC.
     """
+    if request.conversation_context is not None:
+        payload["conversationContext"] = request.conversation_context
+    if (request.request_user_input_response or {}).get("delivery") == "async":
+        # Async answers may start a new execution. Reauthorize its native origin
+        # just like ordinary continuation, while the Executor restores its model.
+        address = await resolve_continuation_address(
+            db=db,
+            user_id=user_id,
+            address=address,
+            allow_app_device_task_messaging=allow_app_device_task_messaging,
+        )
+        handle = address.runtime_handle or {}
+        authorize_execution_origin(
+            db, user_id, handle.get("origin"), handle.get("cloudProjectId")
+        )
+        payload.update(_runtime_task_address_payload(address))
     if request.request_user_input_response is None:
+        address = await resolve_continuation_address(
+            db=db,
+            user_id=user_id,
+            address=address,
+            allow_app_device_task_messaging=allow_app_device_task_messaging,
+        )
+        payload.update(_runtime_task_address_payload(address))
         try:
             execution_request = _build_runtime_send_execution_request(
                 db=db,
@@ -829,6 +967,8 @@ async def send_runtime_guidance(
         payload["attachments"] = attachments
     if request.client_guidance_id:
         payload["clientGuidanceId"] = request.client_guidance_id
+    if request.conversation_context is not None:
+        payload["conversationContext"] = request.conversation_context
     if request.additional_context:
         payload["additionalContext"] = request.additional_context
     try:
@@ -845,51 +985,6 @@ async def send_runtime_guidance(
             detail=str(exc),
         ) from exc
     return _runtime_guidance_response(result, address.local_task_id)
-
-
-async def bind_runtime_task_to_im_sessions(
-    *,
-    db: Session,
-    user_id: int,
-    request: BindRuntimeTaskIMSessionsRequest,
-) -> BindRuntimeTaskIMSessionsResponse:
-    """Bind private IM sessions to a device-local runtime task address."""
-
-    address = _normalized_address(request.address)
-    _ensure_owned_device(db, user_id, address.device_id)
-    _touch_workspace_mapping(db, user_id, address)
-    sessions = await im_session_service.load_user_sessions_by_keys(
-        db,
-        user_id=user_id,
-        session_keys=request.session_keys,
-    )
-    runtime_task = _runtime_task_address_payload(
-        canonical_runtime_event_address(
-            db,
-            user_id=user_id,
-            address=address,
-        )
-    )
-    if request.model_selection:
-        runtime_task["modelSelection"] = request.model_selection.model_dump(
-            by_alias=True,
-        )
-    for session in sessions:
-        await im_session_service.bind_active_runtime_task(
-            db,
-            session=session,
-            runtime_task=runtime_task,
-        )
-    notification = await im_notification_dispatcher.send_task_switched(
-        db,
-        sessions,
-        request.task_title,
-    )
-    return BindRuntimeTaskIMSessionsResponse(
-        address=address,
-        boundSessionKeys=[str(session_key) for session_key in request.session_keys],
-        notifiedCount=int(notification.get("sent") or 0),
-    )
 
 
 async def get_im_notification_settings(
@@ -947,24 +1042,6 @@ async def update_global_im_notification(
         session_key=request.session_key,
     )
     return await get_im_notification_settings(db=db, user_id=user_id)
-
-
-async def update_im_notification_presence(
-    *,
-    user_id: int,
-    request: RuntimeIMNotificationPresenceUpdateRequest,
-) -> RuntimeIMNotificationPresenceResponse:
-    """Refresh Wework foreground presence for away-only global IM delivery."""
-
-    away = await im_session_service.update_im_notification_presence(
-        user_id=user_id,
-        client_id=request.client_id,
-        away=request.away,
-    )
-    return RuntimeIMNotificationPresenceResponse(
-        away=away,
-        ttlSeconds=IM_NOTIFICATION_PRESENCE_TTL_SECONDS,
-    )
 
 
 async def subscribe_runtime_task_im_notification(
@@ -1033,7 +1110,15 @@ async def archive_runtime_task(
             user_id=user_id,
             device_id=normalized_address.device_id,
             method="runtime.tasks.archive",
-            payload=_runtime_task_address_payload(normalized_address),
+            payload={
+                **_runtime_task_address_payload(normalized_address),
+                **(
+                    {"cleanupWorktree": True}
+                    if isinstance(address, RuntimeTaskArchiveRequest)
+                    and address.cleanup_worktree
+                    else {}
+                ),
+            },
             timeout_seconds=RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS,
         )
     except RuntimeRpcError as exc:
@@ -1383,6 +1468,7 @@ async def create_runtime_task(
     return await _dispatch_compiled_runtime_task(
         user_id=user_id,
         compiled=compiled,
+        compile_on_device=request.compile_on_device,
     )
 
 
@@ -1390,6 +1476,7 @@ async def _dispatch_compiled_runtime_task(
     *,
     user_id: int,
     compiled: CompiledRuntimeTaskCreate,
+    compile_on_device: bool = False,
 ) -> RuntimeTaskCreateResponse:
     """Dispatch one already compiled runtime task."""
 
@@ -1397,7 +1484,11 @@ async def _dispatch_compiled_runtime_task(
         result = await runtime_rpc_service.call(
             user_id=user_id,
             device_id=compiled.target.device_id,
-            method="runtime.tasks.create",
+            method=(
+                "runtime.tasks.create_from_intent"
+                if compile_on_device
+                else "runtime.tasks.create"
+            ),
             payload=compiled.payload,
             timeout_seconds=RUNTIME_CREATE_TIMEOUT_SECONDS,
         )
@@ -1448,16 +1539,14 @@ def materialize_runtime_task_create(
 ) -> CompiledRuntimeTaskCreate:
     """Compile the canonical Executor payload without choosing its transport."""
 
+    target = _resolve_runtime_task_target(db, user_id, request)
     if request.wegent_team_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="wegentTeamId is required for runtime materialization",
-        )
+        _ensure_owned_device(db, user_id, target.device_id)
     return _compile_runtime_task_create(
         db=db,
         user_id=user_id,
         request=request,
-        target=_resolve_runtime_task_target(db, user_id, request),
+        target=target,
     )
 
 
@@ -1470,10 +1559,21 @@ def _compile_runtime_task_create(
 ) -> CompiledRuntimeTaskCreate:
     """Compile one already resolved runtime target."""
 
+    identity_request = request
+    if request.compile_on_device and request.model_type == RUNTIME_MODEL_TYPE:
+        # Native model credentials and provider configuration belong to the target device.
+        identity_request = request.model_copy(
+            update={
+                "model_id": None,
+                "model_type": None,
+                "model_options": {},
+                "model_selection": None,
+            }
+        )
     execution_request = _build_runtime_execution_request(
         db=db,
         user_id=user_id,
-        request=request,
+        request=identity_request,
         target=target,
     )
     return CompiledRuntimeTaskCreate(
@@ -1499,13 +1599,7 @@ def _runtime_task_create_payload(
 ) -> dict[str, Any]:
     """Compile one validated create request into the Executor wire payload."""
 
-    runtime = request.runtime
-    bots = getattr(execution_request, "bot", [])
-    if request.wegent_team_id is not None and bots:
-        runtime = {
-            "Codex": "codex",
-            "ClaudeCode": "claude_code",
-        }.get(bots[0].get("shell_type"), runtime)
+    runtime = _runtime_execution_runtime(request, execution_request)
     payload: dict[str, Any] = {
         "runtime": runtime,
         "message": request.message,
@@ -1566,12 +1660,18 @@ def _runtime_task_create_payload(
             exclude_none=True,
         )
     if request.initial_supervisor:
-        payload["initialSupervisor"] = _materialize_initial_supervisor(
-            db=db,
-            user_id=user_id,
-            runtime=runtime,
-            supervisor=request.initial_supervisor,
+        payload["initialSupervisor"] = (
+            request.initial_supervisor.model_dump(by_alias=True, exclude_none=True)
+            if request.compile_on_device
+            else _materialize_initial_supervisor(
+                db=db,
+                user_id=user_id,
+                runtime=runtime,
+                supervisor=request.initial_supervisor,
+            )
         )
+        if request.compile_on_device:
+            payload["initialSupervisor"]["modelConfig"] = {}
     if request.side_source:
         payload["sideSource"] = request.side_source.model_dump(
             by_alias=True,
@@ -2396,6 +2496,7 @@ def _runtime_send_response(
         return RuntimeSendResponse(
             accepted=False,
             taskId=str(result.get("taskId") or local_task_id),
+            code=result.get("code"),
             error=str(result.get("error") or "Runtime send failed"),
         )
     return RuntimeSendResponse(
@@ -2403,6 +2504,9 @@ def _runtime_send_response(
         taskId=str(result.get("taskId") or local_task_id),
         status=result.get("status"),
         queuePosition=result.get("queuePosition"),
+        turnId=result.get("turnId") or result.get("turn_id"),
+        guidanceId=result.get("guidanceId") or result.get("guidance_id"),
+        code=result.get("code"),
         error=result.get("error"),
     )
 
@@ -2439,6 +2543,7 @@ def _runtime_archive_response(
         accepted=bool(result.get("accepted", True)),
         taskId=str(result.get("taskId") or address.local_task_id),
         workspacePath=result.get("workspacePath") or address.workspace_path,
+        cleanupError=result.get("cleanupError"),
         error=result.get("error"),
     )
 
@@ -3060,6 +3165,7 @@ async def _list_online_runtime_workspaces(
     *,
     user_id: int,
     devices: list[dict[str, Any]],
+    pending_only: bool = False,
 ) -> dict[tuple[str, str], RuntimeWorkspaceListing]:
     started_at = time.perf_counter()
     online_devices = [
@@ -3070,7 +3176,9 @@ async def _list_online_runtime_workspaces(
     ]
     results = await asyncio.gather(
         *[
-            _list_runtime_workspaces_for_device(user_id=user_id, device=device)
+            _list_runtime_workspaces_for_device(
+                user_id=user_id, device=device, pending_only=pending_only
+            )
             for device in online_devices
         ],
         return_exceptions=True,
@@ -3079,6 +3187,11 @@ async def _list_online_runtime_workspaces(
     grouped: dict[tuple[str, str], RuntimeWorkspaceListing] = {}
     for result in results:
         if isinstance(result, Exception):
+            if pending_only:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Failed to read pending runtime work",
+                ) from result
             logger.warning(
                 "[RuntimeWork] Failed to list runtime workspaces from device: user_id=%s error_type=%s",
                 user_id,
@@ -3104,10 +3217,12 @@ async def _list_online_runtime_workspaces(
     return grouped
 
 
+@trace_async("runtime_work.list_device", tracer_name="backend")
 async def _list_runtime_workspaces_for_device(
     *,
     user_id: int,
     device: dict[str, Any],
+    pending_only: bool = False,
 ) -> dict[tuple[str, str], RuntimeWorkspaceListing]:
     started_at = time.perf_counter()
     device_id = str(device.get("device_id") or "")
@@ -3119,10 +3234,12 @@ async def _list_runtime_workspaces_for_device(
             user_id=user_id,
             device_id=device_id,
             method="runtime.tasks.list",
-            payload={},
+            payload={"pendingOnly": True} if pending_only else {},
             timeout_seconds=RUNTIME_LIST_TIMEOUT_SECONDS,
         )
     except RuntimeRpcError as exc:
+        if pending_only:
+            raise
         logger.warning(
             "[RuntimeWork] Runtime workspace list failed: user_id=%s device_id=%s elapsed_ms=%s error=%s",
             user_id,
@@ -3132,6 +3249,8 @@ async def _list_runtime_workspaces_for_device(
         )
         return {}
 
+    if pending_only:
+        _raise_runtime_rpc_failure(result)
     grouped: dict[tuple[str, str], RuntimeWorkspaceListing] = {}
     for order_index, workspace in enumerate(_iter_runtime_workspaces(result)):
         workspace_path = normalize_workspace_path(workspace["workspacePath"])
@@ -3891,6 +4010,29 @@ def _runtime_task_address_payload(address: RuntimeTaskAddress) -> dict[str, Any]
     return address.model_dump(by_alias=True, exclude_none=True)
 
 
+def _resolve_runtime_session_read(
+    db: Session, user_id: int, request: RuntimeSessionReadRequest
+) -> tuple[int, RuntimeTaskAddress]:
+    if getattr(request, "project_session", None) is not None:
+        from app.services.project_chat.session_access import resolve_project_transcript
+
+        return resolve_project_transcript(db, user_id, request)
+    address = _normalized_address(request)
+    _ensure_owned_device(db, user_id, address.device_id)
+    _touch_workspace_mapping(db, user_id, address)
+    return user_id, address
+
+
+def _runtime_transcript_search_payload(
+    request: RuntimeTranscriptSearchRequest, address: RuntimeTaskAddress
+) -> dict[str, Any]:
+    payload = _runtime_task_address_payload(address)
+    payload["query"] = request.query
+    if request.limit is not None:
+        payload["limit"] = request.limit
+    return payload
+
+
 def _runtime_transcript_payload(
     request: RuntimeTranscriptRequest,
     normalized_address: RuntimeTaskAddress,
@@ -3915,6 +4057,18 @@ def _runtime_transcript_payload(
         payload["includeFullContent"] = True
     if conversation_context_only:
         payload["conversationContextOnly"] = True
+    for name, alias in (
+        ("refresh", "refresh"),
+        ("navigation_only", "navigationOnly"),
+        ("reconcile_client_user_message_ids", "reconcileClientUserMessageIds"),
+        ("transcript_protocol_version", "transcriptProtocolVersion"),
+    ):
+        value = getattr(request, name, None)
+        if value is not None:
+            payload[alias] = value
+    transfer = getattr(request, "transcript_transfer", None)
+    if transfer is not None:
+        payload["transcriptTransfer"] = transfer.model_dump(by_alias=True)
     return payload
 
 
@@ -4144,6 +4298,7 @@ def _build_runtime_execution_request(
     target: RuntimeTaskTarget,
 ):
     """Compile a Wework task intent without resolving Wegent CRDs."""
+    authorize_execution_origin(db, user_id, request.origin, request.cloud_project_id)
     if request.wegent_team_id is not None:
         return _build_team_runtime_execution_request(
             db=db,
@@ -4174,13 +4329,12 @@ def _build_team_runtime_execution_request(
     from app.services.project_automation_domain import runnable_wegent_team
 
     user = _get_user(db, user_id)
-    team = runnable_wegent_team(db, user_id, team_id)
+    team = runnable_wegent_team(
+        db, user_id, team_id, project_id=request.cloud_project_id
+    )
     task_id, subtask_id = _runtime_execution_ids()
     title = _runtime_task_title(request)
-    message = _message_with_application_context(
-        request.message,
-        request.additional_context,
-    )
+    message = request.message
     task = _transient_runtime_team_task(
         task_id=task_id,
         user_id=user.id,
@@ -4333,14 +4487,11 @@ def _build_direct_wework_runtime_execution_request(
         ),
         model_config=model_config,
         system_prompt=(request.project_instructions or "").strip(),
-        prompt=_message_with_application_context(
-            request.message,
-            request.additional_context,
-        ),
+        prompt=request.message,
         enable_tools=True,
         enable_web_search=False,
         enable_deep_thinking=False,
-        new_session=True,
+        new_session=bool(getattr(request, "new_session", True)),
         collaboration_model="single",
         mode="code",
         task_mode="code",
@@ -4348,6 +4499,7 @@ def _build_direct_wework_runtime_execution_request(
         preload_skills=list(request.additional_skills),
         attachments=[],
         auth_token=auth_token,
+        backend_url=settings.BACKEND_INTERNAL_URL,
         skill_identity_token=create_skill_identity_token(
             user_id=user.id,
             user_name=user.user_name,
@@ -4416,6 +4568,8 @@ def _apply_runtime_create_request(
     execution_request.cloud_project_id = (
         str(request.cloud_project_id) if request.cloud_project_id is not None else None
     )
+    execution_request.prompt = _runtime_message(request, execution_request)
+    execution_request.additional_context = request.additional_context or {}
     execution_request.origin = request.origin
     if request.attachments:
         execution_request.attachments = list(request.attachments)
@@ -4423,7 +4577,27 @@ def _apply_runtime_create_request(
         execution_request.ephemeral = request.ephemeral
 
 
-def _message_with_application_context(
+def _runtime_execution_runtime(
+    request: RuntimeTaskCreateRequest, execution_request: Any
+) -> str:
+    bots = getattr(execution_request, "bot", [])
+    if request.wegent_team_id is not None and bots:
+        return {"Codex": "codex", "ClaudeCode": "claude_code"}.get(
+            bots[0].get("shell_type"), request.runtime
+        )
+    return request.runtime
+
+
+def _runtime_message(request: RuntimeTaskCreateRequest, execution_request: Any) -> str:
+    runtime = _runtime_execution_runtime(request, execution_request)
+    if runtime in ("claude", "claudecode", "claude_code"):
+        return _claude_message_with_application_context(
+            request.message, request.additional_context
+        )
+    return request.message
+
+
+def _claude_message_with_application_context(
     message: str, context: Optional[dict[str, dict[str, Any]]]
 ) -> str:
     entries: list[str] = []
@@ -4713,21 +4887,17 @@ def _apply_runtime_cloud_model_options(
     model_options: dict[str, Any],
 ) -> None:
     config["wework_model_kind"] = "cloud"
-    config["tool_profile"] = "custom"
+    config["tool_profile"] = "function"
     config["codex_responses_compat_proxy"] = True
-    upstream_api_format = str(
-        config.get("upstream_api_format") or "openai-responses"
-    ).strip()
-    native_by_default = upstream_api_format == "openai-responses"
     config["native_tool_search"] = _boolean_model_option(
         model_options,
         CLOUD_MODEL_NATIVE_TOOL_SEARCH_OPTION,
-        default=config.get("native_tool_search", native_by_default),
+        default=config.get("native_tool_search", False),
     )
     config["native_namespace_tools"] = _boolean_model_option(
         model_options,
         CLOUD_MODEL_NATIVE_NAMESPACE_TOOLS_OPTION,
-        default=config.get("native_namespace_tools", native_by_default),
+        default=config.get("native_namespace_tools", False),
     )
     mode = config.get("codex_request_mode")
     if mode in {"standard", "passthrough"}:
@@ -4915,6 +5085,7 @@ def _build_runtime_send_execution_request(
         workspace_source="local_path",
     )
     team_id = _runtime_address_team_id(address)
+    handle = address.runtime_handle or {}
     request = RuntimeTaskMaterializeRequest(
         schemaVersion=3 if team_id is not None else 2,
         wegentTeamId=team_id,
@@ -4922,13 +5093,15 @@ def _build_runtime_send_execution_request(
         taskId=address.local_task_id,
         deviceId=address.device_id,
         workspacePath=address.workspace_path,
-        runtime="codex",
+        runtime=handle.get("runtime", "codex"),
         message=message,
         modelId=model_selection.model_name if model_selection else None,
         modelType=model_selection.model_type if model_selection else None,
         modelOptions=model_selection.options if model_selection else {},
         attachmentIds=attachment_ids,
         additionalContext=additional_context,
+        origin=handle.get("origin"),
+        cloudProjectId=handle.get("cloudProjectId"),
     )
     execution_request = _build_runtime_execution_request(
         db=db,

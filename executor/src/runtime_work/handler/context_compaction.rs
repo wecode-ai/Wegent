@@ -4,28 +4,9 @@
 
 use super::*;
 
-pub(super) fn context_compaction_request(
-    link: &RuntimeTaskLink,
-    payload: &Value,
-) -> Result<ExecutionRequest, AppIpcError> {
-    let mut request = runtime_event_request_from_link(link);
-    if let Some(model_config) = payload.get("modelConfig") {
-        if !model_config.is_object() || model_config.as_object().is_some_and(Map::is_empty) {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "modelConfig must be a non-empty object",
-            ));
-        }
-        // The stored profile intentionally has no credentials or default headers.
-        // Model-consuming actions receive a freshly materialized configuration.
-        request.model_config = model_config.clone();
-    }
-    Ok(request)
-}
-
 pub(super) async fn wait_for_context_compaction(
-    mut route_notification: impl FnMut(&Value),
-    mut notifications: broadcast::Receiver<Value>,
+    mut route_notification: impl FnMut(&CodexNotification),
+    mut notifications: broadcast::Receiver<CodexNotification>,
     thread_id: &str,
     previous_turn_id: Option<&str>,
 ) -> Result<(String, String), String> {
@@ -182,8 +163,7 @@ mod tests {
         );
         let mut fresh_config = original.model_config.clone();
         fresh_config["api_key"] = json!("new-token");
-        let request =
-            context_compaction_request(&link, &json!({"modelConfig": fresh_config})).unwrap();
+        let request = runtime_model_request(&link, &json!({"modelConfig": fresh_config})).unwrap();
         assert_eq!(request.model_config, fresh_config);
         assert_eq!(request.task_id, "task-1");
         assert_eq!(request.subtask_id, "task-1-context-compact");
@@ -205,14 +185,14 @@ mod tests {
             Value::Null,
         );
         assert_eq!(
-            context_compaction_request(&link, &json!({}))
+            runtime_model_request(&link, &json!({}))
                 .unwrap()
                 .model_config,
             runtime_event_request_from_link(&link).model_config
         );
         for config in [json!(null), json!({}), json!("invalid")] {
             assert_eq!(
-                context_compaction_request(&link, &json!({"modelConfig": config}))
+                runtime_model_request(&link, &json!({"modelConfig": config}))
                     .unwrap_err()
                     .code,
                 "bad_request"
@@ -237,7 +217,7 @@ mod tests {
             "threadId": "thread", "turn": {"id": "compact-turn", "status": "completed", "items": [
                 {"id": "compact-item", "type": "contextCompaction"}
             ]}
-        }})).unwrap();
+        }}).into()).unwrap();
         assert_eq!(
             action.await.unwrap(),
             Ok(("compact-turn".to_owned(), "compact-item".to_owned()))
@@ -248,14 +228,14 @@ mod tests {
     async fn keeps_waiting_after_notification_lag_when_completion_is_still_buffered() {
         let (sender, receiver) = broadcast::channel(2);
         for _ in 0..4 {
-            sender.send(json!({"method": "thread/tokenUsage/updated", "params": {"threadId": "other-thread"}})).unwrap();
+            sender.send(json!({"method": "thread/tokenUsage/updated", "params": {"threadId": "other-thread"}}).into()).unwrap();
         }
         sender.send(json!({"method": "item/completed", "params": {
             "threadId": "thread", "turnId": "compact-turn", "item": {"id": "compact-item", "type": "contextCompaction"}
-        }})).unwrap();
+        }}).into()).unwrap();
         sender.send(json!({"method": "turn/completed", "params": {
             "threadId": "thread", "turn": {"id": "compact-turn", "status": "completed", "items": []}
-        }})).unwrap();
+        }}).into()).unwrap();
         assert_eq!(
             wait_for_context_compaction(|_| {}, receiver, "thread", Some("previous")).await,
             Ok(("compact-turn".to_owned(), "compact-item".to_owned()))

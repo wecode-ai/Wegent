@@ -16,7 +16,8 @@ vi.mock("react", async (importOriginal) => {
   };
 });
 
-vi.mock("./issue-detail", () => ({
+vi.mock("./issue-detail", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./issue-detail")>()),
   createSharedIssueDetailPort: () => ({
     issues: {
       create: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("./issue-detail", () => ({
 
 import { IssueCreate, IssueDetail } from "./IssueDetail";
 import { SharedIssueDetailEditor } from "./SharedIssueDetailEditor";
+import { IssueActivityPanel } from "./issue-detail/IssueActivityPanel";
 import { collaborationMessages } from "./i18n";
 import type { SharedWorkspaceApi } from "./ports/SharedWorkspaceApi";
 import type { CollaborationIssue, CollaborationProject } from "./types";
@@ -100,6 +102,103 @@ describe("IssueDetail browser due date boundary", () => {
     vi.unstubAllEnvs();
   });
 
+  it("keeps invited Issue management and discussion available without a project grant", () => {
+    const invited = { ...issue, invited_only: true, can_edit: true };
+    const editor = editorFrom(
+      IssueDetail({
+        api: {} as SharedWorkspaceApi,
+        issue: invited,
+        allIssues: [invited],
+        comments: [],
+        messages: collaborationMessages.en,
+        onClose: vi.fn(),
+        onRead: vi.fn(),
+        onChange: vi.fn(),
+        onCommentsChange: vi.fn(),
+        onConflict: vi.fn(),
+        onError: vi.fn(),
+      }),
+    );
+    expect(editor.props.project).toBeUndefined();
+    expect(editor.props.editable).toBe(true);
+    expect(editor.props.canAssign).toBe(true);
+    expect(editor.props.canStartWork).toBe(false);
+    const activity = editor.props.extensions.renderActivity({ tasks: [] });
+    expect(activity.type).toBe(IssueActivityPanel);
+    expect(activity.props.project).toBeUndefined();
+    expect(activity.props.canComment).toBe(true);
+    expect(activity.props.canAttach).toBe(true);
+  });
+
+  it("routes activity read confirmations separately from content updates", () => {
+    const onRead = vi.fn();
+    const onChange = vi.fn();
+    const editor = editorFrom(
+      IssueDetail({
+        api: {} as SharedWorkspaceApi,
+        project,
+        issue,
+        allIssues: [issue],
+        comments: [],
+        messages: collaborationMessages.en,
+        onClose: vi.fn(),
+        onRead,
+        onChange,
+        onCommentsChange: vi.fn(),
+        onConflict: vi.fn(),
+        onError: vi.fn(),
+      }),
+    );
+    const activity = editor.props.extensions.renderActivity({ tasks: [] });
+    expect(activity.type).toBe(IssueActivityPanel);
+    const read = { ...issue, is_unread: false };
+    activity.props.onTaskRead(read);
+    expect(onRead).toHaveBeenCalledExactlyOnceWith(read);
+    expect(onChange).not.toHaveBeenCalled();
+    activity.props.onTaskUpdated(issue);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(issue);
+  });
+
+  it("forwards host paste normalization to create and edit editors", () => {
+    const normalizePastedFiles = vi.fn(async (files: File[]) => files);
+    const create = editorFrom(
+      IssueCreate({
+        api: {} as SharedWorkspaceApi,
+        project,
+        allIssues: [],
+        messages: collaborationMessages["zh-CN"],
+        normalizePastedFiles,
+        onClose: vi.fn(),
+        onCreated: vi.fn(),
+        onError: vi.fn(),
+      }),
+    );
+    const edit = editorFrom(
+      IssueDetail({
+        api: {} as SharedWorkspaceApi,
+        project,
+        issue,
+        allIssues: [issue],
+        comments: [],
+        messages: collaborationMessages["zh-CN"],
+        normalizePastedFiles,
+        onClose: vi.fn(),
+        onChange: vi.fn(),
+        onRead: vi.fn(),
+        onCommentsChange: vi.fn(),
+        onConflict: vi.fn(),
+        onError: vi.fn(),
+      }),
+    );
+
+    expect(create.props.extensions.normalizePastedFiles).toBe(
+      normalizePastedFiles,
+    );
+    expect(edit.props.extensions.normalizePastedFiles).toBe(
+      normalizePastedFiles,
+    );
+  });
+
   it.each([
     [
       "create",
@@ -126,6 +225,7 @@ describe("IssueDetail browser due date boundary", () => {
           messages: collaborationMessages["zh-CN"],
           onClose: vi.fn(),
           onChange: vi.fn(),
+          onRead: vi.fn(),
           onCommentsChange: vi.fn(),
           onConflict: vi.fn(),
           onError: vi.fn(),

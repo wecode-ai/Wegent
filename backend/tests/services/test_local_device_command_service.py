@@ -553,6 +553,40 @@ def test_turn_file_changes_revert_applies_plain_workspace_add_sequence(tmp_path)
     assert not (workspace / "note.txt").exists()
 
 
+@pytest.mark.parametrize("platform", ["Linux", "Darwin", "MINGW64_NT", "MSYS_NT"])
+def test_home_directory_command_returns_native_device_path(tmp_path, platform):
+    from app.services.device.command_registry import DEFAULT_LOCAL_DEVICE_COMMANDS
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    uname = tools / "uname"
+    uname.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_PLATFORM"\n')
+    uname.chmod(0o755)
+    cygpath = tools / "cygpath"
+    cygpath.write_text(
+        '#!/bin/sh\n[ "$1" = "-w" ] && [ "$2" = "$HOME" ] || exit 1\n'
+        'printf "%s\\n" "D:\\agent home"\n'
+    )
+    cygpath.chmod(0o755)
+    home = "/d/agent home" if platform.startswith(("MINGW", "MSYS")) else "/agent home"
+
+    result = subprocess.run(
+        shlex.split(DEFAULT_LOCAL_DEVICE_COMMANDS["home_dir"].command),
+        env={
+            **os.environ,
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "HOME": home,
+            "TEST_PLATFORM": platform,
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    expected = "D:\\agent home" if platform.startswith(("MINGW", "MSYS")) else home
+    assert result.stdout.strip() == expected
+
+
 def test_local_device_command_registry_default_includes_diagnostic_commands():
     """Default command registry should include basic diagnostic commands."""
     from app.core.config import Settings
@@ -650,9 +684,6 @@ def test_local_device_command_registry_default_includes_diagnostic_commands():
     git_push_definition = resolve_local_device_command(
         "git_push", settings.LOCAL_DEVICE_COMMANDS
     )
-    git_generate_commit_message_definition = resolve_local_device_command(
-        "git_generate_commit_message", settings.LOCAL_DEVICE_COMMANDS
-    )
     ls_skills_definition = resolve_local_device_command(
         "ls_skills", settings.LOCAL_DEVICE_COMMANDS
     )
@@ -679,7 +710,8 @@ def test_local_device_command_registry_default_includes_diagnostic_commands():
     assert ls_definition.command == "ls -a"
     assert ls_definition.post_processor == "file_list"
     assert home_dir_definition is not None
-    assert home_dir_definition.command == "printenv HOME"
+    assert 'cygpath -w "$HOME"' in home_dir_definition.command
+    assert 'printf "%s\\n" "$HOME"' in home_dir_definition.command
     assert home_dir_definition.post_processor is None
     assert project_workspace_root_definition is not None
     assert "WEGENT_EXECUTOR_PROJECTS_DIR" in project_workspace_root_definition.command
@@ -789,13 +821,6 @@ def test_local_device_command_registry_default_includes_diagnostic_commands():
     assert "@{u}" not in git_push_definition.command
     assert 'exec git push -u origin "$branch"' in git_push_definition.command
     assert git_push_definition.post_processor is None
-    assert git_generate_commit_message_definition is not None
-    assert "Generate a Git commit subject line" in (
-        git_generate_commit_message_definition.command
-    )
-    assert "--ask-for-approval" not in git_generate_commit_message_definition.command
-    assert "codex" in git_generate_commit_message_definition.command
-    assert git_generate_commit_message_definition.post_processor == "json"
     assert ls_skills_definition is not None
     assert "python3 -c" in ls_skills_definition.command
     assert ".claude" in ls_skills_definition.command
@@ -2454,6 +2479,7 @@ async def test_execute_configured_device_command_routes_remote_home_directory_co
     """Remote devices should use their submitted device ID for dispatch."""
     from app.schemas.device import DeviceType
     from app.services.device import command_service
+    from app.services.device.command_registry import DEFAULT_LOCAL_DEVICE_COMMANDS
 
     execute_mock = AsyncMock(
         return_value={
@@ -2499,7 +2525,10 @@ async def test_execute_configured_device_command_routes_remote_home_directory_co
         DeviceType.REMOTE,
     )
     assert execute_mock.await_args.kwargs["device_id"] == "remote-device"
-    assert execute_mock.await_args.kwargs["command"] == "printenv HOME"
+    assert (
+        execute_mock.await_args.kwargs["command"]
+        == DEFAULT_LOCAL_DEVICE_COMMANDS["home_dir"].command
+    )
 
 
 @pytest.mark.asyncio
@@ -2974,7 +3003,14 @@ async def test_device_runtime_settings_update_uses_runtime_rpc(monkeypatch):
     rpc_mock = AsyncMock(
         side_effect=[
             {"maxConcurrentTasks": 4},
-            {"limit": 4, "active": 2, "queued": 1},
+            {
+                "maxConcurrentTasks": 4,
+                "maxConcurrentStandInTasks": 6,
+                "maxConcurrentAgentTasks": 8,
+                "limit": 18,
+                "active": 2,
+                "queued": 1,
+            },
         ]
     )
     monkeypatch.setattr(devices.runtime_rpc_service, "call", rpc_mock)
@@ -2988,6 +3024,8 @@ async def test_device_runtime_settings_update_uses_runtime_rpc(monkeypatch):
     assert response.model_dump() == {
         "device_id": "device-abc",
         "max_concurrent_tasks": 4,
+        "max_concurrent_stand_in_tasks": 6,
+        "max_concurrent_agent_tasks": 8,
         "active_tasks": 2,
         "queued_tasks": 1,
     }
@@ -3145,3 +3183,90 @@ async def test_execute_device_command_endpoint_rejects_unknown_command_key(monke
 
     assert exc_info.value.status_code == 400
     assert "not configured" in exc_info.value.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "runtime_field"),
+    [
+        ("max_concurrent_tasks", "maxConcurrentTasks"),
+        ("max_concurrent_stand_in_tasks", "maxConcurrentStandInTasks"),
+        ("max_concurrent_agent_tasks", "maxConcurrentAgentTasks"),
+    ],
+)
+async def test_device_runtime_settings_updates_only_selected_category(
+    monkeypatch, field, runtime_field
+):
+    from app.api.endpoints import devices
+
+    capacity = {
+        "maxConcurrentTasks": 2,
+        "maxConcurrentStandInTasks": 4,
+        "maxConcurrentAgentTasks": 6,
+        "limit": 12,
+        "active": 0,
+        "queued": 0,
+    }
+    rpc_mock = AsyncMock(side_effect=[capacity, capacity])
+    monkeypatch.setattr(devices.runtime_rpc_service, "call", rpc_mock)
+    await devices.update_device_runtime_settings(
+        device_id="device-abc",
+        request=devices.DeviceRuntimeSettingsUpdate(**{field: 3}),
+        current_user=SimpleNamespace(id=7),
+    )
+    assert rpc_mock.await_args_list[0].kwargs["payload"] == {runtime_field: 3}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"max_concurrent_tasks": 0},
+        {"max_concurrent_stand_in_tasks": 21},
+        {"max_concurrent_agent_tasks": None},
+    ],
+)
+def test_device_runtime_settings_rejects_empty_or_invalid_updates(payload):
+    from pydantic import ValidationError
+
+    from app.api.endpoints.devices import DeviceRuntimeSettingsUpdate
+
+    with pytest.raises(ValidationError):
+        DeviceRuntimeSettingsUpdate(**payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "legacy_capacity",
+    [
+        {"limit": 4, "active": 2, "queued": 1},
+        {"maxConcurrentTasks": 4, "active": 2, "queued": 1},
+    ],
+)
+async def test_device_runtime_settings_preserves_legacy_get_and_successful_save(
+    monkeypatch, legacy_capacity
+):
+    from app.api.endpoints import devices
+
+    rpc_mock = AsyncMock(
+        side_effect=[legacy_capacity, {"maxConcurrentTasks": 4}, legacy_capacity]
+    )
+    monkeypatch.setattr(devices.runtime_rpc_service, "call", rpc_mock)
+    read = await devices.get_device_runtime_settings(
+        device_id="old-device", current_user=SimpleNamespace(id=7)
+    )
+    saved = await devices.update_device_runtime_settings(
+        device_id="old-device",
+        request=devices.DeviceRuntimeSettingsUpdate(max_concurrent_tasks=4),
+        current_user=SimpleNamespace(id=7),
+    )
+    expected = {
+        "device_id": "old-device",
+        "max_concurrent_tasks": 4,
+        "active_tasks": 2,
+        "queued_tasks": 1,
+    }
+    assert read.model_dump(exclude_none=True) == expected
+    assert saved.model_dump(exclude_none=True) == expected
+    assert saved.max_concurrent_stand_in_tasks is None
+    assert saved.max_concurrent_agent_tasks is None

@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod task_workspace;
 mod workspaces;
 pub(crate) use workspaces::workspace_response;
 
@@ -15,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use super::util::{
-    infer_workspace_kind, infer_worktree_id, now_ms, string_field, timestamp_ms_field,
-    workspace_group_path, workspace_label,
+    model_provider_routing, now_ms, string_field, timestamp_ms_field, workspace_group_path,
+    workspace_label,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -55,6 +56,7 @@ fn default_supervisor_interval_seconds() -> u64 {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct RuntimeTaskLink {
+    pub snapshot_revision: Option<String>,
     pub local_task_id: String,
     pub thread_id: Option<String>,
     pub workspace_path: String,
@@ -77,6 +79,8 @@ pub(crate) struct RuntimeTaskLink {
     pub recency_at: i64,
     pub completed_at: Option<i64>,
     pub runtime_handle: Value,
+    #[serde(skip)]
+    pub execution_state: Option<super::lifecycle::NativeExecutionState>,
     pub parent: Option<Value>,
     pub ephemeral: bool,
     pub runtime_project_key: Option<String>,
@@ -114,6 +118,7 @@ impl RuntimeTaskLink {
         let now = now_ms();
         Self {
             local_task_id,
+            snapshot_revision: None,
             thread_id: None,
             workspace_path,
             title,
@@ -133,6 +138,7 @@ impl RuntimeTaskLink {
             recency_at: now,
             completed_at: None,
             runtime_handle: json!({ "runtime": runtime }),
+            execution_state: None,
             parent: None,
             ephemeral: false,
             runtime_project_key: None,
@@ -159,6 +165,7 @@ impl RuntimeTaskLink {
     ) -> Self {
         let now = now_ms();
         Self {
+            snapshot_revision: None,
             local_task_id,
             thread_id: None,
             workspace_path,
@@ -179,6 +186,7 @@ impl RuntimeTaskLink {
             recency_at: now,
             completed_at: None,
             runtime_handle,
+            execution_state: None,
             parent: Some(parent),
             ephemeral: false,
             runtime_project_key: None,
@@ -216,7 +224,12 @@ impl RuntimeTaskLink {
             .cloned()
             .or_else(|| local_link.as_ref().and_then(|link| link.git_info.clone()));
         let local_completed_at = local_link.as_ref().and_then(|link| link.completed_at);
-        let created_at = timestamp_ms_field(thread, "createdAt").unwrap_or_else(now_ms);
+        let created_at = local_link
+            .as_ref()
+            .filter(|link| super::conversation_sessions::is_identity_conversation(link))
+            .map(|link| link.created_at)
+            .or_else(|| timestamp_ms_field(thread, "createdAt"))
+            .unwrap_or_else(now_ms);
         let recency_at = timestamp_ms_field(thread, "recencyAt")
             .or_else(|| timestamp_ms_field(thread, "recency_at"))
             .or_else(|| local_link.as_ref().map(|link| link.recency_at))
@@ -271,6 +284,9 @@ impl RuntimeTaskLink {
                 .or_else(|| string_field(thread, "preview"))
                 .unwrap_or_else(|| "Codex conversation".to_owned()),
             runtime: "codex".to_owned(),
+            snapshot_revision: local_link
+                .as_ref()
+                .and_then(|link| link.snapshot_revision.clone()),
             status,
             running,
             continuable: !local_archived,
@@ -301,10 +317,9 @@ impl RuntimeTaskLink {
             } else {
                 local_completed_at.or_else(|| timestamp_ms_field(thread, "updatedAt"))
             },
-            runtime_handle: local_link
+            execution_state: local_link
                 .as_ref()
-                .map(|link| link.runtime_handle.clone())
-                .unwrap_or_else(|| json!({})),
+                .and_then(|link| link.execution_state.clone()),
             parent: local_link.as_ref().and_then(|link| link.parent.clone()),
             ephemeral: local_link.as_ref().is_some_and(|link| link.ephemeral),
             runtime_project_key: local_link
@@ -329,11 +344,15 @@ impl RuntimeTaskLink {
             preserve_execution_path: false,
             pinned: false,
             pinned_order: None,
+            runtime_handle: local_link
+                .map(|link| link.runtime_handle)
+                .unwrap_or_else(|| json!({})),
         }
     }
 
     pub fn list_summary(&self) -> Self {
         Self {
+            snapshot_revision: self.snapshot_revision.clone(),
             local_task_id: self.local_task_id.clone(),
             thread_id: self.thread_id.clone(),
             workspace_path: self.workspace_path.clone(),
@@ -354,6 +373,7 @@ impl RuntimeTaskLink {
             recency_at: self.recency_at,
             completed_at: self.completed_at,
             runtime_handle: Value::Object(runtime_handle_list_summary_map(&self.runtime_handle)),
+            execution_state: self.execution_state.clone(),
             parent: self.parent.clone(),
             ephemeral: self.ephemeral,
             runtime_project_key: self.runtime_project_key.clone(),
@@ -388,7 +408,10 @@ fn git_workspace_info(workspace_path: &str) -> (Option<String>, Option<String>) 
     (branch, origin_url)
 }
 
-fn git_info_for_workspace(mut git_info: Option<Value>, workspace_path: &str) -> Option<Value> {
+pub(crate) fn git_info_for_workspace(
+    mut git_info: Option<Value>,
+    workspace_path: &str,
+) -> Option<Value> {
     let (current_branch, origin_url) = git_workspace_info(workspace_path);
     if current_branch.is_none() && origin_url.is_none() {
         return git_info;
@@ -460,6 +483,7 @@ impl Default for RuntimeTaskLink {
     fn default() -> Self {
         let now = now_ms();
         Self {
+            snapshot_revision: None,
             local_task_id: String::new(),
             thread_id: None,
             workspace_path: String::new(),
@@ -480,6 +504,7 @@ impl Default for RuntimeTaskLink {
             recency_at: now,
             completed_at: None,
             runtime_handle: json!({}),
+            execution_state: None,
             parent: None,
             ephemeral: false,
             runtime_project_key: None,
@@ -510,6 +535,7 @@ pub(crate) struct RuntimeWorkspaceLink {
     pub project_key: String,
     pub project_kind: String,
     pub project_source: String,
+    pub owner_project_key: Option<String>,
     pub project_roots: Vec<String>,
     pub project_sidebar_order: Option<usize>,
     pub project_pinned: bool,
@@ -533,6 +559,7 @@ impl Default for RuntimeWorkspaceLink {
             project_key: String::new(),
             project_kind: "local".to_owned(),
             project_source: "legacy_root".to_owned(),
+            owner_project_key: None,
             project_roots: Vec::new(),
             project_sidebar_order: None,
             project_pinned: false,
@@ -642,9 +669,23 @@ pub(crate) fn search_result_item(
     })
 }
 
-pub(crate) fn local_task_json(link: RuntimeTaskLink) -> Value {
+pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
+    let workspace_kind = link.workspace_kind();
+    let worktree_id = link.worktree_id();
+    if let Some(state) = crate::runtime_work::lifecycle::native_execution_state(&link) {
+        crate::runtime_work::lifecycle::project_native_execution(&mut link, &state);
+    }
+    let native_state = crate::runtime_work::lifecycle::native_execution_state(&link);
     let runtime_handle = runtime_handle_with_thread_id(&link);
     let mut task = Map::new();
+    task.insert(
+        "modelSelection".to_owned(),
+        runtime_handle
+            .get("modelSelection")
+            .or_else(|| runtime_handle.get("model_selection"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
     task.insert("taskId".to_owned(), Value::String(link.local_task_id));
     task.insert(
         "workspacePath".to_owned(),
@@ -654,12 +695,18 @@ pub(crate) fn local_task_json(link: RuntimeTaskLink) -> Value {
     task.insert("runtime".to_owned(), Value::String(link.runtime));
     task.insert(
         "workspaceKind".to_owned(),
-        Value::String(infer_workspace_kind(&link.workspace_path).to_owned()),
+        Value::String(workspace_kind.to_owned()),
     );
-    if let Some(worktree_id) = infer_worktree_id(&link.workspace_path) {
+    if let Some(worktree_id) = worktree_id {
         task.insert("worktreeId".to_owned(), Value::String(worktree_id));
     }
+    if let Some(state) = native_state.as_ref() {
+        task.insert("executionState".to_owned(), json!(state));
+    }
     task.insert("runtimeHandle".to_owned(), Value::Object(runtime_handle));
+    if let Some(revision) = link.snapshot_revision {
+        task.insert("snapshotRevision".to_owned(), json!(revision));
+    }
     if let Some(queue_position) = link
         .runtime_handle
         .get("queuePosition")
@@ -676,8 +723,8 @@ pub(crate) fn local_task_json(link: RuntimeTaskLink) -> Value {
     if let Some(turn_status) = link.turn_status.clone() {
         task.insert("turnStatus".to_owned(), Value::String(turn_status));
     }
-    if let Some(goal_status) = link.goal_status.clone() {
-        task.insert("goalStatus".to_owned(), Value::String(goal_status));
+    if link.goal_status.is_some() || native_state.is_some() {
+        task.insert("goalStatus".to_owned(), json!(link.goal_status));
     }
     if let Some(goal_execution_status) = link.goal_execution_status.clone() {
         task.insert(
@@ -723,7 +770,11 @@ pub(crate) fn local_task_json(link: RuntimeTaskLink) -> Value {
         "recencyAt".to_owned(),
         Value::Number(link.recency_at.into()),
     );
-    if let Some(completed_at) = link.completed_at {
+    // Explicitly clear completion in patch-merged clients while retaining the
+    // historical timestamp internally for ordering and stale-provider recovery.
+    if link.running {
+        task.insert("completedAt".to_owned(), Value::Null);
+    } else if let Some(completed_at) = link.completed_at {
         task.insert("completedAt".to_owned(), Value::Number(completed_at.into()));
     }
     if let Some(parent) = link.parent {
@@ -743,7 +794,7 @@ fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value 
         "projectKey": project_key,
         "projectName": project_name,
         "workspacePath": link.workspace_path,
-        "workspaceKind": infer_workspace_kind(&link.workspace_path),
+        "workspaceKind": link.workspace_kind(),
         "runtimeHandle": archived_cleanup_runtime_handle(link),
         "deviceId": device_id,
         "deviceName": device_id,
@@ -824,6 +875,15 @@ fn runtime_task_address(link: &RuntimeTaskLink, device_id: &str) -> Value {
 
 fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
     let mut runtime_handle = runtime_handle_list_summary_map(&link.runtime_handle);
+    use super::stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
+    runtime_handle.remove(TASK_PERMISSIONS);
+    if let Some(permissions) = task_permissions(link) {
+        runtime_handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
+    }
+    runtime_handle.remove("modelProviderRouting");
+    if let Some(routing) = model_provider_routing(&link.runtime) {
+        runtime_handle.insert("modelProviderRouting".to_owned(), json!(routing));
+    }
     runtime_handle.insert(
         "threadId".to_owned(),
         link.thread_id
@@ -835,7 +895,7 @@ fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
 }
 
 pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<String, Value> {
-    runtime_handle
+    let mut summary: Map<String, Value> = runtime_handle
         .as_object()
         .map(|object| {
             object
@@ -844,13 +904,42 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(presentations) = runtime_handle["userMessagePresentations"].as_array() {
+        summary.remove("latestUserMessageSource");
+        if let Some(turn) = runtime_handle["lastTurnId"].as_str() {
+            if let Some(source) = presentations.iter().rev().find_map(|presentation| {
+                (presentation["turnId"] == turn)
+                    .then(|| presentation["source"]["source"].as_str())
+                    .flatten()
+            }) {
+                summary.insert(
+                    "latestUserMessageSource".into(),
+                    json!({"source":source,"turnId":turn}),
+                );
+            }
+        }
+    }
+    if let Some(transcript) = runtime_handle["cloudTranscript"].as_object() {
+        summary.insert(
+            "cloudTranscript".into(),
+            Value::Object(
+                transcript
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "messages")
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    summary
 }
 
 fn runtime_handle_list_payload_key(key: &str) -> bool {
     matches!(
         key,
         "message"
+            | "cloudTranscript"
             | "collaborationMemberRuntimeProfiles"
             | "messages"
             | "userMessagePresentations"
@@ -986,7 +1075,7 @@ pub(super) fn runtime_status_is_running(status: &str) -> bool {
     )
 }
 
-fn codex_thread_status_type(thread: &Value) -> Option<String> {
+pub(super) fn codex_thread_status_type(thread: &Value) -> Option<String> {
     let status = thread.get("status")?;
     status.as_str().map(str::to_owned).or_else(|| {
         status

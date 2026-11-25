@@ -14,6 +14,7 @@ import {
 } from "../dto-mappers";
 import { filterClaudeCodeDevices } from "@wegent/chat-core/device-capabilities";
 import type { DeviceInfo } from "@wegent/chat-core/execution-project";
+import { getClientRequestCache } from "@wegent/chat-core/request-cache";
 import type {
   SharedCollaborationResourcesApi,
   SharedCollaborationWorkspacesApi,
@@ -23,6 +24,13 @@ import type {
   SharedWorkspaceGitRepositoriesApi,
   SharedWorkspaceProjectsApi,
   WorkspaceProjectAgent,
+  ProjectAssistantDispatchInput,
+  ProjectAssistantDispatchResult,
+  ProjectAssistantRosterEntry,
+  ProjectAssistantRosterInput,
+  AssistantParticipation,
+  AssistantParticipationWorkroom,
+  SharedWorkspaceApi,
 } from "../ports/SharedWorkspaceApi";
 import type {
   CollaborationGroup,
@@ -32,6 +40,7 @@ import type {
 } from "../types";
 
 export interface SharedWorkspaceHttpTransport {
+  getCacheScope?(): unknown;
   get<T>(endpoint: string): Promise<T>;
   post<T>(endpoint: string, data?: unknown): Promise<T>;
   patch<T>(endpoint: string, data?: unknown): Promise<T>;
@@ -39,6 +48,8 @@ export interface SharedWorkspaceHttpTransport {
 }
 
 export interface SharedWorkspaceHttpApi {
+  milestones: import("../milestones/types").MilestonesApi;
+  metrics: import("../metrics/types").CollaborationMetricsApi;
   workspaces: SharedCollaborationWorkspacesApi;
   resources: SharedCollaborationResourcesApi;
   gitRepositories: SharedWorkspaceGitRepositoriesApi;
@@ -49,6 +60,21 @@ export interface SharedWorkspaceHttpApi {
     | "createCollaborationGroup"
     | "updateCollaborationGroup"
     | "removeCollaborationGroup"
+    | "listAssistantRoster"
+    | "saveAssistantRosterEntry"
+    | "createAssistantDispatch"
+    | "backfillAssistantParticipations"
+    | "listExecutionEnvironments"
+    | "addExecutionEnvironment"
+    | "removeExecutionEnvironment"
+  >;
+  issues: Required<
+    Pick<
+      SharedWorkspaceApi["issues"],
+      | "listAssistantParticipations"
+      | "readAssistantParticipation"
+      | "backfillAssistantParticipations"
+    >
   >;
   comments: SharedWorkspaceCommentsApi;
   assignments: SharedWorkspaceAssignmentsApi;
@@ -79,7 +105,9 @@ export function workspaceHttpRequestBody(value: unknown): unknown {
       // Runtime/provider option names are opaque API values.
       return [
         wireKey,
-        wireKey === "model_options" ? nested : workspaceHttpRequestBody(nested),
+        ["model_options", "board_views", "mcp_servers"].includes(wireKey)
+          ? nested
+          : workspaceHttpRequestBody(nested),
       ];
     }),
   );
@@ -107,7 +135,14 @@ function keysToCamelCase(value: unknown): unknown {
       const viewKey = camelCaseKey(key);
       return [
         viewKey,
-        viewKey === "modelOptions" ? nested : keysToCamelCase(nested),
+        [
+          "modelOptions",
+          "modelPolicy",
+          "executionPolicy",
+          "mcpServers",
+        ].includes(viewKey)
+          ? nested
+          : keysToCamelCase(nested),
       ];
     }),
   );
@@ -120,7 +155,9 @@ function mapWorkspaceMemberDto(input: unknown): CollaborationWorkspaceMember {
     user_id: Number(row.user_id ?? row.userId),
     user_name: String(row.user_name ?? row.userName ?? ""),
     email: row.email == null ? null : String(row.email),
-    role: (row.role ?? "Developer") as CollaborationWorkspaceMember["role"],
+    role: (row.role === "Reporter"
+      ? "Viewer"
+      : (row.role ?? "Developer")) as CollaborationWorkspaceMember["role"],
     ...((row.capability_description ?? row.capabilityDescription) == null
       ? {}
       : {
@@ -214,8 +251,62 @@ function mapProjectAgentDto(input: unknown): WorkspaceProjectAgent {
 export function createSharedWorkspaceHttpApi(
   transport: SharedWorkspaceHttpTransport,
 ): SharedWorkspaceHttpApi {
+  const cache = getClientRequestCache(transport);
+  const invalidateExecutionEnvironments = () =>
+    cache.invalidate("/v1/resources/execution-environments");
+  const get = <T>(endpoint: string, maxAgeMs?: number) => {
+    // A save-time revalidation must not join an older in-flight catalog read.
+    if (maxAgeMs === 0) cache.invalidate(endpoint);
+    return cache.get(endpoint, () => transport.get<T>(endpoint), maxAgeMs);
+  };
+  const invalidateAgents = (projectId?: string) => {
+    if (projectId)
+      cache.invalidate(`/v1/cloud-projects/${encoded(projectId)}/chat-agents`);
+    cache.invalidate("/v1/workspaces/");
+    cache.invalidate("/v1/resources");
+  };
   return {
+    metrics: {
+      project: (projectId) =>
+        transport.get(
+          `/v1/cloud-projects/${encoded(projectId)}/collaboration-metrics`,
+        ),
+      personal: () => transport.get("/v1/collaboration-metrics/me"),
+      recordEvidence: (projectId, record) =>
+        transport.post(
+          `/v1/cloud-projects/${encoded(projectId)}/collaboration-metrics/evidence`,
+          record,
+        ),
+    },
+    milestones: {
+      getCacheScope: () => transport.getCacheScope?.() ?? transport,
+      list: (projectId) =>
+        transport.get(`/v1/cloud-projects/${encoded(projectId)}/milestones`),
+      create: (projectId, input) =>
+        transport.post(
+          `/v1/cloud-projects/${encoded(projectId)}/milestones`,
+          input,
+        ),
+      update: (projectId, id, input) =>
+        transport.patch(
+          `/v1/cloud-projects/${encoded(projectId)}/milestones/${encoded(id)}`,
+          input,
+        ),
+      remove: (projectId, id, version) =>
+        transport.delete(
+          `/v1/cloud-projects/${encoded(projectId)}/milestones/${encoded(id)}`,
+          { version },
+        ),
+    },
     workspaces: {
+      async transferOwnership(workspaceId, input) {
+        return mapCollaborationWorkspaceDto(
+          await transport.post(
+            `/v1/workspaces/${encoded(workspaceId)}/transfer-ownership`,
+            workspaceHttpRequestBody(input),
+          ),
+        );
+      },
       registerRunner(workspaceId, name) {
         return transport.post(
           `/v1/workspaces/${encoded(workspaceId)}/runners`,
@@ -293,26 +384,30 @@ export function createSharedWorkspaceHttpApi(
           `/v1/workspaces/${encoded(workspaceId)}/members/${encoded(userId)}`,
         );
       },
-      async listAgents(workspaceId) {
-        const response = await transport.get<{ items: unknown[] }>(
-          `/v1/workspaces/${encoded(workspaceId)}/agents`,
+      async listAgents(workspaceId, options) {
+        const response = await get<{ items: unknown[] }>(
+          `/v1/workspaces/${encoded(workspaceId)}/agents?include_readiness=false`,
+          options?.forceRefresh ? 0 : undefined,
         );
         return response.items.map((item) =>
           mapCollaborationOwnedAgentDto(record(item)),
         );
       },
       async addAgent(workspaceId, input) {
-        return mapCollaborationOwnedAgentDto(
+        const result = mapCollaborationOwnedAgentDto(
           await transport.post(
             `/v1/workspaces/${encoded(workspaceId)}/agents`,
             workspaceHttpRequestBody({ teamId: input.teamId }),
           ),
         );
+        invalidateAgents();
+        return result;
       },
       async removeAgent(workspaceId, teamId) {
         await transport.delete(
           `/v1/workspaces/${encoded(workspaceId)}/agents/${encoded(teamId)}`,
         );
+        invalidateAgents();
       },
       async listCollaborationGroups(workspaceId) {
         const response = await transport.get<{ items: unknown[] }>(
@@ -350,17 +445,18 @@ export function createSharedWorkspaceHttpApi(
         );
       },
       async addExecutionEnvironment(workspaceId, input) {
-        return mapCollaborationExecutionEnvironmentDto(
-          await transport.post(
-            `/v1/workspaces/${encoded(workspaceId)}/execution-environments`,
-            workspaceHttpRequestBody({ deviceId: input.deviceId }),
-          ),
+        const saved = await transport.post(
+          `/v1/workspaces/${encoded(workspaceId)}/execution-environments`,
+          workspaceHttpRequestBody({ deviceId: input.deviceId }),
         );
+        invalidateExecutionEnvironments();
+        return mapCollaborationExecutionEnvironmentDto(record(saved));
       },
       async removeExecutionEnvironment(workspaceId, deviceId) {
         await transport.delete(
           `/v1/workspaces/${encoded(workspaceId)}/execution-environments/${encoded(deviceId)}`,
         );
+        invalidateExecutionEnvironments();
       },
       async initializeExecutionEnvironment(workspaceId, input) {
         return mapCollaborationWorkspaceDto(
@@ -384,7 +480,12 @@ export function createSharedWorkspaceHttpApi(
             ...(device.app_device_id
               ? { app_device_id: device.app_device_id }
               : {}),
+            ...(device.runtime_instance_id
+              ? { runtime_instance_id: device.runtime_instance_id }
+              : {}),
             name: device.name,
+            last_seen_at: device.last_seen_at ?? null,
+            workspace_ids: device.workspace_ids ?? [],
             kind:
               device.device_type === "cloud" || device.device_type === "remote"
                 ? ("cloud_host" as const)
@@ -400,9 +501,23 @@ export function createSharedWorkspaceHttpApi(
           }));
         },
       },
+      async removeDevice(device) {
+        if (
+          !Number.isSafeInteger(device.device_id) ||
+          Number(device.device_id) <= 0
+        ) {
+          throw new Error("Device registration ID is required");
+        }
+        await transport.delete(
+          `/devices/records/${device.device_id}?offline_only=true`,
+        );
+        cache.invalidate("/v1/resources");
+        cache.invalidate("/v1/workspaces/");
+        cache.invalidate("/v1/cloud-projects/");
+      },
       async list() {
         return mapCollaborationPlatformResourcesDto(
-          await transport.get("/v1/resources"),
+          await get("/v1/resources?include_readiness=false"),
         );
       },
       async removeAgent(agent) {
@@ -416,6 +531,7 @@ export function createSharedWorkspaceHttpApi(
         await transport.delete(
           `/teams/${encoded(agent.team_id)}?${query.toString()}`,
         );
+        invalidateAgents();
       },
     },
     gitRepositories: {
@@ -437,7 +553,84 @@ export function createSharedWorkspaceHttpApi(
         return items.map((item) => mapWorkspaceGitBranchDto(record(item)));
       },
     },
+    issues: {
+      listAssistantParticipations(issueId) {
+        return transport.get<AssistantParticipation[]>(
+          `/v1/loop-items/${encoded(issueId)}/assistant-participations`,
+        );
+      },
+      readAssistantParticipation(issueId, participationId) {
+        return transport.get<AssistantParticipationWorkroom>(
+          `/v1/loop-items/${encoded(issueId)}/assistant-participations/${encoded(participationId)}`,
+        );
+      },
+      backfillAssistantParticipations(issueId, input) {
+        return transport.post<{
+          dryRun: boolean;
+          created: number;
+          existing: number;
+          items: AssistantParticipation[];
+        }>(
+          `/v1/loop-items/${encoded(issueId)}/assistant-participations/backfill`,
+          {
+            dryRun: input?.dryRun ?? true,
+          },
+        );
+      },
+    },
     projects: {
+      async listExecutionEnvironments(projectId) {
+        const response = await transport.get<{ items: unknown[] }>(
+          `/v1/cloud-projects/${encoded(projectId)}/execution-environments`,
+        );
+        return response.items.map((item) =>
+          mapCollaborationExecutionEnvironmentDto(record(item)),
+        );
+      },
+      async addExecutionEnvironment(projectId, deviceId) {
+        const saved = await transport.post(
+          `/v1/cloud-projects/${encoded(projectId)}/execution-environments`,
+          { device_id: deviceId },
+        );
+        invalidateExecutionEnvironments();
+        return mapCollaborationExecutionEnvironmentDto(record(saved));
+      },
+      async removeExecutionEnvironment(projectId, deviceId) {
+        await transport.delete(
+          `/v1/cloud-projects/${encoded(projectId)}/execution-environments/${encoded(deviceId)}`,
+        );
+        invalidateExecutionEnvironments();
+      },
+      listAssistantRoster(projectId) {
+        return transport.get<ProjectAssistantRosterEntry[]>(
+          `/v1/cloud-projects/${encoded(projectId)}/assistant-roster`,
+        );
+      },
+      saveAssistantRosterEntry(projectId, input: ProjectAssistantRosterInput) {
+        return transport.post<ProjectAssistantRosterEntry>(
+          `/v1/cloud-projects/${encoded(projectId)}/assistant-roster`,
+          input,
+        );
+      },
+      createAssistantDispatch(projectId, input: ProjectAssistantDispatchInput) {
+        return transport.post<ProjectAssistantDispatchResult>(
+          `/v1/cloud-projects/${encoded(projectId)}/assistant-dispatches`,
+          input,
+        );
+      },
+      backfillAssistantParticipations(projectId, input) {
+        return transport.post<{
+          dryRun: boolean;
+          created: number;
+          existing: number;
+          items: AssistantParticipation[];
+        }>(
+          `/v1/cloud-projects/${encoded(projectId)}/assistant-participations/backfill`,
+          {
+            dryRun: input?.dryRun ?? true,
+          },
+        );
+      },
       async listCollaborationGroups(projectId) {
         const response = await transport.get<{ items: unknown[] }>(
           `/v1/cloud-projects/${encoded(projectId)}/collaboration-groups`,
@@ -479,10 +672,48 @@ export function createSharedWorkspaceHttpApi(
           `/v1/loop-items/${encoded(issueId)}/comments`,
         );
       },
-      create(issueId, body) {
+      create(issueId, body, options) {
+        if (options?.assistantSource && !options.projectId)
+          throw new Error(
+            "Assistant publication requires an exact project scope",
+          );
+        if (options?.projectId) {
+          return transport.post<CollaborationComment>(
+            `/v1/cloud-projects/${encoded(options.projectId)}/loop-items/${encoded(issueId)}/activity-comments`,
+            {
+              body,
+              ...(options.clientMessageId
+                ? { client_message_id: options.clientMessageId }
+                : {}),
+              ...(options.assistantSource
+                ? {
+                    assistant_source: {
+                      device_id: options.assistantSource.deviceId,
+                      task_id: options.assistantSource.taskId,
+                    },
+                  }
+                : {}),
+            },
+          );
+        }
         return transport.post<CollaborationComment>(
           `/v1/loop-items/${encoded(issueId)}/comments`,
-          { body },
+          {
+            body,
+          },
+        );
+      },
+      createAssistantPublication(issueId, body, options) {
+        return transport.post<CollaborationComment>(
+          `/v1/cloud-projects/${encoded(options.projectId)}/loop-items/${encoded(issueId)}/activity-comments`,
+          {
+            body,
+            client_message_id: options.clientMessageId,
+            assistant_source: {
+              device_id: options.assistantSource.deviceId,
+              task_id: options.assistantSource.taskId,
+            },
+          },
         );
       },
     },
@@ -519,27 +750,39 @@ export function createSharedWorkspaceHttpApi(
       },
     },
     agents: {
-      async list(projectId) {
-        const response = await transport.get<unknown[]>(
-          `/v1/cloud-projects/${encoded(projectId)}/chat-agents`,
+      async remove(projectId, agentId, version) {
+        await transport.delete(
+          `/v1/cloud-projects/${encoded(projectId)}/chat-agents/${encoded(agentId)}`,
+          { version },
+        );
+        invalidateAgents(projectId);
+      },
+      async list(projectId, options) {
+        const response = await get<unknown[]>(
+          `/v1/cloud-projects/${encoded(projectId)}/chat-agents${options?.includeArchived ? "?include_archived=true" : ""}`,
+          options?.forceRefresh ? 0 : undefined,
         );
         return response.map(mapProjectAgentDto);
       },
       async create(projectId, input) {
-        return mapProjectAgentDto(
+        const agent = mapProjectAgentDto(
           await transport.post(
             `/v1/cloud-projects/${encoded(projectId)}/chat-agents`,
             workspaceHttpRequestBody(input),
           ),
         );
+        invalidateAgents(projectId);
+        return agent;
       },
       async update(projectId, agentId, input) {
-        return mapProjectAgentDto(
+        const agent = mapProjectAgentDto(
           await transport.patch(
             `/v1/cloud-projects/${encoded(projectId)}/chat-agents/${encoded(agentId)}`,
             workspaceHttpRequestBody(input),
           ),
         );
+        invalidateAgents(projectId);
+        return agent;
       },
     },
   };

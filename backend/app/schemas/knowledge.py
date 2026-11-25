@@ -44,6 +44,7 @@ from app.schemas.knowledge_search import KnowledgeSearchRequest
 from app.schemas.rag import SplitterConfig
 from app.services.knowledge.retrieval_capabilities import derive_retrieval_capabilities
 from app.services.knowledge.splitter_config import normalize_splitter_config
+from shared.knowledge_cleanup import ContentDeletionOutcome
 from shared.knowledge_module import VALID_RETRIEVAL_MODES
 
 logger = logging.getLogger(__name__)
@@ -382,6 +383,8 @@ class KnowledgeBaseCreate(MultimodalAnalysisFieldsMixin):
         max_length=3,
         description="Guided questions list (max 3) to show in notebook mode for quick user interaction",
     )
+    max_calls_per_conversation: Optional[int] = Field(None, ge=2, le=50)
+    exempt_calls_before_check: Optional[int] = Field(None, ge=1)
     members: Optional[List[InitialMemberCreate]] = Field(
         None,
         description="Initial members to add to the knowledge base after creation",
@@ -423,6 +426,8 @@ class RetrievalConfigUpdate(BaseModel):
 
 class KnowledgeBaseUpdate(MultimodalAnalysisFieldsMixin):
     """Schema for updating a knowledge base."""
+
+    kb_type: Optional[Literal["notebook", "classic"]] = None
 
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     description: Optional[str] = Field(None, max_length=500)
@@ -1514,6 +1519,19 @@ class BatchOperationResult(BaseModel):
         default_factory=list, description="List of failed document IDs"
     )
     message: str = Field(..., description="Operation result message")
+
+
+class BatchDocumentDeletionOutcome(ContentDeletionOutcome):
+    """The committed deletion outcome for one requested document."""
+
+    document_id: int
+
+
+class BatchDeletionResult(BatchOperationResult):
+    """Deletion counts retain their meaning even when external cleanup fails."""
+
+    items: list[BatchDocumentDeletionOutcome] = Field(default_factory=list)
+    unconfirmed_count: int = 0
 
 
 # ============== Accessible Knowledge Schemas ==============

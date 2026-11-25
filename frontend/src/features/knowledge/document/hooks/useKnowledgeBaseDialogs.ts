@@ -9,7 +9,9 @@
  * page component focused on layout and navigation.
  */
 
-import { useState, useCallback, useMemo } from 'react'
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
+import client from '@/apis/client'
+import type { AvailableGroup } from '../components/CreateKnowledgeBaseDialog'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import { migrateKnowledgeBaseToGroup } from '@/apis/knowledge'
@@ -21,23 +23,28 @@ import type {
   KnowledgeBaseType,
   KnowledgeBaseUpdate,
 } from '@/types/knowledge'
+import { PERSONAL_SPACE_FILTER } from '../navigation'
 import type { MigrationTargetGroup } from '../components/MigrateKnowledgeBaseDialog'
 
 interface SidebarLike {
   groups: Array<{ id: string; name: string; displayName: string; type: string }>
+  filterGroupId?: string | null
+  listRevision?: number
   selectedGroupId: string | null
   currentUser: { id: number } | null
   selectedKbId: number | null
+  saveKnowledgeBaseSettings: (id: number, data: KnowledgeBaseUpdate) => Promise<KnowledgeBase>
   refreshAll: () => Promise<void>
   clearSelection: () => void
 }
 
 interface UseKnowledgeBaseDialogsParams {
   sidebar: SidebarLike
-  reloadGroupKbs: () => void
+  availableGroups?: AvailableGroup[]
 }
 
 export interface UseKnowledgeBaseDialogsReturn {
+  defaultCreateGroupId: string
   // Create dialog
   showCreateDialog: boolean
   setShowCreateDialog: (show: boolean) => void
@@ -73,7 +80,7 @@ export interface UseKnowledgeBaseDialogsReturn {
     data: Omit<KnowledgeBaseCreate, 'namespace'> & { selectedGroupId?: string }
   ) => Promise<void>
   handleUpdate: (data: KnowledgeBaseUpdate) => Promise<void>
-  handleDelete: () => Promise<void>
+  handleDelete: (continueOnExternalFailure?: boolean) => Promise<void>
   handleMigrate: (targetGroupName: string) => Promise<void>
   handleCreateKbFromAll: (kbType: KnowledgeBaseType) => void
   handleCreateKbFromGroups: (kbType: KnowledgeBaseType) => void
@@ -84,8 +91,26 @@ export interface UseKnowledgeBaseDialogsReturn {
 
 export function useKnowledgeBaseDialogs({
   sidebar,
-  reloadGroupKbs,
+  availableGroups,
 }: UseKnowledgeBaseDialogsParams): UseKnowledgeBaseDialogsReturn {
+  const cacheScope = client.getCacheScope()
+  const scope = JSON.stringify([sidebar.currentUser?.id, cacheScope])
+  const generation = useRef(0)
+  const [stateScope, setStateScope] = useState(scope)
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const latest = useRef({ sidebar, availableGroups })
+  latest.current = { sidebar, availableGroups }
+  const creatingRef = useRef(false)
+  const [defaultCreateGroupId, setDefaultCreateGroupId] = useState('personal')
+
   const router = useRouter()
   const { t } = useTranslation('knowledge')
 
@@ -104,6 +129,11 @@ export function useKnowledgeBaseDialogs({
   // Delete dialog state
   const [deletingKb, setDeletingKb] = useState<KnowledgeBase | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const deletingKbRef = useRef(deletingKb)
+  deletingKbRef.current = deletingKb
+  useEffect(() => {
+    setIsDeleting(false)
+  }, [deletingKb?.id, scope])
 
   // Migrate dialog state
   const [migratingKb, setMigratingKb] = useState<KnowledgeBase | null>(null)
@@ -118,18 +148,55 @@ export function useKnowledgeBaseDialogs({
 
   const [createError, setCreateError] = useState<string | null>(null)
 
+  if (stateScope !== scope) {
+    generation.current++
+    setStateScope(scope)
+    creatingRef.current = false
+    setShowCreateDialog(false)
+    setIsCreating(false)
+    setCreateError(null)
+    setEditingKb(null)
+    setDeletingKb(null)
+    setMigratingKb(null)
+    resetCreateDialogState()
+  }
+  const epoch = generation.current
   const handleCreate = useCallback(
     async (data: Omit<KnowledgeBaseCreate, 'namespace'> & { selectedGroupId?: string }) => {
+      if (
+        creatingRef.current ||
+        client.getCacheScope() !== cacheScope ||
+        scopeRef.current !== scope ||
+        generation.current !== epoch ||
+        !mounted.current
+      )
+        return
+      creatingRef.current = true
+      const current = () =>
+        mounted.current &&
+        scopeRef.current === scope &&
+        generation.current === epoch &&
+        client.getCacheScope() === cacheScope
+      const completed = () => {
+        if (!current()) return
+        setShowCreateDialog(false)
+        resetCreateDialogState()
+        void latest.current.sidebar.refreshAll()
+      }
       setIsCreating(true)
       setCreateError(null)
       try {
         let namespace = 'default'
 
         if (data.selectedGroupId) {
-          const selectedGroup = sidebar.groups.find(g => g.id === data.selectedGroupId)
+          const selectedGroup = latest.current.availableGroups?.find(
+            g => g.id === data.selectedGroupId
+          )
           if (!selectedGroup) {
             throw new Error(`Selected group ${data.selectedGroupId} not found`)
           }
+          if (selectedGroup.type === 'personal' && selectedGroup.id !== 'personal')
+            throw new Error(t('document.creation.spaceUnavailable'))
           if (selectedGroup.type === 'personal') {
             namespace = 'default'
           } else {
@@ -145,6 +212,13 @@ export function useKnowledgeBaseDialogs({
           namespace = createGroupName
         }
 
+        if (
+          namespace !== 'default' &&
+          !latest.current.availableGroups?.some(
+            group => group.name === namespace && group.canCreate
+          )
+        )
+          throw new Error(t('document.creation.spaceUnavailable'))
         const kbType = data.kb_type || createKbType
 
         // A code wiki is created through its own endpoint: it needs a repository,
@@ -157,21 +231,20 @@ export function useKnowledgeBaseDialogs({
           // left the retrieval config to be auto-resolved instead of taken from the
           // form. `data` already carries every field the dialog collected.
           const created = await createCodeWiki({
+            isCurrent: current,
             namespace,
             data,
           })
-          setShowCreateDialog(false)
-          resetCreateDialogState()
-          void sidebar.refreshAll()
+          completed()
+          if (!current()) return
           if (created.scheduledUpdateError) {
             toast.warning(t('codeWiki.create.scheduleNotConfigured'))
-          } else {
-            toast.success(t('codeWiki.create.created'))
           }
           return
         }
 
         const { createKnowledgeBase } = await import('@/apis/knowledge')
+        if (!current()) return
         await createKnowledgeBase({
           name: data.name,
           description: data.description,
@@ -197,22 +270,29 @@ export function useKnowledgeBaseDialogs({
           multimodal_analysis_image_prompt: data.multimodal_analysis_image_prompt,
         })
 
-        setShowCreateDialog(false)
-        resetCreateDialogState()
-
-        await sidebar.refreshAll()
-        if (sidebar.selectedGroupId) {
-          reloadGroupKbs()
-        }
+        completed()
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to create knowledge base'
-        setCreateError(message)
+        if (current()) setCreateError(message)
         throw err
       } finally {
-        setIsCreating(false)
+        if (current()) {
+          creatingRef.current = false
+          setIsCreating(false)
+        }
       }
     },
-    [createScope, createGroupName, createKbType, sidebar, reloadGroupKbs, resetCreateDialogState, t]
+    [
+      createScope,
+      createGroupName,
+      createKbType,
+      sidebar,
+      scope,
+      cacheScope,
+      epoch,
+      resetCreateDialogState,
+      t,
+    ]
   )
 
   const handleUpdate = useCallback(
@@ -220,8 +300,7 @@ export function useKnowledgeBaseDialogs({
       if (!editingKb) return
       setIsUpdating(true)
       try {
-        const { updateKnowledgeBase } = await import('@/apis/knowledge')
-        await updateKnowledgeBase(editingKb.id, data)
+        await sidebar.saveKnowledgeBaseSettings(editingKb.id, data)
 
         await sidebar.refreshAll()
       } finally {
@@ -231,25 +310,41 @@ export function useKnowledgeBaseDialogs({
     [editingKb, sidebar]
   )
 
-  const handleDelete = useCallback(async () => {
-    if (!deletingKb) return
-    setIsDeleting(true)
-    try {
-      const { deleteKnowledgeBase } = await import('@/apis/knowledge')
-      await deleteKnowledgeBase(deletingKb.id)
+  const handleDelete = useCallback(
+    async (continueOnExternalFailure = false) => {
+      if (!deletingKb) return
+      const targetId = deletingKb.id
+      const current = () =>
+        mounted.current &&
+        scopeRef.current === scope &&
+        generation.current === epoch &&
+        client.getCacheScope() === cacheScope &&
+        deletingKbRef.current?.id === targetId
+      setIsDeleting(true)
+      try {
+        const { deleteKnowledgeBase } = await import('@/apis/knowledge')
+        if (!current()) return
+        const outcome = await deleteKnowledgeBase(deletingKb.id, continueOnExternalFailure)
+        if (!current()) return
+        if (outcome?.index_cleanup === 'unconfirmed') {
+          toast.warning(t('knowledge:document.deletion.residualWarning'))
+        }
 
-      await sidebar.refreshAll()
+        await latest.current.sidebar.refreshAll()
+        if (!current()) return
 
-      if (deletingKb.id === sidebar.selectedKbId) {
-        sidebar.clearSelection()
-        router.push('/knowledge?type=document')
+        if (targetId === latest.current.sidebar.selectedKbId) {
+          latest.current.sidebar.clearSelection()
+          router.push('/knowledge?type=document')
+        }
+
+        setDeletingKb(null)
+      } finally {
+        if (current()) setIsDeleting(false)
       }
-
-      setDeletingKb(null)
-    } finally {
-      setIsDeleting(false)
-    }
-  }, [deletingKb, sidebar, router])
+    },
+    [deletingKb, router, t, scope, epoch, cacheScope]
+  )
 
   const handleMigrate = useCallback(
     async (targetGroupName: string) => {
@@ -275,6 +370,8 @@ export function useKnowledgeBaseDialogs({
   )
 
   const handleCreateKbFromAll = useCallback((kbType: KnowledgeBaseType) => {
+    const filter = latest.current.sidebar.filterGroupId
+    setDefaultCreateGroupId(filter === PERSONAL_SPACE_FILTER ? 'personal' : filter || 'personal')
     setCreateScope('personal')
     setCreateGroupName(undefined)
     setCreateKbType(kbType)
@@ -331,6 +428,7 @@ export function useKnowledgeBaseDialogs({
   }, [sidebar.groups])
 
   return {
+    defaultCreateGroupId,
     showCreateDialog,
     setShowCreateDialog,
     createScope,

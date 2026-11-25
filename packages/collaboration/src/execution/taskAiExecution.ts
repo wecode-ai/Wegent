@@ -18,12 +18,37 @@ import {
 } from '@wegent/chat-core/project-space-context'
 import { createRuntimeUserMessage } from './runtimeUserMessage'
 import { selectedModelExecutionFields } from '../controls/runtimeModelSelection'
+import { isExecutionTerminal } from '../issue-detail/executionStatus'
+import { compareIssueTimestamps } from '../issue-detail/issueTimestamp'
 
 export interface CommentExecutionTask {
   id: string
   title: string
   description?: string | null
   status: string
+}
+
+export async function refreshTaskAfterComment<Task>({
+  projectId,
+  taskId,
+  getTask,
+  onTaskUpdated,
+}: {
+  projectId: string | number
+  taskId: string
+  getTask?: (taskId: string) => Promise<Task>
+  onTaskUpdated?: (task: Task) => void
+}): Promise<void> {
+  if (!getTask || !onTaskUpdated) return
+  try {
+    onTaskUpdated(await getTask(taskId))
+  } catch (error) {
+    console.warn('[collaboration] Failed to refresh Issue after saving comment', {
+      projectId,
+      issueId: taskId,
+      error,
+    })
+  }
 }
 export interface CommentRuntimeCreateOptions<ExecutionProject> {
   project?: ExecutionProject | null
@@ -152,12 +177,45 @@ export function formatThreadHistory(
 
 export function mergeProjectChatMessages(
   current: ProjectChatMessage[],
-  incoming: ProjectChatMessage[]
+  incoming: ProjectChatMessage[],
+  verifiedSourceIds?: ReadonlySet<string>
 ): ProjectChatMessage[] {
   const byId = new Map(current.map(message => [message.messageId, message]))
   for (const message of incoming) {
     const previous = byId.get(message.messageId)
-    byId.set(message.messageId, previous ? { ...previous, ...message } : message)
+    if (!previous) {
+      byId.set(message.messageId, message)
+      continue
+    }
+    const order = compareIssueTimestamps(message.updatedAt, previous.updatedAt)
+    const agent = previous.sender.type === 'agent' && message.sender.type === 'agent'
+    const previousTerminal = isExecutionTerminal(previous.status)
+    const incomingTerminal = isExecutionTerminal(message.status)
+    const terminalTransition = agent && !previousTerminal && incomingTerminal
+    // Snapshots and acknowledgements can arrive after live updates. A turn's
+    // terminal result wins even when an acknowledgement has a later timestamp.
+    if ((order < 0 && !terminalTransition) || (agent && previousTerminal && !incomingTerminal)) {
+      // A current viewer snapshot can verify the source of newer live content.
+      if (
+        verifiedSourceIds?.has(message.messageId) &&
+        message.projectId === previous.projectId &&
+        message.taskId === previous.taskId &&
+        message.traceRef &&
+        message.traceRef === previous.traceRef &&
+        message.traceState
+      ) {
+        byId.set(message.messageId, {
+          ...previous,
+          traceState: message.traceState,
+          runtimeAddress: message.traceState === 'available' ? message.runtimeAddress : null,
+        })
+      }
+      continue
+    }
+    // Active status projections carry empty placeholders, not content deletions.
+    const content =
+      agent && !incomingTerminal && !message.content ? previous.content : message.content
+    byId.set(message.messageId, { ...previous, ...message, content })
   }
   return Array.from(byId.values()).sort((left, right) => left.sequenceNumber - right.sequenceNumber)
 }

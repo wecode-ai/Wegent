@@ -6,6 +6,7 @@
  * Knowledge base and document API client
  */
 
+import type { ContentDeletionOutcome, BatchDocumentDeletionOutcome } from './knowledge-deletion'
 import { apiClient } from './client'
 import type {
   AccessibleKnowledgeResponse,
@@ -51,13 +52,18 @@ export async function listKnowledgeBases(
 /**
  * Get a knowledge base by ID
  */
-export async function getKnowledgeBase(id: number): Promise<KnowledgeBase> {
-  return apiClient.get<KnowledgeBase>(`/knowledge-bases/${id}`)
+export async function getKnowledgeBase(
+  id: number,
+  options?: { cache?: RequestCache }
+): Promise<KnowledgeBase> {
+  return apiClient.get<KnowledgeBase>(`/knowledge-bases/${id}`, options)
 }
 
 /** Return the effective reader capability used only for knowledge UI state. */
 export async function getDocumentProtection(id: number): Promise<DocumentProtection> {
-  return apiClient.get<DocumentProtection>(`/knowledge-bases/${id}/document-protection`)
+  return apiClient.get<DocumentProtection>(
+    `/knowledge-bases/${id}/document-protection?preview_watermark=true`
+  )
 }
 
 /**
@@ -80,21 +86,13 @@ export async function updateKnowledgeBase(
 /**
  * Delete a knowledge base
  */
-export async function deleteKnowledgeBase(id: number): Promise<void> {
-  return apiClient.delete(`/knowledge-bases/${id}`)
-}
-
-/**
- * Update the knowledge base default opening view.
- * @param id Knowledge base ID
- * @param kbType New default view value: 'notebook' or 'classic'
- * @returns Updated knowledge base
- */
-export async function updateKnowledgeBaseType(
+export async function deleteKnowledgeBase(
   id: number,
-  kbType: 'notebook' | 'classic'
-): Promise<KnowledgeBase> {
-  return apiClient.patch<KnowledgeBase>(`/knowledge-bases/${id}/type`, { kb_type: kbType })
+  continueOnExternalFailure = false
+): Promise<ContentDeletionOutcome> {
+  return apiClient.delete<ContentDeletionOutcome>(
+    `/knowledge-bases/${id}?include_cleanup_result=true&continue_on_external_engine_failure=${continueOnExternalFailure}`
+  )
 }
 
 // ============== Knowledge Document APIs ==============
@@ -250,8 +248,13 @@ export async function updateDocument(
 /**
  * Delete a document
  */
-export async function deleteDocument(documentId: number): Promise<void> {
-  return apiClient.delete(`/knowledge-documents/${documentId}`)
+export async function deleteDocument(
+  documentId: number,
+  continueOnExternalFailure = false
+): Promise<ContentDeletionOutcome> {
+  return apiClient.delete<ContentDeletionOutcome>(
+    `/knowledge-documents/${documentId}?include_cleanup_result=true&continue_on_external_engine_failure=${continueOnExternalFailure}`
+  )
 }
 
 /**
@@ -373,13 +376,24 @@ export interface BatchOperationResult {
   message: string
 }
 
+export interface BatchDeletionResult extends BatchOperationResult {
+  items: BatchDocumentDeletionOutcome[]
+  unconfirmed_count: number
+}
+
 /**
  * Batch delete multiple documents
  */
-export async function batchDeleteDocuments(documentIds: number[]): Promise<BatchOperationResult> {
-  return apiClient.post<BatchOperationResult>('/knowledge-documents/batch/delete', {
-    document_ids: documentIds,
-  })
+export async function batchDeleteDocuments(
+  documentIds: number[],
+  continueOnExternalFailure = false
+): Promise<BatchDeletionResult> {
+  return apiClient.post<BatchDeletionResult>(
+    `/knowledge-documents/batch/delete?include_cleanup_result=true&continue_on_external_engine_failure=${continueOnExternalFailure}`,
+    {
+      document_ids: documentIds,
+    }
+  )
 }
 
 // ============== Accessible Knowledge API ==============

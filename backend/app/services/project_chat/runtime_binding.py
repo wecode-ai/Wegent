@@ -3,6 +3,8 @@
 
 """Resolve comment and group sessions through durable Issue identities."""
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -21,6 +23,8 @@ from app.schemas.project_chat import (
     LoopItemExecutionAssignmentStatus,
     ProjectChatCommentExecution,
 )
+from app.services.device.identity import same_owned_device
+from app.services.loop_items.task_bindings import active_task_binding_query
 
 
 @dataclass(frozen=True)
@@ -30,12 +34,24 @@ class BoundCommentSession:
     runtime_task_id: str
     agent_id: str
     runtime_request: dict[str, Any]
+    assigner_user_id: int | None = None
     id: None = None
     team_id: int = 0
     executor_type: str = "project_robot"
     automation_run_id: str = ""
     runtime_selection: dict[str, Any] = field(default_factory=dict)
     runtime_origin_context: dict[str, Any] = field(default_factory=dict)
+
+
+def resumed_manager_task_id(manager_task_id: str, round_id: str) -> str:
+    """Encode a manager lineage within the persisted Runtime ID's 255 characters."""
+    candidate = f"{manager_task_id}-manager-after-{round_id}"
+    if len(candidate) <= 255:
+        return candidate
+    identity = json.dumps(
+        [manager_task_id, round_id], ensure_ascii=False, separators=(",", ":")
+    )
+    return f"collaboration-manager-{hashlib.sha256(identity.encode()).hexdigest()}"
 
 
 def collaboration_manager_task_id(
@@ -81,7 +97,7 @@ def collaboration_manager_task_id(
             current = recorded
         if row.id == activity.id:
             break
-        current = f"{current}-manager-after-{round_id}"
+        current = resumed_manager_task_id(current, round_id)
         known_ids.add(current)
     recorded = activity.runtime_task_id or (activity.metadata_json or {}).get(
         "manager_runtime_task_id"
@@ -154,7 +170,12 @@ def resolve_collaboration_manager_session(
             source.cloud_project_id != request.project_id
             or source.loop_item_id != request.task_id
             or source.runtime_task_id != task_id
-            or source.runtime_device_id != target.runtime_device_id
+            or not same_owned_device(
+                db,
+                user_id=source.executor_owner_user_id,
+                left_device_id=source.runtime_device_id,
+                right_device_id=target.runtime_device_id,
+            )
             or source.runtime_origin_context.get("dispatch_id")
             != dispatch.runtime_origin_context.get("dispatch_id")
             or source.agent_id != target.agent_id
@@ -164,6 +185,7 @@ def resolve_collaboration_manager_session(
                 409, "The manager reply no longer matches its execution"
             )
         return BoundCommentSession(
+            assigner_user_id=source.assigner_user_id,
             executor_owner_user_id=source.executor_owner_user_id,
             runtime_device_id=source.runtime_device_id,
             runtime_task_id=task_id,
@@ -194,6 +216,7 @@ def resolve_collaboration_manager_session(
         execution_device_id=dispatch.runtime_device_id,
     )
     return BoundCommentSession(
+        assigner_user_id=dispatch.assigner_user_id,
         executor_owner_user_id=dispatch.executor_owner_user_id,
         runtime_device_id=dispatch.runtime_device_id,
         runtime_task_id=task_id,
@@ -331,6 +354,7 @@ def resolve_collaboration_member_session(
         }
     )
     return BoundCommentSession(
+        assigner_user_id=dispatch.assigner_user_id,
         executor_owner_user_id=dispatch.executor_owner_user_id,
         runtime_device_id=target.runtime_device_id,
         runtime_task_id=target.runtime_task_id,
@@ -365,18 +389,22 @@ def bind_collaboration_activity_task(
     dispatch: LoopItemExecution,
     activity: ProjectChatMessage,
     item: LoopItem,
-) -> None:
+    assignment: dict[str, Any] | None = None,
+) -> LoopItemTaskBinding:
     """Share transcript authorization for manager and member native sessions."""
     from app.schemas.delivery import LoopItemTaskBind
     from app.services.loop_items.service import loop_item_service
 
-    loop_item_service.bind_execution_task(
+    return loop_item_service.bind_execution_task(
         db,
         item_id=item.id,
         values=LoopItemTaskBind(
             deviceId=activity.runtime_device_id,
             taskId=activity.runtime_task_id,
-            taskTitle=item.title or "",
+            taskTitle=(assignment or {}).get("task_title") or item.title or "",
+            dispatchId=(activity.metadata_json or {}).get("dispatch_id"),
+            dispatchRoundId=(activity.metadata_json or {}).get("coordination_round_id"),
+            assignmentId=(activity.metadata_json or {}).get("assignment_id"),
         ),
         user_id=dispatch.executor_owner_user_id,
         commit=False,
@@ -388,22 +416,21 @@ def resolve_bound_comment_session(
     request: ProjectChatCommentExecution,
     target: ProjectChatMessage,
 ) -> BoundCommentSession:
-    binding = (
-        db.query(LoopItemTaskBinding)
-        .filter(
-            LoopItemTaskBinding.cloud_project_id == request.project_id,
-            LoopItemTaskBinding.loop_item_id == request.task_id,
-            LoopItemTaskBinding.device_id == target.runtime_device_id,
-            LoopItemTaskBinding.task_id == target.runtime_task_id,
-            loop_datetime_is_unset(LoopItemTaskBinding.unlinked_at),
-            loop_datetime_is_unset(LoopItemTaskBinding.deleted_at),
-        )
-        .one_or_none()
-    )
+    bindings = active_task_binding_query(
+        db,
+        project_id=request.project_id,
+        item_id=request.task_id,
+        device_id=target.runtime_device_id,
+        task_id=target.runtime_task_id,
+    ).all()
+    if len({row.task_user_id for row in bindings}) > 1:
+        raise HTTPException(409, "Project session has conflicting execution owners")
+    binding = bindings[0] if bindings else None
     if binding is None or not binding.task_user_id or not target.agent_id:
         raise HTTPException(409, "The comment has no valid execution binding")
     selection = binding.model_selection or {}
     team_id = (binding.metadata_json or {}).get("wegent_team_id")
+    # A manual binding proves Runtime ownership, not the original execution grant.
     return BoundCommentSession(
         executor_owner_user_id=binding.task_user_id,
         runtime_device_id=binding.device_id,

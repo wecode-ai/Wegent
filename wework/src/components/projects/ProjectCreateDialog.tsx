@@ -1,19 +1,17 @@
-import { ArrowUpCircle, Folder, FolderPlus, Loader2, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { shouldUseNativeProjectDirectoryPicker } from '@/e2e/automation'
-import { useDialogKeyboard } from '@/hooks/useDialogKeyboard'
 import { DialogForm } from '@/components/common/DialogForm'
+import { shouldUseNativeProjectDirectoryPicker } from '@/e2e/automation'
+import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import { CloudDeviceRestartProgress } from '@/features/cloud-devices/WorkbenchCloudDeviceRestarts'
 import { useTranslation } from '@/hooks/useTranslation'
-import { openNativeProjectDirectoryPicker } from '@/lib/native-directory-picker'
 import {
-  WEWORK_MIN_EXECUTOR_VERSION,
   canRequestDeviceUpgrade,
   canUseForProjectCreation,
-  isCloudDevice,
   isClaudeCodeDevice,
+  isCloudDevice,
   isDeviceBelowWeWorkVersion,
+  WEWORK_MIN_EXECUTOR_VERSION,
 } from '@/lib/device-capabilities'
+import { openNativeProjectDirectoryPicker } from '@/lib/native-directory-picker'
 import type {
   CreateGitWorkspaceProjectRequest,
   CreateProjectRequest,
@@ -27,12 +25,15 @@ import type {
   ProjectWithTasks,
 } from '@/types/api'
 import type { DeviceUpgradeState } from '@/types/device-events'
-import {
-  DeviceFolderPicker,
-  type DeviceFolderPickerMode,
-  type DeviceFolderPickerResult,
-} from './DeviceFolderPicker'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { ArrowUpCircle, Folder, FolderPlus, Loader2, RotateCcw, X } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { basename } from './device-folder-path'
+import type { DeviceFolderPickerMode, DeviceFolderPickerResult } from './DeviceFolderPicker'
+import { DeviceFolderPicker } from './DeviceFolderPicker'
 
 type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 type ProjectWorkspaceKind = 'worktree' | 'workspace'
@@ -197,10 +198,20 @@ function ProjectCreateDialogContent({
   onUpgradeDevice,
 }: ProjectCreateDialogProps) {
   const { t } = useTranslation('common')
+  const cloudRestarts = useWorkbenchCloudDeviceRestarts()
   const isEditing = Boolean(project)
   const incomingProjectDevices = useMemo(() => getProjectDevices(devices), [devices])
-  const [deviceSnapshot, setDeviceSnapshot] = useState<DeviceInfo[]>(incomingProjectDevices)
-  const allProjectDevices = deviceSnapshot
+  const [deviceSnapshot, setDeviceSnapshot] = useState({
+    source: incomingProjectDevices,
+    items: incomingProjectDevices,
+  })
+  if (incomingProjectDevices.length > 0 && deviceSnapshot.source !== incomingProjectDevices) {
+    setDeviceSnapshot({
+      source: incomingProjectDevices,
+      items: mergeDialogDevices(deviceSnapshot.items, incomingProjectDevices),
+    })
+  }
+  const allProjectDevices = deviceSnapshot.items
   const existingMappings = useMemo(() => mappingsByDeviceId(deviceWorkspaces), [deviceWorkspaces])
   const [activeDeviceId, setActiveDeviceId] = useState(() =>
     getInitialActiveDeviceId(allProjectDevices, deviceWorkspaces, preferredDeviceId, isEditing)
@@ -213,19 +224,6 @@ function ProjectCreateDialogContent({
   const [workspaceKind, setWorkspaceKind] = useState<ProjectWorkspaceKind>('worktree')
   const [projectCreateError, setProjectCreateError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
-
-  useEffect(() => {
-    if (incomingProjectDevices.length === 0) return
-    let cancelled = false
-    queueMicrotask(() => {
-      if (!cancelled) {
-        setDeviceSnapshot(current => mergeDialogDevices(current, incomingProjectDevices))
-      }
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [incomingProjectDevices])
 
   const getDeviceFolder = (deviceId: string) => {
     const draft = folderDrafts[deviceId]
@@ -264,9 +262,7 @@ function ProjectCreateDialogContent({
       )
   const isMobileSheet = presentation === 'mobileSheet'
 
-  const dialogRef = useDialogKeyboard<HTMLFormElement>(() => {
-    if (!submitting) onClose()
-  })
+  const dialogRef = useRef<HTMLFormElement>(null)
 
   const selectDevice = (deviceId: string) => {
     setActiveDeviceId(deviceId)
@@ -397,10 +393,15 @@ function ProjectCreateDialogContent({
     const folderPath = getDeviceFolder(activeDevice.device_id)
     const canUseDevice = canUseForProjectCreation(activeDevice)
     const belowVersion = isDeviceBelowWeWorkVersion(activeDevice)
+    const isCloud = isCloudDevice(activeDevice)
     const upgradeState = upgradingDevices[activeDevice.device_id]
-    const upgrading = isProjectDeviceUpgradeActive(upgradeState)
-    const canUpgradeDevice = Boolean(
-      onUpgradeDevice && belowVersion && canRequestDeviceUpgrade(activeDevice)
+    const repairing = isCloud
+      ? cloudRestarts?.isRestarting(activeDevice)
+      : isProjectDeviceUpgradeActive(upgradeState)
+    const canRepairDevice = Boolean(
+      (isCloud ? cloudRestarts : onUpgradeDevice) &&
+      belowVersion &&
+      canRequestDeviceUpgrade(activeDevice)
     )
 
     return (
@@ -413,37 +414,40 @@ function ProjectCreateDialogContent({
             </p>
           </div>
           {isEditing && folderPath && (
-            <button
+            <ControlButton
+              variant="destructive"
+              size="sm"
               type="button"
               data-testid="project-device-unlink-button"
               disabled={submitting}
               onClick={unlinkActiveDevice}
-              className="h-8 shrink-0 rounded-md border border-red-500/25 px-2 text-xs font-medium text-red-500 hover:bg-red-500/10 disabled:opacity-50"
+              className="h-8 shrink-0 rounded-md border border-destructive/25 px-2 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50 wework:border-red-500/25 wework:text-red-500 wework:hover:bg-red-500/10"
             >
               {t('workbench.project_unlink_device_folder', '解除关联')}
-            </button>
+            </ControlButton>
           )}
         </div>
 
         {!canUseDevice && (
           <div
             data-testid={`project-device-unavailable-${activeDevice.device_id}`}
-            className="mt-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-sm leading-5 text-amber-700 dark:text-amber-300"
+            className="mt-3 rounded-lg border border-warning/25 bg-warning/10 px-3 py-2 text-sm leading-5 text-warning wework:border-amber-500/25 wework:bg-amber-500/10 wework:text-amber-700 wework:dark:text-amber-300"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="font-medium">
                   {belowVersion
                     ? t(
-                        'workbench.project_directory_upgrade_device_hint',
-                        '升级当前设备后可选择目录'
+                        isCloud
+                          ? 'workbench.project_directory_restart_device_hint'
+                          : 'workbench.project_directory_upgrade_device_hint'
                       )
                     : t(
                         'workbench.project_directory_unavailable_device_hint',
                         '设备恢复在线后可选择目录'
                       )}
                 </p>
-                <p className="mt-0.5 text-xs text-amber-700/80 dark:text-amber-300/80">
+                <p className="mt-0.5 text-xs text-warning/80 wework:text-amber-700/80 wework:dark:text-amber-300/80">
                   {belowVersion
                     ? t('workbench.project_device_upgrade_detail', {
                         defaultValue: '当前 {{current}}，需要 {{required}} 或以上',
@@ -455,27 +459,37 @@ function ProjectCreateDialogContent({
                     : getDeviceTabStatus(activeDevice, false)}
                 </p>
               </div>
-              {canUpgradeDevice && (
-                <button
+              {canRepairDevice && (
+                <ControlButton
+                  variant="unstyled"
                   type="button"
-                  data-testid={`upgrade-project-device-${activeDevice.device_id}`}
-                  disabled={submitting || upgrading}
-                  onClick={() => void onUpgradeDevice?.(activeDevice.device_id)}
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-amber-500/30 bg-background px-2 text-xs font-medium text-amber-700 hover:bg-amber-500/10 disabled:opacity-50 dark:text-amber-300"
+                  data-testid={`${isCloud ? 'restart' : 'upgrade'}-project-device-${activeDevice.device_id}`}
+                  disabled={submitting || repairing}
+                  onClick={() =>
+                    isCloud
+                      ? cloudRestarts?.requestRestart([activeDevice])
+                      : void onUpgradeDevice?.(activeDevice.device_id)
+                  }
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-warning/30 bg-background px-2 text-xs font-medium text-warning hover:bg-warning/10 disabled:opacity-50 wework:border-amber-500/30 wework:text-amber-700 wework:hover:bg-amber-500/10 wework:dark:text-amber-300${isCloud ? ' min-h-11 min-w-11 md:min-h-0 md:min-w-0' : ''}`}
                 >
-                  {upgrading ? (
+                  {repairing ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : isCloud ? (
+                    <RotateCcw className="h-3.5 w-3.5" />
                   ) : (
                     <ArrowUpCircle className="h-3.5 w-3.5" />
                   )}
-                  {upgrading
-                    ? (upgradeState?.message ?? t('workbench.device_status_checking', '检查中'))
-                    : t('workbench.device_status_upgrade_action', '升级')}
-                </button>
+                  {isCloud
+                    ? t('workbench.connection_restart_action')
+                    : repairing
+                      ? (upgradeState?.message ?? t('workbench.device_status_checking', '检查中'))
+                      : t('workbench.device_status_upgrade_action', '升级')}
+                </ControlButton>
               )}
             </div>
           </div>
         )}
+        {isCloud && <CloudDeviceRestartProgress device={activeDevice} />}
 
         {showWorkspaceKindSelect && (
           <div className="mt-3 grid grid-cols-2 gap-2">
@@ -485,7 +499,8 @@ function ProjectCreateDialogContent({
                 ['workspace', t('workbench.project_workspace_kind_workspace', '普通地址')],
               ] as [ProjectWorkspaceKind, string][]
             ).map(([value, label]) => (
-              <button
+              <ControlButton
+                variant="unstyled"
                 key={value}
                 type="button"
                 data-testid={`project-workspace-kind-${value}`}
@@ -499,13 +514,15 @@ function ProjectCreateDialogContent({
                 ].join(' ')}
               >
                 {label}
-              </button>
+              </ControlButton>
             ))}
           </div>
         )}
 
         <div className="mt-3 grid grid-cols-2 gap-2">
-          <button
+          <ControlButton
+            variant="outline"
+            size="sm"
             type="button"
             data-testid="project-folder-select-button"
             disabled={submitting || !canUseDevice}
@@ -514,8 +531,10 @@ function ProjectCreateDialogContent({
           >
             <Folder className="h-4 w-4" />
             {t('workbench.project_folder_select_existing', '选择已有')}
-          </button>
-          <button
+          </ControlButton>
+          <ControlButton
+            variant="outline"
+            size="sm"
             type="button"
             data-testid="project-folder-create-button"
             disabled={submitting || !canUseDevice}
@@ -524,7 +543,7 @@ function ProjectCreateDialogContent({
           >
             <FolderPlus className="h-4 w-4" />
             {t('workbench.project_folder_create_new', '新建')}
-          </button>
+          </ControlButton>
         </div>
 
         {folderPickerState?.deviceId === activeDevice.device_id && pickerDevice && (
@@ -553,10 +572,16 @@ function ProjectCreateDialogContent({
       return t('workbench.project_device_status_offline', '离线')
     }
     if (isDeviceBelowWeWorkVersion(device)) {
-      return t('workbench.project_device_upgrade_required_short', '需升级')
+      return t(
+        isCloudDevice(device)
+          ? 'workbench.project_device_version_incompatible'
+          : 'workbench.project_device_upgrade_required_short'
+      )
     }
     return t('workbench.project_device_status_unavailable', '不可用')
   }
+
+  if (cloudRestarts?.isConfirming) return null
 
   return createPortal(
     <div
@@ -566,20 +591,26 @@ function ProjectCreateDialogContent({
           : 'fixed inset-0 z-modal flex items-center justify-center bg-black/35 px-4'
       }
     >
-      <DialogForm
-        data-testid="project-create-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        ref={dialogRef}
-        onSubmit={event => {
-          event.preventDefault()
-          void handleSubmit()
+      <DialogSurface
+        onClose={() => {
+          if (!submitting) onClose()
         }}
-        className={
-          isMobileSheet
-            ? 'max-h-[88dvh] w-full overflow-y-auto rounded-t-[28px] border border-border border-b-0 bg-popover p-5 pb-[max(24px,env(safe-area-inset-bottom))] text-text-primary shadow-[0_-18px_48px_rgba(0,0,0,0.18)]'
-            : 'max-h-[88vh] w-full max-w-[680px] overflow-y-auto rounded-lg border border-border bg-popover p-6 text-text-primary shadow-2xl'
+        active={!cloudRestarts?.isConfirming}
+        render={
+          <DialogForm
+            data-testid="project-create-dialog"
+            aria-label={title}
+            ref={dialogRef}
+            onSubmit={event => {
+              event.preventDefault()
+              void handleSubmit()
+            }}
+            className={
+              isMobileSheet
+                ? 'max-h-[88dvh] w-full overflow-y-auto rounded-t-[28px] border border-border border-b-0 bg-popover p-5 pb-[max(24px,env(safe-area-inset-bottom))] text-text-primary shadow-[0_-18px_48px_rgba(0,0,0,0.18)]'
+                : 'max-h-[88vh] w-full max-w-[680px] overflow-y-auto rounded-lg border border-border bg-popover p-6 text-text-primary shadow-2xl'
+            }
+          />
         }
       >
         <div className="flex items-start justify-between gap-4">
@@ -587,7 +618,8 @@ function ProjectCreateDialogContent({
             <h2 className="text-base font-semibold text-text-primary">{title}</h2>
             <p className="mt-2 text-sm leading-[18px] text-text-secondary">{description}</p>
           </div>
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             data-testid="close-project-create-dialog-button"
             onClick={() => {
@@ -598,7 +630,7 @@ function ProjectCreateDialogContent({
             aria-label={t('workbench.close_dialog', '关闭')}
           >
             <X className="h-4 w-4" />
-          </button>
+          </ControlButton>
         </div>
 
         {allProjectDevices.length === 0 && onOpenCloudDeviceSettings && (
@@ -623,7 +655,7 @@ function ProjectCreateDialogContent({
             <span className="text-sm font-semibold text-text-primary">
               {t('workbench.project_name', '项目名称')}
             </span>
-            <input
+            <ControlInput
               data-testid="project-name-input"
               value={projectName}
               disabled={submitting}
@@ -631,18 +663,18 @@ function ProjectCreateDialogContent({
                 setProjectName(event.target.value)
                 setProjectCreateError(null)
               }}
-              className="mt-2 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-text-primary outline-none focus:border-focus focus:ring-2 focus:ring-focus/20 disabled:opacity-60"
+              className="mt-2 h-10 w-full disabled:opacity-60"
             />
           </label>
         ) : primaryDraft ? (
           <div className="mt-5 rounded-lg border border-border bg-muted px-3 py-2">
             {renamingInline ? (
-              <input
+              <ControlInput
                 data-testid="project-name-input"
                 value={projectName}
                 disabled={submitting}
                 onChange={event => setProjectName(event.target.value)}
-                className="h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-text-primary outline-none focus:border-focus focus:ring-2 focus:ring-focus/20"
+                className="h-9 w-full"
               />
             ) : (
               <div className="flex items-center justify-between gap-3">
@@ -655,14 +687,15 @@ function ProjectCreateDialogContent({
                     name: finalProjectName,
                   })}
                 </p>
-                <button
+                <ControlButton
+                  variant="unstyled"
                   type="button"
                   data-testid="project-rename-inline-button"
                   onClick={() => setRenamingInline(true)}
                   className="h-8 shrink-0 rounded-md px-2 text-xs font-medium text-primary hover:bg-primary/10"
                 >
                   {t('workbench.rename_project', '重命名项目')}
-                </button>
+                </ControlButton>
               </div>
             )}
           </div>
@@ -676,7 +709,8 @@ function ProjectCreateDialogContent({
                 const linked = isDeviceLinked(device.device_id)
                 const selectable = canSelectDeviceTab(device)
                 return (
-                  <button
+                  <ControlButton
+                    variant="unstyled"
                     key={device.device_id}
                     type="button"
                     data-testid={`project-device-tab-${device.device_id}`}
@@ -694,7 +728,7 @@ function ProjectCreateDialogContent({
                     <span className="ml-2 text-xs opacity-75">
                       {getDeviceTabStatus(device, linked)}
                     </span>
-                  </button>
+                  </ControlButton>
                 )
               })}
             </div>
@@ -715,13 +749,15 @@ function ProjectCreateDialogContent({
         )}
 
         {projectCreateError && (
-          <p className="mt-4 rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-500">
+          <p className="mt-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive wework:bg-red-500/10 wework:text-red-500">
             {projectCreateError}
           </p>
         )}
 
         <div className="mt-7 flex justify-end gap-3">
-          <button
+          <ControlButton
+            variant="outline"
+            size="sm"
             type="button"
             data-testid="cancel-project-create-button"
             disabled={submitting}
@@ -729,8 +765,10 @@ function ProjectCreateDialogContent({
             className="h-10 rounded-md border border-border px-4 text-sm font-medium text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
           >
             {t('workbench.cancel', '取消')}
-          </button>
-          <button
+          </ControlButton>
+          <ControlButton
+            variant="primary"
+            size="sm"
             type="submit"
             data-testid="create-project-button"
             disabled={!canSubmit || submitting}
@@ -741,9 +779,9 @@ function ProjectCreateDialogContent({
               <Loader2 data-testid="project-submit-spinner" className="h-4 w-4 animate-spin" />
             )}
             {isEditing ? t('workbench.save', '保存') : t('workbench.create_project', '创建项目')}
-          </button>
+          </ControlButton>
         </div>
-      </DialogForm>
+      </DialogSurface>
     </div>,
     document.body
   )

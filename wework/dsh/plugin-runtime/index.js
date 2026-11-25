@@ -1,5 +1,5 @@
 export const name = 'wework-plugin-runtime'
-export const inject = ['webServer']
+export const inject = ['webServer', 'weworkRequestSecurity']
 export const BASE_PATH = '/wework/plugins/v1/rpc'
 
 const ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
@@ -72,7 +72,9 @@ export function apply(ctx) {
     const unregister = ctx.webServer.register({
       kind: 'exact',
       path: BASE_PATH,
-      handler: (req, res) => handleRpc(req, res, request),
+      handler: ctx.weworkRequestSecurity.wrap((req, res) => handleRpc(req, res, request), {
+        rpc: true,
+      }),
     })
     return () => {
       active = false
@@ -84,8 +86,6 @@ export function apply(ctx) {
 }
 
 export async function handleRpc(req, res, request) {
-  if (!trustedBrowserRequest(req))
-    return sendError(res, new PluginRuntimeError('forbidden', 'Forbidden', 403))
   if (req.method !== 'POST') {
     res.writeHead(405, { allow: 'POST', 'cache-control': 'no-store' })
     res.end()
@@ -93,12 +93,15 @@ export async function handleRpc(req, res, request) {
   }
   try {
     const body = await readJsonBody(req)
+    if (res.writableEnded || res.destroyed) return
     if (!isRecord(body)) {
       throw new PluginRuntimeError('invalid_request', 'Request body must be an object', 400)
     }
     const result = await request(body.plugin, body.method, body.params ?? {})
     sendJson(res, 200, { ok: true, result: result ?? null })
   } catch (error) {
+    if (res.writableEnded || res.destroyed) return
+    if (res.headersSent) return res.destroy()
     sendError(res, error)
   }
 }
@@ -115,7 +118,7 @@ export class PluginRuntimeError extends Error {
 async function readJsonBody(req) {
   let bytes = 0
   const chunks = []
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     bytes += buffer.byteLength
     if (bytes > MAX_REQUEST_BODY_BYTES) {
@@ -127,22 +130,6 @@ async function readJsonBody(req) {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
     throw new PluginRuntimeError('invalid_json', 'Request body is not valid JSON', 400)
-  }
-}
-
-function trustedBrowserRequest(req) {
-  const remoteAddress = req.socket?.remoteAddress ?? ''
-  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress)) return false
-  const fetchSite = singleHeader(req.headers['sec-fetch-site'])
-  if (fetchSite && !['same-origin', 'none'].includes(fetchSite)) return false
-  const origin = singleHeader(req.headers.origin)
-  const host = singleHeader(req.headers.host)
-  if (!origin) return true
-  if (!host) return false
-  try {
-    return new URL(origin).host === host
-  } catch {
-    return false
   }
 }
 
@@ -170,6 +157,7 @@ function sendJson(res, status, value) {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'content-length': Buffer.byteLength(body),
+    ...(status >= 400 ? { connection: 'close' } : {}),
   })
   res.end(body)
 }
@@ -179,10 +167,6 @@ function requiredId(value, label) {
     throw new PluginRuntimeError('invalid_id', `${label} must match ${ID_PATTERN}`, 400)
   }
   return value
-}
-
-function singleHeader(value) {
-  return Array.isArray(value) ? value[0] : value
 }
 
 function isRecord(value) {

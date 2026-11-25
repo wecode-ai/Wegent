@@ -1,11 +1,20 @@
+import { showAllProjectIssues } from '../../utils/collaboration-test-support'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test, type Browser, type Page } from '@playwright/test'
+import { expect, test, type Browser, type Page, type Request } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { webApi, writeSharedComposer } from '../../utils/collaboration-test-support'
+import {
+  dragCollaborationIssueToColumn,
+  enableLegacyBoardGrouping,
+  openBlankProjectCreation,
+  chooseCollaborationOption,
+  selectCollaborationProjectView,
+  webApi,
+  writeSharedComposer,
+} from '../../utils/collaboration-test-support'
 import { REGULAR_USER } from '../../config/test-users'
 import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
 import { createApiClient } from '../../utils/api-client'
@@ -140,8 +149,7 @@ async function createProjectByUi(
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`
   )
 
-  await page.getByTestId('collaboration-workspace-project-create').click()
-  await page.getByTestId('collaboration-workspace-project-create-blank').click()
+  await openBlankProjectCreation(page)
   await page.getByTestId('collaboration-project-name-input').fill(projectName)
   await page.getByTestId('collaboration-project-create-advanced').click()
   await page
@@ -284,50 +292,30 @@ async function selectGroupBy(
   projectId: string,
   groupBy: 'status' | 'priority' | 'assignee' | 'tag'
 ): Promise<void> {
-  const updateResponse = page.waitForResponse(
-    response =>
-      response.request().method() === 'PATCH' &&
-      new URL(response.url()).pathname.endsWith(`/cloud-projects/${projectId}`)
-  )
-  await page.getByTestId('cloud-board-group-by').click()
-  await page.getByTestId(`cloud-board-group-option-${groupBy}`).click()
-  const response = await updateResponse
-  expect(response.ok(), `Board grouping update failed: ${await response.text()}`).toBe(true)
-  await expect(page.getByTestId('cloud-board-group-by')).toHaveAttribute('data-value', groupBy)
+  const projectPath = `/api/v1/cloud-projects/${encodeURIComponent(projectId)}`
+  const before = await webApi<CloudProject>(page, projectPath)
+  const updates: string[] = []
+  const recordUpdate = (request: Request) => {
+    if (request.method() === 'PATCH' && new URL(request.url()).pathname === projectPath) {
+      updates.push(request.url())
+    }
+  }
+  page.on('request', recordUpdate)
+  try {
+    await page.getByTestId('cloud-board-group-by').click()
+    await page.getByTestId(`cloud-board-group-option-${groupBy}`).click()
+    await expect(page.getByTestId('cloud-board-group-by')).toHaveAttribute('data-value', groupBy)
+    const after = await webApi<CloudProject>(page, projectPath)
+    expect(updates, 'Personal grouping must not update the shared project').toEqual([])
+    expect(after.board_config).toEqual(before.board_config)
+    expect(after.version).toBe(before.version)
+  } finally {
+    page.off('request', recordUpdate)
+  }
 }
 
 async function dragIssueTo(page: Page, issueId: string, columnKey: string): Promise<void> {
-  const source = page.getByTestId(`collaboration-issue-${issueId}`)
-  const target = page.getByTestId(`cloud-todo-column-dropzone-${columnKey}`)
-  await expect(source).toBeVisible()
-  await expect(target).toBeAttached()
-
-  const mutationResponse = page.waitForResponse(response => {
-    const pathname = new URL(response.url()).pathname
-    return (
-      ['PATCH', 'POST'].includes(response.request().method()) &&
-      (pathname.includes(`/loop-items/${encodeURIComponent(issueId)}`) ||
-        pathname.endsWith('/loop-items/reorder'))
-    )
-  })
-  const handle = page.getByTestId(`cloud-todo-card-${issueId}`)
-  await handle.scrollIntoViewIfNeeded()
-  const sourceBox = await handle.boundingBox()
-  expect(sourceBox).not.toBeNull()
-  await page.mouse.move(sourceBox!.x + 20, sourceBox!.y + 20)
-  await page.mouse.down()
-  try {
-    await page.mouse.move(sourceBox!.x + 30, sourceBox!.y + 20)
-    await expect(page.getByTestId('project-board-drag-overlay')).toBeVisible()
-    await target.scrollIntoViewIfNeeded()
-    const targetBox = await target.boundingBox()
-    expect(targetBox).not.toBeNull()
-    await page.mouse.move(targetBox!.x + targetBox!.width / 2, targetBox!.y + 10, { steps: 10 })
-    await expect(page.getByTestId(`cloud-todo-column-drag-hint-${columnKey}`)).toBeVisible()
-  } finally {
-    await page.mouse.up()
-  }
-  const response = await mutationResponse
+  const response = await dragCollaborationIssueToColumn(page, issueId, columnKey)
   expect(response.ok(), `Board mutation failed: ${await response.text()}`).toBe(true)
 }
 
@@ -369,9 +357,12 @@ test.describe('Collaboration cloud capabilities', () => {
       await page.goto('/collaboration')
       await expect(page.getByTestId('collaboration-platform-root')).toBeVisible()
 
+      const management = page.getByTestId('collaboration-management-toggle')
       for (const resource of ['agents', 'teams', 'devices'] as const) {
-        await expect(page.getByTestId(`collaboration-nav-${resource}`)).toBeVisible()
-        await page.getByTestId(`collaboration-nav-${resource}`).click()
+        if ((await management.getAttribute('aria-expanded')) !== 'true') await management.click()
+        const entry = page.getByTestId(`collaboration-primary-${resource}`)
+        await expect(entry).toBeVisible()
+        await entry.click()
         await expect(page).toHaveURL(`/collaboration/${resource}`)
         await expect(page.getByTestId(`collaboration-${resource}-page`)).toBeVisible()
       }
@@ -412,10 +403,10 @@ test.describe('Collaboration cloud capabilities', () => {
       expect(workspaceGroup.members).toContainEqual(workspaceGroup.leader)
 
       await page.getByTestId('collaboration-workspace-nav-projects').click()
-      await page.getByTestId('collaboration-workspace-project-create').click()
-      await page.getByTestId('collaboration-workspace-project-create-blank').click()
+      await openBlankProjectCreation(page)
       await page.getByTestId('collaboration-project-name-input').fill(projectName)
       await page.getByTestId('collaboration-project-create-add-collaborator').click()
+      await page.getByTestId('collaboration-project-create-collaborator-tab-groups').click()
       await page
         .getByTestId('collaboration-project-create-collaborator-menu')
         .getByRole('button', { name: new RegExp(workspaceGroupName) })
@@ -464,9 +455,11 @@ test.describe('Collaboration cloud capabilities', () => {
       await page.getByTestId('cloud-todo-create-assignee').click()
       await page.getByTestId(`cloud-todo-create-assignee-option-group:${projectGroup.id}`).click()
       await expect(page.getByTestId('cloud-todo-create-confirm')).toBeEnabled()
-      await expect(page.getByTestId('issue-execution-environment-notice')).toContainText(
-        /Issue creation and human work are available|不影响创建和人工处理 Issue/
+      await expect(page.getByTestId('collaboration-issue-create-dialog')).toHaveAttribute(
+        'data-execution-environment-readiness',
+        'unassigned'
       )
+      await expect(page.getByTestId('issue-execution-environment-notice')).toHaveCount(0)
       await page.getByTestId('cloud-todo-create-confirm').click()
       await expect(page.getByTestId('collaboration-issue-detail')).toBeVisible()
       const createdIssues = await webApi<{ items: CloudIssue[] }>(
@@ -511,10 +504,11 @@ test.describe('Collaboration cloud capabilities', () => {
       await expect(page.getByTestId(`collaboration-workspace-${workspace.id}`)).toContainText(
         workspace.name
       )
+      // Project metadata can show a read-only parent label before the workspace catalog arrives.
+      await page.getByTestId(`collaboration-workspace-home-${workspace.id}`).click()
+      await expect(page).toHaveURL(`/collaboration/workspaces/${workspace.id}`)
       const workspaceToggle = page.getByTestId(`collaboration-workspace-toggle-${workspace.id}`)
-      if ((await workspaceToggle.getAttribute('aria-expanded')) !== 'true') {
-        await workspaceToggle.click()
-      }
+      await expect(workspaceToggle).toHaveAttribute('aria-expanded', 'true')
       const projectNavigation = page.getByTestId(`collaboration-workspace-project-${project.id}`)
       await expect(projectNavigation).toContainText(project.name)
       await captureEvidence(page, 'web-01-project-home')
@@ -549,10 +543,10 @@ test.describe('Collaboration cloud capabilities', () => {
         .getByTestId('cloud-todo-detail-description')
         .fill('Created and edited through the shared Issue editor.')
       const issueCreateResponse = page.waitForResponse(response => {
-        const pathname = new URL(response.url()).pathname
         return (
           response.request().method() === 'POST' &&
-          pathname.endsWith(`/cloud-projects/${project.id}/loop-items`)
+          new URL(response.url()).pathname === '/api/v1/loop-items' &&
+          response.request().postDataJSON()?.project_id === project.id
         )
       })
       const issueDetailNavigation = page.waitForURL(url =>
@@ -592,10 +586,11 @@ test.describe('Collaboration cloud capabilities', () => {
       })
       await expect(page.getByText(`issue-${suffix}.txt`, { exact: true })).toBeVisible()
 
-      await page.getByTestId('cloud-todo-more-properties').click()
+      await expect(page.getByTestId('issue-primary-metadata')).toBeVisible()
       await expect(page.getByTestId('cloud-todo-add-collaborator')).toBeVisible()
       await page.getByTestId('cloud-todo-add-collaborator').click()
-      await page.getByTestId('cloud-todo-collaborator-select').selectOption(String(member.id))
+      await page.getByTestId('cloud-todo-collaborator-select').fill(member.user_name)
+      await page.getByTestId(`cloud-todo-collaborator-option-${member.id}`).click()
       await page.getByTestId('cloud-todo-confirm-collaborator').click()
       await expect(
         page.getByTestId('cloud-todo-collaborators').getByRole('button', {
@@ -608,7 +603,7 @@ test.describe('Collaboration cloud capabilities', () => {
         'Cloud E2E persistent comment'
       )
       await expect(page.getByText(`issue-${suffix}.txt`, { exact: true })).toBeVisible()
-      await page.getByTestId('cloud-todo-more-properties').click()
+      await expect(page.getByTestId('issue-primary-metadata')).toBeVisible()
       await expect(
         page.getByTestId('cloud-todo-collaborators').getByRole('button', {
           name: new RegExp(member.user_name),
@@ -626,6 +621,7 @@ test.describe('Collaboration cloud capabilities', () => {
     page,
   }) => {
     test.setTimeout(120_000)
+    await enableLegacyBoardGrouping(page.context())
     const suffix = Date.now()
     let projectId = ''
     let workspaceId = ''
@@ -675,15 +671,17 @@ test.describe('Collaboration cloud capabilities', () => {
       await selectGroupBy(page, project.id, 'status')
       const reorderResponse = page.waitForResponse(response => {
         const pathname = new URL(response.url()).pathname
-        return response.request().method() === 'POST' && pathname.endsWith('/loop-items/reorder')
+        return (
+          response.request().method() === 'PATCH' &&
+          pathname.endsWith(`/loop-items/${statusIssue.id}`)
+        )
       })
       await dragIssueTo(page, statusIssue.id, 'completed')
       const reordered = await reorderResponse
       expect(reordered.ok(), `Board reorder failed: ${await reordered.text()}`).toBe(true)
-      const reorderedItems = (await reordered.json()) as { items: CloudIssue[] }
-      expect(reorderedItems.items.find(item => item.id === statusIssue.id)?.status).toBe(
-        'completed'
-      )
+      const moved = (await reordered.json()) as CloudIssue
+      expect(moved.status).toBe('completed')
+      expect(reordered.request().postDataJSON()).toHaveProperty('position')
       expect((await issue(page, statusIssue.id)).status).toBe('completed')
       await page.getByTestId(`collaboration-issue-${statusIssue.id}`).scrollIntoViewIfNeeded()
       await captureEvidence(page, 'web-06-status-board')
@@ -771,8 +769,8 @@ test.describe('Collaboration cloud capabilities', () => {
 
       await page.getByRole('button', { name: folderName, exact: true }).click()
       await expect(page.getByTestId(`cloud-file-preview-${uploaded.id}`)).toBeVisible()
-      page.once('dialog', dialog => dialog.accept())
       await page.getByTestId(`cloud-file-delete-${uploaded.id}`).click()
+      await page.getByTestId('confirmation-request-confirm').click()
       await expect
         .poll(async () => {
           const response = await webApi<{ items: CloudFile[] }>(
@@ -788,8 +786,8 @@ test.describe('Collaboration cloud capabilities', () => {
         .getByRole('button', { name: /共享文件|Shared files/, exact: true })
         .click()
       const folder = files.find(file => file.path === folderName)!
-      page.once('dialog', dialog => dialog.accept())
       await page.getByTestId(`cloud-file-delete-${folder.id}`).click()
+      await page.getByTestId('confirmation-request-confirm').click()
       await expect(page.getByRole('button', { name: folderName, exact: true })).toHaveCount(0)
     } finally {
       if (projectId) await archiveProject(page, projectId)
@@ -893,9 +891,14 @@ test.describe('Collaboration cloud capabilities', () => {
       await page.goto(collaborationProjectPath(workspace.id, project.id, { view: 'manage' }))
 
       await page.getByTestId('collaboration-project-settings-members').click()
+      await expect(page).toHaveURL(url => url.searchParams.get('section') === 'members', {
+        timeout: 10_000,
+      })
       await page.getByTestId('cloud-project-members-toggle').click()
       await page.getByTestId('cloud-member-search').fill(REGULAR_USER.username)
-      await page.getByTestId('cloud-member-role').selectOption('Developer')
+      await chooseCollaborationOption(page, page.getByTestId('cloud-member-role'), {
+        value: 'Developer',
+      })
       await page.getByTestId(`cloud-member-result-${member.id}`).click()
       await expect(page.getByTestId(`cloud-project-member-${member.id}`)).toBeVisible()
       await expect
@@ -920,6 +923,7 @@ test.describe('Collaboration cloud capabilities', () => {
         })
         .toBe('public')
 
+      await page.getByTestId('cloud-project-manage-tags-toggle').click()
       await page.getByRole('button', { name: /新建标签|New tag/ }).click()
       await page.getByTestId('cloud-project-tag-create-input').fill(tagName)
       await page.getByTestId('cloud-project-tag-create-confirm').click()
@@ -941,11 +945,20 @@ test.describe('Collaboration cloud capabilities', () => {
             `/api/v1/cloud-projects/${encodeURIComponent(project.id)}`
           )
         ).board_config?.statuses.length ?? 0
-      await page.getByTestId('collaboration-tab-board').click()
-      await page.getByTestId('collaboration-board-settings').click()
-      await expect(page.getByTestId('project-board-settings-dialog')).toBeVisible()
+      await selectCollaborationProjectView(page, 'board')
+      await page.getByTestId('board-view-picker').click()
+      await page.getByTestId('board-view-edit').click()
+      await expect(page.getByTestId('board-view-editor')).toBeVisible()
       await page.getByTestId('cloud-board-status-add').click()
       await expect(page.locator('[data-testid^="cloud-board-status-status-"]')).toHaveCount(1)
+      await page.getByTestId('cloud-board-display-menu').click()
+      const priorityDisplay = page.getByTestId('cloud-board-display-priority')
+      const previousPriorityDisplay = await priorityDisplay.getAttribute('aria-checked')
+      await priorityDisplay.click()
+      await page.getByTestId('cloud-board-display-menu').click()
+      await captureEvidence(page, 'web-10-project-manage')
+      await page.getByTestId('board-view-save').click()
+      await expect(page.getByTestId('board-view-editor')).toBeHidden()
       await expect
         .poll(async () => {
           const updated = await webApi<CloudProject>(
@@ -955,11 +968,6 @@ test.describe('Collaboration cloud capabilities', () => {
           return updated.board_config?.statuses.length
         })
         .toBe(statusCountBefore + 1)
-      await page.getByTestId('cloud-board-display-menu').click()
-      const priorityDisplay = page.getByTestId('cloud-board-display-priority')
-      const previousPriorityDisplay = await priorityDisplay.getAttribute('aria-checked')
-      await priorityDisplay.click()
-      await page.getByTestId('cloud-board-display-menu').click()
       await expect
         .poll(async () => {
           const updated = await webApi<CloudProject & { card_display: { show_priority: boolean } }>(
@@ -969,10 +977,6 @@ test.describe('Collaboration cloud capabilities', () => {
           return String(updated.card_display.show_priority)
         })
         .not.toBe(previousPriorityDisplay)
-      await captureEvidence(page, 'web-10-project-manage')
-
-      await page.getByTestId('project-board-settings-close').click()
-      await expect(page.getByTestId('project-board-settings-dialog')).toBeHidden()
       await expect(page).toHaveURL(
         new RegExp(
           `${collaborationProjectPath(workspace.id, project.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`
@@ -1040,8 +1044,7 @@ test.describe('Collaboration cloud capabilities', () => {
       const workspace = await createWorkspaceByApi(page, `Permission Workspace ${suffix}`)
       workspaceId = workspace.id
       await page.goto(`/collaboration/workspaces/${encodeURIComponent(workspace.id)}`)
-      await page.getByTestId('collaboration-workspace-project-create').click()
-      await page.getByTestId('collaboration-workspace-project-create-blank').click()
+      await openBlankProjectCreation(page)
       await page.getByTestId('collaboration-project-name-input').fill(`Permissions ${suffix}`)
       await page.getByTestId('cloud-project-visibility-public').click()
       await page.getByTestId('cloud-project-public-access-viewer').click()
@@ -1100,8 +1103,17 @@ test.describe('Collaboration cloud capabilities', () => {
       await page.goto(collaborationProjectPath(workspace.id, project.id, { view: 'manage' }))
       await page.getByTestId('collaboration-project-settings-project').click()
       await page.getByTestId('cloud-project-manage-visibility-public').click()
-      await page.getByTestId('cloud-project-public-access-role').selectOption('Developer')
-      await page.getByTestId('cloud-project-default-issue-security').selectOption('related')
+      await expect(
+        page.getByTestId('cloud-project-public-access-role').locator('[data-value]')
+      ).toHaveAttribute('data-value', 'Viewer')
+      await expect(
+        page.getByTestId('cloud-project-public-access-role').locator('option[value="Developer"]')
+      ).toHaveCount(0)
+      await chooseCollaborationOption(
+        page,
+        page.getByTestId('cloud-project-default-issue-security'),
+        { value: 'related' }
+      )
       await expect
         .poll(async () => {
           const updated = await webApi<
@@ -1113,7 +1125,7 @@ test.describe('Collaboration cloud capabilities', () => {
           >(page, `/api/v1/cloud-projects/${encodeURIComponent(project.id)}`)
           return [updated.visibility, updated.public_access?.role, updated.default_issue_security]
         })
-        .toEqual(['public', 'Developer', 'related'])
+        .toEqual(['public', 'Viewer', 'related'])
       const ownerIssue = await createIssueByApi(page, project.id, `Owner only ${suffix}`)
 
       const regular = await openRegularUserProject(browser, page, workspace.id, project.id)
@@ -1135,6 +1147,12 @@ test.describe('Collaboration cloud capabilities', () => {
           )
         ).toBe(404)
 
+        await expect(
+          createIssueByApi(regular.page, project.id, `Read-only public user ${suffix}`)
+        ).rejects.toThrow(/: 403 /)
+        const member = await regularUser(page)
+        await addProjectMember(page, project.id, member.id, 'Developer')
+
         const regularIssue = await createIssueByApi(
           regular.page,
           project.id,
@@ -1149,6 +1167,7 @@ test.describe('Collaboration cloud capabilities', () => {
         )
 
         await page.goto(collaborationProjectPath(workspace.id, project.id))
+        await showAllProjectIssues(page)
         await expect(page.getByTestId(`collaboration-issue-${ownerIssue.id}`)).toBeVisible()
         await expect(page.getByTestId(`collaboration-issue-${regularIssue.id}`)).toBeVisible()
       } finally {

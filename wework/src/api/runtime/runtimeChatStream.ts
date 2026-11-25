@@ -1,7 +1,9 @@
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { ChatCancelAck, ChatCancelPayload, ChatGuideAck, ChatGuidePayload } from '@/types/api'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
 import { observeRuntimePluginInvocation } from '@/features/plugins/pluginInvocationTelemetry'
+import { measureRuntimeStreamEvent } from '@/stream/runtimeStreamDiagnostics'
 import {
   createResponseApiStreamState,
   emitResponseApiEvent,
@@ -18,7 +20,9 @@ let activeRuntimeChatStreamSubscriptions = 0
 const RUNTIME_CHAT_STREAM_DEBUG_STORAGE_KEY = 'wework:debug-runtime-chat-stream'
 const STREAM_EVENT_BATCH_INTERVAL_MS = 16
 export const E2E_DROPPED_RUNTIME_EVENTS_KEY = '__WEWORK_E2E_DROPPED_RUNTIME_EVENTS__'
+export const E2E_DROPPED_RUNTIME_EVENT_COUNTS_KEY = '__WEWORK_E2E_DROPPED_RUNTIME_EVENT_COUNTS__'
 export const E2E_RUNTIME_EVENT_DISPATCHERS_KEY = '__WEWORK_E2E_RUNTIME_EVENT_DISPATCHERS__'
+export const E2E_RUNTIME_EVENT_LISTENERS_KEY = '__WEWORK_E2E_RUNTIME_EVENT_LISTENERS__'
 
 export function isRuntimeChatStreamDebugEnabled(): boolean {
   return (
@@ -52,6 +56,21 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
 
   function processNativeEvent(event: LocalExecutorEvent): void {
     if (shouldDropRuntimeEventForE2E(event.event)) return
+    if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+      const root = globalThis as typeof globalThis & {
+        [E2E_RUNTIME_EVENT_LISTENERS_KEY]?: Set<(event: LocalExecutorEvent) => void>
+      }
+      for (const listener of [...(root[E2E_RUNTIME_EVENT_LISTENERS_KEY] ?? [])]) {
+        try {
+          listener(event)
+        } catch (error) {
+          console.error('[Wework] E2E runtime event listener failed', {
+            event: event.event,
+            error,
+          })
+        }
+      }
+    }
     try {
       observeRuntimePluginInvocation(event)
     } catch {
@@ -64,7 +83,8 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       })
     }
     const subscriptionEntries = Array.from(subscriptions)
-    logRuntimeChatStreamNativeEvent(event, subscriptionEntries)
+    const debugEnabled = isRuntimeChatStreamDebugEnabled()
+    if (debugEnabled) logRuntimeChatStreamNativeEvent(event, subscriptionEntries)
     if (shouldLogRuntimeChatStreamEvent(event.event)) {
       const matchedSubscriptionCount = subscriptionEntries.filter(([, subscription]) =>
         isLocalExecutorEventInScope(event, subscription.handlers.scope)
@@ -73,7 +93,42 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
     }
     for (const [subscriptionId, subscription] of subscriptionEntries) {
       if (event.event === 'wework.notification.created') {
-        subscription.handlers.onWeworkNotification?.()
+        const { id, stored, standInStartFailure } = event.payload
+        const { userId, itemTitle, code, url } = asRecord(standInStartFailure)
+        subscription.handlers.onWeworkNotification?.(
+          typeof id === 'string'
+            ? {
+                id,
+                stored: stored !== false,
+                standInStartFailure:
+                  typeof userId === 'number' &&
+                  typeof itemTitle === 'string' &&
+                  typeof code === 'string' &&
+                  typeof url === 'string'
+                    ? { userId, itemTitle, code, url }
+                    : undefined,
+              }
+            : undefined
+        )
+        continue
+      }
+      if (event.event === 'wework.issue.assignments.changed') {
+        if (typeof event.payload.userId === 'number') {
+          subscription.handlers.onIssueAssignmentsChanged?.(event.payload.userId)
+        }
+        continue
+      }
+      if (event.event === 'wework.issue.shared') {
+        const { id, userId, title, body, url } = event.payload
+        if (
+          typeof id === 'string' &&
+          typeof userId === 'number' &&
+          typeof title === 'string' &&
+          typeof body === 'string' &&
+          typeof url === 'string'
+        ) {
+          subscription.handlers.onIssueShared?.({ id, userId, title, body, url })
+        }
         continue
       }
       if (event.event === 'project.task.assigned') {
@@ -83,6 +138,14 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       }
       if (event.event === 'executor.event_lagged') {
         const payload = runtimeEventLaggedPayload(event.payload)
+        if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+          console.debug('[Wework] Runtime lag recovery dispatch', {
+            sequence: event.sequence,
+            subscriptionId,
+            validPayload: payload !== null,
+            hasRecoveryHandler: Boolean(subscription.handlers.onRuntimeEventLagged),
+          })
+        }
         if (payload) subscription.handlers.onRuntimeEventLagged?.(payload)
         continue
       }
@@ -100,13 +163,29 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       if (event.event === 'response.output_text.delta') {
         subscription.textDeltaCount += 1
       }
-      logRuntimeChatStreamEvent(
-        subscriptionId,
-        event,
-        subscription.eventCount,
-        subscription.textDeltaCount
-      )
-      emitResponseApiEvent(subscription.handlers, event.event, event.payload, subscription.state)
+      if (debugEnabled)
+        logRuntimeChatStreamEvent(
+          subscriptionId,
+          event,
+          subscription.eventCount,
+          subscription.textDeltaCount
+        )
+      try {
+        measureRuntimeStreamEvent(event.event, () => {
+          emitResponseApiEvent(
+            subscription.handlers,
+            event.event,
+            event.payload,
+            subscription.state
+          )
+        })
+      } catch (error) {
+        console.error('[Wework] Runtime chat stream handler failed', {
+          event: event.event,
+          subscriptionId,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+      }
     }
   }
 
@@ -130,6 +209,10 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
   }
 
   function handleNativeEvent(event: LocalExecutorEvent): void {
+    measureRuntimeStreamEvent(event.event, () => queueNativeEvent(event), 'native')
+  }
+
+  function queueNativeEvent(event: LocalExecutorEvent): void {
     if (!isBatchableRuntimeStreamEvent(event)) {
       flushPendingStreamEvent()
       processNativeEvent(event)
@@ -168,10 +251,13 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       })
       .catch(error => {
         nativeSubscribePromise = null
-        console.error('[Wework] Runtime chat stream native listener failed', {
-          error: error instanceof Error ? error.message : String(error),
-          activeSubscriptions: activeRuntimeChatStreamSubscriptions,
-        })
+        console.error(
+          '[Wework] Runtime chat stream native listener failed',
+          JSON.stringify({
+            error: error instanceof Error ? error.message : String(error),
+            activeSubscriptions: activeRuntimeChatStreamSubscriptions,
+          })
+        )
         logRuntimeChatStreamNativeSubscription('native-listener-failed', {
           error: error instanceof Error ? error.message : String(error),
         })
@@ -246,11 +332,14 @@ function shouldDropRuntimeEventForE2E(eventName: string): boolean {
   if (import.meta.env.VITE_WEWORK_E2E !== 'true') return false
   const root = globalThis as typeof globalThis & {
     [E2E_DROPPED_RUNTIME_EVENTS_KEY]?: string[]
+    [E2E_DROPPED_RUNTIME_EVENT_COUNTS_KEY]?: Record<string, number>
   }
   const droppedEvents = root[E2E_DROPPED_RUNTIME_EVENTS_KEY]
   const index = droppedEvents?.indexOf(eventName) ?? -1
   if (!droppedEvents || index < 0) return false
   droppedEvents.splice(index, 1)
+  const counts = (root[E2E_DROPPED_RUNTIME_EVENT_COUNTS_KEY] ??= {})
+  counts[eventName] = (counts[eventName] ?? 0) + 1
   return true
 }
 
@@ -260,14 +349,19 @@ function logRuntimeChatTerminalEvent(
   subscriptionCount: number
 ): void {
   const payload = asRecord(event.payload)
-  console.info('[Wework] Runtime chat stream terminal event received', {
+  const details = {
     event: event.event,
     taskId: stringField(payload, 'taskId') ?? null,
     subtaskId: stringField(payload, 'subtaskId') ?? null,
     deviceId: stringField(payload, 'deviceId') ?? null,
     subscriptionCount,
     matchedSubscriptionCount,
-  })
+  }
+  if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+    logRuntimeTaskCreateStage('runtime-terminal-received', details)
+  } else {
+    console.info('[Wework] Runtime chat stream terminal event received', details)
+  }
 }
 
 function isBatchableRuntimeStreamEvent(event: LocalExecutorEvent): boolean {
@@ -436,6 +530,7 @@ function mergeRuntimeBlockContentSnapshots(
   if ((currentData.blockId ?? currentData.block_id) !== (nextData.blockId ?? nextData.block_id)) {
     return null
   }
+  if (asRecord(currentData.updates).status !== asRecord(nextData.updates).status) return null
   return next
 }
 
@@ -464,6 +559,7 @@ function hasLocalExecutorResponseHandlers(handlers: ChatStreamHandlers): boolean
     handlers.onChatChunk ||
     handlers.onChatDone ||
     handlers.onChatError ||
+    handlers.onChatRecovered ||
     handlers.onBlockCreated ||
     handlers.onBlockUpdated ||
     handlers.onSubagentActivity ||
@@ -472,11 +568,14 @@ function hasLocalExecutorResponseHandlers(handlers: ChatStreamHandlers): boolean
     handlers.onRuntimeGoalUpdated ||
     handlers.onRuntimeGoalCleared ||
     handlers.onRuntimeSupervisorUpdated ||
+    handlers.onRuntimeTurnUpdated ||
     handlers.onRuntimePlanUpdated ||
     handlers.onGuidanceApplied ||
     handlers.onRuntimeEventLagged ||
     handlers.onRuntimeTransportReplaced ||
     handlers.onProjectTaskAssigned ||
+    handlers.onIssueShared ||
+    handlers.onIssueAssignmentsChanged ||
     handlers.onWeworkNotification
   )
 }
@@ -505,6 +604,15 @@ function projectTaskAssignedPayload(
     itemId,
     itemTitle,
     assignerName,
+    ...(payload.projectStore === 'local' || payload.projectStore === 'backend'
+      ? { projectStore: payload.projectStore }
+      : {}),
+    ...(stringField(payload, 'assignmentId')
+      ? { assignmentId: stringField(payload, 'assignmentId')! }
+      : {}),
+    ...(stringField(payload, 'recipientUserId')
+      ? { recipientUserId: stringField(payload, 'recipientUserId')! }
+      : {}),
   }
 }
 
@@ -530,6 +638,10 @@ function logRuntimeChatStreamSubscription(
   subscriptionId: number,
   details: Record<string, unknown>
 ): void {
+  if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+    logRuntimeTaskCreateStage('runtime-stream-subscription', { action, subscriptionId, ...details })
+    return
+  }
   if (!isRuntimeChatStreamDebugEnabled()) return
   console.debug('[Wework] Runtime chat stream subscription', {
     action,
@@ -542,6 +654,10 @@ function logRuntimeChatStreamNativeSubscription(
   action: string,
   details: Record<string, unknown> = {}
 ): void {
+  if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+    logRuntimeTaskCreateStage('runtime-stream-native-subscription', { action, ...details })
+    return
+  }
   if (!isRuntimeChatStreamDebugEnabled()) return
   console.debug('[Wework] Runtime chat stream native subscription', {
     action,
@@ -556,7 +672,6 @@ function logRuntimeChatStreamEvent(
   eventCount: number,
   textDeltaCount: number
 ): void {
-  if (!isRuntimeChatStreamDebugEnabled()) return
   const payload = asRecord(event.payload)
   const data = asRecord(payload.data)
   const updates = asRecord(data.updates)
@@ -591,7 +706,6 @@ function logRuntimeChatStreamNativeEvent(
     ]
   >
 ): void {
-  if (!isRuntimeChatStreamDebugEnabled()) return
   const payload = asRecord(event.payload)
   const data = asRecord(payload.data)
   const updates = asRecord(data.updates)
@@ -603,6 +717,9 @@ function logRuntimeChatStreamNativeEvent(
     subtaskId: stringField(payload, 'subtaskId'),
     deviceId: stringField(payload, 'deviceId'),
     blockId: stringField(data, 'blockId') ?? stringField(data, 'block_id'),
+    blockType: stringField(asRecord(data.block), 'type'),
+    replacesItemId: stringField(data, 'replacesItemId'),
+    itemId: stringField(data, 'itemId'),
     contentDeltaLength: contentDelta?.length,
     contentDeltaFingerprint: contentDelta ? textFingerprint(contentDelta) : undefined,
     matchingSubscriptionIds: subscriptions

@@ -1,29 +1,35 @@
-import { CornerDownLeft, Loader2, RotateCcw, Search, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createLocalAppServices } from '@/api/local/localServices'
 import { useTranslation } from '@/hooks/useTranslation'
-import { SettingsPage, SettingsPageHeader } from './settings-ui'
 import {
+  COLLAPSE_READ_CONVERSATIONS_COMMAND,
+  DECREASE_FONT_SIZE_COMMAND,
   getDefaultKeybindings,
   GO_BACK_COMMAND,
   GO_FORWARD_COMMAND,
   INCREASE_FONT_SIZE_COMMAND,
-  DECREASE_FONT_SIZE_COMMAND,
-  RESET_FONT_SIZE_COMMAND,
+  keybindingFromKeyboardEvent,
   KEYBINDINGS_CHANGED_EVENT,
+  mergeKeybindings,
+  normalizeKeybinding,
   OPEN_SEARCH_COMMAND,
   OPEN_SETTINGS_COMMAND,
   OPEN_TERMINAL_COMMAND,
-  TOGGLE_SIDEBAR_COMMAND,
-  TOGGLE_SIDE_PANEL_COMMAND,
+  RESET_FONT_SIZE_COMMAND,
+  shortcutsAvailable,
   TOGGLE_MODEL_SELECTOR_COMMAND,
   TOGGLE_PRIORITY_FILTER_COMMAND,
-  keybindingFromKeyboardEvent,
-  mergeKeybindings,
-  normalizeKeybinding,
-  shortcutsAvailable,
-  type KeybindingOverride,
+  TOGGLE_SIDE_PANEL_COMMAND,
+  TOGGLE_SIDEBAR_COMMAND,
 } from '@/lib/keybindings'
+import { isImeComposingEvent } from '@wegent/chat-core/ime'
+import { DeleteIconButton } from '@wegent/collaboration/controls/DeleteIconButton'
+import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
+import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { CornerDownLeft, Loader2, RotateCcw, Search } from 'lucide-react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
+import { createKeyboardShortcutsResource } from './keyboardShortcutsResource'
+import { SettingsPage, SettingsPageHeader } from './settings-ui'
 
 const COMMAND_LABELS: Record<string, { label: string; description: string }> = {
   [OPEN_TERMINAL_COMMAND]: {
@@ -62,6 +68,10 @@ const COMMAND_LABELS: Record<string, { label: string; description: string }> = {
     label: 'keyboard_shortcuts_toggle_priority_filter',
     description: 'keyboard_shortcuts_toggle_priority_filter_description',
   },
+  [COLLAPSE_READ_CONVERSATIONS_COMMAND]: {
+    label: 'collapse_read_conversations',
+    description: 'keyboard_shortcuts_collapse_read_conversations_description',
+  },
   [INCREASE_FONT_SIZE_COMMAND]: {
     label: 'keyboard_shortcuts_increase_font_size',
     description: 'keyboard_shortcuts_increase_font_size_description',
@@ -85,6 +95,7 @@ function commandFallback(command: string): string {
   if (command === TOGGLE_SIDE_PANEL_COMMAND) return '切换侧边面板'
   if (command === TOGGLE_MODEL_SELECTOR_COMMAND) return '选择模型'
   if (command === TOGGLE_PRIORITY_FILTER_COMMAND) return '切换优先级筛选'
+  if (command === COLLAPSE_READ_CONVERSATIONS_COMMAND) return '收起已读会话'
   if (command === INCREASE_FONT_SIZE_COMMAND) return '增大字号'
   if (command === DECREASE_FONT_SIZE_COMMAND) return '减小字号'
   if (command === RESET_FONT_SIZE_COMMAND) return '重置字号'
@@ -100,6 +111,7 @@ function commandDescriptionFallback(command: string): string {
   if (command === TOGGLE_SIDE_PANEL_COMMAND) return '显示或隐藏侧边面板'
   if (command === TOGGLE_MODEL_SELECTOR_COMMAND) return '打开或关闭当前输入区的模型选择器'
   if (command === TOGGLE_PRIORITY_FILTER_COMMAND) return '显示或隐藏需要关注的任务'
+  if (command === COLLAPSE_READ_CONVERSATIONS_COMMAND) return '在原有分组中收起其他已读且空闲的会话'
   if (command === INCREASE_FONT_SIZE_COMMAND) return '同时增大 UI 和代码字号'
   if (command === DECREASE_FONT_SIZE_COMMAND) return '同时减小 UI 和代码字号'
   if (command === RESET_FONT_SIZE_COMMAND) return '将 UI 和代码字号恢复为默认值'
@@ -132,12 +144,24 @@ function KeybindingPart({ value }: { value: string }) {
 
 export function KeyboardShortcutsSettingsPage() {
   const { t } = useTranslation('common')
-  const [overrides, setOverrides] = useState<KeybindingOverride[]>([])
-  const [loading, setLoading] = useState(true)
-  const [savingCommand, setSavingCommand] = useState<string | null>(null)
+  const [resource] = useState(() => {
+    const available = shortcutsAvailable()
+    return createKeyboardShortcutsResource(
+      () => createLocalAppServices().runtimeWorkApi,
+      available,
+      () => window.dispatchEvent(new CustomEvent(KEYBINDINGS_CHANGED_EVENT))
+    )
+  })
+  const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot, resource.getSnapshot)
+  const { overrides, loading } = state
   const [recordingCommand, setRecordingCommand] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const error =
+    state.error === 'save'
+      ? t('workbench.keyboard_shortcuts_save_failed', '快捷键保存失败')
+      : state.error === 'load'
+        ? t('workbench.keyboard_shortcuts_load_failed', '快捷键加载失败')
+        : null
 
   const defaultBindings = useMemo(() => getDefaultKeybindings(), [])
   const bindings = useMemo(() => mergeKeybindings(overrides), [overrides])
@@ -159,82 +183,27 @@ export function KeyboardShortcutsSettingsPage() {
     })
   }, [query, t, defaultBindings])
 
-  const saveOverride = useCallback(
-    async (command: string, key: string | null) => {
-      const nextOverrides = [
-        ...overrides.filter(item => item.command !== command),
-        { command, key },
-      ].filter(
-        item =>
-          normalizeKeybinding(item.key ?? '') !==
-          normalizeKeybinding(
-            defaultBindings.find(base => base.command === item.command)?.defaultKey ?? ''
-          )
-      )
-
-      setSavingCommand(command)
-      setError(null)
-      try {
-        const response = await createLocalAppServices().runtimeWorkApi?.updateKeybindings({
-          keybindings: nextOverrides,
-        })
-        setOverrides(response?.keybindings ?? nextOverrides)
-        setRecordingCommand(null)
-        window.dispatchEvent(new CustomEvent(KEYBINDINGS_CHANGED_EVENT))
-      } catch (saveError) {
-        console.error('[Wework] Failed to save keybindings:', saveError)
-        setError(t('workbench.keyboard_shortcuts_save_failed', '快捷键保存失败'))
-      } finally {
-        setSavingCommand(null)
-      }
-    },
-    [defaultBindings, overrides, t]
-  )
-
-  useEffect(() => {
-    let active = true
-    const load = async () => {
-      if (!shortcutsAvailable()) {
-        setLoading(false)
-        return
-      }
-      try {
-        setError(null)
-        const response = await createLocalAppServices().runtimeWorkApi?.getKeybindings()
-        if (active) setOverrides(response?.keybindings ?? [])
-      } catch (loadError) {
-        console.error('[Wework] Failed to load keybindings:', loadError)
-        if (active) setError(t('workbench.keyboard_shortcuts_load_failed', '快捷键加载失败'))
-      } finally {
-        if (active) setLoading(false)
-      }
-    }
-
-    void load()
-    return () => {
-      active = false
-    }
-  }, [t])
-
-  useEffect(() => {
-    if (!recordingCommand) return undefined
-
-    const handleKeyDown = (event: KeyboardEvent) => {
+  const saveOverride = async (command: string, key: string | null) => {
+    if (await resource.save(command, key))
+      setRecordingCommand(current => (current === command ? null : current))
+  }
+  useWindowEvent(
+    'keydown',
+    event => {
+      if (!recordingCommand || isImeComposingEvent(event)) return
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Escape') {
         setRecordingCommand(null)
         return
       }
-
+      if (resource.getSnapshot().saving.has(recordingCommand)) return
       const key = normalizeKeybinding(keybindingFromKeyboardEvent(event))
       if (!key || !key.includes('+')) return
       void saveOverride(recordingCommand, key)
-    }
-
-    window.addEventListener('keydown', handleKeyDown, true)
-    return () => window.removeEventListener('keydown', handleKeyDown, true)
-  }, [recordingCommand, saveOverride])
+    },
+    { capture: true, enabled: recordingCommand !== null }
+  )
 
   return (
     <SettingsPage data-testid="keyboard-shortcuts-settings-page">
@@ -244,12 +213,13 @@ export function KeyboardShortcutsSettingsPage() {
       />
       <div className="relative mb-6 max-w-md">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
-        <input
+        <ControlInput
+          density="compact"
           data-testid="keyboard-shortcuts-search-input"
           value={query}
           onChange={event => setQuery(event.target.value)}
           placeholder={t('workbench.keyboard_shortcuts_search', '搜索快捷键')}
-          className="h-8 w-full rounded-md border border-border bg-background pl-9 pr-3 text-sm leading-[18px] outline-none focus:border-primary"
+          className="w-full pl-9 pr-3 leading-[18px]"
         />
       </div>
       <div>
@@ -260,7 +230,10 @@ export function KeyboardShortcutsSettingsPage() {
           </div>
         ) : null}
         {error ? (
-          <div data-testid="keyboard-shortcuts-error" className="mb-4 text-sm text-red-500">
+          <div
+            data-testid="keyboard-shortcuts-error"
+            className="mb-4 text-sm text-destructive wework:text-red-500"
+          >
             {error}
           </div>
         ) : null}
@@ -268,7 +241,7 @@ export function KeyboardShortcutsSettingsPage() {
           {filteredCommands.map(item => {
             const labels = COMMAND_LABELS[item.command]
             const currentKey = bindings[item.command]
-            const saving = savingCommand === item.command
+            const saving = state.saving.has(item.command)
             const recording = recordingCommand === item.command
             return (
               <div
@@ -285,7 +258,8 @@ export function KeyboardShortcutsSettingsPage() {
                   </div>
                 </div>
                 <div className="flex flex-col items-start gap-2">
-                  <button
+                  <ControlButton
+                    variant="unstyled"
                     type="button"
                     data-testid={`keyboard-shortcut-record-${item.command}`}
                     onClick={() => setRecordingCommand(item.command)}
@@ -303,13 +277,14 @@ export function KeyboardShortcutsSettingsPage() {
                         {t('workbench.keyboard_shortcuts_unassigned', '未设置')}
                       </span>
                     )}
-                  </button>
+                  </ControlButton>
                   {item.secondaryKeys?.map(key => (
                     <KeybindingPill key={key} value={key} />
                   ))}
                 </div>
                 <div className="flex items-center justify-end gap-1">
-                  <button
+                  <ControlButton
+                    variant="unstyled"
                     type="button"
                     data-testid={`keyboard-shortcut-reset-${item.command}`}
                     onClick={() => void saveOverride(item.command, item.defaultKey)}
@@ -323,18 +298,15 @@ export function KeyboardShortcutsSettingsPage() {
                     ) : (
                       <RotateCcw className="h-4 w-4" />
                     )}
-                  </button>
-                  <button
+                  </ControlButton>
+                  <DeleteIconButton
                     type="button"
                     data-testid={`keyboard-shortcut-clear-${item.command}`}
                     onClick={() => void saveOverride(item.command, null)}
                     disabled={saving}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
                     title={t('workbench.keyboard_shortcuts_clear', '清除')}
                     aria-label={t('workbench.keyboard_shortcuts_clear', '清除')}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  />
                 </div>
               </div>
             )

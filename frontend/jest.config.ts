@@ -6,6 +6,11 @@ import type { Config } from 'jest'
 import nextJest from 'next/jest'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createRequire } from 'node:module'
+
+const collaborationRequire = createRequire(
+  resolve(__dirname, '../packages/collaboration/package.json')
+)
 
 const extensionsPath = existsSync(resolve(__dirname, 'wecode/extensions'))
   ? '<rootDir>/wecode/extensions/$1'
@@ -17,6 +22,8 @@ const createJestConfig = nextJest({
 
 const config: Config = {
   testEnvironment: 'jsdom',
+  // Recycle idle workers before accumulated JSDOM heaps cause host swapping.
+  workerIdleMemoryLimit: '512MB',
   setupFilesAfterEnv: ['<rootDir>/jest.setup.js'],
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
@@ -27,7 +34,12 @@ const config: Config = {
     '^@wegent/collaboration/tailwind-preset$':
       '<rootDir>/../packages/collaboration/tailwind-preset.js',
     '^@wegent/collaboration/(.*)$': '<rootDir>/../packages/collaboration/src/$1',
+    // Use the real CommonJS entry; JSDOM otherwise selects YAML's browser ESM export.
+    '^yaml$': collaborationRequire.resolve('yaml'),
     '^streamdown$': '<rootDir>/src/__mocks__/streamdown.tsx',
+    // The math plugin exposes an import-only entry; transform it with the Markdown packages below.
+    '^@streamdown/math$':
+      '<rootDir>/../packages/collaboration/node_modules/@streamdown/math/dist/index.js',
     '^@file-viewer/react$': '<rootDir>/src/__mocks__/file-viewer.tsx',
     '^@file-viewer/preset-engineering$': '<rootDir>/src/__mocks__/file-viewer-preset.ts',
     // Mock ESM-only markdown-related packages
@@ -60,15 +72,18 @@ const config: Config = {
   ],
   // Coverage thresholds are enforced incrementally via CI tools (e.g., Codecov)
   // rather than globally to support gradual improvement of legacy code
-  testMatch: ['<rootDir>/src/__tests__/**/*.test.{js,jsx,ts,tsx}'],
+  testMatch: [
+    '<rootDir>/src/__tests__/**/*.test.{js,jsx,ts,tsx}',
+    '<rootDir>/src/features/collaboration/shared-api/**/*.test.{ts,tsx}',
+  ],
   modulePathIgnorePatterns: ['<rootDir>/.next/'],
 }
 
 // Next adds node_modules exclusions before custom patterns. Replace those
-// exclusions after resolution so the real shared Markdown parser runs in Jest,
+// exclusions after resolution so shared Markdown and UI SDK run in Jest,
 // including packages installed through pnpm's virtual store.
-const markdownPackages =
-  '(?:@chenglou[/+]pretext|unified|remark-[^/]+|rehype-[^/]+|mdast-util-[^/]+|micromark[^/]*|unist-util-[^/]+|vfile(?:-message)?|bail|devlop|extend|is-plain-obj|trough|zwitch|decode-named-character-reference|character-entities[^/]*|ccount|escape-string-regexp|longest-streak|markdown-table|property-information|comma-separated-tokens|space-separated-tokens|hast-util-[^/]+|html-void-elements|stringify-entities|trim-lines|web-namespaces)'
+const esmPackages =
+  '(?:@ui-sdk[/+](?:core|react)|@chenglou[/+]pretext|@pierre[/+]highlights|@streamdown[/+]math|unified|react-markdown|remark-[^/]+|rehype-[^/]+|mdast-util-[^/]+|micromark[^/]*|unist-util-[^/]+|estree-util-[^/]+|vfile(?:-message|-location)?|bail|devlop|extend|is-plain-obj|trough|zwitch|decode-named-character-reference|character-entities[^/]*|ccount|escape-string-regexp|longest-streak|markdown-table|property-information|comma-separated-tokens|space-separated-tokens|hastscript|hast-util-[^/]+|html-void-elements|html-url-attributes|stringify-entities|trim-lines|web-namespaces)'
 
 const resolveJestConfig = async () => {
   const resolved = await createJestConfig(config)()
@@ -78,7 +93,7 @@ const resolveJestConfig = async () => {
       pattern.startsWith('/node_modules/')
         ? pattern.replace(
             '/node_modules/',
-            `/node_modules/(?!${markdownPackages}/)(?!\\.pnpm/${markdownPackages}@)`
+            `/node_modules/(?!${esmPackages}/)(?!\\.pnpm/${esmPackages}@)`
           )
         : pattern
     ),

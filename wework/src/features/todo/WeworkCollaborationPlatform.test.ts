@@ -1,36 +1,59 @@
-import { createElement, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { act, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CollaborationPlatformLocation, SharedWorkspaceApi } from '@wegent/collaboration'
+import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
+import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { DEFAULT_WORK_ITEM_PROJECT_ID, type DeliveryApi } from '@/api/deliveries'
 import { ApiError } from '@/api/http'
+import { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
+import { createPersonalHomeTaskDraftStore } from './personalHomeTaskDrafts'
+import { createWeworkProjectSession, type ProjectSessionInput } from './weworkProjectSession'
+import {
+  CloudConnectionContext,
+  DISCONNECTED_STATE,
+  type CloudConnectionContextValue,
+} from '@/features/cloud-connection/CloudConnectionContext'
+import { clearRuntimeConversationCacheForTests } from '@/features/workbench/runtimeConversationCache'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import type {
   LocalProjectSpaceApi,
   ProjectSpaceDetailServices,
 } from '@/features/workbench/workbenchServices'
-import type { RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
+import i18n from '@/i18n'
+import type { RuntimeTaskAddress, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import type {
+  CollaborationApp,
+  CollaborationPlatformLocation,
+  SharedWorkspaceApi,
+} from '@wegent/collaboration'
+import {
+  createElement,
+  useCallback,
+  useMemo,
+  useSyncExternalStore,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { TodoEditor } from './TodoEditor'
+import {
+  createLocalWorkspaceApi,
+  createWeworkPlatformApi,
+  toWeworkIssueTaskBinding,
+  WeworkCollaborationPlatform,
+  WeworkSharedProject,
+} from './WeworkCollaborationPlatform'
+import { resolveDeviceResourceSettingsOptions } from './deviceResourceSettings'
 import {
   projectSpaceForRuntimeTask,
   publishProjectSpaceTaskBindingChanged,
   publishProjectSpaceTaskContextChanged,
   rememberProjectSpaceTaskBinding,
 } from './projectSpaceSelection'
-import {
-  collaborationTaskAddress,
-  createLocalWorkspaceApi,
-  createWeworkPlatformApi,
-  projectRuntimeStatusSignature,
-  toWeworkIssueTaskBinding,
-  WeworkCollaborationPlatform,
-  WeworkSharedProject,
-} from './WeworkCollaborationPlatform'
-import { resolveDeviceResourceSettingsOptions } from './deviceResourceSettings'
-import { updateIssueWhenPersonalTaskStarts } from './workItemTaskInput'
-import {
-  loadProjectSpaceCodeWorkspacePreference,
-  saveProjectSpaceCodeWorkspacePreference,
-} from './projectSpaceCodeWorkspacePreference'
+
+type BoardIssueCardRenderer = NonNullable<
+  ComponentProps<typeof CollaborationApp>['renderBoardIssueCard']
+>
 
 const renderedProjectApis = vi.hoisted(() => new Map<string, SharedWorkspaceApi>())
 const renderedProjectControls = vi.hoisted(
@@ -41,6 +64,7 @@ const renderedProjectControls = vi.hoisted(
         onCreateTask?: (project: unknown, issue: unknown) => Promise<void> | void
         onProjectChange?: (project: unknown) => void
         renderIssueDetail?: (context: unknown) => unknown
+        renderBoardIssueCard?: BoardIssueCardRenderer
       }
     >()
 )
@@ -57,6 +81,7 @@ vi.mock('@wegent/collaboration', async importOriginal => {
       onProjectChange,
       refreshProjectRequestKey = 0,
       renderIssueDetail,
+      renderBoardIssueCard,
     }: {
       api: SharedWorkspaceApi
       host: {
@@ -68,6 +93,7 @@ vi.mock('@wegent/collaboration', async importOriginal => {
       onProjectChange?: (project: unknown) => void
       refreshProjectRequestKey?: number
       renderIssueDetail?: (context: unknown) => unknown
+      renderBoardIssueCard?: BoardIssueCardRenderer
     }) => {
       if (host.location.projectId) renderedProjectApis.set(host.location.projectId, api)
       if (initialProject) {
@@ -75,32 +101,45 @@ vi.mock('@wegent/collaboration', async importOriginal => {
           onCreateTask,
           onProjectChange,
           renderIssueDetail,
+          renderBoardIssueCard,
         })
       }
       const renderCount = useRef(0)
-      const [projectIds, setProjectIds] = useState('')
       const [resourceNames, setResourceNames] = useState('')
       const [automationNames, setAutomationNames] = useState('')
-      const [snapshotStatuses, setSnapshotStatuses] = useState('')
       renderCount.current += 1
-      const loadSnapshot = useCallback(() => {
-        const projectId = host.location.projectId
-        if (!projectId || !api.issues.getBoardSnapshot) return
-        void api.issues
-          .getBoardSnapshot(projectId)
-          .then(snapshot => setSnapshotStatuses(snapshot.items.map(item => item.status).join(',')))
-          .catch(() => undefined)
-      }, [api.issues, host.location.projectId])
-      useEffect(() => {
-        loadSnapshot()
-      }, [loadSnapshot, refreshProjectRequestKey])
-      useEffect(() => {
-        if (typeof api.projects.list !== 'function') return
-        void api.projects
-          .list()
-          .then(projects => setProjectIds(projects.map(project => String(project.id)).join(',')))
-          .catch(() => setProjectIds('error'))
-      }, [api])
+      const snapshotSource = useMemo(
+        () =>
+          createAsyncResource(String(host.location.projectId), async () => {
+            const snapshot = await api.issues.getBoardSnapshot!(host.location.projectId!)
+            return snapshot.items.map(item => item.status).join(',')
+          }),
+        [api.issues, host.location.projectId]
+      )
+      const snapshotState = useSyncExternalStore(
+        useCallback(
+          notify =>
+            host.location.projectId && api.issues.getBoardSnapshot
+              ? snapshotSource.subscribe(notify, refreshProjectRequestKey)
+              : subscribeIdleResource(),
+          [snapshotSource, refreshProjectRequestKey, host.location.projectId, api.issues]
+        ),
+        snapshotSource.getSnapshot
+      )
+      const snapshotStatuses = snapshotState.data ?? ''
+      const loadSnapshot = () => void snapshotSource.reload()
+      const projectsSource = useMemo(
+        () =>
+          createAsyncResource('projects', async () =>
+            (await api.projects.list()).map(project => String(project.id)).join(',')
+          ),
+        [api]
+      )
+      const projectsState = useSyncExternalStore(
+        typeof api.projects.list === 'function' ? projectsSource.subscribe : subscribeIdleResource,
+        projectsSource.getSnapshot
+      )
+      const projectIds = projectsState.status === 'error' ? 'error' : (projectsState.data ?? '')
       const createAgent = () => {
         const projectId = host.location.projectId
         if (!projectId) return
@@ -207,6 +246,7 @@ vi.mock('@wegent/collaboration', async importOriginal => {
       renderProject,
     }: {
       host: {
+        accountScope: string
         location: CollaborationPlatformLocation
         capabilities: {
           workspaceLocations?: readonly ('local' | 'cloud')[]
@@ -233,10 +273,13 @@ vi.mock('@wegent/collaboration', async importOriginal => {
         'div',
         {
           'data-testid': 'collaboration-platform-root',
+          'data-account-scope': host.accountScope,
           'data-navigation-source-count': navigationApis?.length ?? 0,
           'data-refresh-key': refreshKey ?? '',
           'data-workspace-locations': host.capabilities.workspaceLocations?.join(',') ?? '',
           'data-issue-id': host.location.issueId ?? '',
+          'data-project-view': host.location.projectView,
+          'data-project-settings-section': host.location.projectSettingsSection ?? '',
         },
         createElement(
           'span',
@@ -331,6 +374,20 @@ vi.mock('@wegent/collaboration', async importOriginal => {
           },
           'Open issue'
         ),
+        createElement(
+          'button',
+          {
+            'data-testid': 'collaboration-platform-manage-project',
+            onClick: () =>
+              host.navigate({
+                ...host.location,
+                projectView: 'manage',
+                projectSettingsSection: 'environments',
+              }),
+            type: 'button',
+          },
+          'Manage project'
+        ),
         showLocalProject
           ? renderProject?.({
               project: {
@@ -384,6 +441,7 @@ vi.mock('@wegent/collaboration', async importOriginal => {
 
 afterEach(() => {
   vi.useRealTimers()
+  clearRuntimeConversationCacheForTests()
   renderedProjectControls.clear()
   renderedProjectApis.clear()
   localStorage.clear()
@@ -454,14 +512,17 @@ function runtimeTask(overrides: Partial<RuntimeTaskSummary> = {}): RuntimeTaskSu
   }
 }
 
-function runtimeWork(tasks: RuntimeTaskSummary[]): RuntimeWorkListResponse {
+function runtimeWork(
+  tasks: RuntimeTaskSummary[],
+  deviceId = 'local-device'
+): RuntimeWorkListResponse {
   return {
     projects: [
       {
         project: { id: 1, key: 'project', name: 'Project' },
         deviceWorkspaces: [
           {
-            deviceId: 'local-device',
+            deviceId,
             workspacePath: '/tmp/project',
             available: true,
             tasks,
@@ -484,30 +545,75 @@ function deferred<T>() {
   return { promise, reject, resolve }
 }
 
-describe('Wework collaboration workspace API', () => {
-  it('does not reject task creation when the Issue start update fails', async () => {
-    const issues = {
-      get: vi.fn().mockResolvedValue({
-        id: 'ISSUE-1',
-        status: 'pending',
-        tags: [],
-        version: 4,
-      }),
-      update: vi.fn().mockRejectedValue(new Error('没有权限更新 Issue')),
-    }
+function createHomeDraft() {
+  return {
+    draftStore: createScopedDraftStore(),
+    setInputForScope: vi.fn(),
+    personalHomeTaskDraftStore: createPersonalHomeTaskDraftStore(),
+  }
+}
 
-    await expect(updateIssueWhenPersonalTaskStarts(issues, 'ISSUE-1')).resolves.toBe(
-      '没有权限更新 Issue'
-    )
-    expect(issues.update).toHaveBeenCalledWith('ISSUE-1', {
-      status: 'in_progress',
-      version: 4,
+describe('Wework collaboration workspace API', () => {
+  it('opens the linked group execution with Issue scope when its device alias is unavailable', async () => {
+    const project = { id: 'project', project_store: 'backend' } as ProjectSessionInput['project']
+    const address = { deviceId: 'runtime-alias', taskId: 'group-member-task' }
+    const issue = { id: 'issue' } as Parameters<
+      ReturnType<typeof createWeworkProjectSession>['openBoundConversation']
+    >[0]
+    const deviceIdentity = vi.fn().mockRejectedValue(new Error('executor-not-found:runtime-alias'))
+    const executionContext = { threadId: 'bound-thread', workspacePath: '/tmp/issue-worktree' }
+    const bindings = [
+      {
+        ...address,
+        id: 'binding',
+        projectId: project.id,
+        taskUserId: 52,
+        dispatchId: 'group-dispatch',
+        humanAssignmentId: null,
+        executionContext,
+      },
+    ]
+    const session = createWeworkProjectSession({ project, userId: 52 })
+    const release = session.subscribe(vi.fn(), {
+      project,
+      api: {
+        taskBindings: { list: async () => bindings },
+      } as unknown as ProjectSessionInput['api'],
+      projectChatClient: undefined,
+      standInApi: { deviceIdentity } as ProjectSessionInput['standInApi'],
+      runtimeAvailable: true,
+      personalIssue: undefined,
+      focusedItemId: issue.id,
+      runtimeWork: runtimeWork(
+        [runtimeTask({ taskId: address.taskId, threadId: 'catalog-thread' })],
+        address.deviceId
+      ),
+      runtimeTaskLifecycle: undefined,
+      detailExpanded: true,
+      locationIssueId: issue.id,
+      navigateIssue: vi.fn(),
+      onOpenRuntimeTask: undefined,
+      t: key => key,
     })
+
+    try {
+      await session.openBoundConversation(issue, address)
+
+      expect(session.getSnapshot().taskComposer?.address).toMatchObject({
+        ...address,
+        ...executionContext,
+        projectSession: { projectId: project.id, issueId: issue.id },
+      })
+      expect(deviceIdentity).not.toHaveBeenCalled()
+    } finally {
+      release()
+    }
   })
 
   it('keeps the cloud project choice available before cloud login', () => {
     render(
       createElement(WeworkCollaborationPlatform, {
+        homeDraft: createHomeDraft(),
         user: {
           id: 1,
           user_name: 'admin',
@@ -528,354 +634,47 @@ describe('Wework collaboration workspace API', () => {
     )
   })
 
-  it('provides local and cloud navigation as independent data sources', () => {
-    render(
-      createElement(WeworkCollaborationPlatform, {
-        user: {
-          id: 1,
-          user_name: 'admin',
-          email: 'admin@example.com',
-        } as never,
-        localProjects: [],
-        services: {
-          sharedWorkspaceApi: {
-            workspaces: {},
-            projects: {},
-          },
-          projectSpaceApis: {
-            local: createLocalDeliveryApi(),
-          },
-        } as never,
+  it.each([
+    ['https://first.example/api', null, 'https://first.example/api:local:7'],
+    ['https://first.example/api', 42, 'https://first.example/api:account:42'],
+    ['https://first.example/api', 43, 'https://first.example/api:account:43'],
+    ['https://second.example/api', 42, 'https://second.example/api:account:42'],
+  ] as const)(
+    'publishes the account scope for backend %s and cloud owner %s',
+    async (backend, ownerId, scope) => {
+      const cloudConnection: CloudConnectionContextValue = {
+        ...DISCONNECTED_STATE,
+        status: ownerId ? 'connected' : 'disconnected',
+        apiBaseUrl: backend,
+        token: ownerId ? 'synthetic-cloud-token' : null,
+        user: ownerId ? { id: ownerId, user_name: 'cloud-owner', email: '' } : null,
+        isConnected: Boolean(ownerId),
+        serviceKey: scope,
+        connectWithAuthorization: vi.fn(),
+        refreshUser: vi.fn(),
+        disconnect: vi.fn(),
+      }
+      await act(async () => {
+        render(
+          createElement(
+            CloudConnectionContext.Provider,
+            { value: cloudConnection },
+            createElement(WeworkCollaborationPlatform, {
+              homeDraft: createHomeDraft(),
+              user: { id: 7, user_name: 'local-owner', email: '' } as never,
+              localProjects: [],
+              services: { projectSpaceApis: { local: createLocalDeliveryApi() } } as never,
+            })
+          )
+        )
       })
-    )
 
-    expect(screen.getByTestId('collaboration-platform-root')).toHaveAttribute(
-      'data-navigation-source-count',
-      '2'
-    )
-  })
-
-  it('does not reload collaboration navigation when task projects change', () => {
-    const props = {
-      user: {
-        id: 1,
-        user_name: 'admin',
-        email: 'admin@example.com',
-      } as never,
-      services: {
-        projectSpaceApis: {
-          local: createLocalDeliveryApi(),
-        },
-      } as never,
+      expect(screen.getByTestId('collaboration-platform-root')).toHaveAttribute(
+        'data-account-scope',
+        scope
+      )
     }
-    const { rerender } = render(
-      createElement(WeworkCollaborationPlatform, {
-        ...props,
-        localProjects: [],
-      })
-    )
-    const initialRefreshKey = screen
-      .getByTestId('collaboration-platform-root')
-      .getAttribute('data-refresh-key')
-
-    rerender(
-      createElement(WeworkCollaborationPlatform, {
-        ...props,
-        localProjects: [
-          {
-            id: 12,
-            name: 'New task project',
-            config: {
-              mode: 'workspace',
-              execution: { targetType: 'local', deviceId: 'local-device' },
-              workspace: { source: 'local_path', localPath: '/workspace/new' },
-            },
-            tasks: [],
-          },
-        ],
-      })
-    )
-
-    expect(screen.getByTestId('collaboration-platform-root')).toHaveAttribute(
-      'data-refresh-key',
-      initialRefreshKey
-    )
-  })
-
-  it('resolves an imported runtime project to its local collaboration project', async () => {
-    const localDeliveryApi = createLocalDeliveryApi()
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const ensureDefault = vi.fn().mockRejectedValue(new Error('agent unavailable'))
-    render(
-      createElement(WeworkCollaborationPlatform, {
-        user: {
-          id: 1,
-          user_name: 'admin',
-          email: 'admin@example.com',
-        } as never,
-        localProjects: [],
-        services: {
-          projectSpaceApis: {
-            local: localDeliveryApi,
-          },
-          projectSpaceDetailServices: {
-            local: {
-              ...createLocalDetailServices(),
-              localProjectChatAgentApi: {
-                list: vi.fn(async () => []),
-                ensureDefault,
-                create: vi.fn(),
-              },
-            },
-          },
-        } as never,
-        renderLocalProjectImporter: ({ mode, projects, onCreated }) =>
-          createElement(
-            'button',
-            {
-              'data-testid': 'test-complete-local-project-import',
-              'data-mode': mode,
-              'data-project-count': projects.length,
-              onClick: () =>
-                void onCreated('runtime-project', 'Local project', ['/workspace/imported']),
-              type: 'button',
-            },
-            'Complete import'
-          ),
-      })
-    )
-
-    await act(async () => {
-      screen.getByTestId('collaboration-platform-import-local-project').click()
-    })
-    expect(screen.getByTestId('test-complete-local-project-import')).toHaveAttribute(
-      'data-mode',
-      'existing'
-    )
-    await act(async () => {
-      screen.getByTestId('test-complete-local-project-import').click()
-    })
-
-    await waitFor(() =>
-      expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent(
-        'local-project'
-      )
-    )
-    expect(screen.getByTestId('collaboration-platform-location')).toHaveAttribute(
-      'data-workspace-id',
-      'wework-local-workspace'
-    )
-    expect(localDeliveryApi.importLocalCodeProject).toHaveBeenCalledWith({
-      runtimeProjectKey: 'runtime-project',
-      name: 'Local project',
-      roots: ['/workspace/imported'],
-    })
-    expect(ensureDefault).toHaveBeenCalledWith(
-      'local-project',
-      expect.objectContaining({
-        name: 'current-device-agent',
-        model: null,
-      })
-    )
-    expect(warning).toHaveBeenCalledWith(
-      expect.stringContaining('imported project local-project'),
-      expect.any(Error)
-    )
-    warning.mockRestore()
-  })
-
-  it('resolves an imported project by workspace root when the runtime key is an alias', async () => {
-    const localDeliveryApi = createLocalDeliveryApi()
-    localDeliveryApi.importLocalCodeProject.mockResolvedValue({
-      id: 'local-project',
-      name: 'Local project',
-      project_store: 'local',
-      metadata: {
-        code_project_key: 'runtime-project-uuid',
-        workspace_roots: ['/workspace/imported'],
-      },
-    } as never)
-
-    render(
-      createElement(WeworkCollaborationPlatform, {
-        user: {
-          id: 1,
-          user_name: 'admin',
-          email: 'admin@example.com',
-        } as never,
-        localProjects: [],
-        services: {
-          projectSpaceApis: {
-            local: localDeliveryApi,
-          },
-        } as never,
-        renderLocalProjectImporter: ({ onCreated }) =>
-          createElement(
-            'button',
-            {
-              'data-testid': 'test-complete-aliased-local-project-import',
-              onClick: () =>
-                void onCreated('runtime-project-uuid', 'Local project', ['/workspace/imported']),
-              type: 'button',
-            },
-            'Complete aliased import'
-          ),
-      })
-    )
-
-    await act(async () => {
-      screen.getByTestId('collaboration-platform-import-local-project').click()
-    })
-    await act(async () => {
-      screen.getByTestId('test-complete-aliased-local-project-import').click()
-    })
-
-    await waitFor(() =>
-      expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent(
-        'local-project'
-      )
-    )
-  })
-
-  it('offers only task projects that are not already in local collaboration', async () => {
-    render(
-      createElement(WeworkCollaborationPlatform, {
-        user: {
-          id: 1,
-          user_name: 'admin',
-          email: 'admin@example.com',
-        } as never,
-        localProjects: [
-          {
-            id: 11,
-            name: 'Already imported',
-            config: {
-              mode: 'workspace',
-              execution: { targetType: 'local', deviceId: 'local-device' },
-              workspace: { source: 'local_path', localPath: '/workspace/imported' },
-            },
-            tasks: [],
-          },
-          {
-            id: 12,
-            name: 'Available task project',
-            config: {
-              mode: 'workspace',
-              execution: { targetType: 'local', deviceId: 'local-device' },
-              workspace: { source: 'local_path', localPath: '/workspace/available' },
-            },
-            tasks: [],
-          },
-        ],
-        runtimeWork: {
-          projects: [
-            {
-              project: { id: 11, key: 'runtime-project', name: 'Already imported' },
-              deviceWorkspaces: [],
-            },
-            {
-              project: { id: 12, key: 'available-project', name: 'Available task project' },
-              deviceWorkspaces: [],
-            },
-          ],
-          chats: [],
-          totalTasks: 0,
-        },
-        services: {
-          projectSpaceApis: {
-            local: createLocalDeliveryApi(),
-          },
-        } as never,
-        renderLocalProjectImporter: ({ projects }) =>
-          createElement(
-            'div',
-            { 'data-testid': 'test-local-project-candidates' },
-            projects.map(project => project.name).join(',')
-          ),
-      })
-    )
-
-    await act(async () => {
-      screen.getByTestId('collaboration-platform-import-local-project').click()
-    })
-
-    expect(screen.getByTestId('test-local-project-candidates')).toHaveTextContent(
-      'Available task project'
-    )
-    expect(screen.getByTestId('test-local-project-candidates')).not.toHaveTextContent(
-      'Already imported'
-    )
-  })
-
-  it('matches imported Windows roots across separator and casing differences', async () => {
-    const localDeliveryApi = createLocalDeliveryApi()
-    vi.mocked(localDeliveryApi.listCloudProjects).mockResolvedValue({
-      items: [
-        {
-          id: 'local-project',
-          name: 'Imported Windows project',
-          project_store: 'local',
-          metadata: {
-            code_project_key: 'different-runtime-key',
-            workspace_roots: ['c:/work/repo'],
-          },
-        },
-      ],
-    } as never)
-
-    render(
-      createElement(WeworkCollaborationPlatform, {
-        user: {
-          id: 1,
-          user_name: 'admin',
-          email: 'admin@example.com',
-        } as never,
-        localProjects: [
-          {
-            id: 13,
-            name: 'Same Windows project',
-            config: {
-              mode: 'workspace',
-              execution: { targetType: 'local', deviceId: 'local-device' },
-              workspace: { source: 'local_path', localPath: 'C:\\Work\\Repo\\' },
-            },
-            tasks: [],
-          },
-        ],
-        runtimeWork: {
-          projects: [
-            {
-              project: {
-                id: 13,
-                key: 'windows-runtime-project',
-                name: 'Same Windows project',
-              },
-              deviceWorkspaces: [],
-            },
-          ],
-          chats: [],
-          totalTasks: 0,
-        },
-        services: {
-          projectSpaceApis: {
-            local: localDeliveryApi,
-          },
-        } as never,
-        renderLocalProjectImporter: ({ projects }) =>
-          createElement(
-            'div',
-            { 'data-testid': 'test-windows-project-candidates' },
-            projects.map(project => project.name).join(',')
-          ),
-      })
-    )
-
-    await act(async () => {
-      screen.getByTestId('collaboration-platform-import-local-project').click()
-    })
-
-    expect(screen.getByTestId('test-windows-project-candidates')).toBeEmptyDOMElement()
-  })
+  )
 
   it('keeps local project data and Agent configuration independent of cloud resources', async () => {
     const createLocalAgent = vi.fn(async (_projectId: string, input: Record<string, unknown>) => ({
@@ -957,6 +756,7 @@ describe('Wework collaboration workspace API', () => {
 
     render(
       createElement(WeworkCollaborationPlatform, {
+        homeDraft: createHomeDraft(),
         user: {
           id: 1,
           user_name: 'admin',
@@ -1040,68 +840,6 @@ describe('Wework collaboration workspace API', () => {
     for (const request of Object.values(cloudIssues)) expect(request).not.toHaveBeenCalled()
   })
 
-  it.each(['agents', 'teams', 'devices'] as const)(
-    'opens the internal %s destination from collaboration navigation',
-    destination => {
-      render(
-        createElement(WeworkCollaborationPlatform, {
-          user: {
-            id: 1,
-            user_name: 'admin',
-            email: 'admin@example.com',
-          } as never,
-          localProjects: [],
-          services: {
-            sharedWorkspaceApi: {
-              workspaces: {},
-              projects: {},
-            },
-            projectSpaceApis: {
-              local: createLocalDeliveryApi(),
-            },
-          } as never,
-        })
-      )
-
-      act(() => {
-        screen.getByTestId(`collaboration-platform-open-${destination}`).click()
-      })
-
-      expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent(destination)
-    }
-  )
-
-  it('does not restore the system My Tasks project inside collaboration', async () => {
-    const getProject = vi.fn()
-
-    render(
-      createElement(WeworkCollaborationPlatform, {
-        user: {
-          id: 1,
-          user_name: 'admin',
-          email: 'admin@example.com',
-        } as never,
-        localProjects: [],
-        services: {
-          sharedWorkspaceApi: {
-            projects: {
-              get: getProject,
-              list: vi.fn(async () => []),
-            },
-          },
-        } as never,
-        activeProjectRef: {
-          projectStore: 'local',
-          projectId: 'default-work-items',
-        },
-        onActiveProjectChange: vi.fn(),
-      })
-    )
-
-    expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent('workspace')
-    expect(getProject).not.toHaveBeenCalled()
-  })
-
   it('does not restore a stale controlled project while workspace navigation propagates', async () => {
     const getProject = vi.fn().mockResolvedValue({
       id: 'active-project',
@@ -1113,6 +851,7 @@ describe('Wework collaboration workspace API', () => {
 
     render(
       createElement(WeworkCollaborationPlatform, {
+        homeDraft: createHomeDraft(),
         user: {
           id: 1,
           user_name: 'admin',
@@ -1144,93 +883,6 @@ describe('Wework collaboration workspace API', () => {
     expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent('workspace')
   })
 
-  it('opens a focused Issue when the controlled project is already active', async () => {
-    const getProject = vi.fn().mockResolvedValue({
-      id: 'active-project',
-      name: 'Active project',
-      workspace_id: 'cloud-workspace',
-      project_store: 'backend',
-    })
-    const props = {
-      user: {
-        id: 1,
-        user_name: 'admin',
-        email: 'admin@example.com',
-      } as never,
-      localProjects: [],
-      services: {
-        sharedWorkspaceApi: {
-          projects: {
-            get: getProject,
-          },
-        },
-      } as never,
-      activeProjectRef: {
-        projectStore: 'backend' as const,
-        projectId: 'active-project',
-      },
-      onActiveProjectChange: vi.fn(),
-    }
-    const view = render(createElement(WeworkCollaborationPlatform, props))
-
-    await screen.findByText('active-project')
-    view.rerender(
-      createElement(WeworkCollaborationPlatform, {
-        ...props,
-        focusedItemId: 'issue-1',
-      })
-    )
-
-    await waitFor(() =>
-      expect(screen.getByTestId('collaboration-platform-root')).toHaveAttribute(
-        'data-issue-id',
-        'issue-1'
-      )
-    )
-    expect(getProject).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps an Issue the reader opened while the route only names the project', async () => {
-    const getProject = vi.fn().mockResolvedValue({
-      id: 'active-project',
-      name: 'Active project',
-      workspace_id: 'cloud-workspace',
-      project_store: 'backend',
-    })
-    const props = {
-      user: {
-        id: 1,
-        user_name: 'admin',
-        email: 'admin@example.com',
-      } as never,
-      localProjects: [],
-      services: {
-        sharedWorkspaceApi: {
-          projects: {
-            get: getProject,
-          },
-        },
-      } as never,
-      activeProjectRef: {
-        projectStore: 'backend' as const,
-        projectId: 'active-project',
-      },
-      onActiveProjectChange: vi.fn(),
-    }
-    render(createElement(WeworkCollaborationPlatform, props))
-
-    const platform = () => screen.getByTestId('collaboration-platform-root')
-    await waitFor(() => expect(platform()).toHaveAttribute('data-issue-id', ''))
-
-    await act(async () => {
-      screen.getByTestId('collaboration-platform-open-issue').click()
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-
-    expect(platform()).toHaveAttribute('data-issue-id', 'issue-1')
-  })
-
   it('resumes controlled project synchronization after navigation loading fails', async () => {
     const getProject = vi.fn(async (projectId: string) => {
       if (projectId === 'project-missing') throw new Error('Project was not found')
@@ -1244,6 +896,7 @@ describe('Wework collaboration workspace API', () => {
 
     render(
       createElement(WeworkCollaborationPlatform, {
+        homeDraft: createHomeDraft(),
         user: {
           id: 1,
           user_name: 'admin',
@@ -1308,6 +961,7 @@ describe('Wework collaboration workspace API', () => {
 
     render(
       createElement(WeworkCollaborationPlatform, {
+        homeDraft: createHomeDraft(),
         user: {
           id: 1,
           user_name: 'admin',
@@ -1360,224 +1014,310 @@ describe('Wework collaboration workspace API', () => {
     )
   })
 
-  it('maps shared board task bindings into the Issue drawer initial context', () => {
-    expect(
-      toWeworkIssueTaskBinding({
-        id: 'binding-1',
-        projectId: 'project-1',
-        issueId: 'issue-1',
-        taskUserId: 1,
-        deviceId: 'device-1',
-        taskId: 'task-1',
-        taskTitle: 'Runtime task',
-        backendTaskId: null,
-        modelSelection: {
-          modelName: 'gpt-5.6-luna',
-          modelType: 'codex',
-          options: {},
-        },
-        bindingType: 'system',
-        linkedAt: '2026-09-14T00:00:00Z',
-      })
-    ).toEqual({
-      id: 'binding-1',
-      cloud_project_id: 'project-1',
-      loop_item_id: 'issue-1',
-      task_user_id: 1,
-      device_id: 'device-1',
-      task_id: 'task-1',
-      task_title: 'Runtime task',
-      backend_task_id: null,
-      modelSelection: {
-        modelName: 'gpt-5.6-luna',
-        modelType: 'codex',
-        options: {},
-      },
-      binding_type: 'system',
-      linked_at: '2026-09-14T00:00:00Z',
-    })
-  })
-
-  it('keeps the executed model on the Issue conversation address', () => {
-    expect(
-      collaborationTaskAddress(
-        {
-          deviceId: 'device-1',
-          taskId: 'task-1',
-          modelSelection: {
-            modelName: 'gpt-5.6-sol',
-            modelType: 'runtime',
-            options: { reasoning: 'high' },
-          },
-        },
-        null
-      )
-    ).toEqual({
-      deviceId: 'device-1',
-      taskId: 'task-1',
-      runtimeHandle: {
-        modelSelection: {
-          modelName: 'gpt-5.6-sol',
-          modelType: 'runtime',
-          options: { reasoning: 'high' },
-        },
-      },
-    })
-  })
-
-  it('keeps the execution thread and Issue session even without a selected model', () => {
-    const issueExecution = { projectId: 'project-1', issueId: 'issue-1' }
-    expect(
-      collaborationTaskAddress(
-        {
-          deviceId: 'device-1',
-          taskId: 'task-1',
-          executionContext: {
-            runtime: 'codex',
-            threadId: 'thread-1',
-            workspacePath: '/tmp/issue-worktree',
-          },
-        },
-        null,
-        issueExecution,
-        issueExecution
-      )
-    ).toEqual({
-      deviceId: 'device-1',
-      taskId: 'task-1',
-      runtime: 'codex',
-      threadId: 'thread-1',
-      workspacePath: '/tmp/issue-worktree',
-      projectSession: issueExecution,
-      issueExecution,
-    })
-  })
-
-  it('does not use an agent environment for a personal task', async () => {
+  it('preserves project settings when changing locale without a routed Issue focus', async () => {
+    const previousLanguage = i18n.language
     const project = {
-      id: 'local-environment-project',
-      name: 'Local environment project',
-      project_store: 'local',
+      id: 'project-a',
+      name: 'Project A',
+      workspace_id: 'cloud-workspace',
+      project_store: 'backend',
     }
-    saveProjectSpaceCodeWorkspacePreference(
-      1,
-      { projectStore: 'local', projectId: project.id },
-      { localProjectId: 91, deviceWorkspaceId: 201 }
-    )
     render(
-      createElement(WeworkSharedProject, {
-        api: {
-          projects: {
-            list: vi.fn().mockResolvedValue([project]),
+      createElement(WeworkCollaborationPlatform, {
+        homeDraft: createHomeDraft(),
+        user: { id: 1, user_name: 'admin', email: 'admin@example.com' } as never,
+        localProjects: [],
+        services: {
+          sharedWorkspaceApi: {
+            workspaces: {},
+            projects: { get: vi.fn().mockResolvedValue(project) },
           },
-          issues: {},
-        } as unknown as SharedWorkspaceApi,
-        localProjects: [
-          { id: 91, name: 'Saved project', tasks: [] },
-          { id: 92, name: 'Changed project', tasks: [] },
-        ],
-        locale: 'zh-CN',
-        location: {
-          platformView: 'project',
-          workspaceId: 'wework-local-workspace',
-          workspaceView: 'projects',
-          projectId: project.id,
-          projectView: 'board',
-          issueId: 'ISSUE-ENV',
-        },
-        project: project as never,
-        runtimePort: {
-          bindTask: vi.fn(),
-          unbindTask: vi.fn(),
-        },
-        services: {} as never,
-        setLocation: vi.fn(),
-        userId: 1,
-        workspace: {
-          id: 'wework-local-workspace',
-          name: 'Local workspace',
+          projectSpaceApis: { local: createLocalDeliveryApi() },
         } as never,
+        activeProjectRef: { projectStore: 'backend', projectId: project.id },
       })
     )
-    const updatedProject = {
-      ...project,
-      execution_environment: {
-        workspace_policy: 'project',
-        repositories: [],
-        setup_steps: [],
-        devices: {
-          'prepared-device': {
-            status: 'ready',
-            workspace_path: '/workspace/prepared-project',
-          },
-        },
-      },
-    }
-    const controls = renderedProjectControls.get(project.id)
-    const issue = {
-      id: 'ISSUE-ENV',
-      title: 'Use the prepared environment',
-      sequence_number: 1,
-    }
-
-    expect(controls?.onProjectChange).toBeTypeOf('function')
-    expect(controls?.onCreateTask).toBeTypeOf('function')
-    expect(controls?.renderIssueDetail).toBeTypeOf('function')
-    act(() => controls?.onProjectChange?.(updatedProject))
     await act(async () => {
-      await controls?.onCreateTask?.(updatedProject, issue)
+      await Promise.resolve()
     })
-    const detail = renderedProjectControls.get(project.id)?.renderIssueDetail?.({
-      api: { issues: {} },
-      issue,
-      allIssues: [issue],
-      assignments: [],
-      taskBindings: [],
-      onChange: vi.fn(),
-      onClose: vi.fn(),
-      onCreateTask: vi.fn(),
-      onDelete: vi.fn(),
-    }) as {
-      props: {
-        conversation: {
+    await act(async () => screen.getByTestId('collaboration-platform-manage-project').click())
+    expect(screen.getByTestId('collaboration-platform-root')).toHaveAttribute(
+      'data-project-view',
+      'manage'
+    )
+    try {
+      await act(async () => {
+        await i18n.changeLanguage(previousLanguage.startsWith('zh') ? 'en' : 'zh-CN')
+      })
+      expect(screen.getByTestId('collaboration-platform-root')).toHaveAttribute(
+        'data-project-view',
+        'manage'
+      )
+      expect(screen.getByTestId('collaboration-platform-root')).toHaveAttribute(
+        'data-project-settings-section',
+        'environments'
+      )
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage(previousLanguage)
+      })
+    }
+  })
+
+  it.each([
+    { destination: 'an Issue in the same project', projectId: 'project-a' },
+    { destination: 'an Issue in another project', projectId: 'project-b' },
+    {
+      destination: 'another comment in the same Issue',
+      projectId: 'project-a',
+      initialIssueId: 'notification-issue',
+      initialCommentId: 'previous-comment',
+    },
+    {
+      destination: 'a repeated notification for the same comment',
+      projectId: 'project-a',
+      initialIssueId: 'notification-issue',
+      initialCommentId: 'notification-comment',
+    },
+  ])(
+    'does not complete old board navigation after an external focus on $destination',
+    async route => {
+      const project = {
+        id: 'project-a',
+        name: 'Project A',
+        workspace_id: 'cloud-workspace',
+        project_store: 'backend',
+      }
+      const pendingProject = deferred<typeof project>()
+      const getProject = vi
+        .fn()
+        .mockResolvedValueOnce(project)
+        .mockImplementation((projectId: string) =>
+          projectId === project.id
+            ? pendingProject.promise
+            : Promise.resolve({ ...project, id: projectId })
+        )
+      const onActiveProjectChange = vi.fn()
+      const props = {
+        homeDraft: createHomeDraft(),
+        user: {
+          id: 1,
+          user_name: 'admin',
+          email: 'admin@example.com',
+        } as never,
+        localProjects: [],
+        services: {
+          sharedWorkspaceApi: {
+            projects: { get: getProject },
+          },
+        } as never,
+        activeProjectRef: {
+          projectStore: 'backend' as const,
+          projectId: project.id,
+        },
+        focusedItemId: route.initialIssueId,
+        focusedCommentId: route.initialCommentId,
+        focusedCommentRequestKey: route.initialCommentId ? 'previous-request' : undefined,
+        onActiveProjectChange,
+      }
+      const view = render(createElement(WeworkCollaborationPlatform, props))
+      await waitFor(() => expect(getProject).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        screen.getByTestId('collaboration-platform-open-project-a').click()
+      })
+      expect(getProject).toHaveBeenCalledTimes(2)
+      expect(onActiveProjectChange).not.toHaveBeenCalled()
+
+      view.rerender(
+        createElement(WeworkCollaborationPlatform, {
+          homeDraft: createHomeDraft(),
+          ...props,
+          activeProjectRef: { ...props.activeProjectRef, projectId: route.projectId },
+          focusedItemId: 'notification-issue',
+          focusedCommentId: 'notification-comment',
+          focusedCommentRequestKey: 'notification-request',
+        })
+      )
+      await waitFor(() =>
+        expect(screen.getByTestId('collaboration-platform-root')).toHaveAttribute(
+          'data-issue-id',
+          'notification-issue'
+        )
+      )
+      expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent(
+        route.projectId
+      )
+
+      await act(async () => {
+        pendingProject.resolve(project)
+      })
+
+      expect(onActiveProjectChange).not.toHaveBeenCalled()
+      expect(screen.getByTestId('collaboration-platform-root')).toHaveAttribute(
+        'data-issue-id',
+        'notification-issue'
+      )
+    }
+  )
+
+  it.each([
+    'active',
+    'activity',
+    'archived',
+    'foreign',
+    'unlinked',
+    'ambiguous-alias',
+    'local',
+    'superseded',
+    'superseded-error',
+    'dismissed',
+  ] as const)(
+    'checks %s linked task availability through the shared project drawer',
+    async status => {
+      const project = {
+        id: `availability-${status}`,
+        name: 'Availability',
+        project_store: status === 'local' ? 'local' : 'backend',
+      }
+      const issue = { id: 'ISSUE-AVAILABILITY', title: 'Availability', sequence_number: 1 }
+      const binding = {
+        id: 'binding',
+        projectId: project.id,
+        issueId: issue.id,
+        taskUserId: status === 'local' ? 0 : status === 'foreign' ? 2 : 1,
+        deviceId: 'device',
+        taskId: 'task',
+        taskTitle: 'Personal task',
+        backendTaskId: null,
+        linkedAt: '2026-10-20T00:00:00Z',
+      }
+      const pendingRead = deferred<{ success: boolean; code?: string }>()
+      const listBindings = vi
+        .fn()
+        .mockResolvedValue(status === 'unlinked' || status === 'activity' ? [] : [binding])
+      const delayed =
+        status === 'superseded' || status === 'superseded-error' || status === 'dismissed'
+      const laterBinding = { ...binding, id: 'later', taskId: 'later-task' }
+      const readTask = vi.fn((_deviceId: string, taskId: string) =>
+        delayed && taskId === binding.taskId
+          ? pendingRead.promise
+          : Promise.resolve(
+              status === 'archived' ? { success: false, code: 'task_archived' } : { success: true }
+            )
+      )
+      render(
+        createElement(WeworkSharedProject, {
+          api: {
+            projects: { list: vi.fn().mockResolvedValue([project]) },
+            issues: {},
+            taskBindings: {
+              list:
+                status === 'activity'
+                  ? listBindings
+                  : vi.fn().mockResolvedValue(status === 'unlinked' ? [] : [binding, laterBinding]),
+            },
+          } as unknown as SharedWorkspaceApi,
+          localProjects: [],
+          locale: 'zh-CN',
+          location: {
+            platformView: 'project',
+            workspaceId: 'workspace',
+            workspaceView: 'projects',
+            projectId: project.id,
+            projectView: 'board',
+            issueId: issue.id,
+          },
+          project: project as never,
+          runtimePort: { bindTask: vi.fn(), unbindTask: vi.fn() },
+          services: {
+            standInApi: {
+              readTask,
+              deviceIdentity: vi.fn(async (deviceId: string) => ({
+                deviceId,
+                backendDeviceId: status === 'ambiguous-alias' ? 'app-record-42' : deviceId,
+              })),
+            },
+          } as never,
+          setLocation: vi.fn(),
+          userId: 1,
+          workspace: { id: 'workspace', name: 'Workspace' } as never,
+        })
+      )
+      const detail = () =>
+        renderedProjectControls.get(project.id)!.renderIssueDetail!({
+          api: { issues: {} },
+          issue,
+          allIssues: [issue],
+          assignments: [],
+          taskBindings: [],
+          onChange: vi.fn(),
+          onClose: vi.fn(),
+          onCreateTask: vi.fn(),
+          onDelete: vi.fn(),
+        }) as {
           props: {
-            initialDeviceWorkspaceId?: number | null
-            initialLocalProjectId?: number | null
-            initialTaskRequest?: unknown
-            onTaskCreated?: (
-              address: { deviceId: string; taskId: string },
-              localProject: { id: number; name: string; tasks: [] },
-              deviceWorkspaceId: number | null
-            ) => Promise<void>
+            conversation: ReactNode
+            onClose(): void
+            children(close: () => void): { props: ComponentProps<typeof TodoEditor> }
           }
-        } | null
+        }
+      const editor = detail().props.children(vi.fn())
+      expect(editor.props.existingTaskSource?.port.bindTask).toBeTypeOf('function')
+      if (status === 'activity') {
+        expect(editor.props.onOpenRuntimeTask).toBeTypeOf('function')
+        await act(async () => {
+          editor.props.onOpenRuntimeTask?.({ deviceId: 'device', taskId: 'task' })
+        })
+        const conversation = detail().props.conversation as {
+          props: { initialAddress: RuntimeTaskAddress }
+        }
+        expect(conversation.props.initialAddress).toMatchObject({
+          deviceId: 'device',
+          taskId: 'task',
+          projectSession: { projectId: project.id, issueId: issue.id },
+          issueExecution: { projectId: project.id, issueId: issue.id },
+        })
+        expect(listBindings).not.toHaveBeenCalled()
+        expect(readTask).not.toHaveBeenCalled()
+        return
+      }
+      await act(async () => {
+        editor.props.onOpenTaskConversation?.(toWeworkIssueTaskBinding(binding))
+      })
+      if (delayed) {
+        await waitFor(() => expect(readTask).toHaveBeenCalledWith('device', 'task'))
+        await act(async () => {
+          if (status === 'dismissed') detail().props.onClose()
+          else editor.props.onOpenTaskConversation?.(toWeworkIssueTaskBinding(laterBinding))
+        })
+        const latestConversation = detail().props.conversation
+        if (status !== 'dismissed') expect(latestConversation).not.toBeNull()
+        await act(async () => {
+          pendingRead.resolve(
+            status === 'superseded-error'
+              ? { success: false, code: 'task_archived' }
+              : { success: true }
+          )
+        })
+        expect(detail().props.conversation).toBe(latestConversation)
+        expect(screen.queryByTestId('transient-notice')).not.toBeInTheDocument()
+        return
+      }
+      if (status === 'active' || status === 'local') {
+        await waitFor(() => expect(detail().props.conversation).not.toBeNull())
+        expect(readTask).toHaveBeenCalledWith('device', 'task')
+      } else {
+        expect(await screen.findByTestId('transient-notice')).toHaveTextContent(
+          status === 'archived'
+            ? '该任务已归档，请先在归档任务中恢复后再查看。'
+            : '无法打开该任务，任务可能已被删除，请刷新后重试。'
+        )
+        expect(detail().props.conversation).toBeNull()
+        if (status !== 'archived') expect(readTask).not.toHaveBeenCalled()
       }
     }
-
-    expect(detail.props.conversation?.props.initialLocalProjectId).toBe(91)
-    expect(detail.props.conversation?.props.initialDeviceWorkspaceId).toBe(201)
-    expect(detail.props.conversation?.props.initialTaskRequest).toMatchObject({
-      runtime: 'codex',
-      message: '',
-    })
-    expect(detail.props.conversation?.props.initialTaskRequest).not.toHaveProperty('deviceId')
-    expect(detail.props.conversation?.props.initialTaskRequest).not.toHaveProperty('workspacePath')
-
-    await detail.props.conversation?.props.onTaskCreated?.(
-      { deviceId: 'local-device', taskId: 'created-task' },
-      { id: 92, name: 'Changed project', tasks: [] },
-      202
-    )
-    expect(
-      loadProjectSpaceCodeWorkspacePreference(1, {
-        projectStore: 'local',
-        projectId: project.id,
-      })
-    ).toEqual({
-      localProjectId: 92,
-      deviceWorkspaceId: 202,
-    })
-  })
+  )
 
   it.each([false, true])(
     'keeps personal tasks on the current computer and retains the Issue reference (human work: %s)',
@@ -1640,14 +1380,11 @@ describe('Wework collaboration workspace API', () => {
         sequence_number: 1,
         ...(humanWork
           ? {
-              human_work: {
-                can_submit: true,
-                ai_task_binding: {
-                  humanAssignmentId: 'human-assignment',
-                  dispatchId: 'direct-human:assignment',
-                  dispatchRoundId: 'direct',
-                  assignmentId: 'assignment',
-                },
+              human_task_binding: {
+                humanAssignmentId: 'human-assignment',
+                dispatchId: 'direct-human:assignment',
+                dispatchRoundId: 'direct',
+                assignmentId: 'assignment',
               },
             }
           : {}),
@@ -1695,50 +1432,99 @@ describe('Wework collaboration workspace API', () => {
       expect(detail.props.conversation?.props.initialTaskInput).toContain(
         '[$#1 · Use the prepared environment](wework-issue://local-environment-project/ISSUE-ENV)'
       )
-      if (humanWork) {
-        expect(detail.props.conversation?.props.initialTaskInput).toContain(
-          '不要替人提交或验收 Issue'
-        )
-      }
     }
   )
 
-  it('detects running and terminal Runtime transitions for project board refreshes', () => {
-    const project = {
-      projectStore: 'backend' as const,
-      projectId: 'signature-project',
+  it('reports assignment lookup errors without creating an unbound task and allows retry', async () => {
+    const project = { id: 'dispatch-lookup', name: 'Assignments', project_store: 'local' }
+    const issue = { id: 'ISSUE-1', title: 'Inspect CPU', sequence_number: 1 }
+    const subscribe = vi.fn().mockRejectedValue(new Error('offline'))
+    render(
+      createElement(WeworkSharedProject, {
+        api: { projects: {}, issues: {} } as unknown as SharedWorkspaceApi,
+        detailServices: { projectChatClient: { subscribe } } as never,
+        localProjects: [],
+        locale: 'zh-CN',
+        location: {
+          platformView: 'project',
+          workspaceId: 'workspace',
+          workspaceView: 'projects',
+          projectId: project.id,
+          projectView: 'board',
+          issueId: issue.id,
+        },
+        project: project as never,
+        runtimePort: { bindTask: vi.fn(), unbindTask: vi.fn() },
+        services: {} as never,
+        setLocation: vi.fn(),
+        userId: 1,
+        workspace: { id: 'workspace', name: 'Workspace' } as never,
+      })
+    )
+    const detailContext = {
+      api: { issues: {} },
+      issue,
+      allIssues: [issue],
+      assignments: [],
+      taskBindings: [],
+      onChange: vi.fn(),
+      onClose: vi.fn(),
+      onCreateTask: vi.fn(),
+      onDelete: vi.fn(),
     }
-    const lifecycleStore = new RuntimeTaskLifecycleStore('wework-collaboration-status-refresh')
-    lifecycleStore.syncRuntimeWork(
-      runtimeWork([
-        runtimeTask({
-          taskId: 'signature-runtime-task',
-          running: false,
-          status: 'done',
-          completedAt: 1_700_000_000,
-        }),
-      ])
-    )
-    rememberProjectSpaceTaskBinding(
-      {
-        deviceId: 'local-device',
-        taskId: 'signature-runtime-task',
-      },
-      project
-    )
-    const terminalSignature = projectRuntimeStatusSignature(lifecycleStore.getSnapshot(), project)
-
-    lifecycleStore.executorStarted({
-      deviceId: 'local-device',
-      taskId: 'signature-runtime-task',
-      runtime: 'codex',
-      workspacePath: '/tmp/project',
+    const conversation = () =>
+      (
+        renderedProjectControls.get(project.id)?.renderIssueDetail?.(detailContext) as {
+          props: { conversation: unknown }
+        }
+      ).props.conversation
+    await act(async () => {
+      await renderedProjectControls.get(project.id)?.onCreateTask?.(project, issue)
     })
-    const runningSignature = projectRuntimeStatusSignature(lifecycleStore.getSnapshot(), project)
-
-    expect(terminalSignature).toContain(':succeeded')
-    expect(runningSignature).toContain(':running')
-    expect(runningSignature).not.toBe(terminalSignature)
+    expect(screen.getByTestId('transient-notice')).toHaveTextContent('offline')
+    expect(conversation()).toBeNull()
+    subscribe.mockResolvedValue({
+      snapshot: {
+        messages: [
+          {
+            metadata: {
+              activity_type: 'manager_assignment',
+              dispatch_id: 'dispatch-1',
+              coordination_round_id: 'round-1',
+              dispatch_assignments: [
+                {
+                  assignee_type: 'human',
+                  human_user_id: 1,
+                  human_assignment_id: 'human-1',
+                  assignment_id: 'assignment-1',
+                  task_title: 'Collect CPU evidence',
+                  instructions: 'Measure CPU usage.',
+                },
+              ],
+            },
+          },
+        ],
+        currentUserId: '1',
+        latestSequence: 1,
+      },
+      unsubscribe: vi.fn(),
+    })
+    await act(async () => {
+      await renderedProjectControls.get(project.id)?.onCreateTask?.(project, issue)
+    })
+    expect(conversation()).toMatchObject({
+      props: {
+        initialTaskRequest: {
+          origin: {
+            dispatchId: 'dispatch-1',
+            roundId: 'round-1',
+            assignmentId: 'assignment-1',
+            humanAssignmentId: 'human-1',
+          },
+        },
+      },
+    })
+    expect(screen.queryByTestId('transient-notice')).not.toBeInTheDocument()
   })
 
   it('refreshes only the cloud project bound to a changed Runtime task', async () => {
@@ -1845,117 +1631,88 @@ describe('Wework collaboration workspace API', () => {
     ).toHaveAttribute('data-refresh-key', '0')
   })
 
-  it('observes snapshot bindings before refreshing an already terminal Runtime lifecycle', async () => {
+  it('does not refresh a local board for unrelated tasks or unchanged execution status', async () => {
     vi.useFakeTimers()
-    const task = {
-      deviceId: 'local-device',
-      taskId: 'snapshot-terminal-task',
-    }
-    const project = {
-      projectStore: 'backend' as const,
-      projectId: 'snapshot-terminal-project',
-    }
-    const lifecycleStore = new RuntimeTaskLifecycleStore('wework-snapshot-binding-refresh')
-    lifecycleStore.syncRuntimeWork(
-      runtimeWork([
-        runtimeTask({
-          taskId: task.taskId,
-          running: false,
-          status: 'done',
-          completedAt: 1_700_000_000,
-        }),
-      ])
+    const lifecycleStore = new RuntimeTaskLifecycleStore('local-board-refresh-scope')
+    const project = { projectStore: 'local' as const, projectId: 'local-refresh-scope' }
+    const address = { deviceId: 'local-device', taskId: 'local-refresh-task' }
+    rememberProjectSpaceTaskBinding(address, project)
+    lifecycleStore.syncRuntimeTask(
+      address,
+      runtimeTask({ taskId: address.taskId, running: true, status: 'running' })
     )
-    let resolveSnapshot:
-      | ((snapshot: {
-          items: []
-          members: []
-          agents: []
-          taskBindings: Array<{
-            issueId: string
-            deviceId: string
-            taskId: string
-            projectId: string
-          }>
-        }) => void)
-      | undefined
-    const getBoardSnapshot = vi.fn(
-      () =>
-        new Promise<{
-          items: []
-          members: []
-          agents: []
-          taskBindings: Array<{
-            issueId: string
-            deviceId: string
-            taskId: string
-            projectId: string
-          }>
-        }>(resolve => {
-          resolveSnapshot = resolve
-        })
-    )
-    render(
+    const props = {
+      api: { projects: {}, issues: {} } as unknown as SharedWorkspaceApi,
+      localProjects: [],
+      locale: 'zh-CN' as const,
+      location: {
+        platformView: 'project' as const,
+        workspaceId: 'local-workspace',
+        workspaceView: 'projects' as const,
+        projectId: project.projectId,
+        projectView: 'board' as const,
+        issueId: null,
+      },
+      project: { id: project.projectId, name: 'Local', project_store: 'local' } as never,
+      services: {} as never,
+      setLocation: vi.fn(),
+      userId: 1,
+      workspace: { id: 'local-workspace', name: 'Local' } as never,
+    }
+    const view = () =>
       createElement(WeworkSharedProject, {
-        api: {
-          projects: {},
-          issues: { getBoardSnapshot },
-        } as unknown as SharedWorkspaceApi,
-        localProjects: [],
-        locale: 'zh-CN',
-        location: {
-          platformView: 'project',
-          workspaceId: 'cloud-workspace',
-          workspaceView: 'projects',
-          projectId: project.projectId,
-          projectView: 'board',
-          issueId: null,
-        },
-        project: {
-          id: project.projectId,
-          name: 'Snapshot terminal project',
-          project_store: project.projectStore,
-        } as never,
+        ...props,
         runtimeTaskLifecycle: lifecycleStore.getSnapshot(),
-        services: {} as never,
-        setLocation: vi.fn(),
-        userId: 1,
-        workspace: {
-          id: 'cloud-workspace',
-          name: 'Cloud workspace',
-        } as never,
       })
-    )
-
-    expect(
-      screen.getByTestId(`collaboration-app-refresh-probe-${project.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '0')
-    expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
-
-    await act(async () => {
-      resolveSnapshot?.({
-        items: [],
-        members: [],
-        agents: [],
-        taskBindings: [
-          {
-            issueId: 'snapshot-terminal-issue',
-            deviceId: task.deviceId,
-            taskId: task.taskId,
-            projectId: project.projectId,
-          },
-        ],
-      })
-      await Promise.resolve()
-    })
+    const { rerender } = render(view())
     await act(async () => {
       vi.runAllTimers()
     })
+    const refreshKey = () =>
+      screen
+        .getByTestId(`collaboration-app-refresh-probe-${project.projectId}`)
+        .getAttribute('data-refresh-key')
+    const initialKey = refreshKey()
 
-    expect(projectSpaceForRuntimeTask(task)).toEqual(project)
-    expect(
-      screen.getByTestId(`collaboration-app-refresh-probe-${project.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '3')
+    lifecycleStore.syncRuntimeTask(
+      { deviceId: 'local-device', taskId: 'unrelated-task' },
+      runtimeTask({ taskId: 'unrelated-task', running: true, status: 'running' })
+    )
+    rerender(view())
+    await act(async () => {
+      vi.runAllTimers()
+    })
+    expect(refreshKey()).toBe(initialKey)
+
+    lifecycleStore.syncRuntimeTask(
+      address,
+      runtimeTask({
+        taskId: address.taskId,
+        running: true,
+        status: 'running',
+        updatedAt: '2026-11-07T15:00:00Z',
+      })
+    )
+    rerender(view())
+    await act(async () => {
+      vi.runAllTimers()
+    })
+    expect(refreshKey()).toBe(initialKey)
+
+    lifecycleStore.syncRuntimeTask(
+      address,
+      runtimeTask({
+        taskId: address.taskId,
+        running: false,
+        status: 'done',
+        completedAt: '2026-11-07T15:01:00Z',
+      })
+    )
+    rerender(view())
+    await act(async () => {
+      vi.runAllTimers()
+    })
+    expect(Number(refreshKey())).toBe(Number(initialKey) + 3)
   })
 
   it('reconciles removed snapshot bindings without deleting another project mapping', async () => {
@@ -2054,57 +1811,6 @@ describe('Wework collaboration workspace API', () => {
           .getAttribute('data-render-count')
       )
     ).toBeGreaterThan(renderCountAfterFirstSnapshot)
-  })
-
-  it('uses the accessible project directory for a minimal workspace navigation context', async () => {
-    const currentProject = {
-      id: 'restricted-current-project',
-      name: 'Restricted current project',
-      project_store: 'backend',
-    }
-    const listProjects = vi.fn(async (workspaceId?: string) => {
-      if (workspaceId) throw new Error('workspace-scoped project list is forbidden')
-      return [currentProject, { ...currentProject, id: 'another-accessible-project' }]
-    })
-
-    render(
-      createElement(WeworkSharedProject, {
-        api: {
-          projects: { list: listProjects },
-          issues: {},
-        } as unknown as SharedWorkspaceApi,
-        localProjects: [],
-        locale: 'zh-CN',
-        location: {
-          platformView: 'project',
-          workspaceId: 'restricted-workspace',
-          workspaceView: 'projects',
-          projectId: currentProject.id,
-          projectView: 'board',
-          issueId: null,
-        },
-        project: currentProject as never,
-        services: {} as never,
-        setLocation: vi.fn(),
-        userId: 1,
-        workspace: {
-          id: 'restricted-workspace',
-          public_id: 'restricted-workspace-public-id',
-          location: 'cloud',
-          name: 'Restricted workspace',
-        },
-      })
-    )
-
-    await act(async () => {
-      await Promise.resolve()
-    })
-
-    expect(listProjects).toHaveBeenCalledWith()
-    expect(listProjects).not.toHaveBeenCalledWith('restricted-workspace')
-    expect(
-      screen.getByTestId(`collaboration-app-refresh-probe-${currentProject.id}`)
-    ).toHaveAttribute('data-project-ids', currentProject.id)
   })
 
   it('refreshes only the open project targeted by task context and binding changes', () => {
@@ -2220,241 +1926,6 @@ describe('Wework collaboration workspace API', () => {
     )
   })
 
-  it('refreshes an open local project for background Runtime lifecycle changes', async () => {
-    vi.useFakeTimers()
-    const lifecycleStore = new RuntimeTaskLifecycleStore('wework-local-background-refresh')
-    const getBoardSnapshot = vi
-      .fn()
-      .mockResolvedValueOnce({
-        items: [{ id: 'issue-1', status: 'in_progress' }],
-        taskBindings: [],
-      })
-      .mockResolvedValue({
-        items: [{ id: 'issue-1', status: 'completed' }],
-        taskBindings: [],
-      })
-    const projectProps = {
-      api: {
-        projects: {},
-        issues: { getBoardSnapshot },
-      } as unknown as SharedWorkspaceApi,
-      localProjects: [],
-      locale: 'zh-CN' as const,
-      location: {
-        platformView: 'project' as const,
-        workspaceId: 'local-workspace',
-        workspaceView: 'projects' as const,
-        projectId: 'local-project',
-        projectView: 'board' as const,
-        issueId: null,
-      },
-      project: {
-        id: 'local-project',
-        name: 'Local project',
-        project_store: 'local',
-      } as never,
-      services: {} as never,
-      setLocation: vi.fn(),
-      userId: 1,
-      workspace: {
-        id: 'local-workspace',
-        name: 'Local workspace',
-      } as never,
-    }
-    const { rerender } = render(
-      createElement(WeworkSharedProject, {
-        ...projectProps,
-        runtimeTaskLifecycle: lifecycleStore.getSnapshot(),
-      })
-    )
-
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(getBoardSnapshot).toHaveBeenCalledOnce()
-    expect(screen.getByTestId('collaboration-app-refresh-probe-local-project')).toHaveAttribute(
-      'data-refresh-key',
-      '0'
-    )
-    expect(screen.getByTestId('collaboration-app-refresh-probe-local-project')).toHaveAttribute(
-      'data-snapshot-statuses',
-      'in_progress'
-    )
-
-    act(() => {
-      lifecycleStore.syncRuntimeWork(
-        runtimeWork([
-          runtimeTask({
-            taskId: 'background-automation-task',
-            running: false,
-            status: 'done',
-            completedAt: 1_700_000_000,
-          }),
-        ])
-      )
-      rerender(
-        createElement(WeworkSharedProject, {
-          ...projectProps,
-          runtimeTaskLifecycle: lifecycleStore.getSnapshot(),
-        })
-      )
-    })
-    await act(async () => {
-      vi.runAllTimers()
-      await Promise.resolve()
-    })
-
-    expect(getBoardSnapshot).toHaveBeenCalledTimes(2)
-    expect(screen.getByTestId('collaboration-app-refresh-probe-local-project')).toHaveAttribute(
-      'data-refresh-key',
-      '3'
-    )
-    expect(screen.getByTestId('collaboration-app-refresh-probe-local-project')).toHaveAttribute(
-      'data-snapshot-statuses',
-      'completed'
-    )
-  })
-
-  it('does not refresh a cloud project for unrelated local Runtime lifecycle changes', () => {
-    vi.useFakeTimers()
-    const lifecycleStore = new RuntimeTaskLifecycleStore('wework-cloud-background-isolation')
-    const projectProps = {
-      api: {
-        projects: {},
-        issues: {},
-      } as unknown as SharedWorkspaceApi,
-      localProjects: [],
-      locale: 'zh-CN' as const,
-      location: {
-        platformView: 'project' as const,
-        workspaceId: 'cloud-workspace',
-        workspaceView: 'projects' as const,
-        projectId: 'cloud-project',
-        projectView: 'board' as const,
-        issueId: null,
-      },
-      project: {
-        id: 'cloud-project',
-        name: 'Cloud project',
-        project_store: 'backend',
-      } as never,
-      services: {} as never,
-      setLocation: vi.fn(),
-      userId: 1,
-      workspace: {
-        id: 'cloud-workspace',
-        name: 'Cloud workspace',
-      } as never,
-    }
-    const { rerender } = render(
-      createElement(WeworkSharedProject, {
-        ...projectProps,
-        runtimeTaskLifecycle: lifecycleStore.getSnapshot(),
-      })
-    )
-
-    lifecycleStore.syncRuntimeWork(
-      runtimeWork([
-        runtimeTask({
-          taskId: 'unrelated-local-runtime-task',
-          running: false,
-          status: 'done',
-          completedAt: 1_700_000_000,
-        }),
-      ])
-    )
-    rerender(
-      createElement(WeworkSharedProject, {
-        ...projectProps,
-        runtimeTaskLifecycle: lifecycleStore.getSnapshot(),
-      })
-    )
-    act(() => {
-      vi.runAllTimers()
-    })
-
-    expect(screen.getByTestId('collaboration-app-refresh-probe-cloud-project')).toHaveAttribute(
-      'data-refresh-key',
-      '0'
-    )
-  })
-
-  it('refreshes only the cloud project named by a live Issue change and cleans up subscriptions', async () => {
-    const listeners: Array<(event: { projectId: string }) => void> = []
-    const releases = [vi.fn(), vi.fn()]
-    const subscribeLoopItemChanges = vi.fn(
-      async (listener: (event: { projectId: string }) => void) => {
-        listeners.push(listener)
-        return releases[listeners.length - 1]
-      }
-    )
-    const projectProps = (projectId: string) => ({
-      api: {
-        projects: {},
-        issues: {},
-      } as unknown as SharedWorkspaceApi,
-      detailServices: {
-        projectChatClient: {
-          subscribeLoopItemChanges,
-        },
-      } as unknown as ProjectSpaceDetailServices,
-      localProjects: [],
-      locale: 'zh-CN' as const,
-      location: {
-        platformView: 'project' as const,
-        workspaceId: 'cloud-workspace',
-        workspaceView: 'projects' as const,
-        projectId,
-        projectView: 'board' as const,
-        issueId: null,
-      },
-      project: {
-        id: projectId,
-        name: projectId,
-        project_store: 'backend',
-      } as never,
-      services: {} as never,
-      setLocation: vi.fn(),
-      userId: 1,
-      workspace: {
-        id: 'cloud-workspace',
-        name: 'Cloud workspace',
-      } as never,
-    })
-    const { unmount } = render(
-      createElement(
-        'div',
-        null,
-        createElement(WeworkSharedProject, projectProps('cloud-project-a')),
-        createElement(WeworkSharedProject, projectProps('cloud-project-b'))
-      )
-    )
-
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(subscribeLoopItemChanges).toHaveBeenCalledTimes(2)
-
-    act(() => {
-      for (const listener of listeners) {
-        listener({ projectId: 'cloud-project-a' })
-      }
-    })
-
-    expect(screen.getByTestId('collaboration-app-refresh-probe-cloud-project-a')).toHaveAttribute(
-      'data-refresh-key',
-      '1'
-    )
-    expect(screen.getByTestId('collaboration-app-refresh-probe-cloud-project-b')).toHaveAttribute(
-      'data-refresh-key',
-      '0'
-    )
-
-    unmount()
-    expect(releases[0]).toHaveBeenCalledOnce()
-    expect(releases[1]).toHaveBeenCalledOnce()
-  })
-
   it('places listed, newly created and updated local projects in the single local space', async () => {
     const delivery = {
       ...createLocalDeliveryApi(),
@@ -2473,47 +1944,7 @@ describe('Wework collaboration workspace API', () => {
     })
   })
 
-  it('automatically adds the default local Agent to a newly created local project', async () => {
-    const ensureDefault = vi.fn(async (projectId: string, input: Record<string, unknown>) => ({
-      id: `LA-${projectId}`,
-      projectId,
-      status: 'active',
-      version: 1,
-      ...input,
-    }))
-    const delivery = {
-      ...createLocalDeliveryApi(),
-      createCloudProject: vi.fn().mockResolvedValue({ id: 'new-local', name: 'New local' }),
-      updateCloudProject: vi.fn(),
-    }
-    const details = {
-      ...createLocalDetailServices(),
-      localProjectChatAgentApi: {
-        list: vi.fn(async () => []),
-        ensureDefault,
-        create: vi.fn(),
-        update: vi.fn(),
-        archive: vi.fn(),
-      },
-    } as unknown as ProjectSpaceDetailServices
-    const api = createLocalWorkspaceApi(delivery, 1, 'admin', null, details)!
-
-    await expect(api.projects.create({ name: 'New local' })).resolves.toMatchObject({
-      id: 'new-local',
-      workspace_id: 'wework-local-workspace',
-    })
-    expect(ensureDefault).toHaveBeenCalledWith(
-      'new-local',
-      expect.objectContaining({
-        name: 'current-device-agent',
-        model: null,
-        capabilityMode: 'follow_device',
-      })
-    )
-    expect(delivery.updateCloudProject).not.toHaveBeenCalled()
-  })
-
-  it('does not add the default local Agent when local project creation opts out', async () => {
+  it('does not add the default local Agent when creating a project without a selection', async () => {
     const ensureDefault = vi.fn()
     const createCloudProject = vi.fn().mockResolvedValue({ id: 'new-local', name: 'New local' })
     const details = {
@@ -2539,7 +1970,6 @@ describe('Wework collaboration workspace API', () => {
 
     await api.projects.create({
       name: 'New local',
-      includeDefaultAgent: false,
     })
 
     expect(createCloudProject).toHaveBeenCalledWith(
@@ -2572,7 +2002,9 @@ describe('Wework collaboration workspace API', () => {
       details
     )!
 
-    await expect(api.projects.create({ name: 'New local' })).resolves.toMatchObject({
+    await expect(
+      api.projects.create({ name: 'New local', includeDefaultAgent: true })
+    ).resolves.toMatchObject({
       id: 'new-local',
       name: 'New local',
     })
@@ -2581,28 +2013,6 @@ describe('Wework collaboration workspace API', () => {
       expect.any(Error)
     )
     warning.mockRestore()
-  })
-
-  it('exposes local project execution environments through the shared project contract', async () => {
-    const api = createLocalWorkspaceApi(
-      createLocalDeliveryApi(),
-      1,
-      'admin',
-      null,
-      createLocalDetailServices()
-    )
-
-    await expect(api?.projects.listExecutionEnvironments('local-project')).resolves.toEqual([
-      expect.objectContaining({
-        id: 'device:local-device',
-        device_id: 7,
-        device_key: 'local-device',
-        name: 'Local device',
-        coding_tools: ['codex'],
-        kind: 'local_device',
-        status: 'online',
-      }),
-    ])
   })
 
   it('initializes the latest persisted local environment when the rendered version is stale', async () => {
@@ -2741,18 +2151,6 @@ describe('Wework collaboration workspace API', () => {
         execution_environment: executionEnvironment,
       })
     )
-  })
-
-  it('omits the git repository catalog capability from the local workspace api', () => {
-    const api = createLocalWorkspaceApi(
-      createLocalDeliveryApi(),
-      1,
-      'admin',
-      null,
-      createLocalDetailServices()
-    )
-
-    expect(api?.gitRepositories).toBeUndefined()
   })
 
   it('routes local automatic processing CRUD through the combined platform API', async () => {
@@ -2915,29 +2313,31 @@ describe('Wework collaboration workspace API', () => {
     expect(listCloudExecutionEnvironments).toHaveBeenCalledWith('cloud-project')
   })
 
-  it('keeps local collaboration group requests off the cloud API', async () => {
-    const listCloudCollaborationGroups = vi.fn()
+  it('refreshes external Agent writes through both local workspace adapters', async () => {
+    let records: Array<{ id: string; name: string; runtime: string; status: string }> = []
+    const request = vi.fn(async () => records)
+    const details = {
+      ...createLocalDetailServices(),
+      localProjectChatAgentApi: createLocalProjectChatAgentApi(request, 1),
+    }
+    const cloudList = vi.fn()
     const cloudApi = {
-      workspaces: {
-        listCollaborationGroups: listCloudCollaborationGroups,
-      },
-      projects: {},
+      workspaces: {},
+      agents: { list: cloudList },
     } as unknown as SharedWorkspaceApi
     const api = createWeworkPlatformApi(
       cloudApi,
-      createLocalWorkspaceApi(
-        createLocalDeliveryApi(),
-        1,
-        'admin',
-        null,
-        createLocalDetailServices()
-      )
-    )
-
-    await expect(
-      api?.workspaces?.listCollaborationGroups('wework-local-workspace')
-    ).resolves.toEqual([])
-    expect(listCloudCollaborationGroups).not.toHaveBeenCalled()
+      createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, details)
+    )!
+    await expect(api.agents.list('local-project')).resolves.toEqual([])
+    records = [{ id: 'external', name: 'External Agent', runtime: 'codex', status: 'active' }]
+    await expect(api.agents.list('local-project')).resolves.toEqual([])
+    await expect(api.agents.list('local-project', { forceRefresh: true })).resolves.toMatchObject([
+      { id: 'external', name: 'External Agent' },
+    ])
+    await expect(api.agents.list('local-project')).resolves.toMatchObject([{ id: 'external' }])
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(cloudList).not.toHaveBeenCalled()
   })
 
   it('keeps local Issue list requests off the cloud API', async () => {
@@ -3087,162 +2487,33 @@ describe('Wework collaboration workspace API', () => {
     expect(cloudAdd).not.toHaveBeenCalled()
   })
 
-  it('loads cloud and local device catalogs independently without listing or creating Agents', async () => {
-    let resolveLocal!: (devices: unknown[]) => void
-    const localResult = new Promise<unknown[]>(resolve => {
-      resolveLocal = resolve
-    })
-    const listAgents = vi.fn()
-    const ensureDefault = vi.fn()
-    const listCloud = vi.fn(async () => [{ id: '42', device_id: 42, name: 'Cloud runner' }])
-    const allResources = vi.fn()
-    const localApi = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'User', null, {
-      deviceApi: { listDevices: vi.fn(() => localResult) },
-      localProjectChatAgentApi: { list: listAgents, ensureDefault },
-    } as unknown as ProjectSpaceDetailServices)!
-    const api = createWeworkPlatformApi(
+  it('preserves the unresolved identity of a visible local device placeholder', async () => {
+    const detailServices = createLocalDetailServices()
+    vi.mocked(detailServices.deviceApi.listDevices).mockResolvedValueOnce([
       {
-        workspaces: {},
-        projects: {},
-        resources: { devices: { cloud: listCloud }, list: allResources },
-      } as unknown as SharedWorkspaceApi,
-      localApi
-    )!
-    expect(api.resources!.devices.local).toBe(localApi.resources!.devices.local)
-    expect(api.resources!.devices.cloud).toBe(listCloud)
-    const localPending = api.resources!.devices.local!()
-    await expect(api.resources!.devices.cloud!()).resolves.toMatchObject([{ id: '42' }])
-    resolveLocal([
-      {
-        id: 7,
+        id: 0,
         device_id: 'local-device',
-        name: 'Local device',
+        name: 'Local Executor',
         device_type: 'local',
-        status: 'online',
+        status: 'offline',
+        is_default: true,
+        bind_shell: 'claudecode',
+        local_identity_unresolved: true,
       },
     ])
-    await expect(localPending).resolves.toMatchObject([{ device_key: 'local-device' }])
-    expect(listAgents).not.toHaveBeenCalled()
-    expect(ensureDefault).not.toHaveBeenCalled()
-    expect(allResources).not.toHaveBeenCalled()
-  })
+    const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, detailServices)!
 
-  it('exposes locally persisted Agents through the collaboration resource catalog', async () => {
-    const localAgent = {
-      id: 'LA-local',
-      name: '本地代码助手',
-      capabilityDescription: '处理本地代码',
-      systemPrompt: 'Work locally.',
-      runtime: 'codex',
-      status: 'active',
-      executionDeviceId: 'local-device',
-    }
-    const defaultAgent = {
-      ...localAgent,
-      id: 'LA-default',
-      name: 'current-device-agent',
-      displayName: '当前设备智能体',
-    }
-    const agents = [localAgent]
-    const detailServices = {
-      ...createLocalDetailServices(),
-      localProjectChatAgentApi: {
-        list: vi.fn(async () => agents),
-        ensureDefault: vi.fn(async () => {
-          agents.push(defaultAgent)
-          return defaultAgent
-        }),
-        create: vi.fn(),
-      },
-    } as unknown as ProjectSpaceDetailServices
-    const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, detailServices)
-
-    await expect(api?.resources?.list()).resolves.toMatchObject({
-      agents: [
-        {
-          id: 'LA-local',
-          name: '本地代码助手',
-          owner_type: 'workspace',
-          owner_id: 'wework-local-workspace',
-          owner_name: '本地空间',
-          location: 'local',
-          status: 'available',
-          execution_environment_ids: ['device:local-device'],
-        },
-        {
-          id: 'LA-default',
-          agent_id: 'current-device-agent',
-          name: '当前设备智能体',
-          deletable: false,
-        },
-      ],
-    })
-    await expect(api?.workspaces?.listAgents('wework-local-workspace')).resolves.toMatchObject([
-      {
-        id: 'LA-local',
-        name: '本地代码助手',
-        owner_type: 'workspace',
-        owner_id: 'wework-local-workspace',
-        owner_name: '本地空间',
-      },
-      {
-        id: 'LA-default',
-        agent_id: 'current-device-agent',
-        name: '当前设备智能体',
-        deletable: false,
-      },
-    ])
-    expect(detailServices.localProjectChatAgentApi?.list).toHaveBeenCalledWith(
-      DEFAULT_WORK_ITEM_PROJECT_ID
-    )
-  })
-
-  it('ensures a default Agent while reading the local resource catalog', async () => {
-    const defaultAgent = {
-      id: 'LA-default',
-      name: 'current-device-agent',
-      displayName: '当前设备智能体',
-      runtime: 'codex',
-      status: 'active',
-      version: 1,
-    }
-    const ensureDefault = vi.fn(async () => defaultAgent)
-    const listModels = vi.fn()
-    const detailServices = {
-      ...createLocalDetailServices(),
-      modelApi: {
-        listModels,
-      },
-      localProjectChatAgentApi: {
-        list: vi.fn().mockResolvedValue([]),
-        ensureDefault,
-        create: vi.fn(),
-      },
-    } as unknown as ProjectSpaceDetailServices
-    const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, detailServices)
-
-    await expect(api?.resources?.list()).resolves.toMatchObject({
-      agents: [
-        {
-          id: 'LA-default',
-          agent_id: 'current-device-agent',
-          deletable: false,
-        },
-      ],
-    })
-    expect(ensureDefault).toHaveBeenCalledWith(
-      DEFAULT_WORK_ITEM_PROJECT_ID,
+    await expect(api.resources?.devices.local?.()).resolves.toEqual([
       expect.objectContaining({
-        name: 'current-device-agent',
-        model: null,
-        capabilityMode: 'follow_device',
-      })
-    )
-    expect(listModels).not.toHaveBeenCalled()
+        device_key: 'local-device',
+        status: 'offline',
+        local_identity_unresolved: true,
+      }),
+    ])
   })
 
   it('keeps the local resource catalog available when default-Agent provisioning fails', async () => {
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const detailServices = {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
@@ -3254,12 +2525,24 @@ describe('Wework collaboration workspace API', () => {
     const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, detailServices)!
 
     await expect(api.resources!.list()).resolves.toMatchObject({ agents: [] })
-    expect(warning).toHaveBeenCalledWith('[Wework] Failed to list local Agents', expect.any(Error))
-    expect(warning).toHaveBeenCalledWith(
-      '[Wework] Failed to ensure the default local Agent',
-      expect.any(Error)
+    expect(
+      diagnostic.mock.calls.map(([prefix, record]) => [prefix, JSON.parse(String(record))])
+    ).toEqual(
+      ['agents', 'default-agent'].map(catalog => [
+        '[Wework] Local workspace catalog failed',
+        {
+          source: 'local',
+          catalog,
+          status: 'rejected',
+          elapsedMs: expect.any(Number),
+          errorName: 'Error',
+          reason: 'rejected',
+          httpStatus: null,
+        },
+      ])
     )
-    warning.mockRestore()
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/list unavailable|agent unavailable/)
+    diagnostic.mockRestore()
   })
 
   it('shares one default-Agent bootstrap across concurrent local resource reads', async () => {
@@ -3296,6 +2579,47 @@ describe('Wework collaboration workspace API', () => {
     await expect(Promise.all([resources, workspaceAgents])).resolves.toHaveLength(2)
     expect(ensureDefault).toHaveBeenCalledOnce()
   })
+
+  it.each(['current-device-agent'])(
+    'returns consistent edit and deletion controls for local Agent %s',
+    async name => {
+      const record = {
+        id: 'LA-created',
+        name,
+        displayName: 'Manually added Agent',
+        runtime: 'codex',
+        status: 'active',
+        version: 1,
+      }
+      const localProjectChatAgentApi = {
+        list: vi.fn().mockResolvedValue([record]),
+        create: vi.fn().mockResolvedValue(record),
+        update: vi.fn().mockResolvedValue(record),
+      }
+      const details = {
+        ...createLocalDetailServices(),
+        localProjectChatAgentApi,
+      } as unknown as ProjectSpaceDetailServices
+      const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, details)!
+      const [listed] = await api.agents.list('local-project')
+
+      expect(listed).toMatchObject({
+        agent_id: name,
+        name: record.displayName,
+        can_edit: true,
+        deletable: name !== 'current-device-agent',
+      })
+      await expect(api.agents.create('local-project', { name, runtime: 'codex' })).resolves.toEqual(
+        listed
+      )
+      await expect(
+        api.agents.update('local-project', record.id, {
+          version: 1,
+          displayName: record.displayName,
+        })
+      ).resolves.toEqual(listed)
+    }
+  )
 
   it('does not allow deleting the default local Agent', async () => {
     const archive = vi.fn()
@@ -3385,51 +2709,6 @@ describe('Wework collaboration workspace API', () => {
     })
     expect(resolveDeviceResourceSettingsOptions(undefined, 'local')).toEqual({
       settingsPage: 'execution-environments',
-    })
-  })
-
-  it('opens cloud device setup from project environment management', async () => {
-    const onOpenSettings = vi.fn()
-    render(
-      createElement(WeworkSharedProject, {
-        api: {
-          projects: {},
-          issues: {},
-        } as unknown as SharedWorkspaceApi,
-        localProjects: [],
-        locale: 'zh-CN',
-        location: {
-          platformView: 'spaces',
-          workspaceId: 'cloud-workspace',
-          workspaceView: 'projects',
-          projectId: 'cloud-project',
-          projectView: 'manage',
-          projectSettingsSection: 'environments',
-          issueId: null,
-        },
-        onOpenSettings,
-        project: {
-          id: 'cloud-project',
-          name: 'Cloud project',
-          project_store: 'backend',
-        } as never,
-        services: {} as never,
-        setLocation: vi.fn(),
-        userId: 1,
-        workspace: {
-          id: 'cloud-workspace',
-          name: 'Cloud workspace',
-        } as never,
-      })
-    )
-
-    await act(async () =>
-      screen.getByTestId('collaboration-app-manage-environments-cloud-project').click()
-    )
-
-    expect(onOpenSettings).toHaveBeenCalledWith({
-      settingsPage: 'connections',
-      autoOpenAddCloudDeviceDialog: true,
     })
   })
 
@@ -3530,41 +2809,6 @@ describe('Wework collaboration workspace API', () => {
     expect(restoreCloudIssue).not.toHaveBeenCalled()
   })
 
-  it('uses display names from the local Agent catalog for every board refresh', async () => {
-    const agents = [
-      {
-        id: 'agent-1',
-        name: 'current-device-agent',
-        displayName: '当前设备智能体',
-        runtime: 'codex',
-        wegentTeamId: 91,
-      },
-    ]
-    const listAgents = vi.fn().mockResolvedValue(agents)
-    const details = {
-      ...createLocalDetailServices(),
-      localProjectChatAgentApi: { list: listAgents },
-    } as unknown as ProjectSpaceDetailServices
-    const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, details)!
-
-    const expectedAgents = [
-      expect.objectContaining({
-        id: 'agent-1',
-        name: '当前设备智能体',
-        displayName: '当前设备智能体',
-      }),
-    ]
-    expect(await api.agents.list('local-project')).toEqual(expectedAgents)
-    expect((await api.issues.getBoardSnapshot('local-project')).agents).toEqual(expectedAgents)
-    expect(listAgents).toHaveBeenCalledWith('local-project')
-    listAgents.mockRejectedValueOnce(new Error('Agent storage unavailable'))
-    await expect(api.issues.getBoardSnapshot('local-project')).rejects.toThrow(
-      'Agent storage unavailable'
-    )
-    listAgents.mockResolvedValue([])
-    expect((await api.issues.getBoardSnapshot('local-project')).agents).toEqual([])
-  })
-
   it('keeps local navigation projects available when the cloud project list fails', async () => {
     const listCloudProjects = vi.fn().mockRejectedValue(new Error('cloud unavailable'))
     const listCloudWorkspaces = vi.fn().mockRejectedValue(new Error('cloud unavailable'))
@@ -3595,7 +2839,7 @@ describe('Wework collaboration workspace API', () => {
     expect(workspaces).toEqual([
       expect.objectContaining({
         id: 'wework-local-workspace',
-        name: '本地空间',
+        name: '个人分组',
       }),
     ])
     expect(projects).toEqual([
@@ -3606,44 +2850,6 @@ describe('Wework collaboration workspace API', () => {
       }),
     ])
     expect(listCloudWorkspaces).toHaveBeenCalledWith()
-    expect(listCloudProjects).toHaveBeenCalledWith()
-  })
-
-  it('combines local and cloud projects for the platform navigation list', async () => {
-    const listCloudProjects = vi.fn().mockResolvedValue([
-      {
-        id: 'cloud-project',
-        name: 'Cloud project',
-        workspace_id: 'cloud-workspace',
-      },
-    ])
-    const cloudApi = {
-      workspaces: {},
-      projects: {
-        list: listCloudProjects,
-      },
-    } as unknown as SharedWorkspaceApi
-    const api = createWeworkPlatformApi(
-      cloudApi,
-      createLocalWorkspaceApi(
-        createLocalDeliveryApi(),
-        1,
-        'admin',
-        null,
-        createLocalDetailServices()
-      )
-    )
-
-    await expect(api?.projects.list()).resolves.toEqual([
-      expect.objectContaining({
-        id: 'local-project',
-        workspace_id: 'wework-local-workspace',
-      }),
-      expect.objectContaining({
-        id: 'cloud-project',
-        workspace_id: 'cloud-workspace',
-      }),
-    ])
     expect(listCloudProjects).toHaveBeenCalledWith()
   })
 

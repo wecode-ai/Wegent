@@ -2,11 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{
-    future::Future,
-    path::{Path, PathBuf},
-    pin::Pin,
-};
+use std::{future::Future, path::Path, pin::Pin};
 
 use reqwest::Url;
 use serde_json::{json, Value};
@@ -14,10 +10,13 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     agents::wework_codex_home,
-    local::capabilities::{
-        default_manifest_path, CapabilityPackageProvider, CapabilitySyncError,
-        CapabilitySyncHandler, GlobalCapabilityReporter, GlobalCapabilityStore,
-        ManagedCapabilityManifest, SkillSyncSpec,
+    local::{
+        capabilities::{
+            default_manifest_path, CapabilityPackageProvider, CapabilitySyncError,
+            CapabilitySyncHandler, GlobalCapabilityReporter, ManagedCapabilityManifest,
+            SkillSyncSpec,
+        },
+        plugin_recovery::default_plugin_store,
     },
     services::workbench::stage_skill_archive,
 };
@@ -29,6 +28,13 @@ pub trait CapabilityReportProvider: Send + Sync + 'static {
 }
 
 pub trait CapabilitySyncRpcHandler: Send + Sync + 'static {
+    fn invalidate_connection(&self) {}
+    fn local_plugin_digest(&self) -> Option<String> {
+        None
+    }
+    fn local_plugin_revision(&self) -> Option<String> {
+        None
+    }
     fn handle_sync_capabilities<'a>(
         &'a self,
         payload: Value,
@@ -64,6 +70,16 @@ impl<P> CapabilitySyncRpcHandler for CapabilitySyncHandler<P>
 where
     P: CapabilityPackageProvider + Send + Sync + 'static,
 {
+    fn invalidate_connection(&self) {
+        CapabilitySyncHandler::invalidate_connection(self);
+    }
+    fn local_plugin_digest(&self) -> Option<String> {
+        CapabilitySyncHandler::local_plugin_digest(self).ok()
+    }
+    fn local_plugin_revision(&self) -> Option<String> {
+        CapabilitySyncHandler::local_plugin_revision(self).ok()
+    }
+
     fn handle_sync_capabilities<'a>(
         &'a self,
         payload: Value,
@@ -82,24 +98,11 @@ where
 pub(super) fn default_capability_sync_handler(
     config: &LocalBackendConfig,
 ) -> CapabilitySyncHandler<HttpPackageProvider> {
-    let codex_home = wework_codex_home();
-    let claude_home = std::env::var_os("WEGENT_CLAUDE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            codex_home
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("claude")
-        });
-    let store = GlobalCapabilityStore::new(default_manifest_path(), claude_home.join("skills"))
-        .with_plugins_dir(claude_home.join("plugins"))
-        .with_codex_skills_dir(codex_home.join("skills"))
-        .with_codex_plugins_dir(codex_home.join("plugins"))
-        .with_shared_packages();
     CapabilitySyncHandler::with_package_provider(
         config.auth_token.clone(),
-        store,
+        default_plugin_store(),
         HttpPackageProvider::new(config.backend_url.clone(), config.auth_token.clone()),
+        std::sync::Arc::new(crate::agents::CodexSkillConfigurationReloader),
     )
 }
 
@@ -123,15 +126,26 @@ impl HttpPackageProvider {
         let url = self.resolve_backend_url(path)?;
         let backend = parse_url_with_trailing_slash(&self.backend_url)?;
         let should_send_backend_auth = same_origin(&backend, &url);
-        let mut request = self.client.get(url);
         let auth_token = self.auth_token.trim();
-        if should_send_backend_auth && !auth_token.is_empty() {
-            request = request.bearer_auth(auth_token);
-        }
-        let response = request.send().await.map_err(|error| {
-            let error = error.without_url();
+        let send = || {
+            let request = self.client.get(url.clone());
+            if should_send_backend_auth && !auth_token.is_empty() {
+                request.bearer_auth(auth_token).send()
+            } else {
+                request.send()
+            }
+        };
+        let response = match send().await {
+            // A GET that lost the connection before headers can be replayed.
+            Err(error) if error.is_request() && !error.is_timeout() && !error.is_connect() => {
+                send().await
+            }
+            result => result,
+        };
+        let response = response.map_err(|error| {
             CapabilitySyncError::invalid_payload(format!(
-                "Capability package download failed: {error}"
+                "Capability package download failed: {}",
+                transport_error_details(&error)
             ))
         })?;
         let status = response.status();
@@ -146,7 +160,8 @@ impl HttpPackageProvider {
             .map(|bytes| bytes.to_vec())
             .map_err(|error| {
                 CapabilitySyncError::invalid_payload(format!(
-                    "Capability package read failed: {error}"
+                    "Capability package read failed: {}",
+                    transport_error_details(&error)
                 ))
             })
     }
@@ -168,6 +183,35 @@ impl HttpPackageProvider {
         };
         Ok(url)
     }
+}
+
+fn transport_error_details(error: &reqwest::Error) -> String {
+    format!(
+        "timeout={} connect={} request={} body={} decode={} redirect={} {}",
+        error.is_timeout(),
+        error.is_connect(),
+        error.is_request(),
+        error.is_body(),
+        error.is_decode(),
+        error.is_redirect(),
+        transport_io_details(error),
+    )
+}
+
+fn transport_io_details(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut source = Some(error);
+    while let Some(error) = source {
+        if let Some(error) = error.downcast_ref::<std::io::Error>() {
+            // Never format peer-controlled messages, URLs, or nested Debug data.
+            return format!(
+                "io_kind={:?} os_code={:?}",
+                error.kind(),
+                error.raw_os_error()
+            );
+        }
+        source = error.source();
+    }
+    "io_kind=None os_code=None".to_owned()
 }
 
 impl CapabilityPackageProvider for HttpPackageProvider {
@@ -252,4 +296,91 @@ fn canonical_digest(value: &Value) -> String {
         output.push_str(&format!("{byte:02x}"));
     }
     output
+}
+
+#[cfg(test)]
+mod download_error_tests {
+    use super::{transport_io_details, HttpPackageProvider};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        time::Duration,
+    };
+
+    #[tokio::test]
+    async fn package_get_retries_when_the_connection_closes_before_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut buffer = [0; 4096];
+            let (mut first, _) = listener.accept().await.unwrap();
+            assert!(first.read(&mut buffer).await.unwrap() > 0);
+            drop(first);
+            let (mut second, _) = listener.accept().await.unwrap();
+            assert!(second.read(&mut buffer).await.unwrap() > 0);
+            second
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\npackage",
+                )
+                .await
+                .unwrap();
+        });
+        let mut provider = HttpPackageProvider::new(format!("http://{address}"), "");
+        provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let bytes =
+            tokio::time::timeout(Duration::from_secs(3), provider.get_bytes("/package.zip"))
+                .await
+                .unwrap()
+                .unwrap();
+        server.await.unwrap();
+        assert_eq!(bytes, b"package");
+    }
+
+    #[tokio::test]
+    async fn download_error_retains_transport_cause_without_signed_url_or_auth() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(3), async move {
+                for _ in 0..2 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buffer = [0; 4096];
+                    assert!(stream.read(&mut buffer).await.unwrap() > 0);
+                    // Close before response headers to reproduce a transport-level failure.
+                }
+            })
+            .await
+            .unwrap();
+        });
+        let mut provider = HttpPackageProvider::new(format!("http://{address}"), "backend-secret");
+        provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let error = tokio::time::timeout(
+            Duration::from_secs(3),
+            provider.get_bytes("/package.zip?signature=private-signature"),
+        )
+        .await
+        .unwrap()
+        .unwrap_err()
+        .to_string();
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(error.contains("request=true"), "{error}");
+        assert!(!error.contains("private-signature"));
+        assert!(!error.contains("backend-secret"));
+        assert!(!error.contains("package.zip"));
+    }
+
+    #[test]
+    fn io_diagnostics_never_include_peer_controlled_messages() {
+        let error = std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "https://private.invalid/package?signature=peer-controlled-secret",
+        );
+        assert_eq!(
+            transport_io_details(&error),
+            "io_kind=ConnectionReset os_code=None"
+        );
+    }
 }

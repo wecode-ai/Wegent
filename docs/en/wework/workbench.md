@@ -4,25 +4,62 @@ sidebar_position: 5
 
 # Coding workbench
 
+<a id="workspace-controls"></a>
+
+<!-- ui-source: src/pages/WorkbenchPage.tsx -->
+<!-- ui-source: src/pages/PopoutWorkbenchPage.tsx -->
+
+## Startup animation
+
+The startup logo has a left-to-right light sweep. The light band fully exits before a brief pause and the next pass, keeping the same base color across the loop boundary. The sweep is disabled when the system's reduced-motion preference is enabled.
+
+## Application menu
+
+macOS uses the system menu bar. The frameless Windows and Linux windows show an application-menu button at the left of the title bar (also reachable with `Alt+F` or `F10`).
+
+The menu contains only unambiguous, genuinely useful items: Application (About, Settings, Services, Hide, Quit; About opens the in-app About page), Edit (undo, redo, cut, copy, paste, select all), File (new task tab, new project space tab, close workspace tab), Work (Tasks, Project spaces, Plugins, Scheduled, Applications), View (Search tasks, toggle sidebar/side panel/terminal, toggle full screen, font size), Window (Minimize, Close window, Show main window), and Help (GitHub project, report an issue, developer tools; report an issue opens the in-app feedback form).
+
+Menu items follow the current workbench state: when an action is not available on the current surface — for example there is no closable tab, or the active surface is not a task workspace — the item is hidden instead of remaining as a clickable entry that does nothing. Menu actions reuse the controls that already exist in the interface; they never introduce a second navigation path.
+
+The Developer tools submenu also offers a **Process Explorer**. It opens a separate window that shows a collapsible tree grouped by the object that owns each process: the application, its windows (including embedded browser views), local runtimes (core runtime, executor, workbench runtimes, plugin development, and their children), and Chromium helpers. Each row shows the process name, process ID, CPU, memory, and uptime; selecting a row shows its launch details in the footer. Column widths can be adjusted by dragging a header edge and reset by double-clicking it. A filter matches names, PIDs, and launch details. The selected row detail is shown in full in the footer, can be scrolled when long, and can be copied with a small icon; there is no diagnostics export. The window follows the current WeWork language and theme, and can be pinned on top. The explorer is read-only and never terminates a process; a full WeWork restart remains the reliable recovery path.
+
+Process attribution and collection have the following limits:
+
+- Tabs in the main window share a renderer process, so its memory cannot be split by tab. Independent workbench runtimes can be attributed to their tabs.
+- Executor children are grouped under the executor, without mapping them to individual tasks. Orphaned processes from a previous launch that have left the current process tree are outside the collection scope.
+- The explorer does not start periodic process collection until its window opens, although the application still loads the related modules and initializes the collection service. The open window refreshes every two seconds, including while minimized. Closing it stops periodic refreshes; an outstanding collection may still finish.
+
 ## Use top-level tabs
+
+In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.
+
+On Windows and Linux, the mobile layout places workspace tabs below the window action bar, keeping the application menu, notifications, feedback and window controls available.
 
 The Wework desktop app uses top-level tabs for tasks, project spaces, agents, and other product pages. Sidebar links navigate within the active tab. A new tab is created only when you select the top-bar **+** or another explicit new-tab action from a tab menu.
 
-When experimental features are enabled, the first main window shows three default tabs: Task, Workspaces, and Agent. When experimental features are off, the Workspaces tab is hidden. Every tab is an independent work instance. Two Task tabs retain separate conversations and unsent drafts, two Workspace tabs retain separate projects and routes, and two Agent tabs retain separate page state. Switching tabs does not synchronize content from another tab.
+The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Use top-bar **+** to add Tasks, Collaboration, Agent or other available tabs. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
+
+Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other tabs** or a separate window. Manage fixed items and startup in General settings. Check unsent work and task state before closing other tabs; closing a page is not cancellation of a persistent goal.
 
 Task and Workspace tabs retain their mounted interface while they are in the background instead of recreating it whenever the user returns. Unsent drafts, the selected project, board routes, and panel state therefore restore immediately, and background tabs do not restart the workbench runtime. The first Task workbench centrally prewarms the Codex app catalog needed by composers; mounting a composer or switching tabs does not request the catalog again. A Workspace board loads task-composer model and skill catalogs on demand only when the user creates a runtime task from an issue, avoiding the complete Task-workbench startup cost during ordinary board browsing.
 
 When many tabs are open, the tab list scrolls horizontally while the **+** and the rightmost feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
 
+On macOS, after switching to another app, clicking the Wework icon in the Dock returns to the most recently used workbench window, including a separate tab window. If that window has closed, Wework returns to the main window.
+
 In a separate window, right-click a tab and choose **Move to main window** to return it with its current page and unsent draft. Fixed tabs remain fixed and restore in the main window after restarting. Moving the last tab closes the separate window; a window with other tabs stays open. If the main window cannot accept the tab, it remains in the separate window.
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
+<a id="board-automations"></a>
+
 ## Configure board automations
 
-Under **Automation** in a project space, choose a scheduled trigger and select daily, weekdays, weekly, or **Hourly**. Hourly schedules support minute 0–59 and use the configured timezone.
+Open **top + → Collaboration → project → Project settings → Automatic processing**, create or edit a rule and select **Scheduled**. Choose Daily, Monday–Friday or Weekly, or enter a custom Cron expression under advanced settings. The entry depends on project capabilities and management permissions; changes apply after saving.
 
-Scheduled automations have a **Run** button on both their list card and detail view, including when their schedule is paused. Save configuration changes before running. The button is disabled while a run is starting to prevent duplicate submissions and becomes available again after a failed start. View results in run history.
+Scheduled rules offer **Run only on mainland China statutory workdays**. This filter defaults to off and uses Beijing dates to exclude statutory days off and include make-up working weekends. Choose Daily to cover all make-up workdays; other Cron date constraints still apply. Existing Monday–Friday rules retain their meaning. Summaries and the editor preserve the setting for both local and cloud projects. Event triggers do not use this filter.
+
+Click **Save** after editing. The editor stays in its saving state until the rule list refresh completes, then closes so you can check the updated trigger and workday filter summary. Disable a rule to suspend future automatic triggers. Reopening the editor restores the saved filter. If you switch projects while saving, the previous project’s result leaves the new project’s draft open. Saving a rule does not prove completion; check Issue activity and execution records for actual results.
 
 ## Manage issues and tasks in workspaces
 
@@ -40,40 +77,47 @@ On local boards, when a linked task finishes and moves to **In review**, its car
 
 Every runtime task has at least one system-managed **My tasks** issue. A user may additionally link the task to one issue in a local or cloud project space. Task context prefers the user-selected issue and falls back to the system issue when no user link exists. The system issue remains linked and receives runtime status, task-title, and archive-state updates even after the extra project-space link is removed, so unlinking another board never removes the task from **My tasks**. Issues may also exist without a runtime task, which is why an ordinary project-space board is not itself a task inventory.
 
-A newly created system **My tasks** issue contains only a projection of the runtime task title and description, so Wework does not inject it as independent project context into the first model request. If a user later changes the title or description, or adds priority, hierarchy, participants, tags, workflow, a due date, attachments, deliveries, or comments, the Executor marks the issue as containing additional context. Wework reads the current issue again before a later turn and injects that new context. Status changes produced only by the runtime lifecycle do not enable injection.
+A newly created **My tasks** Issue contains only the runtime task's title and description projection and is not injected as independent project context into the first model request. After the user edits its title or description, or adds priority, relationships, participants, tags, workflow, dates, attachments, deliveries, or comments, Executor marks the Issue as containing additional context. Later turns carry the necessary Issue identifiers and read guidance through separate application context; AI reads current contents through authorized tools when needed. Runtime lifecycle status synchronization alone does not trigger additional content injection.
 
-Lanes follow actual execution state: a task that is explicitly queued but has not started appears in **To start**, and an active task appears in **In progress**. Successful, stopped, cancelled, and failed tasks all enter **To confirm**. A successful run means execution has ended; it does not automatically accept the work as completed. After confirming the result, the user can manually move the card to **Completed**. Confirmation cards show the linked task and the first three lines of the final AI response so users can decide whether more work is needed. Archived runtime tasks are excluded from the completed lane. The completed lane also provides batch archive, with an additional confirmation when a workspace still contains uncommitted changes. Batch archive processes all linked runtime conversations in one operation, removes successfully archived cards from the board, and keeps failed cards in the confirmation dialog for retry.
+Lanes follow actual execution state: a task that is explicitly queued but has not started appears in **To start**, and an active task appears in **In progress**. Successful, stopped, cancelled, and failed tasks all enter **To confirm**. A successful run means execution has ended; it does not automatically accept the work as completed. After confirming the result, the user can manually move the card to **Completed**. Confirmation cards show the linked task and the first three lines of the final AI response so users can decide whether more work is needed. Archived runtime tasks are excluded from the completed lane. The completed lane also provides batch archive, with an additional confirmation when a workspace still contains uncommitted changes. After confirmation, batch archive processes the linked runtime conversations in the background while you continue using the board. Successfully archived cards leave the board. If any fail, the board shows an error and you can retry the remaining cards.
 
 Hover anywhere on a board card to open a task-progress panel at a stable position in the viewport's upper-right corner; moving across cards does not make the panel jump with each anchor. Its header shows the current issue title. When the runtime exposes one, the preview shows the current conversation goal. It directly reuses the task conversation component and always starts at the latest message instead of restoring the Task page's saved scroll position. While the current turn is active but has not produced new response text, the preview does not present the previous turn's final response as the latest progress. When a runtime task is associated with a board item, both local and cloud task bindings must persist that conversation's model selection. The preview restores the model from the binding instead of falling back to the global default for new conversations. Message loading, live updates, continuation, and attachments behave exactly as they do on the task page, with the composer collapsed by default. In the normal preview state, the panel remains visible while the pointer stays over either the card or the panel; it closes after you leave both areas, scroll the surrounding board, or press `Esc`. Clicking the card's task-progress area, the pin action in the panel header, or the composer pins the same panel in place instead of opening a separate side conversation. While pinned, hovering other cards does not replace its content; clicking another card's task-progress area switches the pinned panel in the same position. Use the top-right close button or press `Esc` to leave the pinned state and restore normal hover previews.
 
-The work-item control above the composer shows the board name and work-item identifier. Its menu exposes the next step, linked-task count, and participants, and can open details in the unified right workspace. **Open in work-item board** focuses the linked work item while preserving the original Task tab. If a board tab for the same project is already open, Wework reuses it instead of loading a duplicate board; otherwise, it creates a board tab.
+If the conversation goal fails to load, the progress panel shows an error and a **Retry** action. Retrying reads only that task’s goal; messages and task content remain available.
+
+<!-- ui-source: src/features/todo/WorkItemComposerGuide.tsx -->
+
+The work-item summary above the composer shows the current project or linked Issue. Click its title to open the current work-item details; when no Issue-details action is available, it opens the matching board. The details icon opens Issue details, and the board icon focuses the current work item in its project-space board. Opening the board preserves the original Task tab and reuses an already-open board tab for the same project instead of loading a duplicate. Reference chips in the composer and sent messages open a conversation or Issue according to their type; see [Working with AI](./tasks.md).
+
+The work-item summary loads task counts and Issue content independently. If one read fails, loaded content remains available; use **Retry** beside the summary to reload only the failed part.
+
+After opening a full task from an Issue conversation, the task footer directs follow-ups to the Issue. Click **Back to issue** to open it in its original local or cloud project without waiting for the work-item summary to load. The original Task tab stays open.
+
+When changing the composer's project-space association, filter by owning space on the left. Each project on the right shows its name, key, and owning space to distinguish duplicate names. Search combines project names, space names, and project keys. Projects default to ascending name order, with descending order also available. In the search field, use the arrow keys to select, `Enter` to confirm, and `Esc` to close. **Do not add to another project space** removes the extra association.
 
 Local projects do not each create a separate board. Their tasks share **My tasks** and carry a project field, so project views can filter the same work-item data.
 
 ## Create issues from external systems
 
-Maintainers of a cloud workspace can create an event subscription for a source (GitHub, GitLab) from inside the automation rule configuration. Configure the generated Webhook URL in GitHub, GitLab, Sentry, Grafana, an alerting platform, or any system that supports HTTP callbacks. Each accepted external event is deterministically converted into an unassigned issue in the workspace inbox. Existing `task.created` automation rules continue to run after the issue is created.
+**Automatic rules → External event** selects an event source already connected to the cloud project. The current settings UI has no connection, address rotation or credential-management form. If the source list is empty, a project administrator must connect a source through the existing management API, then return here, choose **Refresh sources**, select a supported event and save the rule.
 
-> Note: Event subscriptions are created and managed together with the automation rule that consumes them. Pick a source (GitHub, GitLab), then add the resource URL; the Webhook URL for the created subscription is shown on the same page, ready to copy into the external system.
+Administrators can read `GET /api/v1/cloud-projects/event-sources/catalog` for supported source types, collection modes and events. With an authenticated API session that has project management permission, submit the configuration to `POST /api/v1/cloud-projects/{project_id}/incoming-hooks`. For example, a generic Webhook source needs a stable external resource identifier:
 
-The hook address contains its own credential. Treat it as a secret and do not store it in a public repository or log. Select **Rotate address** if it is exposed; the old address becomes invalid immediately. Disable the hook when intake must be paused. This capability currently supports cloud workspaces whose tasks are managed by Wework.
-
-Built-in adapters recognize GitHub Issue `opened` and `reopened` events, GitLab Issue `open` and `reopen` events, and unresolved Sentry and Grafana alerts. Closed, resolved, or titleless events do not create issues, but their receipt is recorded. The same external event ID, delivery ID, or request body is processed only once.
-
-Other systems do not need to implement a Wework-specific protocol. They can send JSON, form data, or plain text. Generic JSON must provide at least one of `title`, `subject`, `summary`, `name`, or `message`:
-
-```bash
-curl -X POST '<Hook address>' \
-  -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: incident-2026-08-16-001' \
-  -d '{
-    "title": "Production payment failures",
-    "description": "The error rate crossed its threshold. Investigate and restore service.",
-    "url": "https://monitor.example.com/incidents/001"
-  }'
+```json
+{
+  "name": "Release events",
+  "source_type": "generic",
+  "collection_mode": "webhook",
+  "resource": {
+    "external_id": "release-events",
+    "display_name": "Release events"
+  }
+}
 ```
 
-For plain-text requests, the first line becomes the title and the complete body becomes the description. Request bodies are limited to 1 MiB. The service returns HTTP `202` with a `status` of `created`, `duplicate`, `ignored`, or `failed`; a `created` response also includes the new issue's `loop_item_id`.
+Configure the returned `webhook_url` in the external system and deliver events using that source's catalog protocol. Polling or hybrid collection also requires a valid `credential_ref`; never place credentials in rule descriptions. Connection configuration and event receipt do not establish real compatibility with an external service.
+
+The Webhook URL contains a credential. Treat it as a secret and keep it out of public repositories and logs. Read, disable, delete and rotate sources through the project event-source management API; the automation page selects existing sources only. Refresh the list after connection and explicitly save the rule.
 
 ## Move between issues and runtime tasks
 
@@ -83,6 +127,8 @@ Board cards continue to represent issues; Wework does not create separate PR or 
 
 Status lookup runs through the Executor on the device that owns the task. A local task uses the locally authenticated `gh` or `glab` CLI and does not require separate REST task authentication for the board. Wework batches branch lookups by repository and stores results in a local cache instead of querying once per task. Visible pages refresh periodically and check again when the app regains focus.
 
+When a description, comment, or AI reply is written, GitHub PR and GitLab MR links in that content are recorded in the issue's generic `metadata.badges`. Board cards show a compact status icon and request number without requiring a linked runtime task; hovering reveals status details and selecting the badge opens the link. Metadata stores the association. An independent client PR module continuously refreshes status through the local `gh` or `glab` CLI and projects it into generic badge display data. Board and detail components neither recognize PR URLs nor query status. The business module subscribes only for visible badges, shares existing queries and cached results for identical links, and limits linked lookups to four concurrent requests. Automatic queries allow the public GitHub/GitLab HTTPS origins, hosts configured in GitHub CLI, GitLab CLI's global `host`, and origins explicitly configured through `GH_HOST` / `GITLAB_HOST`. HTTP requires an explicitly configured HTTP origin. Unconfigured origins remain links without receiving automatic queries. Opening a board does not fetch each issue's comments, and historical content is not scanned or migrated. Disabling PR/MR status lookup keeps the link badges visible.
+
 When checks fail, a merge conflict exists, or Merge Queue enters an abnormal state, the status menu provides **Continue with AI repair**. This action continues the original runtime-task conversation with the failure context instead of creating another task. Closed PRs and MRs do not expose the repair action.
 
 ## Use the project sidebar
@@ -91,13 +137,77 @@ Select a project name to expand or collapse its runtime tasks. Collapsed project
 
 New tasks appear immediately at the top of their project's task list. Tasks with a saved drag order continue to follow that manual order; after a new task receives its persisted order, it remains stable within the same project ordering.
 
+<a id="ai-questions"></a>
+
+## Handle AI questions and project work
+
+<!-- ui-source: src/features/notifications/RuntimeInteractionsPage.tsx -->
+
+Open **top tab bar → + → Needs your input**, or choose **Needs your input** from the title-bar notification bell. The tab collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
+
+List entries and detail headers show a timestamp: the request time for pending questions and the recorded handling time for handled entries. Today's entries show hours and minutes; other dates show month and day, including the year for a different year. Hover over the timestamp for the complete date and time in your local timezone. Missing or invalid timestamps are omitted.
+
+To respond to a local task’s command approval, open it in **Needs your input**, review the command, choose a decision and select **Submit**. The card shows progress while sending. If submission fails, the card displays the reason and keeps your selection. You can retry while the request is still valid.
+
+When in-app notifications are enabled for the relevant source, new questions show a reminder while the app is in the foreground. Questions already being viewed in Needs your input do not trigger another reminder. Questions from authorized online devices on the same account appear in Needs your input and produce in-app or system reminders according to your notification settings. You can view and answer another device's question here; the answer is sent to the device and conversation that own it. The reminder shows the question's creation time below the task name: hours and minutes for today, or a date for older questions. Hover over it for the complete date and time. Closing the reminder only hides the popup; the question stays pending. Select a question to read its original conversation or Issue context, or use **Open in original view** to return to its source.
+
+To access another computer's personal tasks, enable **Allow remote access to tasks on this computer** under **Settings → Personal → Cloud connection** on that computer and keep it online. Each computer manages this setting independently. See [Access this computer's tasks from a phone or another computer](devices.md#access-this-computers-tasks-from-a-phone-or-another-computer).
+
+To dismiss an item, click the cross, **Dismiss item**, beside its left-list entry. Task questions, project handoff questions, ordinary project work and stand-in questions all offer this visible, keyboard-accessible action. Select **Dismiss all** above the left list to dismiss all currently loaded pending items. Controls are disabled while archiving; items that cannot be saved remain pending with an error so you can try again. Dismissed items move to **Handled** in the current account’s local storage. Dismissal does not send answers, approve operations, complete or transfer Issues. New questions and later project handoffs still appear normally.
+
+Select **Collapse** or press Esc on a business question card to keep your answers and return to the ordinary message composer. Select **Expand reply** to resume answering. Collapsing never cancels the task or submits an answer. The old card closes after a new message is successfully delivered in the original conversation; failed or queued messages leave the question available to reopen.
+
+The answer field supports `Shift + Enter` for new lines, `Enter` to submit, and pasting or dropping files and images. Collapsing also preserves attachments. For asynchronous questions, **Skip** only hides the pending card: it sends no message, starts no new reply, and leaves the AI's running state unchanged. Blocking questions receive empty answers to end their wait. Neither action sends the current text or files. A failed skip keeps the question available for retry. Permission approvals and connector authorization do not offer this action.
+
+When you are unsure how to answer a business question, select **Talk it through** on its question card or in the question details in **Needs your input**. Wework opens a **Talk it through** tab in the original task's right sidebar, returning to that task when opened from Needs your input. Discussion sits alongside browser and file tabs instead of taking over the workbench's right side. Switching tasks shows only the destination task's sidebar; returning to the original task or switching sidebar tabs preserves the discussion and unsent message. Opening only prepares an editable question in the composer. Edit it and select Send to begin an independent discussion; opening alone never sends a message. The original question stays open.
+
+After discussing, select the text you want to use and choose **Fill answer** from the selection toolbar. For multiple questions, choose the target at the top of the sidebar first. Review and edit the selected text in the original answer before submitting. Filling a draft never sends an answer or approves an operation. Questions that were handled, cancelled, expired, or whose current state cannot be verified cannot receive a draft. Permission approvals and connector authorization retain their native confirmation flows.
+
+Async business-question replies use the destination task's model configuration and are not blocked by a model catalog still loading in the current view. Model resolution, device connectivity, and native runtime validation still apply. A question becomes handled only after its answer is accepted.
+
+Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. Handled history retains the source groups. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded questions remain available offline and synchronize when the device reconnects. Discovery of questions on a healthy local executor does not depend on its cloud device status.
+
+If a system-notification reply fails while the original question is handled in the task view, **Unsent replies** appears above the left list. Its text and question metadata must be durably saved for this account before the native reply queue releases its copy; failed writes leave the original reply queued. Recovery remains available across restarts and after the latest 100 handled-history entries evict an older question. Select and copy the text to continue in the original conversation; it is never automatically resent and does not reopen the question. Use **Discard this draft** when it is no longer needed. An explicitly accepted answer in the task conversation can also settle a cached native question when task discovery or history reads fail, without granting the cache reply permission. Issue handoff questions remain owned by their authoritative inbox.
+
+A queued Issue answer does not clear the wait. After confirmed acceptance, local history retains settlement identity scoped to the original project, Issue, Runtime and question. This prevents a stale native snapshot from reappearing after a failed read, device-route alias change or offline restart. The record only reconciles the same question: it grants no reply or device access permission and cannot clear another Issue's question.
+
+<a id="project-pending-work"></a>
+
+### Project work and waiting time
+
+Selecting ordinary project work opens its original Issue details on the right, even without a running task; it never creates a placeholder task. Unassigned work belongs to its creator. Questions match their effective recipient or responsible participant first. Confirmed running agents and stand-ins do not count as ordinary human work, but questions assigned to you remain visible while independent AI steps continue. Opening this page does not expand project permissions.
+
+Once a question's answer is accepted or the question is cancelled, both the question and its Issue entry leave the **Needs your input** list and details. An unfinished Issue, content edits, or later execution completion do not recreate the entry. It returns for another unresolved or new question, or for work explicitly assigned to you after the questions were handled. Queued answers and requests whose settlement cannot yet be verified remain pending verification; reads reconcile automatically after recovery without granting cached questions reply authority.
+
+For one project, open **Collaboration → select project → board**, then select the toolbar's **Needs my action** button and count; select it again to clear. This temporary filter resets when switching projects and does not change saved views. Use **Only issues needing my input** in board view settings for a persistent view; it evaluates the current viewer. Local discovery includes native ownership and explicit assignments to the current verified sign-in identity, without globally merging matching names or IDs. Answers use the session's actual author. If a question still targets another identity, explicitly transfer it to the current name before answering; old recipients and historical authors are never silently rewritten. Cloud authorization always uses the server's current account.
+
+**With you for** measures elapsed calendar time since this handoff, not the record date or working time. Older work without reliable evidence shows **Handoff time not recorded**; an update timestamp never invents a wait. See [Issue human handoffs](./personal-stand-in.md#issue-human-handoffs) and [Waiting time and workflow analysis](./personal-stand-in.md#waiting-time-and-workflow-analysis) for transfer, acceptance, offline recovery and analysis limits. Ordinary work currently covers native projects; external-provider projects are not guaranteed to enumerate every Issue. Failed reads retain the last same-scope results and show a retry error, rather than reporting no pending work.
+
 ## Use IM notifications
 
-IM notifications are generally available and do not require **Experimental features**. Use the message-bubble entry in the sidebar account area to configure away-from-computer reminders. After opening a runtime task, select **Continue in private chat** in the title bar to bind that task to an available IM private chat.
+<a id="notification-controls"></a>
 
-The away-reminder panel shows the current delivery conversation. When cloud connectivity is available, **Change conversation** and the primary enable or disable action remain fully visible in the same action row, so either setting can be adjusted directly.
+Open **titlebar bell → Notification center**, not the obsolete account-area away-reminder bubble.
 
-After binding succeeds, Wework's switch confirmation uses the current task title instead of an internal `runtime-xxx` task identifier. Later task replies continue to be delivered to the selected private chat.
+| Action         | Steps and limits                                                                                                                                                                        |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browse         | Select task, stand-in, collaboration or general sources and open the original task/project; reading is not handling or approval                                                         |
+| Mark all read  | Mark the aggregated notification set read; does not complete tasks or submit outstanding answers                                                                                        |
+| Refresh/more   | Refresh and load further records when available; inspect errors and retry without repeating business actions                                                                            |
+| Channels       | Center → Settings → configure in-app, system and IM per source. Task/stand-in IM requires the runtime API, not all their channels. Collaboration/general preferences require cloud APIs |
+| IM connections | Stand-ins and tasks share existing account IM conversations by default without a target picker; platform authorization is still required                                                |
+
+System notification permission also applies. The center differs from **Needs your input**, which retains business questions and their handling state.
+
+Opening Issue details from a notification reads the project and Issue from their owning local or cloud source and verifies the project association. Inactive tabs do not preload records; reactivation reads them again while an already-loaded detail from the same source can remain visible. Switching accounts or data sources clears the old displayed result. Failed reads can be retried from the detail. Moving to another comment within the same Issue updates comment focus without rereading the project and Issue.
+
+Wegent chat mode remains available. In stand-in mode, connect IM private conversations to a primary stand-in or scenario role under [stand-in details popover → IM channel](./personal-stand-in.md#im-conversations). Task notification subscriptions remain independent; replies quoting a notification in stand-in mode enter the currently connected stand-in.
+
+Both synchronous and asynchronous Codex business questions can be answered in IM. Desktop tasks share existing account IM conversations by default without choosing a recipient. Desktop-task delivery respects an explicit opt-out from IM notifications. When enabled, questions are sent even while the desktop is active. Tasks started from a bound private IM conversation send questions back to that conversation. Question messages identify the task and whether it is waiting for your answer or continuing other work. Quoting a question with text or an option number answers the original task directly. Ordinary messages enter the stand-in conversation, where it considers pending questions and recent chat: clear answers are submitted, unrelated requests are handled normally, and ambiguity is clarified first. A single pending question never automatically consumes an ordinary message. Requests containing several questions ask them one at a time and submit the collected answers to the original task. Quoted question replies take priority over ordinary chat and stand-in routing. Ordinary messages are not consumed by the question reply handler. Task subscriptions control foreground notifications rather than selecting recipients.
+
+Turning off **Task updates → IM** stops proactive desktop-task notifications. Conversations started in a private IM chat still ask and receive answers in that originating chat, independently of the desktop notification switch.
+
+Synchronous answers release the original waiting request. Asynchronous answers steer the original running task or continue its idle conversation, preserving its model and execution configuration. Questions already answered on the desktop, cancelled, or expired cannot be submitted again. Business answers in IM do not replace execution approvals, MCP confirmations, or account authorization.
 
 ## Split tasks by dragging
 
@@ -121,11 +231,33 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 
 ## Files and terminals
 
+### File tree, path menu and IDE
+
+1. Open **Files** in the right workspace. Search names/paths in the tree toolbar, refresh the directory or retry a failed load.
+2. Select a file and right-click its path/path-toolbar region for supported actions.
+
+| Action                         | Result and conditions                                                                                 |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| Open with                      | Choose an available local application for the file/directory; requires a local target and application |
+| Open in GitHub/GitLab/Git host | Opens the repository location when repository/file mapping is available                               |
+| Save as                        | Save a local file elsewhere; not a directory action or Git commit                                     |
+| Copy path                      | Copies the file/directory path; check private-directory details before sharing                        |
+| Copy contents                  | Copies supported text; unavailable for binary or unreadable remote content                            |
+| Reveal location                | Locate the local file or directory in the system file manager                                         |
+
+The titlebar's **Open workspace location** and neighboring IDE dropdown open the working directory and select an available IDE, with a remembered preference. This differs from the device-oriented IDE entry under bottom-panel +; verify device and directory first.
+
 The right workspace displays project files, previews, and change reviews. Multi-root projects show a folder selector in the Files tab. Switching folders changes only the file-tree and preview root; it does not change the execution directory used by the task, terminal, or conversation.
 
-Selecting a writable text file opens it directly in the editor without a separate **Edit** action. Changes autosave after about three seconds, so the editor does not show a manual **Save** button. Markdown files can switch between the editor and rendered preview, while read-only text and binary files remain in preview mode.
+In a Markdown preview in the right-side Files tab, click a text link to an image or another file to open its file tab. Select the original Markdown tab to return to the document. Relative paths resolve from the current Markdown document’s directory, such as `./screenshot.png` or `../images/screenshot.png`, and load from the device that owns the tab. Missing files show a read error; retry or select the document again to continue browsing.
 
-Local file and directory links in an AI response open in the Files tab. File links can jump to referenced lines, while directory links make that directory the file-tree root. In the macOS desktop app, the Files tab's **Open** and **Open location** actions support both files and directories.
+Selecting a writable plain text file opens it directly in the editor without a separate **Edit** action. Changes autosave after about three seconds, so the editor does not show a manual **Save** button. Markdown and HTML files open in rendered preview by default and switch to the editor through **Source**; read-only text and binary files remain in preview mode.
+
+Local file and directory links in an AI response open in the Files tab. Document links with URL-encoded separators in an absolute Windows path are recognized as local references rather than external protocols. File links can jump to referenced lines, while directory links make that directory the file-tree root. In the macOS desktop app, the Files tab's **Open** and **Open location** actions support both files and directories.
+
+Codex file citations appear as clickable filenames for presentations, spreadsheets, PDFs, documents, and code. Source citations appear under **Sources**, while deliverables appear under **Outputs**. Code line references open at the requested lines. Page numbers, slide numbers, worksheet ranges, and object labels appear beside the filename; clicking opens the file but does not yet navigate to an Office artifact's internal location. Legacy `【F:path†Lstart-Lend】` references also support code line navigation.
+
+Citation paths preserve literal filenames, including Unicode, spaces, percent signs, and other special characters. Code examples, user messages, and escaped citation syntax remain literal. Follow-up suggestions display their title; their copy action copies the complete prompt for a subsequent message.
 
 Press `Command+J` to open or close the bottom workspace panel. Opening the panel does not create a new terminal automatically. Existing terminals are preserved per task and restored when you return to that task.
 
@@ -137,6 +269,10 @@ To diagnose `[Terminal connection failed]`, correlate `Local terminal start`, `L
 
 ## Expand the right workspace
 
+### Create a temporary chat directly
+
+Open **right workspace → new-tab menu → Temporary chat** to ask a separate question in the side panel. This appears when the workbench supports temporary chats and does not require selecting reply text first. It has its own composer, including while expanded. Review drafts before closing/switching panels; a side conversation is not automatically an instruction modifying the main task.
+
 With the right workspace open, select **Expand panel** in its title bar to let files, previews, or change reviews fill the main workspace. The task composer is hidden while a non-chat workspace is expanded; an expanded temporary chat keeps only its own composer. The expanded state is saved per conversation.
 
 You can still collapse the left sidebar while the workspace is expanded, leaving only the right workspace visible. Select **Restore panel** in the upper-right corner, or **Latest turn** at the bottom when a conversation is available, to return to the side-by-side conversation and workspace layout. Closing the right workspace or its last tab also exits the expanded state.
@@ -146,6 +282,10 @@ You can still collapse the left sidebar while the workspace is expanded, leaving
 While a task is running, the conversation shows the tools in use and the current progress. Completed tool calls collapse into summaries that can be expanded to inspect commands or changed files.
 
 After a parent agent starts a subagent, the subagent activity remains anchored at its original invocation position. Later status, progress, and result updates appear at that position even if the parent continues producing other output; the activity does not move to the end of the conversation or render a second time.
+
+If you send another message to the main conversation or start the next turn while a subagent is running, its later output still belongs to the original subagent activity and does not appear as the parent agent's prose. When history loads in pages, child content joins its owning activity after that activity loads.
+
+A subagent with its own thread finishes on its own completion event and can keep streaming after the parent reply ends. Later child output does not restart the completed parent reply; the panel loads its complete history after the child finishes.
 
 Click a subagent activity to view its execution in the right workspace. The panel shows model-provided reasoning summaries, progress messages, tool calls, and results in order. Content updates live while the subagent runs, and saved process content remains available after completion or reloading the task.
 
@@ -165,13 +305,21 @@ A conversation opens at its latest message the first time. Conversations that we
 
 Message, scroll-position, and measured-height caches are bounded. Archiving a task evicts its cached state immediately. If an older entry has already been evicted, Wework reloads the complete transcript from the local runtime when it is opened again.
 
+After restoring a conversation, you can answer an existing MCP form or another runtime request that expects a direct response even while the model catalog is loading or the configured model is unavailable. Sending a new chat message still requires an available model.
+
 ## Use selected response text
+
+Hover a message for its copy action. A user message shows an edit/pencil action only when editing is supported; change it in the editor and follow its submit/cancel controls. Not every historical or assistant message is editable. Quoting selected text differs from changing the original message.
 
 Select text in an assistant response to add it to the current conversation composer or ask a follow-up question in the sidebar. These actions remain available while the response is streaming; later content updates do not dismiss an action menu that is already open.
 
 Process text shown above tool calls while a task is running is also selectable response content. Selecting it opens the same action menu and can add the text directly to the current task composer.
 
 ## Review and undo changes
+
+### Individual review-toolbar controls
+
+Open **Review** from an assistant reply's changes. Choose unified/split layout, toggle the file tree and word wrap. **Expand/collapse all hunks** changes presentation only. **Copy git apply command** copies a patch-application command without running it; inspect target repository and patch before executing it.
 
 Supported Git tasks show a per-turn change card with file and line counts. Select **Review** to inspect the complete diff in the right workspace. Normal review mode keeps every file diff rendered. Selecting a file in the tree, or opening a specific changed file from an assistant message, scrolls the content to that file instead of hiding the other files. The original execution device must be online.
 

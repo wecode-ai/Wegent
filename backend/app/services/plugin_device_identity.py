@@ -1,23 +1,75 @@
 """Use owned logical device identities for plugin installation state."""
 
+from collections.abc import Callable
 from datetime import datetime
 
 from sqlalchemy.orm import Session
 
+from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
 from app.schemas.device import DeviceType
-from app.services.device.runtime_route import resolve_runtime_route_identity
+from app.services.device.identity import (
+    device_identity_ids,
+    device_kind_type,
+    resolve_owned_device_alias,
+)
+from app.services.device.runtime_route import (
+    identity_from_device,
+    resolve_runtime_route_identity,
+    runtime_device_route_id,
+)
+from app.services.plugin_write_coordination import acquire_plugin_write_locks
+
+
+def resolve_plugin_runtime_device_id(
+    db: Session, *, user_id: int, device_id: str
+) -> str | None:
+    """Resolve an owned plugin target, including registered cloud socket aliases."""
+    device_id = device_id.strip()
+    devices = (
+        db.query(Kind)
+        .filter_by(user_id=user_id, kind="Device", namespace="default", is_active=True)
+        .all()
+    )
+    cloud_matches = [
+        device
+        for device in devices
+        if device_kind_type(device) == DeviceType.CLOUD
+        and runtime_device_route_id(device) == device_id
+    ]
+    if not cloud_matches:
+        identity = resolve_runtime_route_identity(
+            db, user_id=user_id, submitted_device_id=device_id
+        )
+        return identity.logical_device_id if identity is not None else None
+    matches = {
+        device.id for device in devices if device_id in device_identity_ids(device)
+    } | {device.id for device in cloud_matches}
+    if len(matches) != 1:
+        return None
+    identity = resolve_runtime_route_identity(
+        db, user_id=user_id, submitted_device_id=cloud_matches[0].name
+    )
+    if (
+        identity is None
+        or identity.device_type != DeviceType.CLOUD
+        or identity.runtime_device_id != device_id
+    ):
+        return None
+    return identity.logical_device_id
 
 
 def plugin_device_id(db: Session, user_id: int, device_id: str) -> str:
     """Resolve an app or Runtime alias without requiring an online socket."""
-    submitted = device_id.strip()
-    identity = resolve_runtime_route_identity(
-        db, user_id=user_id, submitted_device_id=submitted
-    )
+    device = resolve_owned_device_alias(db, user_id=user_id, device_id=device_id)
+    return canonical_plugin_device_id(device, device_id)
+
+
+def canonical_plugin_device_id(device: Kind | None, submitted: str) -> str:
+    """Project an already owner-scoped device without another database read."""
+    identity = identity_from_device(device) if device is not None else None
     if identity is None:
-        return submitted
-    # App records have stable routes even when legacy logical names collide.
+        return submitted.strip()
     return (
         identity.runtime_device_id
         if identity.device_type == DeviceType.APP
@@ -30,12 +82,23 @@ def coalesce_plugin_device_rows(
 ) -> dict[tuple[int, str], PluginDeviceInstallation]:
     """Read legacy aliases as one device using its most recent reported state."""
     identities: dict[tuple[int, str], str] = {}
+    for row in rows:
+        key = (row.user_id, row.device_id)
+        if key not in identities:
+            identities[key] = plugin_device_id(db, *key)
+    return coalesce_plugin_device_rows_resolved(
+        rows, lambda user, device: identities[(user, device)]
+    )
+
+
+def coalesce_plugin_device_rows_resolved(
+    rows: list[PluginDeviceInstallation],
+    resolve: Callable[[int, str], str],
+) -> dict[tuple[int, str], PluginDeviceInstallation]:
+    """Keep insertion order and the existing timestamp/canonical tie breaker."""
     selected: dict[tuple[int, str], PluginDeviceInstallation] = {}
     for row in rows:
-        identity_key = (row.user_id, row.device_id)
-        if identity_key not in identities:
-            identities[identity_key] = plugin_device_id(db, *identity_key)
-        canonical_id = identities[identity_key]
+        canonical_id = resolve(row.user_id, row.device_id)
         key = (row.installed_kind_id, canonical_id)
         previous = selected.get(key)
         if previous is None or _state_order(row, canonical_id) > _state_order(
@@ -71,16 +134,29 @@ def plugin_device_rows(
     }
 
 
-def reconcile_plugin_device_rows(db: Session, user_id: int) -> None:
+def reconcile_plugin_device_rows(
+    db: Session, user_id: int, *, installed_ids: list[int] | None = None
+) -> None:
     """Converge legacy alias rows within the caller's write transaction.
 
     Keep the last reported state, including failures and retry counts. A fresh
     device acknowledgement, not the account's desired version, confirms success.
     """
+    query = db.query(PluginDeviceInstallation).filter(
+        PluginDeviceInstallation.user_id == user_id
+    )
+    if installed_ids is not None:
+        query = query.filter(
+            PluginDeviceInstallation.installed_kind_id.in_(installed_ids)
+        )
+    rows = query.all()
+    scopes = sorted({row.installed_kind_id for row in rows})
+    acquire_plugin_write_locks(db, ((user_id, item) for item in scopes))
+    # Flush owned pending work before replacing clean identities with live rows.
+    db.flush()
     rows = (
-        db.query(PluginDeviceInstallation)
-        .filter(PluginDeviceInstallation.user_id == user_id)
-        .with_for_update()
+        query.filter(PluginDeviceInstallation.installed_kind_id.in_(scopes))
+        .populate_existing()
         .all()
     )
     selected = coalesce_plugin_device_rows(db, rows)

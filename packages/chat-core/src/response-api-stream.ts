@@ -1,6 +1,6 @@
 import type {
   RuntimeGoal,
-  RuntimeGoalContinuationPayload,
+  RuntimeTurnUpdatedPayload,
   RuntimeSupervisorState,
   RuntimeTaskTitleUpdatedPayload,
 } from "./runtime-stream-types";
@@ -60,6 +60,9 @@ export function emitResponseApiEvent(
     );
     handlers.onChatStart?.({
       ...base,
+      ...(data.task
+        ? { task: data.task as RuntimeTurnUpdatedPayload["task"] }
+        : {}),
       shellType: stringField(payload, "runtime"),
       ...(generatedUserMessageId &&
         generatedUserMessageContent && {
@@ -86,7 +89,8 @@ export function emitResponseApiEvent(
       return;
     }
     // Native rendering addresses individual items, unlike whole-response HTTP callbacks.
-    const offset = optionalNumberField(data, "block_offset") ?? eventOffset(payload);
+    const offset =
+      optionalNumberField(data, "block_offset") ?? eventOffset(payload);
     handlers.onChatChunk?.({
       ...base,
       itemId: idField(data, "itemId") ?? idField(data, "item_id"),
@@ -161,6 +165,8 @@ export function emitResponseApiEvent(
   }
 
   if (eventName === "response.guidance.applied") {
+    const source = recordField(data, "source");
+    const sourceKind = source && stringField(source, "source");
     handlers.onGuidanceApplied?.({
       ...base,
       guidanceId:
@@ -171,6 +177,7 @@ export function emitResponseApiEvent(
         stringField(data, "clientGuidanceId") ??
         stringField(data, "client_guidance_id"),
       message: stringField(data, "message") ?? "",
+      ...(sourceKind && { source: { ...source, source: sourceKind } }),
       appliedAtMs:
         optionalNumberField(data, "appliedAtMs") ??
         optionalNumberField(data, "applied_at_ms") ??
@@ -192,9 +199,24 @@ export function emitResponseApiEvent(
   if (eventName === "runtime.work.changed") {
     const taskId = base.taskId;
     if (!taskId) return;
+    const cleanup = asRecord(data.archiveCleanup);
+    const workspacePath = stringField(cleanup, "workspacePath");
     handlers.onRuntimeWorkChanged?.({
       taskId,
       ...(base.deviceId ? { deviceId: base.deviceId } : {}),
+      ...(typeof data.archived === "boolean"
+        ? { archived: data.archived }
+        : {}),
+      ...(workspacePath && Array.isArray(cleanup.errors)
+        ? {
+            archiveCleanup: {
+              workspacePath,
+              errors: cleanup.errors.filter(
+                (error): error is string => typeof error === "string",
+              ),
+            },
+          }
+        : {}),
     });
     return;
   }
@@ -226,15 +248,16 @@ export function emitResponseApiEvent(
     return;
   }
 
-  if (eventName === "runtime.goal.continuation") {
+  if (eventName === "runtime.turn.updated") {
     const status = stringField(data, "status");
     if (status !== "started" && status !== "settled") return;
-    handlers.onRuntimeGoalContinuation?.({
+    handlers.onRuntimeTurnUpdated?.({
       ...base,
+      task: data.task as RuntimeTurnUpdatedPayload["task"],
       threadId: stringField(data, "thread_id") ?? stringField(data, "threadId"),
       turnId: stringField(data, "turn_id") ?? stringField(data, "turnId"),
       status,
-    } as RuntimeGoalContinuationPayload);
+    } as RuntimeTurnUpdatedPayload);
     return;
   }
 
@@ -339,10 +362,26 @@ export function emitResponseApiEvent(
     state.toolContexts.clear();
     handlers.onChatDone?.({
       ...base,
+      task: data.task as RuntimeTurnUpdatedPayload["task"],
       ...(eventOffset(payload) !== undefined && {
         offset: eventOffset(payload),
       }),
       result: completedResult(data),
+    });
+    return;
+  }
+
+  if (eventName === "response.recovered") {
+    state.toolContexts.clear();
+    const turnId =
+      stringField(data, "turnId") ??
+      stringField(data, "turn_id") ??
+      base.subtaskId;
+    if (!turnId) return;
+    handlers.onChatRecovered?.({
+      ...base,
+      subtaskId: turnId,
+      turnId,
     });
     return;
   }
@@ -355,8 +394,18 @@ export function emitResponseApiEvent(
     state.toolContexts.clear();
     handlers.onChatError?.({
       ...base,
+      task: data.task as RuntimeTurnUpdatedPayload["task"],
       error: errorMessage(payload, data),
-      type: stringField(payload, "type") ?? eventName,
+      type:
+        stringField(asRecord(data.error), "code") ??
+        stringField(asRecord(payload.error), "code") ??
+        stringField(data, "code") ??
+        stringField(data, "type") ??
+        stringField(payload, "type") ??
+        eventName,
+      errorInfo: (data.error_info ?? payload.error_info) as
+        | import("./api-types").ChatErrorInfo
+        | undefined,
       shellType:
         stringField(payload, "runtime") ?? stringField(data, "runtime"),
       startedAt:

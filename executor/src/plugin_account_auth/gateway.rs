@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Exchanges secrets only on the already authenticated native device socket.
+//! Exchanges secrets only through an authenticated native plugin transport.
 
 use super::{AuthError, Credential, ExecutionRequest, ExportedCredential, PreparedPackage};
+#[cfg(test)]
 use crate::local::backend::LocalBackendTransport;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,7 +26,7 @@ pub struct ConnectionMetadata {
 }
 
 /// Must remain in the native host. Never expose call/read as a tool or IPC result.
-pub struct NativeAuthGateway<T: LocalBackendTransport> {
+pub struct NativeAuthGateway<T: super::PluginAuthTransport> {
     transport: T,
 }
 
@@ -36,7 +37,7 @@ pub struct RefreshLease {
     pub credential: Credential,
 }
 
-impl<T: LocalBackendTransport> NativeAuthGateway<T> {
+impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
     pub fn new(transport: T) -> Self {
         Self { transport }
     }
@@ -110,7 +111,7 @@ impl<T: LocalBackendTransport> NativeAuthGateway<T> {
             "credential":exported.credential.into_native_json(),
         });
         let response = self
-            .transfer_call("plugin.auth.transfer.stage", payload)
+            .call_idempotent("plugin.auth.transfer.stage", payload)
             .await?;
         if response["state"] != "staged" && response["state"] != "completed" {
             return Err(AuthError("plugin_auth_invalid_response"));
@@ -146,7 +147,7 @@ impl<T: LocalBackendTransport> NativeAuthGateway<T> {
 
     pub async fn abort_transfer(&self, migration_id: &str) -> Result<(), AuthError> {
         let response = self
-            .transfer_call(
+            .call_idempotent(
                 "plugin.auth.transfer.abort",
                 json!({"migration_id":migration_id}),
             )
@@ -162,7 +163,7 @@ impl<T: LocalBackendTransport> NativeAuthGateway<T> {
         migration_id: &str,
     ) -> Result<ConnectionMetadata, AuthError> {
         let response = self
-            .transfer_call(
+            .call_idempotent(
                 "plugin.auth.transfer.finish",
                 json!({"migration_id":migration_id}),
             )
@@ -171,7 +172,14 @@ impl<T: LocalBackendTransport> NativeAuthGateway<T> {
             .map_err(|_| AuthError("plugin_auth_invalid_response"))
     }
 
-    async fn transfer_call(&self, event: &str, payload: Value) -> Result<Value, AuthError> {
+    pub(super) async fn call_idempotent(
+        &self,
+        event: &str,
+        payload: Value,
+    ) -> Result<Value, AuthError> {
+        if self.transport.uses_native_http() {
+            return self.call(event, payload).await;
+        }
         match self.call(event, payload.clone()).await {
             Err(AuthError("plugin_auth_backend_unavailable")) => self.call(event, payload).await,
             other => other,
@@ -191,13 +199,9 @@ impl<T: LocalBackendTransport> NativeAuthGateway<T> {
             payload["account_id"] = json!(result.account_id);
             payload["credential"] = json!(result.credential.into_native_json());
         }
-        let first = self.call("plugin.auth.oauth.finish", payload.clone()).await;
-        let response = match first {
-            Err(AuthError("plugin_auth_backend_unavailable")) => {
-                self.call("plugin.auth.oauth.finish", payload).await?
-            }
-            other => other?,
-        };
+        let response = self
+            .call_idempotent("plugin.auth.oauth.finish", payload)
+            .await?;
         let expected = if succeeded {
             "finished"
         } else if attempted {
@@ -275,7 +279,7 @@ impl<T: LocalBackendTransport> NativeAuthGateway<T> {
     pub(super) async fn call(&self, event: &str, payload: Value) -> Result<Value, AuthError> {
         let value = self
             .transport
-            .call(event, payload, Duration::from_secs(15))
+            .exchange(event, payload, Duration::from_secs(15))
             .await
             .map_err(|_| AuthError("plugin_auth_backend_unavailable"))?;
         let response = if value.is_array() {
@@ -297,6 +301,8 @@ impl<T: LocalBackendTransport> NativeAuthGateway<T> {
                 Some("plugin_auth_invalid_request") => "plugin_auth_invalid_request",
                 Some("plugin_auth_invalid_operation") => "plugin_auth_invalid_operation",
                 Some("plugin_auth_exchange_failed") => "plugin_auth_exchange_failed",
+                Some("plugin_auth_busy_retry_later") => "plugin_auth_busy_retry_later",
+                Some("plugin_auth_background_deferred") => "plugin_auth_background_deferred",
                 Some("plugin_auth_device_not_found") => "plugin_auth_device_not_found",
                 Some("plugin_auth_device_upgrade_required") => {
                     "plugin_auth_device_upgrade_required"
@@ -317,6 +323,10 @@ impl<T: LocalBackendTransport> NativeAuthGateway<T> {
                 Some("plugin_auth_transfer_pending") => "plugin_auth_transfer_pending",
                 Some("plugin_auth_source_changed") => "plugin_auth_source_changed",
                 Some("plugin_auth_keyring_unavailable") => "plugin_auth_keyring_unavailable",
+                Some("plugin_write_busy") => "plugin_write_busy",
+                Some("plugin_write_unavailable") => "plugin_write_unavailable",
+                Some("plugin_write_lease_lost") => "plugin_write_lease_lost",
+                Some("plugin_write_conflict") => "plugin_write_conflict",
                 _ => "plugin_auth_exchange_rejected",
             };
             crate::logging::log_executor_event(
@@ -445,6 +455,10 @@ mod tests {
             "plugin_auth_not_supported",
             "plugin_auth_invalid_request",
             "plugin_auth_exchange_failed",
+            "plugin_write_busy",
+            "plugin_write_unavailable",
+            "plugin_write_lease_lost",
+            "plugin_write_conflict",
         ] {
             let gateway = NativeAuthGateway::new(Transport {
                 response: json!([{"success":false,"error":code,"detail":"synthetic-secret"}]),

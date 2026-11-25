@@ -25,6 +25,23 @@ Knowledge Base is a document storage and retrieval system that enables RAG. It a
 
 ---
 
+## Finding Knowledge Bases
+
+The knowledge page lists active libraries you can currently access directly.
+
+| Entry | Contents |
+| --- | --- |
+| All | All accessible libraries returned by the existing list API, including company libraries |
+| Created by me | Personal and team libraries you created, excluding company libraries |
+| Shared with me | Libraries created by others and accessible through user, team, or other grants, excluding company-space libraries |
+| Company knowledge | Libraries that belong to company spaces |
+
+Filter by the library's actual personal or team space. All also supports company spaces; Company knowledge hides the space filter. Sharing with a team does not change ownership. Multiple access paths produce one row per library. Sidebar counts remain independent of local filters; filter option counts reflect the current entry, search, and type. Leaving a team does not trigger additional discovery beyond the existing list API.
+
+On mobile, expand navigation and use the vertical list to see names, spaces, and actions. Unknown space categories are shown as unknown; unconfirmed effective permissions are hidden in the list. The permissions action confirms effective access and its sources with the server; managers can also manage members and roles. Existing library links, code libraries, and migration actions remain available.
+
+---
+
 ## 🆕 Creating Knowledge Bases
 
 ### Step 1: Navigate to Knowledge Base
@@ -63,6 +80,14 @@ See [Knowledge Base Types](./knowledge-base-types.md) for detailed comparison.
 2. Choose source type (File / Text / URL / External Table)
 3. Configure chunking settings (optional)
 4. Click **Upload**
+
+---
+
+### Space and Creation Result
+
+New libraries default to personal space. Choose another space where you can create libraries under More settings. If you have filtered by a team where you can create, the dialog selects that team and explains that team permissions are inherited. If creation is unavailable there, explicitly choose personal space or another authorized space.
+
+After the library is created, the dialog closes and the current list refreshes. If the refresh fails, select **Retry** in the list. To add collaborators, open **Permission Details** for the library.
 
 ---
 
@@ -232,21 +257,20 @@ Knowledge bases support fine-grained access control through the Share Service ar
 
 ### Managing Members
 
-1. Open a knowledge base and click **Permission Management**
-2. Under the **Personal** tab, invite users by username or email
-3. Assign a role from the dropdown (Owner, Maintainer, Developer, Reporter)
-4. Click **Add** to send the invitation
+The library list's **Permission Details**, ordinary library details, and CodeWiki document management use one permission dialog. Opening it preserves the document list and its position; closing it restores focus to the entry. On mobile, open permission details from the list's **More** menu.
 
-### Entity-Level Authorization
+1. View authorization objects and their permissions. Managers can also view pending requests.
+2. Click **Add collaborator**, select people by username or email, or search for groups.
+3. Choose Maintainer, Developer, Reporter, or RestrictedAnalyst for each selected target. Owner cannot be assigned through this flow.
+4. Click **Authorize**. Partial success leaves only failed targets for retry; uncertain results are checked against existing grants first.
 
-In addition to individual users, you can authorize entire groups or namespaces:
+Users who can directly access the library can inspect their effective permission and sources, the creator, owning-space inheritance rules, and all approved authorization objects. Readers have no editing or removal controls and do not load approval requests. Managers can continue changing explicit grant roles, removing members, and reviewing requests in the same dialog. The creator is an identity and inherited rules are not editable or removable member records. Inherited rules do not expand every group member or imply that all members have the same role.
 
-1. Switch to the **Group** tab in the permission dialog
-2. Search for a group or namespace
-3. Select the desired group and assign a role
-4. All members of that group inherit the assigned permissions
+### Group Authorization
 
-**Note:** Entity-authorized knowledge bases appear in the members' **Shared with Me** section rather than under the group's native knowledge bases.
+Select a group and assign its role in **Add collaborator**. Group members inherit that access; existing group grants appear alongside people in the authorization-object list.
+
+**Note:** Libraries received through group grants appear under **Shared with Me**, rather than the receiving group's native library list.
 
 ### Permission Source Visualization
 
@@ -274,7 +298,7 @@ The previous owner is downgraded to Maintainer, and the new owner gains full con
 
 ## 🔄 Automatic DingTalk document updates
 
-Enable **Automatically update DingTalk documents** under **Advanced settings** when creating or editing a knowledge base (off by default). A daily scan checks the source update time of existing and subsequently imported DingTalk copies. Successful, available copies are skipped when the saved timestamp is unchanged, or when the source reports no update time while a baseline exists; all other copies are reimported, including copies without a baseline, and the refresh establishes that baseline only when DingTalk reports an update time. The scan runs daily at 02:00 Asia/Shanghai (18:00 UTC); when the service is unavailable at that time, the run waits for the next schedule instead of catching up.
+Enable **Automatically update DingTalk documents** under **Data Sync** when creating or editing a knowledge base (off by default). A daily scan checks the source update time of existing and subsequently imported DingTalk copies. Successful, available copies are skipped when the saved timestamp is unchanged, or when the source reports no update time while a baseline exists; all other copies are reimported, including copies without a baseline, and the refresh establishes that baseline only when DingTalk reports an update time. The scan runs daily at 02:00 Asia/Shanghai (18:00 UTC); when the service is unavailable at that time, the run waits for the next schedule instead of catching up.
 
 - Each copy uses its original importer's DingTalk authorization. That account must remain active and retain permission to maintain documents in the target knowledge base.
 - Copies remain shared under the target knowledge base's permissions. New documents in source folders are not imported automatically. Source deletion or revoked access does not delete the Wegent document record.

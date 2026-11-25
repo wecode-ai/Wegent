@@ -1,9 +1,10 @@
+import type { RuntimeTaskArchiveRequest } from '../../../packages/chat-core/src/runtime-management-types'
 import { createRuntimeConversationApi } from '@wegent/chat-core/runtime-conversation-api'
+import { readRuntimeTranscript } from '@wegent/chat-core'
+import type { LocalRuntimeSidebarOptions } from '@/lib/local-runtime-sidebar-identity'
 import type {
   ArchivedConversationsListRequest,
   ArchivedConversationsListResponse,
-  BindRuntimeTaskIMSessionsRequest,
-  BindRuntimeTaskIMSessionsResponse,
   DeleteDeviceWorkspaceRequest,
   DeleteDeviceWorkspaceResponse,
   DeviceWorkspaceResponse,
@@ -47,6 +48,8 @@ import type {
   RuntimeTaskIMNotificationSubscriptionResponse,
   RuntimeTranscriptRequest,
   RuntimeTranscriptResponse,
+  RuntimeTranscriptSearchRequest,
+  RuntimeTranscriptSearchResponse,
   RuntimeWorkSearchRequest,
   RuntimeWorkSearchResponse,
   RuntimeWorkspaceSearchRequest,
@@ -83,9 +86,17 @@ export const REMOTE_TEAM_BACKEND_UNSUPPORTED = 'REMOTE_TEAM_BACKEND_UNSUPPORTED'
 
 export interface RuntimeWorkListRequestOptions extends Pick<HttpRequestOptions, 'signal'> {
   preferCached?: boolean
+  /** Read unresolved interactions across project/sidebar visibility filters. */
+  pendingOnly?: boolean
+  deviceId?: string
+  /** Preserve absent raw roots when verifying a runtime that advertises root editing. */
+  requireExplicitProjectRoots?: boolean
 }
 
 export function createRuntimeWorkApi(client: HttpClient) {
+  const requireBackendSidebarTarget = (options?: LocalRuntimeSidebarOptions) => {
+    if (options?.localSidebarIdentity) throw new Error('local-sidebar-ipc-required')
+  }
   return {
     ...createRuntimeConversationApi(client),
     prepareRuntimeModel(data: RuntimeModelPrepareRequest): Promise<boolean> {
@@ -98,7 +109,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
     getRuntimeSettings(): Promise<RuntimeSettings> {
       return client.get('/runtime-work/settings')
     },
-    updateRuntimeSettings(data: RuntimeSettings): Promise<RuntimeSettings> {
+    updateRuntimeSettings(data: Partial<RuntimeSettings>): Promise<RuntimeSettings> {
       return client.put('/runtime-work/settings', data)
     },
     updateKeybindings(data: {
@@ -124,8 +135,20 @@ export function createRuntimeWorkApi(client: HttpClient) {
       })
       return client.delete(`/runtime-work/device-workspaces?${params.toString()}`)
     },
-    getRuntimeTranscript(request: RuntimeTranscriptRequest): Promise<RuntimeTranscriptResponse> {
-      return client.post('/runtime-work/transcript', request)
+    getRuntimeTranscript(
+      request: RuntimeTranscriptRequest,
+      options?: Pick<HttpRequestOptions, 'signal'>
+    ): Promise<RuntimeTranscriptResponse> {
+      return readRuntimeTranscript({ ...request }, query =>
+        options
+          ? client.post('/runtime-work/transcript', query, options)
+          : client.post('/runtime-work/transcript', query)
+      )
+    },
+    searchRuntimeTranscript(
+      request: RuntimeTranscriptSearchRequest
+    ): Promise<RuntimeTranscriptSearchResponse> {
+      return client.post('/runtime-work/transcript/search', request)
     },
     searchRuntimeWork(data: RuntimeWorkSearchRequest): Promise<RuntimeWorkSearchResponse> {
       return client.post('/runtime-work/search', data)
@@ -203,13 +226,17 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.post('/runtime-work/sidebar/projects/appearance', data)
     },
     syncRuntimeRemoteProjects(
-      data: RuntimeRemoteProjectsSyncRequest
+      data: RuntimeRemoteProjectsSyncRequest,
+      options?: LocalRuntimeSidebarOptions
     ): Promise<RuntimeSidebarMutationResponse> {
+      requireBackendSidebarTarget(options)
       return client.post('/runtime-work/sidebar/projects/sync-remote', data)
     },
     activateRuntimeProject(
-      data: RuntimeProjectActivateRequest
+      data: RuntimeProjectActivateRequest,
+      options?: LocalRuntimeSidebarOptions
     ): Promise<RuntimeSidebarMutationResponse> {
+      requireBackendSidebarTarget(options)
       return client.post('/runtime-work/sidebar/projects/activate', data)
     },
     reorderRuntimeProjectTasks(
@@ -248,11 +275,6 @@ export function createRuntimeWorkApi(client: HttpClient) {
     restoreWorktree(data: RuntimeWorktreeDeleteRequest): Promise<RuntimeWorktreeMutationResponse> {
       return client.post('/runtime-work/worktrees/restore', data)
     },
-    bindRuntimeTaskImSessions(
-      data: BindRuntimeTaskIMSessionsRequest
-    ): Promise<BindRuntimeTaskIMSessionsResponse> {
-      return client.post('/runtime-work/im-sessions', data)
-    },
     getImNotificationSettings(): Promise<RuntimeIMNotificationSettingsResponse> {
       return client.get('/runtime-work/im-notifications')
     },
@@ -287,7 +309,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
     ): Promise<ArchivedConversationsListResponse> {
       return client.post('/runtime-work/archived-conversations/list', data)
     },
-    archiveConversation(address: RuntimeTaskAddress): Promise<RuntimeTaskArchiveResponse> {
+    archiveConversation(address: RuntimeTaskArchiveRequest): Promise<RuntimeTaskArchiveResponse> {
       return client.post('/runtime-work/archived-conversations/archive', address)
     },
     archiveProjectConversations(

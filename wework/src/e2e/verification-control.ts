@@ -1,9 +1,23 @@
 import type {
+  RuntimeControlInput,
+  RuntimeControlReceipt,
+} from '../../electron/src/host/e2e-runtime-request'
+import type {
   DesktopControlCommand,
   DesktopControlExtensionResult,
 } from '@/extensions/desktop-control-contract'
 import { getLocalTerminalSnapshot } from '@/lib/local-terminal'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
+import {
+  normalizeCloudBackendUrl,
+  readStoredCloudConnection,
+} from '@/features/cloud-connection/cloudConnectionStorage'
+import { applyLocalExecutorCloudConnection } from '@/features/cloud-connection/localExecutorCloudConnection'
+import { getDesktopE2ERuntimeConfig } from './runtime-config'
+import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { flushDesktopLocalStoragePersistence } from '@/desktop/localStoragePersistence'
+import { createInteractionDraftStore } from '@/features/notifications/useInteractionDrafts'
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import {
   localConnectorAuthHealth,
   localConnectorAuthLogout,
@@ -12,8 +26,77 @@ import {
   type LocalConnectorAuthTarget,
 } from '@/api/local/localConnectorAuth'
 
+/** Keep authenticated Runtime control transport in the existing native IPC owner. */
+export function dispatchDesktopRuntimeControl(command: DesktopControlCommand, clientId: string) {
+  const bridge = (
+    window as Window & {
+      weworkElectronVerification?: {
+        requestRuntime: (input: RuntimeControlInput) => Promise<RuntimeControlReceipt>
+      }
+    }
+  ).weworkElectronVerification
+  if (!bridge) throw new Error('Runtime verification bridge is unavailable')
+  if (command.action !== 'fetchLocalRuntime' || typeof command.value !== 'string') {
+    throw new Error('Expected an authenticated Runtime control command')
+  }
+  return bridge.requestRuntime({
+    command: { id: command.id, action: command.action, value: command.value },
+    clientId,
+  })
+}
+
 interface VerificationControlDependencies {
   elementEnabled: (element: HTMLElement) => boolean
+}
+
+type InteractionDraftStore = ReturnType<typeof createInteractionDraftStore>
+
+const interactionDraftStores = new Map<string, InteractionDraftStore>()
+
+/** Reuse one production draft store for repeated commands in a renderer. */
+function interactionDraftStore(accountKey: string): InteractionDraftStore {
+  const existing = interactionDraftStores.get(accountKey)
+  if (existing) return existing
+  const store = createInteractionDraftStore(accountKey)
+  store.subscribe(() => {})
+  interactionDraftStores.set(accountKey, store)
+  return store
+}
+
+/** Validate the account-scoped draft selector and optional replacement text. */
+function interactionDraftCommand(command: DesktopControlCommand): {
+  accountKey: string
+  id: string
+  text?: string
+} {
+  const input = JSON.parse(command.value ?? '{}') as {
+    accountKey?: string
+    id?: string
+    text?: string
+  }
+  if (!input.accountKey?.trim()) throw new Error('An interaction draft account key is required')
+  if (typeof input.text !== 'undefined' && typeof input.text !== 'string')
+    throw new Error('An interaction draft text must be a string')
+  return { accountKey: input.accountKey, id: input.id ?? '', text: input.text }
+}
+
+/** Read the merged account draft snapshot after queued writes settle. */
+async function readInteractionDraftSnapshot(command: DesktopControlCommand): Promise<string> {
+  const { accountKey } = interactionDraftCommand(command)
+  const store = interactionDraftStore(accountKey)
+  await store.flush()
+  return JSON.stringify(store.getSnapshot())
+}
+
+/** Write one draft through the production cross-window merge path, then flush it to disk. */
+async function writeInteractionDraft(command: DesktopControlCommand): Promise<string> {
+  const { accountKey, id, text } = interactionDraftCommand(command)
+  if (!id) throw new Error('An interaction draft ID is required')
+  const store = interactionDraftStore(accountKey)
+  store.setDraft(id, text ?? '')
+  await store.flush()
+  await flushDesktopLocalStoragePersistence()
+  return JSON.stringify(store.getSnapshot())
 }
 
 function clickAt(
@@ -39,6 +122,18 @@ function clickAt(
     throw new Error(`Element at ${coordinates.x},${coordinates.y} is disabled`)
   }
 
+  logRuntimeTaskCreateStage('e2e-coordinate-click-target', {
+    ...coordinates,
+    hit: describeHitElement(clickable),
+    stack: document
+      .elementsFromPoint(coordinates.x!, coordinates.y!)
+      .slice(0, 12)
+      .map(describeHitElement),
+    topLayer: Array.from(document.querySelectorAll(':popover-open, dialog[open]')).map(
+      describeHitElement
+    ),
+    dialogs: Array.from(document.querySelectorAll('[role="dialog"]')).map(describeHitElement),
+  })
   clickable.dispatchEvent(
     new MouseEvent('click', {
       bubbles: true,
@@ -49,6 +144,22 @@ function clickAt(
     })
   )
   return clickable.textContent?.trim() ?? ''
+}
+
+function describeHitElement(element: Element) {
+  const style = getComputedStyle(element)
+  return {
+    tag: element.tagName,
+    testId: element.getAttribute('data-testid'),
+    slot: element.getAttribute('data-slot'),
+    role: element.getAttribute('role'),
+    pointerEvents: style.pointerEvents,
+    inert: element.closest('[inert]') !== null,
+    ariaHidden: element.closest('[aria-hidden="true"]') !== null,
+    zIndex: style.zIndex,
+    position: style.position,
+    bounds: element.getBoundingClientRect().toJSON(),
+  }
 }
 
 async function seedLocalProject(command: DesktopControlCommand): Promise<string> {
@@ -162,7 +273,12 @@ async function localConnectorAuth(command: DesktopControlCommand): Promise<strin
   const { action, sessionId, ...target } = input
   switch (action) {
     case 'health':
-      return JSON.stringify(await localConnectorAuthHealth(target, { bypassCache: true }))
+      return JSON.stringify(
+        await localConnectorAuthHealth(target, {
+          bypassCache: true,
+          prepareRuntime: true,
+        })
+      )
     case 'logout':
       return JSON.stringify(await localConnectorAuthLogout(target))
     case 'start':
@@ -174,11 +290,97 @@ async function localConnectorAuth(command: DesktopControlCommand): Promise<strin
   }
 }
 
+async function reconnectLocalExecutorCloud(): Promise<string> {
+  const config = getDesktopE2ERuntimeConfig()
+  const connection = readStoredCloudConnection()
+  if (!config.controlUrl || config.disabled || !config.cloudToken || !connection) {
+    throw new Error('Cloud reconnection requires an active desktop E2E account')
+  }
+  if (
+    !config.cloudBackendUrl ||
+    normalizeCloudBackendUrl(config.cloudBackendUrl).backendUrl !== connection.backendUrl
+  ) {
+    throw new Error('Cloud reconnection profile changed')
+  }
+  await applyLocalExecutorCloudConnection({
+    ...connection,
+    isConnected: true,
+    token: config.cloudToken,
+  })
+  const status = await requestLocalExecutor<{ configured: boolean; connected: boolean }>(
+    'executor.backend.status'
+  )
+  return JSON.stringify({ configured: status.configured, connected: status.connected })
+}
+
 export async function executeVerificationControlCommand(
   command: DesktopControlCommand,
   dependencies: VerificationControlDependencies
 ): Promise<DesktopControlExtensionResult> {
   switch (command.action) {
+    case 'enqueueNativeNotificationReply':
+      return {
+        handled: true,
+        value: JSON.stringify(
+          await invokeDesktopHost('e2e.enqueueNotificationReply', JSON.parse(command.value ?? '{}'))
+        ),
+      }
+    case 'getNativeNotificationReplies':
+      return {
+        handled: true,
+        value: JSON.stringify(
+          await invokeDesktopHost('notification.pendingReplies', {
+            accountKey: command.value ?? '',
+          })
+        ),
+      }
+    case 'flushRendererStorage':
+      await flushDesktopLocalStoragePersistence()
+      return { handled: true, value: '' }
+    case 'interactionDraftSnapshot':
+      return { handled: true, value: await readInteractionDraftSnapshot(command) }
+    case 'interactionDraftSet':
+      return { handled: true, value: await writeInteractionDraft(command) }
+    case 'reconnectLocalExecutorCloud':
+      return { handled: true, value: await reconnectLocalExecutorCloud() }
+    case 'disconnectLocalExecutorCloud': {
+      await requestLocalExecutor('executor.backend.configure', {})
+      const status = await requestLocalExecutor<{ configured: boolean; connected: boolean }>(
+        'executor.backend.status'
+      )
+      return {
+        handled: true,
+        value: JSON.stringify({ configured: status.configured, connected: status.connected }),
+      }
+    }
+    case 'startLocalModelCatalogPreparation': {
+      const { ensureLocalModelCatalogReady } = await import('./local-model-catalog-readiness')
+      void ensureLocalModelCatalogReady().catch(error => {
+        console.warn('[desktop-e2e] Background catalog preparation failed', error)
+      })
+      return { handled: true, value: '' }
+    }
+    case 'ensureLocalModelCatalogReady': {
+      const { ensureLocalModelCatalogReady } = await import('./local-model-catalog-readiness')
+      await ensureLocalModelCatalogReady()
+      return { handled: true, value: '' }
+    }
+    case 'configurePluginNativeAuthorization': {
+      const { configurePluginNativeAuthorization } =
+        await import('@/features/plugins/pluginNativeAuthorization')
+      const config = getDesktopE2ERuntimeConfig()
+      if (!config.cloudToken || !config.cloudBackendUrl)
+        throw new Error('Cloud fixture is unavailable')
+      return {
+        handled: true,
+        value: JSON.stringify(
+          await configurePluginNativeAuthorization(
+            `${config.cloudBackendUrl}/api`,
+            config.cloudToken
+          )
+        ),
+      }
+    }
     case 'localConnectorAuth':
       return { handled: true, value: await localConnectorAuth(command) }
     case 'clickAt':

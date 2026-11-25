@@ -96,7 +96,38 @@ describe("collaboration permissions", () => {
     });
   });
 
-  it("lets developers and the Issue creator change the assignee", () => {
+  it("allows server-confirmed invited Issue management without project execution", () => {
+    const project = {
+      access_role: "Viewer" as const,
+      project_store: "backend" as const,
+      current_user_id: 7,
+    };
+    const invited = {
+      invited_only: true,
+      can_edit: true,
+      can_view_detail: true,
+      created_by_user_id: 99,
+    };
+    expect(getCollaborationIssueActionPermissions(project, invited)).toEqual({
+      canEdit: true,
+      canComment: true,
+      canAssign: true,
+      canStartWork: false,
+    });
+    expect(
+      getCollaborationIssueActionPermissions(project, {
+        ...invited,
+        can_view_detail: false,
+      }),
+    ).toEqual({
+      canEdit: false,
+      canComment: false,
+      canAssign: false,
+      canStartWork: false,
+    });
+  });
+
+  it("lets members assign and denies read-only creators", () => {
     expect(
       canAssignCollaborationIssue({
         access_role: "Maintainer",
@@ -115,21 +146,9 @@ describe("collaboration permissions", () => {
         project_store: "backend",
       }),
     ).toBe(false);
-    expect(
-      canAssignCollaborationIssue(
-        { access_role: "Viewer", project_store: "backend", current_user_id: 7 },
-        { created_by_user_id: 7 },
-      ),
-    ).toBe(true);
-    expect(
-      canAssignCollaborationIssue(
-        { access_role: "Viewer", project_store: "backend", current_user_id: 7 },
-        { created_by_user_id: 8 },
-      ),
-    ).toBe(false);
   });
 
-  it("gives the creator assignee control without granting content editing", () => {
+  it("does not grant creators assignment control outside their role", () => {
     expect(
       getCollaborationIssueActionPermissions(
         {
@@ -146,7 +165,7 @@ describe("collaboration permissions", () => {
     ).toEqual({
       canEdit: false,
       canComment: false,
-      canAssign: true,
+      canAssign: false,
       canStartWork: false,
     });
   });

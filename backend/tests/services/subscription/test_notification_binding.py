@@ -10,7 +10,10 @@ import json
 from fnmatch import fnmatch
 
 from app.models.kind import Kind
-from app.schemas.subscription import NotificationLevel
+from app.schemas.subscription import (
+    NotificationChannelBindingConfig,
+    NotificationLevel,
+)
 from app.services.subscription.notification_service import (
     subscription_notification_service,
 )
@@ -193,6 +196,7 @@ def test_group_message_can_also_complete_private_binding(test_db, test_user, moc
 
 
 def test_update_developer_settings_preserves_group_name(test_db, test_user):
+    """Developer settings persist and reload group metadata."""
     subscription = _create_subscription_kind(
         test_db, owner_user_id=test_user.id, subscription_id=1004
     )
@@ -245,3 +249,185 @@ def test_update_developer_settings_preserves_group_name(test_db, test_user):
             "group_name": "测试机器人",
         }
     ]
+
+
+def test_update_developer_settings_drops_legacy_group_mentions(test_db, test_user):
+    """Legacy static mention IDs are ignored and removed from persisted config."""
+    subscription = _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=1005
+    )
+
+    updated = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription.id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": True,
+                "group_conversation_id": "conversation-123",
+                "group_mention_user_ids": [
+                    " user-1 ",
+                    "user-1",
+                    " user-2，user-3 ",
+                    "user-4, user-2",
+                    "",
+                    None,
+                    42,
+                ],
+            }
+        ],
+    )
+
+    config = updated.channel_binding_configs[0].model_dump()
+    assert "group_mention_user_ids" not in config
+    persisted = (
+        test_db.query(Kind)
+        .filter(Kind.id == subscription.id, Kind.kind == "Subscription")
+        .first()
+    )
+    assert persisted is not None
+    binding = persisted.json["_internal"]["notification_channel_bindings"]["123"]
+    assert "group_mention_user_ids" not in binding
+
+
+def test_update_developer_settings_disables_group_without_mentions(test_db, test_user):
+    """Disabling group delivery persists only the group binding fields."""
+    subscription = _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=1006
+    )
+    subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription.id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": True,
+                "group_conversation_id": "conversation-123",
+                "group_mention_user_ids": ["user-1"],
+            }
+        ],
+    )
+
+    updated = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription.id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": False,
+                "group_conversation_id": None,
+                "group_mention_user_ids": ["stale-user"],
+            }
+        ],
+    )
+
+    assert updated.channel_binding_configs[0].bind_group is False
+    persisted = (
+        test_db.query(Kind)
+        .filter(Kind.id == subscription.id, Kind.kind == "Subscription")
+        .first()
+    )
+    assert persisted is not None
+    binding = persisted.json["_internal"]["notification_channel_bindings"]["123"]
+    assert binding["bind_group"] is False
+    assert "group_mention_user_ids" not in binding
+
+
+def test_update_developer_settings_accepts_omitted_group_fields(test_db, test_user):
+    """Clients can update group delivery without static mention fields."""
+    subscription = _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=1007
+    )
+    subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription.id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": True,
+                "group_conversation_id": "conversation-123",
+                "group_name": "测试机器人",
+                "group_mention_user_ids": ["user-1"],
+            }
+        ],
+    )
+
+    updated = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription.id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            NotificationChannelBindingConfig(
+                channel_id=123,
+                bind_private=True,
+                bind_group=True,
+                group_conversation_id="conversation-123",
+                group_name="测试机器人",
+            )
+        ],
+    )
+
+    config = updated.channel_binding_configs[0].model_dump()
+    assert config["group_conversation_id"] == "conversation-123"
+    assert "group_mention_user_ids" not in config
+
+
+def test_update_developer_settings_changes_group_without_mentions(test_db, test_user):
+    """Changing the bound group persists the new conversation ID only."""
+    subscription = _create_subscription_kind(
+        test_db, owner_user_id=test_user.id, subscription_id=1008
+    )
+    subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription.id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            {
+                "channel_id": 123,
+                "bind_private": True,
+                "bind_group": True,
+                "group_conversation_id": "conversation-123",
+                "group_mention_user_ids": ["user-1"],
+            }
+        ],
+    )
+
+    updated = subscription_notification_service.update_developer_settings(
+        test_db,
+        subscription_id=subscription.id,
+        user_id=test_user.id,
+        notification_level=NotificationLevel.NOTIFY,
+        notification_channel_ids=[123],
+        channel_binding_configs=[
+            NotificationChannelBindingConfig(
+                channel_id=123,
+                bind_private=True,
+                bind_group=True,
+                group_conversation_id="conversation-456",
+            )
+        ],
+    )
+
+    config = updated.channel_binding_configs[0].model_dump()
+    assert config["group_conversation_id"] == "conversation-456"
+    assert "group_mention_user_ids" not in config

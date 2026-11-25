@@ -1,78 +1,55 @@
-import { act, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { act, cleanup, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { RuntimePlanEventPayload } from '@/types/api'
 import { TaskPlanProgress } from './TaskPlanProgress'
 
-describe('TaskPlanProgress', () => {
-  afterEach(() => {
-    vi.useRealTimers()
-  })
+vi.mock('@/hooks/useTranslation', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}))
 
-  test('dismisses a completed plan while keeping active progress visible', () => {
-    vi.useFakeTimers()
-    const activePlan = {
-      plan: [{ step: 'Implement the fix', status: 'inProgress' as const }],
-    }
-    const completedPlan = {
-      plan: [{ step: 'Implement the fix', status: 'completed' as const }],
-    }
-    const { rerender } = render(<TaskPlanProgress plan={activePlan} />)
+const plan: RuntimePlanEventPayload = {
+  taskId: 'task-1',
+  turnId: 'turn-1',
+  plan: [{ step: 'Implement', status: 'completed' }],
+}
 
-    act(() => {
-      vi.advanceTimersByTime(2200)
-    })
-    expect(screen.getByTestId('runtime-plan-progress-button')).toBeInTheDocument()
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(10000)
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
-    rerender(<TaskPlanProgress plan={completedPlan} />)
-    expect(screen.getByTestId('runtime-plan-progress-button')).toBeInTheDocument()
+test('expires the completed notice without extending it on repeated plan messages', () => {
+  const { rerender, unmount } = render(<TaskPlanProgress plan={plan} />)
+  expect(screen.getByTestId('runtime-plan-progress')).toBeInTheDocument()
+  act(() => vi.advanceTimersByTime(2000))
+  rerender(<TaskPlanProgress plan={{ ...plan, plan: [...plan.plan] }} />)
+  act(() => vi.advanceTimersByTime(199))
+  expect(screen.getByTestId('runtime-plan-progress')).toBeInTheDocument()
+  act(() => vi.advanceTimersByTime(1))
+  expect(screen.queryByTestId('runtime-plan-progress')).toBeNull()
+  expect(vi.getTimerCount()).toBe(0)
+  rerender(<TaskPlanProgress plan={{ ...plan, turnId: 'turn-2' }} />)
+  expect(screen.getByTestId('runtime-plan-progress')).toBeInTheDocument()
+  unmount()
+  expect(vi.getTimerCount()).toBe(0)
+})
 
-    act(() => {
-      vi.advanceTimersByTime(2200)
-    })
-    expect(screen.queryByTestId('runtime-plan-progress-button')).not.toBeInTheDocument()
-
-    rerender(
-      <TaskPlanProgress
-        plan={{
-          ...completedPlan,
-          plan: completedPlan.plan.map(step => ({ ...step })),
-        }}
-      />
-    )
-    expect(screen.queryByTestId('runtime-plan-progress-button')).not.toBeInTheDocument()
-
-    rerender(<TaskPlanProgress plan={activePlan} />)
-    expect(screen.getByTestId('runtime-plan-progress-button')).toBeInTheDocument()
-
-    rerender(
-      <TaskPlanProgress
-        plan={{
-          ...completedPlan,
-          plan: completedPlan.plan.map(step => ({ ...step })),
-        }}
-      />
-    )
-    expect(screen.getByTestId('runtime-plan-progress-button')).toBeInTheDocument()
-  })
-
-  test('cancels the dismissal when a new active plan arrives', () => {
-    vi.useFakeTimers()
-    const completedPlan = {
-      plan: [{ step: 'Inspect the result', status: 'completed' as const }],
-    }
-    const activePlan = {
-      plan: [{ step: 'Handle follow-up work', status: 'inProgress' as const }],
-    }
-    const { rerender } = render(<TaskPlanProgress plan={completedPlan} />)
-
-    act(() => {
-      vi.advanceTimersByTime(1000)
-    })
-    rerender(<TaskPlanProgress plan={activePlan} />)
-
-    act(() => {
-      vi.advanceTimersByTime(2200)
-    })
-    expect(screen.getByTestId('runtime-plan-progress-button')).toBeInTheDocument()
-    expect(screen.getByTestId('runtime-plan-popover')).toHaveTextContent('Handle follow-up work')
-  })
+test('cancels completion expiration when a plan returns to work', () => {
+  const { rerender } = render(<TaskPlanProgress plan={plan} />)
+  act(() => vi.advanceTimersByTime(1000))
+  rerender(
+    <TaskPlanProgress plan={{ ...plan, plan: [{ step: 'Implement', status: 'inProgress' }] }} />
+  )
+  expect(vi.getTimerCount()).toBe(0)
+  act(() => vi.advanceTimersByTime(5000))
+  expect(screen.getByTestId('runtime-plan-progress')).toBeInTheDocument()
+  rerender(<TaskPlanProgress plan={plan} />)
+  act(() => vi.advanceTimersByTime(2199))
+  expect(screen.getByTestId('runtime-plan-progress')).toBeInTheDocument()
+  act(() => vi.advanceTimersByTime(1))
+  expect(screen.queryByTestId('runtime-plan-progress')).toBeNull()
 })

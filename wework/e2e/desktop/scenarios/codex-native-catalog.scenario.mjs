@@ -1,24 +1,76 @@
+import { fetchLocalRuntimeJson } from '../modules/runtime-request.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { fetchJson } from '../modules/shared.mjs'
 import { waitForSnapshot } from '../modules/conversation-layout.mjs'
+import { waitForValue } from '../modules/workspace-agent-setup.mjs'
+import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { startModelRequestCapture } from '../modules/model-request-capture.mjs'
+import { assertNativeModelContext } from '../modules/model-context-audit.mjs'
+import { verifyLargeNativeCatalog } from '../modules/native-catalog-size.mjs'
+import {
+  createCatalogContextVerification,
+  saveCatalogAndWaitForRestart,
+  waitForCatalogRestart,
+} from './codex-catalog-context.mjs'
 
 const MODEL_ID = 'gpt-5.5'
 const EDIT = `[data-testid="codex-catalog-edit-openai-${MODEL_ID}"]`
 const ROW = `[data-testid="codex-official-model-row-openai-${MODEL_ID}"]`
 const RESTORE = `[data-testid="codex-catalog-restore-openai-${MODEL_ID}"]`
 
-export function createDesktopScenario() {
+export async function verifyLocalCodexSubscriptionRestartFocus(control) {
+  const toggle = '[data-testid="local-codex-subscription-toggle"]'
+  const confirm = 'local-codex-subscription-restart-confirm'
+  const cancel = `${confirm}-cancel-button`
+  const readyCount = control.readyCount
+  await control.command('navigate', 'body', { value: '/settings/personal/models' })
+  await control.command('waitFor', toggle, { enabled: true, timeoutMs: 5_000 })
+  const initial = await control.command('getAttribute', toggle, { value: 'aria-checked' })
+  assert.ok(['true', 'false'].includes(initial))
+  await control.command('click', toggle)
+  await control.command('waitFor', `${toggle}[aria-checked="${initial === 'false'}"]`, {
+    timeoutMs: 5_000,
+  })
+  const focused = await waitForValue(
+    () => control.command('getActiveElementTestId', 'body'),
+    id => id === confirm || id === cancel,
+    'The local subscription restart dialog did not focus an action',
+    5_000
+  )
+  await control.command('nativePress', `[data-testid="${focused}"]`, { key: 'Escape' })
+  await waitForSnapshot(
+    control,
+    snapshot => !snapshot.testIds.includes(confirm),
+    'Escape did not dismiss the subscription restart dialog',
+    5_000
+  )
+  await control.command('waitFor', `${toggle}[aria-checked="${initial}"]`, { timeoutMs: 5_000 })
+  const preferences = JSON.parse(await control.command('getAppPreferences', 'body'))
+  assert.equal(preferences.localCodexSubscriptionEnabled, initial === 'true')
+  assert.equal(control.readyCount, readyCount, 'Cancelling restarted the desktop renderer')
+  assert.equal(focused, cancel, 'The subscription restart dialog must initially focus Cancel')
+}
+
+export function createDesktopScenario(options) {
+  const context = createCatalogContextVerification({ ...options, modelId: MODEL_ID })
+  const discoveryGate = createCodexProtocolGate(options)
   let bundledModels
   let overridePath
+  let capture
+  let unusedSkillBodies
+  const captureDirectory = options.resultDir
 
   return {
     modelProviderId: 'openai',
     modelId: MODEL_ID,
-    async prepareApp({ appEnvironment, codexHome }) {
+    handleHttp: context.handleHttp,
+    attachServer: context.attachServer,
+    close: () => capture?.close(),
+    async prepareApp({ appEnvironment, codexHome, control }) {
       const { stdout } = await promisify(execFile)(
         appEnvironment.CODEX_BINARY_PATH,
         ['debug', 'models', '--bundled'],
@@ -26,20 +78,37 @@ export function createDesktopScenario() {
       )
       bundledModels = JSON.parse(stdout).models
       assert.ok(bundledModels.some(model => model.slug === MODEL_ID))
+      capture = await startModelRequestCapture({ target: control.url, resultDir: captureDirectory })
+      const skillRoot = new URL(
+        '../../../resources/bundled-plugins/wework-personal/plugins/wework-runtime/skills/',
+        import.meta.url
+      )
+      unusedSkillBodies = await Promise.all(
+        (await readdir(skillRoot)).map(async name =>
+          (await readFile(new URL(`${name}/SKILL.md`, skillRoot), 'utf8'))
+            .replace(/^---[\s\S]*?---\s*/, '')
+            .trim()
+        )
+      )
       // Reproduce the default OpenAI provider selected without a config override.
       const configPath = join(codexHome, 'config.toml')
       const config = await readFile(configPath, 'utf8')
-      await writeFile(configPath, config.replace(/^model_provider = .*\n/m, ''))
+      // Route only the model service to the fixture; keep the default provider selection.
+      await writeFile(
+        configPath,
+        `openai_base_url = "${capture.url}/v1"\n${config.replace(/^model_provider = .*\n/m, '')}`
+      )
       overridePath = join(
         appEnvironment.WEGENT_EXECUTOR_HOME,
         'capabilities',
         'model-catalog-overrides.json'
       )
+      await discoveryGate.prepareApp({ appEnvironment })
     },
     async verify(control) {
       const origin = await control.command('getLocationOrigin', 'body')
       const readCatalog = async () => {
-        const result = await fetchJson(`${origin}/wework/executor/v1/rpc`, {
+        const result = await fetchLocalRuntimeJson(control, `${origin}/wework/executor/v1/rpc`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -76,7 +145,8 @@ export function createDesktopScenario() {
       await control.command('fill', '[data-testid="local-model-context-window-input"]', {
         value: '300001',
       })
-      await control.command('clickWhenEnabled', '[data-testid="codex-catalog-editor-save"]')
+      const executorLogPath = join(options.resultDir, 'executor.log')
+      await saveCatalogAndWaitForRestart(control, executorLogPath)
       await control.command('waitFor', ROW, { text: '已自定义' })
       const persisted = JSON.parse(await readFile(overridePath, 'utf8'))
       assert.deepEqual(persisted, [
@@ -92,6 +162,36 @@ export function createDesktopScenario() {
         context_window: 300001,
         max_context_window: 300001,
       })
+      const concurrentEntry = {
+        ...saved.effective,
+        display_name: 'WEWORK_E2E_CONCURRENT_CATALOG',
+        context_window: 300003,
+        max_context_window: 300003,
+      }
+      await requestExecutor(
+        control,
+        'runtime.codex.catalog.overrides.write',
+        { slug: MODEL_ID, entry: concurrentEntry },
+        options.uiTimeoutMs
+      )
+      await discoveryGate.verifyOverlap(control)
+      const refreshed = (await readCatalog()).find(entry => entry.slug === MODEL_ID)
+      assert.deepEqual(
+        refreshed.effective,
+        concurrentEntry,
+        'The concurrent idle restart lost the new Catalog'
+      )
+      const discovered = await requestExecutor(
+        control,
+        'runtime.codex.models.list',
+        { includeHidden: true },
+        options.uiTimeoutMs
+      )
+      assert.equal(
+        discovered.data.find(model => model.id === MODEL_ID)?.displayName,
+        concurrentEntry.display_name,
+        'The restarted real Codex did not discover the updated Catalog'
+      )
       await control.command('navigate', 'body', { value: '/' })
       await control.command('navigate', 'body', { value: '/settings/personal/models' })
       await control.command('clickWhenEnabled', '[data-testid="codex-models-details-toggle"]')
@@ -100,18 +200,48 @@ export function createDesktopScenario() {
         '[data-testid="codex-model-provider-toggle-openai"]'
       )
       await control.command('waitFor', ROW, { text: '已自定义' })
+      const restoreLogOffset = (await readFile(executorLogPath, 'utf8')).length
       await control.command('clickWhenEnabled', RESTORE)
+      await waitForCatalogRestart(control, executorLogPath, restoreLogOffset)
       await waitForSnapshot(
         control,
-        snapshot => !snapshot.text.includes('已自定义'),
-        'Restoring the native Catalog did not clear customization',
-        undefined,
-        ROW
+        snapshot =>
+          snapshot.testIds.includes(`codex-official-model-row-openai-${MODEL_ID}`) &&
+          !snapshot.text.includes('已自定义'),
+        'Restoring the native Catalog did not restore its row without customization'
       )
       const restored = (await readCatalog()).find(entry => entry.slug === MODEL_ID)
       assert.deepEqual(restored.effective, baseline)
       assert.equal(restored.overridden, false)
       assert.deepEqual(JSON.parse(await readFile(overridePath, 'utf8')), [])
+      await context.verify(control, baseline.display_name)
+      await context.verifyActiveRestartProtection(control)
+      const requests = (await readFile(join(captureDirectory, 'model-requests.jsonl'), 'utf8'))
+        .trim()
+        .split('\n')
+        .map(JSON.parse)
+        .filter(
+          body =>
+            body.model === MODEL_ID && JSON.stringify(body).includes('WEWORK_CATALOG_CONTEXT_500K')
+        )
+      assert.ok(requests.length >= 3, 'The independent model service missed the real conversation')
+      const audits = requests.map(body =>
+        assertNativeModelContext(body, baseline.base_instructions, unusedSkillBodies)
+      )
+      await writeFile(
+        join(captureDirectory, 'model-context-audit.json'),
+        JSON.stringify(
+          { model: MODEL_ID, mockProcessId: capture.pid, requests: requests.length, audits },
+          null,
+          2
+        )
+      )
+      await verifyLargeNativeCatalog(
+        control,
+        [baseline, entries.find(entry => entry.slug !== MODEL_ID).baseline],
+        options.uiTimeoutMs
+      )
+      await verifyLocalCodexSubscriptionRestartFocus(control)
     },
   }
 }

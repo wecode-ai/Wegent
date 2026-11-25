@@ -107,6 +107,11 @@ class SubtaskContextBrief(BaseModel):
     file_extension: Optional[str] = None
     file_size: Optional[int] = None
     mime_type: Optional[str] = None
+    # Remote workspace artifact fields (metadata only; bytes stay on the device)
+    remote_task_id: Optional[int] = None
+    remote_path: Optional[str] = None
+    modified_at: Optional[int] = None
+    sha256: Optional[str] = None
     # Knowledge base fields (from type_data)
     knowledge_id: Optional[int] = None
     document_count: Optional[int] = None
@@ -129,6 +134,9 @@ class SubtaskContextBrief(BaseModel):
     site: Optional[str] = None
     source_url: Optional[str] = None
     cover_url: Optional[str] = None
+    # Conversation reference fields (from type_data)
+    task_id: Optional[int] = None
+    task_updated_at: Optional[str] = None
 
     class Config:
         from_attributes = True

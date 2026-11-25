@@ -26,15 +26,36 @@ pub(super) struct JsonRpcConnection {
     stdin: ChildStdin,
     stdout: CodexStdout,
     next_id: u64,
+    runtime_notifications: Option<super::CodexNotificationHub>,
 }
 
 pub(super) struct TurnReadOptions {
+    pub recover_usage_limits: bool,
+    pub wait_for_goal_continuation: bool,
+    pub active_turn_started: Option<super::CodexActiveTurnCallback>,
     pub overload_turn_recovering: Option<super::CodexActiveTurnCallback>,
     pub overload_continuation_params: Value,
     pub notifications: Option<CodexNotificationSender>,
     pub request_user_input_answers: Option<CodexRequestUserInputReceiver>,
     pub auto_approve_mcp_tool_calls: bool,
+    pub auto_approve_commands: bool,
     pub defer_interactive_forms: bool,
+    pub stand_in_single_approval: bool,
+}
+
+fn notify_active_turn(
+    callback: &Option<super::CodexActiveTurnCallback>,
+    active_turn_id: &mut Option<String>,
+    thread_id: &str,
+    observed: Option<String>,
+) {
+    let Some(turn_id) = observed.filter(|turn_id| active_turn_id.as_ref() != Some(turn_id)) else {
+        return;
+    };
+    if let Some(callback) = callback.as_ref() {
+        callback(thread_id.to_owned(), turn_id.clone());
+    }
+    *active_turn_id = Some(turn_id);
 }
 
 impl JsonRpcConnection {
@@ -43,6 +64,21 @@ impl JsonRpcConnection {
             stdin,
             stdout,
             next_id,
+            runtime_notifications: None,
+        }
+    }
+
+    pub(super) fn with_runtime_notifications(
+        mut self,
+        runtime: Option<super::CodexNotificationHub>,
+    ) -> Self {
+        self.runtime_notifications = runtime;
+        self
+    }
+
+    pub(super) async fn publish_runtime_notification(&self, message: Value) {
+        if let Some(runtime) = &self.runtime_notifications {
+            runtime.send(message).await;
         }
     }
 
@@ -118,20 +154,34 @@ impl JsonRpcConnection {
         options: TurnReadOptions,
     ) -> Result<ExecutionOutcome, String> {
         let TurnReadOptions {
+            recover_usage_limits,
+            mut wait_for_goal_continuation,
+            active_turn_started,
             overload_turn_recovering,
             overload_continuation_params,
             notifications,
             mut request_user_input_answers,
             auto_approve_mcp_tool_calls,
+            auto_approve_commands,
             defer_interactive_forms,
+            stand_in_single_approval,
         } = options;
         let mut saw_turn_response = false;
+        let mut active_turn_id = None;
+        let thread_id = overload_continuation_params["threadId"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
         let startup_timeout_seconds = codex_turn_startup_timeout_seconds();
         let mut startup_deadline = Instant::now() + Duration::from_secs(startup_timeout_seconds);
         let mut waiting_for_initial_progress = true;
-        let mut overload_recovery = super::overload_recovery::OverloadRecovery::default();
+        let mut overload_recovery = super::turn_recovery::TurnRecovery::new(
+            self.runtime_notifications.clone(),
+            notifications.clone(),
+        );
+        overload_recovery.recover_usage_limits = recover_usage_limits;
         loop {
-            let message = if waiting_for_initial_progress {
+            let mut message = if waiting_for_initial_progress {
                 match timeout_at(startup_deadline, self.read_message()).await {
                     Ok(result) => result?,
                     Err(_) => {
@@ -144,26 +194,50 @@ impl JsonRpcConnection {
                 self.read_message().await?
             };
             if response_id(&message) == Some(turn_request_id) {
-                response_result(message)?;
+                let response = response_result(message)?;
+                notify_active_turn(
+                    &active_turn_started,
+                    &mut active_turn_id,
+                    &thread_id,
+                    super::turn_start_response_id(&response),
+                );
+                if wait_for_goal_continuation {
+                    super::sync_goal_status_from_response(state, &response);
+                }
                 saw_turn_response = true;
                 continue;
             }
+            let observed =
+                super::observed_active_turn_id(active_turn_id.as_deref(), None, &message, state)
+                    .map(|(turn_id, _)| turn_id);
+            notify_active_turn(
+                &active_turn_started,
+                &mut active_turn_id,
+                &thread_id,
+                observed,
+            );
             if waiting_for_initial_progress
                 && codex_notification_has_initial_progress(&message, state)
             {
                 waiting_for_initial_progress = false;
             }
             match overload_recovery.observe(&message, state) {
-                super::overload_recovery::RecoveryAction::Forward => {}
-                super::overload_recovery::RecoveryAction::AwaitCompletion => {
+                super::turn_recovery::RecoveryAction::WaitForQuota(recovery) => {
+                    let _ = state.handle_message(&message);
+                    state.quota_recovery = Some(recovery);
+                    return Ok(ExecutionOutcome::Running);
+                }
+                super::turn_recovery::RecoveryAction::Forward => {}
+                super::turn_recovery::RecoveryAction::AwaitCompletion => {
                     waiting_for_initial_progress = true;
                     startup_deadline =
                         Instant::now() + Duration::from_secs(startup_timeout_seconds);
                     continue;
                 }
-                super::overload_recovery::RecoveryAction::Retry {
+                super::turn_recovery::RecoveryAction::Retry {
                     delay,
                     notification,
+                    goal,
                 } => {
                     if let Some(callback) = overload_turn_recovering.as_ref() {
                         let params = message_params(&message);
@@ -175,16 +249,58 @@ impl JsonRpcConnection {
                         }
                     }
                     let _ = state.handle_message(&message);
-                    if let Some(sender) = &notifications {
-                        let _ = sender.send(notification);
-                    }
+                    super::local_notifications::publish(
+                        self.runtime_notifications.as_ref(),
+                        notifications.as_ref(),
+                        notification,
+                    )
+                    .await;
                     tokio::time::sleep(delay).await;
                     startup_deadline =
                         Instant::now() + Duration::from_secs(startup_timeout_seconds);
+                    let (method, params) = if let Some(goal) = goal {
+                        let current = super::with_rpc_timeout(
+                            "overload Goal snapshot",
+                            super::codex_rpc_timeout_seconds(),
+                            self.request(
+                                "thread/goal/get",
+                                json!({"threadId": goal["threadId"]}),
+                                state,
+                            ),
+                        )
+                        .await?;
+                        wait_for_goal_continuation = true;
+                        let Some(params) =
+                            super::turn_recovery::goal_resume_params(&goal, &current)?
+                        else {
+                            super::turn_recovery::sync_goal_snapshot(
+                                state,
+                                self.runtime_notifications.as_ref(),
+                                notifications.as_ref(),
+                                goal["threadId"]
+                                    .as_str()
+                                    .ok_or("Stopped goal has no thread ID")?,
+                                &current,
+                            )
+                            .await;
+                            if !state.goal_is_active() {
+                                return Ok(ExecutionOutcome::Cancelled {
+                                    message: "Goal changed during model overload recovery"
+                                        .to_owned(),
+                                });
+                            }
+                            waiting_for_initial_progress = true;
+                            continue;
+                        };
+                        ("thread/goal/set", params)
+                    } else {
+                        wait_for_goal_continuation = false;
+                        ("turn/start", overload_continuation_params.clone())
+                    };
                     turn_request_id = super::with_rpc_timeout(
-                        "overload continuation turn/start",
+                        "overload continuation",
                         super::codex_rpc_timeout_seconds(),
-                        self.send_request("turn/start", overload_continuation_params.clone()),
+                        self.send_request(method, params),
                     )
                     .await?;
                     waiting_for_initial_progress = true;
@@ -192,11 +308,20 @@ impl JsonRpcConnection {
                     continue;
                 }
             }
-            let auto_approve_mcp_tool_call =
-                auto_approve_mcp_tool_calls && is_mcp_tool_call_approval_request(&message);
-            if !auto_approve_mcp_tool_call {
+            if let Some(id) = super::automatic_command_approval_id(&message, auto_approve_commands)
+            {
+                self.write_message(json!({"id": id, "result": {"decision": "accept"}}))
+                    .await?;
+                continue;
+            }
+            super::elicitation::prepare(&mut message);
+            if super::prepare_runtime_notification(
+                &mut message,
+                auto_approve_mcp_tool_calls,
+                stand_in_single_approval,
+            ) {
                 if let Some(sender) = &notifications {
-                    let _ = sender.send(message.clone());
+                    let _ = sender.send(message.clone().into());
                 }
             }
             if defer_interactive_forms
@@ -237,6 +362,7 @@ impl JsonRpcConnection {
                     &message,
                     &mut request_user_input_answers,
                     auto_approve_mcp_tool_calls,
+                    notifications.as_ref(),
                 )
                 .await?;
                 continue;
@@ -246,11 +372,25 @@ impl JsonRpcConnection {
                 .and_then(Value::as_str)
                 .is_some_and(is_codex_approval_request_method)
             {
-                self.answer_approval(&message, &mut request_user_input_answers)
-                    .await?;
+                self.answer_approval(
+                    &message,
+                    &mut request_user_input_answers,
+                    notifications.as_ref(),
+                )
+                .await?;
                 continue;
             }
             if let Some(outcome) = state.handle_message(&message) {
+                if super::should_wait_for_goal_continuation(
+                    &outcome,
+                    state,
+                    wait_for_goal_continuation,
+                ) {
+                    waiting_for_initial_progress = true;
+                    startup_deadline =
+                        Instant::now() + Duration::from_secs(startup_timeout_seconds);
+                    continue;
+                }
                 return Ok(outcome);
             }
             if !saw_turn_response {
@@ -321,16 +461,29 @@ impl JsonRpcConnection {
         &mut self,
         message: &Value,
         answers: &mut Option<CodexRequestUserInputReceiver>,
+        notifications: Option<&CodexNotificationSender>,
     ) -> Result<(), String> {
         let request_id =
             json_rpc_request_id(message).ok_or("approval request is missing JSON-RPC id")?;
-        let response = match answers {
-            Some(receiver) => receiver
-                .recv()
-                .await
-                .ok_or("approval response channel closed")?,
-            None => json!({}),
+        let (response, status) = match answers {
+            Some(receiver) => {
+                match tokio::time::timeout(super::elicitation::remaining(message), receiver.recv())
+                    .await
+                {
+                    Ok(response) => (
+                        response.ok_or("approval response channel closed")?,
+                        "answered",
+                    ),
+                    Err(_) => (json!({}), "expired"),
+                }
+            }
+            None => (json!({}), "cancelled"),
         };
+        let settled = super::elicitation::settled(message, status, Some(&response));
+        self.publish_runtime_notification(settled.clone()).await;
+        if let Some(sender) = notifications {
+            let _ = sender.send(settled.into());
+        }
         self.write_message(json!({
             "id": request_id,
             "result": codex_approval_result(message, &response)?,
@@ -343,18 +496,30 @@ impl JsonRpcConnection {
         message: &Value,
         request_user_input_answers: &mut Option<CodexRequestUserInputReceiver>,
         auto_approve_mcp_tool_calls: bool,
+        notifications: Option<&CodexNotificationSender>,
     ) -> Result<(), String> {
         let request_id = json_rpc_request_id(message)
             .ok_or_else(|| "mcpServer/elicitation/request is missing JSON-RPC id".to_owned())?;
+        // Auto-approved requests were not forwarded to the UI and must not create
+        // a settled interaction or clear another request's waiting state.
+        let visible = !(auto_approve_mcp_tool_calls && is_mcp_tool_call_approval_request(message));
         let result = receive_mcp_server_elicitation_response(
             message,
             request_user_input_answers.as_mut(),
             auto_approve_mcp_tool_calls,
         )
         .await?;
+        if visible {
+            let settled =
+                super::elicitation::settled(message, result.status, result.response.as_ref());
+            self.publish_runtime_notification(settled.clone()).await;
+            if let Some(sender) = notifications {
+                let _ = sender.send(settled.into());
+            }
+        }
         self.write_message(json!({
             "id": request_id,
-            "result": result,
+            "result": result.result,
         }))
         .await
     }
@@ -383,8 +548,13 @@ impl JsonRpcConnection {
         if bytes_read == 0 {
             return Err("codex app-server exited before completing the turn".to_owned());
         }
-        let message: Value = serde_json::from_str(&line)
+        let mut message: Value = serde_json::from_str(&line)
             .map_err(|error| format!("failed to parse codex JSON-RPC message: {error}"))?;
+        if message.get("method").is_some() {
+            message = super::external_work::project_review_notification(message);
+            super::elicitation::prepare(&mut message);
+            self.publish_runtime_notification(message.clone()).await;
+        }
         Ok(message)
     }
 }

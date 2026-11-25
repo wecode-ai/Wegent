@@ -7,11 +7,18 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/api'
 import type { RuntimePaneTranscript } from '@/types/workbench'
+import { RuntimeMessageReceipts } from './RuntimeMessageReceipts'
+import { readStoredTaskKeys, serializeTaskKeys } from './taskKeyStorage'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
-import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
+import { isStandInMemoryReviewTask } from '@/lib/runtime-task-visibility'
+import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import {
+  emptyRuntimeTaskSummary,
+  isRuntimeGoalExecutionActive,
   isRuntimeTaskAuthoritativeCompletion,
+  isRuntimeTaskConfirmedActive,
   normalizeRuntimeTaskSummary,
+  mergeRuntimeTaskSnapshotMetadata,
   shouldReplaceRuntimeTaskProjection,
   summarizeRuntimeTaskExecution,
 } from './projection'
@@ -19,13 +26,29 @@ import { RuntimeTaskMachine, getRuntimeTaskLifecycleKey } from './RuntimeTaskMac
 import type {
   RuntimeTaskLifecycleEvent,
   RuntimeTaskLifecycleSnapshot,
+  RuntimeTaskLifecycleState,
   RuntimeTaskLifecycleStoreSnapshot,
 } from './types'
 
 type Listener = () => void
+type TaskChangesListener = (
+  keys: ReadonlySet<string>,
+  before: RuntimeTaskLifecycleStoreSnapshot['tasks'],
+  after: RuntimeTaskLifecycleStoreSnapshot['tasks']
+) => void
+interface TaskListener {
+  address: RuntimeTaskAddress
+  key: string
+  notify: Listener
+}
 
 interface SyncTranscriptOptions {
   preserveActiveTurn?: boolean
+}
+
+interface TaskUnreadState {
+  unread: boolean
+  revision: number
 }
 
 const EMPTY_STORE_SNAPSHOT: RuntimeTaskLifecycleStoreSnapshot = {
@@ -36,33 +59,69 @@ const EMPTY_STORE_SNAPSHOT: RuntimeTaskLifecycleStoreSnapshot = {
   unreadTaskKeys: new Set(),
 }
 
+function sameTaskKeys(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false
+  for (const key of left) if (!right.has(key)) return false
+  return true
+}
+
 const RUNTIME_TASK_LIFECYCLE_READ_METHODS = new Set<PropertyKey>([
+  'getSidebarSnapshot',
+  'getActiveTurnAddresses',
   'subscribe',
+  'subscribeTask',
+  'subscribeTaskChanges',
   'getSnapshot',
   'getCurrentTask',
   'getTask',
   'getTaskRevision',
+  'isPriorTurn',
   'selectTask',
 ])
 
 export class RuntimeTaskLifecycleStore {
+  readonly messageReceipts: RuntimeMessageReceipts
+  readonly notificationScope: string
   private readonly machines = new Map<string, RuntimeTaskMachine>()
   private readonly deviceAliases = new Map<string, string>()
+  private readonly unreadStateByTask: Map<string, TaskUnreadState>
   private readonly previousRunningTaskKeys: Set<string>
   private readonly deferredGoalUnreadTaskKeys = new Set<string>()
   private readonly listeners = new Set<Listener>()
+  private readonly taskListeners = new Map<string, Set<TaskListener>>()
+  private readonly taskChangesListeners = new Set<TaskChangesListener>()
+  private removedTaskKeys = new Set<string>()
+  private aliasesChanged = false
   private readonly unreadStorageKey: string
   private readonly runningStorageKey: string
   private currentTaskKey: string | null = null
+  private windowFocused = true
   private persistedUnreadSerialized: string | null = null
   private persistedRunningSerialized: string | null = null
+  private unreadRevision = 0
   private version = 0
   private snapshot = EMPTY_STORE_SNAPSHOT
+  private activeTurnAddresses: RuntimeTaskAddress[] = []
+  private sidebarSnapshot = {
+    runningTaskKeys: EMPTY_STORE_SNAPSHOT.runningTaskKeys,
+    waitingTaskKeys: new Set<string>() as ReadonlySet<string>,
+    busyTaskKeys: new Set<string>() as ReadonlySet<string>,
+  }
+  private batchDepth = 0
+  private publishPending = false
 
   constructor(userId: number | string | null | undefined) {
     const storageScope = `wework.runtimeTaskLifecycle.${userId ?? 'anonymous'}`
+    this.notificationScope = storageScope
+    this.messageReceipts = new RuntimeMessageReceipts(`${storageScope}.messages.v1`)
     this.unreadStorageKey = `${storageScope}.unread.v2`
     this.runningStorageKey = `${storageScope}.running.v2`
+    // Task snapshots may arrive separately, after device aliases and other events.
+    const unreadKeys = readStoredTaskKeys(this.unreadStorageKey)
+    this.unreadStateByTask = new Map(
+      [...unreadKeys].map(key => [key, { unread: true, revision: 0 }])
+    )
+    this.persistedUnreadSerialized = serializeTaskKeys(unreadKeys)
     this.previousRunningTaskKeys = readStoredTaskKeys(this.runningStorageKey)
     this.persistedRunningSerialized = serializeTaskKeys(this.previousRunningTaskKeys)
   }
@@ -72,7 +131,50 @@ export class RuntimeTaskLifecycleStore {
     return () => this.listeners.delete(listener)
   }
 
+  subscribeTaskChanges = (listener: TaskChangesListener): (() => void) => {
+    this.taskChangesListeners.add(listener)
+    return () => this.taskChangesListeners.delete(listener)
+  }
+
+  subscribeTask(address: RuntimeTaskAddress, notify: Listener): () => void {
+    const key = this.taskSubscriptionKey(address)
+    const entry = { address, key, notify }
+    this.addTaskListener(entry)
+    return () => {
+      const group = this.taskListeners.get(entry.key)
+      group?.delete(entry)
+      if (!group?.size) this.taskListeners.delete(entry.key)
+    }
+  }
+
+  private taskSubscriptionKey(address: RuntimeTaskAddress): string {
+    return getRuntimeTaskLifecycleKey(this.canonicalizeAddress(address))
+  }
+
+  private addTaskListener(entry: TaskListener): void {
+    const group = this.taskListeners.get(entry.key) ?? new Set<TaskListener>()
+    group.add(entry)
+    this.taskListeners.set(entry.key, group)
+  }
+
   getSnapshot = (): RuntimeTaskLifecycleStoreSnapshot => this.snapshot
+  getSidebarSnapshot = () => this.sidebarSnapshot
+  getActiveTurnAddresses = (): readonly RuntimeTaskAddress[] => this.activeTurnAddresses
+
+  batch<T>(update: () => T): T {
+    this.batchDepth++
+    try {
+      return update()
+    } finally {
+      this.batchDepth--
+      if (this.batchDepth === 0 && this.publishPending) this.publish()
+    }
+  }
+
+  isNewlyUnread(key: string): boolean {
+    const state = this.unreadStateByTask.get(key)
+    return state?.unread === true && state.revision > 0
+  }
 
   getCurrentTask(): RuntimeTaskLifecycleSnapshot | null {
     if (!this.currentTaskKey) return null
@@ -91,6 +193,13 @@ export class RuntimeTaskLifecycleStore {
     return this.machines.get(getRuntimeTaskLifecycleKey(canonicalAddress))?.getRevision() ?? 0
   }
 
+  isPriorTurn(address: RuntimeTaskAddress, turnId: string): boolean {
+    const canonicalAddress = this.canonicalizeAddress(address)
+    return (
+      this.machines.get(getRuntimeTaskLifecycleKey(canonicalAddress))?.isPriorTurn(turnId) ?? false
+    )
+  }
+
   selectTask(
     snapshot: RuntimeTaskLifecycleStoreSnapshot,
     address: RuntimeTaskAddress | null | undefined
@@ -100,32 +209,60 @@ export class RuntimeTaskLifecycleStore {
     return snapshot.tasks.get(getRuntimeTaskLifecycleKey(canonicalAddress)) ?? null
   }
 
-  syncRuntimeWork(runtimeWork: RuntimeWorkListResponse | null | undefined): void {
+  syncRuntimeWork(
+    runtimeWork: RuntimeWorkListResponse | null | undefined,
+    updatedAddress?: RuntimeTaskAddress
+  ): void {
     if (!runtimeWork) return
 
-    let changed = this.registerRuntimeWorkAliases(runtimeWork)
-    for (const { workspace, task } of collectRuntimeTasks(runtimeWork)) {
-      const address = getRuntimeTaskAddress(workspace, task)
-      const normalizedTask = normalizeRuntimeTaskSummary(task)
-      changed =
-        this.reduceMachine(address, {
-          type: 'executor_snapshot_received',
-          address,
-          task: normalizedTask,
-        }) || changed
+    // A point update patches tasks in existing workspaces and leaves their aliases intact.
+    let changed = !updatedAddress && this.registerRuntimeWorkAliases(runtimeWork)
+    for (const workspace of collectRuntimeWorkspaces(runtimeWork)) {
+      if (
+        updatedAddress &&
+        workspace.deviceId !== updatedAddress.deviceId &&
+        workspace.remoteHostId !== updatedAddress.deviceId
+      )
+        continue
+      const tasks = updatedAddress
+        ? workspace.tasks.filter(task => task.taskId === updatedAddress.taskId)
+        : workspace.tasks
+      for (const task of tasks) {
+        const address = getRuntimeTaskAddress(workspace, task)
+        changed =
+          this.reduceMachine(address, {
+            type: 'executor_snapshot_received',
+            address,
+            task: normalizeRuntimeTaskSummary(task),
+          }) || changed
+      }
     }
     if (changed) this.publish()
   }
 
+  invalidateNativeExecutions(): RuntimeTaskAddress[] {
+    let changed = false
+    const addresses: RuntimeTaskAddress[] = []
+    for (const machine of this.machines.values()) {
+      if (machine.getState().task?.executionState) {
+        addresses.push(machine.getState().address)
+        changed = machine.dispatch({ type: 'executor_replaced' }) || changed
+      }
+    }
+    if (changed) this.publish()
+    return addresses
+  }
+
   syncDevices(devices: DeviceInfo[]): void {
     let changed = false
-    for (const device of devices) {
-      const canonicalDeviceId = device.device_id.trim()
-      if (!canonicalDeviceId) continue
-      for (const alias of getWorkbenchDeviceIds(device)) {
-        if (alias === canonicalDeviceId) continue
-        changed = this.registerDeviceAlias(alias, canonicalDeviceId) || changed
-      }
+    const aliases = getUnambiguousWorkbenchDeviceAliases(devices)
+    for (const [alias, canonicalDeviceId] of aliases) {
+      if (alias !== canonicalDeviceId) continue
+      if (this.deviceAliases.delete(alias)) this.aliasesChanged = changed = true
+    }
+    for (const [alias, canonicalDeviceId] of aliases) {
+      if (alias === canonicalDeviceId) continue
+      changed = this.registerDeviceAlias(alias, canonicalDeviceId) || changed
     }
     if (changed) this.publish()
   }
@@ -166,6 +303,7 @@ export class RuntimeTaskLifecycleStore {
       }>
     }
   ): void {
+    if (this.getTask(address)?.task?.executionState) return
     if (transcript.running === true) {
       const current = this.getTask(address)
       if (shouldIgnoreStaleRunningTranscript(current)) return
@@ -179,6 +317,12 @@ export class RuntimeTaskLifecycleStore {
     if (completedAt == null) return
 
     const currentLifecycle = this.getTask(address)
+    if (
+      currentLifecycle?.turn.active &&
+      terminalTurn?.id &&
+      this.isPriorTurn(address, terminalTurn.id)
+    )
+      return
     const currentTask = currentLifecycle?.task
     if (!currentTask) {
       this.executorSettled(address)
@@ -199,6 +343,9 @@ export class RuntimeTaskLifecycleStore {
     const outcome = terminalTurnOutcome(terminalTurn?.status)
     this.syncRuntimeTask(address, {
       ...currentTask,
+      ...(terminalTurn?.id
+        ? { runtimeHandle: { ...currentTask.runtimeHandle, lastTurnId: terminalTurn.id } }
+        : {}),
       running: false,
       completedAt,
       interactionStatus: outcome === 'succeeded' ? currentLifecycle.interactionStatus : null,
@@ -223,6 +370,14 @@ export class RuntimeTaskLifecycleStore {
       return
     }
     this.publish()
+  }
+
+  setWindowFocused(focused: boolean): void {
+    if (focused === this.windowFocused) return
+    this.windowFocused = focused
+    if (!focused || !this.currentTaskKey) return
+    const currentMachine = this.machines.get(this.currentTaskKey)
+    if (currentMachine) this.dispatch(currentMachine.getState().address, { type: 'marked_read' })
   }
 
   sendRequested(
@@ -294,25 +449,61 @@ export class RuntimeTaskLifecycleStore {
     transcript: RuntimePaneTranscript,
     options: SyncTranscriptOptions = {}
   ): void {
+    if (this.getTask(address)?.task?.executionState) return
     logRuntimeTaskCreateStage('lifecycle-transcript-received', {
       taskId: address.taskId,
       deviceId: address.deviceId,
       running: transcript.running ?? null,
       preserveActiveTurn: options.preserveActiveTurn === true,
     })
+    const recoveredTurn = this.getTask(address)?.turn
+    const completedRecoveredTurn =
+      transcript.running === false && recoveredTurn?.phase === 'streaming'
+        ? transcript.turns.find(
+            turn => turn.id === recoveredTurn.id && isTerminalTurnStatus(turn.status)
+          )
+        : undefined
+    if (completedRecoveredTurn) {
+      // Canonical history can settle a recovered turn even when a newer turn was observed first.
+      this.executorSettled(address)
+    }
+    const currentTurn = this.getTask(address)?.turn
+    const terminalTurn = transcript.turns.findLast(turn => isTerminalTurnStatus(turn.status))
     const ignoreStaleIdleTranscript =
       transcript.running === false &&
-      options.preserveActiveTurn === true &&
-      (this.getTask(address)?.derived.isRunning ?? false)
+      ((options.preserveActiveTurn === true &&
+        (this.getTask(address)?.derived.isRunning ?? false)) ||
+        Boolean(
+          currentTurn?.active && terminalTurn?.id && this.isPriorTurn(address, terminalTurn.id)
+        ))
     if (!ignoreStaleIdleTranscript) this.syncRuntimeTranscriptSnapshot(address, transcript)
-    const streamingTurn = transcript.turns.findLast(
-      turn => turn.status === 'pending' || turn.status === 'streaming'
-    )
+    // Only the latest canonical turn can identify the current execution.
+    const latestTurn = transcript.turns.at(-1)
+    const streamingTurn =
+      latestTurn?.status === 'pending' || latestTurn?.status === 'streaming'
+        ? latestTurn
+        : undefined
     const hasStreamingTurn = Boolean(streamingTurn)
     const current = this.getTask(address)
     const ignoreStaleRunningTranscript = shouldIgnoreStaleRunningTranscript(current)
     if (hasStreamingTurn) {
-      if (ignoreStaleRunningTranscript) return
+      if (ignoreStaleRunningTranscript) {
+        const machine = this.ensureMachine(this.canonicalizeAddress(address))
+        for (const turn of transcript.turns) {
+          if (turn.id && (turn.status === 'pending' || turn.status === 'streaming')) {
+            machine.observeTurn(turn.id)
+          }
+        }
+        return
+      }
+      if (
+        streamingTurn?.id &&
+        ((currentTurn?.active && this.isPriorTurn(address, streamingTurn.id)) ||
+          (transcript.running === false &&
+            (currentTurn?.id ?? currentTurn?.latestId) &&
+            streamingTurn.id !== (currentTurn?.id ?? currentTurn?.latestId)))
+      )
+        return
       this.executorStarted(address)
       this.dispatch(address, {
         type: 'turn_recovered',
@@ -320,11 +511,28 @@ export class RuntimeTaskLifecycleStore {
         turnId: streamingTurn?.id,
       })
     } else if (transcript.running === true) {
-      if (ignoreStaleRunningTranscript) return
-      this.executorStarted(address)
+      if (!ignoreStaleRunningTranscript) {
+        this.executorStarted(address)
+      }
+      if (
+        (current?.execution.phase === 'idle' || current?.execution.phase === 'running') &&
+        !current.turn.active &&
+        latestTurn?.id &&
+        isTerminalTurnStatus(latestTurn.status) &&
+        (current.turn.latestId === null || current.turn.latestId === latestTurn.id)
+      ) {
+        // Older streaming history may coexist with the latest terminal turn.
+        // Retain terminal identity even when completed task metadata arrives after history.
+        // Execution ownership and a known later turn remain independent of that history.
+        this.turnSettled(address, latestTurn.id, terminalTurnOutcome(latestTurn.status))
+      }
     } else if (transcript.running === false && !ignoreStaleIdleTranscript) {
       this.executorSettled(address)
-      this.turnSettled(address)
+      this.turnSettled(
+        address,
+        terminalTurn?.id,
+        terminalTurn ? terminalTurnOutcome(terminalTurn.status) : undefined
+      )
     }
   }
 
@@ -333,16 +541,22 @@ export class RuntimeTaskLifecycleStore {
   }
 
   markRead(address: RuntimeTaskAddress): void {
+    this.messageReceipts.markRead(getRuntimeTaskLifecycleKey(this.canonicalizeAddress(address)))
     this.dispatch(address, { type: 'marked_read' })
   }
 
   remove(address: RuntimeTaskAddress): void {
     const canonicalAddress = this.canonicalizeAddress(address)
     const key = getRuntimeTaskLifecycleKey(canonicalAddress)
-    const deleted = this.machines.delete(key)
-    this.previousRunningTaskKeys.delete(key)
-    this.deferredGoalUnreadTaskKeys.delete(key)
-    if (deleted) this.publish()
+    const removed = this.machines.delete(key)
+    if (removed) this.removedTaskKeys.add(key)
+    const changes = [
+      removed,
+      this.unreadStateByTask.delete(key),
+      this.previousRunningTaskKeys.delete(key),
+      this.deferredGoalUnreadTaskKeys.delete(key),
+    ]
+    if (changes.some(Boolean)) this.publish()
   }
 
   rename(previous: RuntimeTaskAddress, next: RuntimeTaskAddress): void {
@@ -353,9 +567,14 @@ export class RuntimeTaskLifecycleStore {
     if (previousKey === nextKey) return
 
     const previousMachine = this.machines.get(previousKey)
-    if (!previousMachine) return
-    this.mergeMachineIntoAddress(previousKey, previousMachine, canonicalNext)
-    this.publish()
+    if (previousMachine) {
+      this.mergeMachineIntoAddress(previousKey, previousMachine, canonicalNext)
+      this.publish()
+    } else if (this.movePersistedTaskState(previousKey, nextKey)) {
+      const nextMachine = this.machines.get(nextKey)
+      if (nextMachine) this.restoreMachineUnread(nextKey, nextMachine)
+      this.publish()
+    }
   }
 
   private dispatch(address: RuntimeTaskAddress, event: RuntimeTaskLifecycleEvent): void {
@@ -364,26 +583,79 @@ export class RuntimeTaskLifecycleStore {
 
   private reduceMachine(address: RuntimeTaskAddress, event: RuntimeTaskLifecycleEvent): boolean {
     const canonicalAddress = this.canonicalizeAddress(address)
-    const canonicalEvent =
+    let canonicalEvent =
       event.type === 'executor_snapshot_received' ? { ...event, address: canonicalAddress } : event
     const machine = this.ensureMachine(canonicalAddress)
     const previous = machine.getSnapshot()
+    const hasPendingSend =
+      previous.turn.active &&
+      previous.turn.id === null &&
+      machine.getState().expectedExecutorRunning === true
+    const confirmsAcceptedSend =
+      hasPendingSend &&
+      previous.turn.phase === 'awaiting' &&
+      canonicalEvent.type === 'executor_snapshot_received' &&
+      canonicalEvent.task.running === true
+    // Native snapshots are ordered by revision and executor epoch. Legacy turn
+    // history must not reject their authoritative startup or settlement updates.
+    if (
+      canonicalEvent.type === 'executor_snapshot_received' &&
+      !canonicalEvent.task.executionState &&
+      !confirmsAcceptedSend &&
+      (previous.turn.active
+        ? previous.task !== null
+        : previous.turn.outcome !== null && !isRuntimeTaskConfirmedActive(canonicalEvent.task)) &&
+      typeof canonicalEvent.task.runtimeHandle?.lastTurnId === 'string' &&
+      machine.isPriorTurn(canonicalEvent.task.runtimeHandle.lastTurnId)
+    ) {
+      logRuntimeTaskCreateStage('lifecycle-snapshot-skipped', {
+        taskId: canonicalAddress.taskId,
+        deviceId: canonicalAddress.deviceId,
+        reason: 'prior-turn',
+        receivedTurnId: canonicalEvent.task.runtimeHandle.lastTurnId,
+        activeTurnId: previous.turn.id,
+        latestTurnId: previous.turn.latestId,
+      })
+      return false
+    }
+    if (
+      canonicalEvent.type === 'executor_snapshot_received' &&
+      !canonicalEvent.task.executionState &&
+      canonicalEvent.task.running === true &&
+      !confirmsAcceptedSend &&
+      !isRuntimeGoalExecutionActive(canonicalEvent.task) &&
+      typeof canonicalEvent.task.runtimeHandle?.lastTurnId === 'string' &&
+      machine.isSettledTurn(canonicalEvent.task.runtimeHandle.lastTurnId)
+    ) {
+      logRuntimeTaskCreateStage('lifecycle-snapshot-skipped', {
+        taskId: canonicalAddress.taskId,
+        deviceId: canonicalAddress.deviceId,
+        reason: 'settled-turn',
+        receivedTurnId: canonicalEvent.task.runtimeHandle.lastTurnId,
+        activeTurnId: previous.turn.id,
+        latestTurnId: previous.turn.latestId,
+      })
+      return false
+    }
     const key = previous.key
     const wasRunning = previous.derived.isRunning || this.previousRunningTaskKeys.has(key)
     if (
       canonicalEvent.type === 'executor_snapshot_received' &&
       previous.task &&
-      !shouldReplaceRuntimeTaskProjection(previous.task, canonicalEvent.task)
+      !shouldReplaceRuntimeTaskProjection(previous.task, canonicalEvent.task, hasPendingSend)
     ) {
-      return false
+      const metadata = mergeRuntimeTaskSnapshotMetadata(previous.task, canonicalEvent.task)
+      if (metadata === previous.task) return false
+      canonicalEvent = { ...canonicalEvent, task: metadata }
     }
     const eventChanged = machine.dispatch(canonicalEvent)
     let changed = eventChanged
     const next = machine.getSnapshot()
     if (
-      previous.execution.phase !== next.execution.phase ||
-      previous.turn.phase !== next.turn.phase ||
-      canonicalEvent.type === 'send_accepted'
+      import.meta.env.VITE_WEWORK_RUNTIME_DEBUG === '1' &&
+      (previous.execution.phase !== next.execution.phase ||
+        previous.turn.phase !== next.turn.phase ||
+        canonicalEvent.type === 'send_accepted')
     ) {
       logRuntimeTaskCreateStage('lifecycle-transition', {
         taskId: canonicalAddress.taskId,
@@ -417,11 +689,16 @@ export class RuntimeTaskLifecycleStore {
         executorSnapshotRunning: previous.task.running,
       })
     }
+    if (next.derived.isRunning) this.previousRunningTaskKeys.add(key)
+    else this.previousRunningTaskKeys.delete(key)
+    if (isStandInMemoryReviewTask(next.task ?? next.address)) {
+      return this.clearMemoryReviewUnread(key, machine) || changed
+    }
+    // A task is read only while its pane is open and the window is focused.
+    // Background completion of the open task still needs an unread reminder.
+    const currentTaskVisible = next.key === this.currentTaskKey && this.windowFocused
     const becameBackgroundIdle =
-      wasRunning &&
-      !next.derived.isRunning &&
-      !next.derived.isQueued &&
-      next.key !== this.currentTaskKey
+      wasRunning && !next.derived.isRunning && !next.derived.isQueued && !currentTaskVisible
     if (becameBackgroundIdle && next.goalStatus === 'active') {
       this.deferredGoalUnreadTaskKeys.add(key)
     }
@@ -430,27 +707,35 @@ export class RuntimeTaskLifecycleStore {
       !next.derived.isRunning &&
       !next.derived.isQueued &&
       next.goalStatus !== 'active' &&
-      next.key !== this.currentTaskKey
+      !currentTaskVisible
     ) {
       changed = machine.dispatch({ type: 'marked_unread' }) || changed
       this.deferredGoalUnreadTaskKeys.delete(key)
     }
-    if (next.derived.isRunning) this.previousRunningTaskKeys.add(key)
-    else this.previousRunningTaskKeys.delete(key)
-    if (next.derived.isRunning || next.key === this.currentTaskKey) {
+    if (next.derived.isRunning || currentTaskVisible) {
       this.deferredGoalUnreadTaskKeys.delete(key)
       changed = machine.dispatch({ type: 'marked_read' }) || changed
+    }
+    if (canonicalEvent.type === 'marked_read' || currentTaskVisible) {
+      this.recordUnreadState(key, false)
+    } else if (next.derived.isRunning) {
+      // An old running projection must not acknowledge a newer completion on another alias.
+      this.unreadStateByTask.delete(key)
+    } else if (previous.unread !== machine.getState().unread) {
+      this.recordUnreadState(key, machine.getState().unread)
     }
     return changed
   }
 
-  private ensureMachine(address: RuntimeTaskAddress): RuntimeTaskMachine {
-    const canonicalAddress = this.canonicalizeAddress(address)
+  private ensureMachine(canonicalAddress: RuntimeTaskAddress): RuntimeTaskMachine {
     const key = getRuntimeTaskLifecycleKey(canonicalAddress)
     const existing = this.machines.get(key)
     if (existing) return existing
 
-    const machine = new RuntimeTaskMachine(canonicalAddress, this.readUnreadKeys().has(key))
+    const machine = new RuntimeTaskMachine(
+      canonicalAddress,
+      this.unreadStateByTask.get(key)?.unread ?? false
+    )
     this.machines.set(key, machine)
     return machine
   }
@@ -461,6 +746,7 @@ export class RuntimeTaskLifecycleStore {
   }
 
   private resolveDeviceId(deviceId: string): string {
+    if (!this.deviceAliases.has(deviceId)) return deviceId
     let current = deviceId
     const visited = new Set<string>()
     while (!visited.has(current)) {
@@ -488,15 +774,31 @@ export class RuntimeTaskLifecycleStore {
     if (this.resolveDeviceId(alias) === canonical) return false
 
     this.deviceAliases.set(alias, canonical)
-    let changed = false
+    this.aliasesChanged = true
+    const prefix = `${alias}\0`
+    const storedKeys = new Set([
+      ...this.unreadStateByTask.keys(),
+      ...this.previousRunningTaskKeys,
+      ...this.deferredGoalUnreadTaskKeys,
+    ])
+    const migratedKeys = new Set<string>()
+    for (const key of storedKeys) {
+      if (!key.startsWith(prefix)) continue
+      const nextKey = `${canonical}\0${key.slice(prefix.length)}`
+      this.movePersistedTaskState(key, nextKey)
+      migratedKeys.add(nextKey)
+    }
     for (const [key, machine] of [...this.machines]) {
       const address = machine.getState().address
       if (address.deviceId !== alias) continue
       const nextAddress = { ...address, deviceId: canonical }
       this.mergeMachineIntoAddress(key, machine, nextAddress)
-      changed = true
     }
-    return changed
+    for (const key of migratedKeys) {
+      const machine = this.machines.get(key)
+      if (machine) this.restoreMachineUnread(key, machine)
+    }
+    return true
   }
 
   private mergeMachineIntoAddress(
@@ -506,16 +808,91 @@ export class RuntimeTaskLifecycleStore {
   ): void {
     const previousState = previousMachine.getState()
     const nextKey = getRuntimeTaskLifecycleKey(nextAddress)
+    this.movePersistedTaskState(previousKey, nextKey)
     const nextMachine = this.ensureMachine(nextAddress)
+    nextMachine.mergeTurnHistory(previousMachine)
     const nextTask = nextMachine.getState().task
     const previousTask = previousState.task
-    if (!nextTask || (previousTask && shouldReplaceRuntimeTaskProjection(nextTask, previousTask))) {
+    const preferPreviousTask = Boolean(
+      !nextTask || (previousTask && shouldReplaceRuntimeTaskProjection(nextTask, previousTask))
+    )
+    if (preferPreviousTask) {
       nextMachine.dispatch({
         type: 'executor_snapshot_received',
         address: nextAddress,
         task: previousTask ?? emptyRuntimeTaskSummary(nextAddress),
       })
     }
+    if (preferPreviousTask || !previousTask) {
+      this.mergeMachineState(previousState, nextMachine)
+    }
+    this.restoreMachineUnread(nextKey, nextMachine)
+    if (!nextMachine.getSnapshot().derived.isRunning) this.previousRunningTaskKeys.delete(nextKey)
+    this.machines.delete(previousKey)
+    this.removedTaskKeys.add(previousKey)
+    if (this.currentTaskKey === previousKey) this.currentTaskKey = nextKey
+  }
+
+  private movePersistedTaskState(previousKey: string, nextKey: string): boolean {
+    this.messageReceipts.merge(previousKey, nextKey)
+    const previousUnread = this.unreadStateByTask.get(previousKey)
+    const nextUnread = this.unreadStateByTask.get(nextKey)
+    let changed = this.unreadStateByTask.delete(previousKey)
+    if (previousUnread && (!nextUnread || previousUnread.revision > nextUnread.revision)) {
+      this.unreadStateByTask.set(nextKey, previousUnread)
+    }
+    for (const keys of [this.previousRunningTaskKeys, this.deferredGoalUnreadTaskKeys]) {
+      if (!keys.delete(previousKey)) continue
+      keys.add(nextKey)
+      changed = true
+    }
+    return changed
+  }
+
+  private restoreMachineUnread(key: string, machine: RuntimeTaskMachine): void {
+    const snapshot = machine.getSnapshot()
+    if (isStandInMemoryReviewTask(snapshot.task ?? snapshot.address)) {
+      this.clearMemoryReviewUnread(key, machine)
+      return
+    }
+    const currentTaskVisible = key === this.currentTaskKey && this.windowFocused
+    if (snapshot.execution.known && !snapshot.derived.isRunning) {
+      const wasRunning = this.previousRunningTaskKeys.delete(key)
+      if (
+        wasRunning &&
+        !snapshot.derived.isQueued &&
+        !currentTaskVisible &&
+        !this.unreadStateByTask.has(key)
+      ) {
+        if (snapshot.goalStatus === 'active') this.deferredGoalUnreadTaskKeys.add(key)
+        else this.recordUnreadState(key, true)
+      }
+    }
+    if (snapshot.derived.isRunning || currentTaskVisible) {
+      machine.dispatch({ type: 'marked_read' })
+      if (currentTaskVisible) this.recordUnreadState(key, false)
+      else this.unreadStateByTask.delete(key)
+      this.deferredGoalUnreadTaskKeys.delete(key)
+    } else {
+      const unread = this.unreadStateByTask.get(key)
+      if (unread) machine.dispatch({ type: unread.unread ? 'marked_unread' : 'marked_read' })
+    }
+  }
+
+  private clearMemoryReviewUnread(key: string, machine: RuntimeTaskMachine): boolean {
+    this.deferredGoalUnreadTaskKeys.delete(key)
+    if (this.unreadStateByTask.get(key)?.unread) this.recordUnreadState(key, false)
+    return machine.dispatch({ type: 'marked_read' })
+  }
+
+  private recordUnreadState(key: string, unread: boolean): void {
+    this.unreadStateByTask.set(key, { unread, revision: ++this.unreadRevision })
+  }
+
+  private mergeMachineState(
+    previousState: RuntimeTaskLifecycleState,
+    nextMachine: RuntimeTaskMachine
+  ): void {
     if (previousState.hasAuthoritativeGoalStatus) {
       nextMachine.dispatch({
         type: 'goal_status_received',
@@ -540,36 +917,49 @@ export class RuntimeTaskLifecycleStore {
     } else if (previousState.turnPhase === 'awaiting') {
       nextMachine.dispatch({ type: 'send_accepted' })
     }
-    if (previousState.turnOutcome) {
+    if (
+      previousState.turnOutcome ||
+      (previousState.turnPhase === 'idle' && previousState.latestTurnId)
+    ) {
       nextMachine.dispatch({
         type: 'turn_settled',
-        outcome: previousState.turnOutcome,
+        outcome: previousState.turnOutcome ?? undefined,
+        turnId: previousState.latestTurnId,
       })
     }
-    if (previousState.unread) nextMachine.dispatch({ type: 'marked_unread' })
-    if (this.previousRunningTaskKeys.delete(previousKey)) {
-      this.previousRunningTaskKeys.add(nextKey)
-    }
-    if (this.deferredGoalUnreadTaskKeys.delete(previousKey)) {
-      this.deferredGoalUnreadTaskKeys.add(nextKey)
-    }
-    this.machines.delete(previousKey)
-    if (this.currentTaskKey === previousKey) this.currentTaskKey = nextKey
   }
 
   private publish(): void {
+    if (this.batchDepth > 0) {
+      this.publishPending = true
+      return
+    }
+    this.publishPending = false
+    const previousTasks = this.snapshot.tasks
+    const trackTaskChanges = this.taskChangesListeners.size > 0
+    const changedKeys = this.removedTaskKeys
+    this.removedTaskKeys = new Set()
     const tasks = new Map<string, RuntimeTaskLifecycleSnapshot>()
+    const activeTurnAddresses: RuntimeTaskAddress[] = []
     const runningTaskKeys = new Set<string>()
     const queuedTaskKeys = new Set<string>()
     const unreadTaskKeys = new Set<string>()
+    const waitingTaskKeys = new Set<string>()
+    const busyTaskKeys = new Set<string>()
     for (const [key, machine] of this.machines) {
       const task = machine.getSnapshot()
       tasks.set(key, task)
+      if (task.turn.active) activeTurnAddresses.push(task.address)
+      if ((trackTaskChanges || this.taskListeners.has(key)) && previousTasks.get(key) !== task)
+        changedKeys.add(key)
       if (task.derived.isRunning) runningTaskKeys.add(key)
       if (task.derived.isQueued) queuedTaskKeys.add(key)
       if (task.derived.shouldShowUnread) unreadTaskKeys.add(key)
+      if (task.derived.shouldShowSidebarWaiting) waitingTaskKeys.add(key)
+      if (task.derived.isBusy) busyTaskKeys.add(key)
     }
     this.version += 1
+    this.activeTurnAddresses = activeTurnAddresses
     this.snapshot = {
       version: this.version,
       tasks,
@@ -577,19 +967,56 @@ export class RuntimeTaskLifecycleStore {
       queuedTaskKeys,
       unreadTaskKeys,
     }
-    this.persistUnreadKeys(unreadTaskKeys)
+    const sidebar = this.sidebarSnapshot
+    const sameRunning = sameTaskKeys(sidebar.runningTaskKeys, runningTaskKeys)
+    const sameWaiting = sameTaskKeys(sidebar.waitingTaskKeys, waitingTaskKeys)
+    const sameBusy = sameTaskKeys(sidebar.busyTaskKeys, busyTaskKeys)
+    if (!sameRunning || !sameWaiting || !sameBusy) {
+      this.sidebarSnapshot = {
+        runningTaskKeys: sameRunning ? sidebar.runningTaskKeys : runningTaskKeys,
+        waitingTaskKeys: sameWaiting ? sidebar.waitingTaskKeys : waitingTaskKeys,
+        busyTaskKeys: sameBusy ? sidebar.busyTaskKeys : busyTaskKeys,
+      }
+    }
+    this.persistUnreadKeys()
     this.persistRunningKeys()
+    const migratedListeners = this.reindexTaskListeners()
     this.listeners.forEach(listener => listener())
+    if (changedKeys.size)
+      this.taskChangesListeners.forEach(listener => listener(changedKeys, previousTasks, tasks))
+    for (const key of changedKeys) {
+      this.taskListeners.get(key)?.forEach(entry => entry.notify())
+    }
+    for (const entry of migratedListeners) {
+      if (!changedKeys.has(entry.key) && this.taskListeners.get(entry.key)?.has(entry))
+        entry.notify()
+    }
   }
 
-  private readUnreadKeys(): Set<string> {
-    const keys = readStoredTaskKeys(this.unreadStorageKey)
-    this.persistedUnreadSerialized = serializeTaskKeys(keys)
-    return keys
+  private reindexTaskListeners(): TaskListener[] {
+    if (!this.aliasesChanged) return []
+    this.aliasesChanged = false
+    const entries = [...this.taskListeners.values()].flatMap(group => [...group])
+    const migrated: TaskListener[] = []
+    this.taskListeners.clear()
+    for (const entry of entries) {
+      const key = this.taskSubscriptionKey(entry.address)
+      if (key !== entry.key) migrated.push(entry)
+      entry.key = key
+      this.addTaskListener(entry)
+    }
+    return migrated
   }
 
-  private persistUnreadKeys(keys: ReadonlySet<string>): void {
+  private persistUnreadKeys(): void {
     if (typeof window === 'undefined') return
+    const keys = new Set(
+      [...this.unreadStateByTask].filter(([, state]) => state.unread).map(([key]) => key)
+    )
+    for (const key of keys) {
+      const machine = this.machines.get(key)
+      if (machine && !machine.getSnapshot().derived.shouldShowUnread) keys.delete(key)
+    }
     const serialized = serializeTaskKeys(keys)
     if (serialized === this.persistedUnreadSerialized) return
     try {
@@ -655,6 +1082,7 @@ export function runtimeTaskLifecycleTransitionChanged(
     expected.execution.phase !== current.execution.phase ||
     expected.turn.phase !== current.turn.phase ||
     expected.turn.id !== current.turn.id ||
+    expected.turn.latestId !== current.turn.latestId ||
     expected.turn.outcome !== current.turn.outcome ||
     expected.goalStatus !== current.goalStatus ||
     expected.continuable !== current.continuable
@@ -665,7 +1093,8 @@ function shouldIgnoreStaleRunningTranscript(current: RuntimeTaskLifecycleSnapsho
   return Boolean(
     current &&
     !current.derived.isRunning &&
-    (current.turn.outcome !== null ||
+    (current.task?.goalExecutionStatus === 'needsAttention' ||
+      current.turn.outcome !== null ||
       (current.goalStatus !== 'active' &&
         current.task !== null &&
         isRuntimeTaskAuthoritativeCompletion(current.task)))
@@ -712,14 +1141,6 @@ function terminalTurnOutcome(
   return 'succeeded'
 }
 
-function collectRuntimeTasks(
-  runtimeWork: RuntimeWorkListResponse
-): Array<{ workspace: RuntimeDeviceWorkspace; task: RuntimeTaskSummary }> {
-  return collectRuntimeWorkspaces(runtimeWork).flatMap(workspace =>
-    workspace.tasks.map(task => ({ workspace, task }))
-  )
-}
-
 function collectRuntimeWorkspaces(runtimeWork: RuntimeWorkListResponse): RuntimeDeviceWorkspace[] {
   return [
     ...runtimeWork.chats,
@@ -738,30 +1159,5 @@ function getRuntimeTaskAddress(
     threadId: task.threadId,
     workspacePath: task.workspacePath || workspace.workspacePath,
     runtimeHandle: task.runtimeHandle,
-  }
-}
-
-function emptyRuntimeTaskSummary(address: RuntimeTaskAddress): RuntimeTaskSummary {
-  return {
-    taskId: address.taskId,
-    threadId: address.threadId,
-    workspacePath: address.workspacePath ?? '',
-    title: address.taskId,
-    runtime: address.runtime ?? 'codex',
-    runtimeHandle: address.runtimeHandle,
-  }
-}
-
-function serializeTaskKeys(keys: ReadonlySet<string>): string {
-  return JSON.stringify([...keys].slice(-200))
-}
-
-function readStoredTaskKeys(storageKey: string): Set<string> {
-  if (typeof window === 'undefined') return new Set()
-  try {
-    const value = JSON.parse(window.localStorage.getItem(storageKey) ?? '[]')
-    return new Set(Array.isArray(value) ? value.filter(item => typeof item === 'string') : [])
-  } catch {
-    return new Set()
   }
 }

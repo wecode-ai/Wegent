@@ -1,3 +1,7 @@
+import { realpath } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { withNativePluginDecision } from './native-plugin-approval.mjs'
+
 import {
   assertMentionRenderedAsToken,
   closeComposerPluginPicker,
@@ -7,8 +11,24 @@ import {
 } from './conversation-layout.mjs'
 
 import { sendPrompt } from './conversation-navigation.mjs'
+import {
+  configuredMarketplaceSource,
+  marketplaceSourcesMatch,
+} from './marketplace-config-evidence.mjs'
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { telemetryEvents } from './response-protocol.mjs'
+import { requestExecutor } from './executor-rpc.mjs'
+import { verifyGitMarketplaceVersions } from './plugin-git-marketplace-versions.mjs'
+import {
+  PLUGIN_REMOTE_CATALOG_TIMEOUT_MS,
+  withHeldComposerAppCatalog,
+} from './composer-network-isolation.mjs'
+import {
+  assertOfflinePluginCodexStayedStopped,
+  readCodexStartCount,
+  stopCodexForOfflinePluginProbe,
+  waitForOfflinePluginSetupSockets,
+} from './plugin-offline-probe.mjs'
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -36,8 +56,8 @@ import {
   PLUGIN_DISPLAY_NAME,
   PLUGIN_MARKETPLACE_NAME,
   PLUGIN_NAME,
-  QUALIFIED_SKILL_MENTION_COMPLETION_TEXT,
-  QUALIFIED_SKILL_MENTION_PROMPT,
+  STARTUP_NETWORK_PROBE_MARKETPLACE_NAME,
+  STARTUP_NETWORK_PROBE_MARKETPLACE_URL,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
   commandOutput,
@@ -47,6 +67,7 @@ import {
   mkdir,
   pathExists,
   readFile,
+  resultDir,
   rm,
   selectE2EModel,
   writeFile,
@@ -117,148 +138,6 @@ async function createComposerNetworkIsolationPluginZip(root) {
   return archivePath
 }
 
-async function createCoreDshPluginFixture(root) {
-  const pluginRoot = join(root, 'core-dsh-e2e-plugin')
-  await mkdir(pluginRoot, { recursive: true })
-  await writeFile(
-    join(pluginRoot, 'package.json'),
-    `${JSON.stringify(
-      {
-        name: 'dsh-core-e2e-plugin',
-        version: '1.0.0',
-        type: 'module',
-        main: 'index.js',
-        displayName: 'Wework E2E Plugin',
-        description: 'Wework plugin management fixture',
-        dsh: { bundle: { patch: './cordis.patch.yml' } },
-      },
-      null,
-      2
-    )}\n`
-  )
-  await writeFile(
-    join(pluginRoot, 'cordis.patch.yml'),
-    "- insert:\n    - id: core-dsh-e2e-plugin\n      name: 'dsh-core-e2e-plugin'\n"
-  )
-  await writeFile(
-    join(pluginRoot, 'index.js'),
-    "export const name = 'core-dsh-e2e-plugin'\nexport function apply() {}\n"
-  )
-  return pluginRoot
-}
-
-async function verifyCoreDshPluginManagement({
-  control,
-  pluginRoot,
-  restartDesktopApp,
-  userDataDirectory,
-}) {
-  const manifestPath = join(
-    userDataDirectory,
-    'dsh-core',
-    'profiles',
-    'wework-core',
-    'package.json'
-  )
-  const openManager = async () => {
-    await control.command('waitFor', '[data-testid="plugins-button"]', {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-    await control.command('click', '[data-testid="plugins-button"]')
-    await control.command('waitFor', '[data-testid="plugins-workspace"]', {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-    await control.command('click', '[data-testid="plugins-manage-button"]')
-    await control.command('waitFor', '[data-testid="plugin-management-page-content"]', {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-    await control.command(
-      'waitFor',
-      '[data-testid="plugin-management-installed-list"], [data-testid="plugin-management-empty-state"]',
-      { timeoutMs: 10_000 }
-    )
-    await control.command('click', '[data-testid="plugin-management-surface-core-dsh"]')
-    await control.command('waitFor', '[data-testid="core-dsh-plugin-management"]', {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-  }
-  const manifest = async () => JSON.parse(await readFile(manifestPath, 'utf8'))
-
-  await openManager()
-  await control.command('fill', '[data-testid="core-dsh-plugin-spec-input"]', {
-    value: pluginRoot,
-  })
-  await control.command('click', '[data-testid="core-dsh-plugin-install-button"]')
-  await control.command('click', '[data-testid="core-dsh-plugin-install-confirm"]')
-  await control.command('waitFor', '[data-testid="core-dsh-plugin-row-dsh-core-e2e-plugin"]', {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  assert.equal((await manifest()).dependencies['dsh-core-e2e-plugin'] !== undefined, true)
-  assert.equal((await manifest()).dsh.profile.bundles.includes('dsh-core-e2e-plugin'), true)
-
-  await control.command('click', '[data-testid="core-dsh-plugin-toggle-dsh-core-e2e-plugin"]')
-  await waitForSnapshot(
-    control,
-    snapshot => /Disabled|已停用/.test(snapshot.text),
-    'The Core DSH plugin did not finish disabling',
-    WORKBENCH_READY_TIMEOUT_MS,
-    '[data-testid="core-dsh-plugin-row-dsh-core-e2e-plugin"]'
-  )
-  assert.equal((await manifest()).dsh.profile.bundles.includes('dsh-core-e2e-plugin'), false)
-
-  await restartDesktopApp()
-  await openManager()
-  await control.command('waitFor', '[data-testid="core-dsh-plugin-row-dsh-core-e2e-plugin"]', {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await waitForSnapshot(
-    control,
-    snapshot => /Disabled|已停用/.test(snapshot.text),
-    'The disabled Core DSH plugin did not remain disabled after restart',
-    WORKBENCH_READY_TIMEOUT_MS,
-    '[data-testid="core-dsh-plugin-row-dsh-core-e2e-plugin"]'
-  )
-  assert.equal((await manifest()).dsh.profile.bundles.includes('dsh-core-e2e-plugin'), false)
-  await control.command('click', '[data-testid="core-dsh-plugin-toggle-dsh-core-e2e-plugin"]')
-  await waitForSnapshot(
-    control,
-    snapshot => /Enabled|已启用/.test(snapshot.text),
-    'The Core DSH plugin did not finish enabling',
-    WORKBENCH_READY_TIMEOUT_MS,
-    '[data-testid="core-dsh-plugin-row-dsh-core-e2e-plugin"]'
-  )
-  assert.equal((await manifest()).dsh.profile.bundles.includes('dsh-core-e2e-plugin'), true)
-
-  await control.command('click', '[data-testid="core-dsh-plugin-uninstall-dsh-core-e2e-plugin"]')
-  await control.command('click', '[data-testid="core-dsh-plugin-uninstall-confirm"]')
-  await waitForSnapshot(
-    control,
-    snapshot => !snapshot.testIds.includes('core-dsh-plugin-row-dsh-core-e2e-plugin'),
-    'The uninstalled Core DSH plugin remained in the management list',
-    WORKBENCH_READY_TIMEOUT_MS
-  )
-  assert.equal((await manifest()).dependencies['dsh-core-e2e-plugin'], undefined)
-  assert.equal((await manifest()).dsh.profile.bundles.includes('dsh-core-e2e-plugin'), false)
-
-  await restartDesktopApp()
-  await openManager()
-  await waitForSnapshot(
-    control,
-    snapshot => !snapshot.testIds.includes('core-dsh-plugin-row-dsh-core-e2e-plugin'),
-    'The uninstalled Core DSH plugin returned after restart',
-    WORKBENCH_READY_TIMEOUT_MS
-  )
-  await control.command('navigate', 'body', { value: '/' })
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes('projects-empty-create-button') ||
-      snapshot.testIds.includes('runtime-project-sortable-list'),
-    'The workbench did not recover after the Core DSH plugin management flow',
-    WORKBENCH_READY_TIMEOUT_MS
-  )
-}
-
 async function verifyCloudWorkPage(control) {
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await control.command('waitFor', '[data-testid="cloud-work-page"]', {
@@ -304,21 +183,33 @@ async function initializeBlankCodexHome({ codexHome, control }) {
 
 async function waitForBundledMarketplaceRegistration(codexHome, expectedSource) {
   const configPath = join(codexHome, 'config.toml')
-  const expectedSourceLine = expectedSource ? `source = ${JSON.stringify(expectedSource)}` : null
   const startedAt = Date.now()
+  let registration
   while (Date.now() - startedAt < WORKBENCH_READY_TIMEOUT_MS) {
     if (await pathExists(configPath)) {
       const config = await readFile(configPath, 'utf8')
+      const configuredSource = configuredMarketplaceSource(config)
+      const sourceMatches =
+        !expectedSource || (await marketplaceSourcesMatch(configuredSource, expectedSource))
+      registration = {
+        marketplacePresent: config.includes('[marketplaces.wework-personal]'),
+        localSourceTypePresent: config.includes('source_type = "local"'),
+        configuredSource,
+        expectedSource,
+        expectedSourcePresent: sourceMatches,
+        bytes: Buffer.byteLength(config),
+      }
       if (
         config.includes('[marketplaces.wework-personal]') &&
         config.includes('source_type = "local"') &&
-        (!expectedSourceLine || config.includes(expectedSourceLine))
+        sourceMatches
       ) {
         return
       }
     }
     await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
   }
+  console.error('[desktop-e2e] Bundled marketplace registration diagnostics', registration)
   throw new Error(
     `The bundled local plugin marketplace was not registered from ${expectedSource ?? 'the expected local source'}`
   )
@@ -326,6 +217,8 @@ async function waitForBundledMarketplaceRegistration(codexHome, expectedSource) 
 
 async function verifyStartupIgnoresBlockedCodexNetwork({
   blockingNetworkProxy,
+  bundledMarketplacePath,
+  codexHome,
   configureCodex,
   control,
   restartDesktopApp,
@@ -359,6 +252,24 @@ async function verifyStartupIgnoresBlockedCodexNetwork({
   await control.command('waitFor', '[data-testid="plugins-workspace"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  // Releasing the proxy lets startup finish. Updating its runtime proxy sooner
+  // terminates that app-server and cancels the marketplace initialization.
+  await waitForBundledMarketplaceRegistration(codexHome, bundledMarketplacePath)
+  await requestExecutor(
+    control,
+    'codex.app_server_request',
+    {
+      method: 'marketplace/remove',
+      params: { marketplaceName: STARTUP_NETWORK_PROBE_MARKETPLACE_NAME },
+    },
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  const configAfterStartup = await readFile(join(codexHome, 'config.toml'), 'utf8')
+  assert.equal(
+    configAfterStartup.includes(STARTUP_NETWORK_PROBE_MARKETPLACE_NAME),
+    false,
+    'The startup-only network probe must not leak into later plugin operations'
+  )
   await control.command('setLocalProxyUrl', 'body', { value: '' })
   await control.command('navigate', 'body', { value: '/' })
   await control.command('waitFor', '[data-testid="projects-create-button"]', {
@@ -366,19 +277,8 @@ async function verifyStartupIgnoresBlockedCodexNetwork({
   })
 }
 
-async function waitForBlockedChatGptRequest(blockingNetworkProxy, requestCount) {
-  const startedAt = Date.now()
-  while (Date.now() - startedAt < DEFAULT_STEP_TIMEOUT_MS) {
-    const request = blockingNetworkProxy.requests
-      .slice(requestCount)
-      .find(candidate => candidate.toLowerCase().includes('chatgpt.com'))
-    if (request) return request
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
-  }
-  throw new Error(
-    `Codex app/list did not reach the blocking proxy; requests: ${JSON.stringify(blockingNetworkProxy.requests.slice(requestCount))}`
-  )
-}
+const catalogTestCodexUser = 'desktop-e2e-user'
+const catalogTestCodexWorkspace = 'desktop-e2e-account'
 
 function syntheticChatGptAuth() {
   const claims = Buffer.from(
@@ -386,7 +286,8 @@ function syntheticChatGptAuth() {
       email: 'desktop-e2e@example.test',
       exp: Math.floor(Date.now() / 1000) + 3600,
       'https://api.openai.com/auth': {
-        chatgpt_account_id: 'desktop-e2e-account',
+        chatgpt_account_id: catalogTestCodexWorkspace,
+        chatgpt_user_id: catalogTestCodexUser,
         chatgpt_plan_type: 'pro',
       },
     })
@@ -394,7 +295,7 @@ function syntheticChatGptAuth() {
   return {
     auth_mode: 'chatgpt',
     tokens: {
-      account_id: 'desktop-e2e-account',
+      account_id: catalogTestCodexWorkspace,
       access_token: 'desktop-e2e-access-token',
       refresh_token: 'desktop-e2e-refresh-token',
       id_token: `header.${claims}.signature`,
@@ -403,10 +304,80 @@ function syntheticChatGptAuth() {
   }
 }
 
+const officialCatalogStorageKey = 'wework.plugins.openAiCatalog.v1'
+const cachedOfficialMarketplaceId = 'openai-curated-remote'
+const cachedOfficialPluginId = `cached-documents@${cachedOfficialMarketplaceId}`
+const cachedOfficialCard = `[data-testid="plugin-marketplace-row-${cachedOfficialPluginId}"]`
+
+function officialCatalogPath(userDataDirectory) {
+  return join(userDataDirectory, 'plugin-cache', 'openai-official-catalog.json')
+}
+
+async function seedOfficialCatalog({ accountScope, deviceId, userDataDirectory }) {
+  const authScope = createHash('sha256')
+    .update(JSON.stringify(['chatgpt', catalogTestCodexWorkspace, catalogTestCodexUser]))
+    .digest('hex')
+  const scope = createHash('sha256')
+    .update(JSON.stringify([deviceId, authScope, accountScope]))
+    .digest('hex')
+  const snapshot = {
+    version: 1,
+    scope,
+    fetchedAt: Date.now() - 31 * 60_000,
+    items: [
+      {
+        id: cachedOfficialPluginId,
+        name: 'cached-documents',
+        displayName: 'Cached Documents',
+        description: 'Official catalog restored after restart',
+        remotePluginId: '',
+        sourceType: 'marketplace',
+        sourceProvider: 'codex',
+        visibility: 'public',
+        featured: false,
+        ownerUserId: 0,
+        installed: false,
+        enabled: false,
+        manifest: { marketplaceId: cachedOfficialMarketplaceId },
+        components: {
+          skills: [],
+          commands: [],
+          apps: [],
+          agents: [],
+          mcps: [],
+          hooks: [],
+          lsps: [],
+          monitors: [],
+          bins: [],
+        },
+      },
+    ],
+  }
+  await mkdir(join(userDataDirectory, 'plugin-cache'), { recursive: true })
+  await writeFile(officialCatalogPath(userDataDirectory), `${JSON.stringify(snapshot)}\n`, 'utf8')
+}
+
+async function assertPrimaryComposerPlugin(control, pluginName) {
+  const diagnostics = JSON.parse(
+    await control.command('getComposerPluginInventoryDiagnostics', 'body')
+  )
+  assert.ok(
+    diagnostics.sharedInventory.installedPlugins.some(
+      plugin => plugin.pluginKey === pluginName && plugin.enabled
+    ),
+    `The primary composer lost local plugin membership: ${JSON.stringify(diagnostics)}`
+  )
+  assert.ok(
+    diagnostics.composerApps.some(app => app.id === `plugin:${pluginName}`),
+    `The primary composer lost its installed plugin: ${JSON.stringify(diagnostics)}`
+  )
+}
+
 async function verifyComposerPluginNetworkIsolation({
   blockingNetworkProxy,
   codexHome,
   control,
+  electronUserDataDirectory,
   marketplacePath,
   restartDesktopApp,
   workspacePath,
@@ -441,92 +412,105 @@ async function verifyComposerPluginNetworkIsolation({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
 
-  blockingNetworkProxy.block()
-  const blockedRequestCount = blockingNetworkProxy.requests.length
-  await writeFile(
-    join(codexHome, 'auth.json'),
-    `${JSON.stringify(syntheticChatGptAuth(), null, 2)}\n`,
-    'utf8'
+  const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+  const cloudConnection = JSON.parse(
+    await control.command('getLocalStorageItem', 'body', { value: 'wework.cloudConnection' })
   )
-  await control.command('storeLocalProxyUrl', 'body', { value: blockingNetworkProxy.url })
-
+  assert.ok(deviceId && cloudConnection?.apiBaseUrl && cloudConnection?.user?.id != null)
+  const authJson = `${JSON.stringify(syntheticChatGptAuth(), null, 2)}\n`
+  let checkpointCompleted = false
   try {
+    blockingNetworkProxy.block()
+    await writeFile(join(codexHome, 'auth.json'), authJson, 'utf8')
+    await control.command('storeLocalProxyUrl', 'body', { value: blockingNetworkProxy.url })
     // Restart to clear the renderer's in-memory plugin inventory. The installed
     // package remains in the isolated real Codex home, while every external
     // Codex request is held open by the proxy instead of returning an error.
-    await restartDesktopApp()
+    await restartDesktopApp(async () => {
+      await seedOfficialCatalog({
+        accountScope: JSON.stringify([cloudConnection.apiBaseUrl, cloudConnection.user.id]),
+        deviceId,
+        userDataDirectory: electronUserDataDirectory,
+      })
+      const refreshedAuth = syntheticChatGptAuth()
+      refreshedAuth.tokens.access_token = 'desktop-e2e-refreshed-access-token'
+      await writeFile(join(codexHome, 'auth.json'), JSON.stringify(refreshedAuth), 'utf8')
+    })
     await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
       stableMs: COMPOSER_READY_STABILITY_MS,
       timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     })
-    await openComposerPluginPicker(control)
-
+    assert.equal(
+      await control.command('getLocalStorageItem', 'body', { value: officialCatalogStorageKey }),
+      '',
+      'The official catalog must stay outside Chromium localStorage after restart'
+    )
+    const sharedStorage = JSON.parse(
+      await readFile(join(electronUserDataDirectory, 'renderer-local-storage.json'), 'utf8')
+    )
+    assert.ok(!Object.hasOwn(sharedStorage.entries, officialCatalogStorageKey))
+    const catalogPath = officialCatalogPath(electronUserDataDirectory)
+    const savedCatalog = await readFile(catalogPath, 'utf8')
     const pluginName = 'composer-network-isolation-plugin'
-    const blockedRequest = await waitForBlockedChatGptRequest(
-      blockingNetworkProxy,
-      blockedRequestCount
-    )
-    assert.match(
-      blockedRequest,
-      /chatgpt\.com/i,
-      'The held external request was not the ChatGPT app directory request'
-    )
+    // Runtime-owned composer catalogs no longer initiate remote app/list reads.
+    // Hold that real RPC explicitly before opening the local inventory.
+    await withHeldComposerAppCatalog(control, blockingNetworkProxy, async blockedRequest => {
+      await openComposerPluginPicker(control)
+      assert.match(
+        blockedRequest,
+        /chatgpt\.com/i,
+        'The held external request was not the ChatGPT app directory request'
+      )
 
-    const itemTestId = `composer-plugin-picker-item-plugin:${pluginName}`
-    try {
-      await waitForSnapshot(
+      const itemTestId = `composer-plugin-picker-item-plugin:${pluginName}`
+      try {
+        await waitForSnapshot(
+          control,
+          snapshot => snapshot.testIds.includes(itemTestId),
+          'A pending ChatGPT app/list request blocked the installed composer plugin inventory',
+          30_000,
+          '[data-testid="composer-plugin-picker"]'
+        )
+      } catch (error) {
+        const diagnostics = JSON.parse(
+          await control.command('getComposerPluginInventoryDiagnostics', 'body', {
+            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          })
+        )
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}; diagnostics=${JSON.stringify(diagnostics)}`
+        )
+      }
+      await assertPrimaryComposerPlugin(control, pluginName)
+      await captureVerificationScreenshot(
         control,
-        snapshot => snapshot.testIds.includes(itemTestId),
-        'A pending ChatGPT app/list request blocked the installed composer plugin inventory',
-        30_000,
+        'plugins-00-composer-network-isolation.png',
         '[data-testid="composer-plugin-picker"]'
       )
-    } catch (error) {
-      const diagnostics = JSON.parse(
-        await control.command('getComposerPluginInventoryDiagnostics', 'body', {
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
-      )
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)}; diagnostics=${JSON.stringify(diagnostics)}`
-      )
-    }
-    const inventoryDiagnostics = JSON.parse(
-      await control.command('getComposerPluginInventoryDiagnostics', 'body', {
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      })
-    )
-    assert.ok(
-      inventoryDiagnostics.composerApps.some(app => app.id === `plugin:${pluginName}`),
-      `The rendered plugin was missing from composer memory; diagnostics=${JSON.stringify(inventoryDiagnostics)}`
-    )
-    assert.ok(
-      inventoryDiagnostics.sharedInventory.installedPlugins.some(
-        plugin => plugin.pluginKey === pluginName && plugin.enabled
-      ),
-      'The composer rendered an installed plugin absent from the shared inventory'
-    )
-    await captureVerificationScreenshot(
-      control,
-      'plugins-00-composer-network-isolation.png',
-      '[data-testid="composer-plugin-picker"]'
-    )
+    })
+    blockingNetworkProxy.block()
 
-    // Exercise the real remote catalog under the same held network, without
+    // Exercise the real remote catalog under the held network, without
     // replacing the catalog API or local inventory with frontend mocks.
     await closeComposerPluginPicker(control)
     await control.command('click', '[data-testid="plugins-button"]')
     await control.command('waitFor', '[data-testid="plugins-workspace"]')
+    const catalogOpenedAt = performance.now()
     await control.command('click', '[data-testid="plugins-distribution-tab-official"]')
+    await control.command('waitFor', cachedOfficialCard)
+    console.log(
+      `[desktop-e2e-openai-catalog] cached card visible after ${Math.round(performance.now() - catalogOpenedAt)} ms`
+    )
     await control.command('waitFor', '[data-testid="plugins-openai-catalog-error"]', {
       // The remote request is deliberately held until its 30-second UI deadline.
-      timeoutMs: 40_000,
+      timeoutMs: PLUGIN_REMOTE_CATALOG_TIMEOUT_MS,
     })
     assert.match(
       await control.command('getText', '[data-testid="plugins-openai-catalog-error"]'),
       /timed out|超时/i,
       'Expected the held remote catalog to time out, not fail local protocol validation'
     )
+    await control.command('waitFor', cachedOfficialCard)
     await control.command('waitFor', '[data-testid="plugins-openai-catalog-retry"]:not(:disabled)')
     await control.command('click', '[data-testid="plugins-openai-catalog-retry"]')
     await control.command('waitFor', '[data-testid="plugins-refresh-button"]:disabled')
@@ -546,12 +530,12 @@ async function verifyComposerPluginNetworkIsolation({
       'waitFor',
       '[data-testid="plugins-openai-catalog-retry"]:not(:disabled)',
       {
-        timeoutMs: 40_000,
+        timeoutMs: PLUGIN_REMOTE_CATALOG_TIMEOUT_MS,
       }
     )
     await control.command('waitFor', '[data-testid="plugins-refresh-button"]:not(:disabled)')
     await control.command('waitFor', '[data-testid="plugins-openai-catalog-error"]', {
-      timeoutMs: 40_000,
+      timeoutMs: PLUGIN_REMOTE_CATALOG_TIMEOUT_MS,
     })
     const catalogError = await control.command(
       'getText',
@@ -559,30 +543,44 @@ async function verifyComposerPluginNetworkIsolation({
     )
     assert.ok(catalogError.length < 500, 'Catalog error exposed a raw response body')
     assert.doesNotMatch(catalogError, /<html|<svg|<style/i)
-    const settled = JSON.parse(
-      await control.command('getComposerPluginInventoryDiagnostics', 'body')
+    assert.equal(await readFile(catalogPath, 'utf8'), savedCatalog)
+    await assertPrimaryComposerPlugin(control, pluginName)
+    await control.command('navigate', 'body', { value: '/' })
+    await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
+    await openComposerPluginPicker(control)
+    await control.command(
+      'waitFor',
+      `[data-testid="composer-plugin-picker-item-plugin:${pluginName}"]`
     )
-    assert.ok(
-      settled.sharedInventory.installedPlugins.some(
-        plugin => plugin.pluginKey === pluginName && plugin.enabled
-      ),
-      'Remote retry timeout discarded local membership'
-    )
-    assert.ok(
-      settled.composerApps.some(app => app.id === 'plugin:' + pluginName),
-      'Remote retry timeout discarded the composer plugin'
-    )
+    await closeComposerPluginPicker(control)
+    checkpointCompleted = true
   } finally {
-    blockingNetworkProxy.release()
-    await control.command('setLocalProxyUrl', 'body', { value: '' })
-    await rm(join(codexHome, 'auth.json'), { force: true })
-    await control.command('deleteLocalPluginPackage', 'body', {
-      value: JSON.stringify({
-        pluginId: 'composer-network-isolation-plugin@wework-personal',
-        pluginName: 'composer-network-isolation-plugin',
-      }),
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
+    const cleanupErrors = []
+    for (const cleanup of [
+      () => blockingNetworkProxy.release(),
+      () => rm(join(codexHome, 'auth.json'), { force: true }),
+      () => rm(officialCatalogPath(electronUserDataDirectory), { force: true }),
+      () => control.command('setLocalProxyUrl', 'body', { value: '' }),
+      () =>
+        control.command('deleteLocalPluginPackage', 'body', {
+          value: JSON.stringify({
+            pluginId: 'composer-network-isolation-plugin@wework-personal',
+            pluginName: 'composer-network-isolation-plugin',
+          }),
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        }),
+    ]) {
+      try {
+        await cleanup()
+      } catch (error) {
+        cleanupErrors.push(error)
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      const error = new AggregateError(cleanupErrors, 'Composer network isolation cleanup failed')
+      if (checkpointCompleted) throw error
+      console.error(error)
+    }
   }
 }
 
@@ -786,7 +784,7 @@ async function installOfficialPluginFixture({
     'Installing the official plugin discarded the isolated E2E model provider'
   )
 
-  return { installSelector, pluginId, skillPath }
+  return { installSelector, pluginId, skillPath: await realpath(skillPath) }
 }
 
 async function openOfficialPluginChat(control, installSelector) {
@@ -1070,11 +1068,20 @@ async function verifyMarketplacePluginLifecycle({
   await captureVerificationScreenshot(control, 'marketplace-plugins-00-import.png')
   await control.command('click', '[data-testid="plugin-import-close"]')
 
-  blockingNetworkProxy.block()
-  const blockedRequestCount = blockingNetworkProxy.requests.length
-  const importStartedAt = Date.now()
   try {
+    const setupStartedAt = Date.now()
+    blockingNetworkProxy.release()
     await control.command('setLocalProxyUrl', 'body', { value: blockingNetworkProxy.url })
+    const proxyConfiguredAt = Date.now()
+    // Local-first mutations need no app-server. Stop its startup work before measuring egress.
+    const codexStopped = await stopCodexForOfflinePluginProbe(control)
+    const setupSocketsClosed = await waitForOfflinePluginSetupSockets(blockingNetworkProxy)
+    const executorLogPath = join(resultDir, 'executor.log')
+    const codexStartsBefore = await readCodexStartCount(executorLogPath)
+    blockingNetworkProxy.block()
+    const blockedRequestCount = blockingNetworkProxy.requests.length
+    const blockedConnectionCount = blockingNetworkProxy.connections.length
+    const importStartedAt = Date.now()
     const imported = JSON.parse(
       await control.command('importPluginPackage', 'body', {
         value: JSON.stringify({ preview, overwrite: false }),
@@ -1127,10 +1134,53 @@ async function verifyMarketplacePluginLifecycle({
       false,
       'The offline delete left the personal plugin source behind'
     )
+    const codexStayedStopped = await assertOfflinePluginCodexStayedStopped(control, codexStopped)
+    const codexStartsAfter = await readCodexStartCount(executorLogPath)
+    assert.equal(
+      codexStartsAfter,
+      codexStartsBefore,
+      'Local plugin import or deletion started a Codex app-server during the offline probe'
+    )
+    const startupProbeHost = new URL(STARTUP_NETWORK_PROBE_MARKETPLACE_URL).hostname
+    const startupProbeConnections = blockingNetworkProxy.connections.filter(
+      connection =>
+        (connection.acceptedAt >= setupStartedAt ||
+          (connection.firstDataAt ?? 0) >= setupStartedAt) &&
+        connection.host?.split(':')[0] === startupProbeHost
+    )
+    const networkEvidence = {
+      setupStartedAt,
+      proxyConfiguredAt,
+      codexStopped,
+      setupSocketsClosed,
+      codexStayedStopped,
+      codexStartsBefore,
+      codexStartsAfter,
+      blockedRequestCount,
+      blockedConnectionCount,
+      importStartedAt,
+      importElapsedMs,
+      deleteStartedAt,
+      deleteElapsedMs,
+      measuredAt: Date.now(),
+      baselineConnections: blockingNetworkProxy.connections.slice(
+        Math.max(0, blockedConnectionCount - 8),
+        blockedConnectionCount
+      ),
+      requests: blockingNetworkProxy.requestEvents.slice(blockedRequestCount),
+      connections: blockingNetworkProxy.connections.slice(blockedConnectionCount),
+      startupProbeConnections,
+    }
+    console.log(`[desktop-e2e-plugin-offline] ${JSON.stringify(networkEvidence)}`)
+    assert.equal(
+      startupProbeConnections.length,
+      0,
+      `The startup-only marketplace fixture leaked into plugin operations: ${JSON.stringify(startupProbeConnections)}`
+    )
     assert.equal(
       blockingNetworkProxy.requests.length,
       blockedRequestCount,
-      'Local plugin import or deletion unexpectedly requested external network access'
+      `Local plugin import or deletion unexpectedly requested external network access: ${JSON.stringify(networkEvidence)}`
     )
   } finally {
     blockingNetworkProxy.release()
@@ -1214,9 +1264,15 @@ async function verifyMarketplacePluginLifecycle({
   await control.command('waitFor', '[data-testid="plugin-detail-get-started"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  // Example cards install (when needed) and open a non-auto-send chat trial — no
-  // separate use-case guide dialog remains in the product.
+  // Unofficial examples require installation consent before opening the chat trial.
   await control.command('click', '[data-testid="plugin-prompt-0"]')
+  await control.command('waitFor', '[data-testid="plugin-install-unofficial-warning"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="install-plugin-dialog-confirm"]', {
+    stableMs: COMPOSER_READY_STABILITY_MS,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -1553,6 +1609,13 @@ async function verifyMarketplacePluginLifecycle({
   // Leave chat with a closed picker so the official-plugin install segment does
   // not inherit an open composer menu from this assertion.
   await closeComposerPluginPicker(control)
+
+  await verifyGitMarketplaceVersions({
+    codexHome,
+    control,
+    executorHome,
+    root: join(resultDir, 'git-marketplace-version-fixture'),
+  })
 }
 
 async function verifyCreatorAuthenticationToolkit(codexHome, workspacePath) {
@@ -1610,116 +1673,6 @@ async function verifyCreatorAuthenticationToolkit(codexHome, workspacePath) {
   }
 }
 
-async function verifySkillMentionRendering({ control, fixture }) {
-  const officialPluginTaskId = await createOfficialPluginTask({
-    control,
-    installSelector: fixture.installSelector,
-    skillPath: fixture.skillPath,
-  })
-  const qualifiedSkillName = `${OFFICIAL_PLUGIN_NAME}:${OFFICIAL_PLUGIN_SKILL_NAME}`
-  const qualifiedSkillTestId = qualifiedSkillName.replace(/[^a-zA-Z0-9_-]/g, '-')
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await waitForBlankConversation(control, ACTIVE_COMPOSER_SELECTOR)
-  control.setScenario('skill_mention_display')
-  for (const path of [
-    '~/.agents/skills/test-skill/SKILL.md',
-    'C:/Users/me/skills/instructions.md',
-    './skills/instructions.md',
-  ]) {
-    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
-      value: `[$test-skill](${path})`,
-    })
-    await control.command('waitFor', '[data-testid="local-skill-chip-test-skill"]', {
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
-      value: `[test-label](${path})`,
-    })
-    await control.command('waitFor', '[data-testid="composer-path-chip-test-label"]', {
-      text: 'test-label',
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-  }
-  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
-    value: `[$${qualifiedSkillName}](${fixture.skillPath}) [test-label](${fixture.skillPath}) ${QUALIFIED_SKILL_MENTION_PROMPT}`,
-  })
-  await control.command('waitFor', `[data-testid="local-skill-chip-${qualifiedSkillTestId}"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: QUALIFIED_SKILL_MENTION_COMPLETION_TEXT,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  const qualifiedSkillTaskSnapshot = await waitForWorkbenchDebugState(
-    control,
-    snapshot => Boolean(currentRuntimeTaskFromDebugSnapshot(snapshot)?.taskId),
-    'The qualified skill conversation did not expose its task ID'
-  )
-  const qualifiedSkillTaskId = currentRuntimeTaskFromDebugSnapshot(
-    qualifiedSkillTaskSnapshot
-  ).taskId
-  const officialPluginTaskRow = `[data-testid="runtime-local-task-row-${officialPluginTaskId}"]`
-  const qualifiedSkillTaskRow = `[data-testid="runtime-local-task-row-${qualifiedSkillTaskId}"]`
-  await control.command('waitFor', officialPluginTaskRow, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', qualifiedSkillTaskRow, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('clickWhenEnabled', officialPluginTaskRow, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: OFFICIAL_PLUGIN_SKILL_READY_TEXT,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await assertMentionRenderedAsToken(control, {
-    tokenSelector: '[data-testid="sent-plugin-token-OpenAI-Developers"]',
-    tokenText: OFFICIAL_PLUGIN_DISPLAY_NAME,
-    plainTextMention: `@${OFFICIAL_PLUGIN_NAME}`,
-    errorLabel: 'The reopened plugin reference degraded to its plain-text mention',
-  })
-  await control.command('clickWhenEnabled', qualifiedSkillTaskRow, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: QUALIFIED_SKILL_MENTION_COMPLETION_TEXT,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command(
-    'waitFor',
-    `[data-testid="sent-local-skill-token-${qualifiedSkillTestId}"][aria-disabled="false"]`,
-    {
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    }
-  )
-  await assertMentionRenderedAsToken(control, {
-    tokenSelector: `[data-testid="sent-local-skill-token-${qualifiedSkillTestId}"]`,
-    plainTextMention: `$${qualifiedSkillName}`,
-    errorLabel: 'The reloaded qualified skill reference degraded to its plain-text mention',
-  })
-  await control.command(
-    'waitFor',
-    '[data-testid="message-user"] [data-testid="assistant-markdown-link"]',
-    {
-      text: 'test-label',
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    }
-  )
-  await control.command(
-    'waitFor',
-    '[data-testid="message-user"] [data-testid="assistant-markdown-link"] svg[data-testid="assistant-markdown-link-icon"]',
-    {
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    }
-  )
-  await captureVerificationScreenshot(control, 'skill-mention-01-reloaded.png')
-}
-
 async function uninstallOfficialPlugin(control, fixture) {
   await control.command('click', '[data-testid="plugins-button"]')
   const pluginsSnapshot = JSON.parse(await control.command('snapshot', 'body'))
@@ -1748,7 +1701,6 @@ async function uninstallOfficialPlugin(control, fixture) {
 }
 
 export {
-  createCoreDshPluginFixture,
   verifyCloudWorkPage,
   initializeBlankCodexHome,
   waitForBundledMarketplaceRegistration,
@@ -1763,7 +1715,5 @@ export {
   waitForMarketplaceInstallStateAfterUninstall,
   verifyMarketplacePluginLifecycle,
   verifyCreatorAuthenticationToolkit,
-  verifySkillMentionRendering,
   uninstallOfficialPlugin,
-  verifyCoreDshPluginManagement,
 }

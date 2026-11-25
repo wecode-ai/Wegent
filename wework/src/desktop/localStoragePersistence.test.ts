@@ -1,4 +1,8 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { RendererStorageStore } from '../../electron/src/host/renderer-storage-store'
 
 const mocks = vi.hoisted(() => ({
   invokeDesktopHost: vi.fn(),
@@ -15,6 +19,42 @@ vi.mock('@/lib/runtime-environment', () => ({
 async function loadPersistence() {
   vi.resetModules()
   return import('./localStoragePersistence')
+}
+
+class BoundedStorage implements Storage {
+  private entries = new Map<string, string>()
+
+  constructor(private readonly quota: number) {}
+
+  get length(): number {
+    return this.entries.size
+  }
+
+  clear(): void {
+    this.entries.clear()
+  }
+
+  getItem(key: string): string | null {
+    return this.entries.get(key) ?? null
+  }
+
+  key(index: number): string | null {
+    return [...this.entries.keys()][index] ?? null
+  }
+
+  removeItem(key: string): void {
+    this.entries.delete(key)
+  }
+
+  setItem(key: string, value: string): void {
+    let size = key.length + value.length
+    for (const [existingKey, existingValue] of this.entries) {
+      if (existingKey !== key) size += existingKey.length + existingValue.length
+    }
+    if (size > this.quota)
+      throw new DOMException('Browser storage quota exceeded', 'QuotaExceededError')
+    this.entries.set(key, value)
+  }
 }
 
 describe('desktop localStorage persistence', () => {
@@ -117,5 +157,158 @@ describe('desktop localStorage persistence', () => {
         second: 'two',
       },
     })
+  })
+
+  it('skips unchanged cache writes while retaining retries for an unchanged failed write', async () => {
+    mocks.isElectronRuntime.mockReturnValue(true)
+    mocks.invokeDesktopHost.mockResolvedValue({})
+    const { initializeDesktopLocalStoragePersistence, flushDesktopLocalStoragePersistence } =
+      await loadPersistence()
+    await initializeDesktopLocalStoragePersistence()
+    localStorage.setItem('pending-interactions', '[]')
+    await flushDesktopLocalStoragePersistence()
+    mocks.invokeDesktopHost.mockClear()
+    localStorage.setItem('pending-interactions', '[]')
+    await flushDesktopLocalStoragePersistence()
+    expect(mocks.invokeDesktopHost).not.toHaveBeenCalled()
+
+    mocks.invokeDesktopHost.mockRejectedValueOnce(new Error('disk unavailable'))
+    localStorage.setItem('pending-interactions', '[1]')
+    await expect(flushDesktopLocalStoragePersistence()).rejects.toThrow('disk unavailable')
+    localStorage.setItem('pending-interactions', '[1]')
+    await flushDesktopLocalStoragePersistence()
+    expect(mocks.invokeDesktopHost).toHaveBeenCalledTimes(2)
+  })
+
+  it('persists a retained draft on flush after storage recovers without another edit', async () => {
+    mocks.isElectronRuntime.mockReturnValue(true)
+    const failure = new Error('storage path is a directory')
+    mocks.invokeDesktopHost
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue(undefined)
+    const { initializeDesktopLocalStoragePersistence, flushDesktopLocalStoragePersistence } =
+      await loadPersistence()
+    await initializeDesktopLocalStoragePersistence()
+
+    localStorage.setItem('interaction-draft', 'retained reply')
+    await expect(flushDesktopLocalStoragePersistence()).rejects.toBe(failure)
+    await expect(flushDesktopLocalStoragePersistence()).rejects.toBe(failure)
+    await expect(flushDesktopLocalStoragePersistence()).resolves.toBeUndefined()
+    expect(mocks.invokeDesktopHost).toHaveBeenLastCalledWith('rendererStorage.update', {
+      clear: false,
+      changes: { 'interaction-draft': 'retained reply' },
+    })
+  })
+})
+
+describe('committed localStorage commands', () => {
+  beforeEach(() => {
+    mocks.invokeDesktopHost.mockReset()
+    mocks.isElectronRuntime.mockReturnValue(true)
+  })
+
+  it('publishes a durable value only after acknowledgement and does not queue it twice', async () => {
+    let commit!: () => void
+    const acknowledged = new Promise<void>(resolve => {
+      commit = resolve
+    })
+    mocks.invokeDesktopHost.mockImplementation(async (method: string) => {
+      if (method === 'rendererStorage.initialize') return {}
+      await acknowledged
+      return { persisted: true }
+    })
+    const persistence = await loadPersistence()
+    await persistence.initializeDesktopLocalStoragePersistence()
+    const write = persistence.commitLocalStorageValue('archive', 'committed')
+    await vi.waitFor(() =>
+      expect(mocks.invokeDesktopHost).toHaveBeenCalledWith('rendererStorage.update', {
+        clear: false,
+        changes: { archive: 'committed' },
+      })
+    )
+    expect(localStorage.getItem('archive')).toBeNull()
+    commit()
+    await write
+    expect(localStorage.getItem('archive')).toBe('committed')
+    await persistence.flushDesktopLocalStoragePersistence()
+    expect(
+      mocks.invokeDesktopHost.mock.calls.filter(([method]) => method === 'rendererStorage.update')
+    ).toHaveLength(1)
+  })
+
+  it('drops the retired official catalog key while preserving the shared inventory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-renderer-storage-quota-'))
+    const store = new RendererStorageStore(root)
+    const browserStorage = new BoundedStorage(1000)
+    const browser = vi.spyOn(window, 'localStorage', 'get').mockReturnValue(browserStorage)
+    const persistence = await loadPersistence()
+    const retiredKey = 'wework.plugins.openAiCatalog.v1'
+    const inventoryKey = 'wework.plugins.inventory.v2'
+    const inventory = 'b'.repeat(600)
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') return store.initialize(params.entries)
+      await store.update(params)
+      return { persisted: true }
+    })
+    try {
+      await store.initialize({ [retiredKey]: 'a'.repeat(600), [inventoryKey]: inventory })
+      await persistence.initializeDesktopLocalStoragePersistence()
+      browserStorage.setItem('appearance', 'dark')
+      await persistence.flushDesktopLocalStoragePersistence()
+
+      expect(browserStorage.getItem(inventoryKey)).toBe(inventory)
+      expect(browserStorage.getItem(retiredKey)).toBeNull()
+      expect(await store.read()).toEqual({ [inventoryKey]: inventory, appearance: 'dark' })
+    } finally {
+      browser.mockRestore()
+      await store.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not publish or retry a failed command alongside a later successful command', async () => {
+    const durable: Record<string, string> = {}
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') return { ...durable }
+      if (params.changes.failed) throw new Error('Disk unavailable')
+      Object.assign(durable, params.changes)
+      return { persisted: true }
+    })
+    const persistence = await loadPersistence()
+    await persistence.initializeDesktopLocalStoragePersistence()
+    await expect(persistence.commitLocalStorageValue('failed', 'tentative')).rejects.toThrow(
+      'Disk unavailable'
+    )
+    expect(localStorage.getItem('failed')).toBeNull()
+    await persistence.commitLocalStorageValue('successful', 'committed')
+    expect(durable).toEqual({ successful: 'committed' })
+    expect(localStorage.getItem('failed')).toBeNull()
+    expect(await persistence.readCommittedLocalStorageValue('successful')).toBe('committed')
+  })
+
+  it('reads another window’s durable value even when this window has stale cached history', async () => {
+    mocks.invokeDesktopHost.mockResolvedValue({ archive: 'another-window' })
+    const persistence = await loadPersistence()
+    expect(await persistence.readCommittedLocalStorageValue('archive')).toBe('another-window')
+    expect(mocks.invokeDesktopHost).toHaveBeenCalledWith('rendererStorage.initialize', {
+      entries: {},
+    })
+  })
+
+  it('preserves the durable command result when browser-cache publication fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.invokeDesktopHost.mockResolvedValue({ persisted: true })
+    const persistence = await loadPersistence()
+    const set = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new Error('Browser cache unavailable')
+    })
+    await expect(
+      persistence.commitLocalStorageValue('archive', 'committed')
+    ).resolves.toBeUndefined()
+    expect(log).toHaveBeenCalledOnce()
+    set.mockRestore()
+    log.mockRestore()
   })
 })

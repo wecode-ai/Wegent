@@ -20,6 +20,7 @@ from app.schemas.project_chat import (
     ProjectChatMessageView,
 )
 from app.services.cloud_projects.access import require_cloud_project_role
+from app.services.device.identity import owned_device_aliases, same_owned_device
 from app.services.loop_item_executions.service import loop_item_execution_service
 from app.services.project_chat.push import push_project_chat_message
 from app.services.project_chat.runtime_binding import (
@@ -57,10 +58,19 @@ def _thread_agent(
     )
     if root is None:
         raise HTTPException(409, "The comment thread is unavailable")
+    agent_messages = _messages(db, request).filter(
+        ProjectChatMessage.sender_type == "agent",
+        ProjectChatMessage.metadata_json["collaboration_guidance"]
+        .as_boolean()
+        .is_not(True),
+    )
+    addressed_agent = agent_messages.filter_by(
+        message_id=trigger.reply_to_message_id
+    ).first()
+    if addressed_agent is not None:
+        return addressed_agent
     return (
-        _messages(db, request)
-        .filter(
-            ProjectChatMessage.sender_type == "agent",
+        agent_messages.filter(
             or_(
                 ProjectChatMessage.message_id == root_id,
                 ProjectChatMessage.thread_root_message_id == root_id,
@@ -72,9 +82,52 @@ def _thread_agent(
     )
 
 
+def _session_execution(
+    db: Session, request: ProjectChatCommentExecution, target: ProjectChatMessage
+) -> LoopItemExecution | None:
+    candidates = (
+        db.query(LoopItemExecution)
+        .filter(
+            LoopItemExecution.cloud_project_id == request.project_id,
+            LoopItemExecution.loop_item_id == request.task_id,
+            LoopItemExecution.runtime_task_id == target.runtime_task_id,
+        )
+        .order_by(LoopItemExecution.id.desc())
+        .all()
+    )
+    aliases = {
+        owner: owned_device_aliases(
+            db, user_id=owner, device_id=target.runtime_device_id
+        )
+        for owner in {row.executor_owner_user_id for row in candidates}
+    }
+    matches = [
+        row
+        for row in candidates
+        if row.runtime_device_id in aliases[row.executor_owner_user_id]
+    ]
+    if len({row.executor_owner_user_id for row in matches}) > 1:
+        raise HTTPException(409, "Project session has conflicting execution owners")
+    return matches[0] if matches else None
+
+
 def _execution(
     db: Session, request: ProjectChatCommentExecution, target: ProjectChatMessage
 ) -> LoopItemExecution | BoundCommentSession:
+    metadata = target.metadata_json or {}
+    if metadata.get("execution_dispatch") == "comment_only":
+        member_activity_id = metadata.get("collaboration_member_activity_id")
+        if member_activity_id:
+            activity = (
+                _messages(db, request)
+                .filter_by(message_id=member_activity_id)
+                .one_or_none()
+            )
+            if activity is None or activity.agent_id != target.agent_id:
+                raise HTTPException(409, "The collaboration session is unavailable")
+            return resolve_collaboration_member_session(db, request, activity)
+        if metadata.get("dispatch_id") and metadata.get("manager_runtime_task_id"):
+            return resolve_collaboration_manager_session(db, request, target)
     if (target.metadata_json or {}).get("dispatch_role") == "manager" and (
         (target.metadata_json or {}).get("dispatch_id") or not target.agent_id
     ):
@@ -86,16 +139,7 @@ def _execution(
         return resolve_collaboration_member_session(db, request, target)
     execution = db.get(LoopItemExecution, execution_id) if execution_id else None
     if execution is None and not execution_id:
-        execution = (
-            db.query(LoopItemExecution)
-            .filter(
-                LoopItemExecution.cloud_project_id == request.project_id,
-                LoopItemExecution.loop_item_id == request.task_id,
-                LoopItemExecution.runtime_device_id == target.runtime_device_id,
-                LoopItemExecution.runtime_task_id == target.runtime_task_id,
-            )
-            .first()
-        )
+        execution = _session_execution(db, request, target)
         if execution is None:
             return resolve_bound_comment_session(db, request, target)
     if (
@@ -105,11 +149,22 @@ def _execution(
         or (target.agent_id and execution.agent_id != target.agent_id)
     ):
         raise HTTPException(409, "The comment has no valid execution binding")
+    if (
+        execution.status in {"queued", "pending_approval", "waiting_runtime"}
+        and not execution.runtime_device_id
+        and target.runtime_task_id == execution.runtime_task_id
+    ):
+        return execution
     if not execution.team_id and (
         not target.runtime_task_id
         or not target.runtime_device_id
         or target.runtime_task_id != execution.runtime_task_id
-        or target.runtime_device_id != execution.runtime_device_id
+        or not same_owned_device(
+            db,
+            user_id=execution.executor_owner_user_id,
+            left_device_id=execution.runtime_device_id,
+            right_device_id=target.runtime_device_id,
+        )
     ):
         raise HTTPException(409, "The comment session no longer matches its execution")
     return execution
@@ -141,6 +196,11 @@ def _response(
         runtime_device_id=execution.runtime_device_id or "",
         runtime_task_id=execution.runtime_task_id or "",
         metadata_json={
+            **(
+                {"human_request_id": request.human_request_id}
+                if request.human_request_id
+                else {}
+            ),
             "execution_id": execution.id,
             "executor_type": execution.executor_type,
             "run_status": "queued",
@@ -179,6 +239,7 @@ def _new_execution(
     request: ProjectChatCommentExecution,
     trigger: ProjectChatMessage,
     attachments: list[dict[str, Any]],
+    project: LoopItem,
 ) -> ProjectChatMessage | None:
     item = db.get(LoopItem, request.task_id)
     if item is None or item.cloud_project_id != request.project_id:
@@ -198,6 +259,7 @@ def _new_execution(
         }
         db.commit()
         return None
+    project_chat_service._require_task_execution(db, user_id, project, request.task_id)
     agent = project_chat_service._agent_row(
         db, project_id=request.project_id, agent_id=agent_id, active_only=True
     )
@@ -207,12 +269,8 @@ def _new_execution(
         access = require_cloud_project_role(
             db, request.project_id, user_id, BaseRole.Developer
         )
-        if not project_chat_service._agent_visible_to_user(agent, user_id, access.role):
-            raise HTTPException(
-                403, "The mentioned agent is not available to this member"
-            )
     config = bot_config(agent)
-    execution = loop_item_execution_service.create_for_assignment(
+    execution = loop_item_execution_service.enqueue_for_assignment(
         db,
         loop_item_id=request.task_id,
         cloud_project_id=request.project_id,
@@ -294,10 +352,11 @@ async def _continue_runtime(
     response.runtime_activity_key = project_chat_service._runtime_activity_key(
         execution.runtime_device_id, execution.runtime_task_id, trigger.message_id
     )
-    db.commit()
+    project_chat_service._commit(db)
     push_project_chat_message(
         project_chat_service.to_view(response, db=db).model_dump(by_alias=True)
     )
+    rejected = False
     try:
         payload = {
             "taskId": execution.runtime_task_id,
@@ -322,10 +381,29 @@ async def _continue_runtime(
             or result.get("accepted") is False
             or result.get("error")
         ):
+            rejected = True
             raise HTTPException(
                 502, str(result.get("error") or "Runtime rejected the reply")
             )
+        if request.human_request_id and not (
+            result.get("success") is True or result.get("accepted") is True
+        ):
+            from app.services.device.runtime_rpc_service import RuntimeRpcError
+
+            raise RuntimeRpcError(
+                "Runtime reply acceptance is missing",
+                code="runtime_rpc_invalid_response",
+            )
         queued = result.get("status") == "queued"
+        if request.human_request_id and not queued:
+            from app.services.project_chat.human_requests import settle_reply
+
+            settle_reply(
+                db,
+                issue_id=request.task_id,
+                request_id=request.human_request_id,
+                message_id=trigger.message_id,
+            )
         response.status = "pending" if queued else "streaming"
         response.metadata_json = {
             **response.metadata_json,
@@ -336,12 +414,50 @@ async def _continue_runtime(
                 else {}
             ),
         }
-        db.commit()
+        project_chat_service._commit(db)
         push_project_chat_message(
             project_chat_service.to_view(response, db=db).model_dump(by_alias=True)
         )
     except Exception as exc:
         error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        if request.human_request_id:
+            from app.services.device.runtime_rpc_service import RuntimeRpcError
+            from app.services.project_chat.human_requests import record_delivery_failure
+
+            rejected = rejected or (
+                isinstance(exc, RuntimeRpcError)
+                and exc.code
+                in {
+                    "device_not_found",
+                    "device_offline",
+                    "runtime_route_missing",
+                    "remote_control_disabled",
+                    "runtime_proxy_config_failed",
+                    "bad_request",
+                }
+            )
+            record_delivery_failure(
+                db,
+                issue_id=request.task_id,
+                request_id=request.human_request_id,
+                message_id=trigger.message_id,
+                rejected=rejected,
+            )
+            if not rejected:
+                # Keep the original observer alive for late native acknowledgments.
+                response.metadata_json = {
+                    **response.metadata_json,
+                    "delivery_error": "uncertain",
+                }
+                project_chat_service._commit(db)
+                push_project_chat_message(
+                    project_chat_service.to_view(response, db=db).model_dump(
+                        by_alias=True
+                    )
+                )
+                raise HTTPException(
+                    502, "Runtime reply delivery is not confirmed"
+                ) from exc
         failed = project_chat_service.fail_agent_response(
             db,
             user_id=int(trigger.sender_id),
@@ -366,89 +482,24 @@ def _queue_reply(
     target: ProjectChatMessage,
     original: LoopItemExecution | BoundCommentSession,
     attachments: list[dict[str, Any]],
+    *,
+    assigner_user_id: int,
 ) -> ProjectChatMessage:
-    """Keep offline replies in the same durable queue as first executions."""
-    from app.schemas.runtime_work import RuntimeTaskMaterializeRequest
-    from app.services.device.identity import resolve_owned_device_alias
-    from app.services.project_chat.service import compiled_bot_config
-    from app.services.runner_routing import active_device, issue_binding, routing_error
-
-    bound_id = issue_binding(db, request.task_id)
-    bound = active_device(db, bound_id) if bound_id else None
-    if bound is None:
-        raise routing_error(
-            "ISSUE_RUNNER_CONFIGURATION_REQUIRED",
-            "The original session's environment must be restored before replying",
-        )
-    original_device = resolve_owned_device_alias(
-        db, user_id=bound.user_id, device_id=original.runtime_device_id
-    )
-    if original_device is None or original_device.id != bound.id:
-        raise routing_error(
-            "ISSUE_RUNNER_CONFLICT",
-            "The comment session belongs to a different environment than this Issue",
-        )
-
+    """Persist continuation intent; the queue consumer prepares the session."""
     agent = project_chat_service._agent_row(
         db, project_id=request.project_id, agent_id=original.agent_id, active_only=True
     )
-    config = compiled_bot_config(db, agent, execution_user_id=user_id)
-    selection = (
-        request.runner_selection.model_dump(exclude_none=True)
-        if request.runner_selection
-        else {}
-    )
-    if (config.get("execution_policy") or {}).get(
-        "mode"
-    ) == "user_select" and "execution_policy" not in selection:
-        selection["execution_policy"] = {
-            "mode": "fixed",
-            "environment_id": bound_id,
-        }
-    if (config.get("model_policy") or {}).get(
-        "mode"
-    ) == "user_select" and "model" not in selection:
-        selection["model"] = (
-            getattr(original, "runtime_selection", {})
-            .get("runner_routing", {})
-            .get("model")
-        )
-    if not original.runtime_request:
-        raise HTTPException(409, "The original execution configuration is unavailable")
     group_reply = (
         original.runtime_origin_context.get("dispatch_kind") == "collaboration_group"
     )
-    if group_reply:
-        from app.services.collaboration_group_execution import (
-            collaboration_group_snapshot_for_dispatch,
-        )
-
-        dispatch = db.get(
-            LoopItemExecution,
-            original.runtime_origin_context.get("collaboration_dispatch_execution_id"),
-        )
-        if (
-            dispatch is None
-            or dispatch.executor_type != "collaboration_group_dispatch"
-            or dispatch.cloud_project_id != request.project_id
-            or dispatch.loop_item_id != request.task_id
-            or dispatch.runtime_origin_context.get("dispatch_id")
-            != original.runtime_origin_context.get("dispatch_id")
-        ):
-            raise HTTPException(409, "The collaboration dispatch is unavailable")
-        collaboration_group_snapshot_for_dispatch(
-            item=db.get(LoopItem, request.task_id), execution=dispatch
-        )
     context = {
-        **(
-            {
-                **original.runtime_origin_context,
-                "runtime_subject_user_id": original.executor_owner_user_id,
-            }
-            if group_reply
+        **(original.runtime_origin_context if group_reply else {}),
+        "runtime_subject_user_id": original.executor_owner_user_id,
+        "runner_selection": (
+            request.runner_selection.model_dump(exclude_none=True)
+            if request.runner_selection
             else {}
         ),
-        "runner_selection": selection,
         "comment_continue_task_id": original.runtime_task_id,
         "comment_trigger_message_id": trigger.message_id,
         "comment_prompt": trigger.content,
@@ -457,71 +508,32 @@ def _queue_reply(
         "comment_attachment_ids": request.attachment_ids,
         "comment_user_id": user_id,
     }
-    from app.services.loop_item_executions.profile import wework_execution_environment
-
-    environment = getattr(
-        original, "execution_environment", None
-    ) or wework_execution_environment(
-        db,
-        user_id=original.executor_owner_user_id,
-        execution_device_id=original.runtime_device_id,
-    )
-    execution = loop_item_execution_service.create_for_assignment(
+    context.pop("human_request_id", None)
+    if request.human_request_id:
+        context["human_request_id"] = request.human_request_id
+    execution = loop_item_execution_service.enqueue_for_assignment(
         db,
         loop_item_id=request.task_id,
         cloud_project_id=request.project_id,
         agent=agent,
-        assigner_user_id=user_id,
-        environment=environment,
-        execution_device_id=original.runtime_device_id,
+        assigner_user_id=assigner_user_id,
+        environment=getattr(original, "execution_environment", None)
+        or bot_config(agent)["execution_environment"],
+        execution_device_id=original.runtime_device_id or None,
         priority=None,
         automation_context=context,
-    )
-    execution.runtime_device_id = original.runtime_device_id
-    runtime_selection = execution.runtime_selection
-    if context.get("dispatch_role") == "manager":
-        from app.services.runner_routing import resolve_group_routing
-
-        requirements = resolve_group_routing(
-            db,
-            group=context["collaboration_group"],
-            project_id=request.project_id,
-            issue_id=request.task_id,
-            user_id=user_id,
-            selection=selection,
-        )
-        runtime_selection = {
-            **runtime_selection,
-            "group_runner_requirements": requirements,
-        }
-    intent = RuntimeTaskMaterializeRequest.model_validate(
-        original.runtime_request
-    ).model_copy(
-        update={
-            "message": trigger.content,
-            "new_session": False,
-            "device_id": original.runtime_device_id,
-            "local_task_id": original.runtime_task_id,
-            "attachment_ids": [],
-            "attachments": attachments,
-            "origin": {
-                **(original.runtime_request.get("origin") or {}),
-                **context,
-                "type": "board_comment",
-                "executionId": execution.id,
-            },
-        }
-    )
-    execution.execution_payload = (
-        loop_item_execution_service._serialize_execution_intent(
-            runtime_selection=runtime_selection,
-            origin_context=execution.runtime_origin_context,
-            runtime_request=intent.model_dump(by_alias=True, exclude_none=True),
-        )
+        continuation={
+            "execution_id": original.id,
+            "owner_user_id": original.executor_owner_user_id,
+            "runtime_device_id": original.runtime_device_id,
+            "runtime_task_id": original.runtime_task_id,
+            "runtime_request": original.runtime_request,
+            "runtime_selection": original.runtime_selection,
+        },
     )
     response = _response(db, request, trigger, agent.id, target.sender_name, execution)
     response.metadata_json = {**response.metadata_json, "run_status": execution.status}
-    db.commit()
+    project_chat_service._commit(db)
     return response
 
 
@@ -529,7 +541,7 @@ def _queue_reply(
 async def execute_comment(
     db: Session, *, user_id: int, request: ProjectChatCommentExecution
 ) -> list[ProjectChatMessageView]:
-    project_chat_service._require_scope(
+    project = project_chat_service._require_scope(
         db,
         user_id=user_id,
         project_id=request.project_id,
@@ -551,6 +563,24 @@ async def execute_comment(
     if (trigger.metadata_json or {}).get("execution_dispatch") == "comment_only":
         return []
     target = _thread_agent(db, request, trigger)
+    human_request = None
+    if request.human_request_id:
+        from app.services.project_chat.human_requests import claim_reply
+
+        human_request = claim_reply(
+            db,
+            project_id=request.project_id,
+            issue_id=request.task_id,
+            request_id=request.human_request_id,
+            user_id=user_id,
+            trigger=trigger,
+        )
+    if human_request and (
+        target is None
+        or target.runtime_task_id != human_request["runtime_task_id"]
+        or target.runtime_device_id != human_request["runtime_device_id"]
+    ):
+        raise HTTPException(409, "Question execution binding changed")
     existing = (
         _messages(db, request)
         .filter(
@@ -562,37 +592,101 @@ async def execute_comment(
     )
     if existing is not None:
         if existing.status == "failed":
-            raise HTTPException(409, existing.content or "The comment execution failed")
+            execution_id = (existing.metadata_json or {}).get("execution_id")
+            failed_run = (
+                db.get(LoopItemExecution, execution_id) if execution_id else None
+            )
+            if failed_run is None or failed_run.status != "failed":
+                raise HTTPException(
+                    409, existing.content or "The comment execution failed"
+                )
         return [project_chat_service.to_view(existing, db=db)]
     attachments = _attachments(db, user_id, request.attachment_ids)
     if target is None:
-        response = _new_execution(db, user_id, request, trigger, attachments)
+        response = _new_execution(db, user_id, request, trigger, attachments, project)
         return [project_chat_service.to_view(response, db=db)] if response else []
     execution = _execution(db, request, target)
-    if execution.agent_id:
-        project_chat_service._agent_row(
-            db,
-            project_id=request.project_id,
-            agent_id=execution.agent_id,
-            active_only=True,
-        )
-    from app.services.project_chat.service import compiled_bot_config
+    authority_user_id = user_id
+    if human_request:
+        # An exact answer continues the original grant, never grants the
+        # recipient use of the source's private Agent or Runtime.
+        authority_user_id = execution.assigner_user_id
+        if not authority_user_id:
+            raise HTTPException(409, "The original execution authority is unavailable")
+    from app.services.collaboration_revocation import execution_authorized
 
     current_agent = (
         db.get(ProjectChatAgent, execution.agent_id) if execution.agent_id else None
     )
-    routed = current_agent is not None and compiled_bot_config(
-        db, current_agent, execution_user_id=user_id
-    ).get("execution_policy")
-    if (
+    routed = current_agent is not None and bot_config(current_agent).get(
+        "execution_policy"
+    )
+    queued_reply = bool(
         routed
         or execution.runtime_origin_context.get("dispatch_kind")
         == "collaboration_group"
         or isinstance(execution, LoopItemExecution)
         and execution.uses_runner_routing
+    )
+    authority = LoopItemExecution(
+        cloud_project_id=request.project_id,
+        loop_item_id=request.task_id,
+        assigner_user_id=authority_user_id,
+        executor_owner_user_id=execution.executor_owner_user_id,
+        agent_id=execution.agent_id,
+        team_id=None,
+        execution_environment="local",
+        execution_device_id="" if queued_reply else execution.runtime_device_id,
+        runtime_device_id="" if queued_reply else execution.runtime_device_id,
+        execution_payload=loop_item_execution_service._serialize_execution_intent(
+            runtime_selection={"assignment_request": {}} if queued_reply else {},
+            origin_context=execution.runtime_origin_context,
+        ),
+    )
+    if not execution_authorized(db, authority):
+        raise HTTPException(403, "Comment execution authorization is revoked")
+    if (
+        not human_request
+        and execution.runtime_origin_context.get("dispatch_kind")
+        == "collaboration_group"
     ):
+        from app.services.project_chat.comment_guidance import (
+            guide_collaboration_comment,
+        )
+
+        guided = await guide_collaboration_comment(
+            db,
+            trigger=trigger,
+            runtime_task_id=execution.runtime_task_id,
+            runtime_device_id=execution.runtime_device_id,
+            owner_user_id=execution.executor_owner_user_id,
+            attachments=attachments,
+        )
+        if guided is not None:
+            response = _response(
+                db, request, trigger, execution.agent_id, target.sender_name, execution
+            )
+            response.status = "streaming"
+            response.metadata_json = {
+                **response.metadata_json,
+                "run_status": "running",
+                "runtime_turn_id": guided.get("turnId"),
+                "collaboration_guidance": True,
+            }
+            project_chat_service._commit(db)
+            view = project_chat_service.to_view(response, db=db)
+            push_project_chat_message(view.model_dump(by_alias=True))
+            return [view]
+    if queued_reply:
         response = _queue_reply(
-            db, user_id, request, trigger, target, execution, attachments
+            db,
+            user_id,
+            request,
+            trigger,
+            target,
+            execution,
+            attachments,
+            assigner_user_id=authority_user_id,
         )
     else:
         response = await _continue_runtime(

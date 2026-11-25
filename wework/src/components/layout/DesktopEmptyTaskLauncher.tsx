@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { ConversationFindBar } from '@/components/chat/ConversationFindBar'
+import { useConversationFind } from '@/components/chat/useConversationFind'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
 import { focusComposerAtEnd, WORKBENCH_NEW_CHAT_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
+import { focusEditorTarget, useDOMEvent } from '@wegent/collaboration/dom-events'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { useCallback, useMemo, useRef, type ReactNode } from 'react'
+
+const EMPTY_CONVERSATION = { messages: [] }
 
 interface DesktopEmptyTaskLauncherProps {
   projectName?: string | null
@@ -13,6 +19,9 @@ interface DesktopEmptyTaskLauncherProps {
   /** Defaults to the workbench empty-state composer input. */
   composerInputTestId?: string
   compact?: boolean
+  searchActive?: boolean
+  /** Home contributions render translucent surfaces when the workbench background is visible. */
+  showWorkbenchBackground?: boolean
 }
 
 export function DesktopEmptyTaskLauncher({
@@ -23,20 +32,30 @@ export function DesktopEmptyTaskLauncher({
   connectorAuthCard,
   composerInputTestId = 'chat-message-input',
   compact = false,
+  searchActive = false,
+  showWorkbenchBackground = false,
 }: DesktopEmptyTaskLauncherProps) {
   const { t } = useTranslation('common')
+  const find = useConversationFind(EMPTY_CONVERSATION, searchActive)
   const launcherRef = useRef<HTMLElement>(null)
   const composerInputSelector = `[data-testid="${composerInputTestId}"]`
 
-  useEffect(() => {
-    const focusComposer = () => {
-      focusComposerAtEnd(launcherRef.current?.querySelector<HTMLElement>(composerInputSelector))
-    }
-
-    focusComposer()
-    window.addEventListener(WORKBENCH_NEW_CHAT_FOCUS_EVENT, focusComposer)
-    return () => window.removeEventListener(WORKBENCH_NEW_CHAT_FOCUS_EVENT, focusComposer)
+  const focusComposer = useCallback(() => {
+    focusComposerAtEnd(launcherRef.current?.querySelector<HTMLElement>(composerInputSelector))
   }, [composerInputSelector])
+  const attachLauncher = useCallback(
+    (node: HTMLElement | null) => {
+      launcherRef.current = node
+      const element = node?.querySelector<HTMLElement>(composerInputSelector)
+      if (!element) return
+      focusEditorTarget(
+        { element, focus: () => focusComposerAtEnd(element) },
+        { guardModalFocus: true, onlyFromBodyOrTarget: true }
+      )
+    },
+    [composerInputSelector]
+  )
+  useDOMEvent('window', WORKBENCH_NEW_CHAT_FOCUS_EVENT, focusComposer)
 
   const selectSuggestion = (prompt: string) => {
     onSelectSuggestion(prompt)
@@ -51,15 +70,16 @@ export function DesktopEmptyTaskLauncher({
         {projectName ? (
           <>
             {t('workbench.project_empty_title_prefix', '我们应该在')}{' '}
-            <button
+            <ControlButton
+              variant="unstyled"
               type="button"
               data-testid="empty-project-title-button"
               onClick={event => onOpenProjectSelector(event.currentTarget)}
               title={t('workbench.change_project', '更改项目')}
-              className="max-w-[18rem] truncate align-bottom underline decoration-text-muted decoration-dotted underline-offset-4 transition-colors hover:text-text-secondary focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+              className="max-w-[18rem] truncate align-bottom underline decoration-text-muted decoration-dotted underline-offset-4 transition-colors hover:text-text-secondary focus-visible:rounded focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
             >
               {projectName}
-            </button>{' '}
+            </ControlButton>{' '}
             {t('workbench.project_empty_title_suffix', '中做些什么？')}
           </>
         ) : (
@@ -72,7 +92,7 @@ export function DesktopEmptyTaskLauncher({
 
   return (
     <section
-      ref={launcherRef}
+      ref={attachLauncher}
       data-testid="desktop-empty-composer-frame"
       className={
         compact
@@ -80,12 +100,13 @@ export function DesktopEmptyTaskLauncher({
           : 'flex min-h-0 min-w-0 flex-1 flex-col px-6 pb-2 pt-8'
       }
     >
+      <ConversationFindBar find={find} />
       {!compact && (
         <div className="flex min-h-0 flex-1 items-center justify-center pb-8">
           <DshContributionSlotSurface
             attachedClassName="w-full"
             slot={WEWORK_DSH_SLOTS.home}
-            props={{ heading, onSelectSuggestion: selectSuggestion }}
+            props={{ heading, onSelectSuggestion: selectSuggestion, showWorkbenchBackground }}
           />
         </div>
       )}

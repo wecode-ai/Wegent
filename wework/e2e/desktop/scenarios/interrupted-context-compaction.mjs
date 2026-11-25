@@ -1,4 +1,6 @@
+import { readRequestBody } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
+import { handleEmptyReplyPrediction } from '../modules/response-protocol.mjs'
 
 const COMPOSER =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"] [data-testid="chat-message-input"][contenteditable="true"]'
@@ -13,18 +15,19 @@ export async function verifyRecoveredCompaction(control, timeoutMs) {
     text: COMPLETE,
     value: 'data-message-id',
   })
-  assert.ok(messageId, 'Recovered assistant message must have a stable ID')
-  const message = `[data-message-id=${JSON.stringify(messageId)}]`
+  const turnId = messageId?.match(/^runtime-view:([^:]+):/)?.[1]
+  assert.ok(turnId, 'Recovered assistant message must expose its native turn identity')
+  // Canonical hydration can replace the optimistic reply segment after the turn is idle.
+  const message = `[data-testid="message-assistant"][data-message-id^=${JSON.stringify(`runtime-view:${turnId}:`)}]`
   await control.command(
-    'click',
-    `${message} [data-testid="final-processing-toggle"][aria-expanded="false"]`
+    'clickWhenEnabled',
+    `${message} [data-testid="final-processing-toggle"][aria-expanded="false"]`,
+    { timeoutMs }
   )
   await control.command(
     'waitFor',
     `${message} [data-testid="final-processing-toggle"][aria-expanded="true"]`,
-    {
-      timeoutMs,
-    }
+    { timeoutMs }
   )
   await control.command('waitFor', `${message} ${INDICATOR}`, {
     text: '上下文已自动压缩',
@@ -98,9 +101,8 @@ export function createInterruptedCompactionScenario({ uiTimeoutMs, modelResponse
         !['/v1/responses', '/responses'].includes(url.pathname)
       )
         return false
-      const chunks = []
-      for await (const chunk of request) chunks.push(chunk)
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      const body = await readRequestBody(request)
+      if (handleEmptyReplyPrediction(body, response)) return true
       const kind = JSON.parse(body.client_metadata?.['x-codex-turn-metadata'] ?? '{}').request_kind
       const id = `interrupted-compaction-${Date.now()}`
       response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })

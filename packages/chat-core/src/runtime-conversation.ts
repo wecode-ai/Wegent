@@ -66,12 +66,14 @@ export type WorkbenchMessage = Omit<
 > & {
   blocks?: ProcessingBlock[];
   runtimeDisplayItems?: RuntimeAssistantDisplayItem[];
+  runtimeItemId?: string;
   runtimeMessageIndex?: number | null;
   turnId?: string | null;
   runtimeStatus?: RuntimeWorkbenchMessageStatus | null;
   completedAt?: string | number | null;
   stoppedNotice?: boolean | null;
   runtimeGoalRequest?: boolean | null;
+  runtimeClientUserMessageId?: string | null;
   runtimeGuidance?: boolean | null;
   runtimeGuidanceSplitBefore?: boolean | null;
   runtimeGuidanceContinuation?: boolean | null;
@@ -93,6 +95,7 @@ export type RuntimeAssistantDisplayItem =
 
 export interface RuntimeConversationTurn {
   id: string | null;
+  position?: number;
   clientUserMessageId?: string;
   runtimeMessageIndex?: number;
   itemMerge?: "prepend";
@@ -103,6 +106,7 @@ export interface RuntimeConversationTurn {
   completedAt?: string | number | null;
   error?: string;
   errorType?: string;
+  errorInfo?: import("./api-types").ChatErrorInfo;
   stoppedNotice?: boolean | null;
   contentTruncated?: boolean;
   streamingThinkingContent?: string;
@@ -111,7 +115,7 @@ export interface RuntimeConversationTurn {
   memoryCitations?: CodexMemoryCitation[];
 }
 
-export type RuntimeConversationItem =
+export type RuntimeConversationItem = { position?: number } & (
   | {
       id: string;
       type: "user_message";
@@ -128,7 +132,8 @@ export type RuntimeConversationItem =
       id: string;
       type: "block";
       block: ProcessingBlock;
-    };
+    }
+);
 
 export type RuntimePaneMessageAction =
   import("./workbench-message-reducer").WorkbenchMessageAction<

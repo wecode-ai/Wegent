@@ -17,16 +17,25 @@ use std::{
 };
 
 use crate::{
-    config::device::worktree_persistent_storage_verified,
+    config::device::worktree_persistent_storage_verified, logging::log_executor_event,
     path_compat::strip_windows_verbatim_prefix,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{response::RuntimeTaskLink, store::runtime_work_dir};
+use super::{
+    response::RuntimeTaskLink,
+    store::{atomic_write_file, runtime_work_dir},
+};
 
 mod diagnostics;
 use diagnostics::measure_stage;
+
+#[cfg(test)]
+#[path = "worktrees/git_lifetime_tests.rs"]
+mod git_lifetime_tests;
+#[cfg(test)]
+mod persistence_tests;
 
 const STATE_VERSION: u64 = 5;
 const DEFAULT_KEEP_COUNT: usize = 15;
@@ -331,6 +340,40 @@ impl WorktreeManager {
         )
     }
 
+    pub fn list_branches(&self, source_path: &Path) -> Result<Vec<String>, String> {
+        let output = git_output(
+            source_path,
+            &crate::local::command::GIT_BRANCH_LIST_ARGV[1..],
+            None,
+        )?;
+        Ok(output
+            .lines()
+            .map(str::trim)
+            .filter(|branch| !branch.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    pub fn current_branch(&self, source_path: &Path) -> Result<Option<String>, String> {
+        let output = git_workspace_command(
+            source_path,
+            &crate::local::command::GIT_CURRENT_BRANCH_ARGV[1..],
+            None,
+        )
+        .output()
+        .map_err(|error| error.to_string())?;
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        command_result(output).map(|branch| {
+            if branch.is_empty() {
+                None
+            } else {
+                Some(branch)
+            }
+        })
+    }
+
     pub fn plan(
         &self,
         source_path: &Path,
@@ -601,6 +644,30 @@ impl WorktreeManager {
         )
     }
 
+    pub fn worktree_for_cleanup(&self, path: &Path) -> Result<Option<ManagedWorktree>, String> {
+        let _guard = self
+            .mutation_lock
+            .lock()
+            .map_err(|_| "Worktree mutation lock is unavailable".to_owned())?;
+        let state = self.load();
+        let key = normalized_path_key(path);
+        if let Some(record) = state.records.get(&key) {
+            return Ok(Some(record.clone()));
+        }
+        #[cfg(windows)]
+        if let Some(record) = state
+            .records
+            .values()
+            .find(|record| same_path(&key, &record.path))
+        {
+            return Ok(Some(record.clone()));
+        }
+        if ensure_managed_path(path, &state.known_roots).is_err() {
+            return Ok(None);
+        }
+        Ok(discovered_worktree_record(path, &self.device_id))
+    }
+
     pub fn list(
         &self,
         tasks: &[RuntimeTaskLink],
@@ -663,15 +730,43 @@ impl WorktreeManager {
             .unwrap_or(Path::new("."))
             .to_path_buf();
         self.delete_with_operation(path, preserve_snapshot, |record| {
+            // Snapshot-preserving deletion must never bypass snapshot capture.
+            // A recreated directory without Git metadata is indistinguishable
+            // from unsaved user content and must be kept when it cannot be
+            // snapshotted.
+            let orphaned_path = !preserve_snapshot && is_orphaned_worktree_residue(path);
             if path.exists() && preserve_snapshot {
-                let snapshot = snapshot_worktree(path, &snapshot_dir)?;
+                let snapshot = measure_stage(&record.worktree_id, "delete_snapshot", || {
+                    snapshot_worktree(path, &snapshot_dir)
+                })?;
                 record.snapshot_ref = Some(snapshot.reference);
                 record.snapshot_commit = Some(snapshot.commit);
                 record.snapshot_at = Some(now_ms());
                 record.git_common_dir = Some(snapshot.git_common_dir);
             }
             if path.exists() {
-                remove_git_worktree(path)?;
+                if orphaned_path {
+                    log_executor_event(
+                        "runtime worktree removing orphaned residue",
+                        &[
+                            ("worktree_id", record.worktree_id.clone()),
+                            ("path", path.display().to_string()),
+                            ("state", record.state.clone()),
+                            (
+                                "last_error",
+                                record
+                                    .last_error
+                                    .clone()
+                                    .unwrap_or_else(|| "none".to_owned()),
+                            ),
+                        ],
+                    );
+                    remove_orphaned_worktree_path(path)?;
+                } else {
+                    measure_stage(&record.worktree_id, "delete_remove_git_worktree", || {
+                        remove_git_worktree(path)
+                    })?;
+                }
             }
             if !preserve_snapshot {
                 if let (Some(git_common_dir), Some(reference)) = (
@@ -699,25 +794,53 @@ impl WorktreeManager {
             .lock()
             .map_err(|_| "Worktree operation lock is unavailable".to_owned())?;
         let key = normalized_path_key(path);
-        let mut record = {
+        let (mut record, known_roots) = {
             let _guard = self
                 .mutation_lock
                 .lock()
                 .map_err(|_| "Worktree mutation lock is unavailable".to_owned())?;
-            let mut state = self.load();
-            discover_worktrees(&mut state, &self.device_id);
+            let state = self.load();
             ensure_managed_path(path, &state.known_roots)?;
-            let record = state
+            let mut record = state
                 .records
                 .get(&key)
                 .cloned()
+                .or_else(|| discovered_worktree_record(path, &self.device_id))
                 .ok_or_else(|| "Managed worktree was not found".to_owned())?;
-            if path.exists() {
-                validate_record_worktree_identity(&record, path)?;
+            if record.source_path.is_none() && path.exists() {
+                record.source_path = source_repository_path(path);
             }
-            record
+            (record, state.known_roots)
         };
-
+        let expected_path = if path.try_exists().map_err(|error| error.to_string())? {
+            Some(fs::canonicalize(path).map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        // Wait without holding the registry lock, then validate the actual
+        // directory immediately before mutation under its lifetime lock.
+        let _directory = measure_stage(&record.worktree_id, "delete_directory_lock", || {
+            wegent_workspace::workspace_lifetime::remove_directory(path)
+        })?;
+        ensure_managed_path(path, &known_roots)?;
+        if path.try_exists().map_err(|error| error.to_string())? {
+            let actual_path = fs::canonicalize(path).map_err(|error| error.to_string())?;
+            if expected_path
+                .as_ref()
+                .is_some_and(|expected| expected != &actual_path)
+            {
+                return Err(worktree_target_conflict(
+                    "Managed worktree path changed while waiting for deletion",
+                ));
+            }
+            measure_stage(&record.worktree_id, "delete_validate", || {
+                if preserve_snapshot {
+                    validate_record_worktree_identity(&record, path)
+                } else {
+                    validate_deletable_worktree_identity(&record, path)
+                }
+            })?;
+        }
         operation(&mut record)?;
 
         record.state = if preserve_snapshot && record.snapshot_ref.is_some() {
@@ -734,7 +857,6 @@ impl WorktreeManager {
                 .lock()
                 .map_err(|_| "Worktree mutation lock is unavailable".to_owned())?;
             let mut state = self.load();
-            discover_worktrees(&mut state, &self.device_id);
             if let Some(current) = state.records.get(&key) {
                 if current.worktree_id != record.worktree_id
                     || !same_path(&current.path, &record.path)
@@ -968,36 +1090,8 @@ impl WorktreeManager {
     }
 
     fn save(&self, state: &WorktreeState) -> Result<(), String> {
-        if let Some(parent) = self.state_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
-        }
         let payload = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
-        let temporary =
-            self.state_path
-                .with_extension(format!("json.{}.{}.tmp", std::process::id(), now_ms()));
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temporary)
-                .map_err(|error| error.to_string())?;
-            file.write_all(&payload)
-                .and_then(|_| file.sync_all())
-                .map_err(|error| error.to_string())?;
-            fs::rename(&temporary, &self.state_path).map_err(|error| error.to_string())?;
-            #[cfg(unix)]
-            if let Some(parent) = self.state_path.parent() {
-                fs::File::open(parent)
-                    .and_then(|directory| directory.sync_all())
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        atomic_write_file(&self.state_path, &payload).map_err(|error| error.to_string())
     }
 }
 
@@ -1029,17 +1123,17 @@ fn snapshot_worktree(path: &Path, snapshot_dir: &Path) -> Result<Snapshot, Strin
     fs::create_dir_all(snapshot_dir).map_err(|error| error.to_string())?;
     let head = git_output(path, &["rev-parse", "HEAD"], None)?;
     let common_dir = git_common_dir(path)?;
-    let index = snapshot_dir.join(format!(
-        "snapshot-index-{}-{}",
-        std::process::id(),
-        now_ms()
-    ));
+    let temporary_index_dir = tempfile::Builder::new()
+        .prefix("snapshot-")
+        .tempdir_in(snapshot_dir)
+        .map_err(|error| error.to_string())?;
+    let index = temporary_index_dir.path().join("index");
     let index_value = index.display().to_string();
     let envs = [("GIT_INDEX_FILE", index_value.as_str())];
     git_output(path, &["read-tree", &head], Some(&envs))?;
     git_output(path, &["add", "-A", "--", "."], Some(&envs))?;
     let tree = git_output(path, &["write-tree"], Some(&envs))?;
-    let _ = fs::remove_file(&index);
+    drop(temporary_index_dir);
     let commit_envs = [
         ("GIT_AUTHOR_NAME", "Wegent Worktree Snapshot"),
         ("GIT_AUTHOR_EMAIL", "snapshot@wegent.local"),
@@ -1086,17 +1180,65 @@ fn add_git_worktree(source: &Path, target: &Path, git_ref: Option<&str>) -> Resu
 }
 
 fn remove_git_worktree(path: &Path) -> Result<(), String> {
+    ensure_concrete_absolute_path(path, "Worktree path")?;
     let value = path.to_str().ok_or("Invalid worktree path")?;
     let common_dir = git_common_dir(path)?;
-    let mut command = Command::new("git");
-    command
-        .arg("--git-dir")
-        .arg(common_dir)
-        .args(["worktree", "remove", "--force", value]);
-    command.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
-    crate::process::hide_windows_console(&mut command);
+    let mut command = git_common_dir_command(&common_dir);
+    command.args(["worktree", "remove", "--force", value]);
     let output = command.output().map_err(|error| error.to_string())?;
     command_result(output).map(|_| ())
+}
+
+fn validate_deletable_worktree_identity(
+    record: &ManagedWorktree,
+    path: &Path,
+) -> Result<(), String> {
+    if is_orphaned_worktree_residue(path) {
+        // The Git worktree was already removed, but a terminal or development
+        // tool recreated a directory at the recorded path. Treat that residue
+        // as deletable so an archived task cannot get stuck forever.
+        return Ok(());
+    }
+    validate_record_worktree_identity(record, path)
+}
+
+fn is_orphaned_worktree_residue(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return false;
+    }
+    matches!(
+        fs::symlink_metadata(path.join(".git")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+fn remove_orphaned_worktree_path(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("Failed to inspect orphaned worktree path: {error}"))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "Refusing to remove symlinked worktree path {}",
+            path.display()
+        ));
+    }
+    if metadata.is_dir() {
+        fs::remove_dir_all(path).map_err(|error| {
+            format!(
+                "Failed to remove orphaned worktree path {}: {error}",
+                path.display()
+            )
+        })
+    } else {
+        fs::remove_file(path).map_err(|error| {
+            format!(
+                "Failed to remove orphaned worktree path {}: {error}",
+                path.display()
+            )
+        })
+    }
 }
 
 fn remove_empty_worktree_container(path: &Path) -> Result<(), String> {
@@ -1125,35 +1267,58 @@ fn remove_empty_directory(path: &Path) -> Result<(), String> {
 }
 
 fn restore_git_worktree(git_common_dir: &Path, path: &Path, reference: &str) -> Result<(), String> {
+    ensure_concrete_absolute_path(path, "Worktree path")?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let mut command = Command::new("git");
+    let mut command = git_common_dir_command(git_common_dir);
     command
-        .arg("--git-dir")
-        .arg(git_common_dir)
         .args(["worktree", "add", "--detach"])
         .arg(path)
         .arg(reference);
-    crate::process::hide_windows_console(&mut command);
     let output = command.output().map_err(|error| error.to_string())?;
     command_result(output).map(|_| ())
 }
 
 fn delete_snapshot_ref(git_common_dir: &Path, reference: &str) -> Result<(), String> {
-    let mut command = Command::new("git");
-    command
-        .arg("--git-dir")
-        .arg(git_common_dir)
-        .args(["update-ref", "-d", reference]);
-    crate::process::hide_windows_console(&mut command);
+    let mut command = git_common_dir_command(git_common_dir);
+    command.args(["update-ref", "-d", reference]);
     let output = command.output().map_err(|error| error.to_string())?;
     command_result(output).map(|_| ())
 }
 
-fn git_output(path: &Path, args: &[&str], envs: Option<&[(&str, &str)]>) -> Result<String, String> {
+fn git_common_dir_command(common_dir: &Path) -> Command {
+    let mut command = git_command();
+    // Git rejects an explicit GIT_DIR longer than PATH_MAX - 40 before loading
+    // core.longpaths. Enter the directory and identify it with a short name.
+    command.current_dir(common_dir).args(["--git-dir", "."]);
+    command
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR");
+    #[cfg(windows)]
+    command.env("GIT_COMMON_DIR", strip_windows_verbatim_prefix(common_dir));
+    command
+}
+
+fn git_command() -> Command {
     let mut command = Command::new("git");
+    #[cfg(windows)]
+    command.args(["-c", "core.longpaths=true"]);
     crate::process::hide_windows_console(&mut command);
+    command
+}
+
+fn git_output(path: &Path, args: &[&str], envs: Option<&[(&str, &str)]>) -> Result<String, String> {
+    let output = git_workspace_command(path, args, envs)
+        .output()
+        .map_err(|error| error.to_string())?;
+    command_result(output)
+}
+
+fn git_workspace_command(path: &Path, args: &[&str], envs: Option<&[(&str, &str)]>) -> Command {
+    let mut command = git_command();
+    configure_git_common_dir(&mut command, path);
     command
         .arg("-c")
         .arg("core.bare=false")
@@ -1164,15 +1329,37 @@ fn git_output(path: &Path, args: &[&str], envs: Option<&[(&str, &str)]>) -> Resu
     if let Some(envs) = envs {
         command.envs(envs.iter().copied());
     }
-    let output = command.output().map_err(|error| error.to_string())?;
-    command_result(output)
+    command
+}
+
+fn configure_git_common_dir(command: &mut Command, _path: &Path) {
+    command.env_remove("GIT_COMMON_DIR");
+    #[cfg(windows)]
+    if let Some((_, _, common_dir)) = super::util::git_metadata_directories(_path) {
+        // Git for Windows disables long paths until repository config is loaded.
+        // Its checkout child must find shared objects before reading commondir.
+        // Git appends slash-separated config paths, which verbatim Windows
+        // paths do not normalize. Pass the ordinary path to its path layer.
+        command.env("GIT_COMMON_DIR", strip_windows_verbatim_prefix(&common_dir));
+    }
 }
 
 fn command_result(output: std::process::Output) -> Result<String, String> {
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }
-    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    crate::logging::log_executor_event(
+        "runtime worktree git command failed",
+        &[
+            ("exit_code", output.status.to_string()),
+            (
+                "stderr",
+                crate::agents::git_workspace::git_output_summary(&stderr),
+            ),
+        ],
+    );
+    Err(stderr.trim().to_owned())
 }
 
 #[derive(Clone, Debug)]
@@ -1468,8 +1655,7 @@ fn git_ref_exists(repo_root: &Path, git_ref: &str) -> Result<bool, String> {
         return Ok(false);
     }
     let commit = format!("{git_ref}^{{commit}}");
-    let mut command = Command::new("git");
-    crate::process::hide_windows_console(&mut command);
+    let mut command = git_command();
     command
         .arg("-c")
         .arg("core.bare=false")
@@ -1656,17 +1842,10 @@ fn validate_record_worktree_identity(record: &ManagedWorktree, path: &Path) -> R
     } else {
         return Err("Managed worktree repository identity is unavailable".to_owned());
     };
-    let source_path = record
-        .source_path
-        .as_deref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| path.to_path_buf());
-    validate_existing_worktree_identity(
-        &source_path,
-        path,
-        &record.worktree_id,
-        &expected_git_common_dir,
-    )
+    // An established worktree is independent of the directory it was created from.
+    // Keep validating its recorded repository identity, without requiring that
+    // original source worktree to still exist.
+    validate_existing_worktree_identity(path, path, &record.worktree_id, &expected_git_common_dir)
 }
 
 fn reconcile_worktree_state(
@@ -1702,11 +1881,22 @@ fn reconcile_worktree_state(
             });
             continue;
         }
-        if record.state == STATE_ACTIVE && path.exists() {
-            if let Err(error) = validate_record_worktree_identity(record, &path) {
-                record.state = STATE_FAILED.to_owned();
-                record.last_error = Some(error);
-                record.updated_at = now_ms();
+        if matches!(record.state.as_str(), STATE_ACTIVE | STATE_FAILED)
+            && !record.preparation_owned_path
+            && path.exists()
+        {
+            match validate_record_worktree_identity(record, &path) {
+                Ok(()) if record.state == STATE_FAILED => {
+                    record.state = STATE_ACTIVE.to_owned();
+                    record.last_error = None;
+                    record.updated_at = now_ms();
+                }
+                Err(error) => {
+                    record.state = STATE_FAILED.to_owned();
+                    record.last_error = Some(error);
+                    record.updated_at = now_ms();
+                }
+                _ => {}
             }
         }
     }
@@ -1733,17 +1923,12 @@ fn discover_worktrees(state: &mut WorktreeState, device_id: &str) {
             };
             for repository in repositories.flatten().filter(|entry| entry.path().is_dir()) {
                 let path = repository.path();
-                if !path.join(".git").is_file() {
-                    continue;
-                }
                 let key = normalized_path_key(&path);
-                state.records.entry(key).or_insert_with(|| ManagedWorktree {
-                    worktree_id: id.file_name().to_string_lossy().to_string(),
-                    device_id: device_id.to_owned(),
-                    path: path.display().to_string(),
-                    repository_name: repository.file_name().to_string_lossy().to_string(),
-                    ..ManagedWorktree::default()
-                });
+                if let std::collections::hash_map::Entry::Vacant(entry) = state.records.entry(key) {
+                    if let Some(record) = discovered_worktree_record(&path, device_id) {
+                        entry.insert(record);
+                    }
+                }
             }
             let _ = remove_empty_directory(&id_path);
         }
@@ -1754,6 +1939,19 @@ fn discover_worktrees(state: &mut WorktreeState, device_id: &str) {
         }
         record.source_path = source_repository_path(Path::new(&record.path));
     }
+}
+
+fn discovered_worktree_record(path: &Path, device_id: &str) -> Option<ManagedWorktree> {
+    if !path.join(".git").is_file() {
+        return None;
+    }
+    Some(ManagedWorktree {
+        worktree_id: path.parent()?.file_name()?.to_string_lossy().into_owned(),
+        device_id: device_id.to_owned(),
+        path: path.display().to_string(),
+        repository_name: path.file_name()?.to_string_lossy().into_owned(),
+        ..ManagedWorktree::default()
+    })
 }
 
 fn source_repository_path(worktree_path: &Path) -> Option<String> {
@@ -1930,7 +2128,14 @@ fn normalized_path_key(path: &Path) -> String {
     value.trim_end_matches('/').to_owned()
 }
 
-fn same_path(left: &str, right: &str) -> bool {
+pub(super) fn same_path(left: &str, right: &str) -> bool {
+    if cfg!(windows) {
+        return normalized_path_key(&crate::path_compat::strip_windows_verbatim_prefix(
+            Path::new(left),
+        )) == normalized_path_key(&crate::path_compat::strip_windows_verbatim_prefix(
+            Path::new(right),
+        ));
+    }
     normalized_path_key(Path::new(left)) == normalized_path_key(Path::new(right))
 }
 
@@ -2020,6 +2225,7 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
@@ -2921,9 +3127,9 @@ mod tests {
         ))
     }
 
-    fn run_git(path: &Path, args: &[&str]) {
-        let mut command = Command::new("git");
-        crate::process::hide_windows_console(&mut command);
+    pub(super) fn run_git(path: &Path, args: &[&str]) {
+        let mut command = git_command();
+        configure_git_common_dir(&mut command, path);
         command
             .arg("-c")
             .arg("core.bare=false")
@@ -2942,7 +3148,56 @@ mod tests {
         );
     }
 
-    fn initialize_repository(path: &Path) {
+    #[test]
+    fn worktree_metadata_can_exceed_the_windows_max_path_limit() {
+        let root = tempfile::tempdir().unwrap();
+        // Match the CI boundary: HEAD fits MAX_PATH but commondir does not.
+        let source = root
+            .path()
+            .join("r".repeat(226 - root.path().to_string_lossy().len() - 1));
+        initialize_repository(&source);
+        run_git(&source, &["config", "core.longpaths", "true"]);
+        let worktree = root.path().join("managed/workspace");
+        fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+
+        // Production preflight canonicalizes paths, adding a verbatim prefix
+        // on Windows. Exercise that path through repository config discovery.
+        let repository = repository_info(&source).unwrap();
+        add_git_worktree(&repository.repo_root, &worktree, None).unwrap();
+
+        assert!(
+            source
+                .join(".git/worktrees/workspace/commondir")
+                .to_string_lossy()
+                .len()
+                > 260
+        );
+        assert_eq!(
+            fs::read_to_string(worktree.join("tracked.txt")).unwrap(),
+            "base\n"
+        );
+        git_output(&worktree, &["status", "--porcelain"], None).unwrap();
+        assert_eq!(
+            repository_info(&worktree).unwrap().git_common_dir,
+            repository.git_common_dir
+        );
+        remove_git_worktree(&worktree).unwrap();
+        assert!(!worktree.exists());
+
+        let reference = "refs/wegent/long-path-regression";
+        git_output(&source, &["update-ref", reference, "HEAD"], None).unwrap();
+        restore_git_worktree(&repository.git_common_dir, &worktree, reference).unwrap();
+        assert_eq!(
+            fs::read_to_string(worktree.join("tracked.txt")).unwrap(),
+            "base\n"
+        );
+        delete_snapshot_ref(&repository.git_common_dir, reference).unwrap();
+        assert!(!git_ref_exists(&source, reference).unwrap());
+        remove_git_worktree(&worktree).unwrap();
+        assert!(!worktree.exists());
+    }
+
+    pub(super) fn initialize_repository(path: &Path) {
         fs::create_dir_all(path).unwrap();
         run_git(path, &["init"]);
         run_git(path, &["config", "core.autocrlf", "false"]);
@@ -2955,6 +3210,7 @@ mod tests {
 
     fn task_link(id: &str) -> RuntimeTaskLink {
         RuntimeTaskLink {
+            snapshot_revision: None,
             local_task_id: id.to_owned(),
             thread_id: None,
             workspace_path: format!("/tmp/{id}"),
@@ -2974,6 +3230,7 @@ mod tests {
             updated_at: 0,
             recency_at: 0,
             completed_at: None,
+            execution_state: None,
             runtime_handle: Value::Null,
             parent: None,
             ephemeral: false,

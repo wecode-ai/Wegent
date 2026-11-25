@@ -3,319 +3,55 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+
 impl RuntimeWorkRpcHandler {
-    pub(super) fn begin_active_codex_transcript(
-        &self,
-        local_task_id: &str,
-        thread_id: &str,
-        turn_id: &str,
-    ) {
-        let Ok(mut active_items) = self.active_codex_transcript_items.lock() else {
+    pub(super) fn register_scoped_child_route(&self, parent_turn: &ActiveCodexTurn, child: &str) {
+        if parent_turn.thread_id == child {
+            return;
+        }
+        let mut routing = self
+            .thread_event_routing
+            .lock()
+            .expect("thread event routing lock should not be poisoned");
+        if routing.routes.contains_key(child) {
+            return;
+        }
+        let Some(parent) = routing.routes.get(&parent_turn.thread_id) else {
             return;
         };
-        active_items.insert(
-            local_task_id.to_owned(),
-            ActiveCodexTranscriptItems {
-                thread_id: thread_id.to_owned(),
-                turn_id: turn_id.to_owned(),
-                items: Vec::new(),
+        let local_task_id = parent.local_task_id.clone();
+        let mut request = parent.request.clone();
+        request.subtask_id = parent_turn.turn_id.clone();
+        let event_mapper = parent.event_mapper.clone();
+        let active = parent.active;
+        let generation = next_thread_event_route_generation(&mut routing);
+        routing.routes.insert(
+            child.to_owned(),
+            RuntimeThreadEventRoute {
+                goal_model_route: None,
+                local_task_id,
+                request,
+                event_mapper,
+                active,
+                nested: true,
+                generation,
             },
         );
-    }
-
-    #[cfg(test)]
-    pub(super) fn clear_active_codex_transcript(&self, local_task_id: &str) {
-        if let Ok(mut active_items) = self.active_codex_transcript_items.lock() {
-            active_items.remove(local_task_id);
-        }
-    }
-
-    pub(super) fn persist_and_clear_active_codex_transcript(
-        &self,
-        local_task_id: &str,
-        status: &str,
-    ) {
-        let mut active_items = self.active_codex_transcript_items.lock().ok();
-        let active = active_items
-            .as_mut()
-            .and_then(|items| items.remove(local_task_id));
-        let Some(active) = active.filter(|active| !active.items.is_empty()) else {
-            return;
-        };
-        let completed_at = now_ms();
-        let workspace_path = self
-            .local_task_link(local_task_id)
-            .map(|link| link.workspace_path)
-            .unwrap_or_default();
-        let thread = json!({
-            "cwd": workspace_path,
-            "turns": [{
-                "id": active.turn_id,
-                "items": active.items,
-                "itemsView": "full",
-                "status": status,
-                "completedAt": completed_at,
-            }],
-        });
-        let messages = transcript_messages(&thread, &self.device_id)
-            .into_iter()
-            .filter(|message| {
-                string_field(message, "role")
-                    .is_some_and(|role| role.eq_ignore_ascii_case("assistant"))
-            })
-            .collect::<Vec<_>>();
-        if messages.is_empty() {
-            return;
-        }
-        self.store.update_task(local_task_id, |link| {
-            append_completed_transcript_messages(
-                &mut link.runtime_handle,
-                &active.thread_id,
-                messages,
-            );
-            link.updated_at = link.updated_at.max(completed_at);
-        });
-        drop(active_items);
-    }
-
-    pub(super) fn persist_completed_codex_turn_from_notification(
-        &self,
-        local_task_id: &str,
-        message: &Value,
-    ) {
-        let notification = codex_notification(message);
-        if notification.method != "turn/completed" {
-            return;
-        }
-        let Some(mut turn) = notification
-            .params
-            .get("turn")
-            .filter(|turn| turn.is_object())
-            .cloned()
-        else {
-            return;
-        };
-        let Some(turn_id) = string_field(&turn, "id") else {
-            return;
-        };
-        // Completion notifications can omit items already delivered through the stream.
-        let mut active_items = self.active_codex_transcript_items.lock().ok();
-        let active = active_items.as_ref().and_then(|items| {
-            items
-                .get(local_task_id)
-                .filter(|active| active.turn_id == turn_id)
-                .cloned()
-        });
-        if let Some(active) = active.filter(|active| !active.items.is_empty()) {
-            let completed_items = turn
-                .get("items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            turn["items"] = Value::Array(active.items);
-            merge_codex_turn_items(&mut turn, completed_items);
-        }
-        let thread_id = string_field(notification.params, "threadId")
-            .or_else(|| {
-                self.local_task_link(local_task_id)
-                    .and_then(|link| link.thread_id)
-            })
-            .unwrap_or_default();
-        let workspace_path = self
-            .local_task_link(local_task_id)
-            .map(|link| link.workspace_path)
-            .unwrap_or_default();
-        let completed_at = timestamp_ms_field(&turn, "completedAt").unwrap_or_else(now_ms);
-        let messages = transcript_messages(
-            &json!({"cwd": workspace_path, "turns": [turn]}),
-            &self.device_id,
-        )
-        .into_iter()
-        .filter(|message| {
-            string_field(message, "role").is_some_and(|role| role.eq_ignore_ascii_case("assistant"))
-        })
-        .collect::<Vec<_>>();
-        if !messages.is_empty() {
-            self.store.update_task(local_task_id, |link| {
-                append_completed_transcript_messages(
-                    &mut link.runtime_handle,
-                    &thread_id,
-                    messages,
-                );
-                link.updated_at = link.updated_at.max(completed_at);
-            });
-        }
-        if let Some(active_items) = active_items.as_mut() {
-            if let Some(active) = active_items.get_mut(local_task_id) {
-                if active.turn_id == turn_id {
-                    active.items.clear();
-                }
-            }
-        }
-        drop(active_items);
-    }
-
-    pub(super) fn record_active_codex_transcript_item(
-        &self,
-        local_task_id: &str,
-        turn_id: &str,
-        message: &Value,
-    ) {
-        let notification = codex_notification(message);
-        if notification.method == "item/plan/delta" {
-            self.record_active_codex_plan_delta(local_task_id, turn_id, notification.params);
-            return;
-        }
-        if !matches!(
-            notification.method.as_str(),
-            "item/started" | "item/completed"
-        ) {
-            return;
-        }
-        let mut item = notification_item(notification.params);
-        if !item.is_object() {
-            return;
-        }
-        if is_codex_context_compaction_item_type(&item_type(&item)) {
-            item["status"] = json!(if notification.method == "item/completed" {
-                "done"
-            } else {
-                "pending"
-            });
-        }
-        let Some(item_id) = string_field(&item, "id") else {
-            return;
-        };
-        let Ok(mut active_items) = self.active_codex_transcript_items.lock() else {
-            return;
-        };
-        let Some(transcript) = active_items.get_mut(local_task_id) else {
-            return;
-        };
-        if transcript.turn_id != turn_id {
-            transcript.turn_id = turn_id.to_owned();
-            transcript.items.clear();
-        }
-        if let Some(existing) = transcript
-            .items
-            .iter_mut()
-            .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
-        {
-            let created_at = existing
-                .get("createdAt")
-                .or_else(|| existing.get("created_at"))
-                .cloned();
-            *existing = item;
-            if existing.get("createdAt").is_none() && existing.get("created_at").is_none() {
-                if let (Some(object), Some(created_at)) = (existing.as_object_mut(), created_at) {
-                    object.insert("createdAt".to_owned(), created_at);
-                }
-            }
-        } else {
-            transcript.items.push(item);
-        }
-        let progress = (notification.method == "item/completed").then(|| {
-            transcript
-                .items
-                .iter()
-                .filter_map(|item| {
-                    (string_field(item, "type").as_deref() == Some("agentMessage"))
-                        .then(|| string_field(item, "text"))
-                        .flatten()
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        });
-        drop(active_items);
-        if let Some(progress) = progress.filter(|text| !text.is_empty()) {
-            self.project_queue_progress(local_task_id, &progress);
-        }
-    }
-
-    fn record_active_codex_plan_delta(&self, local_task_id: &str, turn_id: &str, params: &Value) {
-        let Some(item_id) = string_field(params, "itemId")
-            .or_else(|| string_field(params, "item_id"))
-            .filter(|item_id| !item_id.is_empty())
-        else {
-            return;
-        };
-        let Some(delta) = raw_string_field(params, "delta").filter(|delta| !delta.is_empty())
-        else {
-            return;
-        };
-        let Ok(mut active_items) = self.active_codex_transcript_items.lock() else {
-            return;
-        };
-        let Some(transcript) = active_items.get_mut(local_task_id) else {
-            return;
-        };
-        if transcript.turn_id != turn_id {
-            transcript.turn_id = turn_id.to_owned();
-            transcript.items.clear();
-        }
-        if let Some(existing) = transcript
-            .items
-            .iter_mut()
-            .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
-        {
-            if string_field(existing, "type").as_deref() != Some("plan") {
-                return;
-            }
-            let text = raw_string_field(existing, "text").unwrap_or_default();
-            if let Some(object) = existing.as_object_mut() {
-                object.insert("text".to_owned(), Value::String(format!("{text}{delta}")));
-                object.insert("status".to_owned(), Value::String("inProgress".to_owned()));
-            }
-            return;
-        }
-        transcript.items.push(json!({
-            "id": item_id,
-            "type": "plan",
-            "text": delta,
-            "status": "inProgress",
-            "createdAt": now_ms(),
-        }));
-    }
-
-    pub(super) fn merge_active_codex_transcript(&self, local_task_id: &str, thread: &mut Value) {
-        let active = self
-            .active_codex_transcript_items
-            .lock()
-            .ok()
-            .and_then(|items| items.get(local_task_id).cloned());
-        let Some(active) = active.filter(|active| !active.items.is_empty()) else {
-            return;
-        };
-        let Some(turns) = thread.get_mut("turns").and_then(Value::as_array_mut) else {
-            return;
-        };
-        if let Some(turn) = turns
-            .iter_mut()
-            .find(|turn| string_field(turn, "id").as_deref() == Some(active.turn_id.as_str()))
-        {
-            turn["status"] = json!("inProgress");
-            merge_codex_turn_items(turn, active.items);
-            return;
-        }
-        turns.push(json!({
-            "id": active.turn_id,
-            "items": active.items,
-            "itemsView": "full",
-            "status": "inProgress",
-        }));
-    }
-
-    pub(super) fn active_codex_transcript_messages(&self, local_task_id: &str) -> Vec<Value> {
-        let workspace_path = self
-            .local_task_link(local_task_id)
-            .map(|link| link.workspace_path)
-            .unwrap_or_default();
-        let mut thread = json!({"cwd": workspace_path, "turns": []});
-        self.merge_active_codex_transcript(local_task_id, &mut thread);
-        transcript_messages(&thread, &self.device_id)
+        let replay = begin_pending_codex_notification_replays(&mut routing, &[child.to_owned()]);
+        drop(routing);
+        self.replay_codex_notifications(replay);
     }
 
     pub(super) async fn ensure_notification_router(&self) {
+        if let Err(error) = self.try_ensure_notification_router().await {
+            log_executor_event(
+                "runtime work notification router subscribe failed",
+                &[("error", error)],
+            );
+        }
+    }
+
+    pub(super) async fn try_ensure_notification_router(&self) -> Result<(), String> {
         if self
             .notification_router
             .lock()
@@ -323,49 +59,37 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .is_some_and(|task| !task.is_finished())
         {
-            return;
+            return Ok(());
         }
 
-        let notification_rx = match self.codex_app_server.subscribe_notifications().await {
-            Ok(receiver) => receiver,
-            Err(error) => {
-                log_executor_event(
-                    "runtime work notification router subscribe failed",
-                    &[("error", error)],
-                );
-                return;
-            }
-        };
+        let notification_rx = self
+            .codex_app_server
+            .subscribe_runtime_notifications()
+            .await?;
 
         let mut router = self
             .notification_router
             .lock()
             .expect("notification router lock should not be poisoned");
         if router.as_ref().is_some_and(|task| !task.is_finished()) {
-            return;
+            return Ok(());
         }
 
         let handler = self.clone();
         *router = Some(tokio::spawn(async move {
             handler.run_notification_router(notification_rx).await;
         }));
+        Ok(())
     }
 
     pub(super) async fn run_notification_router(
         &self,
-        mut notification_rx: broadcast::Receiver<Value>,
+        mut notification_rx: mpsc::Receiver<CodexNotification>,
     ) {
         loop {
             let message = match notification_rx.recv().await {
-                Ok(message) => message,
-                Err(broadcast::error::RecvError::Lagged(count)) => {
-                    log_executor_event(
-                        "runtime work notification router lagged",
-                        &[("count", count.to_string())],
-                    );
-                    continue;
-                }
-                Err(broadcast::error::RecvError::Closed) => {
+                Some(message) => message,
+                None => {
                     log_executor_event("runtime work notification router closed", &[]);
                     return;
                 }
@@ -373,18 +97,28 @@ impl RuntimeWorkRpcHandler {
 
             if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
                 log_executor_event("runtime work notification router app-server exited", &[]);
-                return;
+                self.publish_codex_account_event("runtime.codex.app_server.exited", &message);
+                self.settle_native_transport_exit(message.process_generation());
+                continue;
             }
 
             self.route_codex_notification(message);
         }
     }
 
-    pub(super) fn route_codex_notification(&self, message: Value) {
-        self.route_codex_notification_inner(message, None);
+    pub(super) fn route_codex_notification(&self, message: impl Into<CodexNotification>) {
+        self.route_codex_notification_inner(message.into(), None);
     }
 
-    fn route_codex_notification_inner(&self, message: Value, replaying_route: Option<(&str, u64)>) {
+    fn route_codex_notification_inner(
+        &self,
+        message: CodexNotification,
+        replaying_route: Option<(&str, u64)>,
+    ) {
+        if message.get("method").and_then(Value::as_str) == Some("account/login/completed") {
+            self.publish_codex_account_event("runtime.codex.auth.login.completed", &message);
+            return;
+        }
         let thread_id =
             codex_notification_thread_id(&message).or_else(|| self.unscoped_route_thread_id());
         let Some(thread_id) = thread_id else {
@@ -403,6 +137,7 @@ impl RuntimeWorkRpcHandler {
         }
 
         let child_thread_ids = codex_spawned_child_thread_ids(&message);
+        self.store.refresh_index_from_disk_if_changed();
         let mut routing = self
             .thread_event_routing
             .lock()
@@ -419,7 +154,11 @@ impl RuntimeWorkRpcHandler {
             .replaying_route_generations
             .get(&thread_id)
             .is_some_and(|generation| Some(*generation) != replay_generation);
-        let Some(route) = routing.routes.get(&thread_id).filter(|_| !route_replaying) else {
+        let Some(route) = routing
+            .routes
+            .get_mut(&thread_id)
+            .filter(|_| !route_replaying)
+        else {
             debug_unrouted_codex_notification(
                 &message,
                 if route_replaying {
@@ -455,6 +194,22 @@ impl RuntimeWorkRpcHandler {
         let event_mapper = route.event_mapper.clone();
         let route_active = route.active;
         let route_nested = route.nested;
+        let closed_session = self
+            .store
+            .read_loaded_task(&local_task_id, |link| {
+                super::super::conversation_sessions::is_closed_thread(link, &thread_id)
+                    || (route_nested
+                        && super::super::conversation_sessions::is_identity_conversation(link)
+                        && link.thread_id.as_ref().is_some_and(|current| {
+                            routing.routes.get(current).map_or(true, |current| {
+                                !Arc::ptr_eq(&current.event_mapper, &event_mapper)
+                            })
+                        }))
+            })
+            .unwrap_or(false);
+        if closed_session {
+            return;
+        }
         if route_nested && codex_stream_debug_enabled() {
             let notification = codex_notification(&message);
             log_executor_event(
@@ -480,11 +235,21 @@ impl RuntimeWorkRpcHandler {
         for child_thread_id in &child_thread_ids {
             if !routing.routes.contains_key(child_thread_id) {
                 let generation = next_thread_event_route_generation(&mut routing);
+                let request = if route_nested {
+                    route_request.clone()
+                } else {
+                    self.request_for_codex_event(
+                        &local_task_id,
+                        &route_request,
+                        notification_turn_id.as_deref(),
+                    )
+                };
                 routing.routes.insert(
                     child_thread_id.clone(),
                     RuntimeThreadEventRoute {
+                        goal_model_route: None,
                         local_task_id: local_task_id.clone(),
-                        request: route_request.clone(),
+                        request,
                         event_mapper: event_mapper.clone(),
                         active: route_active,
                         nested: true,
@@ -498,96 +263,204 @@ impl RuntimeWorkRpcHandler {
         let notification = codex_notification(&message);
         let command_notification = notification.method.starts_with("item/commandExecution/")
             || item_type(&notification_item(notification.params)) == "commandexecution";
-        let active_turn = self.active_codex_turn(&local_task_id);
-        // The turn callback finishes before its execution task settles. Completed
-        // commands belong to the global router during that handoff window.
-        let completed_command_turn = active_turn.is_none()
-            && command_notification
-            && notification_turn_id.as_deref().is_some_and(|turn_id| {
-                let streamed =
-                    self.active_codex_transcript_items
-                        .lock()
-                        .ok()
-                        .is_some_and(|items| {
-                            items.get(&local_task_id).is_some_and(|active| {
-                                active.turn_id == turn_id
-                                    && active
-                                        .items
-                                        .iter()
-                                        .any(|item| item_type(item) == "commandexecution")
-                            })
-                        });
-                streamed
-                    || self.local_task_link(&local_task_id).is_some_and(|link| {
-                        completed_transcript_messages(&link).iter().any(|message| {
-                            string_field(message, "subtaskId").as_deref() == Some(turn_id)
-                        })
-                    })
-            });
-        let skip_active_notification =
-            if self.is_active_local_task(&local_task_id) && !completed_command_turn {
-                let Some(active_turn) = active_turn else {
-                    drop(routing);
-                    self.replay_codex_notifications(pending_replays);
-                    return;
-                };
-                let Some(notification_turn_id) = notification_turn_id.as_deref() else {
-                    drop(routing);
-                    self.replay_codex_notifications(pending_replays);
-                    return;
-                };
-                if notification_turn_id == active_turn.turn_id {
-                    true
-                } else {
-                    if codex_stream_debug_enabled() {
-                        log_executor_event(
-                            "runtime work routes non-active turn notification",
-                            &[
-                                ("thread_id", thread_id.clone()),
-                                ("active_turn_id", active_turn.turn_id),
-                                ("notification_turn_id", notification_turn_id.to_owned()),
-                            ],
-                        );
-                    }
-                    false
-                }
-            } else {
-                false
-            };
         if let Some(started_thread_id) = codex_started_thread_id(&message) {
             self.register_codex_thread_workspace_root(&started_thread_id, &route_request, false);
         }
         drop(routing);
 
-        if !skip_active_notification {
-            if !route_nested {
-                self.record_background_terminal_notification(&local_task_id, &message);
-            }
-            let mut event_request = route_request;
-            // A background command keeps its native turn even after a compaction route replaces it.
-            if !route_nested
-                && (!is_context_compaction_request(&event_request) || command_notification)
-            {
-                if let Some(turn_id) = notification_turn_id {
-                    if event_request.subtask_id != turn_id {
-                        event_request.subtask_id = turn_id;
-                        event_request.extra.remove("client_user_message_id");
-                        event_request.extra.remove("clientUserMessageId");
+        {
+            // Claim, persist, and publish under one lock shared with the execution receiver.
+            let _delivery = self
+                .codex_notification_delivery
+                .lock()
+                .unwrap_or_else(|poisoned| {
+                    log_executor_event("Codex notification delivery recovered after panic", &[]);
+                    poisoned.into_inner()
+                });
+            if message.claim_runtime_delivery() {
+                let mut message = message;
+                let stopped = self
+                    .active_local_executions
+                    .lock()
+                    .expect("active local execution map lock should not be poisoned")
+                    .get(&local_task_id)
+                    .is_some_and(|execution| execution.stop_requested);
+                let method = codex_notification(&message).method;
+                if stopped
+                    && !command_notification
+                    && method.starts_with("item/")
+                    && method != super::super::mcp_elicitation::SETTLED_METHOD
+                    && method != super::super::codex_user_input::APPROVAL_SETTLED_METHOD
+                {
+                    return;
+                }
+                if !route_nested && is_root_codex_turn_event(codex_notification(&message).params) {
+                    if !crate::agents::prepare_codex_runtime_notification(
+                        &route_request,
+                        &mut message,
+                    ) {
+                        return;
+                    }
+                    let native = codex_notification(&message);
+                    self.apply_native_lifecycle(&local_task_id, &route_request, &message);
+                    if native.method == "runtime/overloadRecoverySettled" {
+                        return;
+                    }
+                    if native.method == "turn/started" {
+                        if let Some(turn_id) = codex_notification_turn_id(&message) {
+                            let accepted = self
+                                .local_task_link(&local_task_id)
+                                .and_then(|link| {
+                                    crate::runtime_work::lifecycle::native_execution_state(&link)
+                                })
+                                .is_some_and(|state| {
+                                    state.native_sequence == message.sequence()
+                                        && state.turn_id.as_deref() == Some(turn_id.as_str())
+                                });
+                            if accepted {
+                                self.begin_active_codex_transcript(
+                                    &local_task_id,
+                                    &thread_id,
+                                    &turn_id,
+                                );
+                            }
+                        }
+                    }
+                    self.bind_native_mcp_approval(&local_task_id, &mut message);
+                    if let Some(turn_id) = codex_notification_turn_id(&message) {
+                        self.record_active_codex_transcript_item(
+                            &local_task_id,
+                            &turn_id,
+                            &message,
+                        );
+                    }
+                    if !self.normalize_pending_mcp_elicitation(&local_task_id, &mut message) {
+                        return;
+                    }
+                    self.persist_async_question_interaction(&local_task_id, &message);
+                    self.persist_public_issue_reply_for_request(
+                        &local_task_id,
+                        &message,
+                        Some(&route_request),
+                    );
+                    if codex_notification_requires_user_input(&message)
+                        || message["method"] == "mcpServer/elicitation/request"
+                        || message["method"] == super::super::mcp_elicitation::SETTLED_METHOD
+                        || message["method"]
+                            == super::super::codex_user_input::APPROVAL_SETTLED_METHOD
+                    {
+                        self.refresh_pending_user_input_status(&local_task_id);
                     }
                 }
+                if !route_nested {
+                    self.record_background_terminal_notification(&local_task_id, &message);
+                    if message["method"] == "item/completed" {
+                        let item = &message["params"]["item"];
+                        let client_id = item["clientId"]
+                            .as_str()
+                            .or_else(|| item["client_id"].as_str());
+                        let display = client_id.and_then(|client_id| {
+                            self.store
+                                .read_task(&local_task_id, |link| {
+                                    link.runtime_handle["userMessagePresentations"]
+                                        .as_array()?
+                                        .iter()
+                                        .find(|entry| {
+                                            entry["clientUserMessageId"] == client_id
+                                                && (entry["guidance"] == true
+                                                    || entry["source"]["source"]
+                                                        == "connection_event")
+                                        })
+                                        .cloned()
+                                })
+                                .flatten()
+                        });
+                        if let Some(display) = display {
+                            if display["guidance"] == true && display["source"]["source"] == "im" {
+                                if let Some(turn_id) = notification_turn_id.as_ref() {
+                                    self.store.update_task_without_snapshot(
+                                        &local_task_id,
+                                        |link| {
+                                            retain_stand_in_guidance_source(
+                                                link,
+                                                &json!(turn_id),
+                                                &display,
+                                            );
+                                        },
+                                    );
+                                }
+                            }
+                            message["params"]["weworkGuidanceDisplay"] = display;
+                        }
+                    }
+                }
+                // The opening item can arrive before the new turn replaces
+                // the thread route. The admitted send already owns its input.
+                if route_nested || !self.is_opening_user_item(&local_task_id, &message) {
+                    let event_request = if route_nested {
+                        route_request
+                    } else {
+                        self.request_for_codex_event(
+                            &local_task_id,
+                            &route_request,
+                            notification_turn_id.as_deref(),
+                        )
+                    };
+                    event_mapper
+                        .lock()
+                        .expect("thread event mapper lock should not be poisoned")
+                        .map(
+                            &self.event_tx,
+                            &self.device_id,
+                            &local_task_id,
+                            &event_request,
+                            message.into_value(),
+                        );
+                }
             }
-            event_mapper
-                .lock()
-                .expect("thread event mapper lock should not be poisoned")
-                .map(
-                    &self.event_tx,
-                    &self.device_id,
-                    &local_task_id,
-                    &event_request,
-                    message,
-                );
         }
         self.replay_codex_notifications(pending_replays);
+    }
+
+    fn is_opening_user_item(&self, task_id: &str, message: &CodexNotification) -> bool {
+        if message["method"] != "item/completed" {
+            return false;
+        }
+        let params = &message["params"];
+        let item = &params["item"];
+        if !is_root_codex_turn_event(params) || item_type(item) != "usermessage" {
+            return false;
+        }
+        let Some(id) = string_field(item, "clientId").or_else(|| string_field(item, "client_id"))
+        else {
+            return false;
+        };
+        self.active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned")
+            .get(task_id)
+            .and_then(|execution| execution.request.as_ref())
+            .and_then(|request| {
+                request
+                    .extra
+                    .get("client_user_message_id")
+                    .or_else(|| request.extra.get("clientUserMessageId"))
+            })
+            .and_then(Value::as_str)
+            .is_some_and(|client_id| client_id.trim() == id)
+    }
+
+    fn publish_codex_account_event(&self, event: &str, message: &CodexNotification) {
+        let Some(event_tx) = &self.event_tx else {
+            return;
+        };
+        let mut payload = message["params"].as_object().cloned().unwrap_or_default();
+        payload.insert("deviceId".into(), json!(self.device_id));
+        payload.insert(
+            "processGeneration".into(),
+            json!(message.process_generation()),
+        );
+        let _ = event_tx.send(json!({"type":"event", "event":event, "payload":payload}));
     }
 
     pub(super) fn register_thread_event_route(
@@ -600,12 +473,9 @@ impl RuntimeWorkRpcHandler {
         if thread_id.trim().is_empty() {
             return;
         }
-        self.store.update_task(&local_task_id, |link| {
-            if link.thread_id.as_deref() != Some(thread_id) {
-                link.thread_id = Some(thread_id.to_owned());
-            }
-            clear_runtime_handle_messages(&mut link.runtime_handle);
-        });
+        if !self.bind_runtime_thread(&local_task_id, thread_id) {
+            return;
+        }
         let pending_id = pending_thread_event_route_id(&local_task_id);
         let mut routing = self
             .thread_event_routing
@@ -621,6 +491,7 @@ impl RuntimeWorkRpcHandler {
         });
         if route.local_task_id != local_task_id {
             route.generation = next_thread_event_route_generation(&mut routing);
+            route.event_mapper = Arc::new(Mutex::new(CodexNotificationEventMapper::default()));
             routing.replaying_route_generations.remove(thread_id);
             routing
                 .pending_notifications
@@ -630,9 +501,6 @@ impl RuntimeWorkRpcHandler {
             && !active
             && !is_context_compaction_request(&route.request)
             && is_context_compaction_request(&request);
-        if active {
-            route.event_mapper = Arc::new(Mutex::new(CodexNotificationEventMapper::default()));
-        }
         route
             .event_mapper
             .lock()
@@ -658,12 +526,16 @@ impl RuntimeWorkRpcHandler {
         let Some(thread_updated_at) = timestamp_ms_field(thread, "updatedAt") else {
             return;
         };
-        self.store.update_task(local_task_id, |link| {
-            if !link.running && link.completed_at.is_none() && link.updated_at > thread_updated_at {
-                link.updated_at = thread_updated_at;
-                link.completed_at = Some(thread_updated_at);
-            }
-        });
+        self.store
+            .update_task_without_snapshot(local_task_id, |link| {
+                if !link.running
+                    && link.completed_at.is_none()
+                    && link.updated_at > thread_updated_at
+                {
+                    link.updated_at = thread_updated_at;
+                    link.completed_at = Some(thread_updated_at);
+                }
+            });
     }
 
     #[cfg(test)]
@@ -693,15 +565,48 @@ impl RuntimeWorkRpcHandler {
         if thread_id.trim().is_empty() {
             return;
         }
-        self.store.update_task(local_task_id, |link| {
-            if link.thread_id.as_deref() != Some(thread_id) {
+        self.bind_runtime_thread(local_task_id, thread_id);
+    }
+
+    fn bind_runtime_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
+        let mut accepted = true;
+        let durable_switch = self
+            .store
+            .read_task(local_task_id, |link| {
+                super::super::conversation_sessions::is_identity_conversation(link)
+                    && link.thread_id.as_deref() != Some(thread_id)
+            })
+            .unwrap_or(false);
+        let update = |link: &mut RuntimeTaskLink| {
+            let changed = link.thread_id.as_deref() != Some(thread_id);
+            accepted = super::super::conversation_sessions::bind_thread(link, thread_id, now_ms());
+            if !accepted {
+                return;
+            }
+            if changed {
                 clear_completed_transcript_messages(&mut link.runtime_handle);
                 clear_transcript_snapshot_messages(&mut link.runtime_handle);
             }
-            link.thread_id = Some(thread_id.to_owned());
             clear_runtime_handle_messages(&mut link.runtime_handle);
-            link.updated_at = now_ms();
-        });
+            if changed {
+                link.updated_at = now_ms();
+            }
+        };
+        if durable_switch {
+            if let Err(error) = self.store.try_update_task(local_task_id, update) {
+                log_executor_event(
+                    "conversation session binding failed",
+                    &[
+                        ("local_task_id", local_task_id.into()),
+                        ("error", error.to_string()),
+                    ],
+                );
+                return false;
+            }
+        } else {
+            self.store.update_task(local_task_id, update);
+        }
+        accepted
     }
 
     pub(super) fn register_thread_event_route_for_link(
@@ -991,47 +896,4 @@ fn codex_spawned_child_thread_ids(message: &Value) -> Vec<String> {
         }
     }
     thread_ids
-}
-
-fn merge_codex_turn_items(turn: &mut Value, active_items: Vec<Value>) {
-    let Some(turn_object) = turn.as_object_mut() else {
-        return;
-    };
-    let items = turn_object
-        .entry("items".to_owned())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    if !items.is_array() {
-        *items = Value::Array(Vec::new());
-    }
-    let items = items
-        .as_array_mut()
-        .expect("turn items were normalized to an array");
-    for mut active_item in active_items {
-        let Some(item_id) = string_field(&active_item, "id") else {
-            continue;
-        };
-        if let Some(existing) = items
-            .iter_mut()
-            .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
-        {
-            if item_type(existing) == "commandexecution"
-                && item_type(&active_item) == "commandexecution"
-            {
-                if let Some(output) = raw_string_field(existing, "aggregatedOutput") {
-                    let incoming =
-                        raw_string_field(&active_item, "aggregatedOutput").unwrap_or_default();
-                    if output.starts_with(&incoming) {
-                        active_item["aggregatedOutput"] = Value::String(output);
-                    }
-                }
-            }
-            *existing = active_item;
-        } else {
-            items.push(active_item);
-        }
-    }
-    // Live notifications do not fill gaps in a paginated historical turn.
-    turn_object
-        .entry("itemsView".to_owned())
-        .or_insert_with(|| Value::String("full".to_owned()));
 }

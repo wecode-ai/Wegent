@@ -1,16 +1,16 @@
+import {
+  listWorkspaceBranches,
+  type WorktreePreflightReader,
+} from '@wegent/chat-core/workspace-branches'
 import type { DeviceCommandRequest, DeviceCommandResponse, ProjectWithTasks } from '@/types/api'
 import type {
   ChangeRequest,
   ChangeRequestChecksState,
-  ChangeRequestLookup,
-  ChangeRequestLookupState,
   ChangeRequestMergeability,
-  ChangeRequestMergeQueueState,
   ChangeRequestProvider,
   ChangeRequestState,
   EnvironmentInfo,
 } from '@/types/environment'
-import { getAppPreferences } from '@/desktop/appPreferences'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import {
   configuredWorkspacePath,
@@ -21,6 +21,11 @@ import {
 export interface DeviceCommandApi {
   executeCommand(deviceId: string, data: DeviceCommandRequest): Promise<DeviceCommandResponse>
 }
+
+export type CommitMessageGenerator = (context: {
+  deviceId: string
+  stagedDiff: string
+}) => Promise<string>
 
 type EnvironmentWorkspaceTarget = Pick<WorkspaceTarget, 'deviceId' | 'path'> &
   Partial<Pick<WorkspaceTarget, 'source'>>
@@ -48,7 +53,6 @@ export type EnvironmentDiffMode = 'branch' | 'unstaged' | 'staged' | 'commit'
 export type GitPatchAction = 'stage' | 'unstage' | 'revert'
 
 export interface EnvironmentInfoLoadOptions {
-  changeRequestStatusEnabled?: boolean
   force?: boolean
   onPartialInfo?: (info: EnvironmentInfo) => void
   shareInflight?: boolean
@@ -60,7 +64,6 @@ const ENVIRONMENT_DIFF_COMMANDS: Record<EnvironmentDiffMode, string> = {
   staged: 'git_diff_staged',
   commit: 'git_diff_last_commit',
 }
-const GENERATED_COMMIT_MESSAGE_COMMAND = 'git_generate_commit_message'
 const NO_CHANGES_TO_COMMIT_MESSAGE = 'No changes to commit'
 
 type EnvironmentInfoCacheEntry = {
@@ -128,9 +131,7 @@ function outputAsString(output: DeviceCommandResponse['stdout']): string {
   throw new Error('Expected text stdout from device command')
 }
 
-export function outputAsRecord(
-  output: DeviceCommandResponse['stdout']
-): Record<string, unknown> | null {
+export function outputAsRecord(output: unknown): Record<string, unknown> | null {
   if (typeof output === 'string') {
     try {
       const parsed = JSON.parse(output)
@@ -144,18 +145,6 @@ export function outputAsRecord(
   return output && typeof output === 'object' && !Array.isArray(output)
     ? (output as Record<string, unknown>)
     : null
-}
-
-export function outputAsArray(output: DeviceCommandResponse['stdout']): unknown[] | null {
-  if (typeof output === 'string') {
-    try {
-      const parsed = JSON.parse(output)
-      return Array.isArray(parsed) ? parsed : null
-    } catch {
-      return null
-    }
-  }
-  return Array.isArray(output) ? output : null
 }
 
 function stringValue(record: Record<string, unknown>, ...keys: string[]): string {
@@ -317,23 +306,6 @@ function gitlabCheckStatuses(record: Record<string, unknown>): string[] {
   return [stringValue(pipeline as Record<string, unknown>, 'status')].filter(Boolean)
 }
 
-function githubMergeQueueState(value: unknown): ChangeRequestMergeQueueState {
-  const response =
-    value && typeof value === 'object' && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null
-  const data =
-    response?.data && typeof response.data === 'object' && !Array.isArray(response.data)
-      ? (response.data as Record<string, unknown>)
-      : null
-  const resource =
-    data?.resource && typeof data.resource === 'object' && !Array.isArray(data.resource)
-      ? (data.resource as Record<string, unknown>)
-      : null
-  if (!resource || !Object.hasOwn(resource, 'mergeQueueEntry')) return 'unknown'
-  return resource.mergeQueueEntry ? 'queued' : 'not_queued'
-}
-
 export function parseChangeRequest(
   provider: ChangeRequestProvider,
   value: unknown
@@ -353,6 +325,11 @@ export function parseChangeRequest(
     stringValue(record, 'headRefName', 'source_branch', 'sourceBranch') ||
     (head ? stringValue(head, 'ref') : '')
   const updatedAt = stringValue(record, 'updatedAt', 'updated_at')
+  const lastCommit = outputAsRecord(record.last_commit)
+  const headSha =
+    stringValue(record, 'headRefOid', 'sha') ||
+    (head ? stringValue(head, 'sha') : '') ||
+    (lastCommit ? stringValue(lastCommit, 'id') : '')
 
   return {
     provider,
@@ -367,110 +344,9 @@ export function parseChangeRequest(
     mergeability: normalizeMergeability(provider, record),
     mergeQueue: 'unknown',
     ...(headBranch ? { headBranch } : {}),
+    ...(headSha ? { headSha } : {}),
     ...(updatedAt ? { updatedAt } : {}),
   }
-}
-
-export function classifyChangeRequestCommandError(
-  response: DeviceCommandResponse
-): ChangeRequestLookupState {
-  const message = [response.error, response.stderr].filter(Boolean).join('\n').toLowerCase()
-  if (
-    message.includes('not found') ||
-    message.includes('no such file') ||
-    message.includes('executable file')
-  ) {
-    return 'unavailable'
-  }
-  if (
-    message.includes('auth') ||
-    message.includes('login') ||
-    message.includes('token') ||
-    message.includes('unauthorized')
-  ) {
-    return 'unauthenticated'
-  }
-  return 'error'
-}
-
-async function loadChangeRequest(
-  api: DeviceCommandApi,
-  deviceId: string,
-  path: string,
-  remoteUrl: string,
-  branchName: string,
-  diagnostics: EnvironmentLoadDiagnostics,
-  onInitialLookup?: (lookup: ChangeRequestLookup) => void
-): Promise<ChangeRequestLookup | undefined> {
-  const remote = parseGitRemote(remoteUrl)
-  const branch = branchName.trim()
-  if (!remote || !branch) return undefined
-
-  const provider: ChangeRequestProvider | undefined = remote.host.includes('github')
-    ? 'github'
-    : remote.host.includes('gitlab')
-      ? 'gitlab'
-      : undefined
-  if (!provider) return undefined
-
-  let response: DeviceCommandResponse
-  try {
-    response = await traceEnvironmentOperation(diagnostics, 'change_request', () =>
-      api.executeCommand(deviceId, {
-        command_key:
-          provider === 'github' ? 'git_github_pull_requests' : 'git_gitlab_merge_requests',
-        path,
-        args: [branch],
-        timeout_seconds: 20,
-        max_output_bytes: 256 * 1024,
-      })
-    )
-  } catch {
-    return { provider, state: 'error' }
-  }
-  if (!response.success) {
-    return { provider, state: classifyChangeRequestCommandError(response) }
-  }
-
-  const changeRequests = outputAsArray(response.stdout)
-    ?.map(value => parseChangeRequest(provider, value))
-    .filter((value): value is ChangeRequest => Boolean(value))
-    .sort((left, right) => {
-      if (left.state === 'open' && right.state !== 'open') return -1
-      if (right.state === 'open' && left.state !== 'open') return 1
-      return right.number - left.number
-    })
-  const changeRequest = changeRequests?.[0]
-  if (!changeRequest) {
-    return { provider, state: 'not_found' }
-  }
-
-  onInitialLookup?.({
-    provider,
-    state: 'found',
-    changeRequest: { ...changeRequest },
-  })
-
-  if (provider === 'github' && changeRequest.state === 'open') {
-    try {
-      const queueResponse = await traceEnvironmentOperation(diagnostics, 'merge_queue', () =>
-        api.executeCommand(deviceId, {
-          command_key: 'git_github_pull_request_merge_queue',
-          path,
-          args: ['-F', `url=${changeRequest.url}`],
-          timeout_seconds: 20,
-          max_output_bytes: 64 * 1024,
-        })
-      )
-      if (queueResponse.success) {
-        changeRequest.mergeQueue = githubMergeQueueState(outputAsRecord(queueResponse.stdout))
-      }
-    } catch {
-      changeRequest.mergeQueue = 'unknown'
-    }
-  }
-
-  return { provider, state: 'found', changeRequest }
 }
 
 function environmentInfoCacheKey(
@@ -658,21 +534,6 @@ export async function removeGitWorktree(
   })
 }
 
-function prioritizeBranches(
-  branches: string[],
-  preferredBranches: Array<string | null | undefined>
-): string[] {
-  const preferred = preferredBranches
-    .map(branch => branch?.trim())
-    .filter((branch): branch is string => Boolean(branch))
-
-  const uniqueBranches = [...new Set(branches)].filter(Boolean)
-  const preferredSet = new Set(preferred)
-  const orderedPreferred = preferred.filter(branch => uniqueBranches.includes(branch))
-  const remaining = uniqueBranches.filter(branch => !preferredSet.has(branch))
-  return [...orderedPreferred, ...remaining]
-}
-
 async function runGitCommand(
   api: DeviceCommandApi,
   deviceId: string,
@@ -719,42 +580,6 @@ async function probeGitRepository(
   })
 
   return response.success && outputAsString(response.stdout).trim() === 'true'
-}
-
-async function generateCommitMessage(
-  api: DeviceCommandApi,
-  deviceId: string,
-  path: string
-): Promise<string> {
-  const response = await api.executeCommand(deviceId, {
-    command_key: GENERATED_COMMIT_MESSAGE_COMMAND,
-    path,
-    timeout_seconds: 120,
-    max_output_bytes: 8192,
-  })
-
-  if (!response.success) {
-    throw new Error(response.error || response.stderr || 'Failed to generate commit message')
-  }
-
-  const payload = outputAsRecord(response.stdout)
-  if (!payload) {
-    throw new Error('Failed to generate commit message')
-  }
-  if (payload.success === false) {
-    const error = typeof payload.error === 'string' ? payload.error.trim() : ''
-    throw new Error(error || 'Failed to generate commit message')
-  }
-
-  const message = typeof payload.message === 'string' ? payload.message.trim() : ''
-  const firstLine = message
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .find(Boolean)
-  if (!firstLine) {
-    throw new Error('Failed to generate commit message')
-  }
-  return firstLine
 }
 
 async function loadBranchDiffShortStat(
@@ -810,7 +635,6 @@ async function loadProjectEnvironmentUncached(
   project: ProjectWithTasks | null,
   target?: EnvironmentWorkspaceTarget | null,
   onPartialInfo?: (info: EnvironmentInfo) => void,
-  changeRequestStatusEnabled?: boolean,
   diagnostics: EnvironmentLoadDiagnostics = {
     loadId: ++environmentLoadSequence,
     startedAt: environmentNow(),
@@ -858,100 +682,44 @@ async function loadProjectEnvironmentUncached(
     const branchNamePromise = traceEnvironmentOperation(diagnostics, 'git_branch', () =>
       runGitCommand(api, deviceId, 'git_branch', path)
     )
-    const shortStatPromise = traceEnvironmentOperation(diagnostics, 'git_diff', () =>
+    const diffPromise = traceEnvironmentOperation(diagnostics, 'git_diff', () =>
       loadBranchDiffShortStat(api, deviceId, path)
-    )
-    const porcelainPromise = traceEnvironmentOperation(diagnostics, 'git_status', () =>
-      runGitCommand(api, deviceId, 'git_status_porcelain', path)
-    ).catch(() => '')
+    ).then(async shortStat => {
+      // A successful shortstat includes only tracked changes. Inspect pending
+      // files only when shortstat is unavailable, such as before the first commit.
+      if (shortStat !== null) return parseGitShortStat(shortStat)
+
+      const porcelain = await traceEnvironmentOperation(diagnostics, 'git_status', () =>
+        runGitCommand(api, deviceId, 'git_status_porcelain', path)
+      ).catch(() => '')
+      const lines = porcelain.split('\n').filter(line => line.trim().length > 0)
+      const additions = porcelainHasTrackedChanges(lines) ? 0 : lines.length
+      return { additions: `+${additions}`, deletions: '-0' }
+    })
     const remoteUrlPromise = traceEnvironmentOperation(diagnostics, 'git_remote', () =>
       runGitCommand(api, deviceId, 'git_remote_url', path)
     ).catch(() => '')
-    const changeRequestEnabledPromise =
-      changeRequestStatusEnabled === undefined
-        ? traceEnvironmentOperation(diagnostics, 'change_request_preference', () =>
-            getAppPreferences().then(preferences => preferences.changeRequestStatusEnabled)
-          )
-        : Promise.resolve(changeRequestStatusEnabled)
     const branchInfoPromise = Promise.all([branchNamePromise, remoteUrlPromise]).then(
       ([branchName, remoteUrl]) => {
+        const remote = parseGitRemote(remoteUrl)
         const branchInfo: EnvironmentInfo = {
           ...environmentWorkspaceInfo,
           additions: '',
           deletions: '',
           isGitRepository: true,
           branchName,
+          remoteUrl: remote ? `https://${remote.host}/${remote.repoPath}` : undefined,
           createPullRequestUrl: buildPullRequestUrl(remoteUrl, branchName),
         }
         logEnvironmentLoad(diagnostics, 'branch_published', { branchName })
         onPartialInfo?.(branchInfo)
-        return { branchInfo, branchName, remoteUrl }
+        return branchInfo
       }
     )
-    const changeRequestPromise = Promise.all([branchInfoPromise, changeRequestEnabledPromise]).then(
-      async ([{ branchInfo, branchName, remoteUrl }, changeRequestStatusEnabled]) => {
-        const changeRequest = changeRequestStatusEnabled
-          ? await loadChangeRequest(
-              api,
-              deviceId,
-              path,
-              remoteUrl,
-              branchName,
-              diagnostics,
-              initialLookup => {
-                logEnvironmentLoad(diagnostics, 'change_request_published', {
-                  state: initialLookup.state,
-                  number: initialLookup.changeRequest?.number,
-                })
-                onPartialInfo?.({ ...branchInfo, changeRequest: initialLookup })
-              }
-            )
-          : undefined
-        if (changeRequest) {
-          logEnvironmentLoad(diagnostics, 'change_request_final_published', {
-            state: changeRequest.state,
-            number: changeRequest.changeRequest?.number,
-          })
-          onPartialInfo?.({ ...branchInfo, changeRequest })
-        }
-        return changeRequest
-      }
-    )
-    const [{ branchName, remoteUrl }, shortStat, porcelain, changeRequest] = await Promise.all([
-      branchInfoPromise,
-      shortStatPromise,
-      porcelainPromise,
-      changeRequestPromise,
-    ])
-    const diff = parseGitShortStat(shortStat ?? '')
-    const porcelainLines = porcelain.split('\n').filter(line => line.trim().length > 0)
+    const [branchInfo, diff] = await Promise.all([branchInfoPromise, diffPromise])
 
-    // git diff --shortstat counts changed lines of tracked files, which is the
-    // same basis code hosting uses, so untracked files never inflate the line
-    // counts. Only a repository without any commit baseline falls back to the
-    // pending file count; a committed repository keeps the (empty) shortstat.
-    if (
-      shortStat === null &&
-      porcelainLines.length > 0 &&
-      !porcelainHasTrackedChanges(porcelainLines)
-    ) {
-      diff.additions = `+${porcelainLines.length}`
-    }
-
-    const result = {
-      ...environmentWorkspaceInfo,
-      ...diff,
-      isGitRepository: true,
-      branchName,
-      createPullRequestUrl: buildPullRequestUrl(remoteUrl, branchName),
-      ...(changeRequest ? { changeRequest } : {}),
-    }
-    logEnvironmentLoad(diagnostics, 'completed', {
-      branchName,
-      changeRequestState: changeRequest?.state,
-      changeRequestNumber: changeRequest?.changeRequest?.number,
-    })
-    return result
+    logEnvironmentLoad(diagnostics, 'completed', { branchName: branchInfo.branchName })
+    return { ...branchInfo, ...diff }
   } catch (error) {
     const isGitRepository = await probeGitRepository(api, deviceId, path).catch(() => undefined)
     if (isGitRepository === false) {
@@ -982,21 +750,11 @@ export async function loadProjectEnvironment(
     return cloneEnvironmentInfo(EMPTY_ENVIRONMENT_INFO)
   }
 
-  const workspaceCacheKey = environmentInfoCacheKey(project, target)
-  if (!workspaceCacheKey) {
+  const cacheKey = environmentInfoCacheKey(project, target)
+  if (!cacheKey) {
     logEnvironmentLoad(diagnostics, 'cache_bypassed')
-    return loadProjectEnvironmentUncached(
-      api,
-      project,
-      target,
-      options.onPartialInfo,
-      options.changeRequestStatusEnabled,
-      diagnostics
-    )
+    return loadProjectEnvironmentUncached(api, project, target, options.onPartialInfo, diagnostics)
   }
-  const cacheKey = `${workspaceCacheKey}\0change-request:${String(
-    options.changeRequestStatusEnabled ?? 'preference'
-  )}`
 
   const now = Date.now()
   const environmentInfoCache = getEnvironmentInfoCache(api)
@@ -1036,7 +794,6 @@ export async function loadProjectEnvironment(
   if (staleInfo && options.onPartialInfo) {
     logEnvironmentLoad(diagnostics, 'stale_cache_published', {
       branchName: staleInfo.branchName,
-      changeRequestNumber: staleInfo.changeRequest?.changeRequest?.number,
     })
     options.onPartialInfo(cloneEnvironmentInfo(staleInfo))
   }
@@ -1050,22 +807,11 @@ export async function loadProjectEnvironment(
     project,
     target,
     partialInfo => {
-      const previousInfo = partialState.info
-      partialState.info =
-        previousInfo &&
-        previousInfo.workspacePath === partialInfo.workspacePath &&
-        previousInfo.deviceId === partialInfo.deviceId &&
-        !partialInfo.changeRequest
-          ? {
-              ...partialInfo,
-              ...(previousInfo.changeRequest ? { changeRequest: previousInfo.changeRequest } : {}),
-            }
-          : cloneEnvironmentInfo(partialInfo)
+      partialState.info = cloneEnvironmentInfo(partialInfo)
       partialState.listeners.forEach(listener =>
         listener(cloneEnvironmentInfo(partialState.info ?? partialInfo))
       )
     },
-    options.changeRequestStatusEnabled,
     diagnostics
   )
   logEnvironmentLoad(diagnostics, 'cache_miss', {
@@ -1092,7 +838,7 @@ export async function loadProjectEnvironment(
   try {
     return cloneEnvironmentInfo(await promise)
   } catch (error) {
-    environmentInfoCache.delete(cacheKey)
+    if (environmentInfoCache.get(cacheKey) === entry) environmentInfoCache.delete(cacheKey)
     throw error
   } finally {
     if (options.onPartialInfo) {
@@ -1143,7 +889,8 @@ export async function commitProjectChanges(
   api: DeviceCommandApi,
   project: ProjectWithTasks | null,
   message: string,
-  target?: EnvironmentWorkspaceTarget | null
+  target?: EnvironmentWorkspaceTarget | null,
+  generateMessage?: CommitMessageGenerator
 ): Promise<void> {
   let commitMessage = message.trim()
 
@@ -1157,12 +904,16 @@ export async function commitProjectChanges(
   if (!commitMessage) {
     const stagedDiff = await runGitCommand(api, deviceId, 'git_diff_staged', path, {
       timeoutSeconds: 30,
-      maxOutputBytes: 4096,
+      maxOutputBytes: 200_000,
     })
     if (!stagedDiff.trim()) {
       throw new Error(NO_CHANGES_TO_COMMIT_MESSAGE)
     }
-    commitMessage = await generateCommitMessage(api, deviceId, path)
+    if (!generateMessage) throw new Error('Commit message generation is unavailable')
+    commitMessage = (await generateMessage({ deviceId, stagedDiff })).trim()
+    if (!commitMessage || /[\r\n]/.test(commitMessage)) {
+      throw new Error('Failed to generate commit message')
+    }
   }
 
   await runGitCommand(api, deviceId, 'git_commit', path, {
@@ -1188,31 +939,23 @@ export async function commitAndPushProjectChanges(
   api: DeviceCommandApi,
   project: ProjectWithTasks | null,
   message: string,
-  target?: EnvironmentWorkspaceTarget | null
+  target?: EnvironmentWorkspaceTarget | null,
+  generateMessage?: CommitMessageGenerator
 ): Promise<void> {
-  await commitProjectChanges(api, project, message, target)
+  await commitProjectChanges(api, project, message, target, generateMessage)
   await pushProjectChanges(api, project, target)
 }
 
 export async function listProjectBranches(
-  api: DeviceCommandApi,
+  api: DeviceCommandApi & { preflightWorktree: WorktreePreflightReader },
   project: ProjectWithTasks | null,
   target?: EnvironmentWorkspaceTarget | null
 ): Promise<string[]> {
   const { deviceId, path } = await commandContext(api, project, target)
-  const [output, currentBranch] = await Promise.all([
-    runGitCommand(api, deviceId, 'git_branch_list', path, {
-      timeoutSeconds: 15,
-      maxOutputBytes: 1024 * 64,
-    }),
-    runGitCommand(api, deviceId, 'git_branch', path).catch(() => ''),
-  ])
-
-  const branches = output
-    .split('\n')
-    .map(branch => branch.trim())
-    .filter(Boolean)
-  return prioritizeBranches(branches, [currentBranch])
+  return listWorkspaceBranches(input => api.preflightWorktree(input), {
+    deviceId,
+    sourcePath: path,
+  })
 }
 
 export async function checkoutProjectBranch(

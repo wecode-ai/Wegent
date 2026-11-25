@@ -27,6 +27,8 @@ import type {
   RuntimeSendRequest,
   RuntimeSendResponse,
   RuntimeTaskAddress,
+  RuntimeTaskSummary,
+  RuntimeTaskCancelRequest,
   RuntimeTaskCancelResponse,
   RuntimeTaskCreateRequest,
   RuntimeTaskCreateResponse,
@@ -36,6 +38,8 @@ import type {
   RuntimeTaskQueueReorderResponse,
   RuntimeTranscriptRequest,
   RuntimeTranscriptResponse,
+  RuntimeTranscriptSearchRequest,
+  RuntimeTranscriptSearchResponse,
   RuntimeWorktreeCapabilitiesRequest,
   RuntimeWorktreeCapabilitiesResponse,
   RuntimeWorktreePreflightRequest,
@@ -99,13 +103,24 @@ export interface ExecutorCommandClient {
 }
 
 export interface ExecutorRuntimeClient {
+  /** Optional point lookup on the owning executor; it never reads transcript bodies. */
+  getRuntimeTask?: (
+    address: RuntimeTaskAddress,
+    options?: Pick<HttpRequestOptions, 'signal'>
+  ) => Promise<RuntimeTaskSummary | null>
   prepareRuntimeModel: (data: RuntimeModelPrepareRequest) => Promise<boolean>
   listRuntimeWork: (
     requestOptions?: RuntimeWorkListRequestOptions
   ) => Promise<RuntimeWorkListResponse>
   prepareDeviceWorkspace: ReturnType<typeof createRuntimeWorkApi>['prepareDeviceWorkspace']
   deleteDeviceWorkspace: ReturnType<typeof createRuntimeWorkApi>['deleteDeviceWorkspace']
-  getRuntimeTranscript: (data: RuntimeTranscriptRequest) => Promise<RuntimeTranscriptResponse>
+  getRuntimeTranscript: (
+    data: RuntimeTranscriptRequest,
+    options?: Pick<HttpRequestOptions, 'signal'>
+  ) => Promise<RuntimeTranscriptResponse>
+  searchRuntimeTranscript: (
+    data: RuntimeTranscriptSearchRequest
+  ) => Promise<RuntimeTranscriptSearchResponse>
   searchRuntimeWork: (data: RuntimeWorkSearchRequest) => Promise<RuntimeWorkSearchResponse>
   searchRuntimeWorkspace: (
     data: RuntimeWorkspaceSearchRequest
@@ -170,7 +185,7 @@ export interface ExecutorRuntimeClient {
   deleteArchivedConversationsBulk: ReturnType<
     typeof createRuntimeWorkApi
   >['deleteArchivedConversationsBulk']
-  cancelRuntimeTask: (address: RuntimeTaskAddress) => Promise<RuntimeTaskCancelResponse>
+  cancelRuntimeTask: (request: RuntimeTaskCancelRequest) => Promise<RuntimeTaskCancelResponse>
   forceStartRuntimeTask: (address: RuntimeTaskAddress) => Promise<RuntimeTaskCancelResponse>
   reorderQueuedRuntimeTask: (
     data: RuntimeTaskQueueReorderRequest
@@ -231,14 +246,15 @@ export function createInMemoryExecutorRegistry(
   }
 
   const resolve = async (deviceId: string) => {
-    if (entries.length === 0) {
+    if (entries.length === 0 && !loadEntry) {
       await refresh()
     }
     let entry = entries.find(item => item.deviceId === deviceId)
-    if (!entry && loadEntry) {
+    if (loadEntry) {
       const loadedEntry = await loadEntry(deviceId)
+      entries = entries.filter(item => item.deviceId !== deviceId)
+      entry = loadedEntry ?? undefined
       if (loadedEntry) {
-        entry = loadedEntry
         entries = [...entries.filter(item => item.deviceId !== loadedEntry.deviceId), loadedEntry]
       }
     }

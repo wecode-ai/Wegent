@@ -380,6 +380,7 @@ export function reduceChatDoneEvent({
     error: event.hasError ? event.errorMessage : existingMessage.error,
     messageId: event.messageId ?? existingMessage.messageId,
     sources: event.sources || existingMessage.sources,
+    contexts: event.contexts ?? existingMessage.contexts,
     result: mergedResult,
   })
 
@@ -446,6 +447,9 @@ export function reduceChatErrorEvent({
     timestamp: Date.now(),
     error: event.error,
     errorType: event.errorType ?? existingMessage.errorType,
+    result: event.errorInfo
+      ? { ...existingMessage.result, error_info: event.errorInfo }
+      : existingMessage.result,
     messageId: event.messageId ?? existingMessage.messageId,
   })
 

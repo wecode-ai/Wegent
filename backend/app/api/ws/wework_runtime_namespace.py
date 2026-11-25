@@ -15,6 +15,7 @@ from socketio.exceptions import ConnectionRefusedError
 
 from app.api.ws.connection_utils import enter_connect_room, save_connect_session
 from app.api.ws.decorators import trace_websocket_event
+from app.api.ws.mcp_app_ownership import McpAppOwnership
 from app.core.config import settings
 from app.schemas.project_chat import (
     ProjectChatAgentFailure,
@@ -32,6 +33,7 @@ from app.services.device.command_registry import (
 )
 from app.services.device.command_service import (
     DeviceCommandError,
+    is_builtin_native_git_command,
     local_device_command_service,
 )
 from app.services.device.remote_control_policy import (
@@ -43,11 +45,13 @@ from app.services.device.runtime_route import (
     runtime_route_resolver,
 )
 from app.services.device.runtime_rpc_service import (
+    APP_DEVICE_TASK_READ_METHODS,
     RuntimeRpcError,
     encode_runtime_rpc_response,
     runtime_rpc_service,
 )
 from app.services.project_chat.execution_snapshot import reconcile_execution_snapshot
+from app.services.project_chat.message_provenance import shared_project_chat_message
 from app.services.project_chat.service import project_chat_service
 from shared.telemetry.context import set_request_context, set_user_context
 
@@ -135,6 +139,7 @@ class WeworkRuntimeNamespace(socketio.AsyncNamespace):
 
     def __init__(self, namespace: str = WEWORK_RUNTIME_NAMESPACE):
         super().__init__(namespace)
+        self._mcp_app_ownership = McpAppOwnership(self._release_mcp_app)
         self._event_handlers: dict[str, str] = {
             WEWORK_RUNTIME_REQUEST_EVENT: "on_runtime_request",
             PROJECT_CHAT_SUBSCRIBE_EVENT: "on_project_chat_subscribe",
@@ -205,6 +210,21 @@ class WeworkRuntimeNamespace(socketio.AsyncNamespace):
         )
         logger.info("[Wework Runtime WS] Connected user=%s sid=%s", user.id, sid)
 
+    async def _release_mcp_app(
+        self, user_id: int, device_id: str, payload: dict[str, Any]
+    ) -> None:
+        await relay_ipc_request(
+            user_id=user_id,
+            device_id=device_id,
+            method="runtime.mcp_apps.request",
+            params=payload,
+            timeout_seconds=DEFAULT_IPC_TIMEOUT_SECONDS,
+        )
+
+    async def on_disconnect(self, sid: str, reason: Any = None) -> None:
+        """Revoke retained app sessions when their authenticated owner disappears."""
+        await self._mcp_app_ownership.disconnect(sid)
+
     async def on_runtime_request(self, sid: str, data: dict) -> dict:
         """Relay one app IPC-style runtime request to an online executor."""
 
@@ -245,13 +265,22 @@ class WeworkRuntimeNamespace(socketio.AsyncNamespace):
                 user_email=string_field(session, "user_email") or "",
             )
 
-        try:
-            result = await relay_ipc_request(
+        async def invoke() -> dict[str, Any]:
+            return await relay_ipc_request(
                 user_id=int(user_id),
                 device_id=device_id,
                 method=method,
                 params=params,
                 timeout_seconds=timeout_seconds_from(data),
+            )
+
+        try:
+            result = (
+                await self._mcp_app_ownership.request(
+                    sid, int(user_id), device_id, params, invoke
+                )
+                if method == "runtime.mcp_apps.request"
+                else await invoke()
             )
         except RuntimeRpcError as exc:
             return ipc_error(
@@ -393,7 +422,7 @@ class WeworkRuntimeNamespace(socketio.AsyncNamespace):
             message = result["message"]
             await self.emit(
                 PROJECT_CHAT_CREATED_EVENT,
-                message,
+                shared_project_chat_message(message),
                 room=project_chat_room(request.project_id, request.task_id),
             )
         return {
@@ -478,6 +507,11 @@ class WeworkRuntimeNamespace(socketio.AsyncNamespace):
             )
         for message in result:
             await emit_project_chat_message(self, message)
+        if result:
+            from app.core.async_utils import schedule_async_task
+            from app.tasks.robot_queue_tasks import consume_queues_background
+
+            schedule_async_task(consume_queues_background)
         return {"ok": True, "result": result}
 
 
@@ -493,12 +527,12 @@ async def relay_ipc_request(
 
     project_transcript = False
     if (
-        method == "runtime.tasks.transcript"
+        method in APP_DEVICE_TASK_READ_METHODS
         and params.get("projectSession") is not None
     ):
         try:
             user_id, params = await run_sync_in_executor(
-                _project_transcript_request, user_id, device_id, params
+                _project_transcript_request, user_id, device_id, params, method
             )
             project_transcript = True
         except (HTTPException, ValidationError) as exc:
@@ -508,15 +542,20 @@ async def relay_ipc_request(
             ) from exc
 
     if method == "device.execute_command":
+        command_key = str(params.get("command_key") or "")
+        configured_commands = settings.LOCAL_DEVICE_COMMANDS
         try:
             command = resolve_local_device_command(
-                str(params.get("command_key") or ""),
-                settings.LOCAL_DEVICE_COMMANDS,
+                command_key,
+                configured_commands,
             )
         except CommandRegistryError as exc:
             raise DeviceCommandError(str(exc)) from exc
         if command is None:
             raise DeviceCommandError("Device command key is not configured")
+        uses_native_git_command = is_builtin_native_git_command(
+            command_key, configured_commands
+        )
         try:
             route = await runtime_route_resolver.resolve(
                 user_id=user_id,
@@ -540,6 +579,7 @@ async def relay_ipc_request(
             user_id=user_id,
             device_id=route.runtime_device_id,
             command=command.command,
+            command_key=command_key if uses_native_git_command else None,
             path=params.get("path") if isinstance(params.get("path"), str) else None,
             cwd=params.get("cwd") if isinstance(params.get("cwd"), str) else None,
             args=params.get("args") if isinstance(params.get("args"), list) else [],
@@ -559,16 +599,34 @@ async def relay_ipc_request(
 
 
 def _project_transcript_request(
-    user_id: int, device_id: str, params: dict[str, Any]
+    user_id: int,
+    device_id: str,
+    params: dict[str, Any],
+    method: str,
 ) -> tuple[int, dict[str, Any]]:
-    from app.schemas.runtime_work import RuntimeTranscriptRequest
+    from app.schemas.runtime_work import (
+        RuntimeTranscriptRequest,
+        RuntimeTranscriptSearchRequest,
+    )
     from app.services.project_chat.session_access import resolve_project_transcript
-    from app.services.runtime_work_service import _runtime_transcript_payload
+    from app.services.runtime_work_service import (
+        _runtime_transcript_payload,
+        _runtime_transcript_search_payload,
+    )
 
-    request = RuntimeTranscriptRequest.model_validate({**params, "deviceId": device_id})
+    search = method == "runtime.tasks.transcript.search"
+    request_type = (
+        RuntimeTranscriptSearchRequest if search else RuntimeTranscriptRequest
+    )
+    request = request_type.model_validate({**params, "deviceId": device_id})
     with get_db_session() as db:
         owner, address = resolve_project_transcript(db, user_id, request)
-        return owner, _runtime_transcript_payload(request, address)
+        payload = (
+            _runtime_transcript_search_payload(request, address)
+            if search
+            else _runtime_transcript_payload(request, address)
+        )
+        return owner, payload
 
 
 def ipc_error(
@@ -599,8 +657,13 @@ def runtime_rpc_failure(result: dict, method: str) -> dict[str, Any]:
 
     error = result.get("error")
     if isinstance(error, str) and error.strip():
+        code = result.get("code")
         return {
-            "code": "runtime_rpc_failed",
+            "code": (
+                code.strip()
+                if isinstance(code, str) and code.strip()
+                else "runtime_rpc_failed"
+            ),
             "message": error.strip(),
             "retryable": False,
             "details": {},
@@ -683,7 +746,7 @@ async def emit_project_chat_message(
     task_id = message.get("taskId")
     await namespace.emit(
         PROJECT_CHAT_CREATED_EVENT,
-        message,
+        shared_project_chat_message(message),
         room=project_chat_room(project_id, str(task_id) if task_id else None),
     )
 

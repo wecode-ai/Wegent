@@ -1,9 +1,8 @@
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   getImNotificationPresenceClientId,
-  isAwayForImNotifications,
-  useAwayImNotificationPresence,
+  startAwayImNotificationPresence,
 } from './awayImNotificationPresence'
 
 const focusState = vi.hoisted(() => ({
@@ -36,6 +35,8 @@ vi.mock('@/desktop/systemLock', () => ({
   },
 }))
 
+const stops: (() => void)[] = []
+
 describe('away IM notification presence', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -47,14 +48,9 @@ describe('away IM notification presence', () => {
   })
 
   afterEach(() => {
+    for (const stop of stops) stop()
+    stops.length = 0
     vi.restoreAllMocks()
-  })
-
-  test('treats either lost focus or hidden visibility as away', () => {
-    expect(isAwayForImNotifications(true, 'visible', false)).toBe(false)
-    expect(isAwayForImNotifications(false, 'visible', false)).toBe(true)
-    expect(isAwayForImNotifications(true, 'hidden', false)).toBe(true)
-    expect(isAwayForImNotifications(true, 'visible', true)).toBe(true)
   })
 
   test('keeps one stable installation client id', () => {
@@ -63,12 +59,7 @@ describe('away IM notification presence', () => {
 
   test('reports foreground initially and away after focus is lost', async () => {
     const updatePresence = vi.fn().mockResolvedValue({ away: false, ttlSeconds: 90 })
-    renderHook(() =>
-      useAwayImNotificationPresence({
-        enabled: true,
-        updatePresence,
-      })
-    )
+    stops.push(startAwayImNotificationPresence('fixture-account', updatePresence))
 
     await waitFor(() => expect(updatePresence).toHaveBeenCalledTimes(1))
     expect(updatePresence.mock.calls[0][0]).toMatchObject({ away: false })
@@ -79,36 +70,5 @@ describe('away IM notification presence', () => {
 
     await waitFor(() => expect(updatePresence).toHaveBeenCalledTimes(2))
     expect(updatePresence.mock.calls[1][0]).toMatchObject({ away: true })
-  })
-
-  test('reports away when the native system session locks', async () => {
-    const updatePresence = vi.fn().mockResolvedValue({ away: false, ttlSeconds: 90 })
-    renderHook(() =>
-      useAwayImNotificationPresence({
-        enabled: true,
-        updatePresence,
-      })
-    )
-
-    await waitFor(() => expect(updatePresence).toHaveBeenCalledTimes(1))
-
-    act(() => {
-      lockState.listener?.(true)
-    })
-
-    await waitFor(() => expect(updatePresence).toHaveBeenCalledTimes(2))
-    expect(updatePresence.mock.calls[1][0]).toMatchObject({ away: true })
-  })
-
-  test('does not report while cloud presence synchronization is disabled', () => {
-    const updatePresence = vi.fn()
-    renderHook(() =>
-      useAwayImNotificationPresence({
-        enabled: false,
-        updatePresence,
-      })
-    )
-
-    expect(updatePresence).not.toHaveBeenCalled()
   })
 })

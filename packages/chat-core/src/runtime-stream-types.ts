@@ -15,13 +15,14 @@ export interface RuntimeGoal {
   updatedAt: number;
 }
 
-export interface RuntimeGoalContinuationPayload {
+export interface RuntimeTurnUpdatedPayload {
+  task?: import("./runtime-task-api-types").RuntimeTaskSummary;
   taskId?: string;
   subtaskId?: string;
   deviceId?: string;
   threadId?: string;
   turnId?: string;
-  status: RuntimeGoalContinuationStatus;
+  status: RuntimeTurnUpdateStatus;
 }
 
 export interface RuntimeSupervisorState {
@@ -54,6 +55,7 @@ export interface ChatChunkPayload {
 }
 
 export interface ChatDonePayload {
+  task?: import("./runtime-task-api-types").RuntimeTaskSummary;
   taskId?: string;
   subtaskId?: string;
   offset?: number;
@@ -62,17 +64,27 @@ export interface ChatDonePayload {
 }
 
 export interface ChatErrorPayload {
+  task?: import("./runtime-task-api-types").RuntimeTaskSummary;
   taskId?: string;
   subtaskId?: string;
   error: string;
   type?: string;
+  errorInfo?: import("./api-types").ChatErrorInfo;
   deviceId?: string;
   shellType?: string;
   startedAt?: number;
   durationMs?: number;
 }
 
+export interface ChatRecoveredPayload {
+  taskId?: string;
+  subtaskId?: string;
+  deviceId?: string;
+  turnId: string;
+}
+
 export interface ChatStartPayload {
+  task?: import("./runtime-task-api-types").RuntimeTaskSummary;
   taskId?: string;
   subtaskId?: string;
   clientUserMessageId?: string;
@@ -101,6 +113,7 @@ export interface ChatBlockUpdatedPayload {
   blockId: string;
   content?: string;
   contentDelta?: string;
+  contentOffset?: number;
   toolOutput?: unknown;
   toolOutputDelta?: string;
   toolOutputTruncated?: boolean;
@@ -146,6 +159,7 @@ export interface RuntimeGuidanceAppliedPayload {
   guidanceId: string;
   clientGuidanceId?: string;
   message: string;
+  source?: import("./workbench-message-reducer").MessageSource;
   appliedAtMs: number;
 }
 
@@ -176,7 +190,7 @@ export type RuntimeGoalStatus =
   | "budgetLimited"
   | "complete";
 
-export type RuntimeGoalContinuationStatus = "started" | "settled";
+export type RuntimeTurnUpdateStatus = "started" | "settled";
 
 export type RuntimeSupervisorMode = "suggest" | "auto";
 
@@ -243,6 +257,8 @@ export interface RuntimeEventLaggedPayload {
 export interface RuntimeWorkChangedPayload {
   deviceId?: string;
   taskId: string;
+  archived?: boolean;
+  archiveCleanup?: { workspacePath: string; errors: string[] };
 }
 
 export interface ProjectTaskAssignedPayload {
@@ -251,6 +267,9 @@ export interface ProjectTaskAssignedPayload {
   itemId: string;
   itemTitle: string;
   assignerName: string;
+  projectStore?: "local" | "backend";
+  assignmentId?: string;
+  recipientUserId?: string;
 }
 export interface ChatStreamHandlers {
   scope?: ChatStreamScope;
@@ -258,6 +277,7 @@ export interface ChatStreamHandlers {
   onChatChunk?: (payload: ChatChunkPayload) => void;
   onChatDone?: (payload: ChatDonePayload) => void;
   onChatError?: (payload: ChatErrorPayload) => void;
+  onChatRecovered?: (payload: ChatRecoveredPayload) => void;
   onBlockCreated?: (payload: ChatBlockCreatedPayload) => void;
   onBlockUpdated?: (payload: ChatBlockUpdatedPayload) => void;
   onSubagentActivity?: (payload: RuntimeSubagentActivityPayload) => void;
@@ -266,13 +286,22 @@ export interface ChatStreamHandlers {
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeGoalCleared?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeSupervisorUpdated?: (payload: RuntimeSupervisorEventPayload) => void;
-  onRuntimeGoalContinuation?: (payload: RuntimeGoalContinuationPayload) => void;
+  onRuntimeTurnUpdated?: (payload: RuntimeTurnUpdatedPayload) => void;
   onRuntimePlanUpdated?: (payload: RuntimePlanEventPayload) => void;
   onGuidanceApplied?: (payload: RuntimeGuidanceAppliedPayload) => void;
   onRuntimeEventLagged?: (payload: RuntimeEventLaggedPayload) => void;
   onRuntimeTransportReplaced?: (
     payload: RuntimeTransportReplacedPayload,
   ) => void;
-  onWeworkNotification?: () => void;
+  onWeworkNotification?: (payload?: {
+    id: string;
+    stored: boolean;
+    standInStartFailure?: {
+      userId: number;
+      itemTitle: string;
+      code: string;
+      url: string;
+    };
+  }) => void;
   onProjectTaskAssigned?: (payload: ProjectTaskAssignedPayload) => void;
 }

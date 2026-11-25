@@ -1,36 +1,41 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Archive, CheckCheck } from 'lucide-react'
 import { isDefaultWorkItemProject } from '@/api/deliveries'
+import { Tooltip } from '@/components/ui/tooltip'
+import type {
+  BoardCardDisplaySettings,
+  CloudTodoBoardTaskBinding,
+} from '@/features/todo/CloudTodoBoardCard'
+import { CloudTodoBoardCard } from '@/features/todo/CloudTodoBoardCard'
+import { CloudTodoModal as Modal } from '@/features/todo/CloudTodoModal'
+import type { ProjectSpaceApi } from '@/features/todo/projectSpaceSelection'
+import { findProjectSpaceContextSourceForTask } from '@/features/todo/projectSpaceSelection'
+import type { RuntimeMyWorkItem } from '@/features/todo/runtimeMyWork'
+import { runtimeMyWorkItems } from '@/features/todo/runtimeMyWork'
+import { TaskBoardColumnCreateButton } from '@/features/todo/TaskBoardActions'
+import { columnDotClasses, columns } from '@/features/todo/todoShared'
+import type { RuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
+import { getRuntimeTaskReminderKey } from '@/features/workbench/runtimeTaskReminders'
+import type { ArchiveRuntimeConversationsResult } from '@/features/workbench/workbenchContextTypes'
+import { useTranslation } from '@/hooks/useTranslation'
+import { allSettledWithConcurrency } from '@/lib/promise-concurrency'
+import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/api'
+import { createCollaborationTranslator } from '@wegent/collaboration'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import type { ProjectBoardColumn, ProjectBoardGroupBy } from '@wegent/collaboration/project-board'
 import {
   createStandardCloudBoardColumns,
   ProjectBoardBody,
   ProjectBoardGroupPicker,
   useStandardCloudBoardController,
-  type ProjectBoardColumn,
-  type ProjectBoardGroupBy,
 } from '@wegent/collaboration/project-board'
-import { projectBoardDnd } from '@wegent/collaboration/project-board/projectBoardDnd'
+import { Archive, CheckCheck } from 'lucide-react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import type { RuntimeTaskContextSource } from './taskBoardContextSource'
 import {
-  CloudTodoBoardCard,
-  type BoardCardDisplaySettings,
-  type CloudTodoBoardTaskBinding,
-} from '@/features/todo/CloudTodoBoardCard'
-import { TaskBoardColumnCreateButton } from '@/features/todo/TaskBoardActions'
-import { CloudTodoModal as Modal } from '@/features/todo/CloudTodoModal'
-import {
-  findProjectSpaceContextSourceForTask,
-  type ProjectSpaceApi,
-  type ProjectSpaceTaskContextSource,
-} from '@/features/todo/projectSpaceSelection'
-import { runtimeMyWorkItems, type RuntimeMyWorkItem } from '@/features/todo/runtimeMyWork'
-import { columnDotClasses, columns } from '@/features/todo/todoShared'
-import { getRuntimeTaskReminderKey } from '@/features/workbench/runtimeTaskReminders'
-import type { RuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
-import type { ArchiveRuntimeConversationsResult } from '@/features/workbench/workbenchContextTypes'
-import { useTranslation } from '@/hooks/useTranslation'
-import { Tooltip } from '@/components/ui/tooltip'
-import { allSettledWithConcurrency } from '@/lib/promise-concurrency'
-import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/api'
+  BULK_TASK_CONCURRENCY,
+  createTaskBoardContextSource,
+  runtimeTaskContextKey as runtimeTaskKey,
+  sameProjectSpaceApis,
+} from './taskBoardContextSource'
 
 interface TaskBoardViewProps {
   runtimeWork: RuntimeWorkListResponse | null
@@ -45,16 +50,24 @@ interface TaskBoardViewProps {
   onOpenRuntimeTask: (address: RuntimeTaskAddress) => void
 }
 
-type RuntimeTaskContextSource = ProjectSpaceTaskContextSource<ProjectSpaceApi>
-
-const BULK_TASK_CONCURRENCY = 8
-
-function runtimeTaskKey(address: RuntimeTaskAddress): string {
-  return `${address.deviceId}\0${address.taskId}`
+interface TaskBoardBatchFields {
+  batchConfirmItems: RuntimeMyWorkItem[] | null
+  batchConfirmBusy: boolean
+  batchConfirmError: string | null
+  batchArchiveItems: RuntimeMyWorkItem[] | null
+  batchArchiveBusy: boolean
+  batchArchiveError: string | null
 }
 
-function sameProjectSpaceApis(left: ProjectSpaceApi[], right: ProjectSpaceApi[]): boolean {
-  return left.length === right.length && left.every((api, index) => api === right[index])
+function emptyBatchFields(): TaskBoardBatchFields {
+  return {
+    batchConfirmItems: null,
+    batchConfirmBusy: false,
+    batchConfirmError: null,
+    batchArchiveItems: null,
+    batchArchiveBusy: false,
+    batchArchiveError: null,
+  }
 }
 
 async function trackDefaultWorkItem(
@@ -138,21 +151,37 @@ export function TaskBoardView({
   onMarkRuntimeTaskRead,
   onOpenRuntimeTask,
 }: TaskBoardViewProps) {
-  const { t } = useTranslation('common')
-  const [activeLocalProjectFilter, setActiveLocalProjectFilter] = useState('all')
-  const [taskContexts, setTaskContexts] = useState<Map<string, RuntimeTaskContextSource>>(
-    () => new Map()
+  const { t, i18n } = useTranslation('common')
+  const boardTranslate = useMemo(
+    () => createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en'),
+    [i18n.language]
   )
-  const taskContextLookupVersions = useRef(new Map<string, number>())
-  const pendingTaskContextLookups = useRef(new Map<string, ProjectSpaceApi[]>())
-  const projectSpaceApisRef = useRef(projectSpaceApis)
-  const mountedRef = useRef(true)
-  const [batchConfirmItems, setBatchConfirmItems] = useState<RuntimeMyWorkItem[] | null>(null)
-  const [batchConfirmBusy, setBatchConfirmBusy] = useState(false)
-  const [batchConfirmError, setBatchConfirmError] = useState<string | null>(null)
-  const [batchArchiveItems, setBatchArchiveItems] = useState<RuntimeMyWorkItem[] | null>(null)
-  const [batchArchiveBusy, setBatchArchiveBusy] = useState(false)
-  const [batchArchiveError, setBatchArchiveError] = useState<string | null>(null)
+  const [activeLocalProjectFilter, setActiveLocalProjectFilter] = useState('all')
+  const [contextSource, setContextSource] = useState(() =>
+    createTaskBoardContextSource(projectSpaceApis)
+  )
+  const [batch, setBatch] = useState(() => ({
+    source: contextSource,
+    fields: emptyBatchFields(),
+  }))
+  const {
+    batchConfirmItems,
+    batchConfirmBusy,
+    batchConfirmError,
+    batchArchiveItems,
+    batchArchiveBusy,
+    batchArchiveError,
+  } = batch.fields
+  function updateBatch<K extends keyof TaskBoardBatchFields>(
+    key: K,
+    value: TaskBoardBatchFields[K]
+  ) {
+    setBatch(current =>
+      current.source === contextSource
+        ? { ...current, fields: { ...current.fields, [key]: value } }
+        : current
+    )
+  }
   const groupFields = useMemo<Array<{ id: ProjectBoardGroupBy; name: string }>>(
     () => [
       { id: 'status', name: t('todo.task_board_group_status', '状态') },
@@ -206,65 +235,20 @@ export function TaskBoardView({
     () => allItems.filter(item => item.status === 'in_review'),
     [allItems]
   )
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-  useEffect(() => {
-    projectSpaceApisRef.current = projectSpaceApis
-  }, [projectSpaceApis])
-  useEffect(() => {
-    if (projectSpaceApis.length === 0 || reviewItems.length === 0) return
-    const lookupApis = projectSpaceApis
-    const unresolvedItems = reviewItems.filter(item => {
-      const key = runtimeTaskKey(item.runtime_address)
-      const existing = taskContexts.get(key)
-      if (
-        (existing && lookupApis.includes(existing.api)) ||
-        sameProjectSpaceApis(pendingTaskContextLookups.current.get(key) ?? [], lookupApis)
-      ) {
-        return false
-      }
-      pendingTaskContextLookups.current.set(key, lookupApis)
-      return true
-    })
-    if (unresolvedItems.length === 0) return
-    void allSettledWithConcurrency(unresolvedItems, BULK_TASK_CONCURRENCY, async item => {
-      const key = runtimeTaskKey(item.runtime_address)
-      const lookupVersion = (taskContextLookupVersions.current.get(key) ?? 0) + 1
-      taskContextLookupVersions.current.set(key, lookupVersion)
-      try {
-        return {
-          key,
-          lookupVersion,
-          source: await findProjectSpaceContextSourceForTask(lookupApis, item.runtime_address),
-        }
-      } finally {
-        if (sameProjectSpaceApis(pendingTaskContextLookups.current.get(key) ?? [], lookupApis)) {
-          pendingTaskContextLookups.current.delete(key)
-        }
-      }
-    }).then(results => {
-      if (!mountedRef.current || !sameProjectSpaceApis(projectSpaceApisRef.current, lookupApis)) {
-        return
-      }
-      const resolved = results.flatMap(result =>
-        result.status === 'fulfilled' &&
-        result.value.source.context.loop_item &&
-        taskContextLookupVersions.current.get(result.value.key) === result.value.lookupVersion
-          ? [result.value]
-          : []
-      )
-      if (resolved.length === 0) return
-      setTaskContexts(current => {
-        const next = new Map(current)
-        for (const { key, source } of resolved) next.set(key, source)
-        return next
-      })
-    })
-  }, [projectSpaceApis, reviewItems, taskContexts])
+  if (!sameProjectSpaceApis(contextSource.apis, projectSpaceApis)) {
+    const nextSource = createTaskBoardContextSource(projectSpaceApis)
+    setContextSource(nextSource)
+    setBatch({ source: nextSource, fields: emptyBatchFields() })
+  }
+  const subscribeContexts = useCallback(
+    (listener: () => void) =>
+      contextSource.subscribe(
+        reviewItems.map(item => item.runtime_address),
+        listener
+      ),
+    [contextSource, reviewItems]
+  )
+  const taskContexts = useSyncExternalStore(subscribeContexts, contextSource.getSnapshot)
   const items = useMemo(
     () =>
       filteredItems.flatMap(item => {
@@ -283,8 +267,8 @@ export function TaskBoardView({
       createStandardCloudBoardColumns({
         getDotClass: (nextGroupBy, value) =>
           nextGroupBy === 'status' || nextGroupBy === 'priority'
-            ? (columnDotClasses[value] ?? 'bg-zinc-400')
-            : 'bg-zinc-400',
+            ? (columnDotClasses[value] ?? 'bg-text-muted wework:bg-zinc-400')
+            : 'bg-text-muted wework:bg-zinc-400',
         groupBy,
         items,
         labels: {
@@ -303,6 +287,8 @@ export function TaskBoardView({
     [boardStatuses, items, t]
   )
   const board = useStandardCloudBoardController({
+    tagLimitError: t('todo.tag_limit_exceeded', '最多添加 20 个不同标签'),
+    defaultSort: [],
     createColumns,
     defaultGroupBy: 'status',
     extensions: {
@@ -317,20 +303,14 @@ export function TaskBoardView({
 
   async function confirmReviewTasks(reviewItemsToConfirm: RuntimeMyWorkItem[]) {
     if (batchConfirmBusy || reviewItemsToConfirm.length === 0) return
-    setBatchConfirmBusy(true)
-    setBatchConfirmError(null)
+    updateBatch('batchConfirmBusy', true)
+    updateBatch('batchConfirmError', null)
     let defaultWorkItemSources: ReturnType<typeof loadDefaultWorkItemSources> | null = null
     const repairTaskContext = async (item: RuntimeMyWorkItem) => {
       defaultWorkItemSources ??= loadDefaultWorkItemSources(projectSpaceApis)
       return trackDefaultWorkItem(await defaultWorkItemSources, item)
     }
-    for (const item of reviewItemsToConfirm) {
-      const key = runtimeTaskKey(item.runtime_address)
-      taskContextLookupVersions.current.set(
-        key,
-        (taskContextLookupVersions.current.get(key) ?? 0) + 1
-      )
-    }
+    contextSource.invalidate(reviewItemsToConfirm.map(item => item.runtime_address))
     const localContextKeys = new Set<string>()
     const results = await allSettledWithConcurrency(
       reviewItemsToConfirm,
@@ -382,54 +362,48 @@ export function TaskBoardView({
         console.error('[TaskBoard] Failed to confirm Runtime Task', result.reason)
       }
     }
-    if (succeeded.length > 0) {
-      setTaskContexts(current => {
-        const next = new Map(current)
-        for (const result of succeeded) next.set(result.key, result.source)
-        return next
-      })
-    }
-    if (failed.some(item => localContextKeys.has(runtimeTaskKey(item.runtime_address)))) {
-      setTaskContexts(current => {
-        const next = new Map(current)
-        for (const item of failed) {
-          const key = runtimeTaskKey(item.runtime_address)
-          if (localContextKeys.has(key)) next.delete(key)
-        }
-        return next
-      })
-    }
+    contextSource.reconcile(
+      succeeded,
+      new Set(
+        failed
+          .map(item => runtimeTaskKey(item.runtime_address))
+          .filter(key => localContextKeys.has(key))
+      )
+    )
     if (failed.length === 0) {
-      setBatchConfirmItems(null)
+      updateBatch('batchConfirmItems', null)
     } else {
-      setBatchConfirmItems(failed)
-      setBatchConfirmError(
+      updateBatch('batchConfirmItems', failed)
+      updateBatch(
+        'batchConfirmError',
         t('todo.batch_confirm_task_failed', '{{count}} 个任务确认失败，请稍后重试', {
           count: failed.length,
         })
       )
     }
-    setBatchConfirmBusy(false)
+    updateBatch('batchConfirmBusy', false)
   }
 
   async function archiveCompletedTasks(completedItems: RuntimeMyWorkItem[]) {
     if (batchArchiveBusy || completedItems.length === 0) return
-    setBatchArchiveBusy(true)
-    setBatchArchiveError(null)
+    updateBatch('batchArchiveItems', null)
+    updateBatch('batchArchiveBusy', true)
+    updateBatch('batchArchiveError', null)
     try {
       const result = await onArchiveRuntimeTasks(completedItems.map(item => item.runtime_address))
       if (result?.status === 'failed') {
-        setBatchArchiveError(
+        updateBatch(
+          'batchArchiveError',
           t('todo.batch_archive_failed', '{{count}} 个任务归档失败，请稍后重试', {
             count: completedItems.length,
           })
         )
         return
       }
-      setBatchArchiveItems(null)
     } catch (error) {
       console.error('[TaskBoard] Failed to archive completed Runtime Tasks', error)
-      setBatchArchiveError(
+      updateBatch(
+        'batchArchiveError',
         error instanceof Error
           ? error.message
           : t('todo.batch_archive_failed', '{{count}} 个任务归档失败，请稍后重试', {
@@ -437,13 +411,19 @@ export function TaskBoardView({
             })
       )
     } finally {
-      setBatchArchiveBusy(false)
+      updateBatch('batchArchiveBusy', false)
     }
   }
 
   return (
-    <div className="contents" data-testid="task-board-surface">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="task-board-surface">
+      {batchArchiveError && (
+        <p className="shrink-0 px-4 py-2 text-sm text-destructive" role="alert">
+          {batchArchiveError}
+        </p>
+      )}
       <ProjectBoardBody<RuntimeMyWorkItem>
+        translate={boardTranslate}
         state={board.state}
         activeDragItemId={board.activeDragItemId}
         boardError={null}
@@ -452,8 +432,6 @@ export function TaskBoardView({
         columns={board.columns}
         currentParent={board.currentParent}
         currentParentId={board.currentParentId}
-        dnd={projectBoardDnd}
-        dndContextProps={{}}
         externalGroupLabel="记录"
         externalGroupValues={[]}
         externalManagedLabel=""
@@ -524,19 +502,20 @@ export function TaskBoardView({
                 side="bottom"
                 align="end"
               >
-                <button
+                <ControlButton
+                  variant="unstyled"
                   type="button"
                   data-testid="task-board-batch-confirm-review"
                   disabled={batchConfirmBusy}
                   onClick={() => {
-                    setBatchConfirmError(null)
-                    setBatchConfirmItems([...columnItems])
+                    updateBatch('batchConfirmError', null)
+                    updateBatch('batchConfirmItems', [...columnItems])
                   }}
-                  className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 disabled:opacity-50 group-hover:opacity-100"
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30 disabled:opacity-50 group-hover:opacity-100"
                   aria-label={t('todo.batch_confirm_review_tasks', '批量确认完成待确认任务')}
                 >
                   <CheckCheck className="h-3.5 w-3.5" />
-                </button>
+                </ControlButton>
               </Tooltip>
             )
           }
@@ -547,19 +526,20 @@ export function TaskBoardView({
                 side="bottom"
                 align="end"
               >
-                <button
+                <ControlButton
+                  variant="unstyled"
                   type="button"
                   data-testid="task-board-batch-archive-completed"
                   disabled={batchArchiveBusy}
                   onClick={() => {
-                    setBatchArchiveError(null)
-                    setBatchArchiveItems([...columnItems])
+                    updateBatch('batchArchiveError', null)
+                    updateBatch('batchArchiveItems', [...columnItems])
                   }}
-                  className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 disabled:opacity-50 group-hover:opacity-100"
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30 disabled:opacity-50 group-hover:opacity-100"
                   aria-label={t('todo.archive_completed_tasks', '批量归档已完成任务')}
                 >
                   <Archive className="h-3.5 w-3.5" />
-                </button>
+                </ControlButton>
               </Tooltip>
             )
           }
@@ -574,7 +554,6 @@ export function TaskBoardView({
             />
           )
         }}
-        renderDragOverlay={() => null}
         renderExternalGroupPicker={() => null}
         renderGroupPicker={(value, onChange) => (
           <ProjectBoardGroupPicker
@@ -587,6 +566,7 @@ export function TaskBoardView({
         )}
         renderItem={(item, column, state) => (
           <CloudTodoBoardCard
+            projectStore={null}
             item={item}
             unread={unreadRuntimeTaskKeys.has(getRuntimeTaskReminderKey(item.runtime_address))}
             taskBindings={[taskBinding(item)]}
@@ -606,18 +586,18 @@ export function TaskBoardView({
                     label: t('todo.confirm_complete', '确认完成'),
                     testId: `task-board-card-confirm-${item.id}`,
                     onClick: () => {
-                      setBatchConfirmError(null)
-                      setBatchConfirmItems([item])
+                      updateBatch('batchConfirmError', null)
+                      updateBatch('batchConfirmItems', [item])
                     },
                   }
-                : item.status === 'completed'
+                : item.status === 'completed' && !batchArchiveBusy
                   ? {
                       kind: 'archive',
                       label: t('todo.archive_task', '归档任务'),
                       testId: `task-board-card-archive-${item.id}`,
                       onClick: () => {
-                        setBatchArchiveError(null)
-                        setBatchArchiveItems([item])
+                        updateBatch('batchArchiveError', null)
+                        updateBatch('batchArchiveItems', [item])
                       },
                     }
                   : undefined
@@ -645,8 +625,8 @@ export function TaskBoardView({
           title={t('todo.batch_confirm_task_title', '确认待确认任务？')}
           onClose={() => {
             if (batchConfirmBusy) return
-            setBatchConfirmItems(null)
-            setBatchConfirmError(null)
+            updateBatch('batchConfirmItems', null)
+            updateBatch('batchConfirmError', null)
           }}
         >
           <div className="px-5 pb-5 pt-4" data-testid="task-board-batch-confirm-review-dialog">
@@ -663,19 +643,23 @@ export function TaskBoardView({
               </p>
             ) : null}
             <div className="mt-6 flex justify-end gap-2">
-              <button
+              <ControlButton
+                variant="outline"
+                size="sm"
                 type="button"
                 data-testid="task-board-batch-confirm-review-cancel"
                 disabled={batchConfirmBusy}
                 onClick={() => {
-                  setBatchConfirmItems(null)
-                  setBatchConfirmError(null)
+                  updateBatch('batchConfirmItems', null)
+                  updateBatch('batchConfirmError', null)
                 }}
                 className="h-9 rounded-lg border border-border px-4 text-sm text-text-primary hover:bg-muted disabled:opacity-50"
               >
                 {t('common.cancel', '取消')}
-              </button>
-              <button
+              </ControlButton>
+              <ControlButton
+                variant="primary"
+                size="sm"
                 type="button"
                 data-testid="task-board-batch-confirm-review-confirm"
                 disabled={batchConfirmBusy}
@@ -685,7 +669,7 @@ export function TaskBoardView({
                 {batchConfirmBusy
                   ? t('todo.batch_confirming', '确认中…')
                   : t('todo.confirm_complete', '确认完成')}
-              </button>
+              </ControlButton>
             </div>
           </div>
         </Modal>
@@ -694,9 +678,8 @@ export function TaskBoardView({
         <Modal
           title={t('todo.archive_completed_tasks_title', '归档已完成任务？')}
           onClose={() => {
-            if (batchArchiveBusy) return
-            setBatchArchiveItems(null)
-            setBatchArchiveError(null)
+            updateBatch('batchArchiveItems', null)
+            updateBatch('batchArchiveError', null)
           }}
         >
           <div className="px-5 pb-5 pt-4" data-testid="task-board-batch-archive-completed-dialog">
@@ -707,35 +690,33 @@ export function TaskBoardView({
                 { count: batchArchiveItems.length }
               )}
             </p>
-            {batchArchiveError ? (
-              <p className="mt-3 text-xs text-destructive" role="alert">
-                {batchArchiveError}
-              </p>
-            ) : null}
+
             <div className="mt-6 flex justify-end gap-2">
-              <button
+              <ControlButton
+                variant="outline"
+                size="sm"
                 type="button"
                 data-testid="task-board-batch-archive-completed-cancel"
-                disabled={batchArchiveBusy}
                 onClick={() => {
-                  setBatchArchiveItems(null)
-                  setBatchArchiveError(null)
+                  updateBatch('batchArchiveItems', null)
+                  updateBatch('batchArchiveError', null)
                 }}
                 className="h-9 rounded-lg border border-border px-4 text-sm text-text-primary hover:bg-muted disabled:opacity-50"
               >
                 {t('common.cancel', '取消')}
-              </button>
-              <button
+              </ControlButton>
+              <ControlButton
+                variant="destructive"
+                size="sm"
                 type="button"
                 data-testid="task-board-batch-archive-completed-confirm"
-                disabled={batchArchiveBusy}
                 onClick={() => void archiveCompletedTasks(batchArchiveItems)}
-                className="h-9 rounded-lg bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                className="h-9 rounded-lg bg-destructive px-4 text-sm font-medium text-destructive-contrast hover:bg-destructive/90 disabled:opacity-50 wework:bg-red-600 wework:text-white wework:hover:bg-red-700"
               >
                 {batchArchiveBusy
                   ? t('todo.archiving', '归档中…')
                   : t('todo.confirm_archive', '确认归档')}
-              </button>
+              </ControlButton>
             </div>
           </div>
         </Modal>

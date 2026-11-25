@@ -1,18 +1,47 @@
+import { useWorkerPool } from '@pierre/diffs/react'
+import type { useCodeTheme } from './useCodeTheme'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { applyAppearance, resolveAppearanceMode } from './applyAppearance'
+import {
+  applyAppearance,
+  resolveAppearanceMode,
+  resolveAppearanceThemeVariables,
+} from './applyAppearance'
 import { AppearanceContext } from './context'
 import { defaultAppearance } from './presets'
 import {
   clearStoredAppearance,
+  APPEARANCE_STORAGE_KEY,
   mergeAppearance,
   readStoredAppearance,
   writeStoredAppearance,
 } from './storage'
-import type { AppearanceConfig, AppearanceUpdate, ResolvedAppearanceMode } from './types'
+import type {
+  AppearanceConfig,
+  AppearanceUpdate,
+  AppearanceMode,
+  ResolvedAppearanceMode,
+} from './types'
 import { WEWORK_RESET_FONT_SIZE_EVENT, WEWORK_STEP_FONT_SIZE_EVENT } from '@/lib/keybindings'
 import { normalizeCodeFontSize, normalizeUiFontSize } from './typography'
-import { updateAppPreferences } from '@/desktop/appPreferences'
+import {
+  APP_PREFERENCES_CHANGED_EVENT,
+  getAppPreferences,
+  updateAppPreferences,
+  type AppPreferences,
+} from '@/desktop/appPreferences'
 import { isElectronRuntime } from '@/lib/runtime-environment'
+import { useDshClientContext } from '@/features/dsh-runtime/DshClientContext'
+
+interface DshThemeService {
+  getTheme(): { preference: AppearanceMode }
+  setTheme(mode: AppearanceMode): void
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'theme/change'(): void
+  }
+}
 
 function getInitialState(): {
   appearance: AppearanceConfig
@@ -25,20 +54,105 @@ function getInitialState(): {
   }
 }
 
-export function AppearanceProvider({ children }: { children: React.ReactNode }) {
+export function AppearanceProvider({
+  children,
+  persist = true,
+}: {
+  children: React.ReactNode
+  /** Auxiliary windows apply appearance but must not own or overwrite it. */
+  persist?: boolean
+}) {
   const [state, setState] = useState(getInitialState)
+  const context = useDshClientContext()
+  const mode = state.appearance.mode
+  useEffect(() => {
+    if (!context) return
+    const synchronize = () => {
+      try {
+        const theme = context.get('theme') as DshThemeService | undefined
+        if (theme && theme.getTheme().preference !== mode) theme.setTheme(mode)
+      } catch (error) {
+        console.error('[Wework] Failed to synchronize DSH appearance:', error)
+      }
+    }
+    // Durable SDK settings can arrive after the host preference was applied.
+    const dispose = context.on('theme/change', synchronize)
+    synchronize()
+    return () => {
+      dispose()
+    }
+  }, [context, mode])
 
   useEffect(() => {
     applyAppearance(state.appearance, state.resolvedMode)
-    writeStoredAppearance(state.appearance)
-  }, [state])
+    if (persist) writeStoredAppearance(state.appearance)
+  }, [persist, state])
 
   useEffect(() => {
-    if (!isElectronRuntime()) return
-    void updateAppPreferences({ appearanceMode: state.appearance.mode }).catch(error => {
-      console.error('[Wework] Failed to persist the startup appearance mode:', error)
+    if (!persist || !isElectronRuntime()) return
+    const appearance = state.appearance
+    void updateAppPreferences({
+      appearanceMode: appearance.mode,
+      appearanceThemeSnapshot: {
+        light: {
+          themeId: appearance.lightThemeId,
+          variables: resolveAppearanceThemeVariables(appearance, 'light'),
+        },
+        dark: {
+          themeId: appearance.darkThemeId,
+          variables: resolveAppearanceThemeVariables(appearance, 'dark'),
+        },
+      },
+    }).catch(error => {
+      console.error('[Wework] Failed to persist the desktop appearance:', error)
     })
-  }, [state.appearance.mode])
+  }, [persist, state.appearance])
+
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      // Auxiliary-window bootstrap clears and restores origin storage. Its
+      // transient clear is not a request to reset the selected appearance.
+      if (event.key !== APPEARANCE_STORAGE_KEY) return
+      const appearance = readStoredAppearance()
+      setState({
+        appearance,
+        resolvedMode: resolveAppearanceMode(appearance.mode),
+      })
+    }
+
+    window.addEventListener('storage', handleStorage)
+    return () => window.removeEventListener('storage', handleStorage)
+  }, [])
+
+  useEffect(() => {
+    if (persist || !isElectronRuntime()) return
+    let active = true
+    let receivedChange = false
+    const applyMode = (mode: unknown) => {
+      if (mode !== 'light' && mode !== 'dark' && mode !== 'system') return
+      setState(current => {
+        if (current.appearance.mode === mode) return current
+        const appearance = mergeAppearance({ ...current.appearance, mode })
+        return { appearance, resolvedMode: resolveAppearanceMode(mode) }
+      })
+    }
+    const handlePreferencesChanged = (event: Event) => {
+      receivedChange = true
+      applyMode((event as CustomEvent<AppPreferences>).detail?.appearanceMode)
+    }
+    window.addEventListener(APP_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged)
+    void getAppPreferences()
+      .then(preferences => {
+        if (active && !receivedChange) applyMode(preferences.appearanceMode)
+      })
+      .catch(error => {
+        console.error('[Wework] Failed to read the auxiliary window appearance mode:', error)
+      })
+    return () => {
+      active = false
+      window.removeEventListener(APP_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged)
+    }
+  }, [persist])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return
@@ -48,7 +162,7 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
       setState(current => {
         if (current.appearance.mode !== 'system') return current
         return {
-          ...current,
+          appearance: mergeAppearance(current.appearance),
           resolvedMode: resolveAppearanceMode(current.appearance.mode),
         }
       })
@@ -95,9 +209,23 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
 
   const setAppearance = useCallback((update: AppearanceUpdate) => {
     setState(current => {
+      const mode = current.resolvedMode
+      const themeOverrides = { ...current.appearance.themeOverrides, ...update.themeOverrides }
+      if (update.accentColor !== undefined) {
+        themeOverrides[mode] = { ...themeOverrides[mode], accentColor: update.accentColor }
+      }
+      for (const paletteMode of ['light', 'dark'] as const) {
+        if (update[paletteMode]) {
+          themeOverrides[paletteMode] = {
+            ...themeOverrides[paletteMode],
+            palette: { ...themeOverrides[paletteMode].palette, ...update[paletteMode] },
+          }
+        }
+      }
       const appearance = mergeAppearance({
         ...current.appearance,
         ...update,
+        themeOverrides,
         light: update.light
           ? { ...current.appearance.light, ...update.light }
           : current.appearance.light,
@@ -138,4 +266,15 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
   )
 
   return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>
+}
+
+export function CodeAppearanceSync({ theme }: { theme: ReturnType<typeof useCodeTheme> }) {
+  const pool = useWorkerPool()
+  useEffect(() => {
+    // Pierre reads provider options only on mount; update its existing pool in place.
+    void pool?.setRenderOptions({ theme }).catch(error => {
+      console.error('[Wework] Failed to update the code theme:', error)
+    })
+  }, [pool, theme])
+  return null
 }

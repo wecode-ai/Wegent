@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { Activity, createRef, useState } from 'react'
-import { EditorState } from 'prosemirror-state'
-import { describe, expect, test, vi } from 'vitest'
 import type { PluginReference } from '@/features/plugins/pluginNavigation'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { EditorState } from 'prosemirror-state'
+import { Activity, Suspense, createRef, startTransition, useState } from 'react'
+import { describe, expect, test, vi } from 'vitest'
 import { ComposerProseMirrorEditor, type ComposerEditorHandle } from './ComposerProseMirrorEditor'
 import {
   composerSchema,
@@ -42,13 +42,14 @@ function renderEditor(
   value = GMAIL_REFERENCE,
   onBeforeInput: (event: InputEvent) => boolean = () => false,
   onOpenMentionPlugin: (reference: PluginReference) => void = vi.fn(),
-  onOpenMentionFile: (path: string) => void = vi.fn()
+  onOpenMentionFile: (path: string) => void = vi.fn(),
+  ariaLabel?: string
 ) {
   const editorRef = createRef<ComposerEditorHandle>()
   const textareaRef = createRef<HTMLElement>()
   const onChange = vi.fn()
 
-  render(
+  const { unmount } = render(
     <ComposerProseMirrorEditor
       ref={editorRef}
       value={value}
@@ -66,6 +67,7 @@ function renderEditor(
       onClick={vi.fn()}
       onFocus={vi.fn()}
       placeholder="Message"
+      ariaLabel={ariaLabel}
       testId="composer-editor"
       rows={2}
       textareaRef={textareaRef}
@@ -73,10 +75,145 @@ function renderEditor(
     />
   )
 
-  return { editorRef, onChange }
+  return { editorRef, onChange, unmount }
 }
 
 describe('ComposerProseMirrorEditor', () => {
+  test('releases the editor value accessor when a retained DOM node is unmounted', async () => {
+    const { unmount } = renderEditor('draft')
+    const editor = screen.getByRole('textbox')
+    expect(Object.getOwnPropertyDescriptor(editor, 'value')?.get?.()).toBe('draft')
+
+    unmount()
+
+    await waitFor(() => expect(Object.hasOwn(editor, 'value')).toBe(false))
+    expect(editor.isConnected).toBe(false)
+  })
+
+  test('keeps an explicit accessible name distinct from its localized input prompt', () => {
+    renderEditor('', undefined, undefined, undefined, '项目说明')
+    expect(screen.getByRole('textbox', { name: '项目说明' })).toHaveAttribute(
+      'aria-placeholder',
+      'Message'
+    )
+  })
+
+  test('exposes the localized input prompt as its accessible name', () => {
+    renderEditor('')
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveAttribute(
+      'aria-placeholder',
+      'Message'
+    )
+  })
+
+  test('preserves user line breaks in an edited Markdown tail', () => {
+    const { onChange } = renderEditor('')
+    const editor = screen.getByTestId('composer-editor')
+    act(() => editor.focus())
+    pasteMarkdown(editor, '# Heading')
+    pasteMarkdown(editor, 'abc')
+    const paragraph = Array.from(editor.querySelectorAll('p')).find(
+      node => node.textContent === 'abc'
+    )
+    expect(paragraph).toBeDefined()
+    act(() => {
+      window.getSelection()!.collapse(paragraph!.firstChild!, 0)
+      fireEvent(document, new Event('selectionchange'))
+    })
+    onChange.mockClear()
+
+    fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter', shiftKey: true })
+
+    expect(Array.from(editor.querySelectorAll('p'), node => node.textContent)).toEqual(['', 'abc'])
+    expect(onChange).toHaveBeenLastCalledWith('# Heading\n\n\nabc')
+
+    const text = editor.querySelector('p:last-child')!.firstChild as Text
+    act(() => {
+      window.getSelection()!.collapse(text, text.length)
+      fireEvent(document, new Event('selectionchange'))
+    })
+    fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter', shiftKey: true })
+    expect(onChange).toHaveBeenLastCalledWith('# Heading\n\n\nabc\n')
+  })
+
+  test('keeps native callbacks from the committed render while a transition suspends', async () => {
+    const committed = vi.fn(() => true)
+    const uncommitted = vi.fn(() => true)
+    const suspended = vi.fn()
+    const pending = new Promise<void>(() => {})
+    function Suspend({ active }: { active: boolean }) {
+      if (active) {
+        suspended()
+        throw pending
+      }
+      return null
+    }
+    function Frame({ blocked }: { blocked: boolean }) {
+      return (
+        <Suspense fallback={<div>Loading</div>}>
+          <ComposerProseMirrorEditor
+            value="ready to send"
+            disabled={blocked}
+            onChange={vi.fn()}
+            onSnapshotChange={vi.fn()}
+            onKeyDown={blocked ? uncommitted : committed}
+            onBeforeInput={() => false}
+            onKeyUp={vi.fn()}
+            onCompositionStart={vi.fn()}
+            onCompositionEnd={vi.fn()}
+            onPaste={() => false}
+            onDrop={() => false}
+            onClick={vi.fn()}
+            onFocus={vi.fn()}
+            placeholder="Message"
+            testId="committed-editor"
+            rows={2}
+            textareaRef={createRef<HTMLElement>()}
+            className="min-h-12"
+          />
+          <Suspend active={blocked} />
+        </Suspense>
+      )
+    }
+    const view = render(<Frame blocked={false} />)
+    await act(async () => {
+      startTransition(() => view.rerender(<Frame blocked />))
+    })
+    expect(suspended).toHaveBeenCalled()
+    const editor = screen.getByTestId('committed-editor')
+    expect(editor).toHaveAttribute('contenteditable', 'true')
+    fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' })
+    expect(committed).toHaveBeenCalledTimes(1)
+    expect(uncommitted).not.toHaveBeenCalled()
+    view.rerender(<Frame blocked={false} />)
+    fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' })
+    expect(committed).toHaveBeenCalledTimes(2)
+  })
+
+  test('inserts a delayed transcript once at the captured selection and supports undo', () => {
+    const { editorRef } = renderEditor('before ')
+    act(() => editorRef.current!.setValue('before ', 7))
+    const insertion = editorRef.current!.captureInsertion()
+    act(() => {
+      expect(insertion.insertText('语音')).toBe(true)
+    })
+    expect(editorRef.current!.getSnapshot().value).toBe('before 语音')
+    expect(insertion.insertText('duplicate')).toBe(false)
+    fireEvent.keyDown(screen.getByTestId('composer-editor'), { key: 'z', ctrlKey: true })
+    expect(editorRef.current!.getSnapshot().value).toBe('before ')
+  })
+
+  test('rejects a transcript after the draft changes even when its text is restored', () => {
+    const { editorRef } = renderEditor('original')
+    const insertion = editorRef.current!.captureInsertion()
+    act(() => {
+      editorRef.current!.setValue('changed')
+      editorRef.current!.setValue('original')
+    })
+    expect(insertion.insertText('stale')).toBe(false)
+    expect(editorRef.current!.getSnapshot().value).toBe('original')
+  })
+
   test.each([
     '~/worksapce/skills/test-skill/SKILL.md',
     '/tmp/skills/test-skill/SKILL.md',
@@ -328,12 +465,6 @@ describe('ComposerProseMirrorEditor', () => {
     expect(editor.querySelectorAll('td table')).toHaveLength(0)
     expect(editorRef.current!.getSnapshot().value).toContain('新表头')
     expect(editorRef.current!.getSnapshot().value).toContain('新内容')
-  })
-
-  test('exposes the placeholder layer for scoped composer alignment', () => {
-    renderEditor('')
-
-    expect(screen.getByText('Message')).toHaveClass('composer-prosemirror-placeholder')
   })
 
   test('restores the controlled value after an Activity tab is hidden and shown', () => {
@@ -1096,22 +1227,6 @@ describe('ComposerProseMirrorEditor', () => {
 
     expect(onChange).not.toHaveBeenCalled()
   })
-})
-
-test('renders GitHub URLs as recognized inline link chips', () => {
-  renderEditor('Check https://github.com/wecode-ai/Wegent/pull/2350')
-
-  const chip = screen.getByTestId('composer-link-chip')
-  expect(chip).toHaveClass('composer-link-node', 'composer-mention-link')
-  expect(chip).toHaveAttribute(
-    'data-composer-link-url',
-    'https://github.com/wecode-ai/Wegent/pull/2350'
-  )
-  expect(chip).toHaveTextContent('wecode-ai/Wegent#2350')
-  expect(chip.querySelector('img')).toHaveAttribute(
-    'src',
-    'https://github.githubassets.com/favicons/favicon.svg'
-  )
 })
 
 test('renders Wegent Sites project markdown links as inline link chips', () => {

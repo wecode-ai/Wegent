@@ -4,7 +4,6 @@
 
 import io
 import logging
-from dataclasses import dataclass
 from urllib.parse import quote
 
 from fastapi import (
@@ -20,18 +19,19 @@ from fastapi import (
     status,
 )
 from fastapi.responses import Response, StreamingResponse
-from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.marketplace_upload import read_marketplace_package
+from app.api.plugin_submission_auth import (
+    PluginSubmissionAuth,
+    _ensure_submission_matches_task_token,
+    _get_plugin_submission_auth,
+)
 from app.core import security
+from app.core.auth_utils import is_api_key, verify_api_key
 from app.core.config import settings
-from app.db.session import get_db_session
-from app.models.kind import Kind
-from app.models.plugin_marketplace import Plugin, PluginDeviceInstallation
-from app.models.subtask import SubtaskStatus
-from app.models.task import TaskResource
+from app.models.plugin_marketplace import PluginDeviceInstallation
 from app.models.user import User
 from app.schemas.device import DeviceCapabilitySyncResponse
 from app.schemas.installed_plugin import (
@@ -41,7 +41,6 @@ from app.schemas.installed_plugin import (
     InstalledPluginUpdateRequest,
     PluginAccessResponse,
     PluginAccessUpdateRequest,
-    PluginAutoUpdateBatchResponse,
     PluginCopyResponse,
     PluginDeleteImpactResponse,
     PluginDeleteRequest,
@@ -51,172 +50,80 @@ from app.schemas.installed_plugin import (
     PluginDeviceSyncResponse,
     PluginMarketplaceInstallResponse,
     PluginMarketplaceItem,
-    PluginMarketplaceListResponse,
     PluginReleaseListResponse,
     PluginSubmissionCompleteResponse,
     PluginSubmissionInitRequest,
     PluginSubmissionInitResponse,
     PluginSubmissionItem,
 )
-from app.services.auth.task_token import TaskTokenInfo, verify_task_token
-from app.services.device.capability_sync_service import (
-    DeviceCapabilityResolutionError,
-    DeviceCapabilitySyncError,
-    device_capability_sync_service,
-)
+from app.services.device.capability_sync_service import device_capability_sync_service
 from app.services.device.plugin_reconciliation import reconcile_device_plugins
-from app.services.device.plugin_removal_sync import (
-    prepare_plugin_removal,
-    sync_pending_plugin_removals,
-)
+from app.services.device.plugin_removal_sync import sync_pending_plugin_removals
 from app.services.installed_plugin_service import installed_plugin_service
 from app.services.marketplace_submission_upload import (
     InvalidMarketplaceSubmissionUploadToken,
     verify_marketplace_submission_upload_token,
 )
-from app.services.plugin_device_identity import plugin_device_id, plugin_device_rows
+from app.services.plugin_device_identity import (
+    plugin_device_id,
+    resolve_plugin_runtime_device_id,
+)
 from app.services.plugin_device_installation_service import (
     plugin_device_installation_service,
 )
-from app.services.plugin_marketplace_identity import (
-    ENTERPRISE_CATALOG_NAMESPACE,
-    OFFICIAL_CATALOG_NAMESPACE,
+from app.services.plugin_device_sync import (
+    sync_cloud_plugins_after_local_change,
+    sync_global_capabilities,
+    sync_installed_plugin_on_device,
+    sync_plugin_after_change,
+    sync_plugin_to_other_devices_after_change,
 )
+from app.services.plugin_installation_operations import (
+    install_builtin_account_plugin,
+    prepare_device_plugin_sync,
+    uninstall_account_plugin,
+    update_account_plugin,
+)
+from app.services.plugin_local_sync import mutate_local_plugin, validate_local_request
 from app.services.plugin_marketplace_service import plugin_marketplace_service
 from app.services.plugin_package_parser import MAX_PLUGIN_PACKAGE_SIZE_BYTES
 from app.services.plugin_package_storage import PluginPackageStorageError
-from app.stores.tasks import subtask_store, task_store
+from app.services.plugin_write_coordination import (
+    get_plugin_db,
+)
+from app.services.plugin_write_errors import PluginWriteError
+from app.services.plugin_write_operations import run_plugin_operation
 from shared.telemetry.decorators import trace_async
 
 router = APIRouter(tags=["plugins"])
 logger = logging.getLogger(__name__)
 PLUGIN_UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024
-ACTIVE_PLUGIN_SUBMISSION_SUBTASK_STATUSES = (
-    SubtaskStatus.PENDING,
-    SubtaskStatus.RUNNING,
-    SubtaskStatus.PENDING_CONFIRMATION,
-)
 
 
-@dataclass(frozen=True)
-class PluginSubmissionAuth:
-    user: User
-    task_token: TaskTokenInfo | None = None
-
-
-def _task_token_from_authorization(authorization: str) -> TaskTokenInfo | None:
-    token = security.extract_authorization_token(authorization)
-    if not token:
-        return None
-    try:
-        # Unverified claims only select the parser; verify_task_token authenticates it.
-        if jwt.get_unverified_claims(token).get("type") != "task_token":
-            return None
-    except JWTError:
-        return None
-    return verify_task_token(token)
-
-
-def _get_plugin_submission_auth(
-    request: Request,
+def _get_plugin_sync_user(
+    reconcile: bool = False,
+    token: str = Depends(security.oauth2_scheme),
     db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user_jwt_apikey_tasktoken),
-) -> PluginSubmissionAuth:
-    """Restrict task-token submission access to its live Task execution."""
-    if request.headers.get("X-API-Key", "").strip():
-        return PluginSubmissionAuth(user=current_user)
-
-    token_info = _task_token_from_authorization(
-        request.headers.get("Authorization", "")
-    )
-    if token_info is None:
-        return PluginSubmissionAuth(user=current_user)
-
-    task = task_store.get_by_id_for_update(
-        db,
-        task_id=token_info.task_id,
-        owner_user_id=current_user.id,
-    )
-    subtask = subtask_store.get_basic_by_id_for_update(
-        db,
-        subtask_id=token_info.subtask_id,
-        owner_user_id=current_user.id,
-    )
-    if (
-        task is None
-        or task.kind != "Task"
-        or task.is_active not in TaskResource.is_active_query()
-        or subtask is None
-        or subtask.task_id != token_info.task_id
-        or subtask.user_id != current_user.id
-        or subtask.status not in ACTIVE_PLUGIN_SUBMISSION_SUBTASK_STATUSES
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Task token is no longer active",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return PluginSubmissionAuth(user=current_user, task_token=token_info)
-
-
-def _ensure_submission_matches_task_token(
-    db: Session,
-    *,
-    auth: PluginSubmissionAuth,
-    submission_id: int,
-) -> None:
-    if auth.task_token is None:
-        return
-    plugin_marketplace_service.ensure_submission_task_binding(
-        db,
-        user_id=auth.user.id,
-        submission_id=submission_id,
-        task_id=auth.task_token.task_id,
-        subtask_id=auth.task_token.subtask_id,
-    )
-
-
-# Migrated to Rust; cutover is configured in backend-rs/config/routes.toml.
-# @router.get("/installed", response_model=InstalledPluginListResponse)
-# def list_installed_plugins(
-#     device_id: str | None = None,
-#     db: Session = Depends(get_db),
-#     current_user: User = Depends(security.get_current_user),
-# ) -> InstalledPluginListResponse:
-#     """List Claude Code plugins installed by the current user."""
-#     # Keep list read-only. Catalog repair runs on install/sync paths instead of
-#     # every marketplace open.
-#     return plugin_marketplace_service.enrich_installed_list(
-#         db,
-#         installed_plugin_service.list_installed_plugins(
-#             db=db,
-#             user_id=current_user.id,
-#         ),
-#         device_id=device_id,
-#     )
-
-
-@router.post(
-    "/installed/auto-update-batch",
-    response_model=PluginAutoUpdateBatchResponse,
-)
-def auto_update_installed_plugins(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-) -> PluginAutoUpdateBatchResponse:
-    """Advance one bounded batch of cloud marketplace plugin installations."""
-    return plugin_marketplace_service.auto_update_batch(
-        db,
-        user_id=current_user.id,
-    )
+) -> User:
+    """Allow personal device credentials only for plugin-only reconciliation."""
+    if reconcile and is_api_key(token):
+        user = verify_api_key(db, token, update_last_used_at=False)
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired API key",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return user
+    return security.get_current_user(token=token, db=db)
 
 
 @router.post("/installed/sync-device", response_model=PluginDeviceSyncResponse)
 async def sync_installed_plugins_to_device(
     device_id: str,
     reconcile: bool = False,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
+    db: Session = Depends(get_plugin_db),
+    current_user: User = Depends(_get_plugin_sync_user),
 ) -> PluginDeviceSyncResponse:
     """Push account desired plugins to one device and refresh device rows."""
     normalized_device_id = device_id.strip()
@@ -225,31 +132,29 @@ async def sync_installed_plugins_to_device(
     user_id = current_user.id
 
     if reconcile:
+        reconciliation_device_id = resolve_plugin_runtime_device_id(
+            db, user_id=user_id, device_id=normalized_device_id
+        )
+        if reconciliation_device_id is None:
+            raise HTTPException(status_code=404, detail="Device not found")
         db.close()
-        return await reconcile_device_plugins(user_id, normalized_device_id)
+        return await reconcile_device_plugins(user_id, reconciliation_device_id)
 
-    # Repair stale catalog refs before building desired state / pushing packages.
-    # Close the request session before awaiting the device round-trip so the
-    # connection is not held for the Socket.IO acknowledgement timeout.
-    plugin_marketplace_service.reconcile_stale_installed_catalog_refs(
-        db, user_id=user_id
-    )
-    pending_count = plugin_device_installation_service.ensure_pending_for_device(
-        db,
+    db.close()
+    pending_count = await run_plugin_operation(
+        prepare_device_plugin_sync,
         user_id=user_id,
         device_id=normalized_device_id,
     )
-    db.close()
     result = await device_capability_sync_service.sync_current_device_capabilities(
         user_id=user_id,
         device_id=normalized_device_id,
     )
-    with get_db_session() as record_db:
-        plugin_device_installation_service.record_device_sync_result(
-            record_db,
-            user_id=user_id,
-            result=result,
-        )
+    await run_plugin_operation(
+        plugin_device_installation_service.record_device_sync_result,
+        user_id=user_id,
+        result=result,
+    )
     errors = list(result.errors or [])
     if result.error:
         errors.append({"device_id": result.device_id, "error": result.error})
@@ -287,31 +192,29 @@ async def sync_installed_plugins_to_device(
 async def sync_installed_plugin_to_device(
     installed_id: int,
     device_id: str,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> PluginDeviceSyncResponse:
     """Merge one installed plugin without changing unrelated device state."""
     normalized_device_id = device_id.strip()
     if not normalized_device_id:
         raise HTTPException(status_code=400, detail="device_id is required")
-    pending_count = plugin_device_installation_service.ensure_plugin_pending_for_device(
-        db,
-        user_id=current_user.id,
+    user_id = current_user.id
+    db.close()
+    pending_count = await run_plugin_operation(
+        prepare_device_plugin_sync,
+        user_id=user_id,
         device_id=normalized_device_id,
-        installed_kind_id=installed_id,
+        installed_id=installed_id,
     )
-    sync = await device_capability_sync_service.sync_installed_plugin_to_device_result(
+    sync = await sync_installed_plugin_on_device(
         db,
-        user_id=current_user.id,
+        user_id=user_id,
         device_id=normalized_device_id,
-        installed_plugin_id=installed_id,
+        installed_id=installed_id,
     )
-    plugin_device_installation_service.record_plugin_sync_response(
-        db,
-        user_id=current_user.id,
-        installed_kind_id=installed_id,
-        response=sync,
-    )
+    if sync is None:
+        raise PluginWriteError("plugin_device_sync_failed")
     return PluginDeviceSyncResponse(
         deviceId=normalized_device_id,
         pendingCount=pending_count,
@@ -323,7 +226,7 @@ async def sync_installed_plugin_to_device(
 def report_installed_plugins_on_device(
     payload: PluginDeviceReportRequest,
     device_id: str,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> PluginDeviceReportResponse:
     """Acknowledge locally present plugins on one device without pushing packages."""
@@ -357,7 +260,7 @@ def report_installed_plugins_on_device(
 async def upload_plugin(
     file: UploadFile = File(...),
     enabled: bool = Form(True),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> InstalledPlugin:
     """Upload and install a Claude Code plugin ZIP package."""
@@ -365,8 +268,7 @@ async def upload_plugin(
         raise HTTPException(
             status_code=410,
             detail=(
-                "Direct cloud upload is retired; create locally or publish a "
-                "submission"
+                "Direct cloud upload is retired; create locally or publish a submission"
             ),
         )
     logger.info(
@@ -376,40 +278,22 @@ async def upload_plugin(
         enabled,
     )
     content = await _read_plugin_upload(file)
-    installed = installed_plugin_service.upload_plugin(
-        db=db,
-        user_id=current_user.id,
+    user_id = current_user.id
+    db.close()
+    installed = await run_plugin_operation(
+        installed_plugin_service.upload_plugin,
+        user_id=user_id,
         package_bytes=content,
         filename=file.filename or "plugin.zip",
         enabled=enabled,
     )
-    await _sync_global_capabilities(db, current_user.id)
-    return installed
-
-
-@router.get("/marketplace", response_model=PluginMarketplaceListResponse)
-def list_marketplace_plugins(
-    q: str | None = None,
-    source: str | None = None,
-    listing_type: str | None = None,
-    device_id: str | None = None,
-    db: Session = Depends(get_db),
-    current_user: User | None = Depends(security.get_current_user_optional),
-) -> PluginMarketplaceListResponse:
-    """List Codex-compatible plugins published to the Wegent marketplace.
-
-    This endpoint supports both authenticated and unauthenticated access:
-    - Authenticated users see installation status and device-specific info
-    - Unauthenticated users see all available plugins without installation status
-    """
-    return plugin_marketplace_service.list_plugins(
+    await sync_global_capabilities(
         db,
-        user_id=current_user.id if current_user else None,
-        query=q,
-        source=source,
-        listing_type=listing_type,
-        device_id=device_id,
+        user_id,
+        required_installed_kind_id=int(installed.metadata["labels"]["id"]),
+        require_device_success=False,
     )
+    return installed
 
 
 @router.get("/marketplace/{plugin_id}", response_model=PluginMarketplaceItem)
@@ -463,30 +347,32 @@ def get_marketplace_plugin_access(
 async def update_marketplace_plugin_access(
     plugin_id: int,
     request: PluginAccessUpdateRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> PluginAccessResponse:
-    access, revoked_installs = plugin_marketplace_service.update_plugin_access(
-        db,
+    user_id = current_user.id
+    db.close()
+    access, revoked_installs = await run_plugin_operation(
+        plugin_marketplace_service.update_plugin_access,
         plugin_id=plugin_id,
-        user_id=current_user.id,
+        user_id=user_id,
         request=request,
     )
     for recipient_user_id, installed_id in revoked_installs:
         try:
-            plugin_device_installation_service.mark_uninstalling(
-                db,
+            await run_plugin_operation(
+                plugin_device_installation_service.mark_uninstalling,
                 user_id=recipient_user_id,
                 installed_kind_id=installed_id,
             )
-            result = await _sync_global_capabilities(
+            result = await sync_global_capabilities(
                 db,
                 recipient_user_id,
                 required_installed_kind_id=installed_id,
                 expect_installed=False,
             )
-            plugin_device_installation_service.record_uninstall_response(
-                db,
+            await run_plugin_operation(
+                plugin_device_installation_service.record_uninstall_response,
                 user_id=recipient_user_id,
                 installed_kind_id=installed_id,
                 response=result,
@@ -525,31 +411,33 @@ def get_marketplace_plugin_delete_impact(
 async def delete_marketplace_plugin(
     plugin_id: int,
     request: PluginDeleteRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> PluginDeleteResponse:
-    installations = plugin_marketplace_service.delete_owned_personal_plugin(
-        db,
+    user_id = current_user.id
+    db.close()
+    installations = await run_plugin_operation(
+        plugin_marketplace_service.delete_owned_personal_plugin,
         plugin_id=plugin_id,
-        user_id=current_user.id,
+        user_id=user_id,
         impact_revision=request.impactRevision,
         revoke_and_delete=request.revokeAndDelete,
     )
     for installation_user_id, installed_id in installations:
         try:
-            plugin_device_installation_service.mark_uninstalling(
-                db,
+            await run_plugin_operation(
+                plugin_device_installation_service.mark_uninstalling,
                 user_id=installation_user_id,
                 installed_kind_id=installed_id,
             )
-            result = await _sync_global_capabilities(
+            result = await sync_global_capabilities(
                 db,
                 installation_user_id,
                 required_installed_kind_id=installed_id,
                 expect_installed=False,
             )
-            plugin_device_installation_service.record_uninstall_response(
-                db,
+            await run_plugin_operation(
+                plugin_device_installation_service.record_uninstall_response,
                 user_id=installation_user_id,
                 installed_kind_id=installed_id,
                 response=result,
@@ -600,49 +488,76 @@ def copy_marketplace_plugin(
 )
 async def install_marketplace_plugin(
     marketplace_id: int,
+    background_tasks: BackgroundTasks,
     release_id: int | None = None,
     device_id: str | None = None,
-    db: Session = Depends(get_db),
+    source_device_id: str | None = None,
+    delivery_mode: str | None = None,
+    local_instance_id: str | None = None,
+    local_intent_order: int | None = None,
+    operation_id: str | None = None,
+    restore_deleted: bool = False,
+    response: Response = None,
+    db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> PluginMarketplaceInstallResponse:
-    """Install a marketplace plugin for the current user.
-
-    Account Kind creation is authoritative. Global device sync is best-effort:
-    a full replace can fail because of an unrelated plugin while the new install
-    is already desired; do not 502 and leave the marketplace UI stuck.
-    """
-    plugin = plugin_marketplace_service.install(
-        db,
-        user_id=current_user.id,
+    """Save the account install and synchronize only the requesting device."""
+    if validate_local_request(delivery_mode, local_instance_id, operation_id):
+        db.close()
+        result = await run_plugin_operation(
+            mutate_local_plugin,
+            retry_busy=True,
+            retry_conflicts=True,
+            user_id=current_user.id,
+            instance_id=local_instance_id,
+            intent_order=local_intent_order,
+            operation_id=operation_id,
+            source_device_id=source_device_id,
+            action="install",
+            target_id=marketplace_id,
+            payload={
+                "releaseId": release_id,
+                **({"restoreDeleted": True} if restore_deleted else {}),
+            },
+        )
+        background_tasks.add_task(
+            sync_cloud_plugins_after_local_change,
+            current_user.id,
+            int(result["metadata"]["labels"]["id"]),
+            source_device_id,
+        )
+        if response is not None:
+            response.headers["X-Plugin-Delivery-Mode"] = "local_pull_v1"
+            response.headers["X-Plugin-Operation-Id"] = operation_id
+            response.headers["X-Plugin-Intent-Order"] = str(local_intent_order)
+        return PluginMarketplaceInstallResponse(
+            plugin=InstalledPlugin.model_validate(result)
+        )
+    user_id = current_user.id
+    db.close()
+    plugin = await run_plugin_operation(
+        plugin_marketplace_service.install,
+        user_id=user_id,
         plugin_id=marketplace_id,
         release_id=release_id,
+        restore_deleted=restore_deleted,
     )
-    installed_id = int(plugin.metadata["labels"]["id"])
-    if plugin.spec.releaseId is not None:
-        await plugin_device_installation_service.ensure_pending_for_all_devices(
-            db,
-            user_id=current_user.id,
-            installed_kind_id=installed_id,
-            desired_release_id=plugin.spec.releaseId,
-        )
-    sync = await _sync_global_capabilities(
+    sync = await sync_plugin_after_change(
         db,
-        current_user.id,
-        required_device_id=device_id,
-        required_installed_kind_id=installed_id,
-        expect_installed=True,
-        require_device_success=False,
-    )
-    sync = await _ensure_installed_plugin_on_device(
-        db,
-        user_id=current_user.id,
+        user_id=user_id,
+        installed=plugin,
         device_id=device_id,
-        installed_id=installed_id,
-        previous=sync,
+        sync_current_device_only=True,
     )
-    enriched = plugin_marketplace_service.enrich_installed_list(
-        db,
-        InstalledPluginListResponse(items=[plugin]),
+    background_tasks.add_task(
+        sync_plugin_to_other_devices_after_change,
+        user_id,
+        int(plugin.metadata["labels"]["id"]),
+        device_id,
+    )
+    enriched = await run_plugin_operation(
+        plugin_marketplace_service.enrich_installed_list,
+        response=InstalledPluginListResponse(items=[plugin]),
         device_id=device_id,
     )
     return PluginMarketplaceInstallResponse(plugin=enriched.items[0], sync=sync)
@@ -655,95 +570,69 @@ async def install_marketplace_plugin(
 async def ensure_builtin_plugin_installed(
     plugin_key: str,
     request: BuiltinPluginInstallRequest,
-    db: Session = Depends(get_db),
+    background_tasks: BackgroundTasks,
+    source_device_id: str | None = None,
+    delivery_mode: str | None = None,
+    local_instance_id: str | None = None,
+    local_intent_order: int | None = None,
+    operation_id: str | None = None,
+    response: Response = None,
+    db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> PluginMarketplaceInstallResponse:
     """Install a bundled plugin from the v2 marketplace catalog."""
-    item = (
-        db.query(Plugin)
-        .filter(
-            Plugin.catalog_namespace.in_(
-                [ENTERPRISE_CATALOG_NAMESPACE, OFFICIAL_CATALOG_NAMESPACE]
-            ),
-            Plugin.slug == plugin_key,
-        )
-        .first()
-    )
-    if not item:
-        return await _ensure_legacy_builtin_plugin_installed(
-            plugin_key=plugin_key,
-            request=request,
-            db=db,
+    if validate_local_request(delivery_mode, local_instance_id, operation_id):
+        db.close()
+        result = await run_plugin_operation(
+            mutate_local_plugin,
+            retry_busy=True,
+            retry_conflicts=True,
             user_id=current_user.id,
+            instance_id=local_instance_id,
+            intent_order=local_intent_order,
+            operation_id=operation_id,
+            source_device_id=source_device_id,
+            action="ensure_builtin",
+            target_id=plugin_key,
         )
-    plugin = plugin_marketplace_service.install(
-        db,
-        user_id=current_user.id,
-        plugin_id=item.id,
-    )
-    installed_id = int(plugin.metadata["labels"]["id"])
-    if plugin.spec.releaseId is not None:
-        await plugin_device_installation_service.ensure_pending_for_all_devices(
-            db,
-            user_id=current_user.id,
-            installed_kind_id=installed_id,
-            desired_release_id=plugin.spec.releaseId,
+        background_tasks.add_task(
+            sync_cloud_plugins_after_local_change,
+            current_user.id,
+            int(result["metadata"]["labels"]["id"]),
+            source_device_id,
         )
-    sync = await _sync_global_capabilities(
-        db,
-        current_user.id,
-        required_device_id=request.device_id,
-        required_installed_kind_id=installed_id,
-        expect_installed=True,
-        require_device_success=False,
+        if response is not None:
+            response.headers["X-Plugin-Delivery-Mode"] = "local_pull_v1"
+            response.headers["X-Plugin-Operation-Id"] = operation_id
+            response.headers["X-Plugin-Intent-Order"] = str(local_intent_order)
+        return PluginMarketplaceInstallResponse(
+            plugin=InstalledPlugin.model_validate(result)
+        )
+    user_id = current_user.id
+    db.close()
+    plugin = await run_plugin_operation(
+        install_builtin_account_plugin, user_id=user_id, plugin_key=plugin_key
     )
-    sync = await _ensure_installed_plugin_on_device(
+    sync = await sync_plugin_after_change(
         db,
-        user_id=current_user.id,
+        user_id=user_id,
+        installed=plugin,
         device_id=request.device_id,
-        installed_id=installed_id,
-        previous=sync,
+        sync_current_device_only=True,
+        require_device_success=plugin.spec.source.providerKey == "wegent-marketplace",
     )
-    enriched = plugin_marketplace_service.enrich_installed_list(
-        db,
-        InstalledPluginListResponse(items=[plugin]),
+    background_tasks.add_task(
+        sync_plugin_to_other_devices_after_change,
+        user_id,
+        int(plugin.metadata["labels"]["id"]),
+        request.device_id,
+    )
+    enriched = await run_plugin_operation(
+        plugin_marketplace_service.enrich_installed_list,
+        response=InstalledPluginListResponse(items=[plugin]),
         device_id=request.device_id,
     )
     return PluginMarketplaceInstallResponse(plugin=enriched.items[0], sync=sync)
-
-
-async def _ensure_legacy_builtin_plugin_installed(
-    *,
-    plugin_key: str,
-    request: BuiltinPluginInstallRequest,
-    db: Session,
-    user_id: int,
-) -> PluginMarketplaceInstallResponse:
-    plugin = installed_plugin_service.install_builtin_plugin(
-        db=db,
-        user_id=user_id,
-        plugin_key=plugin_key,
-    )
-    if request.device_id is None:
-        sync = await _sync_global_capabilities(db, user_id)
-        return PluginMarketplaceInstallResponse(plugin=plugin, sync=sync)
-
-    installed_id = int(plugin.metadata["labels"]["id"])
-    try:
-        sync = await device_capability_sync_service.sync_installed_plugin_to_device(
-            db,
-            user_id=user_id,
-            device_id=request.device_id,
-            installed_plugin_id=installed_id,
-        )
-    except DeviceCapabilityResolutionError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    except DeviceCapabilitySyncError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
-    return PluginMarketplaceInstallResponse(plugin=plugin, sync=sync)
 
 
 async def _read_plugin_upload(file: UploadFile) -> bytes:
@@ -763,6 +652,7 @@ async def _read_plugin_upload(file: UploadFile) -> bytes:
 @router.get("/installed/{installed_id}/download")
 def download_installed_plugin(
     installed_id: int,
+    expected_release_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user_jwt_apikey_tasktoken),
 ) -> StreamingResponse:
@@ -770,11 +660,18 @@ def download_installed_plugin(
     try:
         package_bytes, filename = (
             plugin_marketplace_service.release_package_for_install(
-                db, user_id=current_user.id, installed_id=installed_id
+                db,
+                user_id=current_user.id,
+                installed_id=installed_id,
+                **(
+                    {"expected_release_id": expected_release_id}
+                    if expected_release_id is not None
+                    else {}
+                ),
             )
         )
     except HTTPException as exc:
-        if exc.status_code != 404:
+        if exc.status_code != 404 or expected_release_id is not None:
             raise
         package_bytes, filename = installed_plugin_service.package_data_for_download(
             db=db,
@@ -799,53 +696,72 @@ def download_installed_plugin(
 async def update_installed_plugin(
     installed_id: int,
     request: InstalledPluginUpdateRequest,
+    background_tasks: BackgroundTasks,
     device_id: str | None = None,
-    db: Session = Depends(get_db),
+    source_device_id: str | None = None,
+    delivery_mode: str | None = None,
+    local_instance_id: str | None = None,
+    local_intent_order: int | None = None,
+    operation_id: str | None = None,
+    response: Response = None,
+    db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> InstalledPlugin:
     """Update an installed plugin's runtime state, metadata, or update policy."""
-    if request.releaseId is not None:
-        installed = plugin_marketplace_service.update_release(
-            db,
+    if validate_local_request(delivery_mode, local_instance_id, operation_id):
+        db.close()
+        result = await run_plugin_operation(
+            mutate_local_plugin,
+            retry_busy=True,
+            retry_conflicts=True,
             user_id=current_user.id,
-            installed_id=installed_id,
-            release_id=request.releaseId,
+            instance_id=local_instance_id,
+            intent_order=local_intent_order,
+            operation_id=operation_id,
+            source_device_id=source_device_id,
+            action="update",
+            target_id=installed_id,
+            payload=request.model_dump(mode="json", exclude_unset=True),
         )
-    else:
-        installed = installed_plugin_service.update_installed_plugin(
-            db=db,
-            user_id=current_user.id,
-            installed_id=installed_id,
-            request=request,
+        background_tasks.add_task(
+            sync_cloud_plugins_after_local_change,
+            current_user.id,
+            int(result["metadata"]["labels"]["id"]),
+            source_device_id,
         )
-    if installed.spec.releaseId is not None:
-        await plugin_device_installation_service.ensure_pending_for_all_devices(
-            db,
-            user_id=current_user.id,
-            installed_kind_id=installed_id,
-            desired_release_id=installed.spec.releaseId,
-            reset_failures=request.releaseId is not None,
-        )
-    await _sync_global_capabilities(
-        db,
-        current_user.id,
-        required_device_id=device_id,
-        required_installed_kind_id=installed_id,
-        expect_installed=True,
-        require_device_success=False,
-    )
-    await _ensure_installed_plugin_on_device(
-        db,
-        user_id=current_user.id,
-        device_id=device_id,
+        if response is not None:
+            response.headers["X-Plugin-Delivery-Mode"] = "local_pull_v1"
+            response.headers["X-Plugin-Operation-Id"] = operation_id
+            response.headers["X-Plugin-Intent-Order"] = str(local_intent_order)
+        return InstalledPlugin.model_validate(result)
+    user_id = current_user.id
+    db.close()
+    installed = await run_plugin_operation(
+        update_account_plugin,
+        user_id=user_id,
         installed_id=installed_id,
-        manual_retry=request.releaseId is not None,
+        request=request,
     )
-    return plugin_marketplace_service.enrich_installed_list(
+    await sync_plugin_after_change(
         db,
-        InstalledPluginListResponse(items=[installed]),
+        user_id=user_id,
+        installed=installed,
         device_id=device_id,
-    ).items[0]
+        reset_failures=request.releaseId is not None,
+        sync_current_device_only=True,
+        runtime_state_changed=(
+            request.enabled is not None or request.componentStates is not None
+        ),
+    )
+    background_tasks.add_task(
+        sync_plugin_to_other_devices_after_change, user_id, installed_id, device_id
+    )
+    enriched = await run_plugin_operation(
+        plugin_marketplace_service.enrich_installed_list,
+        response=InstalledPluginListResponse(items=[installed]),
+        device_id=device_id,
+    )
+    return enriched.items[0]
 
 
 @router.delete("/installed/{installed_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -856,166 +772,73 @@ async def uninstall_installed_plugin(
     installed_id: int,
     background_tasks: BackgroundTasks,
     device_id: str | None = None,
-    db: Session = Depends(get_db),
+    source_device_id: str | None = None,
+    delivery_mode: str | None = None,
+    local_instance_id: str | None = None,
+    local_intent_order: int | None = None,
+    operation_id: str | None = None,
+    response: Response = None,
+    db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> None:
     """Commit account removal before asynchronously reconciling devices."""
-    user_id = current_user.id
-    prepare_plugin_removal(db, user_id, installed_id)
-    try:
-        installed_plugin_service.uninstall_installed_plugin(
-            db=db,
-            user_id=user_id,
-            installed_id=installed_id,
+    if validate_local_request(delivery_mode, local_instance_id, operation_id):
+        db.close()
+        result = await run_plugin_operation(
+            mutate_local_plugin,
+            retry_busy=True,
+            retry_conflicts=True,
+            user_id=current_user.id,
+            instance_id=local_instance_id,
+            intent_order=local_intent_order,
+            operation_id=operation_id,
+            source_device_id=source_device_id,
+            action="uninstall",
+            target_id=installed_id,
+            payload=None,
         )
-    except HTTPException as exc:
-        if exc.status_code != status.HTTP_404_NOT_FOUND:
-            raise
-        # Idempotent: Kind may already be inactive after a prior partial uninstall.
-        db.commit()
-    background_tasks.add_task(sync_pending_plugin_removals, user_id)
-
-
-@trace_async(
-    span_name="plugins.ensure_device_installation", tracer_name="backend.plugins"
-)
-async def _ensure_installed_plugin_on_device(
-    db: Session,
-    *,
-    user_id: int,
-    device_id: str | None,
-    installed_id: int,
-    previous: DeviceCapabilitySyncResponse | None = None,
-    manual_retry: bool = False,
-) -> DeviceCapabilitySyncResponse | None:
-    """Retry a single-plugin merge when the global replace left the device short."""
-    if not device_id:
-        return previous
-    device_row = plugin_device_rows(db, user_id, device_id).get(installed_id)
-    installed = db.get(Kind, installed_id)
-    release_id = installed.json.get("spec", {}).get("releaseId") if installed else None
-    if (
-        device_row
-        and device_row.state == "installed"
-        and device_row.actual_release_id == release_id
-        and device_row.desired_release_id == release_id
-    ):
-        return previous
-    if (
-        not manual_retry
-        and device_row
-        and plugin_device_installation_service.auto_update_blocked_release_id(
-            device_row,
-            desired_release_id=device_row.desired_release_id,
-        )
-    ):
-        return previous
-    try:
-        merge_sync = (
-            await device_capability_sync_service.sync_installed_plugin_to_device(
-                db,
-                user_id=user_id,
-                device_id=device_id,
-                installed_plugin_id=installed_id,
-            )
-        )
-    except (
-        DeviceCapabilitySyncError,
-        DeviceCapabilityResolutionError,
-        Exception,
-    ) as exc:
-        logger.warning(
-            "Single-plugin device sync failed after install: user_id=%s device_id=%s installed_id=%s error=%s",
-            user_id,
-            device_id,
+        background_tasks.add_task(
+            sync_cloud_plugins_after_local_change,
+            current_user.id,
             installed_id,
-            exc,
+            source_device_id,
         )
-        return previous
-    plugin_device_installation_service.record_sync_response(
-        db, user_id=user_id, response=merge_sync
-    )
-    return merge_sync
-
-
-@trace_async(span_name="plugins.sync_after_change", tracer_name="backend.plugins")
-async def _sync_global_capabilities(
-    db: Session,
-    user_id: int,
-    *,
-    required_device_id: str | None = None,
-    required_installed_kind_id: int | None = None,
-    expect_installed: bool = True,
-    require_device_success: bool = True,
-) -> DeviceCapabilitySyncResponse:
-    result = await device_capability_sync_service.sync_user_global_capabilities(
-        db,
-        user_id=user_id,
-    )
-    logger.info(
-        "Global capability sync after plugin change completed: user_id=%s synced=%s failed=%s skipped=%s",
-        user_id,
-        result.synced,
-        result.failed,
-        result.skipped,
-    )
-    plugin_device_installation_service.record_sync_response(
-        db, user_id=user_id, response=result
-    )
-    required_result = next(
-        (
-            item
-            for item in result.results
-            if required_device_id
-            and plugin_device_id(db, user_id, item.device_id)
-            == plugin_device_id(db, user_id, required_device_id)
-        ),
-        None,
-    )
-    required_device_failed = bool(
-        required_device_id and (not required_result or not required_result.success)
-    )
-    required_materialization_failed = False
-    if required_device_id and required_installed_kind_id is not None:
-        device_row = plugin_device_rows(db, user_id, required_device_id).get(
-            required_installed_kind_id
+        if response is not None:
+            response.headers["X-Plugin-Delivery-Mode"] = "local_pull_v1"
+            response.headers["X-Plugin-Operation-Id"] = operation_id
+            response.headers["X-Plugin-Intent-Order"] = str(local_intent_order)
+        return None
+    user_id = current_user.id
+    source = None
+    if source_device_id is not None:
+        source = resolve_plugin_runtime_device_id(
+            db, user_id=user_id, device_id=source_device_id
         )
-        installed = db.get(Kind, required_installed_kind_id)
-        release_id = (
-            installed.json.get("spec", {}).get("releaseId") if installed else None
+        target = (
+            resolve_plugin_runtime_device_id(db, user_id=user_id, device_id=device_id)
+            if device_id
+            else None
         )
-        materialized = bool(
-            device_row
-            and device_row.state == "installed"
-            and device_row.actual_release_id == release_id
+        if source is None or source != target:
+            raise HTTPException(status_code=404, detail="Device not found")
+        source = plugin_device_id(db, user_id, source_device_id)
+    db.close()
+    await run_plugin_operation(
+        uninstall_account_plugin, user_id=user_id, installed_id=installed_id
+    )
+    if source is None:
+        background_tasks.add_task(sync_pending_plugin_removals, user_id)
+    else:
+        # The source owns its immediate ACK; durable work survives a lost caller.
+        background_tasks.add_task(
+            sync_pending_plugin_removals, user_id, exclude_device_id=source
         )
-        required_materialization_failed = materialized != expect_installed
-    if require_device_success and (
-        required_device_failed or required_materialization_failed
-    ):
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "code": "PLUGIN_DEVICE_SYNC_FAILED",
-                "message": "Plugin saved but one or more devices failed to synchronize",
-                "results": [item.model_dump() for item in result.results],
-            },
-        )
-    if not require_device_success and (
-        required_device_failed or required_materialization_failed
-    ):
-        logger.warning(
-            "Device sync incomplete after plugin change: user_id=%s device_id=%s installed_kind_id=%s",
-            user_id,
-            required_device_id,
-            required_installed_kind_id,
-        )
-    return result
 
 
 @router.post(
     "/submissions/init",
     response_model=PluginSubmissionInitResponse,
+    response_model_exclude_none=True,
     status_code=status.HTTP_201_CREATED,
 )
 def init_plugin_submission(

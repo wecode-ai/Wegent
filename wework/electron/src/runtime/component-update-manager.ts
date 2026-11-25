@@ -15,9 +15,15 @@ import {
 import { basename, dirname, join, resolve } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import type { ComponentDownloadProgress } from '../host/app-update-progress.js'
-import { cloudFetch } from '../host/cloud-http.js'
+import { cloudFetch } from '../host/lazy-cloud-fetch.js'
+import { copyManagedPlugin } from './managed-plugin-files.js'
 import { pipeline } from 'node:stream/promises'
 import { publishImmutableDirectory } from './immutable-directory.js'
+import {
+  materializeBundledComponentArchive,
+  type BundledComponentArchive,
+  type ComponentPreparationReporter,
+} from './bundled-component-archive.js'
 import * as tar from 'tar'
 import { hashComponentPath, sha256 } from './component-content-hash.js'
 
@@ -43,6 +49,7 @@ interface PackagedComponent {
   version: string
   path: string
   sha256: string
+  archive?: BundledComponentArchive
 }
 
 interface PackagedComponentManifest {
@@ -103,6 +110,7 @@ interface ResolvedComponent {
 export interface ComponentUpdateManagerOptions {
   resourcesRoot: string
   dataDirectory: string
+  bundledComponentDirectory?: string
   updateBaseUrl: string
   currentAppVersion: string
   platform?: NodeJS.Platform
@@ -111,11 +119,14 @@ export interface ComponentUpdateManagerOptions {
   retryDelay?: (attempt: number) => Promise<void>
   log?: (event: Record<string, unknown>) => void
   validateExecutor?: (path: string) => Promise<void>
+  deferBundledExecutorValidation?: boolean
+  reportPreparation?: ComponentPreparationReporter
 }
 
 export class ComponentUpdateManager {
   private readonly resourcesRoot: string
   private readonly root: string
+  private readonly bundledRoot: string
   private readonly updateBaseUrl: string
   private readonly currentAppVersion: string
   private readonly platform: NodeJS.Platform
@@ -132,13 +143,18 @@ export class ComponentUpdateManager {
   } | null = null
   private packaged: PackagedComponentManifest | null = null
   private readonly validateExecutor: (path: string) => Promise<void>
+  private readonly deferBundledExecutorValidation: boolean
+  private readonly reportPreparation?: ComponentPreparationReporter
   private usingPackagedFallback = false
 
   constructor(options: ComponentUpdateManagerOptions) {
     this.validateExecutor = options.validateExecutor ?? (async () => undefined)
+    this.deferBundledExecutorValidation = options.deferBundledExecutorValidation ?? false
+    this.reportPreparation = options.reportPreparation
     this.log = event => options.log?.({ stageId: this.activeStage?.id, ...event })
     this.resourcesRoot = resolve(options.resourcesRoot)
     this.root = join(resolve(options.dataDirectory), 'managed-components')
+    this.bundledRoot = resolve(options.bundledComponentDirectory ?? this.root)
     this.updateBaseUrl = options.updateBaseUrl.replace(/\/+$/, '')
     this.currentAppVersion = options.currentAppVersion
     this.platform = options.platform ?? process.platform
@@ -154,8 +170,10 @@ export class ComponentUpdateManager {
 
   async prepareStartup(): Promise<ComponentPaths> {
     this.usingPackagedFallback = false
+    this.reportPreparation?.('read-manifest-and-state', 'started')
     const packaged = await this.packagedManifest()
     const saved = await this.readState()
+    this.reportPreparation?.('read-manifest-and-state', 'completed')
     let state = saved
     if (state.activationInProgress) {
       const crossedHostVersion =
@@ -187,13 +205,18 @@ export class ComponentUpdateManager {
     const current = state.current?.appVersion === this.currentAppVersion ? state.current : undefined
     let paths: ComponentPaths
     try {
-      paths = await this.checkedPaths(packaged, current)
+      paths =
+        current || !this.deferBundledExecutorValidation
+          ? await this.checkedPaths(packaged, current)
+          : await this.resolvePaths(packaged)
     } catch (error) {
       if (!current) throw error
       console.error('[components] active component set is invalid; using packaged resources', error)
       // A local build may reject components that another installed build still needs.
       this.usingPackagedFallback = true
-      return this.checkedPaths(packaged)
+      return this.deferBundledExecutorValidation
+        ? this.resolvePaths(packaged)
+        : this.checkedPaths(packaged)
     }
     if (state !== saved) await this.writeState(state)
     return paths
@@ -243,24 +266,16 @@ export class ComponentUpdateManager {
     return paths
   }
 
-  async stageAvailableUpdate(): Promise<boolean> {
-    const packaged = await this.packagedManifest()
-    const channel = packaged.channel
-    if (channel !== 'stable' && channel !== 'beta') return false
-    return this.stageUpdateForApp(this.currentAppVersion, channel, true)
-  }
-
   async stageUpdateForApp(
     appVersion: string,
     channel: string,
-    ignoreDifferentAppVersion = false,
     onProgress?: (progress: ComponentDownloadProgress) => void
   ): Promise<boolean> {
-    const key = JSON.stringify([appVersion, channel, ignoreDifferentAppVersion])
+    const key = JSON.stringify([appVersion, channel])
     if (this.activeStage) {
       if (this.activeStage.key !== key) {
         await this.activeStage.promise.catch(() => undefined)
-        return this.stageUpdateForApp(appVersion, channel, ignoreDifferentAppVersion, onProgress)
+        return this.stageUpdateForApp(appVersion, channel, onProgress)
       }
       const active = this.activeStage
       if (onProgress) {
@@ -275,7 +290,7 @@ export class ComponentUpdateManager {
     }
     const listeners = new Set<(progress: ComponentDownloadProgress) => void>()
     if (onProgress) listeners.add(onProgress)
-    const promise = this.performStage(appVersion, channel, ignoreDifferentAppVersion, progress => {
+    const promise = this.performStage(appVersion, channel, progress => {
       progress = { ...progress, stageId: this.activeStage?.id }
       if (this.activeStage) this.activeStage.progress = progress
       listeners.forEach(listener => listener(progress))
@@ -292,7 +307,6 @@ export class ComponentUpdateManager {
   private async performStage(
     appVersion: string,
     channel: string,
-    ignoreDifferentAppVersion: boolean,
     onProgress: (progress: ComponentDownloadProgress) => void
   ): Promise<boolean> {
     const packaged = await this.packagedManifest()
@@ -306,13 +320,6 @@ export class ComponentUpdateManager {
       throw new Error(`Component manifest request failed: HTTP ${response.status}`)
     }
     const manifest = (await response.json()) as unknown
-    if (
-      ignoreDifferentAppVersion &&
-      isRecord(manifest) &&
-      manifest.appVersion !== this.currentAppVersion
-    ) {
-      return false
-    }
     const remote = validateRemoteManifest(
       manifest,
       appVersion,
@@ -486,12 +493,14 @@ export class ComponentUpdateManager {
       paths[entry.id] = entry.path
       fingerprints[entry.id] = entry.contentSha256
     }
+    this.reportPreparation?.('compose-core-plugins', 'started')
     const composedCorePlugins = await this.composeCorePlugins(
       paths.weworkCorePlugins,
       paths.weworkAppStatic,
       fingerprints.weworkCorePlugins,
       fingerprints.weworkAppStatic
     )
+    this.reportPreparation?.('compose-core-plugins', 'completed')
     fingerprints.weworkCorePlugins = createHash('sha256')
       .update(fingerprints.weworkCorePlugins)
       .update('\0')
@@ -546,16 +555,14 @@ export class ComponentUpdateManager {
         const contentSha256 = active?.contentSha256 ?? packagedComponent.sha256
         let path: string
         if (!active) {
-          path = join(this.resourcesRoot, packagedComponent.path)
-          await stat(path)
+          path = await this.packagedComponentPath(id, packagedComponent)
         } else {
           const root = this.componentRoot(id, active.archiveSha256)
           const managedPath = active.entryPath === '.' ? root : join(root, active.entryPath)
           if (await componentMatches(managedPath, active.contentSha256)) {
             path = managedPath
           } else if (active.contentSha256 === packagedComponent.sha256) {
-            path = join(this.resourcesRoot, packagedComponent.path)
-            await stat(path)
+            path = await this.packagedComponentPath(id, packagedComponent)
           } else {
             throw new Error(`Managed component checksum mismatch: ${id}`)
           }
@@ -565,6 +572,24 @@ export class ComponentUpdateManager {
     )
   }
 
+  private async packagedComponentPath(
+    id: ManagedComponentId,
+    component: PackagedComponent
+  ): Promise<string> {
+    if (component.archive)
+      return materializeBundledComponentArchive(
+        this.resourcesRoot,
+        join(this.bundledRoot, 'packaged', id),
+        component.archive,
+        component.sha256,
+        (step, status, details) =>
+          this.reportPreparation?.(step, status, { component: id, ...details })
+      )
+    const path = join(this.resourcesRoot, component.path)
+    await stat(path)
+    return path
+  }
+
   private async composeCorePlugins(
     corePlugins: string,
     appStatic: string,
@@ -572,11 +597,12 @@ export class ComponentUpdateManager {
     staticSha256: string
   ): Promise<string> {
     const fingerprint = createHash('sha256')
+      .update(process.platform === 'win32' ? 'windows-owned-plugin-files-v1\0' : '')
       .update(coreSha256)
       .update('\0')
       .update(staticSha256)
       .digest('hex')
-    const target = join(this.root, 'composed', 'wework-core-plugins', fingerprint)
+    const target = join(this.bundledRoot, 'composed', 'wework-core-plugins', fingerprint)
     return publishImmutableDirectory(target, content =>
       this.populateCorePlugins(corePlugins, appStatic, content)
     )
@@ -611,10 +637,7 @@ export class ComponentUpdateManager {
     const entries = await readdir(source, { withFileTypes: true })
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
       if (excluded.has(entry.name)) continue
-      await cp(join(source, entry.name), join(destination, entry.name), {
-        recursive: true,
-        force: true,
-      })
+      await copyManagedPlugin(join(source, entry.name), join(destination, entry.name))
     }
   }
 
@@ -631,9 +654,13 @@ export class ComponentUpdateManager {
   }
 
   private async linkEntry(source: string, destination: string): Promise<void> {
+    if (process.platform === 'win32') {
+      await copyManagedPlugin(source, destination)
+      return
+    }
     const metadata = await lstat(source)
     if (metadata.isDirectory()) {
-      await symlink(source, destination, process.platform === 'win32' ? 'junction' : 'dir')
+      await symlink(source, destination, 'dir')
       return
     }
     if (metadata.isFile()) {

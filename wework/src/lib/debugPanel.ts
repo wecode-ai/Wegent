@@ -1,3 +1,9 @@
+import {
+  clearRuntimePaneTransitions,
+  getRuntimePaneTransitions,
+  recordRuntimePaneTransition,
+  summarizeRuntimeDisplayItems,
+} from './runtimePaneDiagnostics'
 import { getIdleTaskSchedulerDiagnostics } from '@/features/idle-tasks/idleTaskScheduler'
 import type { RuntimePaneStatus } from '@/features/workbench/runtimePaneStatus'
 import type {
@@ -36,6 +42,7 @@ export interface WorkbenchDebugSnapshot {
   idleTasks: ReturnType<typeof getIdleTaskSchedulerDiagnostics>
   updatedAt: string
   workbench: {
+    publishedAt: string
     isBootstrapping: boolean
     error: string | null
     currentProject: WorkbenchState['currentProject']
@@ -64,6 +71,7 @@ export interface WorkbenchDebugSnapshot {
   pane: RuntimePaneDebugSnapshot | null
   logs: DebugLogEntry[]
   logLimit: number
+  paneTransitions?: ReturnType<typeof getRuntimePaneTransitions>
 }
 
 export interface RuntimePaneDebugSnapshot {
@@ -83,6 +91,7 @@ export interface RuntimePaneDebugSnapshot {
     loading: boolean
     hasMoreBefore: boolean
     loadingMoreBefore: boolean
+    beforeCursor: string | null
     turnNavigationCount: number
     loadedRanges: RuntimePaneLoadedRange[]
   }
@@ -208,10 +217,19 @@ interface MessageSummaryItem {
   runtimeStatus: WorkbenchMessage['runtimeStatus'] | null
   runtimeMessageIndex: number | null
   contentLength: number
+  displayItems?: ReturnType<typeof summarizeRuntimeDisplayItems>
   blockCount: number
   hasFileChanges: boolean
   referenceCount: number
   memoryCitationCount: number
+  generatedImages?: Array<{
+    id: string
+    status: string
+    hasPayload: boolean
+    hasWorkspaceSource: boolean
+    hasInlineData: boolean
+    hasMimeType: boolean
+  }>
 }
 
 interface RuntimePaneMemoryDiagnostics {
@@ -262,7 +280,7 @@ const MEMORY_ESTIMATE_NODE_LIMIT = 20_000
 const TOP_TOOL_OUTPUT_LIMIT = 8
 const DEBUG_PANEL_ID = 'wework-debug-panel'
 const RUNTIME_MEMORY_DIAGNOSTICS_STORAGE_KEY = 'wework:debug-runtime-memory'
-export const DEBUG_SNAPSHOT_DEBOUNCE_MS = 100
+export const DEBUG_SNAPSHOT_INTERVAL_MS = 100
 
 let installed = false
 let debugLogSequence = 0
@@ -302,6 +320,7 @@ export function updateWorkbenchDebugSnapshot({
     : null
   const lifecycleCurrentTaskRunning = activeLifecycle?.derived.isRunning ?? false
   workbenchSnapshot = {
+    publishedAt: new Date().toISOString(),
     isBootstrapping: state.isBootstrapping,
     error: state.error,
     currentProject: state.currentProject,
@@ -327,7 +346,20 @@ export function updateWorkbenchDebugSnapshot({
     runtimeWorkSummary: summarizeRuntimeWork(state.runtimeWork, lifecycle),
     lifecycleUnreadTaskCount: lifecycle.unreadTaskKeys.size,
     visibleUnreadTaskCount: taskReminders.unreadCount,
-    devices: state.devices,
+    devices: state.devices.map(device => ({
+      id: device.id,
+      device_id: device.device_id,
+      name: device.name,
+      status: device.status,
+      is_default: device.is_default,
+      device_type: device.device_type,
+      capabilities: device.capabilities,
+      slot_used: device.slot_used,
+      slot_max: device.slot_max,
+      executor_version: device.executor_version,
+      runtime_instance_id: device.runtime_instance_id,
+      runtime_routes: device.runtime_routes,
+    })),
     standaloneDeviceId: state.standaloneDeviceId,
     standaloneWorkspacePath: state.standaloneWorkspacePath,
     selectedDeviceWorkspaceId: state.selectedDeviceWorkspaceId,
@@ -356,10 +388,12 @@ export function updateRuntimePaneDebugSnapshot(
     currentRuntimeTask: sanitizeRuntimeTaskAddress(snapshot.currentRuntimeTask),
     updatedAt: new Date().toISOString(),
   }
+  recordRuntimePaneTransition(paneSnapshot)
 }
 
 export function clearWorkbenchDebugLogs() {
   debugLogs.splice(0, debugLogs.length)
+  clearRuntimePaneTransitions()
 }
 
 export function getWorkbenchDebugSnapshot(): WorkbenchDebugSnapshot {
@@ -370,14 +404,14 @@ export function getWorkbenchDebugSnapshot(): WorkbenchDebugSnapshot {
     pane: paneSnapshot,
     logs: [...debugLogs],
     logLimit: DEBUG_LOG_LIMIT,
+    paneTransitions: getRuntimePaneTransitions(),
   }
 }
 
 export function summarizeMessages(messages: WorkbenchMessage[]): MessageSummary {
   const activeAssistantMessage =
-    [...messages]
-      .reverse()
-      .find(message => message.role === 'assistant' && message.status === 'streaming') ?? null
+    messages.findLast(message => message.role === 'assistant' && message.status === 'streaming') ??
+    null
   const lastMessage = messages.at(-1) ?? null
 
   return {
@@ -529,6 +563,17 @@ function emptyRuntimePaneMemoryDiagnostics(): RuntimePaneMemoryDiagnostics {
   }
 }
 
+function runtimeTaskThreadId(
+  task: Pick<RuntimeTaskAddress, 'threadId' | 'runtimeHandle'>
+): string | null {
+  const threadId = [
+    task.threadId,
+    task.runtimeHandle?.threadId,
+    task.runtimeHandle?.thread_id,
+  ].find(value => typeof value === 'string' && value.trim())
+  return typeof threadId === 'string' ? threadId.trim() : null
+}
+
 function sanitizeRuntimeTaskAddress(
   address: RuntimeTaskAddress | null
 ): RuntimeTaskAddressDebug | null {
@@ -537,7 +582,7 @@ function sanitizeRuntimeTaskAddress(
   return {
     deviceId: address.deviceId,
     taskId: address.taskId,
-    threadId: address.threadId ?? null,
+    threadId: runtimeTaskThreadId(address),
     workspacePath: address.workspacePath ?? null,
     hasRuntimeHandle: Boolean(address.runtimeHandle),
     runtimeHandleKeys: address.runtimeHandle ? Object.keys(address.runtimeHandle).sort() : [],
@@ -551,14 +596,9 @@ function sanitizeRuntimeTaskSummary(
 ): RuntimeTaskSummaryDebug | null {
   if (!task) return null
   const runtimeHandleEstimate = estimateApproxChars(task.runtimeHandle)
-  const runtimeHandleThreadId = [task.runtimeHandle?.threadId, task.runtimeHandle?.thread_id].find(
-    value => typeof value === 'string' && value.trim()
-  )
   return {
     taskId: task.taskId,
-    threadId:
-      task.threadId ??
-      (typeof runtimeHandleThreadId === 'string' ? runtimeHandleThreadId.trim() : null),
+    threadId: runtimeTaskThreadId(task),
     workspacePath: task.workspacePath,
     workspaceKind: task.workspaceKind ?? null,
     worktreeId: task.worktreeId ?? null,
@@ -593,6 +633,35 @@ function sanitizeRuntimeWorkspace(
 }
 
 function createMessageSummaryItem(message: WorkbenchMessage): MessageSummaryItem {
+  const generatedImages = (message.blocks ?? []).flatMap(block => {
+    if (block.type !== 'tool' || block.toolName !== 'image_generation') return []
+    const payload =
+      block.renderPayload &&
+      typeof block.renderPayload === 'object' &&
+      !Array.isArray(block.renderPayload)
+        ? (block.renderPayload as Record<string, unknown>)
+        : null
+    const source = payload?.source
+    const workspaceSource =
+      source && typeof source === 'object' && !Array.isArray(source)
+        ? (source as Record<string, unknown>)
+        : null
+    return [
+      {
+        id: block.id,
+        status: block.status,
+        hasPayload: payload?.kind === 'image_generation',
+        hasWorkspaceSource:
+          workspaceSource?.type === 'workspace_file' &&
+          ['deviceId', 'workspacePath', 'path'].every(
+            key =>
+              typeof workspaceSource[key] === 'string' && workspaceSource[key].trim().length > 0
+          ),
+        hasInlineData: typeof payload?.imageBase64 === 'string' && payload.imageBase64.length > 0,
+        hasMimeType: typeof payload?.mimeType === 'string' && payload.mimeType.length > 0,
+      },
+    ]
+  })
   return {
     id: message.id,
     role: message.role,
@@ -601,31 +670,28 @@ function createMessageSummaryItem(message: WorkbenchMessage): MessageSummaryItem
     runtimeMessageIndex:
       typeof message.runtimeMessageIndex === 'number' ? message.runtimeMessageIndex : null,
     contentLength: message.content.length,
+    displayItems: summarizeRuntimeDisplayItems(message),
     blockCount: message.blocks?.length ?? 0,
     hasFileChanges: Boolean(message.fileChanges),
     referenceCount: message.references?.length ?? 0,
     memoryCitationCount: message.memoryCitations?.length ?? 0,
+    ...(generatedImages.length ? { generatedImages } : {}),
   }
 }
 
 export function compareMessageStyles(messages: WorkbenchMessage[]): MessageStyleComparison {
   const transcriptMessage =
-    [...messages]
-      .reverse()
-      .find(
-        message =>
-          message.role === 'assistant' &&
-          message.status !== 'streaming' &&
-          typeof message.runtimeMessageIndex === 'number'
-      ) ??
-    [...messages]
-      .reverse()
-      .find(message => message.role === 'assistant' && message.status !== 'streaming') ??
+    messages.findLast(
+      message =>
+        message.role === 'assistant' &&
+        message.status !== 'streaming' &&
+        typeof message.runtimeMessageIndex === 'number'
+    ) ??
+    messages.findLast(message => message.role === 'assistant' && message.status !== 'streaming') ??
     null
   const streamingMessage =
-    [...messages]
-      .reverse()
-      .find(message => message.role === 'assistant' && message.status === 'streaming') ?? null
+    messages.findLast(message => message.role === 'assistant' && message.status === 'streaming') ??
+    null
   const transcriptLoaded = transcriptMessage
     ? createMessageStyleSample('Transcript loaded assistant message', transcriptMessage)
     : null

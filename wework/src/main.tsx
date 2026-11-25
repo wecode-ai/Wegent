@@ -7,26 +7,37 @@ import '@xyflow/react/dist/style.css'
 import '@wegent/collaboration/styles.css'
 import './styles/globals.css'
 import App from './App.tsx'
+import { FeedbackDialogHost } from '@/features/feedback/FeedbackDialogHost'
+import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
+import { WorkbenchErrorPage } from '@/components/common/WorkbenchErrorPage'
 import { installAppLogging } from './lib/app-logging'
 import { installDebugPanelLogCapture } from './lib/debugPanel'
 import { installDeveloperCommandMenu } from './lib/developerCommandMenu'
+import {
+  installApplicationMenuLanguageSync,
+  installApplicationMenuNavigation,
+} from './desktop/applicationMenu'
 import { installExternalDropGuard } from './lib/external-drop-guard'
 import { installExternalLinkHandler } from './lib/external-links'
 import { installPageZoomGuard } from './lib/pageZoomGuard'
 import { installPerformanceDiagnostics, recordReactCommit } from './lib/performanceDiagnostics'
-import { installWeworkAutomationBridge } from './e2e/automation'
+import { installDesktopControlClient, installWeworkAutomationBridge } from './e2e/automation'
 import { installDesktopExtensions } from '@extensions/desktop'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { installFrontendRecoveryBridge } from '@/lib/frontendRecovery'
 import { DshClientContextProvider } from '@/features/dsh-runtime/DshClientContextProvider'
 import { initializeDesktopLocalStoragePersistence } from '@/desktop/localStoragePersistence'
-import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { reportDesktopStartupFailure } from '@/desktop/startupFailure'
+import { applyAppearance } from '@/features/appearance/applyAppearance'
+import { readStoredAppearance } from '@/features/appearance/storage'
 
 import type { Context } from '@deepseek-ai/cordis'
 
 interface WeworkAppRuntime {
   mount(container: HTMLElement, context: Context): Promise<() => void>
 }
+
+applyAppearance(readStoredAppearance())
 
 const rendererStartupStartedAt = performance.now()
 
@@ -62,6 +73,10 @@ if (!isSystemDragPanel) {
   installExternalLinkHandler()
   installPageZoomGuard()
   installDeveloperCommandMenu()
+  if (isElectronRuntime()) {
+    installApplicationMenuNavigation()
+    installApplicationMenuLanguageSync()
+  }
 }
 const performanceDiagnostics = isSystemDragPanel ? null : installPerformanceDiagnostics()
 
@@ -70,57 +85,49 @@ async function mountApp(container: HTMLElement, context: Context | null): Promis
   const root = createRoot(container)
   root.render(
     <StrictMode>
-      <DshClientContextProvider context={context}>
-        {performanceDiagnostics ? (
-          <Profiler id="wework-root" onRender={recordReactCommit}>
+      {/* Keep feedback outside the workbench boundary: reporting must remain
+          available when the workbench itself fails to render. */}
+      <FeedbackDialogHost />
+      <WorkbenchErrorBoundary onError={reportRendererFailure}>
+        <DshClientContextProvider context={context}>
+          {performanceDiagnostics ? (
+            <Profiler id="wework-root" onRender={recordReactCommit}>
+              <App />
+            </Profiler>
+          ) : (
             <App />
-          </Profiler>
-        ) : (
-          <App />
-        )}
-      </DshClientContextProvider>
+          )}
+        </DshClientContextProvider>
+      </WorkbenchErrorBoundary>
     </StrictMode>
   )
   logRendererStartupStep('react-mount', 'completed')
   return () => root.unmount()
 }
 
-function renderStartupFailure(container: HTMLElement, error: unknown): void {
+function reportRendererFailure(error: unknown): void {
   logRendererStartupStep('renderer-startup', 'failed', {
     errorType: error instanceof Error ? error.name : typeof error,
   })
-  console.error('[Wework] Failed to initialize the desktop frontend:', error)
-  void invokeDesktopHost<void>('renderer.startupFailed').catch(startupError => {
+  console.error('[Wework] Desktop frontend failed:', error)
+  void reportDesktopStartupFailure(error, 'renderer_mount').catch(startupError => {
     console.error('[Wework] Failed to report desktop startup failure:', startupError)
   })
-  createRoot(container).render(
-    <main
-      className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground"
-      data-testid="workbench-startup-error"
-    >
-      <section className="max-w-md space-y-4 rounded-lg border border-border bg-card p-6">
-        <h1 className="heading-section">Wework 启动失败</h1>
-        <p className="text-chat text-muted-foreground">
-          Wework 桌面前端初始化失败。请重试；如果问题持续，请打开调试面板查看日志。
-        </p>
-        <button
-          className="rounded-md bg-primary px-3 py-2 text-primary-foreground"
-          data-testid="workbench-startup-retry"
-          onClick={() => window.location.reload()}
-          type="button"
-        >
-          重新加载
-        </button>
-      </section>
-    </main>
-  )
+}
+
+function renderStartupFailure(container: HTMLElement, error: unknown): void {
+  reportRendererFailure(error)
+  createRoot(container).render(<WorkbenchErrorPage kind="startup" error={error} />)
 }
 
 const desktopStorageReady = (async () => {
   logRendererStartupStep('renderer-storage-initialize', 'started')
   try {
     await initializeDesktopLocalStoragePersistence()
-    await initializeProviderModelConfiguration()
+    applyAppearance(readStoredAppearance())
+    void initializeProviderModelConfiguration().catch(error => {
+      console.error('[Wework] Failed to initialize model configuration:', error)
+    })
     logRendererStartupStep('renderer-storage-initialize', 'completed')
     return null
   } catch (error) {
@@ -138,7 +145,9 @@ async function mountWework(container: HTMLElement, context: Context | null): Pro
     renderStartupFailure(container, storageError)
     return () => {}
   }
-  if (!isSystemDragPanel) {
+  if (isSystemDragPanel) {
+    installDesktopControlClient()
+  } else {
     logRendererStartupStep('automation-bridge-install', 'started')
     try {
       await installWeworkAutomationBridge()

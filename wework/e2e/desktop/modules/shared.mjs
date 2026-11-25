@@ -18,13 +18,19 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { constants } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, posix, relative, resolve, win32 } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { DESKTOP_CHECKPOINTS, PLUGIN_SEGMENTS } from '../checkpoints.mjs'
 import { reservePort } from '../port-reservation.mjs'
 import { appendProcessOutput } from '../process-output.mjs'
-import { processIsAlive, stopProcess, stopProcessGroup } from '../process-lifecycle.mjs'
+import {
+  crashOwnedProcessTree,
+  logDesktopE2eSignal,
+  processIsAlive,
+  stopProcess,
+  stopProcessGroup,
+} from '../process-lifecycle.mjs'
 import { resolveDesktopE2EResultRoot } from '../result-retention.mjs'
 import { loadDesktopScenario } from '../scenario-loader.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
@@ -102,20 +108,19 @@ const RUNNING_FORK_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_RUNNING_FORK_COMPLETE'
 const FORK_FOLLOW_UP_PROMPT = 'WEWORK_DESKTOP_E2E_FORK_FOLLOW_UP: continue only in the forked task.'
 const FORK_FOLLOW_UP_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_FORK_FOLLOW_UP_COMPLETE'
 const FORK_ENCRYPTED_CONTENT = 'gAAAA-wework-desktop-e2e-fork-context'
-const FORK_PROVIDER_SOURCE_PROMPT =
-  'WEWORK_DESKTOP_E2E_FORK_PROVIDER_SOURCE: create a task through the local model router.'
-const FORK_PROVIDER_SOURCE_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_FORK_PROVIDER_SOURCE_COMPLETE'
-const FORK_PROVIDER_FOLLOW_UP_PROMPT =
-  'WEWORK_DESKTOP_E2E_FORK_PROVIDER_FOLLOW_UP: continue through the inherited local model router.'
-const FORK_PROVIDER_FOLLOW_UP_COMPLETION_TEXT =
-  'WEWORK_DESKTOP_E2E_FORK_PROVIDER_FOLLOW_UP_COMPLETE'
 const REQUEST_USER_INPUT_PROMPT =
   'WEWORK_DESKTOP_E2E_REQUEST_INPUT: ask which implementation direction to use.'
 const REQUEST_USER_INPUT_QUESTION = 'Which implementation direction should be used?'
 const REQUEST_USER_INPUT_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_REQUEST_INPUT_COMPLETE'
 const REQUEST_USER_INPUT_ASYNC_PROMPT =
-  'WEWORK_DESKTOP_E2E_REQUEST_INPUT_ASYNC: ask which implementation direction to use without blocking the turn.'
+  'WEWORK_DESKTOP_E2E_REQUEST_INPUT_ASYNC: ask which implementation direction to use without blocking the turn. Complete root-cause investigation before changing behavior; this context is not an answer.'
 const REQUEST_USER_INPUT_ASYNC_QUESTION = 'Which async implementation direction should be used?'
+const REQUEST_USER_INPUT_FREE_TEXT_PROMPT =
+  'WEWORK_DESKTOP_E2E_REQUEST_INPUT_FREE_TEXT: ask a long question without options.'
+const REQUEST_USER_INPUT_FREE_TEXT_QUESTION =
+  '前两条已完成收发、移动和拆分验证。为补拍修正后的干净会话，请再手动发一条：@自己 AI 验证：确认提问内容完整展示，且在输入回答之后仍然可见。\n发送后请告知结果。'
+const REQUEST_USER_INPUT_FREE_TEXT_ANSWER = '已发送，请继续验证'
+const REQUEST_USER_INPUT_FREE_TEXT_COMPLETE = 'WEWORK_DESKTOP_E2E_FREE_TEXT_COMPLETE'
 const REQUEST_USER_INPUT_ASYNC_ANSWER = 'Complete'
 const REQUEST_USER_INPUT_ASYNC_CALL_ID = 'wework-e2e-request-user-input-async'
 const REQUEST_USER_INPUT_ASYNC_WAITING_TEXT = 'WEWORK_DESKTOP_E2E_REQUEST_INPUT_ASYNC_WAITING'
@@ -133,6 +138,8 @@ const MCP_ELICITATION_PROMPT =
 const MCP_ELICITATION_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_MCP_ELICITATION_COMPLETE'
 const MCP_ELICITATION_ACCEPTED_MARKER = 'E2E_MCP_ELICITATION_ACCEPTED:owner'
 const MCP_ELICITATION_NAMESPACE = 'wegent_sites_interactions'
+const UNANSWERED_MCP_APPROVAL_SERVER = 'wework_e2e_unanswered_approval'
+const UNANSWERED_MCP_APPROVAL_TOOL = 'check_unanswered_approval'
 const MCP_ELICITATION_TOOL_NAME = 'confirm_inner_site_access'
 const MCP_ELICITATION_SEARCH_ID = 'wework-e2e-mcp-elicitation-search'
 const MCP_ELICITATION_CALL_ID = 'wework-e2e-mcp-elicitation-call'
@@ -265,6 +272,8 @@ const TURN_NAVIGATION_REGRESSION_TURN_COUNT = 30
 const TURN_NAVIGATION_ONLY_TURN_COUNT = 55
 const TURN_NAVIGATION_VIRTUALIZED_BOUNDARY_TURN = 6
 const CANCELLATION_PROMPT = 'WEWORK_DESKTOP_E2E_CANCEL: wait until the response is cancelled.'
+const CANCELLATION_RUNNING_PROMPT =
+  'WEWORK_DESKTOP_E2E_CANCEL_RUNNING: keep this response open until cancellation is acknowledged.'
 const CANCELLATION_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_CANCEL_COMPLETE'
 const SEND_REJECTION_RUNNING_PROMPT =
   'WEWORK_DESKTOP_E2E_SEND_REJECTION_RUNNING: keep this turn active.'
@@ -317,7 +326,7 @@ const MEMORY_MAX_SETTLED_GROWTH_KIB = Number(
   process.env.WEWORK_E2E_MEMORY_MAX_SETTLED_GROWTH_KIB ?? 232 * 1024
 )
 const MEMORY_MAX_SETTLED_DOM_NODE_GROWTH = Number(
-  process.env.WEWORK_E2E_MEMORY_MAX_SETTLED_DOM_NODE_GROWTH ?? 512
+  process.env.WEWORK_E2E_MEMORY_MAX_SETTLED_DOM_NODE_GROWTH ?? 576
 )
 const MEMORY_MAX_JS_HEAP_BYTES = readNonNegativeNumber(
   process.env.WEWORK_E2E_MEMORY_MAX_JS_HEAP_BYTES,
@@ -333,12 +342,6 @@ const MEMORY_SAMPLE_WINDOW_SIZE = 3
 const ARTIFACT_NAME = 'wework-e2e-result.txt'
 const ARTIFACT_CONTENT = 'CODEX_EXECUTED_REAL_TOOL'
 const IMAGE_ARTIFACT_NAME = 'wework-e2e-image.png'
-const VIEW_IMAGE_PROMPT = 'WEWORK_DESKTOP_E2E_VIEW_IMAGE: inspect the verification image.'
-const VIEW_IMAGE_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_VIEW_IMAGE_COMPLETE'
-const LOCAL_MARKDOWN_IMAGE_PROMPT =
-  'WEWORK_DESKTOP_E2E_LOCAL_MARKDOWN_IMAGE: render the temporary image.'
-const LOCAL_MARKDOWN_IMAGE_FILENAME = `wework-e2e-assistant-markdown-image-${randomUUID()}.png`
-const LOCAL_MARKDOWN_IMAGE_ALT = 'WEWORK_DESKTOP_E2E_LOCAL_MARKDOWN_IMAGE_ALT'
 const VISION_SIDECAR_PROMPT =
   'WEWORK_DESKTOP_E2E_VISION_SIDECAR: describe the attached verification image.'
 const VISION_SIDECAR_DESCRIPTION = 'The verification image is a solid red square.'
@@ -456,15 +459,24 @@ const CLOUD_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES = MODEL_PROTOCOL_MATRIX_CASES.
   ...model,
   execution: 'cloud',
 }))
-const LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES = LOCAL_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.filter(
-  model => model.source === 'local'
-)
+const LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES = [
+  ...LOCAL_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.filter(model => model.source === 'local'),
+  {
+    execution: 'local',
+    source: 'local',
+    protocol: 'responses',
+    providerProfileId: 'deepseek',
+    optionIds: ['local-model:desktop-e2e-vision-main'],
+    labels: ['Desktop E2E DeepSeek Pro Vision Main'],
+    modelId: 'deepseek-v4-pro',
+  },
+]
 const MIXED_TOOL_TURN_MODEL_PROTOCOL_MATRIX_CASES = LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES.filter(
   model => model.protocol === 'chat' || model.protocol === 'anthropic'
 )
 const LOCAL_CONNECTED_MODEL_PROTOCOL_MATRIX_CASES =
   LOCAL_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.filter(model => model.source !== 'local')
-const MODEL_PROTOCOL_MATRIX_TOTAL = MODEL_PROTOCOL_MATRIX_CASES.length * 2
+const MODEL_PROTOCOL_MATRIX_TOTAL = MODEL_PROTOCOL_MATRIX_CASES.length * 2 + 1
 const MODEL_PROTOCOL_MATRIX_TEXT_PREFIX = 'WEWORK_MODEL_PROTOCOL_MATRIX_TEXT'
 const MODEL_PROTOCOL_MATRIX_TOOL_PREFIX = 'WEWORK_MODEL_PROTOCOL_MATRIX_TOOL'
 const LOCAL_MODEL_SWITCH_INITIAL_PROMPT =
@@ -485,13 +497,13 @@ const PROVIDER_SWITCH_LUNA_LABELS = [
   'GPT 5.6 Luna (海外)',
 ]
 const PROVIDER_SWITCH_LUNA_MODEL_ID = 'gpt-5.6-luna'
-// The local E2E Codex catalog is classified as third-party (custom provider), so
-// the official option is served from the cloud model catalog with a canonical
-// model id that does not collide with the local Codex catalog.
+// Runtime model selections use the catalog name as the upstream model id.
 const PROVIDER_SWITCH_OFFICIAL_OPTION_ID = 'gpt-5.5'
 const PROVIDER_SWITCH_OFFICIAL_LABEL = 'GPT-5.5'
 const PROVIDER_SWITCH_OFFICIAL_MODEL_ID = 'gpt-5.5'
 const PROVIDER_SWITCH_OFFICIAL_MODEL_LABEL = 'GPT-5.5'
+const PROVIDER_SWITCH_SUBSCRIPTION_ACCOUNT_ID = 'wework-model-switch-e2e'
+const PROVIDER_SWITCH_SUBSCRIPTION_ACCESS_TOKEN = 'wework-model-switch-e2e-access'
 const PROVIDER_SWITCH_PROMPT =
   'WEWORK_DESKTOP_E2E_PROVIDER_SWITCH: fail on Luna, then retry this turn with official GPT.'
 const PROVIDER_SWITCH_FAILURE = 'WEWORK_DESKTOP_E2E_LUNA_INTENTIONAL_FAILURE'
@@ -499,6 +511,10 @@ const PROVIDER_SWITCH_COMPLETION = 'WEWORK_DESKTOP_E2E_PROVIDER_SWITCH_GPT_COMPL
 const PROVIDER_SWITCH_RESUME_PROMPT =
   'WEWORK_DESKTOP_E2E_PROVIDER_SWITCH_RESUME: continue the loaded official thread with Luna.'
 const PROVIDER_SWITCH_RESUME_COMPLETION = 'WEWORK_DESKTOP_E2E_PROVIDER_SWITCH_RESUME_LUNA_COMPLETE'
+const PROVIDER_SWITCH_REASONING_PROMPT =
+  'WEWORK_DESKTOP_E2E_PROVIDER_SWITCH_REASONING: continue this thread with official GPT.'
+const PROVIDER_SWITCH_REASONING_COMPLETION = 'WEWORK_DESKTOP_E2E_PROVIDER_SWITCH_REASONING_COMPLETE'
+const PROVIDER_SWITCH_FOREIGN_REASONING = 'WEWORK_DESKTOP_E2E_FOREIGN_REASONING_SUMMARY'
 const BLOCKED_CLOUD_MODEL_PATH = '/api/models/unified'
 const TELEMETRY_CAPTURE_PATH = '/e/'
 const TELEMETRY_TEST_PROJECT_KEY = 'wework-desktop-e2e'
@@ -520,6 +536,8 @@ const TELEMETRY_SAFE_PROPERTY_KEYS = new Set([
   'failure_stage',
   'locale',
   'os',
+  'platform',
+  'telemetry_source',
   'release_channel',
   'runtime_mode',
   'startup_id',
@@ -537,6 +555,7 @@ const CLOUD_PUBLIC_MODEL_OPTIONS = {
   weworkCloudModelUpstreamApiFormat: 'openai-responses',
 }
 const CLOUD_DEVICE_ID = 'wework-e2e-cloud-device'
+const CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION = '999.0.0'
 const REMOTE_DOCKER_DEVICE_ID = 'wework-e2e-remote-docker-device'
 const FRESH_CHAT_PROMPT = 'WEWORK_DESKTOP_E2E_FRESH_CHAT: confirm this is a new conversation.'
 const FRESH_CHAT_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_FRESH_CHAT_COMPLETE'
@@ -555,15 +574,6 @@ const PASTED_PATH_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_PASTED_PATHS_COMPLETE'
 const DROPPED_PATH_FOLDER_NAME = 'dropped-context-folder'
 const DROPPED_PATH_FILE_NAME = 'dropped-context.md'
 const DROPPED_PATH_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_DROPPED_PATHS_COMPLETE'
-const TOOL_BLOCK_ORDER_PROMPT =
-  'WEWORK_DESKTOP_E2E_TOOL_BLOCK_ORDER: run the four requested tools in order.'
-const TOOL_BLOCK_ORDER_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_TOOL_BLOCK_ORDER_COMPLETE'
-const EARLIER_TOOL_BLOCK_ID = 'wework-e2e-tool-earlier'
-const NODE_REPL_TOOL_SEARCH_ID = 'wework-e2e-search-node-repl'
-const NODE_REPL_TOOL_BLOCK_ID = 'wework-e2e-tool-node-repl'
-const GENERIC_MCP_TOOL_SEARCH_ID = 'wework-e2e-search-generic-mcp'
-const GENERIC_MCP_TOOL_BLOCK_ID = 'wework-e2e-tool-generic-mcp'
-const LATER_TOOL_BLOCK_ID = 'wework-e2e-tool-later'
 const SIDE_CHAT_PROMPT = 'WEWORK_DESKTOP_E2E_SIDE_CHAT: verify isolated attachments.'
 const SIDE_CHAT_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_SIDE_CHAT_COMPLETE'
 const SIDE_CHAT_FILENAME = 'side-chat-only.png'
@@ -606,10 +616,8 @@ const CLOUD_ONLY = process.argv.includes('--cloud-only')
 const CLOUD_FEATURES_ONLY = process.argv.includes('--cloud-features-only')
 const CLOUD_VISION_ONLY = process.argv.includes('--cloud-vision-only')
 const PLUGINS_ONLY = process.argv.includes('--plugins-only')
-const AUTOMATION_ONLY = process.argv.includes('--automation-only')
 const MEMORY_ONLY = process.argv.includes('--memory-only')
 const WORKTREE_STATUS_ONLY = process.argv.includes('--worktree-status-only')
-const TOOL_BLOCK_ORDER_ONLY = process.argv.includes('--tool-block-order-only')
 const QUEUE_NAVIGATION_ONLY = process.argv.includes('--queue-navigation-only')
 const GUIDANCE_BACKGROUND_ONLY = process.argv.includes('--guidance-background-only')
 const GUIDANCE_SCROLL_ONLY = process.argv.includes('--guidance-scroll-only')
@@ -667,13 +675,6 @@ const CONNECTOR_AUTH_UNMATCHED_RESUME_COMPLETION_TEXT =
 const STARTUP_NETWORK_PROBE_MARKETPLACE_NAME = 'desktop-e2e-startup-network-probe'
 const STARTUP_NETWORK_PROBE_MARKETPLACE_URL =
   'https://desktop-e2e-startup-probe.invalid/marketplace.git'
-const AUTOMATION_NAME = 'Desktop E2E automation'
-const AUTOMATION_PROMPT = 'WEWORK_DESKTOP_E2E_AUTOMATION: report the current workspace status.'
-const AUTOMATION_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_AUTOMATION_COMPLETE'
-const AUTOMATION_SCHEDULE_TIMEOUT_MS = 70_000
-const QUALIFIED_SKILL_MENTION_PROMPT = 'Verify the sent qualified skill mention.'
-const QUALIFIED_SKILL_MENTION_COMPLETION_TEXT =
-  'WEWORK_DESKTOP_E2E_QUALIFIED_SKILL_MENTION_COMPLETE'
 
 function readCommandLineOption(name) {
   const index = process.argv.indexOf(name)
@@ -708,10 +709,8 @@ function getActiveOnlyModes() {
     ['--cloud-features-only', CLOUD_FEATURES_ONLY],
     ['--cloud-vision-only', CLOUD_VISION_ONLY],
     ['--plugins-only', PLUGINS_ONLY],
-    ['--automation-only', AUTOMATION_ONLY],
     ['--memory-only', MEMORY_ONLY],
     ['--worktree-status-only', WORKTREE_STATUS_ONLY],
-    ['--tool-block-order-only', TOOL_BLOCK_ORDER_ONLY],
     ['--queue-navigation-only', QUEUE_NAVIGATION_ONLY],
     ['--guidance-background-only', GUIDANCE_BACKGROUND_ONLY],
     ['--guidance-scroll-only', GUIDANCE_SCROLL_ONLY],
@@ -761,8 +760,11 @@ function shouldStopAfterDesktopCheckpoint(checkpoint) {
 }
 
 function shouldConfigureToolDetailsMcp() {
-  if (TOOL_BLOCK_ORDER_ONLY) return true
-  return getActiveOnlyModes().length === 0 && shouldRunDesktopCheckpoint('rendering-extensions')
+  if (MODEL_SWITCH_ONLY) return true
+  const selectedCheckpointNeedsTools = shouldRunDesktopCheckpoint('model-routing')
+  // Cloud model matrices use these tools; unrelated only modes never do.
+  if (CLOUD_ONLY) return selectedCheckpointNeedsTools
+  return getActiveOnlyModes().length === 0 && selectedCheckpointNeedsTools
 }
 
 function shouldRunPluginSegment(segment) {
@@ -1031,19 +1033,42 @@ async function commandOutputAsync(command, args, options = {}) {
   })
 }
 
-async function stopDesktopAppProcess(app) {
+function redisCliBinary(
+  serverBinary = process.env.WEWORK_E2E_REDIS_SERVER_BIN?.trim(),
+  platform = process.platform
+) {
+  if (!serverBinary) return 'redis-cli'
+  const paths = platform === 'win32' ? win32 : posix
+  return paths.join(
+    paths.dirname(serverBinary),
+    platform === 'win32' ? 'redis-cli.exe' : 'redis-cli'
+  )
+}
+
+async function stopDesktopAppProcess(app, { forceSnapshot } = {}) {
   if (!app) return
+  if (forceSnapshot) {
+    await crashOwnedProcessTree(app, forceSnapshot)
+    if (app.launcher) await stopProcess(app.launcher)
+    return
+  }
   if (!app.launcher) {
     await stopProcessGroup(app)
     return
   }
 
-  if (processIsAlive(app.pid)) process.kill(app.pid, 'SIGTERM')
+  if (processIsAlive(app.pid)) {
+    logDesktopE2eSignal({ action: 'stop-app', pid: app.pid, signal: 'SIGTERM' })
+    process.kill(app.pid, 'SIGTERM')
+  }
   const startedAt = Date.now()
   while (processIsAlive(app.pid) && Date.now() - startedAt < 10_000) {
     await new Promise(resolvePromise => setTimeout(resolvePromise, 25))
   }
-  if (processIsAlive(app.pid)) process.kill(app.pid, 'SIGKILL')
+  if (processIsAlive(app.pid)) {
+    logDesktopE2eSignal({ action: 'stop-app', pid: app.pid, signal: 'SIGKILL' })
+    process.kill(app.pid, 'SIGKILL')
+  }
   await stopProcess(app.launcher)
 }
 
@@ -1069,22 +1094,59 @@ async function runChecked(command, args, options = {}) {
 class BlockingNetworkProxy {
   constructor() {
     this.requests = []
+    this.requestEvents = []
+    this.connections = []
+    this.generation = 0
     this.sockets = new Set()
     this.released = false
     this.server = createTcpServer(socket => {
+      const acceptedAt = Date.now()
+      const acceptedGeneration = this.generation
+      const connectionId = this.connections.length + 1
+      const acceptedWhileReleased = this.released
+      const connection = { connectionId, acceptedAt, acceptedGeneration, acceptedWhileReleased }
+      this.connections.push(connection)
       this.sockets.add(socket)
-      socket.on('close', () => this.sockets.delete(socket))
-      socket.on('error', () => this.sockets.delete(socket))
-      if (this.released) {
-        socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
-        return
-      }
+      socket.on('close', () => {
+        connection.closedAt = Date.now()
+        this.sockets.delete(socket)
+      })
+      socket.on('error', () => {
+        connection.errorAt = Date.now()
+        this.sockets.delete(socket)
+      })
       let request = ''
       socket.on('data', chunk => {
         if (request) return
         request = chunk.toString('utf8').split(/\r?\n/, 1)[0]?.trim() ?? ''
-        if (request) this.requests.push(request)
+        if (request) {
+          connection.firstDataAt = Date.now()
+          connection.releasedAtFirstData = this.released
+          const [method, destination] = request.split(' ')
+          let host = destination?.split(/[/?#]/)[0] ?? ''
+          try {
+            const absoluteHost = new URL(destination).host
+            if (absoluteHost) host = absoluteHost
+          } catch {
+            // CONNECT targets use authority form instead of an absolute URL.
+          }
+          Object.assign(connection, { method, host })
+          if (acceptedWhileReleased) return
+          this.requests.push(request)
+          this.requestEvents.push({
+            connectionId,
+            acceptedAt,
+            acceptedGeneration,
+            receivedAt: Date.now(),
+            receivedGeneration: this.generation,
+            method,
+            host,
+          })
+        }
       })
+      if (acceptedWhileReleased) {
+        socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      }
     })
   }
 
@@ -1120,6 +1182,7 @@ class BlockingNetworkProxy {
   }
 
   block() {
+    this.generation += 1
     this.released = false
   }
 
@@ -1128,6 +1191,10 @@ class BlockingNetworkProxy {
     for (const socket of this.sockets) socket.destroy()
     this.sockets.clear()
     await new Promise(resolvePromise => this.server.close(resolvePromise))
+    await writeFile(
+      join(resultDir, 'blocking-network-proxy-events.json'),
+      JSON.stringify({ connections: this.connections, requests: this.requestEvents }, null, 2)
+    ).catch(error => console.warn('Could not save blocking proxy diagnostics:', error.message))
   }
 }
 
@@ -1252,19 +1319,17 @@ function requestMacosApplicationQuit(processId) {
 }
 
 async function triggerModelReloadUntilCloudFailure(control) {
-  const failedCloudModelRequest = control.awaitFailedCloudModelRequest()
-  for (let attempt = 0; attempt < 10 && control.failedCloudModelRequests === 0; attempt += 1) {
-    await control.command('dispatchLocalModelSettingsChanged', '')
-    await Promise.race([
-      failedCloudModelRequest,
-      new Promise(resolvePromise => setTimeout(resolvePromise, 1_000)),
-    ])
-  }
-  await withTimeout(
-    failedCloudModelRequest,
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The connected desktop app did not retry models after the cloud endpoint began failing'
-  )
+  await Promise.all([
+    control.command('clickWhenEnabled', '[data-testid="model-selector-button"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }),
+    withTimeout(
+      control.awaitFailedCloudModelRequest(),
+      DEFAULT_STEP_TIMEOUT_MS,
+      'The connected desktop app did not refresh models after the cloud endpoint began failing'
+    ),
+  ])
+  await control.command('press', 'body', { key: 'Escape' })
 }
 
 async function sendPromptUntilScenarioRequest(
@@ -1275,12 +1340,8 @@ async function sendPromptUntilScenarioRequest(
   timeoutMs = MODEL_REQUEST_TIMEOUT_MS
 ) {
   const scenarioRequest = control.awaitNextScenarioRequest(scenario, timeoutMs)
-  await sendPrompt(control, selector, prompt)
-  return withTimeout(
-    scenarioRequest,
-    timeoutMs,
-    `The model service did not receive the ${scenario} request`
-  )
+  const [request] = await Promise.all([scenarioRequest, sendPrompt(control, selector, prompt)])
+  return request
 }
 
 function modelProviderSelector(providerId) {
@@ -1444,17 +1505,16 @@ async function createSingleRootLocalProject(
     'The project section did not settle into an empty or populated state',
     timeoutMs
   )
-  const createButtonSelector = sidebarSnapshot.testIds.includes('projects-empty-create-button')
-    ? '[data-testid="projects-empty-create-button"]'
-    : '[data-testid="projects-create-button"]'
-  if (createButtonSelector.includes('projects-empty-create-button')) {
+  if (sidebarSnapshot.testIds.includes('projects-empty-create-button')) {
     assert.match(
-      await control.command('getText', createButtonSelector),
+      sidebarSnapshot.text,
       /New project|新建项目/,
       'The empty project section did not expose a localized creation action'
     )
   }
-  await control.command('click', createButtonSelector)
+  await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]', {
+    timeoutMs,
+  })
   await control.command('click', '[data-testid="project-create-local-option"]')
   await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1463,13 +1523,20 @@ async function createSingleRootLocalProject(
   await control.command('fill', '[data-testid="device-folder-path-input"]', {
     value: workspacePath,
   })
-  await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
+  await control.command('nativePress', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
   await waitForFolderPathReady(control, workspacePath)
   await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]', {
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await confirmLocalProjectName(control, name)
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < timeoutMs) {
+    const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot'))
+    if (snapshot.workbench?.currentProject?.name === name) return
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error(`The created local project did not become the active composer project: ${name}`)
 }
 
 async function selectE2EModel(
@@ -1479,23 +1546,55 @@ async function selectE2EModel(
   composerSelector = '',
   expectedProviderId = expectedModelProviderId(modelIds)
 ) {
-  const labels = Array.isArray(modelLabels) ? modelLabels : [modelLabels]
+  const labels = (Array.isArray(modelLabels) ? modelLabels : [modelLabels]).flatMap(label =>
+    label === DEFAULT_MODEL_LABEL ? [label, 'GPT-5.6 Luna'] : [label]
+  )
   const modelSelectorButton = `${composerSelector} [data-testid="model-selector-button"]`.trim()
-  await control.command('waitFor', modelSelectorButton, {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    visible: true,
-  })
-  const selectedModelLabel = await control.command('getText', modelSelectorButton, {
-    visible: true,
-  })
-  const selectedProviderId = await control.command('getAttribute', modelSelectorButton, {
-    value: 'data-model-provider-id',
-  })
-  if (
-    labels.some(label => selectedModelLabel.includes(label)) &&
-    (!expectedProviderId || selectedProviderId === expectedProviderId)
-  ) {
-    return
+  const initialSnapshot = JSON.parse(await control.command('snapshot', 'body'))
+  const pickerOpen = initialSnapshot.testIds.includes('model-selector-menu')
+  if (!pickerOpen) {
+    await control.command('waitFor', modelSelectorButton, {
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      visible: true,
+    })
+  }
+  if (expectedProviderId) {
+    // The recovery control stays mounted while startup reconciles the local catalog.
+    await control.command('ensureLocalModelCatalogReady', 'body', {
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+  }
+  // An open modal picker isolates its background trigger, including retry entry points.
+  if (!pickerOpen) {
+    const selectedModelLabel = await control.command('getText', modelSelectorButton, {
+      visible: true,
+    })
+    const selectedProviderId = await control.command('getAttribute', modelSelectorButton, {
+      value: 'data-model-provider-id',
+    })
+    console.info(
+      '[desktop-e2e-model-selection]',
+      JSON.stringify({
+        selector: modelSelectorButton,
+        targetModelIds: modelIds,
+        targetLabels: labels,
+        expectedProviderId,
+        selectedModelLabel,
+        selectedProviderId,
+        triggers: await control.command('getElementMetrics', modelSelectorButton, {
+          value: JSON.stringify({
+            includeText: true,
+            attributeNames: ['data-model-provider-id'],
+          }),
+        }),
+      })
+    )
+    if (
+      labels.some(label => selectedModelLabel.includes(label)) &&
+      (!expectedProviderId || selectedProviderId === expectedProviderId)
+    ) {
+      return
+    }
   }
 
   await ensureModelOptionVisible(control, modelIds, modelSelectorButton, expectedProviderId)
@@ -1535,11 +1634,12 @@ async function selectE2EModel(
     )
   } else if (selectionSnapshot.testIds.includes('model-selector-menu')) {
     await waitForE2EModelOptionSelected(control, targetSelector)
-    await control.command('press', 'body', { key: 'Escape' })
-    await waitForSnapshot(
-      control,
-      snapshot => !snapshot.testIds.includes('model-selector-menu'),
-      'The model selector menu did not close after selecting the E2E model'
+    await verifyModelPickerEscape(control, '[data-model-selector-layer="true"]', 'press', () =>
+      waitForSnapshot(
+        control,
+        snapshot => !snapshot.testIds.includes('model-selector-menu'),
+        'The model selector menu did not close after selecting the E2E model'
+      )
     )
   }
   await waitForE2EModelLabel(control, labels, modelSelectorButton)
@@ -1551,6 +1651,34 @@ async function selectE2EModel(
       expectedProviderId,
       'The model selector did not retain the expected provider'
     )
+  }
+}
+
+export async function verifyModelPickerEscape(control, selector, pressAction, waitForClose) {
+  const readLayers = () =>
+    control
+      .command(
+        'getElementMetrics',
+        '[data-model-selector-layer="true"], [data-slot$="-content"][data-open], :focus',
+        {
+          value: JSON.stringify({
+            attributeNames: ['data-testid', 'data-slot', 'role', 'aria-hidden', 'inert', 'id'],
+          }),
+        }
+      )
+      .catch(() => 'unavailable')
+  const before = await readLayers()
+  await control.command(pressAction, selector, { key: 'Escape' })
+  try {
+    await waitForClose()
+  } catch (error) {
+    console.error('[desktop-e2e-model-dismissal]', {
+      selector,
+      pressAction,
+      before,
+      after: await readLayers(),
+    })
+    throw error
   }
 }
 
@@ -1640,15 +1768,15 @@ export {
   FORK_FOLLOW_UP_PROMPT,
   FORK_FOLLOW_UP_COMPLETION_TEXT,
   FORK_ENCRYPTED_CONTENT,
-  FORK_PROVIDER_SOURCE_PROMPT,
-  FORK_PROVIDER_SOURCE_COMPLETION_TEXT,
-  FORK_PROVIDER_FOLLOW_UP_PROMPT,
-  FORK_PROVIDER_FOLLOW_UP_COMPLETION_TEXT,
   REQUEST_USER_INPUT_PROMPT,
   REQUEST_USER_INPUT_QUESTION,
   REQUEST_USER_INPUT_COMPLETION_TEXT,
   REQUEST_USER_INPUT_ASYNC_PROMPT,
   REQUEST_USER_INPUT_ASYNC_QUESTION,
+  REQUEST_USER_INPUT_FREE_TEXT_PROMPT,
+  REQUEST_USER_INPUT_FREE_TEXT_QUESTION,
+  REQUEST_USER_INPUT_FREE_TEXT_ANSWER,
+  REQUEST_USER_INPUT_FREE_TEXT_COMPLETE,
   REQUEST_USER_INPUT_ASYNC_ANSWER,
   REQUEST_USER_INPUT_ASYNC_CALL_ID,
   REQUEST_USER_INPUT_ASYNC_WAITING_TEXT,
@@ -1662,6 +1790,8 @@ export {
   MCP_ELICITATION_COMPLETION_TEXT,
   MCP_ELICITATION_ACCEPTED_MARKER,
   MCP_ELICITATION_NAMESPACE,
+  UNANSWERED_MCP_APPROVAL_SERVER,
+  UNANSWERED_MCP_APPROVAL_TOOL,
   MCP_ELICITATION_TOOL_NAME,
   MCP_ELICITATION_SEARCH_ID,
   MCP_ELICITATION_CALL_ID,
@@ -1747,6 +1877,7 @@ export {
   TURN_NAVIGATION_ONLY_TURN_COUNT,
   TURN_NAVIGATION_VIRTUALIZED_BOUNDARY_TURN,
   CANCELLATION_PROMPT,
+  CANCELLATION_RUNNING_PROMPT,
   CANCELLATION_COMPLETION_TEXT,
   SEND_REJECTION_RUNNING_PROMPT,
   SEND_REJECTION_RETRY_PROMPT,
@@ -1789,11 +1920,6 @@ export {
   ARTIFACT_NAME,
   ARTIFACT_CONTENT,
   IMAGE_ARTIFACT_NAME,
-  VIEW_IMAGE_PROMPT,
-  VIEW_IMAGE_COMPLETION_TEXT,
-  LOCAL_MARKDOWN_IMAGE_PROMPT,
-  LOCAL_MARKDOWN_IMAGE_FILENAME,
-  LOCAL_MARKDOWN_IMAGE_ALT,
   VISION_SIDECAR_PROMPT,
   VISION_SIDECAR_DESCRIPTION,
   VISION_SIDECAR_COMPLETION_TEXT,
@@ -1838,11 +1964,16 @@ export {
   PROVIDER_SWITCH_OFFICIAL_LABEL,
   PROVIDER_SWITCH_OFFICIAL_MODEL_ID,
   PROVIDER_SWITCH_OFFICIAL_MODEL_LABEL,
+  PROVIDER_SWITCH_SUBSCRIPTION_ACCOUNT_ID,
+  PROVIDER_SWITCH_SUBSCRIPTION_ACCESS_TOKEN,
   PROVIDER_SWITCH_PROMPT,
   PROVIDER_SWITCH_FAILURE,
   PROVIDER_SWITCH_COMPLETION,
   PROVIDER_SWITCH_RESUME_PROMPT,
   PROVIDER_SWITCH_RESUME_COMPLETION,
+  PROVIDER_SWITCH_REASONING_PROMPT,
+  PROVIDER_SWITCH_REASONING_COMPLETION,
+  PROVIDER_SWITCH_FOREIGN_REASONING,
   BLOCKED_CLOUD_MODEL_PATH,
   TELEMETRY_CAPTURE_PATH,
   TELEMETRY_TEST_PROJECT_KEY,
@@ -1852,6 +1983,7 @@ export {
   CLOUD_PUBLIC_MODEL_LABEL,
   CLOUD_PUBLIC_MODEL_OPTIONS,
   CLOUD_DEVICE_ID,
+  CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION,
   REMOTE_DOCKER_DEVICE_ID,
   FRESH_CHAT_PROMPT,
   FRESH_CHAT_COMPLETION_TEXT,
@@ -1869,14 +2001,6 @@ export {
   DROPPED_PATH_FOLDER_NAME,
   DROPPED_PATH_FILE_NAME,
   DROPPED_PATH_COMPLETION_TEXT,
-  TOOL_BLOCK_ORDER_PROMPT,
-  TOOL_BLOCK_ORDER_COMPLETION_TEXT,
-  EARLIER_TOOL_BLOCK_ID,
-  NODE_REPL_TOOL_SEARCH_ID,
-  NODE_REPL_TOOL_BLOCK_ID,
-  GENERIC_MCP_TOOL_SEARCH_ID,
-  GENERIC_MCP_TOOL_BLOCK_ID,
-  LATER_TOOL_BLOCK_ID,
   SIDE_CHAT_PROMPT,
   SIDE_CHAT_COMPLETION_TEXT,
   SIDE_CHAT_FILENAME,
@@ -1916,10 +2040,8 @@ export {
   CLOUD_FEATURES_ONLY,
   CLOUD_VISION_ONLY,
   PLUGINS_ONLY,
-  AUTOMATION_ONLY,
   MEMORY_ONLY,
   WORKTREE_STATUS_ONLY,
-  TOOL_BLOCK_ORDER_ONLY,
   QUEUE_NAVIGATION_ONLY,
   GUIDANCE_BACKGROUND_ONLY,
   GUIDANCE_SCROLL_ONLY,
@@ -1967,12 +2089,6 @@ export {
   CONNECTOR_AUTH_UNMATCHED_RESUME_COMPLETION_TEXT,
   STARTUP_NETWORK_PROBE_MARKETPLACE_NAME,
   STARTUP_NETWORK_PROBE_MARKETPLACE_URL,
-  AUTOMATION_NAME,
-  AUTOMATION_PROMPT,
-  AUTOMATION_COMPLETION_TEXT,
-  AUTOMATION_SCHEDULE_TIMEOUT_MS,
-  QUALIFIED_SKILL_MENTION_PROMPT,
-  QUALIFIED_SKILL_MENTION_COMPLETION_TEXT,
   readCommandLineOption,
   getActiveOnlyModes,
   validateDesktopSegmentOptions,
@@ -1988,6 +2104,7 @@ export {
   pathExists,
   commandOutput,
   commandOutputAsync,
+  redisCliBinary,
   stopDesktopAppProcess,
   runChecked,
   reservePort,

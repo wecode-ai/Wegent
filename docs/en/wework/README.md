@@ -16,18 +16,22 @@ Wework is a desktop workbench for collaborating with AI. Open a local project an
 
 ## Guides
 
+- [Interface navigation and feature locations](./interface-navigation.md): find buttons, menus and settings
 - [Quick start](./getting-started.md)
 - [Projects and workspaces](./projects.md)
 - [Working with AI](./tasks.md)
 - [Coding workbench](./workbench.md)
 - [Built-in browser](./browser.md)
 - [Devices and cloud work](./devices.md)
+- [Wework Mobile](./mobile.md): mobile home screen, device filters, and remote conversations
+- [Mobile file previews](./mobile-file-preview.md): cloud files, attachments, changes, search, and system sharing
 - [Plugins and Skills](./plugins-and-skills.md)
 - [Settings and data](./settings.md)
 - [Troubleshooting](./troubleshooting.md)
 
 ## Developer docs
 
+- [Component library and Storybook](./component-library.md): shared controls, business components, runnable examples, and AI MCP access
 - [Plugin Marketplace Developer Guide](./developer-guide/wework-plugin-marketplace-dev.md): build plugins, migrate open-source packages, local integration, and publish paths
 - [Isolated Core DSH plugin development](./developer-guide/wework-core-dsh-plugin-development.md): debug Wework plugins in a second Wework instance with HMR, DevTools, and isolated logs
 - [Plugin Marketplace V2](./developer-guide/plugin-marketplace-v2.md): cloud control-plane architecture and operations

@@ -1,9 +1,37 @@
+import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
+import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
+import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import {
+  handlePersonalHomeModel,
+  openCollaborationIssueCreation,
+} from '../modules/collaboration-personal-home.mjs'
+import { verifyCollaborationDeviceCleanup } from '../modules/collaboration-device-cleanup.mjs'
+import { withLegacyBoardGrouping } from '../modules/base-board-status-grouping.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { createBoardReplyModelRegression } from '../modules/board-reply-model.mjs'
+import { createProjectOnlyNavigationRegression } from '../modules/project-only-navigation.mjs'
+import { createProjectSpacePickerRegression } from '../modules/project-space-picker.mjs'
 import { verifyIssueConversationDrawers } from '../modules/issue-conversation-drawers.mjs'
 import { verifyCollaborationIssueHome } from '../modules/collaboration-issue-home.mjs'
+import { verifyCollaborationMemberSettings } from '../modules/collaboration-member-settings.mjs'
+import { verifyCollaborationSettingsUx } from '../modules/collaboration-settings-ux.mjs'
+import {
+  handleProjectCreateGroupModel,
+  verifyPrivateProjectCreation,
+  verifyProjectCreateDialogUi,
+} from '../modules/project-create-dialog-regression.mjs'
+import {
+  selectProjectBoardGrouping,
+  verifyPersonalBoardGrouping,
+} from '../modules/collaboration-board-personal-view.mjs'
+import {
+  assertFullscreenIssueComposerColumn,
+  assertFullscreenIssueComposerColumnAtWindowSize,
+} from '../modules/issue-composer-layout.mjs'
 import {
   verifyIssueDetailPropertyUi,
   verifyNewDiscussionComposerUi,
@@ -14,10 +42,18 @@ import {
   verifyCommentExecutionStatus,
 } from '../modules/issue-activity-timeline.mjs'
 import { verifyCollaborationLocalProjectImport } from '../modules/collaboration-local-project-import.mjs'
-import { REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
+import { verifyMultiTagBoardDrag } from '../modules/collaboration-board-tag-drag.mjs'
 import {
+  ACTIVE_COMPOSER_SELECTOR,
+  DEFAULT_STEP_TIMEOUT_MS,
+  REMOTE_DOCKER_DEVICE_ID,
+  selectE2EModel,
+} from '../modules/shared.mjs'
+import {
+  openDirectProjectCreation,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationDomain,
+  selectCollaborationProjectView,
 } from '../modules/workspace-flows.mjs'
 const ACTIVE_WORKBENCH_SELECTOR = '[data-workspace-tab-content][aria-hidden="false"]'
 const WORKSPACE_NAME = '协作共享核心空间'
@@ -30,6 +66,29 @@ const AGENT_ASSIGNMENT_COMMENT = '请处理实现步骤'
 const AGENT_WORKFLOW_STEP = '实现'
 const AGENT_NAME = '协作核心 Codex'
 const TERMINAL_STATUS_ISSUE_TITLE = '验证终态任务不再显示执行中'
+const FIXED_TASK_TAB_CONTENT = '[data-testid="workspace-tab-content-fixed-task"]'
+const FIXED_TASK_TAB_SELECT = '[data-testid="workspace-tab-select-fixed-task"]'
+
+async function verifyCurrentTableAssignment(control, scoped, issueId, assigneeName, timeoutMs) {
+  await control.command('click', scoped('[data-testid="cloud-todo-detail-close"]'))
+  await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
+    visible: false,
+    timeoutMs,
+  })
+  await selectCollaborationProjectView(control, scoped('').trim(), 'table', timeoutMs)
+  await control.command(
+    'waitFor',
+    scoped(`[data-testid="collaboration-issue-table-row-${issueId}"]`),
+    { text: assigneeName, timeoutMs }
+  )
+  await selectCollaborationProjectView(control, scoped('').trim(), 'board', timeoutMs)
+  await control.command('clickWhenEnabled', scoped(`[data-testid="cloud-todo-card-${issueId}"]`), {
+    timeoutMs,
+  })
+  await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
+    timeoutMs,
+  })
+}
 
 async function requestJson(baseUrl, token, pathname, options = {}) {
   const response = await fetch(`${baseUrl}${pathname}`, {
@@ -73,13 +132,127 @@ function terminalExecution(execution) {
   return ['completed', 'failed', 'cancelled'].includes(execution.status)
 }
 
+function taskTabIds(snapshot) {
+  return snapshot.testIds.filter(
+    testId => testId === 'workspace-tab-fixed-task' || testId.startsWith('workspace-tab-task-')
+  )
+}
+
+async function waitForFixedTaskTabSnapshot(control, predicate, message, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  let latest = null
+  while (Date.now() < deadline) {
+    latest = JSON.parse(await control.command('snapshot', FIXED_TASK_TAB_CONTENT))
+    if (predicate(latest)) return latest
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(`${message}: ${JSON.stringify(latest?.testIds ?? null)}`)
+}
+
+/**
+ * A runtime task created from the Collaboration tab must be loaded by the
+ * already-open Tasks tab. Retained tabs cache runtime work, so activating one
+ * again has to revalidate that cache instead of showing the list from mount.
+ */
+async function verifyTaskTabLoadedCollaborationTask(control, taskId, taskTabIdsBefore, timeoutMs) {
+  const rowTestId = `runtime-local-task-row-${taskId}`
+  await control.command('click', FIXED_TASK_TAB_SELECT)
+  await control.command('waitFor', `${FIXED_TASK_TAB_SELECT}[aria-selected="true"]`, {
+    timeoutMs,
+  })
+  await waitForFixedTaskTabSnapshot(
+    control,
+    snapshot => snapshot.testIds.includes(rowTestId),
+    `The already-open Tasks tab did not load the runtime task created in Collaboration (${taskId})`,
+    timeoutMs
+  )
+  const tabSnapshot = JSON.parse(
+    await control.command('snapshot', '[data-testid="workspace-tab-strip"]')
+  )
+  assert.deepEqual(
+    taskTabIds(tabSnapshot),
+    taskTabIdsBefore,
+    'The Tasks tab list only refreshed because the test opened another Tasks tab'
+  )
+
+  if (
+    Number(
+      await control.command('getElementCount', `[data-testid="${rowTestId}"]`, {
+        visible: true,
+      })
+    ) === 0
+  ) {
+    const taskProjectIds = JSON.parse(await control.command('snapshot', FIXED_TASK_TAB_CONTENT))
+      .testIds.filter(testId => testId.startsWith('project-runtime-task-sortable-'))
+      .map(testId => testId.slice('project-runtime-task-sortable-'.length))
+    for (const projectId of taskProjectIds) {
+      await control.command(
+        'click',
+        `[data-testid="project-row-${projectId}"] [data-testid="project-item-button"]`
+      )
+      const visibleRows = Number(
+        await control.command('getElementCount', `[data-testid="${rowTestId}"]`, {
+          visible: true,
+        })
+      )
+      if (visibleRows > 0) break
+    }
+  }
+  await control.command('waitFor', `[data-testid="${rowTestId}"]`, {
+    visible: true,
+    timeoutMs,
+  })
+}
+
+async function verifyTaskTabRetention(control, resultDir) {
+  const composer = `${FIXED_TASK_TAB_CONTENT} ${ACTIVE_COMPOSER_SELECTOR}`
+  const board = '[data-testid="workspace-tab-select-fixed-board"]'
+  const draft = 'Keep this unsent draft when switching tabs'
+  const taskListReads = async () =>
+    (await readFile(join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'), 'utf8'))
+      .split('\n')
+      .filter(line => line.includes('"stage":"local-work-snapshot-received"')).length
+  await control.command('waitFor', composer, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('fill', composer, { value: draft })
+  try {
+    await control.command('click', board)
+    await control.command('waitFor', `${board}[aria-selected="true"]`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command('waitFor', composer, {
+      visible: false,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    const before = await taskListReads()
+    assert.ok(before > 0, 'The task list diagnostics did not record initial reads')
+    await control.command('click', FIXED_TASK_TAB_SELECT)
+    await control.command('waitFor', composer, {
+      visible: true,
+      text: draft,
+      stableMs: 1000,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    assert.equal(await control.command('getValue', composer), draft, 'Task draft was lost')
+    assert.equal(await taskListReads(), before, 'Returning to Tasks loaded the task list again')
+  } finally {
+    await control.command('click', FIXED_TASK_TAB_SELECT)
+    await control.command('fill', composer, { value: '' })
+  }
+}
+
 export function createDesktopScenario({
   captureScreenshot,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
   executorHome,
+  resultDir,
 }) {
-  const boardReplyModel = createBoardReplyModelRegression({ executorHome, uiTimeoutMs })
+  const boardReplyModel = createBoardReplyModelRegression({
+    executorHome,
+    uiTimeoutMs,
+    workbenchReadyTimeoutMs,
+  })
+  const projectOnlyNavigation = createProjectOnlyNavigationRegression({ uiTimeoutMs, executorHome })
   let backendUrl = ''
   let authToken = ''
   let owner = null
@@ -89,8 +262,14 @@ export function createDesktopScenario({
   let agent = null
   let cloudEnvironment = null
   let fixtureArchived = false
+  let linkedIssueTaskModel = null
 
   const request = (pathname, options) => requestJson(backendUrl, authToken, pathname, options)
+  const projectSpacePicker = createProjectSpacePickerRegression({
+    request,
+    uiTimeoutMs,
+    workbenchReadyTimeoutMs,
+  })
   const capture = (control, name) => captureScreenshot(control, name, ACTIVE_WORKBENCH_SELECTOR)
 
   async function archiveFixture() {
@@ -135,20 +314,32 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
-    handleHttp: boardReplyModel.handleHttp,
+    async handleHttp(request, response, url) {
+      return (
+        (await handleProjectCreateGroupModel(request, response, url)) ||
+        (await handlePersonalHomeModel(request, response, url)) ||
+        boardReplyModel.handleHttp(request, response, url)
+      )
+    },
 
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
       authToken = cloud.authToken
       owner = await request('/api/users/me')
       await request('/api/admin/setup-complete', { method: 'POST' })
+      await projectOnlyNavigation.prepare(cloud, owner)
+      await projectSpacePicker.prepare()
     },
 
     setCloudEnvironment(environment) {
       cloudEnvironment = environment
     },
 
-    async verify(control) {
+    setRestartDesktopApp(restart) {
+      projectOnlyNavigation.setRestartDesktopApp(restart)
+    },
+
+    verify: withLegacyBoardGrouping(async control => {
       assert.ok(owner?.id, 'The collaboration owner fixture is missing')
       assert.ok(cloudEnvironment, 'The real cloud environment was not attached to the scenario')
       const remoteDevice = await cloudEnvironment.waitForDeviceType(
@@ -178,6 +369,13 @@ export function createDesktopScenario({
         )
 
         const platformSnapshot = await snapshot(control)
+        const taskTabIdsBefore = taskTabIds(
+          JSON.parse(await control.command('snapshot', '[data-testid="workspace-tab-strip"]'))
+        )
+        assert.ok(
+          taskTabIdsBefore.includes('workspace-tab-fixed-task'),
+          'The fixed Tasks tab was not open before the Collaboration task was created'
+        )
         assert.ok(
           platformSnapshot.testIds.includes('wework-collaboration-platform') &&
             platformSnapshot.testIds.includes('collaboration-platform-root'),
@@ -187,7 +385,13 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         await capture(control, 'collaboration-shared-core-01-all-workspaces.png')
+        await projectOnlyNavigation.verify(control, scoped)
+        await capture(control, 'collaboration-shared-core-project-only-navigation.png')
 
+        await revealCollaborationSidebarElement(
+          control,
+          scoped('[data-testid="collaboration-primary-devices"]')
+        )
         await control.command('click', scoped('[data-testid="collaboration-primary-devices"]'))
         const deviceRow = scoped(`[data-testid="collaboration-devices-row-${remoteDevice.id}"]`)
         await control.command('waitFor', deviceRow, { visible: true, timeoutMs: uiTimeoutMs })
@@ -221,9 +425,17 @@ export function createDesktopScenario({
           /尚未添加设备|当前没有云端设备/,
           'A cached device catalog rendered a false empty state'
         )
+        await verifyCollaborationDeviceCleanup({
+          cloud: cloudEnvironment,
+          control,
+          scoped,
+          timeoutMs: uiTimeoutMs,
+          capture: name => capture(control, name),
+        })
         await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
 
         const workspaceName = `${WORKSPACE_NAME}-${process.pid}`
+        const invalidWorkspaceName = 'x'.repeat(101)
         await control.command('click', scoped('[data-testid="collaboration-workspace-create"]'))
         await control.command(
           'waitFor',
@@ -234,7 +446,7 @@ export function createDesktopScenario({
           'fill',
           scoped('[data-testid="collaboration-workspace-name-input"]'),
           {
-            value: workspaceName,
+            value: invalidWorkspaceName,
           }
         )
         await control.command(
@@ -243,9 +455,60 @@ export function createDesktopScenario({
           { value: 'Created through the real native Wework Collaboration UI.' }
         )
         await control.command(
+          'nativePress',
+          scoped('[data-testid="collaboration-workspace-create-confirm"]'),
+          { key: 'Tab' }
+        )
+        assert.equal(
+          await control.command('getActiveElementTestId', 'body'),
+          'collaboration-workspace-name-input',
+          'Tab escaped the workspace creation modal'
+        )
+        await control.command(
+          'nativePress',
+          scoped('[data-testid="collaboration-workspace-name-input"]'),
+          { key: 'Shift+Tab' }
+        )
+        assert.equal(
+          await control.command('getActiveElementTestId', 'body'),
+          'collaboration-workspace-create-confirm',
+          'Shift+Tab escaped the workspace creation modal'
+        )
+        await control.command(
           'click',
           scoped('[data-testid="collaboration-workspace-create-confirm"]')
         )
+        await control.command(
+          'waitFor',
+          scoped('[data-testid="collaboration-workspace-create-error"]'),
+          { text: 'Request parameter validation failed', timeoutMs: uiTimeoutMs }
+        )
+        assert.equal(
+          await control.command(
+            'getValue',
+            scoped('[data-testid="collaboration-workspace-name-input"]')
+          ),
+          invalidWorkspaceName,
+          'A failed creation discarded the workspace draft'
+        )
+        await control.command(
+          'fill',
+          scoped('[data-testid="collaboration-workspace-name-input"]'),
+          { value: workspaceName }
+        )
+        await control.command(
+          'waitFor',
+          scoped('[data-testid="collaboration-workspace-create-error"]'),
+          { visible: false, timeoutMs: uiTimeoutMs }
+        )
+        await control.command(
+          'clickWhenEnabled',
+          scoped('[data-testid="collaboration-workspace-create-confirm"]')
+        )
+        await control.command('waitFor', scoped('.collaboration-workspace-create-dialog'), {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
         workspace = await waitForApiValue(
           async () => {
             const response = await request('/api/v1/workspaces')
@@ -264,14 +527,7 @@ export function createDesktopScenario({
         await capture(control, 'collaboration-shared-core-02-workspace-created.png')
 
         const projectName = `${PROJECT_NAME}-${process.pid}`
-        await control.command(
-          'click',
-          scoped('[data-testid="collaboration-workspace-project-create"]')
-        )
-        await control.command(
-          'click',
-          '[data-testid="collaboration-workspace-project-create-blank"]'
-        )
+        await openDirectProjectCreation(control, ACTIVE_WORKBENCH_SELECTOR)
         await control.command(
           'waitFor',
           scoped('[data-testid="collaboration-project-name-input"]'),
@@ -280,6 +536,7 @@ export function createDesktopScenario({
         await control.command('fill', scoped('[data-testid="collaboration-project-name-input"]'), {
           value: projectName,
         })
+        await verifyProjectCreateDialogUi(control, scoped)
         await control.command(
           'click',
           scoped('[data-testid="collaboration-project-create-advanced"]')
@@ -323,6 +580,9 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         await capture(control, 'collaboration-shared-core-03-project-created.png')
+        await verifyPrivateProjectCreation({ control, scoped, request, workspace, project })
+        await verifyCollaborationMemberSettings(control, { scoped, owner, request, project })
+        await verifyCollaborationSettingsUx(control, { scoped, request, project })
 
         // Creation authorizes the current runner; this recovery case needs an unassigned project.
         const initialEnvironments = await request(
@@ -334,6 +594,10 @@ export function createDesktopScenario({
             { method: 'DELETE' }
           )
         }
+        const unassignedEnvironments = await request(
+          `/api/v1/cloud-projects/${project.id}/execution-environments`
+        )
+        assert.equal(unassignedEnvironments.items.length, 0)
 
         agent = await request(`/api/v1/cloud-projects/${project.id}/chat-agents`, {
           method: 'POST',
@@ -351,15 +615,29 @@ export function createDesktopScenario({
             plugins: [],
           }),
         })
-        await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
+        await openCollaborationIssueCreation(control, scoped)
+        await control.command('waitFor', scoped('[data-testid="collaboration-issue-workspace"]'), {
+          timeoutMs: uiTimeoutMs,
+        })
         await control.command(
           'waitFor',
-          scoped('[data-testid="issue-execution-environment-notice"]'),
-          { timeoutMs: uiTimeoutMs }
+          scoped(
+            '[data-testid="collaboration-issue-home"][data-execution-environment-readiness="unassigned"]'
+          )
+        )
+        assert.equal(
+          Number(
+            await control.command(
+              'getElementCount',
+              scoped('[data-testid="issue-execution-environment-notice"]')
+            )
+          ),
+          0,
+          'A project without execution environments must not show an environment notice'
         )
         await control.command(
           'click',
-          scoped('[data-testid="issue-execution-environment-notice-action"]')
+          scoped(`[data-testid="collaboration-workspace-project-${project.id}"]`)
         )
         await configureFirstProjectExecutionEnvironment(
           control,
@@ -367,7 +645,7 @@ export function createDesktopScenario({
           uiTimeoutMs,
           remoteDevice.id
         )
-        await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
+        await openCollaborationIssueCreation(control, scoped)
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-workspace"]'), {
           timeoutMs: uiTimeoutMs,
         })
@@ -433,7 +711,20 @@ export function createDesktopScenario({
           text: project.name,
           timeoutMs: uiTimeoutMs,
         })
-        await control.command('click', scoped('[data-testid="collaboration-tab-board"]'))
+        await selectCollaborationProjectView(control, scoped('').trim(), 'board', uiTimeoutMs)
+        const maintainerProject = await request(`/api/v1/cloud-projects/${project.id}`)
+        assert.equal(maintainerProject.access_role, 'Maintainer')
+        await showAllCollaborationIssues(control, scoped('').trim())
+        await verifyPersonalBoardGrouping(control, {
+          scoped,
+          request,
+          project,
+          groupBy: 'priority',
+        })
+        await selectProjectBoardGrouping(control, scoped, 'status')
+        await showAllCollaborationIssues(control, scoped('').trim())
+        await capture(control, 'collaboration-shared-core-personal-board-views.png')
+        await verifyMultiTagBoardDrag(control, { scoped, request, project, uiTimeoutMs })
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-create"]'), {
           visible: true,
           timeoutMs: uiTimeoutMs,
@@ -442,6 +733,30 @@ export function createDesktopScenario({
         await control.command('waitFor', scoped('[data-testid="cloud-todo-title"]'), {
           timeoutMs: uiTimeoutMs,
         })
+        const createIssuePanel = scoped('[data-testid="cloud-todo-create-panel"]')
+        const createIssueFullscreen = scoped('[data-testid="cloud-todo-create-fullscreen"]')
+        const createIssueColumns = {
+          contentSelector: scoped('[data-testid="cloud-todo-create-content"]'),
+          footerSelector: scoped('[data-testid="cloud-todo-create-footer"]'),
+          optionsSelector: scoped('[data-testid="cloud-todo-create-options"]'),
+          panelSelector: createIssuePanel,
+        }
+        await control.command('click', createIssueFullscreen)
+        await control.command('waitFor', `${createIssuePanel}.h-full`, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await assertFullscreenIssueComposerColumn(control, {
+          ...createIssueColumns,
+          label: 'Cloud fullscreen Issue composer',
+        })
+        await assertFullscreenIssueComposerColumnAtWindowSize(control, {
+          ...createIssueColumns,
+          windowSize: { width: 640, height: 800 },
+          maxContentWidth: 700,
+          label: 'Narrow cloud fullscreen Issue composer',
+        })
+        await control.command('click', createIssueFullscreen)
         await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
           value: ISSUE_TITLE,
         })
@@ -475,6 +790,15 @@ export function createDesktopScenario({
           agent,
           scoped,
         })
+        await verifyCommentAssignmentTargets(control, {
+          request,
+          project,
+          issue,
+          owner,
+          agent,
+          scoped,
+          capture,
+        })
         await capture(control, 'collaboration-shared-core-05-shared-issue-detail.png')
         const activitySelector = scoped(`[data-testid="cloud-task-activity-${issue.id}"]`)
         const activityListSelector = scoped('[data-testid="cloud-task-activity-list"]')
@@ -505,6 +829,13 @@ export function createDesktopScenario({
         await control.command('fill', replyComposerSelector, {
           value: '在动态卡片内回复',
         })
+        await control.command(
+          'waitFor',
+          scoped(
+            '[data-testid="issue-reply-composer"] [data-testid="send-message-button"]:enabled'
+          ),
+          { timeoutMs: uiTimeoutMs }
+        )
         await control.command('press', replyComposerSelector, { key: 'Enter' })
         await control.command('waitFor', scoped('[data-testid^="cloud-task-activity-replies-"]'), {
           text: '在动态卡片内回复',
@@ -522,6 +853,7 @@ export function createDesktopScenario({
             notify_target: false,
           }),
         })
+        await verifyCurrentTableAssignment(control, scoped, issue.id, owner.user_name, uiTimeoutMs)
         await request(`/api/v1/loop-items/${issue.id}/assignments`, {
           method: 'POST',
           body: JSON.stringify({
@@ -552,16 +884,7 @@ export function createDesktopScenario({
           'The real backend did not persist the Agent workflow-step assignment'
         )
         await capture(control, 'collaboration-shared-core-06-issue-activity.png')
-        await control.command('click', scoped('[data-testid="cloud-todo-detail-close"]'))
-        await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
-          visible: false,
-          timeoutMs: uiTimeoutMs,
-        })
-        await control.command(
-          'clickWhenEnabled',
-          scoped(`[data-testid="cloud-todo-card-${issue.id}"]`),
-          { timeoutMs: uiTimeoutMs }
-        )
+        await verifyCurrentTableAssignment(control, scoped, issue.id, AGENT_NAME, uiTimeoutMs)
         await control.command('waitFor', activitySelector, { timeoutMs: uiTimeoutMs })
         await boardReplyModel.verify(control, issue, scoped, {
           backendUrl,
@@ -607,9 +930,19 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         await control.command('waitFor', scoped('[data-testid="cloud-todo-create-task"]'), {
-          text: '新建任务',
+          text: '创建任务',
           timeoutMs: uiTimeoutMs,
         })
+        assert.equal(
+          Number(
+            await control.command(
+              'getElementCount',
+              scoped('[data-testid="cloud-todo-create-task"]')
+            )
+          ),
+          1,
+          'Personal task creation must have one entry in the linked Tasks section'
+        )
         const personalTaskSnapshot = await snapshot(control)
         assert.ok(
           personalTaskSnapshot.testIds.includes('cloud-task-activity-composer'),
@@ -685,6 +1018,13 @@ export function createDesktopScenario({
         const taskComposer = scoped(
           '[data-testid="work-item-new-task-chat-panel"] [data-testid="chat-message-input"]'
         )
+        await selectE2EModel(
+          control,
+          undefined,
+          undefined,
+          scoped('[data-testid="work-item-new-task-chat-panel"]')
+        )
+        linkedIssueTaskModel = boardReplyModel.holdLinkedIssueTask(project.id, issue)
         await control.command('press', taskComposer, { key: 'Enter' })
         await control.command(
           'waitFor',
@@ -734,6 +1074,24 @@ export function createDesktopScenario({
           'The private personal Task unexpectedly changed the shared Issue assignee'
         )
         await capture(control, 'collaboration-shared-core-08-local-task-bound.png')
+        await waitForApiValue(
+          async () => linkedIssueTaskModel.requests.length,
+          count => count === 1,
+          'The bound Issue did not reach the real local Codex model request',
+          uiTimeoutMs
+        )
+        await verifyTaskTabLoadedCollaborationTask(
+          control,
+          binding.taskId ?? binding.task_id,
+          taskTabIdsBefore,
+          uiTimeoutMs
+        )
+        await capture(control, 'collaboration-shared-core-09-task-tab-refreshed.png')
+        await verifyTaskTabRetention(control, resultDir)
+        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command('waitFor', scoped('[data-testid="wework-collaboration-platform"]'), {
+          timeoutMs: uiTimeoutMs,
+        })
         await verifyCollaborationLocalProjectImport(control, {
           cloudProjectId: project.id,
           cloudWorkspaceId: workspace.id,
@@ -741,13 +1099,35 @@ export function createDesktopScenario({
           scoped,
           workbenchReadyTimeoutMs,
         })
+        await projectSpacePicker.verify(control, {
+          deviceId: binding.deviceId ?? binding.device_id,
+          taskId: binding.taskId ?? binding.task_id,
+        })
       } finally {
-        await archiveFixture()
+        linkedIssueTaskModel?.release()
+        try {
+          await archiveFixture()
+        } finally {
+          try {
+            await projectOnlyNavigation.cleanup()
+          } finally {
+            await projectSpacePicker.cleanup()
+          }
+        }
       }
-    },
+    }),
 
     async cleanup() {
-      await archiveFixture()
+      linkedIssueTaskModel?.release()
+      try {
+        await archiveFixture()
+      } finally {
+        try {
+          await projectOnlyNavigation.cleanup()
+        } finally {
+          await projectSpacePicker.cleanup()
+        }
+      }
     },
 
     diagnostics() {

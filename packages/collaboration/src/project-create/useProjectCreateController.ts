@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type SetStateAction } from "react";
 
 import type { CollaborationExecutionEnvironment } from "../types";
 
@@ -66,6 +66,44 @@ export function projectCreateErrorMessage(
   );
 }
 
+export function projectCreateNameErrorMessage(
+  cause: unknown,
+  labels: ProjectCreateLabels,
+  count: number,
+): string | null {
+  if (!cause || typeof cause !== "object") return null;
+  const error = cause as { status?: unknown; detail?: unknown };
+  if (error.status !== 422 || !error.detail || typeof error.detail !== "object")
+    return null;
+  const errors = (error.detail as { errors?: unknown }).errors;
+  if (!Array.isArray(errors)) return null;
+  for (const item of errors) {
+    if (!item || typeof item !== "object" || !Array.isArray(item.loc)) continue;
+    if (
+      item.loc.length !== 2 ||
+      item.loc[0] !== "body" ||
+      item.loc[1] !== "name"
+    )
+      continue;
+    const max =
+      item.ctx && typeof item.ctx === "object"
+        ? item.ctx.max_length
+        : undefined;
+    if (
+      item.type === "string_too_long" &&
+      Number.isSafeInteger(max) &&
+      max > 0
+    ) {
+      return labels.nameTooLong
+        .replace("{max}", String(max))
+        .replace("{count}", String(count));
+    }
+    if (typeof item.msg === "string" && item.msg.trim()) return item.msg;
+  }
+  return null;
+}
+
+/** Keep template submission and its default device selection on the same readiness boundary. */
 export function useProjectCreateController({
   targets,
   defaultLocation,
@@ -73,21 +111,23 @@ export function useProjectCreateController({
   labels,
   onCreated,
   resourceSetup,
+  initialTemplate,
 }: ProjectCreateDialogProps) {
   const initialLocation =
     targets.find((target) => target.location === defaultLocation)?.location ??
     targets[0]?.location ??
     "cloud";
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
+  const [name, setName] = useState(
+    initialTemplate?.spec.resources.collaboration.project.name ?? "",
+  );
+  const [description, setDescription] = useState(
+    initialTemplate?.spec.resources.collaboration.project.description ?? "",
+  );
   const [location, setLocation] =
     useState<ProjectCreateLocation>(initialLocation);
   const [taskProvider, setTaskProvider] =
     useState<ProjectCreateProvider>("local");
   const [visibility, setVisibility] = useState<ProjectVisibility>("private");
-  const [publicAccessRole, setPublicAccessRole] = useState<
-    "Viewer" | "Developer"
-  >("Viewer");
   const [defaultIssueSecurity, setDefaultIssueSecurity] = useState<
     "open" | "related"
   >("open");
@@ -97,19 +137,90 @@ export function useProjectCreateController({
   const [memberUserIds, setMemberUserIds] = useState<number[]>([]);
   const [agentResourceIds, setAgentResourceIds] = useState<string[]>([]);
   const defaultAgentResourceIds = resourceSetup?.defaultAgentResourceIds ?? [];
-  const defaultAgentResourceIdsKey = defaultAgentResourceIds.join("\0");
-  const [executionEnvironmentDeviceIds, setExecutionEnvironmentDeviceIds] =
-    useState<number[]>(() =>
-      defaultExecutionEnvironmentDeviceIds(
-        resourceSetup?.executionEnvironments ?? [],
-      ),
+  const [selectedEnvironmentDeviceIds, setExecutionEnvironmentDeviceIds] =
+    useState<number[] | null>(null);
+  const executionEnvironmentDeviceIds =
+    selectedEnvironmentDeviceIds ??
+    defaultExecutionEnvironmentDeviceIds(
+      resourceSetup?.executionEnvironments ?? [],
     );
-  const executionEnvironmentSelectionChanged = useRef(false);
+  const [templateGroupDrafts, setTemplateGroupDrafts] = useState<
+    import("./types").ProjectCreateCollaborationGroupDraft[]
+  >([]);
   const [collaborationGroupDraft, setCollaborationGroupDraft] = useState<
     import("./types").ProjectCreateCollaborationGroupDraft | null
   >(null);
+  const collaborationGroupDrafts = [
+    ...templateGroupDrafts,
+    ...(collaborationGroupDraft ? [collaborationGroupDraft] : []),
+  ];
+  const [templatePending, setTemplatePending] = useState(
+    Boolean(initialTemplate?.spec.resources.collaboration.groups.length),
+  );
+  const [templateDocument, setTemplateDocument] = useState(
+    initialTemplate ?? null,
+  );
+  const [createdProject, setCreatedProject] = useState<
+    import("../types").CollaborationProject | null
+  >(null);
+  const createdProjectLocation = useRef(location);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [repositoryError, setRepositoryError] = useState<string | null>(null);
+  const [serverNameError, setServerNameError] = useState<{
+    name: string;
+    location: ProjectCreateLocation;
+    message: string;
+  } | null>(null);
+  const nameLength = Array.from(name.trim()).length;
+  const nameMaxLength = location === "cloud" ? 100 : 255;
+  const currentServerNameError =
+    serverNameError?.name === name.trim() &&
+    serverNameError.location === location
+      ? serverNameError.message
+      : null;
+  const nameError =
+    nameLength > nameMaxLength
+      ? labels.nameTooLong
+          .replace("{max}", String(nameMaxLength))
+          .replace("{count}", String(nameLength))
+      : currentServerNameError;
+  const submitErrorField = currentServerNameError
+    ? ("name" as const)
+    : repositoryError
+      ? ("repository" as const)
+      : null;
+  const defaultEnvironmentIds = new Set(
+    defaultExecutionEnvironmentDeviceIds(
+      resourceSetup?.executionEnvironments ?? [],
+    ),
+  );
+  const selectedEnvironmentIds =
+    selectedEnvironmentDeviceIds === null
+      ? null
+      : new Set(selectedEnvironmentDeviceIds);
+  const environmentSelectionChanged =
+    selectedEnvironmentIds !== null &&
+    (selectedEnvironmentIds.size !== defaultEnvironmentIds.size ||
+      [...selectedEnvironmentIds].some((id) => !defaultEnvironmentIds.has(id)));
+  const hasDraft =
+    !createdProject &&
+    Boolean(
+      name.trim() ||
+      description.trim() ||
+      location !== initialLocation ||
+      taskProvider !== "local" ||
+      visibility !== "private" ||
+      defaultIssueSecurity !== "open" ||
+      repositoryAddress ||
+      token ||
+      aitableUrl ||
+      memberUserIds.length ||
+      agentResourceIds.length ||
+      templateDocument ||
+      collaborationGroupDrafts.length ||
+      environmentSelectionChanged,
+    );
   const repositoryProvider =
     taskProvider === "github" || taskProvider === "gitlab";
   const isAITableProvider = taskProvider === "dingtalk_aitable";
@@ -120,33 +231,28 @@ export function useProjectCreateController({
         : null,
     [aitableUrl, host, isAITableProvider],
   );
-  const canSubmit = Boolean(
-    name.trim() &&
-    (!repositoryProvider || repositoryAddress.trim()) &&
-    (!isAITableProvider || aitableLink) &&
-    !saving,
-  );
-
-  useEffect(() => {
-    if (executionEnvironmentSelectionChanged.current) return;
-    setExecutionEnvironmentDeviceIds(
-      defaultExecutionEnvironmentDeviceIds(
-        resourceSetup?.executionEnvironments ?? [],
-      ),
-    );
-  }, [resourceSetup?.executionEnvironments]);
-
-  useEffect(() => {
-    if (!defaultAgentResourceIdsKey) return;
-    setAgentResourceIds((current) => [
-      ...new Set([...defaultAgentResourceIds, ...current]),
-    ]);
-  }, [defaultAgentResourceIdsKey]);
+  const canSubmit =
+    Boolean(
+      createdProject ||
+      (name.trim() &&
+        !nameError &&
+        !repositoryError &&
+        !templatePending &&
+        (!repositoryProvider || repositoryAddress.trim()) &&
+        (!isAITableProvider || aitableLink) &&
+        !saving),
+    ) && !saving;
 
   async function submit() {
     if (!canSubmit) return;
+    if (createdProject) {
+      onCreated(createdProject, createdProjectLocation.current);
+      return;
+    }
     setSaving(true);
     setError(null);
+    setRepositoryError(null);
+    setServerNameError(null);
     try {
       const target = targets.find(
         (candidate) => candidate.location === location,
@@ -165,7 +271,37 @@ export function useProjectCreateController({
               ...(token.trim() ? { token: token.trim() } : {}),
             }
           : {};
-      const project = await target.create({
+      const participants = collaborationGroupDrafts.flatMap((group) => [
+        group.leader,
+        ...group.members,
+      ]);
+      const selection = {
+        memberUserIds: [
+          ...new Set([
+            ...memberUserIds,
+            ...participants
+              .filter(
+                (member) =>
+                  member.kind === "human" &&
+                  member.id !== String(resourceSetup?.currentUser.id),
+              )
+              .map((member) => Number(member.id)),
+          ]),
+        ],
+        agentResourceIds: [
+          ...new Set([
+            ...agentResourceIds,
+            ...participants
+              .filter((member) => member.kind === "agent")
+              .map((member) => member.id),
+          ]),
+        ],
+        executionEnvironmentDeviceIds,
+        collaborationGroupDrafts,
+        ...(templateDocument ? { template: templateDocument } : {}),
+      };
+      await resourceSetup?.validate?.(selection);
+      let project = await target.create({
         name: name.trim(),
         description: description.trim(),
         taskProvider,
@@ -174,34 +310,69 @@ export function useProjectCreateController({
           ? {
               visibility,
               ...(visibility === "public"
-                ? { publicAccess: { role: publicAccessRole } }
+                ? { publicAccess: { role: "Viewer" } }
                 : {}),
               ...(!isAITableProvider ? { defaultIssueSecurity } : {}),
             }
           : {}),
         ...(location === "local" && resourceSetup
           ? {
-              includeDefaultAgent:
-                defaultAgentResourceIds.length === 0 ||
-                defaultAgentResourceIds.some((id) =>
-                  agentResourceIds.includes(id),
-                ),
+              includeDefaultAgent: defaultAgentResourceIds.some((id) =>
+                selection.agentResourceIds.includes(id),
+              ),
             }
           : {}),
       });
       if (resourceSetup) {
-        await resourceSetup.configure(project, {
-          memberUserIds,
-          agentResourceIds,
-          executionEnvironmentDeviceIds,
-          collaborationGroupDraft,
-        });
+        try {
+          const configuredProject = await resourceSetup.configure(
+            project,
+            selection,
+          );
+          if (configuredProject) project = configuredProject;
+        } catch (cause) {
+          console.warn("[collaboration] Project configuration failed", {
+            projectId: project.id,
+            executionEnvironmentDeviceIds,
+            environmentLoading: resourceSetup.executionEnvironmentLoading,
+            environmentLoadFailed: Boolean(
+              resourceSetup.executionEnvironmentError,
+            ),
+            currentDeviceIds: resourceSetup.executionEnvironments
+              ?.filter((environment) => environment.is_current_device)
+              .map((environment) => environment.device_id),
+          });
+          createdProjectLocation.current = location;
+          setCreatedProject(project);
+          throw new Error(
+            labels.partialConfiguration +
+              projectCreateErrorMessage(cause, labels, host),
+            { cause },
+          );
+        }
       }
       host?.track?.("created");
       onCreated(project, location);
     } catch (cause) {
       host?.track?.("failed");
-      setError(projectCreateErrorMessage(cause, labels, host));
+      const fieldError = projectCreateNameErrorMessage(
+        cause,
+        labels,
+        nameLength,
+      );
+      if (cause instanceof RepositoryProviderError) {
+        setRepositoryError(projectCreateErrorMessage(cause, labels, host));
+        setError(null);
+      } else if (fieldError) {
+        setServerNameError({
+          name: name.trim(),
+          location,
+          message: fieldError,
+        });
+        setError(null);
+      } else {
+        setError(projectCreateErrorMessage(cause, labels, host));
+      }
     } finally {
       setSaving(false);
     }
@@ -210,44 +381,62 @@ export function useProjectCreateController({
   return {
     state: {
       name,
+      nameError,
+      nameMaxLength,
+      nameLength,
+      submitErrorField,
+      hasDraft,
       description,
       location,
       taskProvider,
       visibility,
-      publicAccessRole,
       defaultIssueSecurity,
       repositoryAddress,
+      repositoryError,
       token,
       aitableUrl,
       aitableLink,
       repositoryProvider,
       isAITableProvider,
       saving,
+      createdProject,
       error,
       canSubmit,
       memberUserIds,
       agentResourceIds,
       executionEnvironmentDeviceIds,
       collaborationGroupDraft,
+      collaborationGroupDrafts,
     },
     commands: {
-      setName,
+      setTemplateDocument,
+      setName: (value: SetStateAction<string>) => {
+        setName(value);
+        setServerNameError(null);
+      },
       setDescription,
-      setLocation,
-      setTaskProvider,
+      setLocation: (value: SetStateAction<ProjectCreateLocation>) => {
+        setLocation(value);
+        setServerNameError(null);
+      },
+      setTaskProvider: (value: SetStateAction<ProjectCreateProvider>) => {
+        setTaskProvider(value);
+        setRepositoryError(null);
+      },
       setVisibility,
-      setPublicAccessRole,
       setDefaultIssueSecurity,
-      setRepositoryAddress,
+      setRepositoryAddress: (value: SetStateAction<string>) => {
+        setRepositoryAddress(value);
+        setRepositoryError(null);
+      },
       setToken,
       setAitableUrl,
       setMemberUserIds,
       setAgentResourceIds,
-      setExecutionEnvironmentDeviceIds: (deviceIds: number[]) => {
-        executionEnvironmentSelectionChanged.current = true;
-        setExecutionEnvironmentDeviceIds(deviceIds);
-      },
+      setExecutionEnvironmentDeviceIds,
       setCollaborationGroupDraft,
+      setTemplateGroupDrafts,
+      setTemplatePending,
       clearError: () => setError(null),
       submit,
     },

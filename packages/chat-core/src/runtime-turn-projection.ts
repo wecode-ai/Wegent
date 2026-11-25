@@ -1,4 +1,5 @@
 import { processingBlocks, turnStatus } from "./runtime-turn-helpers";
+import { nestWorkbenchProcessingBlocks } from "./workbench-message-reducer";
 
 import { parseCodeCommentContexts } from "./code-comment-context";
 import type {
@@ -9,12 +10,108 @@ import type {
   WorkbenchMessage,
 } from "./runtime-conversation";
 
+type UserItem = Extract<RuntimeConversationItem, { type: "user_message" }>;
+
+const userProjections = new WeakMap<
+  UserItem,
+  { turnId: string | null; message: WorkbenchMessage }
+>();
+const textTurnProjections = new WeakMap<
+  RuntimeConversationTurn,
+  WorkbenchMessage[]
+>();
+
+export function runtimeAssistantViewId(
+  turnId: string,
+  anchor = "assistant",
+): string {
+  return `runtime-view:${turnId}:${anchor}`;
+}
+
 export function projectRuntimeConversationTurn(
   turn: RuntimeConversationTurn,
 ): WorkbenchMessage[] {
+  return projectRuntimeConversationTurns([turn]);
+}
+
+/** Resolve child ownership before guidance or turn boundaries split assistant views. */
+export function projectRuntimeConversationTurns(
+  turns: RuntimeConversationTurn[],
+): WorkbenchMessage[] {
+  // A child can keep streaming after guidance splits its parent's display
+  // message, or after the root starts another turn. Resolve ownership first.
+  const blocks = turns.flatMap((turn) => processingBlocks(turn.items));
+  const nonSubagentParentIds = new Set(
+    blocks
+      .filter((block) => block.type !== "subagent")
+      .map((block) => block.id),
+  );
+  const blocksById = new Map(
+    nestWorkbenchProcessingBlocks(blocks)
+      .filter((block) => block.type === "subagent")
+      .map((block) => [block.id, block]),
+  );
+  return turns.flatMap((turn) => {
+    const cached = textTurnProjections.get(turn);
+    if (cached) return cached;
+    const messages = projectTurn(turn, blocksById, nonSubagentParentIds);
+    // Tool blocks can share ownership across turns; only text turns are local.
+    if (
+      turn.items.every(
+        (item) =>
+          item.type === "assistant_text" ||
+          (item.type === "user_message" && !item.message.runtimeGuidance),
+      )
+    ) {
+      textTurnProjections.set(turn, messages);
+    }
+    return messages;
+  });
+}
+
+function projectUserItem(
+  item: UserItem,
+  turnId: string | null,
+): WorkbenchMessage {
+  const cached = userProjections.get(item);
+  if (cached?.turnId === turnId) return cached.message;
+  const parsedContexts = parseCodeCommentContexts(item.message.content);
+  const message = {
+    ...item.message,
+    ...(turnId ? { turnId, subtaskId: turnId } : {}),
+    runtimeItemId: item.id,
+    ...(parsedContexts
+      ? {
+          content: parsedContexts.content,
+          codeComments: item.message.codeComments?.length
+            ? item.message.codeComments
+            : parsedContexts.codeComments,
+        }
+      : {}),
+  };
+  userProjections.set(item, { turnId, message });
+  return message;
+}
+
+function projectTurn(
+  turn: RuntimeConversationTurn,
+  blocksById: ReadonlyMap<string, ProcessingBlock>,
+  nonSubagentParentIds: ReadonlySet<string>,
+): WorkbenchMessage[] {
+  // A send cancelled before native turn/start has no backend history to keep.
+  // Do not project its optimistic prompt after a later turn has taken the tail.
+  if (
+    turn.id === null &&
+    turn.status === "cancelled" &&
+    turn.items.every((item) => item.type === "user_message")
+  ) {
+    return [];
+  }
   const messages: WorkbenchMessage[] = [];
   let assistantItems: RuntimeConversationItem[] = [];
   let followsGuidance = false;
+  let assistantAnchor = "assistant";
+  let hasUser = false;
 
   const flushAssistant = (isLast: boolean, splitBefore: boolean) => {
     const shouldProjectEmptyAssistant =
@@ -28,14 +125,14 @@ export function projectRuntimeConversationTurn(
       (item) => item.type === "assistant_text",
     );
     const blocks = processingBlocks(assistantItems);
-    const firstItem = assistantItems[0];
     const createdAt =
       textItems[0]?.createdAt ??
       (blocks[0] ? new Date(blocks[0].createdAt).toISOString() : "");
     messages.push({
-      id: `runtime-view:${turn.id ?? turn.clientUserMessageId ?? "pending"}:${
-        firstItem?.id ?? "assistant"
-      }`,
+      id: runtimeAssistantViewId(
+        turn.id ?? turn.clientUserMessageId ?? "pending",
+        assistantAnchor,
+      ),
       role: "assistant",
       content: textItems.map((item) => item.content).join("\n\n"),
       status: isLast ? turnStatus(turn) : "done",
@@ -43,6 +140,7 @@ export function projectRuntimeConversationTurn(
       subtaskId: turn.id ?? undefined,
       turnId: turn.id ?? undefined,
       runtimeMessageIndex: turn.runtimeMessageIndex,
+      runtimeClientUserMessageId: turn.clientUserMessageId ?? undefined,
       blocks: blocks.length > 0 ? blocks : undefined,
       runtimeDisplayItems: assistantItems.flatMap<RuntimeAssistantDisplayItem>(
         (item) =>
@@ -55,6 +153,7 @@ export function projectRuntimeConversationTurn(
       fileChanges: isLast ? turn.fileChanges : undefined,
       error: isLast ? turn.error : undefined,
       errorType: isLast ? turn.errorType : undefined,
+      errorInfo: isLast ? turn.errorInfo : undefined,
       stoppedNotice: isLast ? turn.stoppedNotice : undefined,
       contentTruncated: isLast ? turn.contentTruncated : undefined,
       streamingThinkingContent: isLast
@@ -73,27 +172,43 @@ export function projectRuntimeConversationTurn(
   for (const item of turn.items) {
     if (item.type === "user_message") {
       const hadAssistant = assistantItems.length > 0;
-      flushAssistant(false, hadAssistant);
-      const parsedContexts = parseCodeCommentContexts(item.message.content);
-      messages.push(
-        parsedContexts
-          ? {
-              ...item.message,
-              content: parsedContexts.content,
-              codeComments: item.message.codeComments?.length
-                ? item.message.codeComments
-                : parsedContexts.codeComments,
-            }
-          : item.message,
-      );
+      const splitsReply =
+        hasUser ||
+        item.message.runtimeGuidance === true ||
+        assistantItems.some((item) => item.type === "assistant_text");
+      if (splitsReply) flushAssistant(false, hadAssistant);
+      hasUser = true;
+      messages.push(projectUserItem(item, turn.id));
       followsGuidance = item.message.runtimeGuidance === true;
+      // Output items can be reordered or recovered while the same reply streams.
+      // Only user boundaries establish another assistant view within a turn.
+      if (
+        splitsReply &&
+        (hadAssistant || followsGuidance || assistantAnchor !== "assistant")
+      ) {
+        assistantAnchor = `after:${item.id}`;
+      }
       if (followsGuidance && turn.id !== null) {
         const block = projectedGuidanceBlock(item.message, turn.id);
         assistantItems.push({ id: block.id, type: "block", block });
       }
       continue;
     }
-    assistantItems.push(item);
+    if (item.type === "block") {
+      // An unloaded parent does not turn a child into root output. The flat
+      // canonical items retain it until its parent is available.
+      if (
+        item.block.parentToolUseId &&
+        !nonSubagentParentIds.has(item.block.parentToolUseId)
+      )
+        continue;
+      assistantItems.push({
+        ...item,
+        block: blocksById.get(item.block.id) ?? item.block,
+      });
+    } else {
+      assistantItems.push(item);
+    }
   }
   flushAssistant(true, false);
   return messages;

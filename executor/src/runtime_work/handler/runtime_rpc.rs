@@ -4,7 +4,41 @@
 
 use super::*;
 
+pub(super) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str = "remote_personal_runtime_identity";
+
+fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
+    let request_key = if payload.get("executionRequest").is_some() {
+        "executionRequest"
+    } else {
+        "execution_request"
+    };
+    if let Some(request) = payload.get_mut(request_key).and_then(Value::as_object_mut) {
+        request.insert("runtime_auth_token".into(), json!(token));
+        request.insert(REMOTE_PERSONAL_RUNTIME_IDENTITY.into(), json!(true));
+    }
+}
+
 impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
+    fn connection_service_owner<'a>(
+        &'a self,
+    ) -> Pin<Box<dyn Future<Output = Result<i64, AppIpcError>> + Send + 'a>> {
+        Box::pin(self.initialize_connection_service_owner())
+    }
+
+    fn handle_connection_read_rpc<'a>(
+        &'a self,
+        method: &'a str,
+        payload: Value,
+        grant: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        Box::pin(super::super::connection_reader::read(
+            &self.codex_app_server,
+            method,
+            payload,
+            grant,
+        ))
+    }
+
     fn reconcile_bound_task_statuses<'a>(
         &'a self,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
@@ -20,11 +54,50 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         Box::pin(async move {
             let method = string_field(&data, "method")
                 .ok_or_else(|| AppIpcError::new("bad_request", "method is required"))?;
-            let payload = data
+            let mut payload = data
                 .get("payload")
                 .cloned()
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            if matches!(
+                method.as_str(),
+                "runtime.stand_in.role_task.start"
+                    | "runtime.stand_in.role_task.verify"
+                    | "runtime.stand_in.role_task.status"
+                    | "runtime.stand_in.role_task.accept_cancel"
+            ) {
+                if data["appTaskAccessScope"] != "stand-in-role-task" {
+                    return Err(AppIpcError::new(
+                        "permission_denied",
+                        "A verified role-task route is required",
+                    ));
+                }
+                return match method.as_str() {
+                    "runtime.stand_in.role_task.start" => {
+                        self.accept_remote_role_task(&payload).await
+                    }
+                    "runtime.stand_in.role_task.status" => {
+                        self.remote_role_task_status(&payload).await
+                    }
+                    "runtime.stand_in.role_task.accept_cancel" => {
+                        self.accept_remote_role_cancellation(&payload).await
+                    }
+                    _ => self.verify_remote_role_task(&payload).await,
+                };
+            }
+            if matches!(
+                method.as_str(),
+                "runtime.stand_in.role_task.branches"
+                    | "runtime.stand_in.role_task.cancel"
+                    | "runtime.stand_in.role_task.retry"
+            ) && data["appTaskAccessScope"] == "stand-in-role-task"
+            {
+                self.verify_runtime_user(&payload).await?;
+            }
+            self.bind_submitted_interface(&method, &mut payload, data.get("modelBinding"))?;
+            if let Some(token) = data["personalRuntimeToken"].as_str() {
+                bind_personal_runtime_token(&mut payload, token);
+            }
             self.dispatch(&method, payload).await
         })
     }
@@ -42,46 +115,127 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                     format!("Unsupported Codex app-server method: {method}"),
                 ));
             }
-            let params = data
-                .get("params")
-                .cloned()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({}));
-            let response = self
-                .codex_app_server
-                .request(&method, params)
-                .await
-                .map_err(|error| AppIpcError::new("codex_app_server_request_failed", error))?;
-            if matches!(
-                method.as_str(),
-                "marketplace/add" | "marketplace/remove" | "plugin/list" | "plugin/installed"
-            ) {
-                let marketplace_names = response
-                    .get("marketplaces")
-                    .and_then(Value::as_array)
-                    .map(|marketplaces| {
-                        marketplaces
-                            .iter()
-                            .filter_map(|marketplace| {
-                                marketplace
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                log_executor_event(
-                    "codex plugin app server request finished",
-                    &[
-                        ("method", method.clone()),
-                        ("marketplace_count", marketplace_names.len().to_string()),
-                        ("marketplaces", marketplace_names.join("|")),
-                    ],
-                );
+            if method == "marketplace/remove" && data["params"].get("confirmedPluginIds").is_some()
+            {
+                return self
+                    .remove_marketplace_with_plugins(data["params"].clone())
+                    .await;
             }
-            Ok(response)
+            // Bundled reconciliation rewrites the same complete configuration that
+            // marketplace RPCs update. Keep an accepted native edit out of that window.
+            let _marketplace_mutation = if matches!(
+                method.as_str(),
+                "marketplace/add" | "marketplace/remove" | "marketplace/upgrade"
+            ) {
+                Some(self.bundled_plugin_marketplace_reconciliation.lock().await)
+            } else {
+                None
+            };
+            let _restart_guard = codex_app_server_restart_gate().lock().await;
+            self.handle_codex_app_server_rpc_locked(method, data, &_restart_guard)
+                .await
         })
+    }
+}
+
+impl RuntimeWorkRpcHandler {
+    pub(super) async fn handle_codex_app_server_rpc_locked(
+        &self,
+        method: String,
+        data: Value,
+        _restart_guard: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<Value, AppIpcError> {
+        let params = data
+            .get("params")
+            .cloned()
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        super::plugin_marketplace::check_marketplace_write(&method, &params).await?;
+        if method == "app/list" {
+            log_executor_event(
+                "codex app catalog read started",
+                &[
+                    ("has_cursor", (!params["cursor"].is_null()).to_string()),
+                    (
+                        "force_refetch",
+                        (params["forceRefetch"] == true).to_string(),
+                    ),
+                ],
+            );
+        }
+        if method == "plugin/list" {
+            log_executor_event(
+                "codex plugin catalog read started",
+                &[
+                    (
+                        "local_only",
+                        (params["marketplaceKinds"] == json!(["local"])).to_string(),
+                    ),
+                    (
+                        "force_refetch",
+                        (params["forceRefetch"] == true).to_string(),
+                    ),
+                ],
+            );
+        }
+        let _activation = if method == "skills/config/write" {
+            Some(crate::services::capability_activation::activate().await)
+        } else {
+            None
+        };
+        if method == "plugin/uninstall" {
+            if let Some(id) = params["pluginId"].as_str() {
+                super::super::connection_host::assert_dependency_unused(id)?;
+            }
+        }
+        let response = if let Some(activation) = &_activation {
+            self.codex_app_server
+                .write_skill_configuration(params, activation)
+                .await
+        } else {
+            self.codex_app_server.request(&method, params).await
+        }
+        .map_err(|error| AppIpcError::new("codex_app_server_request_failed", error))?;
+        if matches!(
+            method.as_str(),
+            "plugin/install" | "plugin/uninstall" | "marketplace/upgrade" | "config/value/write"
+        ) {
+            crate::services::capability_activation::notify_changed();
+        }
+        if matches!(
+            method.as_str(),
+            "marketplace/add" | "marketplace/remove" | "plugin/list" | "plugin/installed"
+        ) {
+            let marketplace_names = response
+                .get("marketplaces")
+                .and_then(Value::as_array)
+                .map(|marketplaces| {
+                    marketplaces
+                        .iter()
+                        .filter_map(|marketplace| {
+                            marketplace
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            log_executor_event(
+                "codex plugin app server request finished",
+                &[
+                    ("method", method.clone()),
+                    ("marketplace_count", marketplace_names.len().to_string()),
+                    ("marketplaces", marketplace_names.join("|")),
+                ],
+            );
+        }
+        let response = if method == "plugin/list" {
+            super::plugin_catalog::summarize_plugin_catalog(response)
+        } else {
+            response
+        };
+        Ok(response)
     }
 }
 

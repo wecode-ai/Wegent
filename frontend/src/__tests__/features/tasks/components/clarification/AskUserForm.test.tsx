@@ -70,6 +70,24 @@ describe('AskUserForm', () => {
     expect(screen.getByText('Which programming language do you prefer?')).toBeInTheDocument()
   })
 
+  it('closes a native form as its response deadline passes', () => {
+    jest.useFakeTimers()
+    try {
+      const data = createMockData({
+        tool_output: { __deferred_user_input__: true, expires_at_unix_ms: Date.now() + 1000 },
+      })
+      render(<AskUserForm data={data} taskId={1} currentMessageIndex={0} />)
+      expect(screen.getByTestId('ask-user-submit')).toBeEnabled()
+
+      act(() => jest.advanceTimersByTime(1000))
+
+      expect(screen.queryByTestId('ask-user-submit')).not.toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent('ask_user_question.expired')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('renders single choice options with radio buttons', () => {
     const data = createMockData()
     render(<AskUserForm data={data} taskId={1} currentMessageIndex={0} />)
@@ -147,7 +165,7 @@ describe('AskUserForm', () => {
     )
   })
 
-  it('calls onSubmit with formatted labels for multiple choice', async () => {
+  it('calls onSubmit with formatted labels for multiple choice', () => {
     const mockOnSubmit = jest.fn()
     const data = createMockData({
       questions: [
@@ -168,17 +186,11 @@ describe('AskUserForm', () => {
     const pythonCheckbox = screen.getByRole('checkbox', { name: /Python/i })
     const goCheckbox = screen.getByRole('checkbox', { name: /Go/i })
 
-    await act(async () => {
-      fireEvent.click(pythonCheckbox)
-    })
-    await act(async () => {
-      fireEvent.click(goCheckbox)
-    })
+    fireEvent.click(pythonCheckbox)
+    fireEvent.click(goCheckbox)
 
     const submitButton = screen.getByTestId('ask-user-submit')
-    await act(async () => {
-      fireEvent.click(submitButton)
-    })
+    fireEvent.click(submitButton)
 
     // onSubmit receives structured markdown with multiple values as a list
     expect(mockOnSubmit).toHaveBeenCalledWith(

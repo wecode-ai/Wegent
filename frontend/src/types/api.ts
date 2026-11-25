@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ExternalKnowledgeRef } from '@/types/context'
+import type { ChatErrorInfo } from '@wegent/chat-core'
 
 // Authentication Types
 
@@ -307,6 +308,23 @@ export interface WorkbenchData {
   originalPrompt: string
   file_changes: FileChange[]
   git_info: GitInfoWorkbench
+  git_type?: 'github' | 'gitlab'
+  git_domain?: string
+}
+
+/** Net Git changes from a task's saved baseline to its current workspace. */
+export interface TaskFileChanges {
+  status: 'active' | 'error'
+  files: {
+    path: string
+    old_path?: string | null
+    change_type: 'created' | 'modified' | 'deleted' | 'renamed'
+    additions: number
+    deletions: number
+    binary: boolean
+  }[]
+  diff: string
+  diff_truncated?: boolean
 }
 
 export interface OpenLinks {
@@ -325,6 +343,7 @@ export interface TaskApp {
 }
 
 export interface TaskDetail {
+  project_id?: number | null
   id: number
   title: string
   git_url: string
@@ -390,6 +409,7 @@ export interface CorrectionData {
 
 /** Subtask result structure */
 export interface SubtaskResult {
+  error_info?: ChatErrorInfo
   thinking?: unknown[]
   value?: string | { workbench?: WorkbenchData }
   workbench?: WorkbenchData
@@ -452,6 +472,7 @@ export interface TaskDetailSubtask {
 
 export interface Task {
   id: number
+  project_id?: number | null
   title: string
   team_id: number
   team_name?: string | null
@@ -667,7 +688,12 @@ export interface MultiAttachmentUploadState {
 }
 
 // Subtask Context Types (unified context system)
-export type ContextType = 'attachment' | 'knowledge_base' | 'external_knowledge'
+export type ContextType =
+  | 'attachment'
+  | 'knowledge_base'
+  | 'external_knowledge'
+  | 'remote_workspace_artifact'
+  | 'conversation'
 export type ContextStatus = 'pending' | 'uploading' | 'parsing' | 'ready' | 'failed' | 'empty'
 
 export interface SubtaskContextBrief {
@@ -679,6 +705,11 @@ export interface SubtaskContextBrief {
   file_extension?: string | null
   file_size?: number | null
   mime_type?: string | null
+  // Remote workspace artifact fields (the file itself remains on the device)
+  remote_task_id?: number | null
+  remote_path?: string | null
+  modified_at?: number | null
+  sha256?: string | null
   // Knowledge base fields (from type_data)
   knowledge_id?: number | null
   document_count?: number | null
@@ -696,6 +727,9 @@ export interface SubtaskContextBrief {
   external_node_id?: string | null
   external_document_id?: string | null
   external_parent_id?: string | null
+  // Conversation reference fields
+  task_id?: number | null
+  task_updated_at?: string | null
   video_count?: number | null
   site?: string | null
   source_url?: string | null
@@ -907,7 +941,7 @@ export interface Project {
   color: string | null
   sort_order: number
   is_expanded: boolean
-  task_count: number
+  task_count: number | null
   config?: ProjectConfig | null
   created_at: string
   updated_at: string
@@ -922,4 +956,12 @@ export interface ProjectWithTasks extends Project {
 export interface ProjectListResponse {
   total: number
   items: ProjectWithTasks[]
+}
+
+/** Paginated tasks in a project */
+export interface ProjectTaskListResponse {
+  total: number | null
+  items: ProjectTask[]
+  has_more: boolean
+  next_cursor: string | null
 }

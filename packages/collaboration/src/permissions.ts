@@ -42,16 +42,9 @@ export function canCommentCollaborationIssue(
 }
 
 export function canAssignCollaborationIssue(
-  project: ProjectRoleSource & Pick<CollaborationProject, "current_user_id">,
-  issue?: Pick<CollaborationIssue, "created_by_user_id">,
+  project: ProjectRoleSource,
 ): boolean {
-  if (canModifyIssues(resolveProjectRole(project))) return true;
-  // The Issue creator keeps control of their own assignee regardless of role.
-  return (
-    issue?.created_by_user_id !== undefined &&
-    project.current_user_id !== undefined &&
-    issue.created_by_user_id === project.current_user_id
-  );
+  return canModifyIssues(resolveProjectRole(project));
 }
 
 export function canStartWorkOnCollaborationIssue(
@@ -79,15 +72,22 @@ export function getCollaborationIssueActionPermissions(
   project: ProjectRoleSource & Pick<CollaborationProject, "current_user_id">,
   issue: Pick<
     CollaborationIssue,
-    "can_edit" | "can_view_detail" | "created_by_user_id"
+    "can_edit" | "can_view_detail" | "created_by_user_id" | "invited_only"
   >,
 ): CollaborationIssueActionPermissions {
   const canViewDetail = canStartWorkOnCollaborationIssue(issue);
+  if (issue.invited_only)
+    return {
+      canEdit: canViewDetail && issue.can_edit === true,
+      canComment: canViewDetail,
+      canAssign: canViewDetail,
+      canStartWork: false,
+    };
   const canWork = canViewDetail && canModifyIssues(resolveProjectRole(project));
   return {
     canEdit: canEditCollaborationIssue(issue),
     canComment: canCommentCollaborationIssue(project, issue),
-    canAssign: canViewDetail && canAssignCollaborationIssue(project, issue),
+    canAssign: canViewDetail && canAssignCollaborationIssue(project),
     canStartWork: canWork,
   };
 }
@@ -98,6 +98,7 @@ export function canAccessCollaborationProjectView(
 ): boolean {
   const role = resolveProjectRole(project);
   if (
+    view === "milestones" ||
     view === "board" ||
     view === "calendar" ||
     view === "gantt" ||

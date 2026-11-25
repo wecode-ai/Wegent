@@ -12,6 +12,7 @@ export const RESPONSE_API_STREAM_EVENTS = [
   "response.completed",
   "response.failed",
   "response.incomplete",
+  "response.recovered",
   "response.reasoning_summary_text.delta",
   "response.output_item.added",
   "response.output_item.done",
@@ -34,7 +35,7 @@ export const RESPONSE_API_STREAM_EVENTS = [
   "runtime.work.changed",
   "runtime.goal.updated",
   "runtime.goal.cleared",
-  "runtime.goal.continuation",
+  "runtime.turn.updated",
   "runtime.supervisor.updated",
   "runtime.plan.updated",
   "thread/tokenUsage/updated",
@@ -669,6 +670,9 @@ export function emitResponseBlockUpdated(
     {
       ...(typeof updates.content === "string" && { content: updates.content }),
       ...(typeof contentDelta === "string" && { contentDelta }),
+      ...(optionalNumberField(updates, "content_offset") !== undefined && {
+        contentOffset: optionalNumberField(updates, "content_offset"),
+      }),
       ...(typeof (updates.toolOutput ?? updates.tool_output) !==
         "undefined" && {
         toolOutput: updates.toolOutput ?? updates.tool_output,

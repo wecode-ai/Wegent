@@ -18,7 +18,7 @@ import {
   isWegentCloudMarketplaceId as isWegentCloudMarketplace,
 } from './plugin-marketplace-identity'
 export function normalizeMarketplaceSource(source: string): string {
-  const normalized = source.trim().replace(/\\\\/g, '/')
+  const normalized = source.trim().replace(/\\/g, '/')
   return normalized.replace(/(?:\/\.agents\/plugins)?\/marketplace\.json$/i, '')
 }
 
@@ -103,6 +103,8 @@ export function sourcePayload(
     pluginName: plugin.name,
     pluginId: plugin.id,
     remotePluginId: plugin.remotePluginId ?? null,
+    // Codex discovery retains account-owned entries after device cleanup.
+    ...(isWegentCloudMarketplace(marketplace.name) ? { managedByWegent: true } : {}),
   }
 }
 
@@ -398,8 +400,12 @@ export function toWegentStoreInstalledPlugin(
         managedByWegent: true,
         cloudPluginId: plugin.cloudPluginId ?? null,
         cloudInstalledPluginId: plugin.installedPluginId ?? null,
+        runtimeRecoveryError: plugin.runtimeRecoveryError?.trim() || null,
       },
     },
+    status: plugin.runtimeRecoveryError?.trim()
+      ? { ...installed.status, state: 'recovery_required' }
+      : installed.status,
   }
 }
 

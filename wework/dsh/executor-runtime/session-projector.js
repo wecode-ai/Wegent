@@ -26,9 +26,19 @@ export class ExecutorSessionProjector {
     const event = stringField(envelope, 'event')
     if (!event) return
     const subtaskId = stringField(payload, 'subtaskId')
+    const data = recordField(payload, 'data')
+    const native = recordField(recordField(data, 'task'), 'executionState')
+
+    if (event === 'runtime.turn.updated') {
+      const turnId = stringField(data, 'turnId')
+      if (data.status === 'started' && turnId && native.turnId === turnId) {
+        this.openTurn(state, turnId)
+      }
+      return
+    }
 
     if (event === 'response.created' || event === 'response.in_progress') {
-      this.openTurn(state, subtaskId)
+      if (Object.keys(native).length === 0) this.openTurn(state, subtaskId)
       this.appendGeneratedUserMessage(state, payload)
       return
     }
@@ -63,20 +73,17 @@ export class ExecutorSessionProjector {
     }
 
     if (event === 'thread/tokenUsage/updated' || event === 'thread.tokenUsage.updated') {
+      if (state.open && subtaskId && state.subtaskId && subtaskId !== state.subtaskId) return
       const runtimeUsage = recordField(recordField(payload, 'data'), 'tokenUsage')
       const totalUsage = tokenUsage(recordField(runtimeUsage, 'total'))
       const lastUsage = tokenUsage(recordField(runtimeUsage, 'last'))
       const increment = usageIncrement(totalUsage, state.sourceUsage, lastUsage)
       if (!increment || !totalUsage) return
-      this.ensureOpenTurn(state, subtaskId)
       state.sourceUsage = totalUsage
+      // Resume replays historical usage before the next native start; it is no admission.
+      if (!state.open) return
       state.usage = addUsage(state.usage, increment)
-      const appended = state.session.append('assistant/chunk', {
-        turn: state.turn,
-        step: 1,
-        chunk: { type: 'usage', usage: state.usage },
-      })
-      state.sourceEventSeqs.push(appended.seq)
+      this.appendChunk(state, { type: 'usage', usage: state.usage })
       return
     }
 
@@ -109,7 +116,7 @@ export class ExecutorSessionProjector {
       usage: null,
       sourceUsage: null,
       blocks: new Map(),
-      sourceEventSeqs: [],
+      stream: [],
       generatedUserMessageIds: new Set(),
     }
     this.tasks.set(key, state)
@@ -129,7 +136,7 @@ export class ExecutorSessionProjector {
     state.reasoningStarted = false
     state.usage = null
     state.blocks.clear()
-    state.sourceEventSeqs = []
+    state.stream = []
     state.session.append('turn/start', { turn: state.turn })
     state.session.append('step/start', { turn: state.turn, step: 1 })
   }
@@ -164,25 +171,15 @@ export class ExecutorSessionProjector {
     const index = kind === 'reasoning' ? 0 : 1
     const startedKey = kind === 'reasoning' ? 'reasoningStarted' : 'textStarted'
     if (!state[startedKey]) {
-      const start = state.session.append('assistant/chunk', {
-        turn: state.turn,
-        step: 1,
-        chunk: { type: 'block-start', index, blockType: kind },
-      })
-      state.sourceEventSeqs.push(start.seq)
+      this.appendChunk(state, { type: 'block-start', index, blockType: kind })
       state[startedKey] = true
     }
     state[kind] += text
-    const appended = state.session.append('assistant/chunk', {
-      turn: state.turn,
-      step: 1,
-      chunk: {
-        type: kind === 'reasoning' ? 'reasoning-delta' : 'text-delta',
-        index,
-        text,
-      },
+    this.appendChunk(state, {
+      type: kind === 'reasoning' ? 'reasoning-delta' : 'text-delta',
+      index,
+      text,
     })
-    state.sourceEventSeqs.push(appended.seq)
   }
 
   appendBlockCreated(state, subtaskId, data) {
@@ -235,12 +232,7 @@ export class ExecutorSessionProjector {
     if (state.reasoningStarted) this.appendBlockEnd(state, 'reasoning', 0)
     if (state.textStarted) this.appendBlockEnd(state, 'text', 1)
     if (event === 'response.completed') {
-      const finish = state.session.append('assistant/chunk', {
-        turn: state.turn,
-        step: 1,
-        chunk: { type: 'finish', reason: { kind: 'stop' } },
-      })
-      state.sourceEventSeqs.push(finish.seq)
+      this.appendChunk(state, { type: 'finish', reason: { kind: 'stop' } })
     }
 
     const content = []
@@ -251,6 +243,7 @@ export class ExecutorSessionProjector {
       {
         turn: state.turn,
         step: 1,
+        stream: state.stream,
         message: {
           id: randomUUID(),
           role: 'assistant',
@@ -264,7 +257,7 @@ export class ExecutorSessionProjector {
         ...(state.usage ? { usage: state.usage } : {}),
         ...(event === 'response.completed' ? {} : { interrupted: true }),
       },
-      { surfaceOp: 'append', sourceEventSeqs: state.sourceEventSeqs }
+      { surfaceOp: 'append' }
     )
     state.session.append('step/end', { turn: state.turn, step: 1 })
     state.session.append('turn/end', {
@@ -285,13 +278,12 @@ export class ExecutorSessionProjector {
     state.open = false
   }
 
+  appendChunk(state, chunk) {
+    state.stream.push({ type: 'chunk', time: Date.now(), chunk: structuredClone(chunk) })
+  }
+
   appendBlockEnd(state, kind, index) {
-    const appended = state.session.append('assistant/chunk', {
-      turn: state.turn,
-      step: 1,
-      chunk: { type: 'block-end', index, block: { type: kind, text: state[kind] } },
-    })
-    state.sourceEventSeqs.push(appended.seq)
+    this.appendChunk(state, { type: 'block-end', index, block: { type: kind, text: state[kind] } })
   }
 }
 
@@ -314,13 +306,15 @@ function encodeId(value) {
 }
 
 function completedTurns(session) {
-  return session.events.reduce(
-    (maximum, event) =>
-      event.type === 'turn/end' && Number.isSafeInteger(event.data?.turn)
-        ? Math.max(maximum, event.data.turn)
-        : maximum,
-    0
-  )
+  return session
+    .snapshotEvents()
+    .reduce(
+      (maximum, event) =>
+        event.type === 'turn/end' && Number.isSafeInteger(event.data?.turn)
+          ? Math.max(maximum, event.data.turn)
+          : maximum,
+      0
+    )
 }
 
 function tokenUsage(value) {

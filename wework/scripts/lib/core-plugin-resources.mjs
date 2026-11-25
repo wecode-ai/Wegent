@@ -19,6 +19,11 @@ export const CORE_PLUGIN_DIRECTORIES = [
   'terminal-runtime',
   'transcript-sync',
   'plugin-runtime',
+  'connection-host',
+  'connection-runtime',
+  'coordination-runtime',
+  'connection-dingtalk',
+  'connection-git',
   'conversation-export',
   'ui-core-apps',
   'ui-core-settings',
@@ -31,6 +36,7 @@ export const CORE_PLUGIN_DIRECTORIES = [
   'ui-home-developer',
   'ui-git',
   'ui-outputs',
+  'voice-input',
   ...INTERNAL_CORE_PLUGINS.map(plugin => plugin.source),
 ]
 
@@ -44,6 +50,11 @@ const CORE_PLUGIN_TARGETS = {
   'terminal-runtime': 'wework-terminal-runtime',
   'transcript-sync': 'wework-transcript-sync',
   'plugin-runtime': 'wework-plugin-runtime',
+  'connection-host': 'wework-connection-host',
+  'connection-runtime': 'wework-connection-runtime',
+  'coordination-runtime': 'wework-coordination-runtime',
+  'connection-dingtalk': 'wework-connection-dingtalk',
+  'connection-git': 'wework-connection-git',
   'ui-core-apps': 'wework-ui-core-apps',
   'ui-core-settings': 'wework-ui-core-settings',
   'ui-plugin-center': 'wework-ui-plugin-center',
@@ -55,6 +66,7 @@ const CORE_PLUGIN_TARGETS = {
   'ui-home-developer': 'wework-ui-home-developer',
   'ui-git': 'wework-ui-git',
   'ui-outputs': 'wework-ui-outputs',
+  'voice-input': 'wework-voice-input',
 }
 
 export function corePluginTarget(directory) {

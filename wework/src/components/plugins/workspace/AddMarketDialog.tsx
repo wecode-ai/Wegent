@@ -1,7 +1,11 @@
-import { useEffect, useRef } from 'react'
-import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { X } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
+import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { X } from 'lucide-react'
+import type { FormEvent } from 'react'
+import { useRef } from 'react'
 import { isMarketplaceSourceValid, type AddMarketFormData } from './marketplaceWorkspaceHelpers'
 
 export function AddMarketDialog({
@@ -20,59 +24,11 @@ export function AddMarketDialog({
   onSubmit: (event: FormEvent) => void
 }) {
   const { t } = useTranslation('common')
-  const dialogRef = useRef<HTMLDivElement>(null)
   const sourceInputRef = useRef<HTMLInputElement>(null)
   const sourceIsValid = isMarketplaceSourceValid(formData.source)
   const sourceError = Boolean(formData.source.trim()) && !sourceIsValid
 
-  useEffect(() => {
-    if (!isOpen) return
-
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const frameId = window.requestAnimationFrame(() => sourceInputRef.current?.focus())
-
-    return () => {
-      window.cancelAnimationFrame(frameId)
-      if (previouslyFocused?.isConnected) {
-        previouslyFocused.focus()
-      } else {
-        document.querySelector<HTMLElement>('[data-testid="plugins-create-button"]')?.focus()
-      }
-    }
-  }, [isOpen])
-
   if (!isOpen) return null
-
-  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      if (!isSubmitting) onClose()
-      return
-    }
-    if (event.key !== 'Tab') return
-
-    const focusable = Array.from(
-      dialogRef.current?.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      ) ?? []
-    )
-    if (focusable.length === 0) {
-      event.preventDefault()
-      dialogRef.current?.focus()
-      return
-    }
-
-    const first = focusable[0]
-    const last = focusable[focusable.length - 1]
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     if (!sourceIsValid) {
@@ -90,16 +46,23 @@ export function AddMarketDialog({
         if (!isSubmitting) onClose()
       }}
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="plugins-marketplace-dialog-title"
-        tabIndex={-1}
-        data-testid="plugins-marketplace-dialog"
-        className="plugin-dialog-surface max-h-[88vh] w-full max-w-[600px] overflow-y-auto"
-        onClick={event => event.stopPropagation()}
-        onKeyDown={handleDialogKeyDown}
+      <DialogSurface
+        initialFocus={() => sourceInputRef.current}
+        finalFocus={() =>
+          document.querySelector<HTMLElement>('[data-testid="plugins-create-button"]')
+        }
+        onClose={() => {
+          if (!isSubmitting) onClose()
+        }}
+        render={
+          <div
+            aria-labelledby="plugins-marketplace-dialog-title"
+            tabIndex={-1}
+            data-testid="plugins-marketplace-dialog"
+            className="plugin-dialog-surface max-h-[88vh] w-full max-w-[600px] overflow-y-auto"
+            onClick={event => event.stopPropagation()}
+          />
+        }
       >
         <div className="plugin-dialog-divider flex items-start justify-between gap-6 border-b px-6 py-5">
           <div className="min-w-0">
@@ -118,22 +81,23 @@ export function AddMarketDialog({
                 href="https://developers.openai.com/plugins/build/plugins"
                 target="_blank"
                 rel="noreferrer"
-                className="font-medium text-blue-600 hover:underline"
+                className="font-medium text-focus hover:underline wework:text-blue-600"
               >
                 {t('common.learn_more', '了解更多')}
               </a>
             </p>
           </div>
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             onClick={onClose}
             disabled={isSubmitting}
             data-testid="plugins-marketplace-close-button"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-surface hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/20 disabled:opacity-50"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-surface hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/20 disabled:opacity-50"
             aria-label={t('common.close', '关闭')}
           >
             <X className="h-4 w-4" />
-          </button>
+          </ControlButton>
         </div>
 
         <form onSubmit={handleSubmit}>
@@ -142,7 +106,7 @@ export function AddMarketDialog({
               <span className="mb-1.5 block text-sm font-medium text-text-primary">
                 {t('workbench.plugins_market_source', '来源')}
               </span>
-              <input
+              <ControlInput
                 ref={sourceInputRef}
                 type="text"
                 required
@@ -154,17 +118,17 @@ export function AddMarketDialog({
                 onChange={event => onChange({ ...formData, source: event.target.value })}
                 placeholder="openai/plugins 或 git@github.com:org/repo.git"
                 className={[
-                  'h-10 w-full rounded-lg border bg-background px-3 text-sm text-text-primary outline-none transition-colors placeholder:text-text-muted focus:ring-2',
+                  'w-full transition-colors placeholder:text-text-muted',
                   sourceError
-                    ? 'border-red-500/70 focus:border-red-500 focus:ring-red-500/15'
-                    : 'border-border/45 focus:border-focus/70 focus:ring-focus/15',
-                ].join(' ')}
+                    ? 'border-destructive/70 focus:border-destructive focus:ring-destructive/15 wework:border-red-500/70 wework:focus:border-red-500 wework:focus:ring-red-500/15'
+                    : '',
+                ].join('')}
               />
               <span
                 id="plugins-marketplace-source-note"
                 className={[
                   'mt-1.5 block text-xs leading-4',
-                  sourceError ? 'text-red-600' : 'text-text-muted',
+                  sourceError ? 'text-destructive wework:text-red-600' : 'text-text-muted',
                 ].join(' ')}
               >
                 {sourceError
@@ -183,14 +147,14 @@ export function AddMarketDialog({
               <span className="mb-1.5 block text-sm font-medium text-text-primary">
                 {t('workbench.plugins_market_git_ref', 'Git 引用')}
               </span>
-              <input
+              <ControlInput
                 type="text"
                 autoComplete="off"
                 data-testid="plugins-marketplace-git-ref-input"
                 value={formData.gitRef}
                 onChange={event => onChange({ ...formData, gitRef: event.target.value })}
                 placeholder={t('workbench.plugins_market_git_ref_placeholder', '主分支')}
-                className="h-10 w-full rounded-lg border border-border/45 bg-background px-3 text-sm text-text-primary outline-none transition-colors placeholder:text-text-muted focus:border-focus/70 focus:ring-2 focus:ring-focus/15"
+                className="h-10 w-full transition-colors placeholder:text-text-muted"
               />
             </label>
 
@@ -198,18 +162,20 @@ export function AddMarketDialog({
               <span className="mb-1.5 block text-sm font-medium text-text-primary">
                 {t('workbench.plugins_market_sparse_path', '稀疏路径')}
               </span>
-              <textarea
+              <ControlTextarea
                 data-testid="plugins-marketplace-sparse-path-input"
                 value={formData.subPath}
                 onChange={event => onChange({ ...formData, subPath: event.target.value })}
                 placeholder="plugins/codex"
-                className="min-h-[78px] w-full resize-y rounded-lg border border-border/45 bg-background px-3 py-2.5 text-sm text-text-primary outline-none transition-colors placeholder:text-text-muted focus:border-focus/70 focus:ring-2 focus:ring-focus/15"
+                className="min-h-[78px] w-full resize-y rounded-lg border border-border/45 bg-background px-3 py-2.5 text-sm text-text-primary outline-none transition-colors placeholder:text-text-muted keyboard:focus:border-focus/70 keyboard:focus:ring-2 keyboard:focus:ring-focus/15"
               />
             </label>
           </div>
 
           <div className="plugin-dialog-divider flex justify-end gap-[9px] border-t px-6 py-4">
-            <button
+            <ControlButton
+              variant="outline"
+              size="sm"
               type="button"
               data-testid="plugins-marketplace-cancel-button"
               onClick={onClose}
@@ -217,8 +183,10 @@ export function AddMarketDialog({
               className="h-9 rounded-lg border border-border/30 bg-surface px-4 text-sm font-medium text-text-primary transition-colors hover:bg-muted disabled:opacity-50"
             >
               {t('common.cancel', '取消')}
-            </button>
-            <button
+            </ControlButton>
+            <ControlButton
+              variant="primary"
+              size="sm"
               type="submit"
               data-testid="plugins-marketplace-save-button"
               disabled={isSubmitting || !sourceIsValid}
@@ -227,10 +195,10 @@ export function AddMarketDialog({
               {isSubmitting
                 ? t('workbench.plugins_adding_market', '添加中...')
                 : t('workbench.plugins_confirm_add_market', '添加市场')}
-            </button>
+            </ControlButton>
           </div>
         </form>
-      </div>
+      </DialogSurface>
     </div>
   )
 }

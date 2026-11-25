@@ -1,4 +1,20 @@
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
+import { openInExternalBrowser } from './external-browser.js'
+import type { ModelConfigurationStore } from './model-configuration-store.js'
+import {
+  acknowledgeNotificationReply,
+  enqueueNotificationReply,
+  pendingNotificationReplies,
+} from './notification-replies.js'
+import { registerNotificationReplyE2E } from './notification-reply-e2e.js'
+import { McpAppSessions } from './mcp-app-sessions.js'
+import { MCP_APP_SCHEME, McpAppDocuments } from './mcp-app-documents.js'
+import { setReducedMotion } from './e2e-media-preferences.js'
+import { blurE2EWindow, focusE2EWindow } from './e2e-window-focus.js'
+import { setE2EWindowSize } from './e2e-window-size.js'
+import { withDebuggerSession } from './debugger-session.js'
+import { McpDiscoveryNetworkFault } from './e2e-mcp-discovery-fault.js'
+import { controlInlineVisualizationFrame } from './e2e-inline-visualization.js'
 import {
   app,
   BrowserWindow,
@@ -6,6 +22,7 @@ import {
   dialog,
   Notification,
   powerMonitor,
+  protocol,
   shell,
   type WebContents,
   type FileFilter,
@@ -13,10 +30,10 @@ import {
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from 'electron'
-import { stat } from 'node:fs/promises'
-import { cpus } from 'node:os'
+import { stat, writeFile } from 'node:fs/promises'
+import { cpuLoadRatioBetween, cpuTimeSample } from './system-cpu.js'
 import { availableMemoryRatio } from './maintenance-memory.js'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import {
   HOST_CAPABILITIES,
   HostCapabilityError,
@@ -25,24 +42,32 @@ import {
 } from './capability-router.js'
 import type { RendererHealthSnapshot } from './renderer-health.js'
 import type { SmartAppManager } from './smart-app-manager.js'
+import { observeSmartAppInstall } from './smart-app-install-diagnostics.js'
 import type { PreferencesStore } from './preferences-store.js'
 import type { RendererStorageStore } from './renderer-storage-store.js'
+import type { OpenAiCatalogStore } from './openai-catalog-store.js'
 import type { BrowserBounds, EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import type { ComputerUseService } from './computer-use-service.js'
+import type { AppshotsService } from './appshots-service.js'
 import { LocalAttachmentStore } from './local-attachment-store.js'
 import { readLocalFileChunk } from './local-file-reader.js'
 import { registerWorkspaceFileActions } from './workspace-file-actions.js'
 import { getElectronProcessSnapshot } from './process-diagnostics.js'
+import type {
+  ProcessExplorerClient,
+  ProcessSnapshotOptions,
+} from '../vendor/process-explorer/contract.js'
+import type { ProcessExplorerWindowSnapshot } from './process-explorer-window-snapshot.js'
+import { BACKGROUND_TIMER_THROTTLING_SWITCH } from './window-background-policy.js'
 import { sendE2EKey, sendE2EText, type E2EKeyPhase } from './e2e-keyboard.js'
-import {
-  extractFilePathsFromNativePayloads,
-  inspectWorkspacePaths,
-} from './workspace-path-inspector.js'
+import { inspectWorkspacePaths } from './workspace-path-inspector.js'
+import { readClipboardWorkspacePaths } from './workspace-path-clipboard.js'
+import { clipboardImageToPngDataUrl } from './clipboard-image-conversion.js'
 import { FeedbackBundleManager, type FeedbackExportRequest } from './feedback-bundle-manager.js'
 import { captureWebContentsDataUrl } from './web-contents-capture.js'
 import type { TrayActivation, TrayMenuState, TraySnapshot } from './tray-manager.js'
 import type { StartupSplashSnapshot } from './startup-splash.js'
-import type { AppUpdateService, WeworkUpdateChannel } from './app-update-service.js'
+import type { AppUpdateController, WeworkUpdateChannel } from './app-update-service.js'
 import type { SchemeQueue } from './scheme-queue.js'
 import {
   listLocalWorkspaceOpeners,
@@ -55,8 +80,16 @@ import type { SecureValueStore } from './secure-value-store.js'
 import type { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { RotatingLog } from '../runtime/rotating-log.js'
 import { registerMicrophoneDiagnostics } from './microphone-diagnostics.js'
+import {
+  closeConnectorAuthorizationWindow,
+  isConnectorAuthorizationWindowOpen,
+  isConnectorAuthorizationUrl,
+  openConnectorAuthorizationWindow,
+} from './connector-authorization-window.js'
 import { readMacosMicrophoneChecks } from './macos-microphone-diagnostics.js'
 import type { WeworkSyncRequest } from './wework-sync-request.js'
+import type { ApplicationMenu, ApplicationMenuCapabilityState } from './application-menu.js'
+import { openApplicationLogDirectory } from './application-log-directory.js'
 import {
   showRetainedNotification,
   type ElectronNotificationHandle,
@@ -110,10 +143,34 @@ export function coreGrantedCapabilities(
   return capabilities.filter(capability => !workbenchOnly.has(capability))
 }
 
+function assertE2EEnabled(control: string): void {
+  if (process.env.VITE_WEWORK_E2E !== 'true') {
+    throw new HostCapabilityError('e2e_disabled', `${control} are disabled`)
+  }
+}
+
+/** Host-side process explorer the capability router exposes to the renderer. */
+export type ProcessExplorerHostService = ProcessExplorerClient
+
 export interface ElectronDesktopServices {
+  openAiCatalog: OpenAiCatalogStore
+  modelConfiguration?: ModelConfigurationStore
+  syncLocalModels?: () => Promise<void>
+  requestModelRuntime?: (input: Record<string, unknown>) => Promise<unknown>
+  registerMcpAppCleanup?: (cleanup: () => Promise<void>) => void
+  executorPid?: () => number | null
+  requestMcpApp?: (payload: Record<string, unknown>) => Promise<unknown>
   executorHome: string
-  appUpdates?: AppUpdateService
+  appshots?: AppshotsService
+  processExplorer: ProcessExplorerHostService
+  appUpdates?: AppUpdateController
   browserAnnotations?: BrowserAnnotationController
+  applicationMenu?: () => ApplicationMenu | null
+  updateApplicationMenuCapabilities?: (
+    label: string,
+    capabilities: ApplicationMenuCapabilityState
+  ) => void
+  updateApplicationMenuLanguage?: (language: string) => void
   events: DesktopHostEventBroker
   feedback: FeedbackBundleManager
   quitApplication: () => void
@@ -126,7 +183,10 @@ export interface ElectronDesktopServices {
   pendingSchemes: SchemeQueue
   openScheme: (url: string) => void
   takePendingWorkspaceOpenRequests?: () => Array<{ path: string; label?: string }>
-  updatePreferences?: (patch: Record<string, unknown>) => Promise<Record<string, unknown>>
+  updatePreferences?: (
+    patch: Record<string, unknown>,
+    expectedTelemetryConsentRevision?: number
+  ) => Promise<Record<string, unknown>>
   weworkSyncRequest?: (request: WeworkSyncRequest) => Promise<unknown>
 }
 
@@ -135,6 +195,7 @@ interface ElectronNotificationInput {
   body: string
   url?: string
   taskAddressId?: string
+  reply?: { interactionId: string; accountKey: string; placeholder: string }
 }
 
 export function activateElectronNotification(
@@ -151,10 +212,14 @@ export function activateElectronNotification(
 
 export function showElectronNotification(
   input: ElectronNotificationInput,
-  navigation: Pick<ElectronDesktopServices, 'openScheme' | 'openRuntimeTask'>,
+  navigation: Pick<ElectronDesktopServices, 'openScheme' | 'openRuntimeTask'> & {
+    events?: ElectronDesktopServices['events']
+  },
   createNotification: (options: {
     title: string
     body: string
+    hasReply?: boolean
+    replyPlaceholder?: string
   }) => ElectronNotificationHandle = options => new Notification(options)
 ): void {
   if (input.url && !input.url.startsWith('wework://')) {
@@ -166,11 +231,23 @@ export function showElectronNotification(
   const notification = createNotification({
     title: input.title,
     body: input.body,
+    ...(input.reply ? { hasReply: true, replyPlaceholder: input.reply.placeholder } : {}),
   })
   showRetainedNotification(
     notification,
     input.url || input.taskAddressId
       ? () => activateElectronNotification(input, navigation)
+      : undefined,
+    input.reply && input.url
+      ? text => {
+          enqueueNotificationReply({
+            interactionId: input.reply!.interactionId,
+            accountKey: input.reply!.accountKey,
+            text,
+            url: input.url!,
+          })
+          navigation.events?.publish('notification-reply', {})
+        }
       : undefined
   )
 }
@@ -199,30 +276,51 @@ export interface PluginDevelopmentService {
 }
 
 export interface ElectronE2EHost {
+  disconnectMcpAppSession?: (sessionId: string) => void
   capturePopout: () => Promise<string>
   captureTarget: (windowLabel: string) => WebContents | null
   cancelCloseToTray: () => Promise<void>
   closeToTray: () => Promise<void>
-  completeSystemDragDrop: (payload: {
-    action: 'new-chat' | 'follow-up' | 'stash'
-    text: string | null
-    paths: string[]
-  }) => Promise<void>
+  closeStartupSplash: () => boolean
+  completeSystemDragDrop: (
+    payload: {
+      action: 'new-chat' | 'follow-up' | 'stash'
+      text: string | null
+      paths: string[]
+    },
+    presentationId?: number
+  ) => Promise<boolean | void>
   dismissPopout: () => void
-  dismissSystemDragPanel: () => void
+  dismissSystemDragPanel: (presentationId: number | null, inputAt?: number) => boolean | void
   focusMainWindow: () => void | Promise<void>
   focusWindow: (windowLabel: string) => void
   hideMainWindow: () => Promise<void>
+  openProcessExplorer: () => void | Promise<void>
+  setProcessExplorerAlwaysOnTop: (alwaysOnTop: boolean) => { alwaysOnTop: boolean }
+  processExplorerWindowSnapshot: () => Promise<ProcessExplorerWindowSnapshot>
+  setProcessExplorerWindowSize: (width: number, height: number) => void
+  closeProcessExplorerWindow: () => void
   dockVisible: () => boolean
-  getSystemDragContext: () => { conversationTitle: string | null }
+  getSystemDragContext: () => { conversationTitle: string | null; presentationId: number | null }
   runtimeDiagnostics: () => {
     coreDshPid: number | null
     executorPid: number | null
     workbenchRuntimes: unknown[]
   }
-  rendererStartupReady: (source: 'task-list' | 'other') => void | Promise<void>
-  rendererStartupFailed: () => void | Promise<void>
+  rendererStartupReady: (source: 'task-list' | 'task-list-error' | 'other') => void | Promise<void>
+  rendererStartupFailed: (failure: {
+    message: string
+    stack?: string
+    source: string
+  }) => void | Promise<void>
   startupSplashSnapshot: () => StartupSplashSnapshot | null
+  startupSplashInspect: () => Promise<Record<string, unknown>>
+  startupSplashClick: (testId: string) => Promise<void>
+  startupSplashSize: (
+    width: number,
+    height: number
+  ) => Promise<{ width: number; height: number; maximized: boolean }>
+  startupLogPath: (path: string | null) => void
   trayActivate: (activation: TrayActivation) => boolean
   traySetState: (state: TrayMenuState) => void
   traySnapshot: () => (TraySnapshot & { dockBadge: string | null }) | null
@@ -244,9 +342,9 @@ export interface ElectronE2EHost {
   setSystemSleepEnabled: (enabled: boolean) => void
   setSystemSleepTaskActive: (source: string, active: boolean) => void
   showPopout: () => Promise<void>
-  showSystemDragPanel: () => void | Promise<void>
+  showSystemDragPanel: () => number | void | Promise<number | void>
   systemDragPanelVisible: () => boolean
-  takePendingSystemDrops: () => Array<{
+  takePendingSystemDrops: (windowLabel: string) => Array<{
     action: 'new-chat' | 'follow-up' | 'stash'
     text: string | null
     paths: string[]
@@ -272,14 +370,34 @@ export function createElectronCapabilityRouter(
     captureTarget: () => null,
     cancelCloseToTray: () => Promise.reject(new Error('Close to tray is unavailable')),
     closeToTray: () => Promise.reject(new Error('Close to tray is unavailable')),
+    closeStartupSplash: () => false,
     completeSystemDragDrop: () => Promise.reject(new Error('System drag is unavailable')),
     dismissPopout: () => undefined,
     dismissSystemDragPanel: () => undefined,
     focusMainWindow: () => undefined,
     focusWindow: () => undefined,
     hideMainWindow: () => Promise.reject(new Error('Main window backgrounding is unavailable')),
+    openProcessExplorer: () =>
+      Promise.reject(new Error('The process explorer window is unavailable')),
+    setProcessExplorerAlwaysOnTop: () => ({ alwaysOnTop: false }),
+    processExplorerWindowSnapshot: async () => ({
+      exists: false,
+      visible: false,
+      applicationPid: process.pid,
+      url: '',
+      windowLabel: '',
+      windowWidth: 0,
+      windowHeight: 0,
+      alwaysOnTop: false,
+      menuBarVisible: false,
+      testIds: [],
+      text: '',
+      layout: { viewportWidth: 0, tableClientWidth: 0, tableScrollWidth: 0 },
+    }),
+    setProcessExplorerWindowSize: () => undefined,
+    closeProcessExplorerWindow: () => undefined,
     dockVisible: () => true,
-    getSystemDragContext: () => ({ conversationTitle: null }),
+    getSystemDragContext: () => ({ conversationTitle: null, presentationId: null }),
     runtimeDiagnostics: () => ({
       coreDshPid: null,
       developmentPlugin: null,
@@ -289,6 +407,10 @@ export function createElectronCapabilityRouter(
     rendererStartupReady: () => undefined,
     rendererStartupFailed: () => undefined,
     startupSplashSnapshot: () => null,
+    startupSplashInspect: () => Promise.reject(new Error('Startup splash is unavailable')),
+    startupSplashClick: () => Promise.reject(new Error('Startup splash is unavailable')),
+    startupSplashSize: () => Promise.reject(new Error('Startup splash is unavailable')),
+    startupLogPath: () => undefined,
     trayActivate: () => false,
     traySetState: () => undefined,
     traySnapshot: () => null,
@@ -338,7 +460,10 @@ export function createElectronCapabilityRouter(
     router,
     window,
     desktopServices.secureStorage,
-    desktopServices.events
+    desktopServices.events,
+    desktopServices.modelConfiguration,
+    desktopServices.syncLocalModels,
+    desktopServices.requestModelRuntime
   )
   registerMicrophoneDiagnostics(router, readMacosMicrophoneChecks)
 
@@ -355,14 +480,25 @@ export function createElectronCapabilityRouter(
     context.deferUntilResponseSent(desktopServices.relaunchApplication)
   })
   router.register('desktop.events', params =>
-    desktopServices.events.read(integerParam(params, 'after') ?? 0)
+    params.wait === true
+      ? desktopServices.events.wait(integerParam(params, 'after') ?? 0)
+      : desktopServices.events.read(integerParam(params, 'after') ?? 0)
   )
-  router.register('renderer.startupReady', params =>
-    e2eHost.rendererStartupReady(
-      optionalStringParam(params, 'source') === 'task-list' ? 'task-list' : 'other'
+  router.register('renderer.startupReady', params => {
+    const source = optionalStringParam(params, 'source')
+    return e2eHost.rendererStartupReady(
+      source === 'task-list' || source === 'task-list-error' ? source : 'other'
     )
+  })
+  router.register('renderer.startupFailed', params =>
+    e2eHost.rendererStartupFailed({
+      message: optionalStringParam(params, 'message') ?? 'Desktop frontend failed to initialize',
+      source: optionalStringParam(params, 'source') ?? 'renderer_initialize',
+      ...(optionalStringParam(params, 'stack')
+        ? { stack: optionalStringParam(params, 'stack') }
+        : {}),
+    })
   )
-  router.register('renderer.startupFailed', () => e2eHost.rendererStartupFailed())
   router.register('diagnostics.filePreview', params => {
     const event = recordParam(params, 'event')
     return filePreviewLog.write('supervisor', JSON.stringify(event))
@@ -374,13 +510,18 @@ export function createElectronCapabilityRouter(
   })
   registerAppUpdateCapabilities(router, desktopServices.appUpdates)
   router.register('attachment.begin', params =>
-    attachments.begin(stringParam(params, 'filename'), requiredIntegerParam(params, 'size'))
+    attachments.begin(
+      stringParam(params, 'filename'),
+      requiredIntegerParam(params, 'size'),
+      optionalStringParam(params, 'uploadId')
+    )
   )
   router.register('attachment.append', params =>
     attachments.append(
       stringParam(params, 'uploadId'),
       requiredIntegerParam(params, 'offset'),
-      stringParam(params, 'chunkBase64')
+      stringParam(params, 'chunkBase64'),
+      optionalStringParam(params, 'appendId')
     )
   )
   router.register('attachment.finish', params =>
@@ -395,6 +536,9 @@ export function createElectronCapabilityRouter(
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
     })
+  )
+  router.register('browser.openExternal', params =>
+    openInExternalBrowser(stringParam(params, 'url'))
   )
   registerBrowserAnnotationCapabilities(router, desktopServices.browserAnnotations)
   router.register('browser.setBounds', params =>
@@ -474,14 +618,25 @@ export function createElectronCapabilityRouter(
     return browser.capture(label)
   })
   router.register('browser.pauseDownload', params =>
-    browser.pauseDownload(stringParam(params, 'id'))
+    browser.downloads.pause(stringParam(params, 'id'))
   )
   router.register('browser.resumeDownload', params =>
-    browser.resumeDownload(stringParam(params, 'id'))
+    browser.downloads.resume(stringParam(params, 'id'))
   )
   router.register('browser.deleteDownload', params =>
-    browser.deleteDownload(stringParam(params, 'id'))
+    browser.downloads.delete(stringParam(params, 'id'))
   )
+  router.register('browser.listDownloads', () => browser.downloads.list())
+  router.register('browser.removeDownloadRecord', params =>
+    browser.downloads.removeRecord(stringParam(params, 'id'))
+  )
+  router.register('browser.openDownload', params =>
+    browser.downloads.openFile(stringParam(params, 'id'), false)
+  )
+  router.register('browser.revealDownload', params =>
+    browser.downloads.openFile(stringParam(params, 'id'), true)
+  )
+  router.register('browser.openDownloadsFolder', () => browser.openDownloadsFolder())
   router.register('browser.setRequestHeaderRule', params =>
     browser.setRequestHeaderRule({
       id: stringParam(params, 'id'),
@@ -524,33 +679,16 @@ export function createElectronCapabilityRouter(
     await desktopServices.secureStorage.delete(stringParam(params, 'key'))
     return { deleted: true }
   })
-  router.register('clipboard.readWorkspacePaths', async params => {
-    const fallbackPaths = stringArrayParam(params, 'fallbackPaths') ?? []
-    const nativePayloads = clipboard
-      .availableFormats()
-      .filter(format => /(file|filename|uri)/i.test(format))
-      .flatMap(format => {
-        const values: string[] = []
-        try {
-          values.push(clipboard.read(format))
-        } catch {
-          // Some native formats can only be read as buffers.
-        }
-        try {
-          const buffer = clipboard.readBuffer(format)
-          if (buffer.length > 0) {
-            values.push(buffer.toString('utf8'), buffer.toString('utf16le'))
-          }
-        } catch {
-          // Ignore unsupported clipboard encodings.
-        }
-        return values
-      })
-    return inspectWorkspacePaths([
-      ...extractFilePathsFromNativePayloads(nativePayloads),
-      ...fallbackPaths,
-    ])
-  })
+  router.register('clipboard.readWorkspacePaths', params =>
+    readClipboardWorkspacePaths(stringArrayParam(params, 'fallbackPaths') ?? [])
+  )
+  router.register('clipboard.convertImageToPng', params =>
+    clipboardImageToPngDataUrl(
+      rawStringParam(params, 'dataBase64'),
+      stringParam(params, 'fileName'),
+      optionalStringParam(params, 'mimeType') ?? ''
+    )
+  )
   router.register('clipboard.writeText', params =>
     clipboard.writeText(rawStringParam(params, 'text'))
   )
@@ -575,10 +713,26 @@ export function createElectronCapabilityRouter(
     requireActiveIsolatedClipboardLease(activeIsolatedClipboardLease, params, window)
     return clipboard.readText()
   })
-  router.register('isolatedClipboard.writeText', params => {
+  router.register('isolatedClipboard.writeText', async params => {
     requireActiveIsolatedClipboardLease(activeIsolatedClipboardLease, params, window)
-    clipboard.writeText(rawStringParam(params, 'text'))
+    await clipboard.writeText(rawStringParam(params, 'text'))
     return { written: true }
+  })
+  const appshots = desktopServices.appshots
+  const requireAppshots = (): AppshotsService => {
+    if (!appshots) {
+      throw new HostCapabilityError('capability_unavailable', 'Appshots are unavailable')
+    }
+    return appshots
+  }
+  router.register('appshots.getStatus', () => requireAppshots().status())
+  router.register('appshots.capture', () => requireAppshots().capture())
+  router.register('appshots.openPermissionSettings', params => {
+    const permission = enumParam(params, 'permission', ['screenCapture', 'accessibility'])
+    if (permission !== 'screenCapture' && permission !== 'accessibility') {
+      throw new HostCapabilityError('invalid_params', 'permission is required')
+    }
+    return requireAppshots().openPermissionSettings(permission)
   })
   router.register('computerUse.status', () => computerUse.status())
   router.register('computerUse.setEnabled', async params => {
@@ -593,10 +747,14 @@ export function createElectronCapabilityRouter(
   router.register('computerUse.stopCurrentAction', () => computerUse.stopCurrentAction())
   registerDesktopServiceCapabilities(router, desktopServices, {
     openLogDirectory: async () => {
-      const logDirectory = app.getPath('logs')
-      await mkdirDirectory(logDirectory)
-      const error = await shell.openPath(logDirectory)
-      if (error) throw new HostCapabilityError('open_log_directory_failed', error)
+      try {
+        await openApplicationLogDirectory()
+      } catch (error) {
+        throw new HostCapabilityError(
+          'open_log_directory_failed',
+          error instanceof Error ? error.message : String(error)
+        )
+      }
     },
     openDevTools: () => {
       const contents = requiredWindow(window).webContents
@@ -605,6 +763,8 @@ export function createElectronCapabilityRouter(
       }
       contents.openDevTools({ mode: 'detach', activate: true })
     },
+    openProcessExplorer: () => e2eHost.openProcessExplorer(),
+    setProcessExplorerAlwaysOnTop: value => e2eHost.setProcessExplorerAlwaysOnTop(value),
   })
   router.register('e2e.capturePopoutWindow', () => e2eHost.capturePopout())
   router.register('e2e.capturePrimaryView', async params => {
@@ -634,6 +794,14 @@ export function createElectronCapabilityRouter(
     return captureWebContentsDataUrl(contents, { preferDebugger: true })
   })
   router.register('e2e.closeMainWindow', () => requiredWindow(window).close())
+  router.register('e2e.closeStartupSplash', () => {
+    if (!e2eHost.closeStartupSplash()) {
+      throw new HostCapabilityError(
+        'e2e_startup_splash_unavailable',
+        'The startup splash is not open'
+      )
+    }
+  })
   router.register('e2e.activateNotification', params => {
     activateElectronNotification(
       { title: '', body: '', url: stringParam(params, 'url') },
@@ -641,16 +809,69 @@ export function createElectronCapabilityRouter(
     )
   })
   router.register('e2e.focusMainWindow', async () => {
+    const activation = () =>
+      process.platform === 'darwin'
+        ? { active: app.isActive(), hidden: app.isHidden(), dockVisible: app.dock?.isVisible() }
+        : null
+    const before = activation()
     await e2eHost.focusMainWindow()
+    const afterPresentation = activation()
     const target = requiredWindow(window)
     if (target.isMinimized()) target.restore()
     target.show()
-    target.focus()
-    const primaryContents = e2eHost.captureTarget('main')
-    if (primaryContents && !primaryContents.isDestroyed()) primaryContents.focus()
+    try {
+      await focusE2EWindow(target, () => {
+        app.focus({ steal: true })
+        target.focus()
+        const primaryContents = e2eHost.captureTarget('main')
+        if (primaryContents && !primaryContents.isDestroyed()) primaryContents.focus()
+      })
+    } catch (error) {
+      const destroyed = target.isDestroyed()
+      console.error('[desktop-e2e-window-focus-failed]', {
+        windowLabel: 'main',
+        pid: process.pid,
+        executable: app.getPath('exe'),
+        appPath: app.getAppPath(),
+        windowId: destroyed ? null : target.id,
+        destroyed,
+        visible: !destroyed && target.isVisible(),
+        minimized: !destroyed && target.isMinimized(),
+        focusable: !destroyed && target.isFocusable(),
+        focused: !destroyed && target.isFocused(),
+        focusedWindowId: BrowserWindow.getFocusedWindow()?.id ?? null,
+        primaryContentsFocused: e2eHost.captureTarget('main')?.isFocused() ?? null,
+        windows: BrowserWindow.getAllWindows().map(window => ({
+          id: window.id,
+          parentId: window.getParentWindow()?.id ?? null,
+          focused: window.isFocused(),
+          visible: window.isVisible(),
+          modal: window.isModal(),
+        })),
+        appActivation: { before, afterPresentation, afterTimeout: activation() },
+      })
+      throw error
+    }
   })
   router.register('e2e.focusWindow', params => {
     e2eHost.focusWindow(optionalStringParam(params, 'windowLabel') ?? 'main')
+  })
+  router.register('e2e.blurMainWindow', async () => {
+    const target = requiredWindow(window)
+    try {
+      await blurE2EWindow(target, () => target.blur())
+    } catch (error) {
+      const destroyed = target.isDestroyed()
+      console.error('[desktop-e2e-window-blur-failed]', {
+        windowLabel: 'main',
+        pid: process.pid,
+        windowId: destroyed ? null : target.id,
+        destroyed,
+        visible: !destroyed && target.isVisible(),
+        focused: !destroyed && target.isFocused(),
+      })
+      throw error
+    }
   })
   router.register('e2e.insertText', params => {
     const label = optionalStringParam(params, 'windowLabel') ?? 'main'
@@ -680,24 +901,43 @@ export function createElectronCapabilityRouter(
       stringParam(params, 'key'),
       () => (label === 'main' ? e2eHost.focusMainWindow() : e2eHost.focusWindow(label)),
       process.env,
-      phase as E2EKeyPhase
+      phase as E2EKeyPhase,
+      booleanParam(params, 'focus') ?? true
     )
   })
   router.register('e2e.getProcessSnapshot', () => getElectronProcessSnapshot())
+  router.register('e2e.getProcessExplorerWindowSnapshot', () => {
+    assertE2EEnabled('Process Explorer test controls')
+    return e2eHost.processExplorerWindowSnapshot()
+  })
+  router.register('e2e.setProcessExplorerWindowSize', params => {
+    assertE2EEnabled('Process Explorer test controls')
+    e2eHost.setProcessExplorerWindowSize(
+      numberParam(params, 'width'),
+      numberParam(params, 'height')
+    )
+  })
+  router.register('e2e.closeProcessExplorerWindow', () => {
+    assertE2EEnabled('Process Explorer test controls')
+    e2eHost.closeProcessExplorerWindow()
+  })
+  router.register('e2e.setReducedMotion', async params => {
+    const contents = e2eHost.captureTarget('main')
+    if (!contents || contents.isDestroyed()) {
+      throw new HostCapabilityError('e2e_view_unavailable', 'Primary DSH view is unavailable')
+    }
+    await setReducedMotion(contents, stringParam(params, 'preference'))
+    return null
+  })
   router.register('e2e.getRendererHeapUsage', async () => {
     const contents = e2eHost.captureTarget('main')
     if (!contents || contents.isDestroyed()) {
       throw new HostCapabilityError('e2e_view_unavailable', 'Primary DSH view is unavailable')
     }
-    const debugSession = contents.debugger
-    const alreadyAttached = debugSession.isAttached()
-    if (!alreadyAttached) debugSession.attach('1.3')
-    try {
+    return withDebuggerSession(contents, async debugSession => {
       await debugSession.sendCommand('HeapProfiler.collectGarbage')
       return await debugSession.sendCommand('Runtime.getHeapUsage')
-    } finally {
-      if (!alreadyAttached && debugSession.isAttached()) debugSession.detach()
-    }
+    })
   })
   router.register('e2e.getRuntimeDiagnostics', () => e2eHost.runtimeDiagnostics())
   router.register('e2e.getClipboardText', () => clipboard.readText())
@@ -717,13 +957,27 @@ export function createElectronCapabilityRouter(
     }
   })
   router.register('e2e.setMainWindowSize', params => {
-    const target = requiredWindow(window)
-    const [width, height] = target.getContentSize()
-    target.setContentSize(
+    return setE2EWindowSize(
+      requiredWindow(window),
       requiredIntegerParam(params, 'width'),
-      requiredIntegerParam(params, 'height')
+      requiredIntegerParam(params, 'height'),
+      params.maximized === undefined ? false : requiredBooleanParam(params, 'maximized')
     )
-    return { width, height }
+  })
+  // Windows restores precision-touchpad input only while the native window
+  // keeps Chromium's default visibility lifecycle; see window-background-policy.
+  router.register('e2e.getWindowBackgroundPolicy', params => {
+    const target = requiredWindow(window)
+    const browserLabel = optionalStringParam(params, 'browserLabel')
+    return {
+      platform: process.platform,
+      backgroundThrottling: browserLabel
+        ? browser.backgroundThrottling(browserLabel)
+        : target.webContents.getBackgroundThrottling(),
+      backgroundTimerThrottlingDisabled: app.commandLine.hasSwitch(
+        BACKGROUND_TIMER_THROTTLING_SWITCH
+      ),
+    }
   })
   router.register('e2e.verifyEmbeddedBrowserDetachedInspector', params =>
     browser.verifyDetachedInspector(optionalStringParam(params, 'label') ?? 'workspace-browser')
@@ -746,6 +1000,35 @@ export function createElectronCapabilityRouter(
   router.register('window.cancelCloseToTray', () => e2eHost.cancelCloseToTray())
   router.register('tray.setState', params => e2eHost.traySetState(trayMenuStateParam(params)))
   router.register('e2e.getStartupSplashSnapshot', () => e2eHost.startupSplashSnapshot())
+  router.register('e2e.inspectStartupSplash', () => {
+    assertE2EEnabled('Startup splash inspection')
+    return e2eHost.startupSplashInspect()
+  })
+  router.register('e2e.clickStartupSplash', params => {
+    assertE2EEnabled('Startup splash actions')
+    const testId = stringParam(params, 'testId')
+    if (
+      ![
+        'startup-timeout-copy-button',
+        'startup-timeout-open-logs-button',
+        'startup-copy-diagnostics-button',
+        'startup-open-logs-button',
+      ].includes(testId)
+    ) {
+      throw new HostCapabilityError('invalid_params', 'Unsupported startup splash action')
+    }
+    return e2eHost.startupSplashClick(testId)
+  })
+  router.register('e2e.setStartupSplashSize', params =>
+    e2eHost.startupSplashSize(
+      requiredIntegerParam(params, 'width'),
+      requiredIntegerParam(params, 'height')
+    )
+  )
+  router.register('e2e.setStartupLogPath', params => {
+    assertE2EEnabled('Startup log directory failure fixture')
+    return e2eHost.startupLogPath(nullableStringParam(params, 'path') ?? null)
+  })
   router.register('e2e.getTraySnapshot', () => e2eHost.traySnapshot())
   router.register('e2e.hideMainWindow', () => e2eHost.hideMainWindow())
   router.register('e2e.activateTray', params => e2eHost.trayActivate(trayActivationParam(params)))
@@ -790,6 +1073,96 @@ export function createElectronCapabilityRouter(
   router.register('dialog.message', params =>
     dialog.showMessageBox(requiredWindow(window), messageBoxOptions(params))
   )
+  const mcpAppDocuments = new McpAppDocuments()
+  let mcpDiscoveryFault: McpDiscoveryNetworkFault | undefined
+  protocol.handle(MCP_APP_SCHEME, request => mcpAppDocuments.respond(request))
+  app.once('will-quit', () => {
+    protocol.unhandle(MCP_APP_SCHEME)
+    mcpAppDocuments.dispose()
+    mcpDiscoveryFault?.configure(false)
+  })
+  router.register('mcpApps.releaseDocument', params => {
+    mcpAppDocuments.release(stringParam(params, 'id'))
+    return {}
+  })
+  const mcpAppSessions = new McpAppSessions(
+    payload => {
+      if (!desktopServices.requestMcpApp) throw new Error('Desktop runtime is unavailable')
+      return desktopServices.requestMcpApp(payload)
+    },
+    payload => (payload.target ? null : (desktopServices.executorPid?.() ?? null))
+  )
+  desktopServices.registerMcpAppCleanup?.(() => mcpAppSessions.dispose())
+  router.register('mcpApps.createDocument', async params => {
+    const document = await mcpAppDocuments.create(
+      stringParam(params, 'html'),
+      objectParam(params, 'metadata')
+    )
+    mcpAppSessions.attach(stringParam(params, 'sessionId'), () =>
+      mcpAppDocuments.release(document.id)
+    )
+    return document
+  })
+  router.register('mcpApps.retainSession', params => {
+    const owner = e2eHost.captureTarget(stringParam(params, 'windowLabel'))
+    if (!owner || owner.isDestroyed()) throw new Error('MCP App owner is unavailable')
+    return mcpAppSessions.retain(
+      stringParam(params, 'sessionId'),
+      {
+        target: params.target,
+        address: objectParam(params, 'address'),
+        callId: stringParam(params, 'callId'),
+        ...(typeof params.turnId === 'string' ? { turnId: params.turnId } : {}),
+      },
+      owner
+    )
+  })
+  router.register('mcpApps.releaseSession', params =>
+    mcpAppSessions.release(stringParam(params, 'sessionId'))
+  )
+  router.register('mcpApps.saveFile', async params => {
+    if (typeof params.data !== 'string') throw new Error('Missing MCP App download data')
+    const data = params.data
+    if (data.length > 28 * 1024 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+      throw new Error('Invalid or oversized MCP App download')
+    }
+    const result =
+      e2eSaveDialogOverride() ??
+      (await dialog.showSaveDialog(requiredWindow(window), {
+        defaultPath: basename(stringParam(params, 'name')),
+      }))
+    if (result.canceled || !result.filePath) return { isError: true }
+    await writeFile(result.filePath, Buffer.from(data, 'base64'))
+    return {}
+  })
+  router.register('e2e.mcpAppDiscoveryFault', params => {
+    assertE2EEnabled('MCP App discovery network fault')
+    if (typeof params.enabled !== 'boolean') throw new Error('Expected enabled boolean')
+    const contents = e2eHost.captureTarget('main')
+    if (!contents) throw new Error('MCP App host is unavailable')
+    mcpDiscoveryFault ??= new McpDiscoveryNetworkFault(contents.session)
+    return mcpDiscoveryFault.configure(params.enabled)
+  })
+  router.register('e2e.inlineVisualizationFrame', params =>
+    controlInlineVisualizationFrame(
+      e2eHost.captureTarget(optionalStringParam(params, 'windowLabel') ?? 'main'),
+      params
+    )
+  )
+  router.register('e2e.mcpAppFrame', async params => {
+    assertE2EEnabled('MCP App frame controls')
+    const url = stringParam(params, 'url')
+    if (params.action === 'disconnect-session') {
+      e2eHost.disconnectMcpAppSession?.(stringParam(params, 'sessionId'))
+      return {}
+    }
+    if (params.action === 'sessions') return mcpAppSessions.ids()
+    if (params.action === 'document-status') {
+      return mcpAppDocuments.respond(new Request(url)).status
+    }
+    if (!mcpAppDocuments.owns(url)) throw new Error('Unknown MCP App document')
+    return controlInlineVisualizationFrame(e2eHost.captureTarget('main'), params)
+  })
   router.register('filesystem.stat', async params => {
     const path = stringParam(params, 'path')
     const metadata = await stat(path)
@@ -810,6 +1183,17 @@ export function createElectronCapabilityRouter(
       requiredIntegerParam(params, 'length')
     )
   )
+  router.register('notification.openSettings', async () => {
+    const url =
+      process.platform === 'darwin'
+        ? 'x-apple.systempreferences:com.apple.preference.notifications'
+        : process.platform === 'win32'
+          ? 'ms-settings:notifications'
+          : null
+    if (!url) return { supported: false }
+    await shell.openExternal(url)
+    return { supported: true }
+  })
   router.register('notification.show', params => {
     if (!Notification.isSupported()) {
       throw new HostCapabilityError(
@@ -825,24 +1209,67 @@ export function createElectronCapabilityRouter(
         body,
         url: optionalStringParam(params, 'url')?.trim() || undefined,
         taskAddressId: optionalStringParam(params, 'taskAddressId')?.trim() || undefined,
+        ...(params.reply && typeof params.reply === 'object' && !Array.isArray(params.reply)
+          ? {
+              reply: {
+                interactionId: stringParam(
+                  params.reply as Record<string, unknown>,
+                  'interactionId'
+                ),
+                accountKey: stringParam(params.reply as Record<string, unknown>, 'accountKey'),
+                placeholder: stringParam(params.reply as Record<string, unknown>, 'placeholder'),
+              },
+            }
+          : {}),
       },
       desktopServices
     )
   })
+  registerNotificationReplyE2E(router, () =>
+    desktopServices.events.publish('notification-reply', {})
+  )
+  router.register('notification.pendingReplies', params =>
+    pendingNotificationReplies(stringParam(params, 'accountKey'))
+  )
+  router.register('notification.acknowledgeReply', params =>
+    acknowledgeNotificationReply(stringParam(params, 'id'), stringParam(params, 'accountKey'))
+  )
   router.register('preferences.get', () => preferences.read())
-  router.register('preferences.update', async params => {
-    const patch = params.patch
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-      invalidParam('patch')
-    }
-    const preferencePatch = patch as Record<string, unknown>
+  const updatePreferences = async (
+    preferencePatch: Record<string, unknown>,
+    expectedTelemetryConsentRevision?: number
+  ) => {
     const updated = desktopServices.updatePreferences
-      ? await desktopServices.updatePreferences(preferencePatch)
-      : await preferences.update(preferencePatch)
+      ? await desktopServices.updatePreferences(preferencePatch, expectedTelemetryConsentRevision)
+      : await preferences.update(preferencePatch, expectedTelemetryConsentRevision)
     if (typeof updated.preventSleepWhileTasksRunning === 'boolean') {
       e2eHost.setSystemSleepEnabled(updated.preventSleepWhileTasksRunning)
     }
     desktopServices.events.publish('preferences.changed', updated)
+    return updated
+  }
+  router.register('preferences.update', params => {
+    const patch = params.patch
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      invalidParam('patch')
+    }
+    const expected = params.expectedTelemetryConsentRevision
+    if (
+      expected !== undefined &&
+      (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected < 0)
+    ) {
+      invalidParam('expectedTelemetryConsentRevision')
+    }
+    return updatePreferences(patch as Record<string, unknown>, expected as number | undefined)
+  })
+  router.register('runtime.changeWorkbenchMode', async (params, context) => {
+    const mode = stringParam(params, 'mode')
+    if (mode !== 'focus' && mode !== 'developer') invalidParam('mode')
+    const previousMode = (await preferences.read()).workbenchMode
+    const updated = await updatePreferences({ workbenchMode: mode })
+    if (previousMode !== mode) {
+      context.deferUntilResponseSent(e2eHost.scheduleCoreDshRestart)
+    }
     return updated
   })
   router.register('weworkSync.request', params => {
@@ -878,6 +1305,11 @@ export function createElectronCapabilityRouter(
     })
   })
   registerRendererStorageCapabilities(router, rendererStorage)
+  router.register('pluginCatalog.readOpenAi', () => desktopServices.openAiCatalog.read())
+  router.register('pluginCatalog.writeOpenAi', params =>
+    desktopServices.openAiCatalog.write(stringParam(params, 'snapshot'))
+  )
+  router.register('pluginCatalog.clearOpenAi', () => desktopServices.openAiCatalog.clear())
   router.register('rendererHealth.getState', () => rendererHealth())
   registerCoreDshPluginCapabilities(router, desktopServices)
   registerPluginDevelopmentCapabilities(router, desktopServices)
@@ -902,6 +1334,36 @@ export function createElectronCapabilityRouter(
   router.register('shell.openPath', async params => {
     const error = await shell.openPath(stringParam(params, 'path'))
     if (error) throw new HostCapabilityError('open_path_failed', error)
+  })
+  // Administrator-published connectors authorize inside the app, so the user
+  // keeps their place in the workbench and the flow stays observable.
+  router.register('auth.openConnectorAuthorization', async params => {
+    const url = stringParam(params, 'url')
+    if (!isConnectorAuthorizationUrl(url)) {
+      throw new HostCapabilityError(
+        'invalid_authorization_url',
+        'Connector authorization must use https or a loopback http origin'
+      )
+    }
+    await openConnectorAuthorizationWindow({
+      url,
+      requestId: stringParam(params, 'requestId'),
+      parent: requiredWindow(window),
+      // The consent window can stay open far longer than one host request may
+      // live, so the close travels as a durable event instead of a long call.
+      onClosed: requestId =>
+        desktopServices.events.publish('connectorAuthorization.closed', { requestId }),
+    })
+  })
+  // The poll loop owns the terminal state, so it also owns closing the window;
+  // an early close is how a user cancels. Both are scoped to one attempt.
+  // The state read keeps cancellation working even if the close event is
+  // missed, so no caller depends on one durable delivery.
+  router.register('auth.getConnectorAuthorizationState', params => ({
+    open: isConnectorAuthorizationWindowOpen(stringParam(params, 'requestId')),
+  }))
+  router.register('auth.closeConnectorAuthorization', params => {
+    closeConnectorAuthorizationWindow(stringParam(params, 'requestId'))
   })
   router.register('shell.showItemInFolder', params =>
     shell.showItemInFolder(stringParam(params, 'path'))
@@ -984,19 +1446,26 @@ export function createElectronCapabilityRouter(
       releaseId: requiredIntegerParam(params, 'releaseId'),
     })
   )
-  router.register('smartApps.install', params =>
-    requiredSmartApps(smartApps).install({
-      archivePath: stringParam(params, 'archivePath'),
-      expectedSha256: stringParam(params, 'expectedSha256'),
-      modelKey: nullableStringParam(params, 'modelKey'),
-      smartAppId: nullableIntegerParam(params, 'smartAppId'),
-      releaseId: nullableIntegerParam(params, 'releaseId'),
-    })
-  )
+  router.register('smartApps.install', async params => {
+    const observe = observeSmartAppInstall(process.env)
+    observe?.('handler_received')
+    try {
+      return await requiredSmartApps(smartApps).install({
+        archivePath: stringParam(params, 'archivePath'),
+        expectedSha256: stringParam(params, 'expectedSha256'),
+        modelKey: nullableStringParam(params, 'modelKey'),
+        smartAppId: nullableIntegerParam(params, 'smartAppId'),
+        releaseId: nullableIntegerParam(params, 'releaseId'),
+      })
+    } finally {
+      observe?.('handler_finished')
+    }
+  })
   router.register('smartApps.start', params =>
     requiredSmartApps(smartApps).start({
       installationId: stringParam(params, 'installationId'),
       modelBaseUrl: nullableStringParam(params, 'modelBaseUrl'),
+      additionalModels: additionalModelRoutesParam(params, 'additionalModels'),
       contextBaseUrl: nullableStringParam(params, 'contextBaseUrl'),
       contextToken: nullableStringParam(params, 'contextToken'),
       decisionBaseUrl: nullableStringParam(params, 'decisionBaseUrl'),
@@ -1037,9 +1506,17 @@ export function createElectronCapabilityRouter(
     requiredSmartApps(smartApps).verify(stringParam(params, 'installationId'))
   )
   router.register('systemDrag.complete', params =>
-    e2eHost.completeSystemDragDrop(systemDragPayload(params))
+    e2eHost.completeSystemDragDrop(
+      systemDragPayload(params),
+      integerParam(params, 'presentationId')
+    )
   )
-  router.register('systemDrag.dismissPanel', () => e2eHost.dismissSystemDragPanel())
+  router.register('systemDrag.dismissPanel', params =>
+    e2eHost.dismissSystemDragPanel(
+      integerParam(params, 'presentationId') ?? null,
+      integerParam(params, 'inputAt')
+    )
+  )
   router.register('systemDrag.getContext', () => e2eHost.getSystemDragContext())
   router.register('systemDrag.panelVisible', () => e2eHost.systemDragPanelVisible())
   router.register('systemDrag.setContext', params =>
@@ -1048,7 +1525,9 @@ export function createElectronCapabilityRouter(
     })
   )
   router.register('systemDrag.showPanel', () => e2eHost.showSystemDragPanel())
-  router.register('systemDrag.takePending', () => e2eHost.takePendingSystemDrops())
+  router.register('systemDrag.takePending', params =>
+    e2eHost.takePendingSystemDrops(stringParam(params, 'windowLabel'))
+  )
   router.register('systemSleep.setTaskActivity', async params => {
     const preferencesSnapshot = await preferences.read()
     e2eHost.setSystemSleepEnabled(preferencesSnapshot.preventSleepWhileTasksRunning !== false)
@@ -1065,6 +1544,15 @@ export function createElectronCapabilityRouter(
   )
   router.register('smartApps.takeProxyToken', params =>
     requiredSmartApps(smartApps).takeProxyToken(stringParam(params, 'installationId'))
+  )
+  router.register('smartApps.storeAdditionalProxyTokens', params =>
+    requiredSmartApps(smartApps).storeAdditionalProxyTokens(
+      stringParam(params, 'installationId'),
+      stringArrayParam(params, 'tokens') ?? []
+    )
+  )
+  router.register('smartApps.takeAdditionalProxyTokens', params =>
+    requiredSmartApps(smartApps).takeAdditionalProxyTokens(stringParam(params, 'installationId'))
   )
   router.register('smartApps.storeContextToken', params =>
     requiredSmartApps(smartApps).storeContextToken(
@@ -1105,7 +1593,7 @@ export function registerRendererStorageCapabilities(
 
 export function registerAppUpdateCapabilities(
   router: HostCapabilityRouter,
-  appUpdates: AppUpdateService | undefined
+  appUpdates: AppUpdateController | undefined
 ): void {
   router.register('appUpdate.check', params =>
     requiredAppUpdates(appUpdates).check(updateChannelParam(params))
@@ -1113,17 +1601,28 @@ export function registerAppUpdateCapabilities(
   // A download outlives any single host request, and every host request is
   // bounded by a fixed timeout. Start the download and let callers follow
   // appUpdate.downloadProgress until it reports a terminal phase.
-  router.register('appUpdate.download', () => {
+  router.register('appUpdate.download', params => {
     void requiredAppUpdates(appUpdates)
-      .download()
+      .download(updateChannelParam(params), optionalStringParam(params, 'retryToken'))
       .catch(() => undefined)
     return null
   })
   router.register('appUpdate.downloadProgress', () =>
     requiredAppUpdates(appUpdates).downloadProgress()
   )
-  router.register('appUpdate.install', (_params, context) => {
-    context.deferUntilResponseSent(requiredAppUpdates(appUpdates).createInstallAction())
+  router.register('appUpdate.install', (params, context) => {
+    context.deferUntilResponseSent(
+      requiredAppUpdates(appUpdates).createInstallAction(stringParam(params, 'version'))
+    )
+  })
+  router.register(
+    'appUpdate.previousRelease',
+    () => requiredAppUpdates(appUpdates).previousRelease?.() ?? null
+  )
+  router.register('appUpdate.rollback', (params, context) => {
+    const rollback = requiredAppUpdates(appUpdates).createRollbackAction
+    if (!rollback) throw new Error('Release rollback is unavailable')
+    context.deferUntilResponseSent(rollback.call(appUpdates, params.restoreConfirmed === true))
   })
 }
 
@@ -1133,10 +1632,67 @@ export function registerDesktopServiceCapabilities(
   developer: {
     openLogDirectory: () => void | Promise<void>
     openDevTools: () => void | Promise<void>
+    openProcessExplorer: () => void | Promise<void>
+    setProcessExplorerAlwaysOnTop: (alwaysOnTop: boolean) => { alwaysOnTop: boolean }
   }
 ): void {
+  router.register('applicationMenu.popup', params => {
+    const menu = services.applicationMenu?.()
+    if (!menu) throw new HostCapabilityError('menu_unavailable', 'Application menu is unavailable')
+    menu.popup(optionalStringParam(params, 'windowLabel') ?? 'main')
+  })
+  router.register('applicationMenu.setCapabilities', params => {
+    const label = stringParam(params, 'windowLabel')
+    services.updateApplicationMenuCapabilities?.(label, capabilityStateParam(params))
+  })
+  router.register('applicationMenu.setLanguage', params => {
+    services.updateApplicationMenuLanguage?.(stringParam(params, 'language'))
+  })
+  const testMenu = () => {
+    assertE2EEnabled('Application menu test controls')
+    const menu = services.applicationMenu?.()
+    if (!menu) throw new HostCapabilityError('menu_unavailable', 'Application menu is unavailable')
+    return menu
+  }
+  router.register('e2e.getApplicationMenuSnapshot', () => testMenu().snapshot())
+  router.register('e2e.activateApplicationMenu', params =>
+    testMenu().activateForTesting(
+      stringParam(params, 'id'),
+      optionalStringParam(params, 'windowLabel') ?? 'main'
+    )
+  )
   router.register('developer.openLogDirectory', () => developer.openLogDirectory())
   router.register('developer.openDevTools', () => developer.openDevTools())
+  router.register('developer.openProcessExplorer', () => developer.openProcessExplorer())
+  router.register('processExplorer.setAlwaysOnTop', params =>
+    developer.setProcessExplorerAlwaysOnTop(booleanParam(params, 'alwaysOnTop') ?? false)
+  )
+  router.register('diagnostics.processSnapshot', async (options: ProcessSnapshotOptions = {}) => {
+    const snapshotOptions = { waitForSystemProcesses: options?.waitForSystemProcesses !== false }
+    if (process.env.VITE_WEWORK_E2E !== 'true')
+      return services.processExplorer.snapshot(snapshotOptions)
+    const startedAt = Date.now()
+    console.info('[process-explorer-host]', { stage: 'requested', startedAt })
+    try {
+      const snapshot = await services.processExplorer.snapshot(snapshotOptions)
+      console.info('[process-explorer-host]', {
+        stage: 'completed',
+        startedAt,
+        elapsedMs: Date.now() - startedAt,
+        processCount: snapshot.processes.length,
+        degraded: snapshot.degraded.map(item => item.code),
+      })
+      return snapshot
+    } catch (error) {
+      console.info('[process-explorer-host]', {
+        stage: 'failed',
+        startedAt,
+        elapsedMs: Date.now() - startedAt,
+        errorName: error instanceof Error ? error.name : typeof error,
+      })
+      throw error
+    }
+  })
   router.register('maintenance.cleanupTemporaryImages', () =>
     services.cleanupStaleTemporaryImages()
   )
@@ -1225,45 +1781,41 @@ function unavailableOwnerCapture(): HostCapabilityError {
   )
 }
 
-interface CpuTimeSample {
-  idle: number
-  total: number
+export function e2eSystemPressureOverride(environment: NodeJS.ProcessEnv = process.env) {
+  if (
+    environment.VITE_WEWORK_E2E !== 'true' ||
+    !environment.WEWORK_E2E_CONTROL_URL?.trim() ||
+    environment.WEWORK_E2E_SYSTEM_PRESSURE !== 'idle'
+  ) {
+    return null
+  }
+  return { cpuLoadRatio: 0.1, freeMemoryRatio: 0.5, userIdleSeconds: 60 }
 }
 
-function cpuTimeSample(): CpuTimeSample {
-  return cpus().reduce<CpuTimeSample>(
-    (sample, cpu) => ({
-      idle: sample.idle + cpu.times.idle,
-      total:
-        sample.total +
-        cpu.times.user +
-        cpu.times.nice +
-        cpu.times.sys +
-        cpu.times.idle +
-        cpu.times.irq,
-    }),
-    { idle: 0, total: 0 }
-  )
-}
-
-export function cpuLoadRatioBetween(before: CpuTimeSample, after: CpuTimeSample): number {
-  const totalDelta = after.total - before.total
-  if (totalDelta <= 0) return 0
-  const idleDelta = Math.max(0, after.idle - before.idle)
-  return Math.min(1, Math.max(0, 1 - idleDelta / totalDelta))
+export function enforceIdleSystemLoadLimits(environment: NodeJS.ProcessEnv = process.env): boolean {
+  return environment.WEWORK_IDLE_TASKS_CONSIDER_SYSTEM_LOAD?.trim().toLowerCase() !== 'false'
 }
 
 export async function systemPressureSnapshot(): Promise<{
   cpuLoadRatio: number
   freeMemoryRatio: number
   userIdleSeconds: number
+  enforceSystemLoadLimits: boolean
 }> {
+  const override = e2eSystemPressureOverride()
+  const enforceSystemLoadLimits = enforceIdleSystemLoadLimits()
+  if (override) return { ...override, enforceSystemLoadLimits }
   const cpuBefore = cpuTimeSample()
   await new Promise(resolve => setTimeout(resolve, 100))
   const cpuAfter = cpuTimeSample()
   return {
+    enforceSystemLoadLimits,
     cpuLoadRatio: cpuLoadRatioBetween(cpuBefore, cpuAfter),
-    freeMemoryRatio: availableMemoryRatio(process.getSystemMemoryInfo(), process.platform),
+    freeMemoryRatio: availableMemoryRatio(
+      process.getSystemMemoryInfo(),
+      process.platform,
+      process.availableMemory()
+    ),
     userIdleSeconds: powerMonitor.getSystemIdleTime(),
   }
 }
@@ -1330,11 +1882,6 @@ export function registerPluginDevelopmentCapabilities(
   router.register('pluginDevelopment.deleteData', () =>
     requiredPluginDevelopmentService(services).deleteData()
   )
-}
-
-async function mkdirDirectory(path: string): Promise<void> {
-  const { mkdir } = await import('node:fs/promises')
-  await mkdir(path, { recursive: true })
 }
 
 function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRequest {
@@ -1407,6 +1954,7 @@ export function registerBrowserHistoryCapabilities(
       endTimeMs: nullableIntegerParam(params, 'endTimeMs') ?? null,
       offset: integerParam(params, 'offset') ?? 0,
       maxResults: integerParam(params, 'maxResults') ?? 100,
+      ...(params.distinctUrls === true && { distinctUrls: true }),
     })
   )
   router.register('browser.historyRemove', params =>
@@ -1573,6 +2121,24 @@ function stringArrayParam(params: Record<string, unknown>, key: string): string[
   return [...value] as string[]
 }
 
+function additionalModelRoutesParam(
+  params: Record<string, unknown>,
+  key: string
+): Array<{ modelKey: string; displayName: string; baseUrl: string }> | undefined {
+  const value = params[key]
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) invalidParam(key)
+  return value.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) invalidParam(key)
+    const route = item as Record<string, unknown>
+    return {
+      modelKey: stringParam(route, 'modelKey'),
+      displayName: stringParam(route, 'displayName'),
+      baseUrl: stringParam(route, 'baseUrl'),
+    }
+  })
+}
+
 function nullableStringArrayParam(
   params: Record<string, unknown>,
   key: string
@@ -1586,6 +2152,26 @@ function booleanParam(params: Record<string, unknown>, key: string): boolean | u
   if (value === undefined) return undefined
   if (typeof value !== 'boolean') invalidParam(key)
   return value
+}
+
+/**
+ * Parses the capability map reported by the renderer. Unknown keys are
+ * accepted so a newer renderer can add capabilities without a host update,
+ * but every declared value must be a boolean.
+ */
+function capabilityStateParam(
+  params: Record<string, unknown>,
+  key = 'capabilities'
+): ApplicationMenuCapabilityState {
+  const value = params[key]
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalidParam(key)
+  const record = value as Record<string, unknown>
+  const state: ApplicationMenuCapabilityState = {}
+  for (const [name, entry] of Object.entries(record)) {
+    if (typeof entry !== 'boolean') invalidParam(key)
+    state[name as keyof ApplicationMenuCapabilityState] = entry
+  }
+  return state
 }
 
 function stringRecordParam(params: Record<string, unknown>, key: string): Record<string, string> {
@@ -1813,7 +2399,7 @@ function compact<Value extends object>(value: Value): Value {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Value
 }
 
-function requiredAppUpdates(value: AppUpdateService | undefined): AppUpdateService {
+function requiredAppUpdates(value: AppUpdateController | undefined): AppUpdateController {
   if (!value) throw new HostCapabilityError('capability_unavailable', 'App updates are unavailable')
   return value
 }

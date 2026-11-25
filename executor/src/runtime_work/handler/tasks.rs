@@ -4,9 +4,17 @@
 
 #[cfg(test)]
 use super::context_compaction::context_compaction_outcome;
-use super::context_compaction::context_compaction_request;
 use super::context_compaction::wait_for_context_compaction;
+use super::turns::TurnAdmission;
 use super::*;
+
+#[path = "startup_recovery.rs"]
+mod startup_recovery;
+
+enum OwnerMessage {
+    Direct,
+    Interrupt,
+}
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn create_collaboration_dispatch(
@@ -53,6 +61,9 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let manager_task_id = format!("{dispatch_task_id}-manager-initial");
+        let coordinator_identity = execution_request(&manager_request)
+            .as_ref()
+            .and_then(super::project_coordination_execution::capture_identity);
         let member_profiles = payload
             .get("memberRuntimeProfiles")
             .and_then(Value::as_array)
@@ -84,6 +95,9 @@ impl RuntimeWorkRpcHandler {
                 .or_insert_with(|| json!({}));
             if !runtime_handle.is_object() {
                 *runtime_handle = json!({});
+            }
+            if let Some(identity) = coordinator_identity {
+                runtime_handle[super::project_coordination_execution::IDENTITY_KEY] = identity;
             }
             runtime_handle
                 .as_object_mut()
@@ -131,7 +145,7 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = link.local_task_id.clone();
         let mut request = execution_request(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
-        request.ephemeral = true;
+        request.use_ephemeral_codex_thread();
         let result = self
             .codex_app_server
             .run_turn_with_cancel(request.clone(), CodexAppServerTurnOptions::default())
@@ -213,6 +227,20 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(json!({"success": true, "skipped": true}));
         }
+        if let Err(error) = self.sync_generated_issue_title(&latest_link, &title).await {
+            log_executor_event(
+                "generated Issue title update failed",
+                &[
+                    ("local_task_id", local_task_id.clone()),
+                    ("error", error.message),
+                ],
+            );
+        }
+        let latest_link =
+            self.commit_runtime_task_title(latest_link, title.clone(), Some(&source_title))?;
+        if latest_link.title != title {
+            return Ok(json!({"success": true, "skipped": true}));
+        }
         if let Some(thread_id) = latest_link.thread_id.as_deref() {
             if let Err(error) = self
                 .call_codex_thread_method(
@@ -229,25 +257,52 @@ impl RuntimeWorkRpcHandler {
                         ("error", error.clone()),
                     ],
                 );
-                return Ok(json!({"success": false, "error": error}));
+                return Ok(
+                    json!({"success": false, "error": error, "titleApplied":true, "title":title}),
+                );
             }
         }
-        latest_link.title = title.clone();
-        latest_link.updated_at = now_ms();
-        self.upsert_local_task(latest_link);
-        emit_response_event(
-            &self.event_tx,
-            &self.device_id,
-            "runtime.task.title.updated",
-            &local_task_id,
-            &request,
-            json!({"title": title}),
-        );
         log_executor_event(
             "friendly task title generation completed",
             &[("local_task_id", local_task_id)],
         );
         Ok(json!({"success": true, "title": title}))
+    }
+
+    pub(super) fn commit_runtime_task_title(
+        &self,
+        link: RuntimeTaskLink,
+        title: String,
+        expected_title: Option<&str>,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        let mut applied = false;
+        let link = self
+            .store
+            .update_task(&link.local_task_id, |current| {
+                if expected_title.is_some_and(|expected| current.title != expected) {
+                    return;
+                }
+                current.title = title.clone();
+                current.updated_at = now_ms();
+                applied = true;
+            })
+            .ok_or_else(|| {
+                AppIpcError::new("task_not_found", "Task was removed before its title update")
+            })?;
+        if !applied {
+            return Ok(link);
+        }
+        self.project_runtime_link_status(&link);
+        let request = runtime_event_request_from_link(&link);
+        emit_response_event(
+            &self.event_tx,
+            &self.device_id,
+            "runtime.task.title.updated",
+            &link.local_task_id,
+            &request,
+            json!({"title": title}),
+        );
+        Ok(link)
     }
 
     pub(super) async fn fork_task_at_turn(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -390,6 +445,46 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn create_task(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.create_task_with_activity(payload, false).await
+    }
+
+    pub(super) async fn create_task_with_activity(
+        &self,
+        payload: Value,
+        activity: bool,
+    ) -> Result<Value, AppIpcError> {
+        self.create_task_with_initial_permissions(payload, activity, None, None)
+            .await
+    }
+
+    pub(super) async fn create_task_with_initial_permissions(
+        &self,
+        mut payload: Value,
+        activity: bool,
+        initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
+        owner_request: Option<&RuntimeTaskLink>,
+    ) -> Result<Value, AppIpcError> {
+        self.bind_stand_in_owner_command(&mut payload, activity);
+        normalize_user_message_presentation(&mut payload)?;
+        let command_gate = payload
+            .get("commandId")
+            .and_then(|_| runtime_task_id(&payload))
+            .map(|id| self.task_send_gate(&id));
+        let _command_guard = match command_gate.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
+        self.create_task_after_local_checks(payload, activity, initial_permissions, owner_request)
+            .await
+    }
+
+    async fn create_task_after_local_checks(
+        &self,
+        mut payload: Value,
+        activity: bool,
+        initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
+        owner_request: Option<&RuntimeTaskLink>,
+    ) -> Result<Value, AppIpcError> {
         let schema_version = payload
             .get("schemaVersion")
             .or_else(|| payload.get("schema_version"))
@@ -408,6 +503,9 @@ impl RuntimeWorkRpcHandler {
                 "unsupported_schema_version",
                 format!("runtime task create schemaVersion {schema_version} is unsupported"),
             ));
+        }
+        if let Some(receipt) = self.existing_payload_command(&payload, false).await? {
+            return Ok(receipt);
         }
         if schema_version == 2 {
             crate::runtime_work::task_create_contract::validate_runtime_task_create_v2(&payload)
@@ -431,8 +529,16 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = id_field(&payload, "taskId")
             .or_else(|| id_field(&payload, "task_id"))
             .unwrap_or_else(|| format!("{runtime}-local-{}", now_ms()));
-        let mut payload_workspace_path = workspace_path(&payload);
+        let failed_start = self
+            .local_task_link(&local_task_id)
+            .filter(|link| link.status == "failed" && runtime_session_id_from_link(link).is_none());
+        let mut payload_workspace_path = workspace_path(&payload).or_else(|| {
+            failed_start
+                .as_ref()
+                .map(|link| link.workspace_path.clone())
+        });
         let title = string_field(&payload, "title")
+            .or_else(|| failed_start.as_ref().map(|link| link.title.clone()))
             .or_else(|| string_field(&payload, "message"))
             .unwrap_or_else(|| local_task_id.clone());
         let mut request = execution_request(&payload)
@@ -447,7 +553,8 @@ impl RuntimeWorkRpcHandler {
             ensure_claude_execution_identity(&local_task_id, &mut request);
         }
         set_runtime_task_title(&mut request, &title);
-        self.retain_runtime_model_config(&local_task_id, &request.model_config);
+        self.stamp_stand_in_owner_request(&local_task_id, &mut request, activity)?;
+        self.resolve_local_model_reference(&mut request, &local_task_id)?;
         log_executor_event(
             "runtime task create identity",
             &[
@@ -681,6 +788,9 @@ impl RuntimeWorkRpcHandler {
         }
         self.apply_project_workspace_roots(&mut request);
 
+        let initial_user_message =
+            prepare_initial_user_message(&local_task_id, &mut request, &mut payload);
+
         let mut link = RuntimeTaskLink::new_pending_with_runtime(
             local_task_id.clone(),
             workspace_path.clone(),
@@ -688,6 +798,11 @@ impl RuntimeWorkRpcHandler {
             runtime.clone(),
         );
         link.ephemeral = request.ephemeral || bool_field(&payload, "ephemeral").unwrap_or(false);
+        if is_codex_runtime(&runtime) && link.ephemeral {
+            // Visibility belongs to the task; native history must survive process reloads.
+            request.ephemeral = true;
+            request.persist_runtime_thread();
+        }
         link.runtime_project_key = request.runtime_project_key.clone();
         link.runtime_workspace_roots = request.runtime_workspace_roots.clone();
         link.project_instructions = request.system_prompt.clone();
@@ -695,6 +810,16 @@ impl RuntimeWorkRpcHandler {
         set_runtime_handle_model_selection(&mut link.runtime_handle, &payload);
         store_runtime_execution_request(&mut link.runtime_handle, &request);
         apply_runtime_profile_handle(&mut link.runtime_handle, &payload);
+        if is_codex_runtime(&runtime) {
+            let permissions = failed_start
+                .as_ref()
+                .and_then(super::stand_in_task_permissions::task_permissions)
+                .or(initial_permissions);
+            if let Some(permissions) = permissions {
+                link.runtime_handle[super::stand_in_task_permissions::TASK_PERMISSIONS] =
+                    json!(permissions);
+            }
+        }
         if let Some(executable_path) = request
             .extra
             .get("runtime_executable_path")
@@ -734,16 +859,20 @@ impl RuntimeWorkRpcHandler {
         }
         if let (Some(runtime_handle), Some(origin)) = (
             link.runtime_handle.as_object_mut(),
-            payload.get("origin").filter(|value| value.is_object()),
+            request
+                .extra
+                .get("origin")
+                .filter(|value| value.is_object()),
         ) {
             runtime_handle.insert("origin".to_owned(), origin.clone());
         }
-        if let Some(message) = cached_user_message(&local_task_id, &request, &payload) {
+        if let Some(message) = initial_user_message {
             set_runtime_handle_messages(&mut link.runtime_handle, vec![message]);
         }
         if let Some(presentation) = user_message_presentation(&payload) {
             append_runtime_handle_user_message_presentation(&mut link.runtime_handle, presentation);
         }
+        self.preserve_failed_start_context(&mut link);
         if is_codex_runtime(&runtime) {
             if let Some(supervisor) = payload
                 .get("initialSupervisor")
@@ -755,7 +884,25 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let mut runtime_handle = runtime_handle_json(&link);
-        self.upsert_local_task(link);
+        {
+            // Owner admissions publish under the queue lock and cancellation
+            // uses the lifecycle lock, including the preparation fast path.
+            let _queue = if owner_request.is_some() {
+                Some(self.turn_queue_operation.lock().await)
+            } else {
+                None
+            };
+            let _lifecycle = owner_request.map(|_| {
+                self.stand_in_lifecycle_gate
+                    .lock()
+                    .expect("stand-in lifecycle gate poisoned")
+            });
+            if owner_request.is_some_and(|actor| !self.has_current_stand_in_owner_request(actor)) {
+                return Err(super::stand_in_role_delegation::denied());
+            }
+            self.retain_runtime_model_config(&local_task_id, &request.model_config);
+            self.upsert_local_task(link);
+        }
         self.schedule_worktree_prune();
         if is_claude_runtime(&runtime) {
             self.prepare_claude_goal(&local_task_id, &mut request, &payload);
@@ -769,13 +916,10 @@ impl RuntimeWorkRpcHandler {
         } else {
             let initial_thread_goal = initial_thread_goal_from_payload(&payload);
             if let Some(source) = &mut side_source {
-                self.wait_for_running_side_source_turn(&source.thread_id)
-                    .await;
-                if source.thread_path.is_none() {
-                    source.thread_path = self.thread_path_for_id(&source.thread_id).await;
-                }
+                self.prepare_side_source(source).await?;
             }
             let turn = SpawnTurnRequest {
+                task_kind: None,
                 local_task_id: local_task_id.clone(),
                 runtime: "codex".to_owned(),
                 request,
@@ -786,11 +930,14 @@ impl RuntimeWorkRpcHandler {
                 resume_thread_id: None,
                 initial_thread_goal,
             };
-            let spawn_result = if force_start {
-                self.spawn_forced_turn(turn).await
+            let admission = if force_start {
+                TurnAdmission::Forced
             } else {
-                self.spawn_turn(turn).await
+                TurnAdmission::Normal
             };
+            let spawn_result = self
+                .schedule_turn(turn, admission, initial_permissions.is_some())
+                .await;
             if let Err(error) = spawn_result {
                 self.retain_failed_runtime_task(&local_task_id, &error);
                 self.forget_runtime_model_config(&local_task_id);
@@ -809,16 +956,11 @@ impl RuntimeWorkRpcHandler {
         {
             runtime_handle.insert("queuePosition".to_owned(), json!(queue_position));
         }
-        if !self
-            .local_task_link(&local_task_id)
-            .is_some_and(|link| link.ephemeral)
-        {
-            self.track_default_work_item_async(
-                local_task_id.clone(),
-                title.clone(),
-                string_field(&payload, "message").unwrap_or_default(),
-            );
-        }
+        let _ = self.track_default_work_item_async(
+            local_task_id.clone(),
+            title.clone(),
+            string_field(&payload, "message").unwrap_or_default(),
+        );
         match payload
             .get("friendlyTitleExecutionRequest")
             .cloned()
@@ -878,10 +1020,11 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
-    fn retain_failed_runtime_task(&self, local_task_id: &str, error: &AppIpcError) {
+    pub(super) fn retain_failed_runtime_task(&self, local_task_id: &str, error: &AppIpcError) {
         self.store.update_task(local_task_id, |link| {
-            apply_runtime_task_start_failure(link, error);
+            apply_local_task_failure(link, error);
         });
+        self.record_stand_in_completion_outbox(local_task_id, "failed");
     }
 
     pub(super) fn record_runtime_turn_id(
@@ -920,9 +1063,10 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
     ) {
         self.store.update_task(local_task_id, |link| {
+            let identities = superseded_turn_identities(link, turn_id);
             let Some(runtime_handle) = link.runtime_handle.as_object_mut() else {
                 link.runtime_handle = json!({
-                    "supersededTranscriptTurnIds": [turn_id],
+                    "supersededTranscriptTurnIds": identities,
                 });
                 return;
             };
@@ -930,14 +1074,16 @@ impl RuntimeWorkRpcHandler {
                 .entry("supersededTranscriptTurnIds")
                 .or_insert_with(|| json!([]));
             let Some(turn_ids) = turn_ids.as_array_mut() else {
-                *turn_ids = json!([turn_id]);
+                *turn_ids = json!(identities);
                 return;
             };
-            if !turn_ids
-                .iter()
-                .any(|existing| existing.as_str() == Some(turn_id))
-            {
-                turn_ids.push(Value::String(turn_id.to_owned()));
+            for identity in identities {
+                if !turn_ids
+                    .iter()
+                    .any(|existing| existing.as_str() == Some(&identity))
+                {
+                    turn_ids.push(Value::String(identity));
+                }
             }
         });
     }
@@ -959,29 +1105,369 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn send_message(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let local_task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        let gate = self.task_send_gate(&local_task_id);
-        let _guard = gate.lock().await;
-        self.send_message_after_local_checks(payload).await
+        self.send_message_from_owner(payload, false).await
     }
 
-    async fn send_message_after_local_checks(&self, payload: Value) -> Result<Value, AppIpcError> {
+    pub(super) async fn send_message_from_event(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        self.send_message_with_task_gate(payload, false, true).await
+    }
+
+    pub(super) async fn send_stand_in_role_result(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let task = runtime_task_id(&payload)
+            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let gate = self.task_send_gate(&task);
+        let _guard = gate.lock().await;
+        let user = payload["userId"].as_i64().ok_or_else(|| {
+            AppIpcError::new("permission_denied", "Assistant result has no owner")
+        })?;
+        if !self.local_task_link(&task).is_some_and(|link| {
+            super::stand_in_role_delegation::owned_role_task(&link, user, &self.device_id)
+                && !matches!(link.status.as_str(), "archived" | "cancelled")
+        }) {
+            return Ok(json!({"success": false, "accepted": false, "code": "owner_unavailable"}));
+        }
+        self.send_message_with_activity_checks(payload, true, None, true, None, None)
+            .await
+    }
+
+    pub(super) async fn send_stand_in_role_retry(
+        &self,
+        payload: Value,
+        attempt: u64,
+    ) -> Result<Value, AppIpcError> {
+        let task = runtime_task_id(&payload)
+            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let gate = self.task_send_gate(&task);
+        let _guard = gate.lock().await;
+        self.send_message_with_activity_checks(payload, false, None, false, None, Some(attempt))
+            .await
+    }
+
+    pub(super) async fn send_message_from_owner(
+        &self,
+        payload: Value,
+        owner_input: bool,
+    ) -> Result<Value, AppIpcError> {
+        self.send_message_with_task_gate(payload, owner_input, false)
+            .await
+    }
+
+    async fn send_message_with_task_gate(
+        &self,
+        payload: Value,
+        owner_input: bool,
+        from_event: bool,
+    ) -> Result<Value, AppIpcError> {
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let prepared = self.prepare_question_reply(&payload).await?;
+        let gate = self.task_send_gate(&self.canonical_local_task_id(&local_task_id));
+        let _guard = gate.lock().await;
+        let owner_message = owner_input.then_some(OwnerMessage::Direct);
+        self.send_message_with_activity_checks(
+            payload,
+            false,
+            owner_message,
+            from_event,
+            prepared,
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn send_coordination_assessment(
+        &self,
+        payload: Value,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let requested_id = runtime_task_id(&payload)
+            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let id = self.canonical_local_task_id(&requested_id);
+        let gate = self.task_send_gate(&id);
+        let _guard = gate.lock().await;
+        let Some(mut link) = self.local_task_link(&id) else {
+            return Err(AppIpcError::new(
+                "not_found",
+                "Coordinator task no longer exists",
+            ));
+        };
+        if self.is_busy_local_task(&id)
+            || link
+                .interaction_status
+                .as_deref()
+                .is_some_and(|status| !status.is_empty())
+            || link.status == "archived"
+        {
+            return Ok(None);
+        }
+        let origin = &payload["executionRequest"]["origin"];
+        let user = super::runtime_owner::runtime_user(origin)?;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(super::stand_in::settings_error)?;
+        let state = store
+            .stand_in_processing_state(user)
+            .map_err(super::stand_in::settings_error)?;
+        if id != format!("stand-in-coordinator-{user}")
+            || origin["type"] != "stand_in_coordinator"
+            || origin["deviceId"] != self.device_id
+            || link.runtime_handle["origin"]["type"] != "stand_in_coordinator"
+            || link.runtime_handle["origin"]["userId"] != user
+            || state["batchId"].is_null()
+            || state["batchId"] != origin["batchId"]
+        {
+            return Err(AppIpcError::new(
+                "stale_context",
+                "Coordinator batch is no longer current",
+            ));
+        }
+        if runtime_session_id_from_link(&link).is_none() {
+            link.thread_id = self.recover_settled_command_session(&id, user)?;
+        }
+        let needs_native_session = runtime_session_id_from_link(&link).is_none();
+        link.runtime_handle["origin"] = origin.clone();
+        self.upsert_local_task(link);
+        if needs_native_session {
+            let mut payload = payload;
+            self.bind_stand_in_owner_command(&mut payload, false);
+            normalize_user_message_presentation(&mut payload)?;
+            return self
+                .create_task_after_local_checks(payload, false, None, None)
+                .await
+                .map(Some);
+        }
+        self.send_message_after_local_checks(payload, None, None)
+            .await
+            .map(Some)
+    }
+
+    async fn send_message_after_local_checks(
+        &self,
+        payload: Value,
+        prepared: Option<PreparedQuestionReply>,
+        owner_message: Option<OwnerMessage>,
+    ) -> Result<Value, AppIpcError> {
+        self.send_message_with_activity_checks(payload, false, owner_message, false, prepared, None)
+            .await
+    }
+
+    pub(super) async fn send_identity_activity(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let task = runtime_task_id(&payload)
+            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let prepared = self.prepare_question_reply(&payload).await?;
+        let gate = self.task_send_gate(&task);
+        let _guard = gate.lock().await;
+        self.send_message_with_activity_checks(payload, true, None, false, prepared, None)
+            .await
+    }
+
+    async fn send_message_with_activity_checks(
+        &self,
+        payload: Value,
+        activity: bool,
+        owner_message: Option<OwnerMessage>,
+        from_event: bool,
+        prepared: Option<PreparedQuestionReply>,
+        role_retry_attempt: Option<u64>,
+    ) -> Result<Value, AppIpcError> {
+        // All callers hold the task send gate until acceptance is recorded.
+        let question = self.unanswered_async_question_reply(&payload)?;
+        let result = self
+            .dispatch_message_with_activity_checks(
+                payload,
+                activity,
+                owner_message,
+                from_event,
+                prepared,
+                role_retry_attempt,
+            )
+            .await;
+        if let (Some((task_id, key)), Ok(receipt)) = (question, &result) {
+            if receipt["accepted"] == true {
+                self.store.update_task(&task_id, |link| {
+                    if !link.runtime_handle["answeredAsyncQuestions"].is_object() {
+                        link.runtime_handle["answeredAsyncQuestions"] = json!({});
+                    }
+                    link.runtime_handle["answeredAsyncQuestions"][key] = json!(true);
+                });
+            }
+        }
+        result
+    }
+
+    async fn dispatch_message_with_activity_checks(
+        &self,
+        mut payload: Value,
+        activity: bool,
+        owner_message: Option<OwnerMessage>,
+        from_event: bool,
+        prepared: Option<PreparedQuestionReply>,
+        role_retry_attempt: Option<u64>,
+    ) -> Result<Value, AppIpcError> {
+        let requested_task_id = runtime_task_id(&payload)
+            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let local_task_id = self.canonical_local_task_id(&requested_task_id);
+        if local_task_id != requested_task_id {
+            replace_runtime_task_id(&mut payload, &local_task_id);
+            log_executor_event(
+                "runtime work send task alias resolved",
+                &[
+                    ("requested_task_id", requested_task_id),
+                    ("local_task_id", local_task_id.clone()),
+                ],
+            );
+        }
+        if let Some(client_user_message_id) = string_field(&payload, "clientUserMessageId")
+            .or_else(|| string_field(&payload, "client_user_message_id"))
+        {
+            let cancelled = {
+                let mut pending = self
+                    .cancelled_pending_sends
+                    .lock()
+                    .expect("cancelled pending sends lock should not be poisoned");
+                let cancelled = pending
+                    .get_mut(&local_task_id)
+                    .is_some_and(|message_ids| message_ids.remove(&client_user_message_id));
+                if cancelled && pending.get(&local_task_id).is_some_and(HashSet::is_empty) {
+                    pending.remove(&local_task_id);
+                }
+                cancelled
+            };
+            if cancelled {
+                return Ok(json!({
+                    "success": false,
+                    "accepted": false,
+                    "taskId": local_task_id,
+                    "runtime": "codex",
+                    "code": "cancelled",
+                    "error": "send was cancelled before executor dispatch",
+                }));
+            }
+        }
+        self.bind_stand_in_owner_command(&mut payload, activity);
+        normalize_user_message_presentation(&mut payload)?;
+        if payload.get("resourceEventKeys").is_some() && payload.get("commandId").is_none() {
+            payload["commandId"] = payload
+                .get("clientUserMessageId")
+                .cloned()
+                .unwrap_or_else(|| json!(uuid::Uuid::new_v4().to_string()));
+        }
         let existing_link = self.local_task_link(&local_task_id);
+        let mut payload = if let Some(link) = existing_link.as_ref().filter(|_| !from_event) {
+            self.refresh_project_coordinator_payload(payload, link)
+                .await?
+        } else {
+            payload
+        };
+        if let Some(receipt) = self.existing_payload_command(&payload, from_event).await? {
+            return Ok(receipt);
+        }
+        if payload.get("resourceEventKeys").is_some()
+            && existing_link
+                .as_ref()
+                .is_some_and(|link| link.interaction_status.is_some())
+        {
+            return Err(AppIpcError::new(
+                "user_input_pending",
+                "Resource events cannot bypass the conversation's pending human input",
+            ));
+        }
+        let start_new_session = self.validate_session_start(existing_link.as_ref(), &payload)?;
+        let question_response = request_user_input_response(&payload);
+        // The desktop delivers an async answer as the next ordinary user message.
+        let reply_input = question_response.is_some()
+            || existing_link.as_ref().is_some_and(|link| {
+                link.interaction_status.as_deref() == Some(INTERACTION_AWAITING_USER_REPLY)
+            });
+        let owner_input = matches!(owner_message, Some(OwnerMessage::Direct)) && !reply_input;
+        let ordinary_input = question_response.is_none();
+        if let Some(response) = question_response {
+            if response["delivery"] == "async" {
+                self.apply_prepared_async_question_reply(
+                    &local_task_id,
+                    &response,
+                    &mut payload,
+                    prepared,
+                )
+                .await?;
+                if self.is_busy_local_task(&local_task_id) {
+                    let guided = self.send_guidance(payload.clone()).await?;
+                    if guided["code"] != "no_active_turn" {
+                        return Ok(guided);
+                    }
+                    // Completion can race with delivery; the ordinary send
+                    // scheduler accepts the answer after native cleanup.
+                }
+                self.refresh_persisted_model_credentials(&mut payload)
+                    .await?;
+            } else {
+                return self.send_prepared_question_response(&local_task_id, response, prepared);
+            }
+        }
         let payload_execution_request = execution_request(&payload);
         let has_execution_request = payload_execution_request.is_some();
-        if let Some(response) = request_user_input_response(&payload) {
-            return self
-                .send_request_user_input_response(&local_task_id, response)
-                .await;
-        }
         let queue_if_busy = bool_field(&payload, "queueIfBusy")
             .or_else(|| bool_field(&payload, "queue_if_busy"))
             .unwrap_or(false);
-        let was_busy = self.is_busy_local_task(&local_task_id);
-        if was_busy && !queue_if_busy {
+        let was_busy = self.is_busy_local_task(&local_task_id)
+            || self.native_task_holds_capacity(&local_task_id);
+        // Native completion can precede isolated app-server/process cleanup.
+        // Admit one continuation through the existing serial scheduler while
+        // retaining the old execution's resources until cleanup finishes.
+        let completed_native_turn = existing_link.as_ref().is_some_and(|link| {
+            crate::runtime_work::lifecycle::native_execution_state(link).is_some_and(|state| {
+                state.phase == crate::runtime_work::lifecycle::NativeExecutionPhase::Idle
+                    && state.execution_outcome.as_deref() == Some("succeeded")
+            })
+        }) && self.is_active_local_task(&local_task_id)
+            && !self.is_queued_local_task(&local_task_id);
+        let replacing_quota_wait = self
+            .turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .queued_turns
+            .iter()
+            .any(|turn| {
+                turn.local_task_id == local_task_id
+                    && turn.request.extra.contains_key(quota_recovery::MARKER)
+            });
+        let steer_stand_in = ordinary_input
+            && !activity
+            && existing_link.as_ref().is_some_and(|link| {
+                match link.runtime_handle["origin"]["type"].as_str() {
+                    Some("stand_in_identity") => owner_input,
+                    Some("connection_work" | "dingtalk_work") => from_event,
+                    _ => false,
+                }
+            });
+        let active_stand_in = steer_stand_in
+            && was_busy
+            && !start_new_session
+            && existing_link.as_ref().is_some_and(|link| {
+                is_codex_runtime(&link.runtime) && stand_in_guidance_during_interaction(link)
+            });
+        let automatic_stand_in_waiting = payload["automaticStandIn"] == true
+            && existing_link.as_ref().is_some_and(|link| {
+                link.interaction_status
+                    .as_deref()
+                    .is_some_and(|status| !status.is_empty())
+            });
+        if automatic_stand_in_waiting && !active_stand_in {
+            return Ok(stand_in_waiting_for_user());
+        }
+        if was_busy
+            && !queue_if_busy
+            && !steer_stand_in
+            && !completed_native_turn
+            && !replacing_quota_wait
+        {
             return Ok(json!({
                 "success": false,
                 "error": "runtime task is already running",
@@ -1017,8 +1503,32 @@ impl RuntimeWorkRpcHandler {
         }
         let mut request = payload_execution_request
             .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
+        if let Some(comment_id) = request
+            .extra
+            .get("origin")
+            .filter(|origin| origin["type"] == "board_comment")
+            .and_then(|origin| origin["comment_trigger_message_id"].as_str())
+            .map(str::to_owned)
+        {
+            request
+                .extra
+                .insert("issue_comment_trigger_id".to_owned(), json!(&comment_id));
+            let context = request
+                .extra
+                .entry("additionalContext")
+                .or_insert_with(|| json!({}));
+            if let Some(context) = context.as_object_mut() {
+                context.insert("wework.issue-reply".into(), json!({
+                    "kind": "application",
+                    "value": format!("This turn responds to Issue comment {comment_id}. Use this comment ID for an explicit reply if other comments arrive in this turn.")
+                }));
+            }
+        }
         apply_runtime_payload_metadata(&mut request, &payload);
+        self.resolve_local_model_reference(&mut request, &local_task_id)?;
+        self.prepare_resource_event_request(&local_task_id, &mut request)?;
         if let Some(link) = existing_link.as_ref() {
+            super::mcp_apps::append_model_context(&mut request, link);
             // A failed preparation has no session yet. Retry its saved snapshot;
             // established conversations never prepare a new project directory.
             if link.thread_id.is_none() {
@@ -1045,8 +1555,32 @@ impl RuntimeWorkRpcHandler {
         if let Some(link) = existing_link.as_ref() {
             restore_cloud_project_id(&mut request, &link.runtime_handle);
             restore_origin(&mut request, &link.runtime_handle);
+            if let Some(attempt) = role_retry_attempt {
+                let delegation = request
+                    .extra
+                    .get_mut("standInDelegation")
+                    .filter(|delegation| delegation["roleDelegation"].is_object())
+                    .ok_or_else(super::stand_in_role_delegation::denied)?;
+                delegation["attempt"] = json!(attempt);
+            }
+            self.refresh_identity_conversation_origin(&mut request, link)?;
+            self.refresh_stand_in_confirmation(&local_task_id, &mut request)?;
         }
-        request.new_session = false;
+        // A prepared local request defaults to a new native session, while a
+        // continuation must resume its thread. Only the Backend's explicit
+        // unproven-session fallback or a user-selected boundary starts fresh.
+        let backend_fallback = request.legacy_session_fallback;
+        request.new_session = start_new_session || backend_fallback;
+        let start_fresh_native_session = request.new_session;
+        log_executor_event(
+            "runtime continuation session selected",
+            &[
+                ("local_task_id", local_task_id.clone()),
+                ("explicit_new_session", start_new_session.to_string()),
+                ("legacy_session_fallback", backend_fallback.to_string()),
+                ("new_session", request.new_session.to_string()),
+            ],
+        );
         if request.runtime_project_key.is_none() {
             request.runtime_project_key = existing_link
                 .as_ref()
@@ -1084,10 +1618,24 @@ impl RuntimeWorkRpcHandler {
             .map(|link| link.runtime.clone())
             .or_else(|| string_field(&payload, "runtime"))
             .unwrap_or_else(|| "codex".to_owned());
+        if active_stand_in && !start_fresh_native_session {
+            if let Some(link) = existing_link.as_ref() {
+                if let Some(receipt) = self
+                    .guide_stand_in_input(link, &payload, &request, owner_input)
+                    .await?
+                {
+                    return Ok(receipt);
+                }
+            }
+        }
+        if automatic_stand_in_waiting {
+            return Ok(stand_in_waiting_for_user());
+        }
         if is_claude_runtime(&runtime) {
             ensure_claude_execution_identity(&local_task_id, &mut request);
             if let Some(session) = existing_link
                 .as_ref()
+                .filter(|_| !start_fresh_native_session)
                 .and_then(|link| link.runtime_handle.get("executorSession"))
             {
                 request.inherited_sessions.insert(0, session.clone());
@@ -1139,13 +1687,24 @@ impl RuntimeWorkRpcHandler {
         let retrying_preparation = request
             .extra
             .contains_key(project_preparation::DEFERRED_ENVIRONMENT);
-        let recovered_link = if retrying_preparation {
-            None
-        } else {
-            self.recover_send_task_link(&payload, &local_task_id, existing_link.as_ref())
-                .await
-        };
-        let thread_id = runtime_session_id_from_payload(&payload)
+        let awaiting_identity_start = queue_if_busy
+            && was_busy
+            && existing_link.as_ref().is_some_and(|link| {
+                super::super::conversation_sessions::is_identity_conversation(link)
+                    && runtime_session_id_from_link(link).is_none()
+            });
+        let recovered_link =
+            if start_fresh_native_session || retrying_preparation || awaiting_identity_start {
+                None
+            } else {
+                self.recover_send_task_link(&payload, &local_task_id, existing_link.as_ref())
+                    .await
+            };
+        let thread_id = existing_link
+            .as_ref()
+            .filter(|link| super::super::conversation_sessions::is_identity_conversation(link))
+            .and_then(runtime_session_id_from_link)
+            .or_else(|| runtime_session_id_from_payload(&payload))
             .or_else(|| {
                 existing_link
                     .as_ref()
@@ -1156,7 +1715,21 @@ impl RuntimeWorkRpcHandler {
                     .as_ref()
                     .and_then(runtime_session_id_from_link)
             });
-        if thread_id.is_none() && !retrying_preparation {
+        let can_start_without_thread = retrying_preparation
+            || awaiting_identity_start
+            || (start_fresh_native_session && existing_link.is_some());
+        if thread_id.is_none() && !can_start_without_thread {
+            if let Some(result) = self
+                .recover_failed_session_start(
+                    existing_link.as_ref(),
+                    payload.clone(),
+                    activity,
+                    owner_message,
+                )
+                .await?
+            {
+                return Ok(result);
+            }
             return Ok(json!({
                 "success": false,
                 "error": "runtime task session is not ready",
@@ -1166,7 +1739,8 @@ impl RuntimeWorkRpcHandler {
             }));
         }
         let link_for_send = existing_link.as_ref().or(recovered_link.as_ref());
-        let ephemeral = request.ephemeral || link_for_send.is_some_and(|link| link.ephemeral);
+        // Only the saved creation request identifies recoverable native threads.
+        let ephemeral = retain_codex_thread_persistence(&mut request, link_for_send);
 
         let mut fields = task_fields(&request.task_id, &request.subtask_id);
         fields.push(("local_task_id", local_task_id.clone()));
@@ -1189,11 +1763,24 @@ impl RuntimeWorkRpcHandler {
             self.record_superseded_runtime_transcript_turn(&local_task_id, &turn_id);
         }
         self.schedule_worktree_prune();
-        let direct_thread_id = thread_id.clone().filter(|_| ephemeral);
-        let resume_thread_id = thread_id.filter(|_| !ephemeral);
+        let direct_thread_id = thread_id
+            .clone()
+            .filter(|_| ephemeral && !start_fresh_native_session);
+        let resume_thread_id = thread_id.filter(|_| !ephemeral && !start_fresh_native_session);
         let initial_thread_goal = initial_thread_goal_from_payload(&payload);
+        payload[super::control::connection_events::OWNER_INPUT] = json!(
+            owner_input
+                && !super::automatic_turns::is_automatic_input(&request)
+                && !start_new_session
+        );
 
+        self.stamp_stand_in_owner_request(&local_task_id, &mut request, activity)?;
+        let use_saved_stand_in_permissions =
+            (owner_message.is_some() && !reply_input) || role_retry_attempt.is_some();
         let turn = SpawnTurnRequest {
+            // A verified retry already restored its origin and advanced only the attempt.
+            // Rebinding at admission would replace it with the preceding attempt.
+            task_kind: role_retry_attempt.map(|_| RuntimeTaskKind::StandIn),
             local_task_id: local_task_id.clone(),
             runtime: "codex".to_owned(),
             request,
@@ -1204,10 +1791,12 @@ impl RuntimeWorkRpcHandler {
             resume_thread_id,
             initial_thread_goal,
         };
-        if was_busy {
-            self.queue_turn(turn).await?;
+        if was_busy && !completed_native_turn {
+            self.submit_continuation(turn, use_saved_stand_in_permissions)
+                .await?;
         } else {
-            self.spawn_turn(turn).await?;
+            self.schedule_turn(turn, TurnAdmission::Normal, use_saved_stand_in_permissions)
+                .await?;
         }
         let queue_position = self
             .queued_local_task_position(&local_task_id)
@@ -1225,14 +1814,16 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn interrupt_and_send(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let local_task_id = runtime_task_id(&payload)
+        let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let local_task_id = self.canonical_local_task_id(&requested_task_id);
+        let prepared = self.prepare_question_reply(&payload).await?;
         let gate = self.task_send_gate(&local_task_id);
-        let _guard = gate.lock().await;
-        let check_provider_turn = !bool_field(&payload, "ephemeral").unwrap_or(false)
-            && !self
-                .local_task_link(&local_task_id)
-                .is_some_and(|link| link.ephemeral);
+        let guard = gate.lock().await;
+        let check_provider_turn = self.local_task_link(&local_task_id).map_or_else(
+            || !bool_field(&payload, "ephemeral").unwrap_or(false),
+            |link| !runtime_task_uses_ephemeral_codex_thread(&link),
+        );
         let thread_id = if check_provider_turn {
             runtime_session_id_from_payload(&payload).or_else(|| {
                 self.local_task_link(&local_task_id)
@@ -1242,54 +1833,65 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let had_active_local_execution = self.is_active_local_task(&local_task_id);
         self.resolve_pending_request_user_input_for_stop(&local_task_id);
-        if had_active_local_execution {
+        if let Some(execution_id) = self.active_local_execution_id(&local_task_id) {
             self.request_active_turn_stop(&local_task_id);
-        }
-        if !had_active_local_execution {
-            if let Some(thread_id) = thread_id.as_deref() {
-                if self
-                    .settle_local_execution_from_terminal_codex_turn(
-                        &local_task_id,
-                        thread_id,
-                        "interrupt_and_send_provider_terminal",
-                        PROVIDER_STATE_RECONCILIATION_TIMEOUT,
-                    )
-                    .await
-                {
-                    return self.send_message_after_local_checks(payload).await;
-                }
-            }
-        }
-        let local_stop = self.abort_active_turn(&local_task_id);
-        let provider_stop = async {
-            match (had_active_local_execution, thread_id.as_deref()) {
-                (false, Some(thread_id)) => tokio::time::timeout(
+            // The stopped worker may need this gate to release its preparation.
+            drop(guard);
+            let stopped = self
+                .abort_local_task_execution_with_timeout(
+                    &local_task_id,
+                    execution_id,
                     Duration::from_secs(10),
-                    self.interrupt_provider_active_turn(thread_id),
+                )
+                .await;
+            let _guard = gate.lock().await;
+            if !stopped {
+                // Timeout is not confirmation that the provider stopped. Keep
+                // ownership so ordinary admission defers the replacement.
+                log_executor_event(
+                    "runtime work interrupt stop acknowledgement pending",
+                    &[("local_task_id", local_task_id.clone())],
+                );
+            }
+            // Ordinary admission rechecks a newer owner under the reacquired gate.
+            return self
+                .send_message_after_local_checks(payload, prepared, Some(OwnerMessage::Interrupt))
+                .await;
+        }
+        if let Some(thread_id) = thread_id.as_deref() {
+            if self
+                .settle_local_execution_from_terminal_codex_turn(
+                    &local_task_id,
+                    thread_id,
+                    "interrupt_and_send_provider_terminal",
+                    PROVIDER_STATE_RECONCILIATION_TIMEOUT,
                 )
                 .await
-                .unwrap_or(false),
-                _ => true,
+            {
+                return self
+                    .send_message_after_local_checks(
+                        payload,
+                        prepared,
+                        Some(OwnerMessage::Interrupt),
+                    )
+                    .await;
             }
-        };
-        let (local_stopped, provider_stopped) = tokio::join!(local_stop, provider_stop);
-        if !local_stopped {
-            self.force_settle_local_task_execution(
-                &local_task_id,
-                thread_id,
-                "cancelled",
-                "interrupt_and_send_timeout",
-            );
+            let provider_stopped = tokio::time::timeout(
+                Duration::from_secs(10),
+                self.interrupt_provider_active_turn(thread_id),
+            )
+            .await
+            .unwrap_or(false);
+            if !provider_stopped {
+                log_executor_event(
+                    "runtime work provider interrupt cleanup pending",
+                    &[("local_task_id", local_task_id.clone())],
+                );
+            }
         }
-        if !provider_stopped {
-            log_executor_event(
-                "runtime work provider interrupt cleanup pending",
-                &[("local_task_id", local_task_id.clone())],
-            );
-        }
-        self.send_message_after_local_checks(payload).await
+        self.send_message_after_local_checks(payload, prepared, Some(OwnerMessage::Interrupt))
+            .await
     }
 
     async fn settle_local_execution_from_terminal_codex_turn(
@@ -1299,6 +1901,9 @@ impl RuntimeWorkRpcHandler {
         reason: &str,
         timeout: Duration,
     ) -> bool {
+        let Some(expected) = self.local_execution_reconciliation_guard(local_task_id) else {
+            return false;
+        };
         let thread =
             match tokio::time::timeout(timeout, self.read_codex_recent_turns(thread_id)).await {
                 Ok(Ok(thread)) => thread,
@@ -1324,14 +1929,19 @@ impl RuntimeWorkRpcHandler {
                     return false;
                 }
             };
-        let Some(status) = codex_thread_terminal_task_status(&thread) else {
+        let Some(status) = thread.terminal_task_status() else {
             return false;
         };
-        self.force_settle_local_task_execution(
+        let Some(confirmed_turn_id) = thread.latest_turn_id.as_deref() else {
+            return false;
+        };
+        self.reconcile_terminal_local_execution(
             local_task_id,
-            Some(thread_id.to_owned()),
+            thread_id,
             status,
             reason,
+            &expected,
+            confirmed_turn_id,
         )
     }
 
@@ -1346,8 +1956,8 @@ impl RuntimeWorkRpcHandler {
                 return false;
             }
         };
-        let Some(turn_id) = codex_thread_in_progress_turn_id(&thread) else {
-            return !codex_thread_has_in_progress_turn(&thread);
+        let Some(turn_id) = thread.active_turn_id.as_ref().cloned() else {
+            return thread.is_idle();
         };
         if let Err(error) = self
             .codex_app_server
@@ -1372,7 +1982,7 @@ impl RuntimeWorkRpcHandler {
         }
         for _ in 0..PROVIDER_TURN_INTERRUPT_WAIT_ATTEMPTS {
             match self.read_codex_recent_turns(thread_id).await {
-                Ok(thread) if !codex_thread_has_in_progress_turn(&thread) => return true,
+                Ok(thread) if thread.is_idle() => return true,
                 Ok(_) => {
                     sleep(Duration::from_millis(PROVIDER_TURN_INTERRUPT_WAIT_MS)).await;
                 }
@@ -1391,6 +2001,8 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn rollback_task(&self, payload: Value) -> Result<Value, AppIpcError> {
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let gate = self.task_send_gate(&requested_task_id);
+        let _guard = gate.lock().await;
         let existing_link = self.task_link_from_payload(&payload, false).await?;
         let local_task_id = existing_link.local_task_id.clone();
         if self.is_busy_local_task(&existing_link.local_task_id) {
@@ -1410,11 +2022,14 @@ impl RuntimeWorkRpcHandler {
             .then(|| existing_link.workspace_path.clone())
             .or_else(|| workspace_path(&payload))
             .unwrap_or_default();
+        restore_request_home_identity(&mut request, &existing_link);
         apply_runtime_payload_metadata(&mut request, &payload);
         set_runtime_task_title(&mut request, &existing_link.title);
         mark_runtime_model_switch(&mut request, &existing_link, &payload);
         restore_cloud_project_id(&mut request, &existing_link.runtime_handle);
         restore_origin(&mut request, &existing_link.runtime_handle);
+        self.refresh_identity_conversation_origin(&mut request, &existing_link)?;
+        self.refresh_stand_in_confirmation(&local_task_id, &mut request)?;
         request.new_session = false;
         if !workspace_path.is_empty() {
             request.project_workspace_path = Some(workspace_path.clone());
@@ -1425,16 +2040,70 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&existing_link));
         };
 
+        let requested_source_turn_id = retry_source_turn_id(&payload).ok_or_else(|| {
+            AppIpcError::new(
+                "bad_request",
+                "retrySourceTurnId is required to edit the last message",
+            )
+        })?;
+        let source_turn_id = resolve_codex_turn_id(&existing_link, &requested_source_turn_id)
+            .unwrap_or(requested_source_turn_id);
+        let old_client_message_id =
+            string_field(&payload, "messageId").or_else(|| string_field(&payload, "message_id"));
+
         let mut fields = task_fields(&request.task_id, &request.subtask_id);
         fields.push(("requested_task_id", requested_task_id));
         fields.push(("local_task_id", local_task_id.clone()));
         fields.push(("thread_id", thread_id.clone()));
+        fields.push(("retry_source_turn_id", source_turn_id.clone()));
         fields.push(("workspace_path", workspace_path.clone()));
         fields.push(("prompt_len", prompt_text(&request.prompt).len().to_string()));
         if let Some(cwd) = request.cwd() {
             fields.push(("cwd", cwd.to_owned()));
         }
         log_executor_event("runtime work message edit prepared", &fields);
+
+        let uses_ephemeral_codex_thread =
+            retain_codex_thread_persistence(&mut request, Some(&existing_link));
+        let thread_client = self
+            .codex_app_server
+            .for_request(&runtime_event_request_from_link(&existing_link))
+            .map_err(|error| AppIpcError::new("codex_error", error))?;
+        let paginated_history = if uses_ephemeral_codex_thread {
+            false
+        } else {
+            self.codex_thread_uses_paginated_history(&thread_client, &thread_id)
+                .await?
+        };
+
+        let reverted = if paginated_history {
+            self.resume_codex_thread_with_client(&thread_client, &existing_link, &thread_id)
+                .await
+                .map_err(|error| AppIpcError::new("thread_resume_failed", error))?;
+            Some(
+                self.revert_codex_thread_for_prompt_edit(
+                    &thread_client,
+                    &thread_id,
+                    &source_turn_id,
+                )
+                .await?,
+            )
+        } else {
+            let reason = if uses_ephemeral_codex_thread {
+                "ephemeral"
+            } else {
+                "legacy_history"
+            };
+            log_executor_event(
+                "runtime work message edit using replacement turn",
+                &[
+                    ("local_task_id", local_task_id.clone()),
+                    ("thread_id", thread_id.clone()),
+                    ("reason", reason.to_owned()),
+                ],
+            );
+            None
+        };
 
         self.mark_task_running_for_send(
             &local_task_id,
@@ -1443,20 +2112,39 @@ impl RuntimeWorkRpcHandler {
             &request,
             &payload,
         );
-        if let Some(turn_id) = retry_source_turn_id(&payload) {
-            self.record_superseded_runtime_transcript_turn(&local_task_id, &turn_id);
+        if let Some(reverted) = reverted {
+            self.apply_reverted_thread_state(
+                &local_task_id,
+                &source_turn_id,
+                old_client_message_id.as_deref(),
+                reverted,
+            )?;
+        } else {
+            self.record_superseded_runtime_transcript_turn(&local_task_id, &source_turn_id);
         }
-        self.spawn_turn(SpawnTurnRequest {
-            local_task_id: local_task_id.clone(),
-            runtime: "codex".to_owned(),
-            request,
-            send_payload: None,
-            direct_thread_id: None,
-            fork_thread_id: None,
-            fork_thread_path: None,
-            resume_thread_id: Some(thread_id),
-            initial_thread_goal: None,
-        })
+
+        // Persisted edits restore the inference profile after the control-only revert.
+        let (direct_thread_id, resume_thread_id) = if uses_ephemeral_codex_thread {
+            (Some(thread_id), None)
+        } else {
+            (None, Some(thread_id))
+        };
+        self.schedule_turn(
+            SpawnTurnRequest {
+                task_kind: None,
+                local_task_id: local_task_id.clone(),
+                runtime: "codex".to_owned(),
+                request,
+                send_payload: None,
+                direct_thread_id,
+                fork_thread_id: None,
+                fork_thread_path: None,
+                resume_thread_id,
+                initial_thread_goal: None,
+            },
+            TurnAdmission::Normal,
+            true,
+        )
         .await?;
 
         Ok(json!({
@@ -1468,9 +2156,288 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
+    async fn codex_thread_uses_paginated_history(
+        &self,
+        client: &CodexAppServerClient,
+        thread_id: &str,
+    ) -> Result<bool, AppIpcError> {
+        let response = client
+            .request(
+                "thread/read",
+                json!({"threadId": thread_id, "includeTurns": false}),
+            )
+            .await
+            .map_err(|error| AppIpcError::new("codex_error", error))?;
+        let thread = response.get("thread").unwrap_or(&response);
+        Ok(thread.get("historyMode").and_then(Value::as_str) == Some("paginated"))
+    }
+
+    async fn revert_codex_thread_for_prompt_edit(
+        &self,
+        client: &CodexAppServerClient,
+        thread_id: &str,
+        before_turn_id: &str,
+    ) -> Result<CodexThreadRevertResult, AppIpcError> {
+        let response = client
+            .request(
+                "thread/revert",
+                json!({"threadId": thread_id, "beforeTurnId": before_turn_id}),
+            )
+            .await
+            .map_err(|error| AppIpcError::new("thread_revert_failed", error))?;
+        let thread_path = response
+            .pointer("/thread/path")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let previous_turn_id = self
+            .latest_retained_turn_id(
+                client,
+                thread_id,
+                response.get("turnsBackwardsCursor").and_then(Value::as_str),
+            )
+            .await;
+        log_executor_event(
+            "runtime work message edit reverted",
+            &[
+                ("thread_id", thread_id.to_owned()),
+                ("before_turn_id", before_turn_id.to_owned()),
+                ("thread_path_updated", thread_path.is_some().to_string()),
+            ],
+        );
+        Ok(CodexThreadRevertResult {
+            thread_path,
+            previous_turn_id,
+        })
+    }
+
+    fn apply_reverted_thread_state(
+        &self,
+        local_task_id: &str,
+        before_turn_id: &str,
+        old_client_message_id: Option<&str>,
+        reverted: CodexThreadRevertResult,
+    ) -> Result<(), AppIpcError> {
+        let updated = self
+            .store
+            .update_task_without_snapshot(local_task_id, |link| {
+                prune_reverted_turn_handle(
+                    &mut link.runtime_handle,
+                    before_turn_id,
+                    old_client_message_id,
+                );
+                if !link.runtime_handle.is_object() {
+                    link.runtime_handle = json!({});
+                }
+                if let Some(handle) = link.runtime_handle.as_object_mut() {
+                    handle.remove("cloudTranscript");
+                    match reverted.thread_path.as_deref() {
+                        Some(path) => {
+                            handle.insert("threadPath".to_owned(), json!(path));
+                        }
+                        None => {
+                            handle.remove("threadPath");
+                        }
+                    }
+                    match reverted.previous_turn_id.as_deref() {
+                        Some(turn_id) => {
+                            handle.insert("lastTurnId".to_owned(), json!(turn_id));
+                        }
+                        None => {
+                            handle.remove("lastTurnId");
+                        }
+                    }
+                }
+                clear_transcript_snapshot_messages(&mut link.runtime_handle);
+                clear_completed_transcript_messages(&mut link.runtime_handle);
+                if let Some(state) = link.execution_state.as_mut() {
+                    state.latest_turn_id = reverted.previous_turn_id.clone();
+                    state.turn_id = None;
+                    state.request_turn_id = None;
+                }
+            });
+        if updated.is_none() {
+            return Err(AppIpcError::new(
+                "task_not_found",
+                "Runtime task disappeared after reverting history",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn latest_retained_turn_id(
+        &self,
+        client: &CodexAppServerClient,
+        thread_id: &str,
+        cursor: Option<&str>,
+    ) -> Option<String> {
+        let cursor = cursor?;
+        match client
+            .request(
+                "thread/turns/list",
+                json!({
+                    "threadId": thread_id,
+                    "cursor": cursor,
+                    "limit": 1,
+                    "sortDirection": "desc",
+                    "itemsView": "summary",
+                }),
+            )
+            .await
+        {
+            Ok(response) => response
+                .get("data")
+                .and_then(Value::as_array)
+                .and_then(|turns| turns.first())
+                .and_then(|turn| turn.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            Err(error) => {
+                log_executor_event(
+                    "runtime work message edit retained turn lookup failed",
+                    &[("thread_id", thread_id.to_owned()), ("error", error)],
+                );
+                None
+            }
+        }
+    }
+
+    async fn guide_stand_in_input(
+        &self,
+        link: &RuntimeTaskLink,
+        payload: &Value,
+        request: &ExecutionRequest,
+        owner_input: bool,
+    ) -> Result<Option<Value>, AppIpcError> {
+        use super::command_journal::{CommandState, RuntimeCommand};
+
+        let task = &link.local_task_id;
+        // Turn permissions are fixed at launch. A stricter input needs its own turn.
+        if (payload["origin"]["askBeforeAct"] == true
+            || request
+                .extra
+                .get("origin")
+                .is_some_and(|origin| origin["askBeforeAct"] == true))
+            && link.runtime_handle["executionRequest"]["origin"]["askBeforeAct"] != true
+            && link.runtime_handle["executionRequest"]["runtime_permission_profile"]
+                != CODEX_READ_ONLY_PERMISSION_PROFILE
+        {
+            return Ok(None);
+        }
+        if self.wait_for_guidance_turn(task).await.is_none() {
+            return Ok(None);
+        }
+        let input = crate::agents::codex_guidance_input(request.clone()).await;
+        if input.is_empty() {
+            return Ok(None);
+        }
+        let mut presentation = user_message_presentation(payload);
+        let id = request
+            .extra
+            .get("client_user_message_id")
+            .cloned()
+            .unwrap_or_else(|| json!(uuid::Uuid::new_v4().to_string()));
+        let mut context = request
+            .extra
+            .get("additionalContext")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if let Some(source) = payload.get("source").filter(|source| source.is_object()) {
+            context["wework.message-source"] = json!({"kind":"untrusted","value":json!({"source":source["source"],"channel":source["channel_type"],"sender":source["sender_id"]}).to_string()});
+        }
+        let mut guidance = json!({"taskId":task,"clientGuidanceId":id,"additionalContext":context});
+        if let Some(context) = payload.get("conversationContext") {
+            guidance["conversationContext"] = context.clone();
+        }
+        let command = RuntimeCommand::from_turn(
+            &SpawnTurnRequest {
+                task_kind: None,
+                local_task_id: task.clone(),
+                runtime: "codex".into(),
+                request: request.clone(),
+                send_payload: None,
+                direct_thread_id: None,
+                fork_thread_id: None,
+                fork_thread_path: None,
+                resume_thread_id: None,
+                initial_thread_goal: None,
+            },
+            CommandState::RecoveryRequired,
+        )?;
+        if let Some(command) = &command {
+            self.persist_guidance_command(&command.key(), Some(command.clone()))
+                .await?;
+        }
+        if let Some(display) = presentation.as_mut() {
+            display["guidance"] = json!(true);
+            display["ensureVisible"] = json!(false);
+            self.store.update_task_without_snapshot(task, |link| {
+                append_runtime_handle_user_message_presentation(
+                    &mut link.runtime_handle,
+                    display.clone(),
+                );
+            });
+        }
+        let mut result = self
+            .deliver_guidance(guidance, None, owner_input, true, input)
+            .await?;
+        match result["code"].as_str() {
+            Some("no_active_turn" | "user_input_pending" | "conversation_context_mismatch") => {
+                if presentation.is_some() {
+                    self.store.update_task_without_snapshot(task, |link| {
+                        if let Some(messages) = link.runtime_handle["userMessagePresentations"].as_array_mut() {
+                            messages.retain(|message| message["clientUserMessageId"] != id);
+                        }
+                    });
+                }
+                if let Some(command) = command {
+                    self.persist_guidance_command(&command.key(), None).await?;
+                }
+                if result["code"] == "user_input_pending" && payload["automaticStandIn"] == true {
+                    return Ok(Some(stand_in_waiting_for_user()));
+                }
+                Ok(None)
+            }
+            _ if result["accepted"] == true => {
+                if let Some(mut presentation) = presentation {
+                    presentation["turnId"] = result["turnId"].clone();
+                    self.store.update_task_without_snapshot(task, |link| {
+                        retain_stand_in_guidance_source(link, &result["turnId"], &presentation);
+                        append_runtime_handle_user_message_presentation(&mut link.runtime_handle, presentation);
+                    });
+                    emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
+                }
+                if let Some(command) = command {
+                    let key = command.key();
+                    self.persist_guidance_command(&key, Some(command.settle_guidance(string_field(&result, "turnId")))).await?;
+                }
+                result["guided"] = json!(true);
+                Ok(Some(result))
+            }
+            _ if command.is_some() => Err(AppIpcError::new(
+                "command_recovery_required",
+                "The current turn could not confirm delivery. Review the conversation before retrying.",
+            )),
+            _ => Ok(Some(result)),
+        }
+    }
+
     pub(super) async fn send_guidance(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.send_guidance_with_context(payload, None, false).await
+    }
+
+    pub(super) async fn send_guidance_with_context(
+        &self,
+        payload: Value,
+        event_operation: Option<&str>,
+        owner_input: bool,
+    ) -> Result<Value, AppIpcError> {
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let owner_input = owner_input
+            && payload.get("issueCommentId").is_none()
+            && self.store.read_task(&local_task_id, |link| {
+                link.interaction_status.as_deref() == Some(INTERACTION_AWAITING_USER_REPLY)
+            }) != Some(true);
         let message = string_field(&payload, "message")
             .or_else(|| string_field(&payload, "guidance"))
             .map(|value| value.trim().to_owned())
@@ -1486,7 +2453,22 @@ impl RuntimeWorkRpcHandler {
             "runtime guidance requested",
             &[("local_task_id", local_task_id.clone())],
         );
-        let Some(mut active_turn) = self.wait_for_active_codex_turn(&local_task_id).await else {
+        self.deliver_guidance(payload, event_operation, owner_input, false, steer_input)
+            .await
+    }
+
+    pub(super) async fn deliver_guidance(
+        &self,
+        payload: Value,
+        event_operation: Option<&str>,
+        owner_input: bool,
+        preserve_interaction: bool,
+        steer_input: Vec<Value>,
+    ) -> Result<Value, AppIpcError> {
+        let local_task_id = runtime_task_id(&payload)
+            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let Some((thread_id, mut turn_id)) = self.wait_for_guidance_turn(&local_task_id).await
+        else {
             log_executor_event(
                 "runtime guidance rejected",
                 &[
@@ -1508,9 +2490,40 @@ impl RuntimeWorkRpcHandler {
             }));
         };
 
+        if let Some(failure) = self.guidance_conversation_context_failure(&local_task_id, &payload)
+        {
+            return Ok(failure);
+        }
+        if preserve_interaction
+            && self.store.read_task(&local_task_id, |link| {
+                !stand_in_guidance_during_interaction(link)
+            }) == Some(true)
+        {
+            return Ok(json!({"accepted":false,"code":"user_input_pending"}));
+        }
+        self.validate_event_guidance(&local_task_id, &thread_id, event_operation)?;
         let guidance_id = string_field(&payload, "client_guidance_id")
             .or_else(|| string_field(&payload, "clientGuidanceId"))
             .unwrap_or_else(|| format!("guidance-{}", now_ms()));
+        let issue_comment = payload["issueCommentId"]
+            .as_str()
+            .filter(|comment| *comment == guidance_id.as_str());
+        if let Some(comment) = issue_comment {
+            if self.store.read_task(&local_task_id, |link| {
+                link.interaction_status
+                    .as_deref()
+                    .is_some_and(|value| !value.is_empty())
+            }) == Some(true)
+            {
+                return Ok(json!({
+                    "success": false,
+                    "accepted": false,
+                    "code": "user_input_pending",
+                    "taskId": local_task_id,
+                }));
+            }
+            self.set_public_issue_guidance_target(&local_task_id, &turn_id, comment, true);
+        }
         let additional_context = payload
             .get("additionalContext")
             .or_else(|| payload.get("additional_context"))
@@ -1519,8 +2532,8 @@ impl RuntimeWorkRpcHandler {
         let steer_result = self
             .codex_app_server
             .steer_turn(
-                &active_turn.thread_id,
-                &active_turn.turn_id,
+                &thread_id,
+                &turn_id,
                 Some(guidance_id.clone()),
                 Value::Array(steer_input.clone()),
                 additional_context.clone(),
@@ -1528,39 +2541,59 @@ impl RuntimeWorkRpcHandler {
             .await;
         let steer_result = match steer_result {
             Err(error) => {
+                if let Some(comment) = issue_comment {
+                    self.set_public_issue_guidance_target(&local_task_id, &turn_id, comment, false);
+                }
                 let Some(actual_turn_id) = active_turn_id_from_steer_mismatch(&error) else {
                     return Ok(runtime_guidance_failure(
                         &local_task_id,
-                        &active_turn,
+                        &thread_id,
+                        &turn_id,
                         error,
                     ));
                 };
-                if actual_turn_id == active_turn.turn_id {
+                if actual_turn_id == turn_id {
                     return Ok(runtime_guidance_failure(
                         &local_task_id,
-                        &active_turn,
+                        &thread_id,
+                        &turn_id,
                         error,
                     ));
                 }
+                if let Some(failure) =
+                    self.guidance_conversation_context_failure(&local_task_id, &payload)
+                {
+                    return Ok(failure);
+                }
+                if preserve_interaction
+                    && self.store.read_task(&local_task_id, |link| {
+                        !stand_in_guidance_during_interaction(link)
+                    }) == Some(true)
+                {
+                    return Ok(json!({"accepted":false,"code":"user_input_pending"}));
+                }
+                self.validate_event_guidance(&local_task_id, &thread_id, event_operation)?;
                 log_executor_event(
                     "runtime guidance active turn corrected",
                     &[
                         ("local_task_id", local_task_id.clone()),
-                        ("thread_id", active_turn.thread_id.clone()),
-                        ("previous_turn_id", active_turn.turn_id.clone()),
+                        ("thread_id", thread_id.clone()),
+                        ("previous_turn_id", turn_id.clone()),
                         ("turn_id", actual_turn_id.clone()),
                     ],
                 );
-                self.record_active_codex_turn(
-                    &local_task_id,
-                    active_turn.execution_id,
-                    active_turn.thread_id.clone(),
-                    actual_turn_id.clone(),
-                );
-                active_turn.turn_id = actual_turn_id.clone();
+                turn_id = actual_turn_id.clone();
+                if let Some(comment) = issue_comment {
+                    self.set_public_issue_guidance_target(
+                        &local_task_id,
+                        &actual_turn_id,
+                        comment,
+                        true,
+                    );
+                }
                 self.codex_app_server
                     .steer_turn(
-                        &active_turn.thread_id,
+                        &thread_id,
                         &actual_turn_id,
                         Some(guidance_id.clone()),
                         Value::Array(steer_input),
@@ -1572,18 +2605,24 @@ impl RuntimeWorkRpcHandler {
         };
         match steer_result {
             Ok(turn_id) => {
-                self.set_interaction_status(&local_task_id, None);
-                self.record_active_codex_turn(
-                    &local_task_id,
-                    active_turn.execution_id,
-                    active_turn.thread_id.clone(),
-                    turn_id.clone(),
-                );
+                if !preserve_interaction
+                    && event_operation.is_none()
+                    && issue_comment.is_none()
+                    && self.store.read_task(&local_task_id, |link| {
+                        link.interaction_status.as_deref()
+                            == Some(INTERACTION_WAITING_FOR_USER_INPUT)
+                    }) != Some(true)
+                {
+                    self.set_interaction_status(&local_task_id, None);
+                }
+                if owner_input {
+                    self.resume_goal_after_owner_input(&local_task_id, &thread_id);
+                }
                 log_executor_event(
                     "runtime guidance accepted",
                     &[
                         ("local_task_id", local_task_id.clone()),
-                        ("thread_id", active_turn.thread_id.clone()),
+                        ("thread_id", thread_id.clone()),
                         ("turn_id", turn_id.clone()),
                     ],
                 );
@@ -1597,12 +2636,58 @@ impl RuntimeWorkRpcHandler {
                     "runtime": "codex",
                 }))
             }
-            Err(error) => Ok(runtime_guidance_failure(
-                &local_task_id,
-                &active_turn,
-                error,
-            )),
+            Err(error) => {
+                if let Some(comment) = issue_comment {
+                    self.set_public_issue_guidance_target(&local_task_id, &turn_id, comment, false);
+                }
+                Ok(runtime_guidance_failure(
+                    &local_task_id,
+                    &thread_id,
+                    &turn_id,
+                    error,
+                ))
+            }
         }
+    }
+
+    fn validate_event_guidance(
+        &self,
+        task: &str,
+        thread: &str,
+        operation: Option<&str>,
+    ) -> Result<(), AppIpcError> {
+        let Some(operation) = operation else {
+            return Ok(());
+        };
+        let link = self
+            .store
+            .get_task_summary(task)
+            .ok_or_else(|| AppIpcError::new("not_found", "Event conversation is unavailable"))?;
+        self.validate_event_input_session(task, Some(operation), &link)?;
+        if runtime_session_id_from_link(&link).as_deref() != Some(thread) {
+            return Err(AppIpcError::new(
+                "native_session_changed",
+                "The event's native session changed",
+            ));
+        }
+        if link.interaction_status.is_some() {
+            return Err(AppIpcError::new(
+                "user_input_pending",
+                "Event guidance must wait for the conversation's human participation",
+            ));
+        }
+        Ok(())
+    }
+
+    fn guidance_conversation_context_failure(&self, task: &str, payload: &Value) -> Option<Value> {
+        let private = self.runtime_task_is_private_discussion(task);
+        (private != (payload["conversationContext"] == "private_discussion")).then(|| {
+            json!({
+                "success":false,"accepted":false,"taskId":task,"runtime":"codex",
+                "code":"conversation_context_mismatch",
+                "error":"This message has a different conversation context from the active turn. Queue it or interrupt to start a new turn."
+            })
+        })
     }
 
     pub(super) async fn compact_task(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -1618,7 +2703,13 @@ impl RuntimeWorkRpcHandler {
             ));
         };
 
-        let request = context_compaction_request(&link, &payload)?;
+        let mut request = runtime_model_request(&link, &payload)?;
+        crate::runtime_work::api_context::bind_task_identity(
+            &mut request,
+            &self.device_id,
+            &link.local_task_id,
+        );
+        self.apply_backend_connection(&mut request);
         let client = match self.codex_app_server.for_request(&request) {
             Ok(client) => client,
             Err(error) => return Ok(task_action_failure(&link, error)),
@@ -1643,27 +2734,74 @@ impl RuntimeWorkRpcHandler {
         thread_id: &str,
         request: ExecutionRequest,
     ) -> Result<Value, AppIpcError> {
-        let thread_id = match self
-            .resume_codex_thread_with_client(client, link, thread_id)
-            .await
-        {
-            Ok(resumed_thread_id) => resumed_thread_id,
-            Err(error) => return Ok(task_action_failure(link, error)),
+        self.register_thread_event_route(
+            thread_id,
+            link.local_task_id.clone(),
+            request.clone(),
+            true,
+        );
+        self.ensure_notification_router().await;
+        let thread_path = runtime_thread_path_from_link(link);
+        let mut registration = None;
+        let resumed = {
+            let gate = self.task_send_gate(&format!("goal-status:{local_task_id}"));
+            let _guard = gate.lock().await;
+            let _mutation = self.begin_goal_status_mutation(local_task_id);
+            client
+                .resume_thread_for_model_action(
+                    &request,
+                    thread_id,
+                    thread_path.as_deref(),
+                    |prepared| {
+                        self.retain_goal_model_route(thread_id, prepared.clone());
+                        registration = prepared;
+                    },
+                )
+                .await
         };
-        // The compaction turn answers through the local model route, which only
-        // exists while a turn that registered it is alive. Register it for the
-        // duration of this action so compacting an idle thread still reaches a
-        // model instead of failing inside the Codex app-server.
-        let _model_route = match bind_codex_thread_model_route(&request, &thread_id) {
-            Ok(route) => route,
+        let thread_id = match resumed {
+            Ok(thread_id) => thread_id,
+            // An ambiguous resume may still activate a Goal. An inactive read
+            // issued before that resume settles cannot release its registration.
             Err(error) => return Ok(task_action_failure(link, error)),
         };
         self.register_thread_event_route(&thread_id, link.local_task_id.clone(), request, true);
+        let result = self
+            .run_context_compaction(client, link, local_task_id, thread_id.clone())
+            .await;
+        // Settle the shared registration only from a current native Goal snapshot.
+        // The local registration also covers compaction if a Goal stops mid-action.
+        if registration.is_some() {
+            let projection = self.begin_goal_status_read(local_task_id);
+            if let Ok(snapshot) = client
+                .request("thread/goal/get", json!({"threadId": thread_id}))
+                .await
+            {
+                if let Some(goal) = snapshot.get("goal") {
+                    projection.apply_if_current(|| {
+                        self.hydrate_runtime_task_goal_status(
+                            local_task_id,
+                            string_field(goal, "status"),
+                        );
+                    });
+                }
+            }
+        }
+        result
+    }
+
+    async fn run_context_compaction(
+        &self,
+        client: &CodexAppServerClient,
+        link: &RuntimeTaskLink,
+        local_task_id: &str,
+        thread_id: String,
+    ) -> Result<Value, AppIpcError> {
         let previous_turn_id = match self
             .read_codex_recent_turns_with_client(client, &thread_id)
             .await
         {
-            Ok(thread) => latest_codex_turn_id(&thread),
+            Ok(thread) => thread.latest_turn_id,
             Err(error) => return Ok(task_action_failure(link, error)),
         };
         log_executor_event(
@@ -1738,11 +2876,20 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         thread_id: &str,
     ) -> Result<String, String> {
+        let mut request = runtime_event_request_from_link(link);
+        // Execution identities are intentionally omitted from the persisted profile.
+        // Rebind the authoritative owner before rebuilding managed MCP services.
+        crate::runtime_work::api_context::bind_task_identity(
+            &mut request,
+            &self.device_id,
+            &link.local_task_id,
+        );
+        self.apply_backend_connection(&mut request);
         let mut params = Map::new();
         params.insert("threadId".to_owned(), Value::String(thread_id.to_owned()));
         params.insert(
             "approvalPolicy".to_owned(),
-            codex_runtime_approval_policy(&runtime_event_request_from_link(link)),
+            codex_runtime_approval_policy(&request),
         );
         params.insert("excludeTurns".to_owned(), Value::Bool(true));
         if !link.workspace_path.trim().is_empty() {
@@ -1754,52 +2901,11 @@ impl RuntimeWorkRpcHandler {
 
         self.register_thread_event_route_from_store(thread_id);
         self.ensure_notification_router().await;
-        let response = client
-            .request("thread/resume", Value::Object(params))
-            .await?;
+        let response = client.resume_thread_for_action(&request, params).await?;
         Ok(response
             .get("thread")
             .and_then(|thread| string_field(thread, "id"))
             .unwrap_or_else(|| thread_id.to_owned()))
-    }
-
-    pub(super) async fn send_request_user_input_response(
-        &self,
-        local_task_id: &str,
-        response: Value,
-    ) -> Result<Value, AppIpcError> {
-        let sender = self
-            .active_request_user_inputs
-            .lock()
-            .ok()
-            .and_then(|requests| requests.get(local_task_id).cloned())
-            .map(|request| request.sender);
-        let Some(sender) = sender else {
-            return Ok(json!({
-                "success": false,
-                "error": "request_user_input is not pending",
-                "code": "missing_request_user_input",
-                "taskId": local_task_id,
-                "runtime": "codex",
-            }));
-        };
-        if sender.send(response).await.is_err() {
-            return Ok(json!({
-                "success": false,
-                "error": "request_user_input response channel is closed",
-                "code": "closed_request_user_input",
-                "taskId": local_task_id,
-                "runtime": "codex",
-            }));
-        }
-        self.set_interaction_status(local_task_id, None);
-        Ok(json!({
-            "success": true,
-            "accepted": true,
-            "deviceId": self.device_id,
-            "taskId": local_task_id,
-            "runtime": "codex",
-        }))
     }
 
     pub(super) async fn cancel_task(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -1812,8 +2918,44 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         stop_timeout: Duration,
     ) -> Result<Value, AppIpcError> {
-        let local_task_id = runtime_task_id(&payload)
+        self.cancel_task_with_stop_policy(payload, stop_timeout, false)
+            .await
+    }
+
+    pub(super) async fn cancel_task_with_stop_policy(
+        &self,
+        payload: Value,
+        stop_timeout: Duration,
+        require_stopped: bool,
+    ) -> Result<Value, AppIpcError> {
+        let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let local_task_id = self.canonical_local_task_id(&requested_task_id);
+        // A preparation can own the send gate while awaiting cancellable provider I/O.
+        let stopped_preparation = self.stop_preparing_turn_before_send_gate(&local_task_id)?;
+        if stopped_preparation {
+            // The notified owner cleans up its own preparation and queue reservation.
+            // Acknowledgement must not wait behind another send or touch its state.
+            return Ok(match self.local_task_link(&local_task_id) {
+                Some(link) => task_action_success(&link),
+                None => json!({
+                    "success": true,
+                    "accepted": true,
+                    "taskId": local_task_id,
+                    "runtime": "codex",
+                }),
+            });
+        }
+        let send_gate = self.task_send_gate(&local_task_id);
+        let _send_guard = send_gate.lock().await;
+        if let Err(error) = self.invalidate_stand_in_owner_request(&local_task_id) {
+            self.cancel_preparing_turn(&local_task_id);
+            self.request_active_turn_stop(&local_task_id);
+            self.resolve_pending_request_user_input_for_stop(&local_task_id);
+            return Err(error);
+        }
+        let pending_client_user_message_id = string_field(&payload, "clientUserMessageId")
+            .or_else(|| string_field(&payload, "client_user_message_id"));
         let link = self.local_task_link(&local_task_id);
         let thread_id = link.as_ref().and_then(runtime_session_id_from_link);
         let is_codex = link
@@ -1821,7 +2963,11 @@ impl RuntimeWorkRpcHandler {
             .map_or(true, |link| link.runtime.eq_ignore_ascii_case("codex"));
         let had_active_local_execution = self.is_active_local_task(&local_task_id);
         self.resolve_pending_request_user_input_for_stop(&local_task_id);
-        if self.remove_queued_turn(&local_task_id).await? {
+        let removed_queued = self.remove_queued_turn(&local_task_id).await?;
+        if removed_queued && require_stopped {
+            while self.remove_queued_turn(&local_task_id).await? {}
+        }
+        if removed_queued && (!require_stopped || !had_active_local_execution) {
             return Ok(match link {
                 Some(link) => task_action_success(&link),
                 None => json!({
@@ -1832,21 +2978,36 @@ impl RuntimeWorkRpcHandler {
                 }),
             });
         }
-        if self.cancel_preparing_worktree_turn(&local_task_id) {
-            return Ok(match link {
-                Some(link) => task_action_success(&link),
-                None => json!({
-                    "success": true,
-                    "accepted": true,
-                    "taskId": local_task_id,
-                    "runtime": "codex",
-                }),
-            });
-        }
-        if had_active_local_execution {
+        let cancelled_preparing_turn = self.cancel_preparing_turn(&local_task_id);
+        if cancelled_preparing_turn {
             self.request_active_turn_stop(&local_task_id);
+            return Ok(match link {
+                Some(link) => task_action_success(&link),
+                None => json!({
+                    "success": true,
+                    "accepted": true,
+                    "taskId": local_task_id,
+                    "runtime": "codex",
+                }),
+            });
         }
-        if is_codex && !had_active_local_execution {
+        let cancels_pending_send = pending_client_user_message_id.is_some()
+            && !had_active_local_execution
+            && !removed_queued
+            && !cancelled_preparing_turn;
+        if let (true, Some(client_user_message_id)) =
+            (cancels_pending_send, pending_client_user_message_id)
+        {
+            self.cancelled_pending_sends
+                .lock()
+                .expect("cancelled pending sends lock should not be poisoned")
+                .entry(local_task_id.clone())
+                .or_default()
+                .insert(client_user_message_id);
+        }
+        let had_active_local_execution =
+            self.request_active_turn_stop(&local_task_id) || had_active_local_execution;
+        if is_codex && !had_active_local_execution && !cancels_pending_send {
             if let Some(thread_id) = thread_id.as_deref() {
                 if self
                     .settle_local_execution_from_terminal_codex_turn(
@@ -1871,8 +3032,14 @@ impl RuntimeWorkRpcHandler {
         }
         let local_stop = self.abort_active_turn_with_timeout(&local_task_id, stop_timeout);
         let provider_stop = async {
-            match (is_codex, had_active_local_execution, thread_id.as_deref()) {
-                (true, false, Some(thread_id)) => tokio::time::timeout(
+            match (
+                is_codex,
+                had_active_local_execution,
+                cancels_pending_send,
+                thread_id.as_deref(),
+            ) {
+                (_, _, true, _) => true,
+                (true, false, false, Some(thread_id)) => tokio::time::timeout(
                     stop_timeout,
                     self.interrupt_provider_active_turn(thread_id),
                 )
@@ -1882,15 +3049,19 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let (local_stopped, provider_stopped) = tokio::join!(local_stop, provider_stop);
-        if !local_stopped {
+        if !local_stopped && !require_stopped {
             self.force_settle_local_task_execution(
                 &local_task_id,
-                thread_id,
+                thread_id.clone(),
                 "cancelled",
                 "cancel_timeout",
             );
         }
         let cleanup_pending = !local_stopped || !provider_stopped;
+
+        if cancels_pending_send {
+            self.settle_cancelled_idle_task(&local_task_id, thread_id.clone());
+        }
 
         Ok(match self.local_task_link(&local_task_id).or(link) {
             Some(link) => {
@@ -1933,19 +3104,27 @@ impl RuntimeWorkRpcHandler {
                 }));
             }
             let previous = scheduler.clone();
+            scheduler.refresh_automatic_waits(&self.store, None);
             let turn = scheduler.force_start(&local_task_id).ok_or_else(|| {
                 AppIpcError::new("runtime_queue_failed", "queued runtime task disappeared")
             })?;
             (previous, turn, scheduler.queued_turns.clone())
         };
-        if let Err(error) = self.persist_turn_queue(remaining_turns).await {
+        if let Err(error) = self
+            .persist_turn_queue(
+                remaining_turns,
+                Some(&previous),
+                std::slice::from_ref(&queued_turn),
+            )
+            .await
+        {
             *self
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned") = previous;
             return Err(error);
         }
-        self.reserve_worktree_preparation(&queued_turn);
+        self.reserve_turn_preparation(&queued_turn);
         drop(_operation);
         log_executor_event(
             "runtime work queued turn force started",
@@ -1955,6 +3134,10 @@ impl RuntimeWorkRpcHandler {
             .request
             .extra
             .contains_key(project_preparation::DEFERRED_ENVIRONMENT)
+            || queued_turn
+                .request
+                .extra
+                .contains_key(quota_recovery::MARKER)
         {
             self.start_queued_turn(queued_turn);
         } else if queued_turn
@@ -2021,7 +3204,10 @@ impl RuntimeWorkRpcHandler {
                 .collect::<Vec<_>>();
             (previous, ordered_task_ids, reordered)
         };
-        if let Err(error) = self.persist_turn_queue(reordered).await {
+        if let Err(error) = self
+            .persist_turn_queue(reordered, Some(&previous), &[])
+            .await
+        {
             *self
                 .turn_scheduler
                 .lock()
@@ -2070,7 +3256,14 @@ impl RuntimeWorkRpcHandler {
                 clear_completed_transcript_messages(&mut link.runtime_handle);
                 clear_transcript_snapshot_messages(&mut link.runtime_handle);
             }
-            link.thread_id = (!thread_id.is_empty()).then(|| thread_id.to_owned());
+            // Keep the current identity thread until the new thread is bound
+            // so the conversation can archive its native history.
+            let preserve_identity_thread = thread_id.is_empty()
+                && request.new_session
+                && super::super::conversation_sessions::is_identity_conversation(link);
+            if !preserve_identity_thread {
+                link.thread_id = (!thread_id.is_empty()).then(|| thread_id.to_owned());
+            }
             clear_runtime_handle_messages(&mut link.runtime_handle);
             if let Some(presentation) = presentation.clone() {
                 append_runtime_handle_user_message_presentation(
@@ -2096,7 +3289,9 @@ impl RuntimeWorkRpcHandler {
             link.updated_at = now_ms();
             set_runtime_handle_model_selection(&mut link.runtime_handle, payload);
             apply_runtime_profile_handle(&mut link.runtime_handle, payload);
-            link.interaction_status = None;
+            if !super::automatic_turns::is_automatic_input(request) {
+                link.interaction_status = None;
+            }
         });
         if updated.is_some() {
             return;
@@ -2135,6 +3330,7 @@ fn apply_runtime_profile_handle(runtime_handle: &mut Value, payload: &Value) {
             COLLABORATION_MANAGER_CONTEXT_KEY,
             "collaborationDispatchTaskId",
             "collaborationMemberRuntimeProfiles",
+            super::project_coordination_execution::IDENTITY_KEY,
         ] {
             if let Some(value) = profile.get(key) {
                 handle.insert(key.to_owned(), value.clone());
@@ -2168,6 +3364,17 @@ fn detach_collaboration_manager_from_backend_execution(
         request.get_mut("execution_request")
     };
     if let Some(execution_request) = execution_request.and_then(Value::as_object_mut) {
+        let system_prompt = execution_request
+            .get("system_prompt")
+            .or_else(|| execution_request.get("systemPrompt"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let instructions = crate::task_runtime::PUBLIC_ISSUE_MESSAGE_INSTRUCTIONS;
+        if !system_prompt.contains(instructions) {
+            let system_prompt = format!("{system_prompt}\n\n{instructions}");
+            execution_request.remove("systemPrompt");
+            execution_request.insert("system_prompt".to_owned(), Value::String(system_prompt));
+        }
         execution_request.insert(
             "task_id".to_owned(),
             Value::String(manager_task_id.to_owned()),
@@ -2239,27 +3446,6 @@ fn project_plugin_ids(request: &ExecutionRequest) -> Vec<String> {
         .collect()
 }
 
-fn apply_runtime_task_start_failure(link: &mut RuntimeTaskLink, error: &AppIpcError) {
-    link.running = false;
-    link.status = "failed".to_owned();
-    link.thread_status = "failed".to_owned();
-    link.turn_status = Some("failed".to_owned());
-    link.updated_at = now_ms();
-    link.completed_at = Some(link.updated_at);
-    normalize_settled_task_state(link);
-    if !link.runtime_handle.is_object() {
-        link.runtime_handle = json!({});
-    }
-    if let Some(runtime_handle) = link.runtime_handle.as_object_mut() {
-        runtime_handle.remove("queuePosition");
-        runtime_handle.insert("lastError".to_owned(), Value::String(error.message.clone()));
-        runtime_handle.insert(
-            "lastErrorCode".to_owned(),
-            Value::String(error.code.clone()),
-        );
-    }
-}
-
 fn normalize_friendly_title(value: &str) -> Option<String> {
     let title = value
         .lines()
@@ -2293,6 +3479,21 @@ pub(super) fn runtime_model_selection_changed(link: &RuntimeTaskLink, payload: &
     previous.is_some() && next.is_some() && previous != next
 }
 
+pub(super) fn runtime_model_provider_changed(link: &RuntimeTaskLink, payload: &Value) -> bool {
+    let previous = model_selection_identity(
+        link.runtime_handle
+            .get("modelSelection")
+            .or_else(|| link.runtime_handle.get("model_selection")),
+    );
+    let next = model_selection_identity(
+        payload
+            .get("modelSelection")
+            .or_else(|| payload.get("model_selection")),
+    );
+    matches!((previous, next), (Some(previous), Some(next))
+        if previous.model_type != next.model_type || previous.provider != next.provider)
+}
+
 pub(super) fn mark_runtime_model_switch(
     request: &mut ExecutionRequest,
     link: &RuntimeTaskLink,
@@ -2303,9 +3504,22 @@ pub(super) fn mark_runtime_model_switch(
             .extra
             .insert("wework_model_switched".to_owned(), Value::Bool(true));
     }
+    if runtime_model_provider_changed(link, payload) {
+        request.extra.insert(
+            "wework_model_provider_switched".to_owned(),
+            Value::Bool(true),
+        );
+    }
 }
 
-fn model_selection_identity(selection: Option<&Value>) -> Option<(String, Option<String>)> {
+#[derive(Debug, PartialEq, Eq)]
+struct ModelSelectionIdentity {
+    model_name: String,
+    model_type: Option<String>,
+    provider: Option<String>,
+}
+
+fn model_selection_identity(selection: Option<&Value>) -> Option<ModelSelectionIdentity> {
     let selection = selection?.as_object()?;
     let model_name = selection
         .get("modelName")
@@ -2322,12 +3536,34 @@ fn model_selection_identity(selection: Option<&Value>) -> Option<(String, Option
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    Some((model_name.to_owned(), model_type))
+    let provider = selection
+        .get("provider")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            let options = selection.get("options")?;
+            [
+                "runnerModelProvider",
+                "runner_model_provider",
+                "codexProviderId",
+                "codex_provider_id",
+            ]
+            .into_iter()
+            .find_map(|key| options.get(key).and_then(Value::as_str))
+        })
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    Some(ModelSelectionIdentity {
+        model_name: model_name.to_owned(),
+        model_type,
+        provider,
+    })
 }
 
 fn runtime_guidance_failure(
     local_task_id: &str,
-    active_turn: &ActiveCodexTurn,
+    thread_id: &str,
+    turn_id: &str,
     error: String,
 ) -> Value {
     let code = codex_guidance_failure_code(&error);
@@ -2336,8 +3572,8 @@ fn runtime_guidance_failure(
         &[
             ("local_task_id", local_task_id.to_owned()),
             ("code", code.to_owned()),
-            ("thread_id", active_turn.thread_id.clone()),
-            ("turn_id", active_turn.turn_id.clone()),
+            ("thread_id", thread_id.to_owned()),
+            ("turn_id", turn_id.to_owned()),
         ],
     );
     json!({
@@ -2393,18 +3629,111 @@ fn synthetic_transcript_turn_id_base(value: &str) -> Option<&str> {
     Some(turn_id)
 }
 
-fn retry_source_turn_id(payload: &Value) -> Option<String> {
+fn superseded_turn_identities(link: &RuntimeTaskLink, turn_id: &str) -> Vec<String> {
+    let mut identities = vec![turn_id.to_owned()];
+    if let Some(native_id) = resolve_codex_turn_id(link, turn_id) {
+        if native_id != turn_id {
+            identities.push(native_id.clone());
+        }
+        if let Some(mappings) = link
+            .runtime_handle
+            .get("turnIdsBySubtask")
+            .and_then(Value::as_object)
+        {
+            identities.extend(
+                mappings
+                    .iter()
+                    .filter(|(alias, native)| {
+                        native.as_str() == Some(native_id.as_str()) && alias.as_str() != turn_id
+                    })
+                    .map(|(alias, _)| alias.clone()),
+            );
+        }
+    }
+    identities
+}
+
+struct CodexThreadRevertResult {
+    thread_path: Option<String>,
+    previous_turn_id: Option<String>,
+}
+
+fn retain_codex_thread_persistence(
+    request: &mut ExecutionRequest,
+    link: Option<&RuntimeTaskLink>,
+) -> bool {
+    request.extra.remove("persist_runtime_thread");
+    if let Some(link) = link {
+        request.ephemeral |= link.ephemeral;
+        if link.ephemeral && !runtime_task_uses_ephemeral_codex_thread(link) {
+            request.persist_runtime_thread();
+        }
+    }
+    request.uses_ephemeral_codex_thread()
+}
+
+fn prune_reverted_turn_handle(
+    runtime_handle: &mut Value,
+    turn_id: &str,
+    old_client_message_id: Option<&str>,
+) {
+    let Some(handle) = runtime_handle.as_object_mut() else {
+        return;
+    };
+    if let Some(mappings) = handle
+        .get_mut("turnIdsBySubtask")
+        .and_then(Value::as_object_mut)
+    {
+        mappings.retain(|_, value| value.as_str() != Some(turn_id));
+    }
+    if let Some(presentations) = handle
+        .get_mut("userMessagePresentations")
+        .and_then(Value::as_array_mut)
+    {
+        presentations.retain(|presentation| {
+            let matches_turn = presentation.get("turnId").and_then(Value::as_str) == Some(turn_id);
+            let matches_client = old_client_message_id.is_some_and(|client_user_message_id| {
+                presentation
+                    .get("clientUserMessageId")
+                    .and_then(Value::as_str)
+                    == Some(client_user_message_id)
+                    || presentation
+                        .get("client_user_message_id")
+                        .and_then(Value::as_str)
+                        == Some(client_user_message_id)
+            });
+            !matches_turn && !matches_client
+        });
+    }
+    if let Some(turns) = handle
+        .get_mut("overloadRecoveryTurnIds")
+        .and_then(Value::as_array_mut)
+    {
+        turns.retain(|value| value.as_str() != Some(turn_id));
+    }
+    if let Some(turns) = handle
+        .get_mut("supersededTranscriptTurnIds")
+        .and_then(Value::as_array_mut)
+    {
+        turns.retain(|value| value.as_str() != Some(turn_id));
+    }
+}
+
+pub(super) fn retry_source_turn_id(payload: &Value) -> Option<String> {
     string_field(payload, "retrySourceTurnId")
         .or_else(|| string_field(payload, "retry_source_turn_id"))
         .filter(|turn_id| !turn_id.trim().is_empty())
 }
 
-fn latest_codex_turn_id(thread: &Value) -> Option<String> {
-    thread
-        .get("turns")
-        .and_then(Value::as_array)
-        .and_then(|turns| turns.last())
-        .and_then(|turn| string_field(turn, "id"))
+fn stand_in_waiting_for_user() -> Value {
+    json!({"pending":true,"accepted":false,"code":"stand_in_waiting_for_user"})
+}
+
+fn stand_in_guidance_during_interaction(link: &RuntimeTaskLink) -> bool {
+    matches!(
+        link.interaction_status.as_deref(),
+        None | Some(INTERACTION_WAITING_FOR_USER_INPUT)
+    )
 }
 
 #[cfg(test)]
@@ -2414,15 +3743,36 @@ mod tests {
     use crate::{local::app_ipc::AppIpcError, runtime_work::response::RuntimeTaskLink};
 
     use super::{
-        apply_runtime_task_start_failure, context_compaction_outcome, normalize_friendly_title,
+        apply_local_task_failure, context_compaction_outcome, normalize_friendly_title,
+        prune_reverted_turn_handle,
     };
 
     #[test]
-    fn normalizes_model_title_to_one_short_line() {
+    fn pruning_a_reverted_turn_removes_its_runtime_handle_bindings() {
+        let mut handle = json!({
+            "turnIdsBySubtask": {"subtask-old": "turn-old", "subtask-live": "turn-live"},
+            "userMessagePresentations": [
+                {"clientUserMessageId": "message-old", "turnId": "turn-old"},
+                {"clientUserMessageId": "message-live", "turnId": "turn-live"}
+            ],
+            "overloadRecoveryTurnIds": ["turn-old", "turn-live"],
+            "supersededTranscriptTurnIds": ["turn-old", "turn-live"]
+        });
+
+        prune_reverted_turn_handle(&mut handle, "turn-old", Some("message-old"));
+
+        assert_eq!(handle["turnIdsBySubtask"]["subtask-live"], "turn-live");
+        assert!(handle["turnIdsBySubtask"].get("subtask-old").is_none());
         assert_eq!(
-            normalize_friendly_title("  “为任务创建友好标题。”\n这是解释"),
-            Some("为任务创建友好标题".to_owned())
+            handle["userMessagePresentations"].as_array().unwrap().len(),
+            1
         );
+        assert_eq!(
+            handle["userMessagePresentations"][0]["clientUserMessageId"],
+            "message-live"
+        );
+        assert_eq!(handle["overloadRecoveryTurnIds"], json!(["turn-live"]));
+        assert_eq!(handle["supersededTranscriptTurnIds"], json!(["turn-live"]));
     }
 
     #[test]
@@ -2629,7 +3979,7 @@ mod tests {
             "Source repository identity changed after planning",
         );
 
-        apply_runtime_task_start_failure(&mut link, &error);
+        apply_local_task_failure(&mut link, &error);
 
         assert!(!link.running);
         assert_eq!(link.status, "failed");

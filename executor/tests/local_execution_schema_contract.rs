@@ -108,7 +108,7 @@ fn upgrades_v7_execution_table_missing_payload_without_losing_issues_or_runs() {
     let connection = Connection::open(path).unwrap();
     let upgrades: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version = 10",
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 11",
             [],
             |row| row.get(0),
         )
@@ -130,6 +130,31 @@ fn upgrades_v7_with_existing_payload_without_overwriting_it() {
     assert_eq!(executions.len(), 1);
     assert_eq!(executions[0].id, execution_id);
     assert_eq!(executions[0].status, "queued");
+}
+
+#[test]
+fn reopening_v11_restores_missing_runtime_query_indexes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tasks.sqlite");
+    drop(LocalTaskStore::open(&path).unwrap());
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "DROP INDEX ix_loop_items_bound_runtime_task;
+             DROP INDEX ix_loop_items_unfinished_arrangement_user;",
+        )
+        .unwrap();
+
+    drop(LocalTaskStore::open(&path).unwrap());
+    let restored: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN
+             ('ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(restored, 2);
 }
 
 #[test]

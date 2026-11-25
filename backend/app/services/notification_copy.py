@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 BOARD_LABEL = "看板"
-RUNTIME_REPLY_HINT = "引用本通知回复，即可继续该任务。"
+RUNTIME_REPLY_HINT = (
+    "在助理模式下引用本通知回复，可交给当前助理处理。发送 /standin 可进入。"
+)
 COMMENT_PREVIEW_MAX_CHARS = 200
 WEWORK_LINK_LABEL = "在 Wework 中打开"
 WEB_LINK_LABEL = "查看任务"
@@ -26,6 +28,8 @@ COLLABORATION_NOTIFICATION_KINDS = (
     "mention",
     "execution",
     "issue_dispatch_assignment",
+    "issue_shared",
+    "issue_participation",
 )
 
 
@@ -97,6 +101,19 @@ class NotificationTarget:
             if value:
                 payload[key] = value
         return payload
+
+
+@dataclass(frozen=True)
+class PersonalIssueInvitationTarget:
+    item_id: str
+    item_title: str
+
+    def payload(self) -> dict[str, Any]:
+        return {
+            "personalIssueId": self.item_id,
+            "itemTitle": self.item_title,
+            "assigned": False,
+        }
 
 
 @dataclass(frozen=True)

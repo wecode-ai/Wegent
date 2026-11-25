@@ -1,23 +1,29 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process'
-import { dirname, resolve } from 'node:path'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isolateAiVerifyRuntimeEnvironment } from './ai-verify-environment.mjs'
 import { wrapWindowsScriptCommand } from './child-process-command.mjs'
 import { resolveHarnessRuntimeAssetCacheEnvironment } from './lib/harness-runtime-cache.mjs'
+import { electronToolchainLockPath } from './lib/electron-toolchain-lock.mjs'
+import { acquireProcessLock } from './lib/process-lock.mjs'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const weworkDir = resolve(scriptDir, '..')
 const pnpmCommand = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
 const isolatedEnvironment = isolateAiVerifyRuntimeEnvironment(process.env)
+const buildCacheRoot = await mkdtemp(join(tmpdir(), 'wework-ai-verify-build-'))
 const prebuiltExecutorPath = process.env.WEWORK_E2E_PREBUILT_EXECUTOR_PATH?.trim()
 const prebuiltExecutorWaitSeconds = process.env.WEWORK_E2E_PREBUILT_EXECUTOR_WAIT_SECONDS?.trim()
 const buildEnvironment = {
   ...resolveHarnessRuntimeAssetCacheEnvironment(
     isolatedEnvironment,
     { platform: process.platform },
-    weworkDir
+    weworkDir,
+    buildCacheRoot
   ),
   VITE_WEWORK_E2E: 'true',
   VITE_WEWORK_RELEASE_CHANNEL: 'stable',
@@ -48,5 +54,26 @@ function run(command, args, environment = process.env) {
   })
 }
 
-await run(pnpmCommand, ['run', 'prepare:electron'])
-await run(pnpmCommand, ['--dir', 'electron', 'run', 'build:package'], buildEnvironment)
+try {
+  // Packaging consumes its verified ZIP directly, without a development runtime.
+  if (process.env.WEWORK_ELECTRON_DEPENDENCIES_READY !== 'true') {
+    const releaseToolchainLock = await acquireProcessLock(electronToolchainLockPath)
+    try {
+      await run(pnpmCommand, ['--dir', 'electron', 'install', '--frozen-lockfile'])
+    } finally {
+      await releaseToolchainLock()
+    }
+  }
+  await run(
+    pnpmCommand,
+    [
+      '--dir',
+      'electron',
+      'run',
+      process.argv.includes('--prepare-only') ? 'prepare:package' : 'build:package',
+    ],
+    buildEnvironment
+  )
+} finally {
+  await rm(buildCacheRoot, { recursive: true, force: true })
+}

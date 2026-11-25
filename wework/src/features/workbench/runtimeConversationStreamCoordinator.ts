@@ -1,3 +1,4 @@
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { WorkbenchServices } from './workbenchServices'
 import {
@@ -15,22 +16,31 @@ interface Registration {
 interface Coordinator {
   registrations: Map<symbol, Registration>
   nextOrder: number
-  sourceToken: symbol | null
+  sourceStream: WorkbenchServices['chatStream'] | null
   unsubscribe: (() => void) | null
 }
 
 const coordinator: Coordinator = {
   registrations: new Map(),
   nextOrder: 1,
-  sourceToken: null,
+  sourceStream: null,
   unsubscribe: null,
+}
+
+export interface RuntimeConversationStreamRegistration {
+  (): void
+  update(
+    chatStream: WorkbenchServices['chatStream'],
+    handlers: RuntimeConversationStreamHandlers,
+    active: boolean
+  ): void
 }
 
 export function registerRuntimeConversationStream(
   chatStream: WorkbenchServices['chatStream'],
   handlers: RuntimeConversationStreamHandlers,
   active: boolean
-): () => void {
+): RuntimeConversationStreamRegistration {
   const token = Symbol('runtime-conversation-stream-registration')
   coordinator.registrations.set(token, {
     active,
@@ -39,51 +49,58 @@ export function registerRuntimeConversationStream(
     order: coordinator.nextOrder++,
   })
   ensureSubscription()
-  return () => {
+  logCoordinatorStage('registered')
+  const unregister = () => {
     coordinator.registrations.delete(token)
-    if (coordinator.sourceToken === token) {
-      replaceSubscription()
-    } else if (coordinator.registrations.size === 0) {
-      disposeSubscription()
-    }
+    ensureSubscription()
+    logCoordinatorStage('unregistered')
   }
+  return Object.assign(unregister, {
+    update(
+      nextStream: WorkbenchServices['chatStream'],
+      nextHandlers: RuntimeConversationStreamHandlers,
+      nextActive: boolean
+    ) {
+      const registration = coordinator.registrations.get(token)
+      if (!registration) return
+      registration.chatStream = nextStream
+      registration.handlers = nextHandlers
+      registration.active = nextActive
+      // Metadata updates retain both provider order and the existing parser subscription.
+      ensureSubscription()
+    },
+  })
 }
 
 function ensureSubscription(): void {
-  if (coordinator.unsubscribe) return
   const source = preferredRegistration()
-  if (!source) return
-  coordinator.sourceToken = source.token
-  coordinator.unsubscribe = source.registration.chatStream.subscribe(
-    createDelegatingHandlers(coordinator)
-  )
-}
-
-function replaceSubscription(): void {
+  if (coordinator.unsubscribe && coordinator.sourceStream === source?.chatStream) return
   disposeSubscription()
-  ensureSubscription()
+  if (!source) return
+  coordinator.sourceStream = source.chatStream
+  coordinator.unsubscribe = source.chatStream.subscribe(createDelegatingHandlers(coordinator))
 }
 
 function disposeSubscription(): void {
   coordinator.unsubscribe?.()
   coordinator.unsubscribe = null
-  coordinator.sourceToken = null
+  coordinator.sourceStream = null
 }
 
-function preferredRegistration(): { token: symbol; registration: Registration } | null {
-  let selected: { token: symbol; registration: Registration } | null = null
-  for (const [token, registration] of coordinator.registrations) {
-    if (selected && Number(selected.registration.active) > Number(registration.active)) {
+function preferredRegistration(): Registration | null {
+  let selected: Registration | null = null
+  for (const registration of coordinator.registrations.values()) {
+    if (selected && Number(selected.active) > Number(registration.active)) {
       continue
     }
     if (
       selected &&
-      selected.registration.active === registration.active &&
-      selected.registration.order > registration.order
+      selected.active === registration.active &&
+      selected.order > registration.order
     ) {
       continue
     }
-    selected = { token, registration }
+    selected = registration
   }
   return selected
 }
@@ -106,7 +123,10 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
       activeHandlers(coordinator)?.onAssistantFirstToken?.(...args),
     onAssistantResponseSize: (...args) =>
       activeHandlers(coordinator)?.onAssistantResponseSize?.(...args),
-    onAssistantSettled: (...args) => activeHandlers(coordinator)?.onAssistantSettled?.(...args),
+    onAssistantSettled: (...args) => {
+      logCoordinatorStage('assistant-settled', { taskId: args[0].taskId, turnId: args[1] })
+      activeHandlers(coordinator)?.onAssistantSettled?.(...args)
+    },
     onContextUsageUpdated: (...args) =>
       activeHandlers(coordinator)?.onContextUsageUpdated?.(...args),
     onSubagentActivity: (...args) => activeHandlers(coordinator)?.onSubagentActivity?.(...args),
@@ -116,10 +136,22 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     onRuntimeGoalCleared: (...args) => activeHandlers(coordinator)?.onRuntimeGoalCleared?.(...args),
     onRuntimeSupervisorUpdated: (...args) =>
       activeHandlers(coordinator)?.onRuntimeSupervisorUpdated?.(...args),
-    onRuntimeGoalContinuation: (...args) =>
-      activeHandlers(coordinator)?.onRuntimeGoalContinuation?.(...args),
+    onRuntimeTurnUpdated: (...args) => activeHandlers(coordinator)?.onRuntimeTurnUpdated?.(...args),
     onRuntimePlanUpdated: (...args) => activeHandlers(coordinator)?.onRuntimePlanUpdated?.(...args),
     onRuntimeTransportReplaced: (...args) =>
       activeHandlers(coordinator)?.onRuntimeTransportReplaced?.(...args),
+  })
+}
+
+function logCoordinatorStage(action: string, details: Record<string, unknown> = {}): void {
+  if (import.meta.env.VITE_WEWORK_E2E !== 'true') return
+  logRuntimeTaskCreateStage('runtime-stream-owner', {
+    action,
+    registrations: coordinator.registrations.size,
+    activeRegistrations: [...coordinator.registrations.values()].filter(entry => entry.active)
+      .length,
+    sourceOrder: preferredRegistration()?.order ?? null,
+    subscribed: coordinator.unsubscribe !== null,
+    ...details,
   })
 }

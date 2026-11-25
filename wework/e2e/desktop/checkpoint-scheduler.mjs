@@ -1,6 +1,71 @@
-export async function runWithCheckpointResources({ checkpoints, workerCount, resourceFor, run }) {
+// These checkpoints materialize packaged runtimes or repeatedly reload the full
+// renderer. Run them alone so Chromium's network service stays stable on the
+// four-vCPU desktop E2E runners. CI shard estimates must account for this prefix.
+export const RESOURCE_EXCLUSIVE_CHECKPOINTS = new Set([
+  'release-package-startup',
+  // Native development approval starts a second complete Electron/Core runtime.
+  'security-boundaries',
+  'collaboration-issue-task-discovery',
+  // Its strict latency budget must observe the product rather than four
+  // unrelated Electron workloads saturating the CI runner.
+  'runtime-load-performance',
+  // Its partial-inventory guard must run through the real system-idle scheduler.
+  // Parallel Electron workloads keep CPU pressure above the production limit.
+  'plugin-uninstall-lost-response',
+])
+
+export const LINUX_CORE_HISTORY_CHECKPOINT = 'running-conversation-history'
+
+const LINUX_CORE_EXCLUSIVE_CHECKPOINTS = new Set([
+  LINUX_CORE_HISTORY_CHECKPOINT,
+  // Concurrent desktop sessions inflate these CPU samples on four-vCPU runners.
+  'idle-executor-requests',
+  'executor-stream-recovery',
+])
+
+export function isResourceExclusiveCheckpoint(checkpoint, linuxCore = false) {
+  return (
+    RESOURCE_EXCLUSIVE_CHECKPOINTS.has(checkpoint) ||
+    (linuxCore && LINUX_CORE_EXCLUSIVE_CHECKPOINTS.has(checkpoint))
+  )
+}
+
+// Backend startup and concurrent Electron sessions can delay the 200ms Python
+// descriptor request. Keep the workloads observed during descriptor timeouts
+// off the same runner as Python startup.
+const PYTHON_RUNTIME_STARTUP_PEERS = [
+  'collaboration-shared-core',
+  'collaboration-templates',
+  'collaboration-template-app-device-routing',
+  'claude-runtime',
+  'conversation-state',
+  'stand-in-sessions',
+  'stand-in-cli',
+  'quota-recovery',
+  'permission-modes',
+]
+
+export function linuxCoreCheckpointResources(checkpoint) {
+  if (checkpoint === 'python-runtime' || checkpoint === 'plugin-development') {
+    return PYTHON_RUNTIME_STARTUP_PEERS
+  }
+  return PYTHON_RUNTIME_STARTUP_PEERS.includes(checkpoint) ? [checkpoint] : []
+}
+
+export async function runWithCheckpointResources({
+  checkpoints,
+  workerCount,
+  resourceFor,
+  exclusiveFor = () => false,
+  run,
+}) {
+  const exclusiveCheckpoints = checkpoints.filter(checkpoint => exclusiveFor(checkpoint))
+  for (const checkpoint of exclusiveCheckpoints) {
+    await run(checkpoint)
+  }
+  const parallelCheckpoints = checkpoints.filter(checkpoint => !exclusiveFor(checkpoint))
   const resourcesByCheckpoint = new Map(
-    checkpoints.map(checkpoint => {
+    parallelCheckpoints.map(checkpoint => {
       const configuredResources = resourceFor(checkpoint)
       const resources = Array.isArray(configuredResources)
         ? configuredResources
@@ -12,7 +77,7 @@ export async function runWithCheckpointResources({ checkpoints, workerCount, res
   )
   const constrainedResources = new Set()
   const resourceCounts = new Map()
-  for (const checkpoint of checkpoints) {
+  for (const checkpoint of parallelCheckpoints) {
     for (const resource of resourcesByCheckpoint.get(checkpoint)) {
       const count = (resourceCounts.get(resource) ?? 0) + 1
       resourceCounts.set(resource, count)
@@ -20,10 +85,10 @@ export async function runWithCheckpointResources({ checkpoints, workerCount, res
     }
   }
   const pending = [
-    ...checkpoints.filter(checkpoint =>
+    ...parallelCheckpoints.filter(checkpoint =>
       resourcesByCheckpoint.get(checkpoint).some(resource => constrainedResources.has(resource))
     ),
-    ...checkpoints.filter(
+    ...parallelCheckpoints.filter(
       checkpoint =>
         !resourcesByCheckpoint.get(checkpoint).some(resource => constrainedResources.has(resource))
     ),

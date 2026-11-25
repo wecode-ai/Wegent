@@ -6,7 +6,7 @@
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
 from fastapi import HTTPException, status
 
@@ -29,6 +29,7 @@ from app.services.video_generation_params import apply_video_generation_params
 from app.services.wework_model_config import (
     merge_model_reasoning,
     wework_model_config_options,
+    wework_model_token_limits,
 )
 from shared.codex_model_catalog import (
     codex_catalog_model_id_for_upstream,
@@ -247,17 +248,8 @@ def _catalog_model_id_from_model_spec(
     explicit_catalog_model_id = _catalog_model_id_from_model_options(env)
     if explicit_catalog_model_id:
         return explicit_catalog_model_id
-    upstream_api_format = _canonical_codex_upstream_api_format(
-        str(
-            model_spec.get("apiFormat")
-            or model_config.get("apiFormat")
-            or model_spec.get("protocol")
-            or model_config.get("protocol")
-            or ""
-        )
-    )
     return codex_catalog_model_id_for_upstream(
-        env.get("model_id") or env.get("modelId"), upstream_api_format
+        env.get("model_id") or env.get("modelId")
     )
 
 
@@ -459,10 +451,7 @@ def _build_codex_runtime_model_config(
     effective_catalog_model_id = (
         catalog_model_id
         or resolved_config.get("codex_catalog_model_id")
-        or codex_catalog_model_id_for_upstream(
-            resolved_config.get("model_id"),
-            resolved_config.get("upstream_api_format"),
-        )
+        or codex_catalog_model_id_for_upstream(resolved_config.get("model_id"))
     )
     if effective_catalog_model_id:
         resolved_config["codex_catalog_model_id"] = effective_catalog_model_id
@@ -590,7 +579,7 @@ def _build_cloud_gateway_model_config(
         "upstream_api_format": upstream_api_format,
         # This selects Codex capability metadata; model_id remains the exact
         # authorized cloud resource sent to the gateway.
-        "codex_catalog_model_id": catalog_model_id or "wework-gpt-5.6-sol",
+        "codex_catalog_model_id": catalog_model_id or "wework-gpt-6.1-sol",
         "base_url": f"{backend_base}/api/runtime-work/llm-responses-proxy",
         "api_key": token,
         "default_headers": {
@@ -602,6 +591,10 @@ def _build_cloud_gateway_model_config(
         },
         "runtime_config": {"codex": {"use_user_config": False, "configured": True}},
     }
+    # The executor derives the Claude Code auto-compact budget from these
+    # values, so they must come from the Model CRD instead of relying on
+    # client-side model options that a web-started task never sends.
+    config.update(wework_model_token_limits(model_spec or {}, provider_config))
     config.update(model_options)
     return config
 
@@ -629,12 +622,10 @@ def build_wework_runtime_model_config(
         return resolved
     resolved_catalog_model_id = resolved.get(
         "codex_catalog_model_id"
-    ) or codex_catalog_model_id_for_upstream(
-        resolved.get("model_id"), resolved.get("upstream_api_format")
-    )
+    ) or codex_catalog_model_id_for_upstream(resolved.get("model_id"))
     if resolved_catalog_model_id:
         gateway_config["codex_catalog_model_id"] = resolved_catalog_model_id
-    gateway_config["tool_profile"] = "custom"
+    gateway_config["tool_profile"] = "function"
     gateway_config["codex_responses_compat_proxy"] = True
     return gateway_config
 
@@ -703,6 +694,21 @@ def _apply_user_runtime_config(
     return status
 
 
+def web_runtime_guidance_enabled(
+    web_runtime_guidance: Optional[bool], payload: Any
+) -> bool:
+    """Resolve whether this request targets the Wegent web client.
+
+    The web client renders ``wegent://`` links, so guidance that depends on the
+    scheme system must be limited to it.
+    """
+    if web_runtime_guidance is not None:
+        return bool(web_runtime_guidance)
+    return payload is not None and (
+        getattr(payload, "client_origin", None) == CLIENT_ORIGIN_FRONTEND
+    )
+
+
 @trace_sync("chat.prepare_execution_request", tracer_name="backend.chat")
 def prepare_execution_request(
     task: TaskResource,
@@ -725,6 +731,7 @@ def prepare_execution_request(
     generation_params: Any = None,
     include_wework_space_mcp: bool = False,
     web_runtime_guidance: Optional[bool] = None,
+    allow_new_session_fallback: bool = False,
 ) -> "ExecutionRequest":
     """Resolve models and build the request with a worker-owned session.
 
@@ -747,6 +754,13 @@ def prepare_execution_request(
     try:
         # Build unified execution request
         builder = TaskRequestBuilder(db)
+        from app.services.subscription.history_window import (
+            is_subscription_task,
+            resolve_subscription_history_limit,
+        )
+
+        history_limit = resolve_subscription_history_limit(db, task, history_limit)
+        is_subscription = is_subscription or is_subscription_task(task)
 
         # Extract feature flags from payload if provided
         if payload is not None:
@@ -757,11 +771,9 @@ def prepare_execution_request(
             additional_skills = getattr(payload, "additional_skills", None)
             if additional_skills:
                 preload_skills = list(preload_skills or []) + list(additional_skills)
-        if web_runtime_guidance is None:
-            web_runtime_guidance = (
-                payload is not None
-                and getattr(payload, "client_origin", None) == CLIENT_ORIGIN_FRONTEND
-            )
+        web_runtime_guidance = web_runtime_guidance_enabled(
+            web_runtime_guidance, payload
+        )
 
         # Extract model override from task metadata labels
         # This is where force_override_bot_model is stored when task is created
@@ -896,6 +908,7 @@ def prepare_execution_request(
             runtime_model_config=runtime_model_config,
             include_wework_space_mcp=include_wework_space_mcp,
             user_generation=user_generation,
+            allow_new_session_fallback=allow_new_session_fallback,
         )
         request.device_id = device_id or request.device_id
 

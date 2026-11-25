@@ -1,0 +1,86 @@
+.task-detail-more-menu-trigger {
+  display: flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  padding: 0;
+  color: rgb(var(--color-text-secondary));
+  background: transparent;
+  cursor: pointer;
+}
+
+.task-detail-more-menu-trigger:hover,
+.task-detail-more-menu-trigger[data-open] {
+  color: rgb(var(--color-text-primary));
+  background: rgb(var(--color-bg-muted));
+}
+
+.task-detail-more-menu-popover {
+  width: 200px;
+  max-width: min(calc(100vw - 16px), var(--available-width));
+  max-height: min(520px, calc(100dvh - 16px), var(--available-height));
+  overflow-y: auto;
+  border: 0.5px solid rgb(var(--color-border));
+  border-radius: 12px;
+  padding: 4px;
+  background: rgb(var(--color-popover) / 98%);
+  color: rgb(var(--color-text-primary));
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: inherit;
+  line-height: 1.5;
+  box-shadow: 0 8px 24px -6px rgb(0 0 0 / 14%);
+  backdrop-filter: blur(12px);
+}
+
+.task-detail-more-menu-action,
+.task-detail-more-menu-danger {
+  display: flex;
+  width: 100%;
+  min-height: 30px;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 8px;
+  color: rgb(var(--color-text-primary));
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-detail-more-menu-action:hover {
+  background: rgb(var(--color-bg-muted));
+}
+
+.task-detail-more-menu-danger {
+  color: rgb(var(--color-destructive));
+}
+
+.task-detail-more-menu-danger:hover {
+  background: rgb(var(--color-destructive) / 6%);
+}
+
+:where(html:not([data-input-modality='pointer'])) .task-detail-more-menu-trigger:focus-visible,
+:where(html:not([data-input-modality='pointer']))
+  .task-detail-more-menu-popover
+  button:focus-visible {
+  outline: 2px solid rgb(var(--color-focus) / 70%);
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .task-detail-more-menu-trigger {
+    width: 44px;
+    height: 44px;
+  }
+
+  .task-detail-more-menu-popover button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

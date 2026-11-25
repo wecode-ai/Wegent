@@ -11,9 +11,10 @@ const WEWORK_RUNTIME_NAMESPACE = "/wework-runtime";
 const REQUEST_EVENT = "runtime:request";
 const RUNTIME_EVENT = "runtime:event";
 const ACK_TIMEOUT_MS = 75_000;
+const TRANSCRIPT_SEARCH_TIMEOUT_MS = 120_000;
 export const RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS = 15_000;
 const RUNTIME_RPC_COMPRESSED_ENCODING = "gzip+base64+json";
-const COMMAND_ACK_GRACE_MS = 10_000;
+const RPC_ACK_GRACE_MS = 10_000;
 const MAX_COMMAND_TIMEOUT_SECONDS = 600;
 
 interface DecompressionStreamConstructor {
@@ -34,6 +35,8 @@ interface RuntimeIpcAck<T> {
   error?: {
     code?: string;
     message?: string;
+    retryable?: boolean;
+    details?: Record<string, unknown>;
   };
 }
 
@@ -69,7 +72,9 @@ export function createCloudRuntimeIpcClient(
       method: string,
       params: Record<string, unknown> = {},
       deviceId?: string,
-      timeoutMs = ACK_TIMEOUT_MS,
+      timeoutMs = method === "runtime.tasks.transcript.search"
+        ? TRANSCRIPT_SEARCH_TIMEOUT_MS
+        : ACK_TIMEOUT_MS,
     ): Promise<T> {
       if (
         method === "runtime.tasks.transcript" &&
@@ -90,16 +95,35 @@ export function createCloudRuntimeIpcClient(
     async subscribe(
       handler: (event: RuntimeEvent) => void,
     ): Promise<() => void> {
-      await client.ensureConnected();
       const runtimeHandler = (event: RuntimeEvent) => {
         handler(event);
       };
+      // The facade retains listeners across reconnects; registration must not
+      // depend on the first handshake finishing within the RPC timeout.
       client.socket.on(RUNTIME_EVENT, runtimeHandler);
-      return () => client.socket.off(RUNTIME_EVENT, runtimeHandler);
+      const unsubscribeReconnect = client.onReconnect(() => {
+        // The relay has no replay cursor: a new connection invalidates continuity.
+        handler({
+          event: "executor.event_lagged",
+          payload: { skipped: 0, reason: "transport_reconnected" },
+        });
+      });
+      const cleanup = () => {
+        client.socket.off(RUNTIME_EVENT, runtimeHandler);
+        unsubscribeReconnect();
+      };
+      try {
+        await client.connect();
+        return cleanup;
+      } catch (error) {
+        cleanup();
+        throw error;
+      }
     },
     async reconnect() {
       client.disconnect();
       await client.connect(undefined, true);
+      await client.ensureConnected();
     },
     dispose() {
       client.dispose();
@@ -142,15 +166,34 @@ async function emitRuntimeRequest<T>(
     timeoutMs,
   );
   const acknowledgementTimeoutMs =
-    method === "device.execute_command"
-      ? relayTimeoutSeconds * 1000 + COMMAND_ACK_GRACE_MS
+    method === "device.execute_command" ||
+    method === "runtime.tasks.transcript.search"
+      ? relayTimeoutSeconds * 1000 + RPC_ACK_GRACE_MS
       : timeoutMs;
 
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    const timeout = window.setTimeout(() => {
+    const cleanup = () => {
+      globalThis.clearTimeout(timeout);
+      client.socket.off("disconnect", onDisconnect);
+    };
+    const onDisconnect = (reason: string) => {
       if (settled) return;
       settled = true;
+      cleanup();
+      console.warn("[Wework] Cloud runtime RPC connection closed", {
+        request_id: requestId,
+        method,
+        device_id: targetDeviceId,
+        elapsed_ms: Date.now() - startedAt,
+        reason,
+      });
+      reject(new Error(`${method} connection closed`));
+    };
+    const timeout = globalThis.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       console.warn("[Wework] Cloud runtime RPC request timed out", {
         request_id: requestId,
         method,
@@ -160,6 +203,11 @@ async function emitRuntimeRequest<T>(
       reject(new Error(`${method} timed out`));
     }, acknowledgementTimeoutMs);
 
+    client.socket.on("disconnect", onDisconnect);
+    if (!client.socket.connected) {
+      onDisconnect("connection closed before request");
+      return;
+    }
     client.socket.emit(
       REQUEST_EVENT,
       {
@@ -184,7 +232,7 @@ async function emitRuntimeRequest<T>(
           return;
         }
         settled = true;
-        window.clearTimeout(timeout);
+        cleanup();
         if (!ack) {
           console.warn(
             "[Wework] Cloud runtime RPC returned an empty acknowledgement",
@@ -206,7 +254,13 @@ async function emitRuntimeRequest<T>(
             elapsed_ms: Date.now() - startedAt,
             code: ack.error?.code,
           });
-          reject(new Error(formatRuntimeIpcError(ack)));
+          reject(
+            Object.assign(new Error(formatRuntimeIpcError(ack)), {
+              code: ack.error?.code,
+              retryable: ack.error?.retryable,
+              details: ack.error?.details,
+            }),
+          );
           return;
         }
         void decodeRuntimeIpcResult<T>(ack.result ?? null).then(
@@ -251,7 +305,7 @@ async function decodeRuntimeIpcResult<T>(result: unknown): Promise<T> {
     throw new Error("Runtime RPC gzip decompression is not supported");
   }
 
-  const binary = window.atob(result.payload);
+  const binary = globalThis.atob(result.payload);
   const payload = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
     payload[index] = binary.charCodeAt(index);

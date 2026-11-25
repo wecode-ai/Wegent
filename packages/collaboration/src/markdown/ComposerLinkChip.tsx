@@ -2,6 +2,7 @@ import { useMarkdownServices } from "./MarkdownServices";
 import { Link2 } from "lucide-react";
 import { useMemo } from "react";
 import { getRecognizedLink } from "./link-preview";
+import { COMPOSER_LINK_LABEL_CLASS } from "./linkPresentation";
 
 export interface ComposerLinkChipPayload {
   url: string;
@@ -37,11 +38,17 @@ export function ComposerLinkChip({ payload }: ComposerLinkChipProps) {
       data-composer-link-url={payload.url}
       data-composer-link-provider={recognized?.provider ?? "external"}
       href={payload.url}
+      target="_blank"
+      rel="noopener noreferrer"
       className="composer-link-node composer-mention-link"
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        void openExternalUrl(payload.url);
+        void Promise.resolve(openExternalUrl(payload.url)).catch((error) => {
+          console.error("[Wework] Failed to open composer link", {
+            error: error instanceof Error ? error.name : typeof error,
+          });
+        });
       }}
       title={payload.url}
     >
@@ -57,7 +64,7 @@ export function ComposerLinkChip({ payload }: ComposerLinkChipProps) {
           <Link2 className="composer-mention-icon h-4 w-4" />
         )}
       </span>
-      <span className="composer-mention-label">{payload.label}</span>
+      <span className={COMPOSER_LINK_LABEL_CLASS}>{payload.label}</span>
     </a>
   );
 }

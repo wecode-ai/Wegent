@@ -12,9 +12,9 @@ providing complete Bot, Model, Ghost, Shell, and Skill resolution.
 
 import json
 import logging
-from typing import Any, List, Optional, Union
+from typing import TYPE_CHECKING, Any, List, Optional, Union
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -32,10 +32,15 @@ from app.services.execution.git_credentials import (
     classify_git_auth_transport,
     extract_git_domain,
 )
+from app.services.execution.provider_guidance import (
+    apply_provider_configuration_guidance,
+    build_provider_configuration_prompt,
+)
 from app.services.execution.skill_generation import (
     apply_skill_generation_to_skills,
 )
 from app.services.execution.skill_mcp import extract_skill_mcp_servers
+from app.services.execution_permission_scope import execution_resource_scope
 from app.services.ghost_capabilities import (
     MergedGhostCapabilities,
     load_ghost_chain,
@@ -54,12 +59,16 @@ from app.services.skill_resolution import (
     build_skill_ref_meta,
     find_skill_by_name,
     find_skill_by_ref,
+    get_runtime_skill_shells,
 )
 from app.services.user_mcp_oauth import is_secure_mcp_url, user_mcp_oauth_service
 from app.services.user_mcp_service import MCP_AUTH_MODE_OAUTH, user_mcp_service
 from app.stores.tasks import subtask_store, task_store
 from shared.models import ExecutionRequest
 from shared.models.db import Kind, User
+
+if TYPE_CHECKING:  # The connector services import this module's dependencies.
+    from app.services.connector_apps import ConnectorApp
 
 logger = logging.getLogger(__name__)
 SELECTED_KB_PRELOAD_SKILL = "wegent-knowledge"
@@ -213,6 +222,7 @@ class TaskRequestBuilder:
         # Session
         history_limit: Optional[int] = None,
         new_session: bool = False,
+        allow_new_session_fallback: bool = False,
         previous_bot_id: Optional[int] = None,
         attachments: Optional[List[dict]] = None,
         # Subscription
@@ -250,6 +260,8 @@ class TaskRequestBuilder:
             is_user_selected_kb: Whether knowledge bases are user-selected
             history_limit: Maximum number of history messages
             new_session: Whether to start a new session
+            allow_new_session_fallback: Whether an unproven continuation may
+                start a new session; only selected continuation callers set it
             attachments: List of attachment dictionaries
             is_subscription: Whether this is a subscription task
             system_mcp_config: System MCP configuration
@@ -427,19 +439,67 @@ class TaskRequestBuilder:
         # Get collaboration model
         collaboration_model = team_crd.spec.collaborationModel or "solo"
 
-        # Merge user-selected skills into bot_config so Executor downloads them
-        if bot_config and resolved_skills:
-            all_skill_names = [s["name"] for s in resolved_skills]
-            existing_skills = set(bot_config[0].get("skills", []))
-            for name in all_skill_names:
-                if name not in existing_skills:
-                    bot_config[0].setdefault("skills", []).append(name)
-                    existing_skills.add(name)
-            self._sync_skill_refs_to_bot_configs(bot_config, skill_refs)
+        if (
+            collaboration_model == "coordinate"
+            and bot_config
+            and bot_config[0].get("shell_type") in {"ClaudeCode", "Codex"}
+        ):
+            self._extend_resolved_skills_from_bot_configs(
+                bot_configs=bot_config,
+                resolved_skills=resolved_skills,
+                skill_refs=skill_refs,
+                team=team,
+                user=user,
+            )
+        self._merge_runtime_skills(
+            bot_configs=bot_config,
+            resolved_skills=resolved_skills,
+            skill_refs=skill_refs,
+            team=team,
+        )
+        self._attach_selected_connector_skill_servers(
+            resolved_skills, resolved_preload_skills
+        )
 
         # Generate task-scoped identities before finalizing MCP capabilities.
         auth_token = self._generate_auth_token(task, subtask, user)
         skill_identity_token = self._generate_skill_identity_token(task, subtask, user)
+        (
+            connector_skills,
+            connector_preload_skills,
+            matched_lazy_connector_slugs,
+        ) = self._connector_skill_configs(
+            bot=bot,
+            user=user,
+            auth_token=auth_token,
+            message=message,
+            excluded_slugs={
+                skill["connector_slug"]
+                for skill in resolved_skills
+                if skill.get("connector_slug") and skill.get("mcpServers")
+            },
+        )
+        if connector_skills:
+            resolved_skills = [*resolved_skills, *connector_skills]
+            for skill_name in connector_preload_skills:
+                if skill_name not in resolved_preload_skills:
+                    resolved_preload_skills.append(skill_name)
+                if skill_name not in resolved_user_selected:
+                    resolved_user_selected.append(skill_name)
+            logger.info(
+                "[TaskRequestBuilder] Added %d lazy connector skill(s): %s; preloaded=%s",
+                len(connector_skills),
+                [skill["name"] for skill in connector_skills],
+                connector_preload_skills,
+            )
+
+        # Coding shells read MCP servers from the Bot config, so authorized
+        # connector apps are attached there unless a device executor already
+        # exposes its local ``wegent_apps`` proxy.
+        has_local_device = bool(
+            self._extract_task_device_id(task)
+            or (workspace.get("project") or {}).get("device_id")
+        )
 
         managed_mcp_config: dict[str, dict] = {}
         if include_wework_space_mcp:
@@ -466,16 +526,16 @@ class TaskRequestBuilder:
             shell_type = bot_config[0].get("shell_type", "")
             if shell_type in {"ClaudeCode", "Codex"}:
                 if collaboration_model == "coordinate":
-                    self._extend_resolved_skills_from_bot_configs(
-                        bot_configs=bot_config,
-                        resolved_skills=resolved_skills,
-                        skill_refs=skill_refs,
-                        team=team,
-                        user=user,
-                    )
                     self._merge_coordinate_capabilities_into_leader(bot_config)
                     self._sync_skill_refs_to_bot_configs(bot_config, skill_refs)
                 self._prepare_mcp_for_coding_executor(bot_config[0], resolved_skills)
+                if not has_local_device:
+                    self._attach_connector_mcp_for_coding_shell(
+                        bot_config[0],
+                        user=user,
+                        auth_token=auth_token,
+                        message=message,
+                    )
 
         # Build MCP servers configuration (with auto-injection for subscription tasks)
         mcp_servers = self._build_mcp_servers(
@@ -484,6 +544,7 @@ class TaskRequestBuilder:
             user=user,
             is_subscription=is_subscription,
             auth_token=auth_token,
+            matched_lazy_connector_slugs=matched_lazy_connector_slugs,
         )
         if managed_mcp_config:
             managed_servers = []
@@ -537,7 +598,6 @@ class TaskRequestBuilder:
                 workspace_source=project_workspace.get("workspace_source"),
                 workspace_path=project_workspace.get("project_workspace_path"),
             )
-
         request_project_id = _first_present_project_id(
             project_workspace.get("project_id"), task.project_id
         )
@@ -554,10 +614,25 @@ class TaskRequestBuilder:
             fork_sessions=fork_sessions,
             executor_deleted=getattr(subtask, "executor_deleted_at", False),
             new_session=new_session,
+            is_subscription=is_subscription,
         )
+        legacy_session_fallback = self._should_start_new_session(
+            allow_new_session_fallback=allow_new_session_fallback,
+            new_session=new_session,
+            task=task,
+            user=user,
+            bot_configs=bot_config,
+            inherited_sessions=inherited_sessions,
+            legacy_session_bindings=legacy_session_bindings,
+        )
+        if legacy_session_fallback:
+            # The caller authorized a safe fresh-session fallback for this
+            # continuation, which has no authenticated prior-session evidence.
+            new_session = True
 
         execution_request = ExecutionRequest(
             task_id=task.id,
+            task_title=task.json.get("spec", {}).get("title"),
             subtask_id=subtask.id,
             team_id=team.id,
             team_name=team.name,
@@ -607,6 +682,7 @@ class TaskRequestBuilder:
             is_group_chat=is_group_chat,
             history_limit=history_limit,
             new_session=new_session,
+            legacy_session_fallback=legacy_session_fallback,
             fork_runtime=fork_runtime,
             inherited_sessions=inherited_sessions,
             legacy_session_bindings=legacy_session_bindings,
@@ -624,6 +700,7 @@ class TaskRequestBuilder:
             executor_name=getattr(subtask, "executor_name", None),
             executor_namespace=getattr(subtask, "executor_namespace", None),
         )
+        apply_provider_configuration_guidance(execution_request)
         logger.info(
             "[TaskRequestBuilder] Execution request attachment diagnostics: "
             "task_id=%s, subtask_id=%s, shell_type=%s, attachments=%d, "
@@ -696,6 +773,7 @@ class TaskRequestBuilder:
         fork_sessions: list[dict[str, Any]],
         executor_deleted: bool,
         new_session: bool,
+        is_subscription: bool = False,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         needs_bindings = (
             not new_session
@@ -707,11 +785,26 @@ class TaskRequestBuilder:
         )
         persisted = []
         if executor_deleted or needs_bindings:
-            persisted = self._extract_persisted_sessions(
-                subtask_store.list_assistant_by_task(
-                    self.db, task_id=task.id, owner_user_id=user.id
+            if (
+                is_subscription
+                or getattr(task, "is_active", None) == TaskResource.STATE_SUBSCRIPTION
+            ):
+                persisted = self._merge_inherited_sessions(
+                    subtask_store.list_recent_executor_sessions_by_task(
+                        self.db,
+                        task_id=task.id,
+                        owner_user_id=user.id,
+                        bot_ids=[
+                            config["id"] for config in bot_configs if config.get("id")
+                        ],
+                    )
                 )
-            )
+            else:
+                persisted = self._extract_persisted_sessions(
+                    subtask_store.list_assistant_by_task(
+                        self.db, task_id=task.id, owner_user_id=user.id
+                    )
+                )
         inherited = self._merge_inherited_sessions(
             fork_sessions, persisted if executor_deleted else []
         )
@@ -721,6 +814,31 @@ class TaskRequestBuilder:
             else []
         )
         return inherited, bindings
+
+    @staticmethod
+    def _should_start_new_session(
+        *,
+        allow_new_session_fallback: bool,
+        new_session: bool,
+        task: TaskResource,
+        user: User,
+        bot_configs: list[dict[str, Any]],
+        inherited_sessions: list[dict[str, Any]],
+        legacy_session_bindings: list[dict[str, Any]],
+    ) -> bool:
+        """Whether an unproven owner continuation may start a fresh session."""
+
+        return (
+            allow_new_session_fallback
+            and not new_session
+            and task.user_id == user.id
+            and any(
+                config.get("shell_type") in {"Codex", "ClaudeCode"}
+                for config in bot_configs
+            )
+            and not inherited_sessions
+            and not legacy_session_bindings
+        )
 
     @staticmethod
     def _build_legacy_session_bindings(
@@ -856,6 +974,7 @@ class TaskRequestBuilder:
             if skill_name not in existing_skill_names
         ]
         if not missing_skill_names:
+            apply_provider_configuration_guidance(request)
             return request
 
         if not request.task_data:
@@ -908,6 +1027,16 @@ class TaskRequestBuilder:
                 user=user,
             )
 
+        self._merge_runtime_skills(
+            bot_configs=request.bot,
+            resolved_skills=resolved_skills,
+            skill_refs=skill_refs,
+            team=team,
+        )
+        self._attach_selected_connector_skill_servers(
+            resolved_skills, resolved_preload_skills
+        )
+
         preload_skill_refs = {
             name: skill_refs[name]
             for name in resolved_preload_skills
@@ -920,6 +1049,7 @@ class TaskRequestBuilder:
         request.user_selected_skills = resolved_user_selected
         request.skill_refs = skill_refs
         request.preload_skill_refs = preload_skill_refs
+        apply_provider_configuration_guidance(request)
 
         if not request.bot:
             return request
@@ -1013,9 +1143,16 @@ class TaskRequestBuilder:
             "User-facing file access:",
             "- Do not assume the user can access local paths, container paths, "
             "terminal sessions, or files you create directly.",
-            "- If you create, edit, or download files for the user, tell the user "
-            'to click "View the task files" / "查看任务文件" in the Wegent task '
-            "page to browse, preview, or download them.",
+            "- For final user-facing deliverables, follow the runtime-provided "
+            "artifact declaration or file-delivery instructions before your final "
+            "response. Writing a file alone does not publish an artifact card.",
+            "- After successful delivery, mention the filename and direct the user "
+            "to its artifact card in the conversation to preview or download it. "
+            "Do not claim a downloadable artifact is available if delivery failed "
+            "or was not performed.",
+            '- Use "View the task files" / "查看任务文件" only for browsing workspace '
+            "files, such as source code or intermediate files, not as a substitute "
+            "for delivering final user-facing files.",
             "- Keep paths in your answer as useful context when relevant, but do "
             "not present a runtime path as the only way for the user to get a file.",
             "",
@@ -1023,7 +1160,8 @@ class TaskRequestBuilder:
             "- Match Wegent's web interaction model instead of giving generic "
             "sandbox or local-terminal instructions.",
             "- If the task runs on a selected device, remember that generated "
-            "files may live on that device or be exposed through Wegent task files.",
+            "files remain on that device; the artifact card provides access after "
+            "successful declaration, without uploading file contents to Backend.",
             WEB_RUNTIME_GUIDANCE_CLOSE,
         ]
         guidance = "\n".join(guidance_lines)
@@ -1325,6 +1463,7 @@ class TaskRequestBuilder:
 
         return model_config
 
+    @execution_resource_scope()
     def _get_secondary_model_config(
         self,
         bot: Kind,
@@ -1515,6 +1654,7 @@ class TaskRequestBuilder:
         shell_info = self._resolve_shell_info(bot, user_id)
         return shell_info["shell_type"]
 
+    @execution_resource_scope()
     def _resolve_shell_info(self, bot: Kind, user_id: int) -> dict:
         """Resolve shell info from bot's shellRef.
 
@@ -1713,6 +1853,9 @@ class TaskRequestBuilder:
                                     f"Preloaded Skill not found: {skill_name}"
                                 )
                             skill_refs[skill_name] = build_skill_ref_meta(preload_skill)
+                            skills[-1] = self._build_skill_data(
+                                preload_skill, user=user
+                            )
                         logger.info(
                             "[_get_bot_skills] Skill '%s' added to preload and user_selected (from Ghost)",
                             skill_name,
@@ -1765,6 +1908,16 @@ class TaskRequestBuilder:
                         skill_refs[skill_name] = build_skill_ref_meta(
                             resolved_selected_skill
                         )
+                        skills = [
+                            (
+                                self._build_skill_data(
+                                    resolved_selected_skill, user=user
+                                )
+                                if item["name"] == skill_name
+                                else item
+                            )
+                            for item in skills
+                        ]
                     logger.info(
                         "[_get_bot_skills] Skill '%s' added to preload and user_selected (user selected, already in Ghost)",
                         skill_name,
@@ -1985,6 +2138,9 @@ class TaskRequestBuilder:
         }
 
         # Include optional fields if present
+        runtime_shells = get_runtime_skill_shells(skill)
+        if runtime_shells:
+            skill_data["bindShells"] = runtime_shells
         if skill_crd.spec.config:
             skill_data["config"] = skill_crd.spec.config
 
@@ -2004,7 +2160,43 @@ class TaskRequestBuilder:
         )
         if runtime_service:
             provider, service = runtime_service
-            if provider["configuration_mode"] == "user":
+            if service.get("connector_slug"):
+                # Connector-managed services normally run through the
+                # `wegent-connectors` bridge, but historical users may still
+                # hold a personal Streamable HTTP URL (API key mode). Keep that
+                # configuration working instead of forcing a re-authorization.
+                configured_server = None
+                connector_connected = False
+                skill_data["connector_slug"] = str(service["connector_slug"])
+                if user:
+                    configured_server = user_mcp_service.get_enabled_mcp_server(
+                        getattr(user, "preferences", None),
+                        provider["provider_id"],
+                        service["service_id"],
+                    )
+                user_id = getattr(user, "id", None)
+                if user_id is not None:
+                    from app.services.connector_apps import connector_app_service
+
+                    available, _ = connector_app_service.split_by_availability(
+                        self.db, user
+                    )
+                    connector_connected = any(
+                        app.slug == str(service["connector_slug"]) for app in available
+                    )
+                skill_data["connector_available"] = connector_connected
+                # Once the connector app is authorized it owns the tool surface;
+                # keeping both paths would expose every tool twice.
+                if not configured_server or connector_connected:
+                    skill_data.pop("mcpServers", None)
+                elif user:
+                    self._apply_user_mcp_oauth_header(
+                        skill_data,
+                        user=user,
+                        provider_id=provider["provider_id"],
+                        service=service,
+                    )
+            elif provider["configuration_mode"] == "user":
                 configured_server = None
                 if user:
                     configured_server = user_mcp_service.get_enabled_mcp_server(
@@ -2015,13 +2207,9 @@ class TaskRequestBuilder:
 
                 if not configured_server:
                     skill_data.pop("mcpServers", None)
-                    skill_data["prompt"] = (
-                        self._build_unconfigured_provider_skill_prompt(
-                            skill_data.get("prompt"),
-                            provider_id=provider["provider_id"],
-                            provider_display_name=provider["display_name"],
-                            service=service,
-                        )
+                    skill_data["configuration_required"] = True
+                    skill_data["prompt"] = build_provider_configuration_prompt(
+                        provider, service
                     )
                 elif user:
                     self._apply_user_mcp_oauth_header(
@@ -2067,12 +2255,25 @@ class TaskRequestBuilder:
         servers = skill_data.get("mcpServers")
         if not isinstance(servers, dict):
             return
-        server_name = service.get("server_name")
+        service_id = str(service.get("service_id") or "")
+        server_name = str(service.get("server_name") or "")
+        legacy_server_name = server_name.replace("_", "-")
         server = servers.get(server_name)
+        if server is None:
+            # Older public Skills used hyphenated provider server names. Keep
+            # OAuth working while those deployed Skill assets are upgraded.
+            server = servers.get(legacy_server_name)
         if not isinstance(server, dict):
+            logger.warning(
+                "[MCP-OAUTH] Provider MCP server not found for %s/%s: "
+                "expected %s or %s",
+                provider_id,
+                service_id,
+                server_name,
+                legacy_server_name,
+            )
             return
 
-        service_id = str(service.get("service_id") or "")
         if (
             user_mcp_service.get_service_auth_mode(
                 getattr(user, "preferences", None), provider_id, service_id
@@ -2108,47 +2309,15 @@ class TaskRequestBuilder:
             )
             return
 
+        logger.info(
+            "[MCP-OAUTH] Attached bearer authorization for %s/%s",
+            provider_id,
+            service_id,
+        )
+
         headers = dict(server.get("headers") or {})
         headers["Authorization"] = f"Bearer {access_token}"
         server["headers"] = headers
-
-    @staticmethod
-    def _build_unconfigured_provider_skill_prompt(
-        existing_prompt: str | None,
-        *,
-        provider_id: str,
-        provider_display_name: str,
-        service: dict[str, Any],
-    ) -> str:
-        """Build a guidance-only prompt when a provider skill is not configured."""
-        display_name = service.get("display_name") or service["service_id"]
-        modal_link = (
-            f"wegent://modal/mcp-provider-config?provider={provider_id}"
-            f"&service={service['service_id']}"
-        )
-
-        guidance_prompt = f"""
-## Configuration Required
-
-The current session does not have a usable {display_name} MCP configured.
-
-Required behavior:
-- Do not pretend to access {provider_display_name} data or local files for this request.
-- Tell the user that {display_name} MCP is not available in the current session.
-- Ask the user to click [打开{display_name} MCP 配置弹窗]({modal_link}) to finish configuration.
-- Keep the guidance brief. If the user asks how to get the URL, direct them to the provider MCP page for this service.
-
-Response template:
-当前会话还没有可用的{display_name} MCP，所以我现在不能直接访问{provider_display_name}能力。
-
-请先点击 [打开{display_name} MCP 配置弹窗]({modal_link}) 完成配置。
-
-配置完成后，再让我继续处理你的{provider_display_name}请求。
-""".strip()
-
-        if existing_prompt:
-            return f"{existing_prompt.rstrip()}\n\n{guidance_prompt}"
-        return guidance_prompt
 
     # =========================================================================
     # Bot Configuration Building
@@ -2216,7 +2385,6 @@ Response template:
 
         bot_configs = []
         for bot, member in bot_members:
-
             bot_crd = Bot.model_validate(bot.json)
             bot_spec = bot_crd.spec
 
@@ -2299,6 +2467,7 @@ Response template:
                 "plugins": ghost_plugins,
                 "skills": ghost_skills,
                 "skill_refs": ghost_skill_refs,
+                "preload_skills": (list(merged.preload_skills) if ghost_skills else []),
                 "capability_mode": bot_spec.capability_mode,
                 "role": member.role if member and member.role else "worker",
                 "base_image": base_image,
@@ -2324,6 +2493,44 @@ Response template:
             )
 
         return bot_configs
+
+    def _merge_runtime_skills(
+        self,
+        *,
+        bot_configs: list[dict] | None,
+        resolved_skills: list[dict],
+        skill_refs: dict[str, dict],
+        team: Kind,
+    ) -> None:
+        """Merge resolved Skills while preserving each Bot's exact references."""
+        if not bot_configs:
+            return
+        leader = bot_configs[0]
+        leader["skills"] = list(
+            dict.fromkeys(
+                [*(leader.get("skills") or []), *(s["name"] for s in resolved_skills)]
+            )
+        )
+        leader["skill_refs"] = {**(leader.get("skill_refs") or {}), **skill_refs}
+        for index, config in enumerate(bot_configs):
+            references = config.setdefault("skill_refs", {})
+            for name in config.get("skills") or []:
+                current = references.get(name)
+                resolved = skill_refs.get(name)
+                if resolved and (
+                    not current or self._skill_refs_match(current, resolved)
+                ):
+                    references[name] = resolved
+                elif current:
+                    skill = self._find_attached_skill_by_ref(
+                        name, skill_id=current.get("skill_id")
+                    )
+                    if skill:
+                        references[name] = build_skill_ref_meta(skill)
+                elif index:
+                    skill = self._find_skill(name, team)
+                    if skill:
+                        references[name] = build_skill_ref_meta(skill)
 
     @staticmethod
     def _sync_skill_refs_to_bot_configs(
@@ -2432,6 +2639,7 @@ Response template:
         user: User,
         is_subscription: bool = False,
         auth_token: str = "",
+        matched_lazy_connector_slugs: list[str] | None = None,
     ) -> list[dict]:
         """Build MCP servers configuration.
 
@@ -2454,6 +2662,7 @@ Response template:
             team: Team Kind object
             is_subscription: Whether this is a subscription task
             auth_token: Authentication token for MCP server
+            matched_lazy_connector_slugs: Lazy apps matched by message keywords
 
         Returns:
             List of MCP server configuration dictionaries
@@ -2528,16 +2737,347 @@ Response template:
 
         merged_servers = list(servers_by_name.values())
 
+        connector_servers = self._connector_mcp_servers(
+            bot=bot,
+            user=user,
+            auth_token=auth_token,
+            matched_lazy_connector_slugs=matched_lazy_connector_slugs,
+        )
+        if connector_servers:
+            merged_servers.extend(connector_servers)
+
         if merged_servers:
             logger.info(
-                "[TaskRequestBuilder] Built %d MCP servers (system=%d, bot=%d): %s",
+                "[TaskRequestBuilder] Built %d MCP servers (system=%d, bot=%d, connector=%d): %s",
                 len(merged_servers),
                 len(system_mcp_servers),
                 len(bot_mcp_servers),
+                len(connector_servers),
                 [s["name"] for s in merged_servers],
             )
 
         return merged_servers
+
+    def _connector_mcp_servers(
+        self,
+        *,
+        bot: Kind,
+        user: User,
+        auth_token: str,
+        matched_lazy_connector_slugs: list[str] | None = None,
+    ) -> list[dict]:
+        """Expose authorized connector apps through the backend MCP endpoint.
+
+        Only the Chat shell uses this bridge. Coding shells read their MCP
+        servers from the per-Bot config, where HTTP headers survive the
+        executor normalization.
+        """
+        if not auth_token or not self._bot_uses_chat_shell(bot, user.id):
+            return []
+        from app.mcp_server.server import get_mcp_connectors_config
+
+        backend_url = settings.BACKEND_INTERNAL_URL.rstrip("/")
+        result: list[dict] = []
+        if self._user_has_callable_connectors(user):
+            config = get_mcp_connectors_config(backend_url, auth_token)
+            for server_name, server_config in config.items():
+                entry = {
+                    "name": server_name,
+                    "url": server_config.get("url", ""),
+                    "type": server_config.get("type", "streamable-http"),
+                }
+                if "headers" in server_config:
+                    entry["auth"] = server_config["headers"]
+                result.append(entry)
+
+        for slug in dict.fromkeys(matched_lazy_connector_slugs or []):
+            result.append(
+                {
+                    "name": f"wegent-connector-{slug}",
+                    "url": f"{backend_url}/mcp/connectors/sse",
+                    "type": "streamable-http",
+                    "auth": {
+                        "Authorization": f"Bearer {auth_token}",
+                        "X-Connector-App": slug,
+                    },
+                    "timeout": 180,
+                }
+            )
+        if result:
+            logger.info(
+                "[TaskRequestBuilder] Injected connector MCP servers for user %s: %s",
+                user.id,
+                [server["name"] for server in result],
+            )
+        return result
+
+    def _bot_uses_chat_shell(self, bot: Kind, user_id: int) -> bool:
+        """Resolve the shell type instead of relying on a shell's display name."""
+        try:
+            return self._resolve_shell_type(bot, user_id) == "Chat"
+        except (AttributeError, ValueError, ValidationError):
+            # Connector capability discovery fails closed when a partial Bot
+            # object cannot resolve its persisted CRD.
+            return False
+
+    def _user_has_callable_connectors(self, user: User) -> bool:
+        """Whether the user has at least one static connector app."""
+        try:
+            from app.services.connector_apps import connector_app_service
+
+            available, _ = connector_app_service.split_by_availability(self.db, user)
+            static_apps, _ = connector_app_service.split_by_loading_mode(available)
+            return bool(static_apps)
+        except Exception:
+            logger.exception(
+                "[TaskRequestBuilder] Failed to resolve connector apps for user %s",
+                user.id,
+            )
+            return False
+
+    def _connector_skill_configs(
+        self,
+        *,
+        bot: Kind,
+        user: User,
+        auth_token: str,
+        message: Union[str, list] = "",
+        excluded_slugs: set[str] | None = None,
+    ) -> tuple[list[dict], list[str], list[str]]:
+        """Build lazy Skill configs for connector apps using skill loading.
+
+        Chat Shell already knows how to defer an inactive Skill's MCP server
+        until ``load_skill`` is called. Reusing that path keeps the static
+        ``wegent-connectors`` MCP limited to static apps while exposing lazy
+        apps through the normal Skill catalog. Lazy apps whose admin keywords
+        match the user message are preloaded so their MCP is ready immediately.
+        """
+        if not auth_token or not self._bot_uses_chat_shell(bot, user.id):
+            return [], [], []
+        from app.services.execution.connector_guidance import (
+            connector_authorization_link,
+        )
+
+        skill_apps = self._authorized_lazy_connector_apps(user)
+        if not skill_apps:
+            return [], [], []
+
+        backend_url = settings.BACKEND_INTERNAL_URL.rstrip("/")
+        prompt_text = self._extract_prompt_text(message).casefold()
+        configs: list[dict] = []
+        preload: list[str] = []
+        matched_slugs: list[str] = []
+        for app in skill_apps:
+            if app.slug in (excluded_slugs or set()):
+                continue
+            skill_name = f"wegent-connector-{app.slug}"
+            description = f"Use the administrator-managed {app.name} connector app."
+            if app.description:
+                description = f"{description} {app.description}"
+            authorization_link = connector_authorization_link(app.slug)
+            matched = self._connector_keywords_match(prompt_text, app.keywords)
+            config = {
+                "name": skill_name,
+                "displayName": app.name,
+                "description": description,
+                "prompt": (
+                    f"# Connector app: {app.name}\n\n"
+                    f"Use this connector only when the task needs {app.name}. "
+                    f"Its tools are the ones exposed for `{app.slug}`; use the "
+                    f"tool list instead of assuming an exact name. Pass every "
+                    "argument with the JSON type declared in the tool's input "
+                    "schema; never send a number for a string field.\n\n"
+                    "Authentication is managed by Wegent. Never request or expose "
+                    "credentials. If a tool reports `connector_auth_required`, "
+                    "tell the user to re-authorize with "
+                    f"[打开 {app.name} 授权]({authorization_link}). "
+                    "This also applies when the tool list is empty or a tool is "
+                    "missing: always give that link and never describe the "
+                    "failure as a temporary connection or session problem."
+                ),
+            }
+            if not matched:
+                config["mcpServers"] = {
+                    skill_name: {
+                        "type": "streamable-http",
+                        "url": f"{backend_url}/mcp/connectors/sse",
+                        "headers": {
+                            "Authorization": f"Bearer {auth_token}",
+                            "X-Connector-App": app.slug,
+                        },
+                        "timeout": 180,
+                    }
+                }
+            configs.append(config)
+            if matched:
+                preload.append(skill_name)
+                matched_slugs.append(app.slug)
+        return configs, preload, matched_slugs
+
+    @staticmethod
+    def _attach_selected_connector_skill_servers(
+        skill_configs: list[dict], selected_skill_names: list[str]
+    ) -> None:
+        """Mount the app scope when a provider Skill is explicitly selected."""
+        selected = set(selected_skill_names)
+        for skill in skill_configs:
+            slug = skill.get("connector_slug")
+            if (
+                not slug
+                or skill["name"] not in selected
+                or not skill.get("connector_available")
+            ):
+                continue
+            skill["mcpServers"] = {
+                f"wegent-connector-{slug}": {
+                    "type": "streamable-http",
+                    "url": "${{backend_api_url}}/mcp/connectors/sse",
+                    "headers": {
+                        "Authorization": "Bearer ${{task_token}}",
+                        "X-Connector-App": slug,
+                    },
+                    "timeout": 180,
+                }
+            }
+
+    def _authorized_lazy_connector_apps(self, user: User) -> List["ConnectorApp"]:
+        """Return the caller's authorized apps that load their tools on demand."""
+        try:
+            from app.services.connector_apps import connector_app_service
+
+            available, _ = connector_app_service.split_by_availability(self.db, user)
+            _, skill_apps = connector_app_service.split_by_loading_mode(available)
+            return skill_apps
+        except Exception:
+            logger.exception(
+                "[TaskRequestBuilder] Failed to resolve lazy connector apps for user %s",
+                user.id,
+            )
+            return []
+
+    def _attach_connector_mcp_for_coding_shell(
+        self,
+        bot_config: dict,
+        *,
+        user: User,
+        auth_token: str,
+        message: Union[str, list],
+    ) -> None:
+        """Give cloud coding shells the connector MCP servers they can reach.
+
+        Coding executors read MCP servers from the Bot config and keep their
+        HTTP ``headers``; the top-level ``mcp_servers`` contract carries
+        ``auth``, which executor normalization drops.
+        """
+        if not auth_token:
+            return
+        servers = self._coding_shell_connector_servers(
+            user=user,
+            auth_token=auth_token,
+            message=message,
+            shell_type=bot_config.get("shell_type", ""),
+        )
+        if not servers:
+            return
+        existing = bot_config.get("mcp_servers") or []
+        existing_names = {
+            server.get("name") for server in existing if isinstance(server, dict)
+        }
+        existing_scopes = {
+            (server.get("headers") or {}).get("X-Connector-App")
+            for server in existing
+            if isinstance(server, dict)
+        }
+        bot_config["mcp_servers"] = [
+            *existing,
+            *(
+                server
+                for server in servers
+                if server["name"] not in existing_names
+                and (server.get("headers") or {}).get("X-Connector-App")
+                not in (existing_scopes - {None})
+            ),
+        ]
+        # Reuse the coding-shell normalization so Claude Code sees "http".
+        self._prepare_mcp_for_coding_executor(bot_config, [])
+        logger.info(
+            "[TaskRequestBuilder] Attached %d connector MCP server(s) for coding "
+            "shell: %s",
+            len(servers),
+            [server["name"] for server in servers],
+        )
+
+    def _coding_shell_connector_servers(
+        self,
+        *,
+        user: User,
+        auth_token: str,
+        message: Union[str, list],
+        shell_type: str,
+    ) -> list[dict]:
+        """Scoped connector MCP entries for coding shells without a local proxy.
+
+        Placeholders match the runtime Skill pattern, so the executor resolves
+        the backend URL and task token for its own network position.
+        """
+        headers = {"Authorization": "Bearer ${{task_token}}"}
+        # Compact lazy discovery belongs to the Rust-owned public MCP route,
+        # not the Python internal alias, which exposes direct tools only.
+        connector_url = "${{backend_api_url}}/mcp/connectors/sse"
+        servers: list[dict] = []
+        if self._user_has_callable_connectors(user):
+            servers.append(
+                {
+                    "name": "wegent-connectors",
+                    "type": "streamable-http",
+                    "url": connector_url,
+                    "headers": dict(headers),
+                    "timeout": 180,
+                }
+            )
+        prompt_text = self._extract_prompt_text(message).casefold()
+        lazy_apps = self._authorized_lazy_connector_apps(user)
+        if shell_type == "ClaudeCode" and lazy_apps:
+            # Keep one compact entry point independent of keyword or Skill
+            # preloading: Claude may reject the longer eager tool identities.
+            servers.append(
+                {
+                    "name": "wca",
+                    "type": "streamable-http",
+                    "url": connector_url,
+                    "headers": {**headers, "X-Connector-Loading": "lazy"},
+                    "timeout": 180,
+                    "alwaysLoad": True,
+                }
+            )
+        for app in lazy_apps:
+            matched = self._connector_keywords_match(prompt_text, app.keywords)
+            if shell_type == "ClaudeCode" and not matched:
+                continue
+            app_headers = {**headers, "X-Connector-App": app.slug}
+            if not matched:
+                # Keep a compact discovery entry reachable without eagerly
+                # listing every upstream schema or requiring a keyword match.
+                app_headers["X-Connector-Loading"] = "lazy"
+            servers.append(
+                {
+                    "name": f"wegent-connector-{app.slug}",
+                    "type": "streamable-http",
+                    "url": connector_url,
+                    "headers": app_headers,
+                    "timeout": 180,
+                }
+            )
+        return servers
+
+    @staticmethod
+    def _connector_keywords_match(text: str, keywords: list[str]) -> bool:
+        """Match one keyword phrase; spaces require every term to be present."""
+        for keyword in keywords or []:
+            terms = [term for term in keyword.casefold().split() if term]
+            if terms and all(term in text for term in terms):
+                return True
+        return False
 
     @staticmethod
     def _extract_prompt_text(message: Union[str, list]) -> str:

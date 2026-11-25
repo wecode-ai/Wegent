@@ -15,15 +15,27 @@ $passwordText = [Convert]::ToBase64String(
 $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
 $credential = [PSCredential]::new("$env:COMPUTERNAME\$userName", $password)
 $workspace = (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
+$logDirectory = Join-Path $workspace ".ci-artifacts/windows-standard-user"
+New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+$stdoutPath = Join-Path $logDirectory "stdout.log"
+$stderrPath = Join-Path $logDirectory "stderr.log"
 $userSid = $null
 
 try {
+  & powershell.exe -NoProfile -NonInteractive -File (
+    Join-Path $PSScriptRoot "prepare-windows-e2e-display.ps1"
+  )
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to prepare the Windows desktop E2E display"
+  }
   $user = New-LocalUser `
     -Name $userName `
     -Password $password `
     -AccountNeverExpires `
     -PasswordNeverExpires
   $userSid = $user.SID.Value
+  @{ name = $userName; sid = $userSid } | ConvertTo-Json |
+    Set-Content -LiteralPath (Join-Path $logDirectory "account-$PID.json")
   Add-LocalGroupMember -Group "Users" -Member $userName
 
   if (
@@ -76,14 +88,33 @@ try {
     -LoadUserProfile `
     -WorkingDirectory $workspace `
     -NoNewWindow `
-    -Wait `
+    -RedirectStandardOutput $stdoutPath `
+    -RedirectStandardError $stderrPath `
     -PassThru
+  # Credentialed processes do not reliably inherit the runner's console handles.
+  # Keep independent logs and forward output while the process is still running.
+  $readers = @($stdoutPath, $stderrPath) | ForEach-Object {
+    [IO.StreamReader]::new([IO.File]::Open(
+      $_, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite
+    ))
+  }
+  try {
+    do {
+      $finished = $process.WaitForExit(1000)
+      foreach ($reader in $readers) {
+        $output = $reader.ReadToEnd()
+        if ($output) { Write-Host -NoNewline $output }
+      }
+    } while (-not $finished)
+    $process.WaitForExit()
+    foreach ($reader in $readers) {
+      $output = $reader.ReadToEnd()
+      if ($output) { Write-Host -NoNewline $output }
+    }
+  } finally {
+    foreach ($reader in $readers) { $reader.Dispose() }
+  }
   exit $process.ExitCode
 } finally {
-  if ($userSid) {
-    Get-CimInstance -ClassName Win32_UserProfile -ErrorAction SilentlyContinue |
-      Where-Object { $_.SID -eq $userSid } |
-      Remove-CimInstance -ErrorAction SilentlyContinue
-  }
-  Remove-LocalUser -Name $userName -ErrorAction SilentlyContinue
+  & (Join-Path $workspace ".github/scripts/stop-windows-standard-user-processes.ps1")
 }

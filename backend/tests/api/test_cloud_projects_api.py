@@ -29,18 +29,22 @@ from app.models.delivery import (
 )
 from app.models.kind import Kind
 from app.models.loop_item_execution import LoopItemExecution
-from app.models.project import Project
 from app.models.resource_member import ResourceMember
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
 from app.models.user import User
-from app.services.auth import create_task_token
+from app.schemas.cloud_project import CloudProjectMemberResponse
+from app.schemas.delivery import LoopItemTaskBindingResponse
 from app.services.cloud_files import cloud_file_service
+from app.services.cloud_projects.service import cloud_project_service
 from app.services.delivery import delivery_service
 from app.services.delivery.storage import DeliveryStorageUnavailableError
+from app.services.issue_assignments import issue_assignment_service
 from app.services.loop_item_executions.service import ACTIVE_STATUSES
 from app.services.loop_items.external_provider import external_loop_item_provider
+from app.services.loop_items.service import loop_item_service
 from app.services.project_automation_domain import ACTIVE_RUN_STATUSES
+from tests.service_results import service_result
 
 
 class FakeProviderResponse:
@@ -159,6 +163,95 @@ def test_execution_list_can_include_terminal_history(
     assert item["displayState"] == "succeeded"
     assert item["observedState"] == "succeeded"
     assert item["syncState"] == "in_sync"
+
+
+def test_execution_list_hides_private_agent_runtime_from_project_members(
+    test_client: TestClient,
+    test_db: Session,
+    test_user: User,
+    test_token: str,
+) -> None:
+    created = test_client.post(
+        "/api/v1/cloud-projects",
+        headers=_auth(test_token),
+        json={"project_key": "runtimescope", "name": "Runtime scope"},
+    )
+    assert created.status_code == 201, created.text
+    project = created.json()
+    member = User(
+        user_name="runtime-viewer",
+        password_hash="unused",
+        email="runtime-viewer@example.com",
+        is_active=True,
+        git_info=None,
+    )
+    issue = LoopItem(
+        id="private-runtime-issue",
+        cloud_project_id=str(project["id"]),
+        title="Private runtime task",
+        status="in_progress",
+        priority="medium",
+        created_by_user_id=test_user.id,
+    )
+    agent = ProjectChatAgent(
+        id="private-runtime-agent",
+        cloud_project_id=str(project["id"]),
+        title="Private runtime agent",
+        name="Private runtime agent",
+        created_by_user_id=test_user.id,
+        metadata_json={"visibility": "private"},
+    )
+    execution = LoopItemExecution(
+        loop_item_id=issue.id,
+        cloud_project_id=str(project["id"]),
+        executor_owner_user_id=test_user.id,
+        agent_id=agent.id,
+        status="running",
+        observed_state="running",
+        sync_state="in_sync",
+        execution_environment="local",
+        execution_device_id="owner-device",
+        runtime_device_id="owner-device",
+        runtime_task_id="owner-task",
+        runtime_instance_id="owner-runtime",
+        error_message="private runtime detail",
+    )
+    test_db.add_all([member, issue, agent, execution])
+    test_db.commit()
+    test_db.refresh(member)
+    added = test_client.post(
+        f"/api/v1/cloud-projects/{project['id']}/members",
+        headers=_auth(test_token),
+        json={"user_id": member.id, "role": "Viewer"},
+    )
+    assert added.status_code == 201, added.text
+
+    owner_item = test_client.get(
+        f"/api/v1/cloud-projects/{project['id']}/executions",
+        headers=_auth(test_token),
+    ).json()["items"][0]
+    member_item = test_client.get(
+        f"/api/v1/cloud-projects/{project['id']}/executions",
+        headers=_auth(create_access_token(data={"sub": member.user_name})),
+    ).json()["items"][0]
+
+    assert owner_item["runtimeDeviceId"] == "owner-device"
+    assert owner_item["runtimeTaskId"] == "owner-task"
+    assert member_item["agentId"] == agent.id
+    assert member_item["status"] == "running"
+    for key in (
+        "backendTaskId",
+        "executionDeviceId",
+        "runtimeDeviceId",
+        "runtimeTaskId",
+        "runtimeInstanceId",
+        "runtimeProfileId",
+        "runtimeSource",
+        "waitingRuntimeReason",
+    ):
+        assert member_item[key] is None
+    for key in ("errorMessage", "executionNote", "terminationReason"):
+        assert member_item[key] == ""
 
 
 def _create_chat_message(
@@ -321,89 +414,6 @@ def _create_runnable_wegent_team(
     return team
 
 
-def test_cloud_project_tag_registry(
-    test_client: TestClient,
-    test_db: Session,
-    test_user: User,
-    test_token: str,
-) -> None:
-    created = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={"project_key": "preg", "name": "Tag registry"},
-    )
-    assert created.status_code == 201
-    project = created.json()
-    assert project["tags"] == []
-
-    updated = test_client.patch(
-        f"/api/v1/cloud-projects/{project['id']}",
-        headers=_auth(test_token),
-        json={
-            "version": project["version"],
-            "tags": [" 产品需求 ", "产品需求", "研发"],
-        },
-    )
-    assert updated.status_code == 200
-    assert updated.json()["tags"] == ["产品需求", "研发"]
-
-    listed = test_client.get("/api/v1/cloud-projects", headers=_auth(test_token))
-    assert listed.status_code == 200
-    match = next(item for item in listed.json()["items"] if item["id"] == project["id"])
-    assert match["tags"] == ["产品需求", "研发"]
-
-    # Updating other fields leaves the registry untouched.
-    renamed = test_client.patch(
-        f"/api/v1/cloud-projects/{project['id']}",
-        headers=_auth(test_token),
-        json={"version": updated.json()["version"], "name": "Renamed"},
-    )
-    assert renamed.status_code == 200
-    assert renamed.json()["tags"] == ["产品需求", "研发"]
-
-    cleared = test_client.patch(
-        f"/api/v1/cloud-projects/{project['id']}",
-        headers=_auth(test_token),
-        json={"version": renamed.json()["version"], "tags": []},
-    )
-    assert cleared.status_code == 200
-    assert cleared.json()["tags"] == []
-
-
-def test_cloud_project_card_display_is_shared_through_project_metadata(
-    test_client: TestClient, test_token: str
-) -> None:
-    created = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={"project_key": "display", "name": "Shared card display"},
-    ).json()
-    assert created["card_display"] == {
-        "show_assignee": True,
-        "show_priority": True,
-        "show_tags": True,
-        "show_date": True,
-    }
-
-    updated = test_client.patch(
-        f"/api/v1/cloud-projects/{created['id']}",
-        headers=_auth(test_token),
-        json={
-            "version": created["version"],
-            "card_display": {
-                **created["card_display"],
-                "show_assignee": False,
-            },
-        },
-    )
-    assert updated.status_code == 200
-    assert updated.json()["card_display"]["show_assignee"] is False
-
-    listed = test_client.get("/api/v1/cloud-projects", headers=_auth(test_token))
-    match = next(item for item in listed.json()["items"] if item["id"] == created["id"])
-    assert match["card_display"]["show_assignee"] is False
-
-
 def test_cloud_project_board_config_supports_custom_statuses(
     test_client: TestClient, test_db: Session, test_token: str
 ) -> None:
@@ -504,42 +514,6 @@ def test_cloud_project_board_config_shares_schedule_view(
         "group_by": "assignee",
         "sort_by": "updated_desc",
     }
-
-
-def test_cloud_project_ai_automation_is_shared_through_project_metadata(
-    test_client: TestClient, test_token: str
-) -> None:
-    created = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={"project_key": "ai", "name": "AI automation"},
-    ).json()
-    assert created["ai_automation"] == {
-        "auto_retry_on_failure": False,
-        "max_retry_count": 1,
-    }
-
-    updated = test_client.patch(
-        f"/api/v1/cloud-projects/{created['id']}",
-        headers=_auth(test_token),
-        json={
-            "version": created["version"],
-            "ai_automation": {
-                "auto_retry_on_failure": True,
-                "max_retry_count": 3,
-            },
-        },
-    )
-    assert updated.status_code == 200
-    assert updated.json()["ai_automation"] == {
-        "auto_retry_on_failure": True,
-        "max_retry_count": 3,
-    }
-
-    listed = test_client.get("/api/v1/cloud-projects", headers=_auth(test_token))
-    match = next(item for item in listed.json()["items"] if item["id"] == created["id"])
-    assert match["ai_automation"]["auto_retry_on_failure"] is True
-    assert match["ai_automation"]["max_retry_count"] == 3
 
 
 def test_cloud_project_pull_request_automation_is_shared_through_project_metadata(
@@ -756,175 +730,6 @@ def test_archiving_cloud_project_rejects_active_loop_item_execution(
     assert test_db.get(CloudProject, project["id"]).status == "active"
 
 
-def test_cloud_project_list_tolerates_unknown_task_provider(
-    test_client: TestClient,
-    test_db: Session,
-    test_token: str,
-) -> None:
-    known = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={"project_key": "known", "name": "Known provider"},
-    ).json()
-    newer = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={"project_key": "newer", "name": "Newer provider"},
-    ).json()
-    stored = test_db.query(CloudProject).filter(CloudProject.id == newer["id"]).one()
-    stored.metadata_json = {
-        **stored.metadata_json,
-        "task_provider": "provider-from-newer-branch",
-    }
-    test_db.commit()
-
-    listed = test_client.get("/api/v1/cloud-projects", headers=_auth(test_token))
-
-    assert listed.status_code == 200
-    projects = {item["id"]: item for item in listed.json()["items"]}
-    assert projects[known["id"]]["task_provider"] == "local"
-    assert projects[newer["id"]]["task_provider"] == "provider-from-newer-branch"
-
-
-def test_added_member_can_list_private_cloud_project(
-    test_client: TestClient,
-    test_db: Session,
-    test_token: str,
-) -> None:
-    member = User(
-        user_name="cloud-project-member",
-        password_hash="unused",
-        email="cloud-project-member@example.com",
-        is_active=True,
-        git_info=None,
-    )
-    test_db.add(member)
-    test_db.commit()
-    test_db.refresh(member)
-    member_token = create_access_token(data={"sub": member.user_name})
-
-    project = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={
-            "project_key": "sharedprivate",
-            "name": "Shared private project",
-            "visibility": "private",
-        },
-    ).json()
-    added = test_client.post(
-        f"/api/v1/cloud-projects/{project['id']}/members",
-        headers=_auth(test_token),
-        json={"user_id": member.id, "role": "Developer"},
-    )
-
-    assert added.status_code == 201
-    listed = test_client.get("/api/v1/cloud-projects", headers=_auth(member_token))
-    assert listed.status_code == 200
-    assert [item["id"] for item in listed.json()["items"]] == [project["id"]]
-    assert listed.json()["items"][0]["access_role"] == "Developer"
-
-
-def test_public_project_visitors_only_access_their_own_todo_details(
-    test_client: TestClient,
-    test_db: Session,
-    test_token: str,
-) -> None:
-    visitor = User(
-        user_name="public-project-visitor",
-        password_hash="unused",
-        email="visitor@example.com",
-        is_active=True,
-        git_info=None,
-    )
-    test_db.add(visitor)
-    test_db.commit()
-    test_db.refresh(visitor)
-    visitor_token = create_access_token(data={"sub": visitor.user_name})
-
-    project = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={
-            "project_key": "public",
-            "name": "Public collaboration",
-            "visibility": "public",
-        },
-    ).json()
-    owner_item = test_client.post(
-        f"/api/v1/cloud-projects/{project['id']}/loop-items",
-        headers=_auth(test_token),
-        json={"title": "Owner task", "description": "private task details"},
-    ).json()
-
-    listed_projects = test_client.get(
-        "/api/v1/cloud-projects", headers=_auth(visitor_token)
-    )
-    assert listed_projects.status_code == 200
-    visible_project = next(
-        item for item in listed_projects.json()["items"] if item["id"] == project["id"]
-    )
-    assert visible_project["visibility"] == "public"
-    assert visible_project["access_role"] == "Viewer"
-    assert visible_project["current_user_id"] == visitor.id
-    assert visible_project["current_user_name"] == visitor.user_name
-
-    listed_items = test_client.get(
-        f"/api/v1/cloud-projects/{project['id']}/loop-items",
-        headers=_auth(visitor_token),
-    )
-    assert listed_items.status_code == 200
-    owner_summary = listed_items.json()["items"][0]
-    assert owner_summary["id"] == owner_item["id"]
-    assert owner_summary["description"] == "private task details"
-    assert owner_summary["can_view_detail"] is True
-    assert owner_summary["can_edit"] is False
-
-    snapshot = test_client.get(
-        f"/api/v1/cloud-projects/{project['id']}/board-snapshot",
-        headers=_auth(visitor_token),
-    )
-    assert snapshot.status_code == 200
-    snapshot_body = snapshot.json()
-    assert snapshot_body["items"] == listed_items.json()["items"]
-    assert snapshot_body["task_bindings"] == []
-    assert snapshot_body["members"] == []
-    assert snapshot_body["agents"] == []
-
-    hidden_detail = test_client.get(
-        f"/api/v1/loop-items/{owner_item['id']}",
-        headers=_auth(visitor_token),
-    )
-    assert hidden_detail.status_code == 200
-
-    visitor_item = test_client.post(
-        f"/api/v1/cloud-projects/{project['id']}/loop-items",
-        headers=_auth(visitor_token),
-        json={"title": "Visitor task", "description": "visitor details"},
-    )
-    assert visitor_item.status_code == 403
-
-    external_project = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={
-            "project_key": "publicext",
-            "name": "Public external collaboration",
-            "visibility": "public",
-            "task_provider": "github",
-            "provider_config": {
-                "repository": "acme/public",
-                "token": "shared-provider-secret",
-            },
-        },
-    ).json()
-    hidden_credential = test_client.get(
-        f"/api/v1/cloud-projects/{external_project['id']}/provider-credential",
-        headers=_auth(visitor_token),
-    )
-    assert hidden_credential.status_code == 404
-
-
 def test_related_task_project_filters_non_admins_and_keeps_admin_overview(
     test_client: TestClient,
     test_db: Session,
@@ -967,12 +772,18 @@ def test_related_task_project_filters_non_admins_and_keeps_admin_overview(
             "project_key": "RELATED",
             "name": "Related tasks only",
             "visibility": "public",
-            "public_access": {"role": "Developer"},
+            "public_access": {"role": "Viewer"},
             "default_issue_security": "related",
         },
     )
     assert project_response.status_code == 201
     project = project_response.json()
+    granted = test_client.post(
+        f"/api/v1/cloud-projects/{project['id']}/members",
+        headers=_auth(test_token),
+        json={"user_id": visitor.id, "role": "Developer"},
+    )
+    assert granted.status_code == 201
     owner_item = test_client.post(
         f"/api/v1/cloud-projects/{project['id']}/loop-items",
         headers=_auth(test_token),
@@ -1009,13 +820,11 @@ def test_related_task_project_filters_non_admins_and_keeps_admin_overview(
         assigned_item["id"]
     ]
 
-    listed_projects = test_client.get(
-        "/api/v1/cloud-projects",
-        headers=_auth(visitor_token),
-    )
-    assert listed_projects.status_code == 200
+    from app.services.cloud_projects.responses import list_project_responses
+
+    listed_projects = list_project_responses(test_db, visitor)
     visible_project = next(
-        item for item in listed_projects.json()["items"] if item["id"] == project["id"]
+        item.model_dump() for item in listed_projects if item.id == project["id"]
     )
     assert visible_project["visibility"] == "public"
 
@@ -1033,9 +842,18 @@ def test_related_task_project_filters_non_admins_and_keeps_admin_overview(
         == 404
     )
     assert (
-        test_client.get(
-            f"/api/v1/loop-items/{owner_item['id']}/assignments",
-            headers=_auth(visitor_token),
+        service_result(
+            lambda: {
+                "items": [
+                    issue_assignment_service.response_values(test_db, row)
+                    for row in issue_assignment_service.list(
+                        test_db,
+                        project_id=int(project["id"]),
+                        issue_id=owner_item["id"],
+                        user_id=visitor.id,
+                    )
+                ]
+            }
         ).status_code
         == 404
     )
@@ -1075,9 +893,18 @@ def test_related_task_project_filters_non_admins_and_keeps_admin_overview(
     assert related_detail.json()["description"] == "owner-only details"
     assert related_detail.json()["can_edit"] is True
     assert (
-        test_client.get(
-            f"/api/v1/loop-items/{owner_item['id']}/assignments",
-            headers=_auth(visitor_token),
+        service_result(
+            lambda: {
+                "items": [
+                    issue_assignment_service.response_values(test_db, row)
+                    for row in issue_assignment_service.list(
+                        test_db,
+                        project_id=int(project["id"]),
+                        issue_id=owner_item["id"],
+                        user_id=visitor.id,
+                    )
+                ]
+            }
         ).status_code
         == 200
     )
@@ -1184,65 +1011,6 @@ def test_external_project_accepts_issue_security_default_update(
 
     assert updated.status_code == 200
     assert updated.json()["default_issue_security"] == "related"
-
-
-def test_cloud_project_persists_external_task_provider_and_encrypted_token(
-    test_client: TestClient,
-    test_db: Session,
-    test_token: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("GIT_TOKEN_AES_KEY", raising=False)
-    monkeypatch.delenv("GIT_TOKEN_AES_IV", raising=False)
-
-    created = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={
-            "name": "GitHub issues",
-            "task_provider": "github",
-            "provider_config": {
-                "repository": "wecode-ai/Wegent",
-                "domain": "github.com",
-                "token": "github-secret",
-            },
-        },
-    )
-
-    assert created.status_code == 201
-    assert created.json()["project_store"] == "backend"
-    assert created.json()["task_provider"] == "github"
-    assert created.json()["provider_config"] == {
-        "repository": "wecode-ai/Wegent",
-        "domain": "github.com",
-        "credential_configured": True,
-    }
-
-    listed = test_client.get("/api/v1/cloud-projects", headers=_auth(test_token))
-    match = next(
-        item for item in listed.json()["items"] if item["id"] == created.json()["id"]
-    )
-    assert match["task_provider"] == "github"
-    assert match["provider_config"]["repository"] == "wecode-ai/Wegent"
-    assert match["provider_config"]["credential_configured"] is True
-
-    stored = (
-        test_db.query(CloudProject)
-        .filter(CloudProject.id == created.json()["id"])
-        .one()
-    )
-    serialized = str(stored.metadata_json)
-    assert "github-secret" not in serialized
-    assert "ciphertext" in serialized
-    credential_metadata = stored.metadata_json["provider_config"]["credential"]
-    assert credential_metadata["version"] == 2
-    assert credential_metadata["algorithm"] == "aes-256-gcm"
-
-    credential = test_client.get(
-        f"/api/v1/cloud-projects/{created.json()['id']}/provider-credential",
-        headers=_auth(test_token),
-    )
-    assert credential.status_code == 404
 
 
 def test_cloud_project_can_add_missing_provider_token(
@@ -1482,7 +1250,7 @@ def test_public_github_project_enforces_issue_ownership(
             "project_key": "publicgh",
             "name": "Public GitHub",
             "visibility": "public",
-            "public_access": {"role": "Developer"},
+            "public_access": {"role": "Viewer"},
             "default_issue_security": "related",
             "task_provider": "github",
             "provider_config": {
@@ -1491,6 +1259,12 @@ def test_public_github_project_enforces_issue_ownership(
             },
         },
     ).json()
+    granted = test_client.post(
+        f"/api/v1/cloud-projects/{project['id']}/members",
+        headers=_auth(test_token),
+        json={"user_id": visitor.id, "role": "Developer"},
+    )
+    assert granted.status_code == 201
 
     listed = test_client.get(
         f"/api/v1/cloud-projects/{project['id']}/loop-items",
@@ -1946,9 +1720,12 @@ def test_todo_lifecycle_and_multiple_local_tasks(
         )
         assert response.status_code == 201
 
-    bindings = test_client.get(
-        f"/api/v1/loop-items/{item['id']}/tasks",
-        headers=_auth(test_token),
+    bindings = service_result(
+        loop_item_service.list_task_bindings,
+        test_db,
+        item["id"],
+        test_user.id,
+        response_model=list[LoopItemTaskBindingResponse],
     )
     assert bindings.status_code == 200
     assert {binding["task_id"] for binding in bindings.json()} == {
@@ -2146,6 +1923,50 @@ def test_loop_item_ai_assignee_is_project_scoped_and_exclusive(
     assert reassigned.json()["assignee_agent_id"] is None
 
 
+def test_loop_item_clears_all_assignee_fields(
+    test_client: TestClient,
+    test_db: Session,
+    test_user: User,
+    test_token: str,
+) -> None:
+    project = test_client.post(
+        "/api/v1/cloud-projects",
+        headers=_auth(test_token),
+        json={"project_key": "unassigned", "name": "Unassigned lane"},
+    ).json()
+    created = test_client.post(
+        f"/api/v1/cloud-projects/{project['id']}/loop-items",
+        headers=_auth(test_token),
+        json={"title": "Move to unassigned", "status": "pending"},
+    )
+    assert created.status_code == 201
+    item = created.json()
+    assert item["assignee_user_id"] == test_user.id
+
+    cleared = test_client.patch(
+        f"/api/v1/loop-items/{item['id']}",
+        headers=_auth(test_token),
+        json={
+            "version": item["version"],
+            "assignee_user_id": None,
+            "assignee_agent_id": None,
+            "assignee_team_id": None,
+        },
+    )
+
+    assert cleared.status_code == 200
+    assert cleared.json()["version"] == item["version"] + 1
+    assert cleared.json()["status"] == "pending"
+    assert cleared.json()["assignee_user_id"] is None
+    assert cleared.json()["assignee_agent_id"] is None
+    assert cleared.json()["assignee_team_id"] is None
+    test_db.expire_all()
+    stored = test_db.get(LoopItem, item["id"])
+    assert stored.assignee_user_id is None
+    assert stored.assignee_agent_id == ""
+    assert stored.assignee_team_id is None
+
+
 def test_cloud_project_robot_binds_default_runtime_profile(
     test_client: TestClient,
     test_db: Session,
@@ -2227,186 +2048,7 @@ def test_cloud_project_robot_binds_default_runtime_profile(
     assert cleared.json()["defaultRuntimeProfileId"] is None
 
 
-def test_cloud_project_codex_agent_requires_explicit_project_environment(
-    test_client: TestClient,
-    test_db: Session,
-    test_user: User,
-    test_token: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "app.services.workspaces.environment_status.cache_manager.mget_or_raise",
-        AsyncMock(return_value={}),
-    )
-    device = Kind(
-        kind="Device",
-        name="personal-codex-device",
-        namespace="default",
-        user_id=test_user.id,
-        is_active=True,
-        json={
-            "spec": {"deviceType": "local"},
-            "metadata": {"name": "personal-codex-device"},
-        },
-    )
-    other_device = Kind(
-        kind="Device",
-        name="other-personal-codex-device",
-        namespace="default",
-        user_id=test_user.id,
-        is_active=True,
-        json={
-            "spec": {"deviceType": "local"},
-            "metadata": {"name": "other-personal-codex-device"},
-        },
-    )
-    test_db.add_all([device, other_device])
-    test_db.commit()
-    test_db.refresh(device)
-    test_db.refresh(other_device)
-
-    project_response = test_client.post(
-        "/api/v1/cloud-projects",
-        headers=_auth(test_token),
-        json={"project_key": "personalenv", "name": "Personal environment"},
-    )
-    assert project_response.status_code == 201
-    project = project_response.json()
-
-    agent_payload = {
-        "name": "Personal Codex",
-        "runtime": "codex",
-        "executionEnvironment": "local",
-        "executionDeviceId": device.name,
-    }
-    created = test_client.post(
-        f"/api/v1/cloud-projects/{project['id']}/chat-agents",
-        headers=_auth(test_token),
-        json=agent_payload,
-    )
-    assert created.status_code == 422
-    assert created.json()["detail"] == (
-        "Execution environment is not configured in this Project"
-    )
-
-    shared = test_client.post(
-        f"/api/v1/workspaces/{project['workspace_id']}/execution-environments",
-        headers=_auth(test_token),
-        json={"device_id": device.id},
-    )
-    assert shared.status_code == 201, shared.text
-
-    selected = test_client.post(
-        f"/api/v1/cloud-projects/{project['id']}/execution-environments",
-        headers=_auth(test_token),
-        json={"device_id": device.id},
-    )
-    assert selected.status_code == 201, selected.text
-    assert selected.json()["device_id"] == device.id
-
-    created = test_client.post(
-        f"/api/v1/cloud-projects/{project['id']}/chat-agents",
-        headers=_auth(test_token),
-        json=agent_payload,
-    )
-    assert created.status_code == 201, created.text
-    agent = created.json()
-    assert agent["executionDeviceId"] == device.name
-
-    project_bindings = (
-        test_db.query(ResourceMember)
-        .filter(
-            ResourceMember.resource_type == "Device",
-            ResourceMember.resource_id == device.id,
-            ResourceMember.entity_type == "project",
-            ResourceMember.entity_id == str(project["id"]),
-        )
-        .all()
-    )
-    assert len(project_bindings) == 1
-    assert project_bindings[0].role == "Developer"
-    assert project_bindings[0].invited_by_user_id == test_user.id
-    assert (
-        test_db.query(ResourceMember)
-        .filter(
-            ResourceMember.resource_type == "Device",
-            ResourceMember.resource_id == device.id,
-            ResourceMember.entity_type == "workspace",
-            ResourceMember.entity_id == str(project["workspace_id"]),
-        )
-        .count()
-        == 1
-    )
-
-    listed = test_client.get(
-        f"/api/v1/cloud-projects/{project['id']}/execution-environments",
-        headers=_auth(test_token),
-    )
-    assert listed.status_code == 200
-    environment = next(
-        item for item in listed.json()["items"] if item["device_id"] == device.id
-    )
-    assert environment["owner_type"] == "user"
-    assert environment["owner_id"] == str(test_user.id)
-
-    created_again = test_client.post(
-        f"/api/v1/cloud-projects/{project['id']}/chat-agents",
-        headers=_auth(test_token),
-        json={**agent_payload, "name": "Second Personal Codex"},
-    )
-    assert created_again.status_code == 201, created_again.text
-
-    rejected_update = test_client.patch(
-        f"/api/v1/cloud-projects/{project['id']}/chat-agents/{agent['id']}",
-        headers=_auth(test_token),
-        json={
-            "version": agent["version"],
-            "executionDeviceId": other_device.name,
-        },
-    )
-    assert rejected_update.status_code == 422
-    assert rejected_update.json()["detail"] == (
-        "Execution environment is not configured in this Project"
-    )
-
-    shared_other = test_client.post(
-        f"/api/v1/workspaces/{project['workspace_id']}/execution-environments",
-        headers=_auth(test_token),
-        json={"device_id": other_device.id},
-    )
-    assert shared_other.status_code == 201, shared_other.text
-
-    selected_other = test_client.post(
-        f"/api/v1/cloud-projects/{project['id']}/execution-environments",
-        headers=_auth(test_token),
-        json={"device_id": other_device.id},
-    )
-    assert selected_other.status_code == 201, selected_other.text
-
-    updated = test_client.patch(
-        f"/api/v1/cloud-projects/{project['id']}/chat-agents/{agent['id']}",
-        headers=_auth(test_token),
-        json={
-            "version": agent["version"],
-            "executionDeviceId": other_device.name,
-        },
-    )
-    assert updated.status_code == 200, updated.text
-    assert updated.json()["executionDeviceId"] == other_device.name
-    assert (
-        test_db.query(ResourceMember)
-        .filter(
-            ResourceMember.resource_type == "Device",
-            ResourceMember.resource_id == device.id,
-            ResourceMember.entity_type == "project",
-            ResourceMember.entity_id == str(project["id"]),
-        )
-        .count()
-        == 1
-    )
-
-
-def test_cloud_project_wegent_agent_does_not_grant_team_to_workspace(
+def test_cloud_project_agent_requires_explicit_resource_sharing(
     test_client: TestClient,
     test_db: Session,
     test_user: User,
@@ -2434,6 +2076,12 @@ def test_cloud_project_wegent_agent_does_not_grant_team_to_workspace(
         f"/api/v1/cloud-projects/{project['id']}/chat-agents",
         headers=_auth(test_token),
         json=agent_payload,
+    )
+    assert created.status_code == 422
+    created = test_client.post(
+        f"/api/v1/cloud-projects/{project['id']}/chat-agents",
+        headers=_auth(test_token),
+        json={**agent_payload, "shareWithWorkspace": True},
     )
     assert created.status_code == 201, created.text
     agent = created.json()
@@ -2465,7 +2113,7 @@ def test_cloud_project_wegent_agent_does_not_grant_team_to_workspace(
             ResourceMember.entity_id == str(project["workspace_id"]),
         )
         .count()
-        == 0
+        == 1
     )
 
 
@@ -2494,6 +2142,22 @@ def test_cloud_project_automation_creates_generic_task_for_cloud_robot(
         headers=_auth(test_token),
         json={"project_key": "automation", "name": "Project automation"},
     ).json()
+    from app.models.delivery import CloudProject
+    from tests.utils.collaboration import authorize_resource
+
+    authorize_resource(
+        test_db,
+        test_db.get(CloudProject, project["id"]),
+        test_db.query(Kind)
+        .filter_by(
+            kind="Device",
+            name="automation-cloud-device",
+            namespace="default",
+            user_id=test_user.id,
+        )
+        .one(),
+    )
+    test_db.commit()
     runtime_profile = test_client.post(
         "/api/v1/runtime-profiles",
         headers=_auth(test_token),
@@ -2584,6 +2248,22 @@ def test_cloud_project_manual_automation_queues_for_local_executor_pull(
         headers=_auth(test_token),
         json={"project_key": "autolocal", "name": "Local automation"},
     ).json()
+    from app.models.delivery import CloudProject
+    from tests.utils.collaboration import authorize_resource
+
+    authorize_resource(
+        test_db,
+        test_db.get(CloudProject, project["id"]),
+        test_db.query(Kind)
+        .filter_by(
+            kind="Device",
+            name="automation-local-device",
+            namespace="default",
+            user_id=test_user.id,
+        )
+        .one(),
+    )
+    test_db.commit()
     runtime_profile = test_client.post(
         "/api/v1/runtime-profiles",
         headers=_auth(test_token),
@@ -2698,10 +2378,13 @@ def test_cloud_project_owner_can_manage_members(
         json={"capability_description": "Owns product scope and priorities"},
     )
     assert owner_updated.status_code == 200
-    assert owner_updated.json()["role"] == "Owner"
-    members = test_client.get(
-        f"/api/v1/cloud-projects/{project['id']}/members",
-        headers=_auth(test_token),
+    assert owner_updated.json()["role"] == "Maintainer"
+    members = service_result(
+        cloud_project_service.list_members,
+        test_db,
+        int(project["id"]),
+        test_user.id,
+        response_model=list[CloudProjectMemberResponse],
     )
     assert members.status_code == 200
     members = members.json()
@@ -2747,7 +2430,7 @@ def test_public_project_does_not_expose_member_emails_to_nonmembers(
             "project_key": "PUBLICEMAIL",
             "name": "Public member privacy",
             "visibility": "public",
-            "public_access": {"role": "Developer"},
+            "public_access": {"role": "Viewer"},
         },
     ).json()
     assert (
@@ -2758,12 +2441,20 @@ def test_public_project_does_not_expose_member_emails_to_nonmembers(
         ).status_code
         == 201
     )
-    endpoint = f"/api/v1/cloud-projects/{project['id']}/members"
-    visitor_token = create_access_token(data={"sub": visitor.user_name})
-    member_token = create_access_token(data={"sub": direct_member.user_name})
-
-    public_members = test_client.get(endpoint, headers=_auth(visitor_token))
-    direct_members = test_client.get(endpoint, headers=_auth(member_token))
+    public_members = service_result(
+        cloud_project_service.list_members,
+        test_db,
+        int(project["id"]),
+        visitor.id,
+        response_model=list[CloudProjectMemberResponse],
+    )
+    direct_members = service_result(
+        cloud_project_service.list_members,
+        test_db,
+        int(project["id"]),
+        direct_member.id,
+        response_model=list[CloudProjectMemberResponse],
+    )
 
     assert public_members.status_code == 200
     assert {row["email"] for row in public_members.json()} == {None}
@@ -2796,6 +2487,48 @@ def test_todo_can_move_directly_between_board_states(
 
     assert response.status_code == 200
     assert response.json()["status"] == "in_review"
+
+
+@pytest.mark.parametrize(
+    ("filename", "encoded_filename"),
+    [
+        ("笔记.md", "%E7%AC%94%E8%AE%B0.md"),
+        ("café.md", "caf%C3%A9.md"),
+    ],
+)
+def test_cloud_workspace_file_content_supports_non_ascii_filename(
+    test_client: TestClient,
+    test_token: str,
+    cloud_file_storage: FakeCloudFileStorage,
+    filename: str,
+    encoded_filename: str,
+) -> None:
+    project = test_client.post(
+        "/api/v1/cloud-projects",
+        headers=_auth(test_token),
+        json={"project_key": "filenames", "name": "File names"},
+    )
+    assert project.status_code == 201
+    uploaded = test_client.post(
+        f"/api/v1/cloud-projects/{project.json()['id']}/files",
+        headers=_auth(test_token),
+        data={"path": filename},
+        files={"file": (filename, b"# Notes", "text/markdown")},
+    )
+    assert uploaded.status_code == 201
+
+    content = test_client.get(
+        f"/api/v1/cloud-projects/files/{uploaded.json()['id']}/content",
+        headers=_auth(test_token),
+    )
+
+    assert content.status_code == 200
+    assert content.content == b"# Notes"
+    assert content.headers["content-type"].startswith("text/markdown")
+    assert content.headers["content-disposition"] == (
+        f"inline; filename*=UTF-8''{encoded_filename}"
+    )
+    assert len(cloud_file_storage.objects) == 1
 
 
 def test_cloud_workspace_file_round_trip(

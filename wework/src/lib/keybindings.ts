@@ -11,6 +11,7 @@ export const TOGGLE_SIDEBAR_COMMAND = 'toggleSidebar'
 export const TOGGLE_SIDE_PANEL_COMMAND = 'toggleSidePanel'
 export const TOGGLE_MODEL_SELECTOR_COMMAND = 'toggleModelSelector'
 export const TOGGLE_PRIORITY_FILTER_COMMAND = 'togglePriorityFilter'
+export const COLLAPSE_READ_CONVERSATIONS_COMMAND = 'collapseReadConversations'
 export const INCREASE_FONT_SIZE_COMMAND = 'increaseFontSize'
 export const DECREASE_FONT_SIZE_COMMAND = 'decreaseFontSize'
 export const RESET_FONT_SIZE_COMMAND = 'resetFontSize'
@@ -74,6 +75,10 @@ export const DEFAULT_KEYBINDINGS: KeybindingCommand[] = [
     defaultKey: 'Alt+Command+U',
   },
   {
+    command: COLLAPSE_READ_CONVERSATIONS_COMMAND,
+    defaultKey: 'Alt+Shift+Command+R',
+  },
+  {
     command: INCREASE_FONT_SIZE_COMMAND,
     defaultKey: 'Command+Plus',
   },
@@ -131,9 +136,14 @@ export function normalizeKeybinding(value: string): string {
   return [...modifiers, key].join('+')
 }
 
-export function keybindingFromKeyboardEvent(event: KeyboardEvent): string {
+export function keybindingFromKeyboardEvent(
+  event: KeyboardEvent,
+  preferPhysicalKey = false
+): string {
   const key = normalizeKeyPart(
-    event.altKey ? keybindingKeyFromPhysicalCode(event.code) || event.key : event.key
+    event.altKey || preferPhysicalKey
+      ? keybindingKeyFromPhysicalCode(event.code) || event.key
+      : event.key
   )
   const mainKey = key && !['Command', 'Control', 'Alt', 'Shift'].includes(key) ? key : null
   if (!mainKey) return ''

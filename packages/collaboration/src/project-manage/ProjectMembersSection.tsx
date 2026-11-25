@@ -1,0 +1,522 @@
+import { IconButton } from '../controls/IconButton'
+import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
+import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
+import { normalizeSelectValue } from '../controls/selectValue'
+import { TextField as ControlInput } from '../controls/TextField'
+import { Button as ControlButton } from '../markdown/Button'
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import { RotateCcw } from 'lucide-react'
+
+import { MemberSearchPicker } from '../controls/MemberSearchPicker'
+import { projectSettingsContentClassName } from './ProjectSettingsPage'
+import type {
+  ProjectManageHost,
+  ProjectManageMember,
+  ProjectManageProject,
+  ProjectManageRole,
+  ProjectManageUser,
+} from './types'
+import type { useProjectMembers } from './useProjectMembers'
+
+const grid = 'collaboration-project-member-grid'
+const focus =
+  'focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/70 keyboard:focus-visible:ring-offset-2'
+const roles = ['Maintainer', 'Developer', 'Viewer'] as const
+
+function roleLabel(role: ProjectManageRole, host: ProjectManageHost) {
+  const labels = {
+    Owner: ['todo.permission_owner', '所有者'],
+    Maintainer: ['todo.permission_admin', '管理员'],
+    Developer: ['todo.permission_member', '成员'],
+    Viewer: ['todo.permission_viewer', '只读成员'],
+  } as const
+  return host.translate(labels[role][0], labels[role][1])
+}
+
+function inheritedSource(
+  member: ProjectManageMember,
+  project: ProjectManageProject,
+  host: ProjectManageHost
+) {
+  const workspace = project.workspace_context
+  return workspace && workspace.id === member.inherited_from_workspace_id
+    ? host.translate('todo.project_member_inherited_named', '继承自 {{space}}', {
+        space: workspace.name,
+      })
+    : host.translate('todo.project_member_inherited_parent', '继承自父分组')
+}
+
+export function ProjectMembersSection<
+  Member extends ProjectManageMember,
+  User extends ProjectManageUser,
+>({
+  project,
+  host,
+  controller,
+  canManage,
+  membershipModeBusy,
+  onMembershipModeChange,
+  className,
+}: {
+  project: ProjectManageProject
+  host: ProjectManageHost
+  controller: ReturnType<typeof useProjectMembers<ProjectManageProject, Member, User>>
+  canManage: boolean
+  membershipModeBusy: boolean
+  onMembershipModeChange(mode: 'inherit' | 'restricted'): void
+  className?: string
+}) {
+  const { LockKeyhole, Trash2 } = host.icons
+  const {
+    memberPanelRef,
+    memberSearchError,
+    members,
+    loading,
+    loadError,
+    retryLoad,
+    membersOpen,
+    setMembersOpen,
+    memberComposerRef,
+    memberQuery,
+    setMemberQuery,
+    memberSearchInputRef,
+    memberResults,
+    memberRole,
+    setMemberRole,
+    savingUserId,
+    addMember,
+    removeMember,
+    updateMember,
+    updateMemberCapability,
+  } = controller
+  const busy = savingUserId !== null
+  const inherited = members.some(member => member.inherited_role)
+  const modeHint =
+    project.membership_mode === 'restricted'
+      ? host.translate(
+          'todo.project_membership_restricted_hint',
+          '仅分组管理员自动加入，其他成员需直接邀请。'
+        )
+      : host.translate(
+          'todo.project_membership_inherit_hint',
+          '分组成员自动获得项目访问权限，分组管理员始终可管理项目。'
+        )
+
+  return (
+    <section ref={memberPanelRef} className={className} data-testid="cloud-project-members-panel">
+      <div className={projectSettingsContentClassName}>
+        <header className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2 className="heading-base text-text-primary">
+                {host.translate('todo.project_members', '项目成员')}
+              </h2>
+              {!loading && !loadError && (
+                <span
+                  className="rounded-md bg-muted px-2 py-0.5 text-xs text-text-secondary"
+                  data-testid="cloud-project-member-count"
+                >
+                  {members.length}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-sm text-text-muted">
+              {host.translate('todo.project_members_intro', '管理项目访问权限与成员职责。')}
+            </p>
+          </div>
+          {canManage && (
+            <div className="relative shrink-0" ref={memberComposerRef}>
+              <Popover
+                open={membersOpen}
+                onOpenChange={(open, details) => {
+                  if (!open) {
+                    const describeFocus = (target: EventTarget | null | undefined) =>
+                      target instanceof Element
+                        ? {
+                            tag: target.tagName,
+                            testId: target.getAttribute('data-testid'),
+                            insidePicker: Boolean(
+                              target.closest('[data-testid="cloud-project-member-picker"]')
+                            ),
+                          }
+                        : null
+                    const event = details.event
+                    console.debug(
+                      '[project-members] picker closed',
+                      details.reason,
+                      JSON.stringify({
+                        event: event?.type,
+                        target: describeFocus(event?.target),
+                        previous: describeFocus(
+                          event instanceof FocusEvent ? event.relatedTarget : null
+                        ),
+                        active: describeFocus(
+                          memberComposerRef.current?.ownerDocument.activeElement
+                        ),
+                      })
+                    )
+                  }
+                  setMembersOpen(open)
+                }}
+              >
+                <PopoverTrigger
+                  render={
+                    <ControlButton
+                      variant="unstyled"
+                      type="button"
+                      data-testid="cloud-project-members-toggle"
+                      aria-expanded={membersOpen}
+                      aria-controls="cloud-project-member-picker"
+                      className={`min-h-11 rounded-lg bg-text-primary px-3 text-sm font-medium text-background transition-colors hover:opacity-90 md:min-h-8 ${focus}`}
+                    />
+                  }
+                >
+                  <span aria-hidden="true" className="mr-1">
+                    ＋
+                  </span>
+                  {host.translate('todo.add_member', '添加成员')}
+                </PopoverTrigger>
+                {membersOpen && (
+                  <PopoverContent
+                    data-testid="cloud-project-member-picker"
+                    initialFocus={() => memberSearchInputRef.current}
+                  >
+                    <MemberSearchPicker
+                      error={memberSearchError}
+                      query={memberQuery}
+                      onQueryChange={setMemberQuery}
+                      users={memberResults}
+                      onSelect={user => void addMember(user)}
+                      placeholder={host.translate(
+                        'todo.member_search_placeholder',
+                        '搜索用户名或邮箱'
+                      )}
+                      emptyLabel={host.translate('todo.no_search_members', '没有匹配的成员')}
+                      addLabel={host.translate('common.add', '添加')}
+                      addingLabel={host.translate('todo.adding', '添加中…')}
+                      inputTestId="cloud-member-search"
+                      resultTestId={id => 'cloud-member-result-' + id}
+                      inputRef={memberSearchInputRef}
+                      savingUserId={savingUserId}
+                    >
+                      <label className="mt-3 flex items-center justify-between gap-2 text-sm text-text-secondary">
+                        <span>{host.translate('todo.member_role', '加入角色')}</span>
+                        <SelectRoot
+                          value={normalizeSelectValue(memberRole)}
+                          onValueChange={selectedValue => {
+                            if (selectedValue !== null)
+                              return setMemberRole(selectedValue as typeof memberRole)
+                          }}
+                        >
+                          <SelectTrigger
+                            density="compact"
+                            data-testid="cloud-member-role"
+                            className="keyboard:focus-visible:ring-offset-2"
+                          />
+                          <SelectContent>
+                            {roles.map(role => (
+                              <SelectItem key={role} value={String(role)}>
+                                {roleLabel(role, host)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </SelectRoot>
+                      </label>
+                    </MemberSearchPicker>
+                  </PopoverContent>
+                )}
+              </Popover>
+            </div>
+          )}
+        </header>
+
+        {project.membership_mode !== undefined && (
+          <div className="mt-6 flex flex-col gap-3 rounded-lg bg-muted/40 px-4 py-3 md:flex-row md:items-center md:justify-between">
+            <div className="min-w-0">
+              <label
+                htmlFor="cloud-project-membership-mode"
+                className="text-sm font-medium text-text-primary"
+              >
+                {host.translate('todo.project_membership_mode', '项目成员模式')}
+              </label>
+              <p
+                className="mt-1 text-xs leading-relaxed text-text-muted"
+                id="cloud-project-membership-hint"
+                data-testid="cloud-project-membership-hint"
+              >
+                {modeHint}
+              </p>
+            </div>
+            <SelectRoot
+              value={normalizeSelectValue(project.membership_mode)}
+              disabled={membershipModeBusy || !canManage}
+              onValueChange={selectedValue => {
+                if (selectedValue !== null)
+                  return onMembershipModeChange(selectedValue as 'inherit' | 'restricted')
+              }}
+            >
+              <SelectTrigger
+                density="compact"
+                id="cloud-project-membership-mode"
+                data-testid="cloud-project-membership-mode"
+                aria-describedby="cloud-project-membership-hint"
+                className="w-full shrink-0 disabled:opacity-60 md:w-auto keyboard:focus-visible:ring-offset-2"
+              />
+              <SelectContent>
+                <SelectItem value="inherit">
+                  {host.translate('todo.project_membership_inherit', '继承分组成员')}
+                </SelectItem>
+                <SelectItem value="restricted">
+                  {host.translate('todo.project_membership_restricted_short', '仅邀请成员')}
+                </SelectItem>
+              </SelectContent>
+            </SelectRoot>
+          </div>
+        )}
+
+        <div
+          className="collaboration-project-members-table mt-6"
+          role="table"
+          aria-label={host.translate('todo.project_members', '项目成员')}
+          data-testid="cloud-project-members-table"
+        >
+          <div
+            role="row"
+            className={`${grid} collaboration-project-member-heading border-b border-border px-2 pb-2 text-xs text-text-muted`}
+          >
+            <span role="columnheader">{host.translate('todo.project_member', '成员')}</span>
+            <span role="columnheader" data-testid="cloud-project-member-capability-heading">
+              {host.translate('todo.project_member_capability', '职责与能力')}
+            </span>
+            <span role="columnheader">
+              {host.translate('todo.project_member_access', '角色与来源')}
+            </span>
+            <span role="columnheader" className="sr-only">
+              {host.translate('todo.project_member_actions', '成员操作')}
+            </span>
+          </div>
+          <div role="rowgroup" className="divide-y divide-border/70">
+            {members.map(member => {
+              const inheritedOnly = Boolean(member.inherited_role && !member.direct_role)
+              const inheritedAdminOnly = inheritedOnly && member.inherited_role === 'Maintainer'
+              const roleReadOnly = member.role === 'Owner' || inheritedAdminOnly || !canManage
+              const removeLabel = member.inherited_role
+                ? host.translate('todo.reset_member_role', '恢复 {{name}} 的分组角色', {
+                    name: member.user_name,
+                  })
+                : host.translate('todo.remove_member', '移除 {{name}}', {
+                    name: member.user_name,
+                  })
+              return (
+                <div
+                  key={member.user_id}
+                  role="row"
+                  data-testid={`cloud-project-member-${member.user_id}`}
+                  className={`${grid} items-center px-2 py-4 transition-colors hover:bg-muted/20`}
+                >
+                  <div role="rowheader" className="flex min-w-0 items-center gap-3">
+                    <span
+                      aria-hidden="true"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs font-medium text-text-secondary"
+                    >
+                      {member.user_name.slice(0, 1).toUpperCase()}
+                    </span>
+                    <div className="min-w-0">
+                      <span className="block truncate text-sm font-medium text-text-primary">
+                        {member.user_name}
+                      </span>
+                      {member.email && (
+                        <span
+                          className="mt-0.5 block truncate text-xs text-text-muted"
+                          title={member.email}
+                        >
+                          {member.email}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div role="cell" className="min-w-0">
+                    <label>
+                      <span className="collaboration-project-member-field-label mb-1 block text-xs text-text-secondary">
+                        {host.translate('todo.project_member_capability', '职责与能力')}
+                      </span>
+                      <ControlInput
+                        density="compact"
+                        key={`${project.id}-${member.direct_role ?? ''}-${member.capability_description ?? ''}`}
+                        data-testid={`cloud-project-member-capability-${member.user_id}`}
+                        defaultValue={member.capability_description ?? ''}
+                        disabled={busy || !canManage}
+                        onBlur={event => void updateMemberCapability(member, event.target.value)}
+                        className="w-full border-transparent bg-transparent transition-colors placeholder:text-text-tertiary hover:border-border focus:bg-background disabled:cursor-default keyboard:focus-visible:ring-offset-2"
+                        placeholder={host.translate(
+                          'todo.project_member_capability_placeholder',
+                          '例如：前端开发、产品验收'
+                        )}
+                        aria-label={host.translate(
+                          'todo.project_member_capability_label',
+                          '{{name}} 的职责与能力',
+                          { name: member.user_name }
+                        )}
+                      />
+                    </label>
+                  </div>
+                  <div role="cell" className="min-w-0 space-y-1">
+                    {roleReadOnly || member.inherited_role ? (
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs font-medium text-text-secondary"
+                        data-testid={`cloud-project-member-effective-role-${member.user_id}`}
+                      >
+                        {inheritedAdminOnly && <LockKeyhole className="h-3 w-3" />}
+                        {roleLabel(member.role, host)}
+                      </span>
+                    ) : null}
+                    {member.inherited_role && (
+                      <p
+                        className="break-words text-xs text-text-muted"
+                        data-testid={`cloud-project-member-source-${member.user_id}`}
+                        title={inheritedSource(member, project, host)}
+                      >
+                        {inheritedSource(member, project, host)}
+                        {' · '}
+                        {roleLabel(member.inherited_role, host)}
+                      </p>
+                    )}
+                    {!roleReadOnly && (
+                      <label className="flex flex-col items-start gap-1">
+                        {member.inherited_role && (
+                          <span className="shrink-0 text-xs text-text-muted">
+                            {host.translate('todo.project_member_project_role', '项目角色')}
+                          </span>
+                        )}
+                        <SelectRoot
+                          value={normalizeSelectValue(member.direct_role ?? member.role)}
+                          disabled={busy}
+                          onValueChange={selectedValue => {
+                            if (selectedValue !== null)
+                              return void updateMember(
+                                member,
+                                selectedValue as Exclude<ProjectManageRole, 'Owner'>
+                              )
+                          }}
+                        >
+                          <SelectTrigger
+                            density="compact"
+                            data-testid={`cloud-project-member-role-${member.user_id}`}
+                            className="w-full min-w-0 disabled:opacity-40 keyboard:focus-visible:ring-offset-2"
+                            aria-label={host.translate(
+                              'todo.project_member_role_label',
+                              '{{name}} 的项目角色',
+                              { name: member.user_name }
+                            )}
+                          />
+                          <SelectContent>
+                            {roles.map(role => (
+                              <SelectItem key={role} value={String(role)}>
+                                {roleLabel(role, host)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </SelectRoot>
+                      </label>
+                    )}
+                    {!member.inherited_role && (
+                      <p
+                        className="text-xs text-text-muted"
+                        data-testid={`cloud-project-member-source-${member.user_id}`}
+                      >
+                        {member.role === 'Owner'
+                          ? host.translate('todo.project_member_owner', '本地项目所有者')
+                          : host.translate('todo.project_member_direct', '直接邀请')}
+                      </p>
+                    )}
+                  </div>
+                  <div role="cell" className="flex justify-end">
+                    {!roleReadOnly &&
+                      !inheritedOnly &&
+                      host.renderTooltip({
+                        label: removeLabel,
+                        align: 'end',
+                        children: (
+                          <IconButton
+                            type="button"
+                            data-testid={`cloud-project-member-remove-${member.user_id}`}
+                            disabled={busy}
+                            onClick={() => void removeMember(member)}
+                            aria-label={removeLabel}
+                            tone={member.inherited_role ? 'neutral' : 'danger'}
+                          >
+                            {member.inherited_role ? (
+                              <RotateCcw className="h-4 w-4" />
+                            ) : (
+                              <Trash2 className="h-4 w-4" />
+                            )}
+                          </IconButton>
+                        ),
+                      })}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+        {loadError && (
+          <div
+            role="alert"
+            className="my-4 flex items-center gap-3 text-sm text-destructive"
+            data-testid="cloud-project-members-error"
+          >
+            <span>{loadError}</span>
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              className="min-h-11 rounded-md px-3 text-text-primary hover:bg-hover md:min-h-8"
+              data-testid="cloud-project-members-retry"
+              onClick={retryLoad}
+            >
+              {host.translate('common.retry', '重试')}
+            </ControlButton>
+          </div>
+        )}
+        {loading && (
+          <p
+            role="status"
+            className="py-8 text-center text-sm text-text-muted"
+            data-testid="cloud-project-members-loading"
+          >
+            {host.translate('todo.project_members_loading', '正在加载成员…')}
+          </p>
+        )}
+        {!loading && !loadError && !members.length && (
+          <p
+            className="py-8 text-center text-sm text-text-muted"
+            data-testid="cloud-project-members-empty"
+          >
+            {host.translate('todo.project_members_empty', '暂无项目成员')}
+          </p>
+        )}
+        {members.length > 0 && (
+          <footer className="mt-4 flex flex-col gap-1 text-xs leading-relaxed text-text-muted">
+            {inherited && (
+              <p data-testid="cloud-project-members-inheritance-note">
+                {host.translate(
+                  'todo.project_member_inherited_hint',
+                  '项目角色可覆盖分组成员或只读成员的继承角色，移除项目角色后恢复继承。分组管理员始终可管理项目。'
+                )}
+              </p>
+            )}
+            {canManage && (
+              <p>
+                {host.translate(
+                  'todo.project_member_capability_hint',
+                  '职责与能力在离开输入框后自动保存，帮助 AI 选择合适的负责人。'
+                )}
+              </p>
+            )}
+          </footer>
+        )}
+      </div>
+    </section>
+  )
+}

@@ -1,120 +1,42 @@
-export const DESKTOP_CHECKPOINTS = [
-  'remote-device-onboarding',
-  'workspace-tabs',
-  'cloud-project-creation',
-  'cloud-device-lifecycle',
-  'cloud-model-recovery',
-  'task-model-deletion',
-  'cloud-model-presets',
-  'cloud-space-mention',
-  'collaboration-shared-core',
-  'collaboration-issue-task-discovery',
-  'collaboration-app-queue-identity',
-  'collaboration-first-use',
-  'collaboration-worktree-policy',
-  'collaboration-group-onboarding',
-  'collaboration-local-agent-dispatch',
-  'collaboration-remote-agent-dispatch',
-  'collaboration-local-group-coordinate',
-  'collaboration-remote-group-coordinate',
-  'collaboration-remote-group-planning-details',
-  'collaboration-human-round-resume',
-  'collaboration-local-group-cancellation',
-  'collaboration-issue-comment-mention',
-  'collaboration-issue-comment-notification',
-  'collaboration-issue-archive',
-  'priority-filter',
-  'telemetry-consent',
-  'external-content-import',
-  'send-key-preference',
-  'reply-predictions',
-  'model-settings',
-  'codex-native-catalog',
-  'system-proxy',
-  'system-pac',
-  'workbench-mode',
-  'automation-lifecycle',
-  'project-automation',
-  'project-assignment-notification',
-  'offline-local-project-space',
-  'cloud-context-resilience',
-  'cloud-login-proxy',
-  'core-dsh-plugin-management',
-  'plugin-development',
-  'plugin-auto-update',
-  'plugin-account-auth',
-  'plugin-uninstall-resilience',
-  'plugin-composer-long-list',
-  'plugin-workspace-publication',
-  'project-ai-settings',
-  'model-routing',
-  'fork-provider-preservation',
-  'codex-account-login',
-  'plugin-capabilities',
-  'permission-modes',
-  'computer-use',
-  'task-status-sync',
-  'task-board-association',
-  'task-board-bulk-actions',
-  'core-task-flow',
-  'task-attachments',
-  'drawing-attachment',
-  'cloud-git-worktree',
-  'cloud-worktree-capability',
-  'cloud-worktree-create',
-  'cloud-worktree-queued-cancel',
-  'cloud-worktree-tools',
-  'cloud-worktree-archive-restore',
-  'context-compaction',
-  'background-terminals',
-  'runtime-task-queue',
-  'codex-invalid-launch-cwd',
-  'executor-stream-recovery',
-  'model-overload-recovery',
-  'transcript-sync',
-  'running-conversation-history',
-  'running-plan-history',
-  'running-sidebar-state',
-  'codex-notification-isolation',
-  'split-workbench',
-  'release-package-startup',
-  'app-update-full',
-  'component-update',
-  'native-window-startup',
-  'native-window-chrome',
-  'renderer-storage',
-  'tray-lifecycle',
-  'window-lifecycle',
-  'goal-lifecycle',
-  'goal-state-sync',
-  'supervisor-lifecycle',
-  'resilience',
-  'environment-panel-scroll',
-  'conversation-state',
-  'temporary-chat',
-  'workspace-attachments',
-  'rendering-extensions',
-  'change-request-status',
-  'claude-runtime',
-  'local-file-preview',
-  'local-harness',
-  'harness-apps',
-  'browser-multi-tabs',
-  'embedded-browser',
-  'browser-toolbar-actions',
-  'browser-annotation',
-  'browser-annotation-core',
-  'browser-annotation-anchors',
-  'browser-annotation-design',
-  'dsh-owner-capture',
-]
+import { loadDesktopCheckpointCatalog } from './checkpoint-catalog.mjs'
 
-export const PLUGIN_SEGMENTS = [
-  'core-dsh-ui-plugin-composition',
-  'core-dsh-plugin-management',
-  'plugin-composer-network-isolation',
-  'plugin-marketplace-lifecycle',
-  'plugin-lifecycle',
-  'skill-mention-rendering',
-  'sites-plugin-auto-install',
-]
+const catalog = loadDesktopCheckpointCatalog()
+
+export const {
+  DESKTOP_CHECKPOINTS,
+  PLUGIN_SEGMENTS,
+  DESKTOP_CHECKPOINT_GROUPS,
+  DESKTOP_CHECKPOINT_CI_HOSTS,
+  CHECKPOINT_RESOURCES,
+  CHECKPOINT_SCENARIO_MODULES,
+  SCENARIO_ONLY_CHECKPOINTS,
+  CLOUD_ONLY_CHECKPOINTS,
+} = catalog
+
+export function desktopCheckpointArgs(
+  checkpoint,
+  scope = CLOUD_ONLY_CHECKPOINTS.has(checkpoint) ? 'cloud' : 'core'
+) {
+  if (!['cloud', 'core'].includes(scope)) {
+    throw new Error('Desktop checkpoint scope must be "cloud" or "core"')
+  }
+  const args = ['--segment', checkpoint]
+  // A scenario owns its prerequisites; cloud placement is not an execution mode.
+  return scope === 'cloud' && !SCENARIO_ONLY_CHECKPOINTS.has(checkpoint)
+    ? ['--cloud-only', ...args]
+    : args
+}
+
+export function expandDesktopCheckpoints(checkpoints) {
+  const expanded = []
+  const seen = new Set()
+  for (const checkpoint of checkpoints) {
+    const members = DESKTOP_CHECKPOINT_GROUPS.get(checkpoint) ?? [checkpoint]
+    for (const member of members) {
+      if (seen.has(member)) continue
+      seen.add(member)
+      expanded.push(member)
+    }
+  }
+  return expanded
+}

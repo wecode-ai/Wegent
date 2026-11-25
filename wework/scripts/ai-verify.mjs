@@ -7,15 +7,30 @@
 
 import { createServer } from 'node:http'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { execFile, spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildAiVerifyEnvironment } from './ai-verify-environment.mjs'
+import { updateSessionState } from './ai-verify-session-state.mjs'
+import {
+  captureSessionAuthOwnership,
+  cleanupSessionAuth,
+  observeSessionAuthOwnership,
+  sessionExecutorHome,
+} from './ai-verify-auth-cleanup.mjs'
 import { readRolloutHeader, seedAiVerifyRollout } from './ai-verify-rollout.mjs'
+import { VerifyVideoRecorder } from './ai-verify-video.mjs'
+import { matchesRuntimeControlCommand, WindowCommandQueue } from './desktop-control-queue.mjs'
 import { wrapWindowsScriptCommand } from './child-process-command.mjs'
 import { processIsAlive, windowsTaskkillArguments } from '../e2e/desktop/process-lifecycle.mjs'
+import {
+  createDevtoolsClient,
+  startPerformanceRecording,
+  stopPerformanceRecording,
+  writeDiagnosticFile,
+} from './ai-verify-devtools.mjs'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const weworkDir = resolve(scriptDir, '..')
@@ -68,11 +83,14 @@ export const AI_VERIFY_ACTIONS = Object.freeze({
   'dismiss-popout': 'dismissPopoutWindow',
   drag: 'drag',
   'drop-file': 'dropFile',
+  'select-file': 'selectFile',
   'drop-paths': 'dropPaths',
   fill: 'fill',
+  select: 'select',
   'get-attribute': 'getAttribute',
   hover: 'hover',
   metrics: 'getElementMetrics',
+  wheel: 'wheel',
   navigate: 'navigate',
   'paste-paths': 'pastePaths',
   'paste-text': 'pasteText',
@@ -88,6 +106,7 @@ export const AI_VERIFY_ACTIONS = Object.freeze({
   'verify-browser-inspector': 'verifyEmbeddedBrowserDetachedInspector',
   'wait-for': 'waitFor',
   'window-focus-snapshot': 'getWindowFocusSnapshot',
+  'window-size': 'setMainWindowSize',
   text: 'getText',
   value: 'getValue',
 })
@@ -132,18 +151,30 @@ const SELECTOR_OPTIONAL_COMMANDS = new Set([
 
 function usage() {
   console.error(`Usage:
+  pnpm --filter wework ai:verify bombadil --base origin/main --plan true
+  pnpm --filter wework ai:verify bombadil --suite workbench --seconds 30
   pnpm --filter wework ai:verify start
   pnpm --filter wework ai:verify start --packaged true
+  pnpm --filter wework ai:verify start --record true
+  pnpm --filter wework ai:verify record-start --session PATH
+  pnpm --filter wework ai:verify record-stop --session PATH
+  pnpm --filter wework ai:verify devtools --session PATH --value '{"action":"targets"}'
+  pnpm --filter wework ai:verify devtools --session PATH --value '{"action":"command","target":ID,"method":"Network.enable"}'
+  pnpm --filter wework ai:verify performance-start --session PATH --target ID
+  pnpm --filter wework ai:verify performance-stop --session PATH --target ID --output report.json
   pnpm --filter wework ai:verify <${Object.keys(AI_VERIFY_ACTIONS).join('|')}|status|stop> --session PATH [options]
 
 Options:
   --codex-home-initialization true
                             Seed and verify isolated first-run Codex migration
   --executor-home PATH      Use an explicitly selected existing executor home
+  --device-id ID            Preserve that existing home's device identity
   --packaged true           Launch the packaged app instead of Electron source mode
+  --record true             Record the main window and save MP4 in the session directory
   --rollout PATH            Copy a real JSONL history into the isolated Rollout replay project
   --selector CSS_SELECTOR   Target selector (required by click, fill, press and wait-for)
   --window LABEL            Target window label (defaults to main)
+                            window-size uses --selector body --value '{"width":1280,"height":900}'
   --value TEXT_OR_JSON      Replacement value for fill or paste-text; JSON for
                             click-at, seed-local-project, archive-local-project,
                             paste-paths, or drop-paths
@@ -202,7 +233,11 @@ export function validateStartOptions(options) {
   const allowedOptions = new Set([
     'codex-home-initialization',
     'executor-home',
+    'device-id',
     'packaged',
+    'bombadil',
+    'prepared',
+    'record',
     'timeout',
     'rollout',
   ])
@@ -211,6 +246,19 @@ export function validateStartOptions(options) {
     throw new Error(`Unexpected option for start: --${unexpectedOption}`)
   }
   resolveOptionalBoolean(options.packaged, 'packaged')
+  resolveOptionalBoolean(options.bombadil, 'bombadil')
+  resolveOptionalBoolean(options.prepared, 'prepared')
+  if (options.bombadil === 'true' && options['executor-home'])
+    throw new Error('Bombadil requires a new isolated executor home')
+  resolveOptionalBoolean(options.record, 'record')
+  if (options['device-id'] !== undefined) {
+    if (!options['executor-home']) {
+      throw new Error('--device-id requires --executor-home')
+    }
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(options['device-id'])) {
+      throw new Error('--device-id must be a valid nonempty device identifier')
+    }
+  }
   if (options['executor-home'] !== undefined) {
     const executorHome = options['executor-home'].trim()
     if (!executorHome || !isAbsolute(executorHome)) {
@@ -272,6 +320,12 @@ export function acknowledgeStartedCommand(pending, started) {
   if (!pending.has(started.id)) {
     return { status: 404, value: { error: `Unknown command ${started.id}` } }
   }
+  if (!matchesRuntimeControlCommand(pending.get(started.id), started)) {
+    return {
+      status: 409,
+      value: { error: `Command ${started.id} does not match the queued Runtime request` },
+    }
+  }
   return { status: 200, value: { ok: true } }
 }
 
@@ -307,9 +361,9 @@ function signalProcessGroup(processGroupId, signal) {
   })
 }
 
-async function removeSessionAuthLink(session) {
+async function removeSessionAuthLink(session, sessionPath) {
   if (!session?.directory) return
-  await rm(join(session.directory, 'executor-home', 'codex', 'auth.json'), { force: true })
+  await updateSessionState(sessionPath, cleanupSessionAuth, session)
 }
 
 export async function readSessionForCleanup(sessionPath, timeoutMs = failedStartCleanupGraceMs) {
@@ -336,7 +390,7 @@ async function cleanupFailedStart(sessionPath, controllerPid) {
   const session = await readSessionForCleanup(sessionPath)
   await stopOwnedSessionProcesses(session)
   await signalProcessGroup(controllerPid, 'KILL')
-  await removeSessionAuthLink(session)
+  await removeSessionAuthLink(session, sessionPath)
 }
 
 export function appExitMessage(appExit) {
@@ -375,19 +429,23 @@ export function resolveElectronAppBinary(platform = process.platform, arch = pro
 export function resolveElectronLaunch({
   packaged,
   sourceBinary,
+  bombadil = false,
   platform = process.platform,
   arch = process.arch,
 }) {
+  const debugArgs = bombadil
+    ? ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']
+    : []
   if (packaged) {
     return {
       command: resolveElectronAppBinary(platform, arch),
-      args: [],
+      args: debugArgs,
       cwd: weworkDir,
     }
   }
   return {
     command: sourceBinary,
-    args: ['.'],
+    args: ['.', ...debugArgs],
     cwd: electronDir,
   }
 }
@@ -485,19 +543,26 @@ export function monitorAppProcess(app, pending, onExit) {
   })
 }
 
-export function takeWindowCommand(queue, windowLabel) {
-  const index = queue.findIndex(command => command.windowLabel === windowLabel)
-  return index < 0 ? null : queue.splice(index, 1)[0]
-}
-
 async function runServer(sessionPath, token) {
   const session = JSON.parse(await readFile(sessionPath, 'utf8'))
-  const queue = []
+  const executorHome = sessionExecutorHome(session)
+  const codexHome = join(executorHome, 'codex')
+  const nativeCodexHome = session.verifyCodexHomeInitialization
+    ? join(session.directory, 'native-codex')
+    : undefined
+  session.authCleanup = await captureSessionAuthOwnership(session, {
+    nativeCodexHome: nativeCodexHome ?? process.env.WEWORK_E2E_NATIVE_CODEX_HOME?.trim(),
+  })
+  const observeAuth = async () => {
+    await updateSessionState(sessionPath, observeSessionAuthOwnership)
+  }
+  const queue = new WindowCommandQueue(corsHeaders)
+  const recorder = new VerifyVideoRecorder(session.directory)
   const pending = new Map()
   let ready = null
-  const readyByClientId = new Map()
   let app = null
   let appExit = null
+  let closing = false
   let shutdownPromise = null
   const server = createServer((request, response) => {
     void (async () => {
@@ -509,17 +574,18 @@ async function runServer(sessionPath, token) {
         return response.end()
       }
       if (!authorized(request, token)) return json(response, 401, { error: 'Unauthorized' })
+      if (['/ready', '/status', '/command', '/shutdown'].includes(url.pathname)) await observeAuth()
       if (request.method === 'POST' && url.pathname === '/ready') {
         ready = await readBody(request)
-        readyByClientId.set(ready.clientId, ready)
+        queue.register(ready.clientId, ready.windowLabel)
         return json(response, 200, { ok: true })
       }
       if (request.method === 'GET' && url.pathname === '/commands') {
-        const client = readyByClientId.get(url.searchParams.get('clientId'))
-        const command = takeWindowCommand(queue, client?.windowLabel)
-        if (command) return json(response, 200, command)
-        response.writeHead(204, corsHeaders)
-        return response.end()
+        return queue.poll(
+          url.searchParams.get('clientId'),
+          response,
+          url.searchParams.get('wait') === '1'
+        )
       }
       if (request.method === 'GET' && url.pathname === '/control-tick') {
         return setTimeout(() => {
@@ -546,6 +612,7 @@ async function runServer(sessionPath, token) {
         return json(response, 200, {
           ready: Boolean(ready),
           readyInfo: ready,
+          windowClients: queue.windowClients,
           pid: app?.pid ?? null,
           appExited: appExit !== null,
           appExitCode: appExit?.code ?? null,
@@ -562,10 +629,15 @@ async function runServer(sessionPath, token) {
         const id = randomUUID()
         const timeoutMs = Number(command.timeoutMs) || defaultTimeoutMs
         const result = new Promise((resolvePromise, reject) =>
-          pending.set(id, { resolve: resolvePromise, reject })
+          pending.set(id, {
+            resolve: resolvePromise,
+            reject,
+            action: command.action,
+            value: command.value,
+          })
         )
         const nextCommand = { id, windowLabel: 'main', ...command }
-        queue.push(nextCommand)
+        queue.enqueue(nextCommand)
         try {
           return json(response, 200, {
             ok: true,
@@ -577,17 +649,27 @@ async function runServer(sessionPath, token) {
           })
         } catch (error) {
           pending.delete(id)
-          const queuedIndex = queue.findIndex(item => item.id === id)
-          if (queuedIndex >= 0) queue.splice(queuedIndex, 1)
+          queue.remove(id)
           return json(response, 500, { ok: false, error: String(error.message ?? error) })
         }
       }
       if (request.method === 'POST' && url.pathname === '/shutdown') {
-        response.once('finish', () => {
+        if (closing) return json(response, 409, { error: 'Wework session is stopping' })
+        closing = true
+        response.once('close', () => {
           void shutdown(0)
         })
-        json(response, 200, { ok: true })
-        return
+        return json(response, 200, { ok: true, video: await recorder.stop() })
+      }
+      if (request.method === 'POST' && url.pathname === '/record-start') {
+        if (closing || appExit || !queue.windowClients.main)
+          return json(response, 409, { error: 'Wework main window is not available for recording' })
+        return json(response, 200, await recorder.start())
+      }
+      if (request.method === 'POST' && url.pathname === '/record-stop') {
+        const video = await recorder.stop()
+        if (!video) return json(response, 409, { error: 'No video recording is active' })
+        return json(response, 200, { video })
       }
       json(response, 404, { error: 'Not found' })
     })().catch(error => json(response, 500, { error: String(error.message ?? error) }))
@@ -597,15 +679,21 @@ async function runServer(sessionPath, token) {
   )
   const address = server.address()
   const controlUrl = `http://127.0.0.1:${address.port}`
-  const updated = {
-    ...session,
+  Object.assign(session, {
     controlUrl,
     status: 'starting',
-  }
+  })
   const shutdown = exitCode => {
     if (shutdownPromise) return shutdownPromise
-    shutdownPromise = stopOwnedSessionProcesses({ launcherPid: app?.pid })
-      .then(() => removeSessionAuthLink(session))
+    closing = true
+    queue.close()
+    shutdownPromise = recorder
+      .stop()
+      .catch(() => {
+        // Explicit stop reports recording errors before triggering process cleanup.
+      })
+      .then(() => stopOwnedSessionProcesses({ launcherPid: app?.pid }))
+      .then(() => removeSessionAuthLink(session, sessionPath))
       .finally(() => {
         server.close(() => process.exit(exitCode))
         server.closeAllConnections()
@@ -614,13 +702,10 @@ async function runServer(sessionPath, token) {
   }
   process.once('SIGINT', () => void shutdown(130))
   process.once('SIGTERM', () => void shutdown(143))
-  await writeFile(sessionPath, `${JSON.stringify(updated, null, 2)}\n`)
+  await updateSessionState(sessionPath, latest => {
+    Object.assign(latest, { controlUrl, status: 'starting', authCleanup: session.authCleanup })
+  })
   const log = join(session.directory, 'app.log')
-  const executorHome = session.executorHomeOverride ?? join(session.directory, 'executor-home')
-  const codexHome = join(executorHome, 'codex')
-  const nativeCodexHome = session.verifyCodexHomeInitialization
-    ? join(session.directory, 'native-codex')
-    : undefined
   await mkdir(codexHome, { recursive: true })
   if (nativeCodexHome) {
     await mkdir(nativeCodexHome, { recursive: true })
@@ -638,10 +723,12 @@ async function runServer(sessionPath, token) {
     executorHome,
     sessionDirectory: session.directory,
   })
+  environment.WEWORK_AI_VERIFY_AUTH_OWNER = session.authCleanup.ownerId
   const sourceEnvironment =
     session.launchMode === 'source' ? await buildSourceRuntimeEnvironment() : {}
   const launch = resolveElectronLaunch({
     packaged: session.launchMode === 'packaged',
+    bombadil: session.bombadil,
     sourceBinary: session.launchMode === 'source' ? await resolveSourceElectronBinary() : undefined,
   })
   app = spawn(launch.command, launch.args, {
@@ -664,7 +751,10 @@ async function runServer(sessionPath, token) {
       'data',
       chunk => void import('node:fs/promises').then(({ appendFile }) => appendFile(log, chunk))
     )
-  await writeFile(sessionPath, `${JSON.stringify({ ...updated, launcherPid: app.pid }, null, 2)}\n`)
+  session.launcherPid = app.pid
+  await updateSessionState(sessionPath, latest => {
+    latest.launcherPid = app.pid
+  })
 }
 
 async function request(session, token, path, method = 'GET', body) {
@@ -682,11 +772,17 @@ async function request(session, token, path, method = 'GET', body) {
   return value
 }
 
-async function waitForFreshControlClient(session, token, previousClientId, timeoutMs) {
+export async function waitForFreshControlClient(
+  session,
+  token,
+  previousClientId,
+  timeoutMs,
+  windowLabel = 'main'
+) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const status = await request(session, token, '/status')
-    const clientId = status.readyInfo?.clientId
+    const clientId = status.windowClients?.[windowLabel]
     if (clientId && clientId !== previousClientId) return
     await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
   }
@@ -695,13 +791,15 @@ async function waitForFreshControlClient(session, token, previousClientId, timeo
 
 async function main() {
   const { command, options } = parseArgs(process.argv.slice(2))
+  if (command === 'bombadil') return (await import('./ai-verify-bombadil.mjs')).runBombadil(options)
   if (command === 'serve') return runServer(options.session, options.token)
   if (command === 'start') {
     validateStartOptions(options)
     const rolloutSource = options.rollout ? resolve(options.rollout) : undefined
     if (rolloutSource) await readRolloutHeader(rolloutSource)
     const packaged = resolveOptionalBoolean(options.packaged, 'packaged') ?? false
-    await prepareElectronApp({ packaged })
+    const record = resolveOptionalBoolean(options.record, 'record') ?? false
+    if (options.prepared !== 'true') await prepareElectronApp({ packaged })
     const launch = resolveElectronLaunch({
       packaged,
       sourceBinary: packaged ? undefined : await resolveSourceElectronBinary(),
@@ -724,11 +822,12 @@ async function main() {
       `${JSON.stringify(
         {
           version: 1,
-          deviceId: `ai-verify-${randomUUID()}`,
+          deviceId: options['device-id'] ?? `ai-verify-${randomUUID()}`,
           directory,
           token,
           status: 'starting',
           launchMode: packaged ? 'packaged' : 'source',
+          bombadil: options.bombadil === 'true',
           executorHomeOverride: options['executor-home']?.trim(),
           verifyCodexHomeInitialization: options['codex-home-initialization'] === 'true',
           rolloutReplay,
@@ -780,22 +879,25 @@ async function main() {
           try {
             lastStatus = null
             lastStatus = await request(session, token, '/status')
-            if (lastStatus.ready) {
-              console.log(
-                JSON.stringify(
-                  { session: sessionPath, controlUrl: session.controlUrl, rolloutReplay },
-                  null,
-                  2
-                )
-              )
-              return
-            }
             if (lastStatus.appExited) {
               throw new Error(startupFailureMessage(lastStatus, startupTimeout))
             }
           } catch (error) {
             if (lastStatus?.appExited) throw error
             // The controller can be briefly unavailable while its process starts.
+          }
+          if (lastStatus?.ready && (!record || lastStatus.windowClients.main)) {
+            const recording = record
+              ? await request(session, token, '/record-start', 'POST')
+              : undefined
+            console.log(
+              JSON.stringify(
+                { session: sessionPath, controlUrl: session.controlUrl, rolloutReplay, recording },
+                null,
+                2
+              )
+            )
+            return
           }
         }
         await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
@@ -809,13 +911,52 @@ async function main() {
   if (!options.session) throw new Error('--session is required')
   const session = JSON.parse(await readFile(options.session, 'utf8'))
   if (command === 'stop') {
-    await request(session, session.token, '/shutdown', 'POST')
+    const { video } = await request(session, session.token, '/shutdown', 'POST')
     await stopOwnedSessionProcesses(session)
-    await removeSessionAuthLink(session)
+    await removeSessionAuthLink(session, options.session)
+    if (video) console.log(video)
+    return
+  }
+  if (command === 'record-start' || command === 'record-stop') {
+    const result = await request(session, session.token, `/${command}`, 'POST')
+    console.log(command === 'record-start' ? JSON.stringify(result, null, 2) : result.video)
     return
   }
   if (command === 'status') {
     console.log(JSON.stringify(await request(session, session.token, '/status'), null, 2))
+    return
+  }
+  if (['devtools', 'performance-start', 'performance-stop'].includes(command)) {
+    const client = await createDevtoolsClient(
+      session.directory,
+      resolveCommandTimeout(options.timeout)
+    )
+    let result
+    if (command === 'devtools') {
+      const input = options.file ? await readFile(options.file, 'utf8') : options.value
+      if (!input) throw new Error('devtools requires --value JSON or --file PATH')
+      result = await client(JSON.parse(input))
+      if (options.output) {
+        await writeDiagnosticFile(resolve(options.output), result)
+        console.log(resolve(options.output))
+        return
+      }
+    } else {
+      const target = Number(options.target)
+      if (!Number.isSafeInteger(target) || target <= 0)
+        throw new Error('--target must be a webContents id')
+      if (command === 'performance-stop' && !options.output) throw new Error('--output is required')
+      result =
+        command === 'performance-start'
+          ? await startPerformanceRecording(client, session.directory, target)
+          : await stopPerformanceRecording(
+              client,
+              session.directory,
+              target,
+              resolve(options.output)
+            )
+    }
+    console.log(JSON.stringify(result, null, 2))
     return
   }
   const action = AI_VERIFY_ACTIONS[command]
@@ -826,8 +967,9 @@ async function main() {
   }
   const selector = options.selector ?? (SELECTOR_OPTIONAL_COMMANDS.has(command) ? 'body' : null)
   if (!selector) throw new Error('--selector is required')
-  const dropFilePath = command === 'drop-file' ? options.file : undefined
-  if (command === 'drop-file' && !dropFilePath) throw new Error('--file is required')
+  const fileCommand = command === 'drop-file' || command === 'select-file'
+  const dropFilePath = fileCommand ? options.file : undefined
+  if (fileCommand && !dropFilePath) throw new Error('--file is required')
   const dropFileExtension = dropFilePath ? extname(dropFilePath).toLowerCase() : ''
   const dropFileMimeType =
     dropFileExtension === '.png'
@@ -837,12 +979,15 @@ async function main() {
         : dropFileExtension === '.txt'
           ? 'text/plain'
           : 'application/octet-stream'
-  const previousReady =
-    command === 'reload' ? await request(session, session.token, '/status') : null
+  const requiresFreshClient = command === 'reload' || command === 'restart-core-dsh'
+  const windowLabel = options.window ?? 'main'
+  const previousReady = requiresFreshClient
+    ? await request(session, session.token, '/status')
+    : null
   const effectiveTimeoutMs = resolveCommandTimeout(options.timeout)
   const value = await request(session, session.token, '/command', 'POST', {
     action,
-    windowLabel: options.window ?? 'main',
+    windowLabel,
     selector,
     target: options.target,
     value: dropFilePath ? (await readFile(dropFilePath)).toString('base64') : options.value,
@@ -854,12 +999,13 @@ async function main() {
     stableMs: options.stable ? Number(options.stable) : undefined,
     timeoutMs: effectiveTimeoutMs,
   })
-  if (command === 'reload') {
+  if (requiresFreshClient) {
     await waitForFreshControlClient(
       session,
       session.token,
-      previousReady?.readyInfo?.clientId,
-      effectiveTimeoutMs
+      previousReady?.windowClients?.[windowLabel],
+      effectiveTimeoutMs,
+      windowLabel
     )
   }
   if (

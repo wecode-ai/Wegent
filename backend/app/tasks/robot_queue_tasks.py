@@ -13,6 +13,8 @@ import logging
 import socketio
 from prometheus_client import Counter, Gauge
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.celery_app import celery_app
 from app.core.config import settings
@@ -23,7 +25,11 @@ from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.services.device.runtime_route import runtime_device_route_id
 from app.services.device_service import device_service
+from app.services.execution_permission_scope import execution_resource_scope
+from app.services.loop_item_executions.cancellation import execution_cancellation_target
 from app.services.loop_item_executions.service import loop_item_execution_service
+from app.services.runtime_cancellation import emit_runtime_cancellations
+from shared.telemetry.decorators import trace_async
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +65,9 @@ def scan_robot_queue(self) -> dict:
         if not acquired:
             return {"status": "skipped", "reason": "lock_held_by_another_instance"}
         with get_db_session() as db:
+            from app.services.collaboration_revocation import sweep_revoked_work
+
+            emit_runtime_cancels(sweep_revoked_work(db))
             requeued, unknown = loop_item_execution_service.recovery_scan(db)
             ROBOT_QUEUE_RECOVERED_TOTAL.labels(action="requeued").inc(requeued)
             ROBOT_QUEUE_RECOVERED_TOTAL.labels(action="unknown").inc(unknown)
@@ -96,7 +105,9 @@ def scan_robot_queue(self) -> dict:
             }
 
 
+@execution_resource_scope()
 def _queued_devices(db) -> list[tuple[int, str]]:
+    loop_item_execution_service.prepare_queued_assignments(db)
     bound_rows = db.execute(
         select(
             LoopItemExecution.executor_owner_user_id,
@@ -112,6 +123,7 @@ def _queued_devices(db) -> list[tuple[int, str]]:
     ).all()
     devices = {(int(row[0]), str(row[1])) for row in bound_rows if row[0] and row[1]}
     devices.update(_unbound_queue_devices(db))
+    devices.update(_routed_queue_devices(db))
     from app.services.workspace_cleanup_intents import due_execution_targets
 
     devices.update(due_execution_targets(db))
@@ -130,6 +142,8 @@ def _unbound_queue_devices(db) -> set[tuple[int, str]]:
             LoopItemExecution.status == "queued",
             LoopItemExecution.execution_environment.in_(("local", "cloud")),
             LoopItemExecution.execution_device_id == "",
+            ~LoopItemExecution.uses_runner_routing,
+            ~LoopItemExecution.assignment_pending,
         )
         .distinct()
     ).all()
@@ -180,6 +194,46 @@ def _unbound_queue_devices(db) -> set[tuple[int, str]]:
     }
 
 
+def _routed_queue_devices(db: Session) -> set[tuple[int, str]]:
+    """Wake eligible runners using their owner, not the Issue assigner's identity."""
+
+    from app.services.runner_routing import eligible_runner, visible_environment_ids
+
+    executions = (
+        db.query(LoopItemExecution)
+        .filter(
+            LoopItemExecution.status == "queued",
+            LoopItemExecution.execution_device_id == "",
+            LoopItemExecution.uses_runner_routing,
+        )
+        .all()
+    )
+    candidate_ids = {
+        execution.id: visible_environment_ids(
+            db, execution.assigner_user_id, execution.cloud_project_id
+        )
+        for execution in executions
+    }
+    device_ids = {device_id for ids in candidate_ids.values() for device_id in ids}
+    devices = {
+        device.id: device
+        for device in db.query(Kind).filter(
+            Kind.id.in_(device_ids),
+            Kind.kind == "Device",
+            Kind.namespace == "default",
+            Kind.is_active.is_(True),
+        )
+    }
+    return {
+        (int(device.user_id), runtime_device_route_id(device))
+        for execution in executions
+        for device_id in candidate_ids[execution.id]
+        if (device := devices.get(device_id)) is not None
+        and runtime_device_route_id(device)
+        and eligible_runner(db, execution, device)
+    }
+
+
 def _publish_work_availability(devices: list[tuple[int, str]]) -> None:
     """Publish from Celery without borrowing the uvicorn event loop."""
 
@@ -199,15 +253,30 @@ def _publish_work_availability(devices: list[tuple[int, str]]) -> None:
         )
 
 
+def _prepare_queue_targets() -> list[tuple[int, str]]:
+    from app.db.session import get_db_session
+
+    with get_db_session() as db:
+        return _queued_devices(db)
+
+
+@trace_async("robot_queue.consume", tracer_name="backend")
 async def consume_queues_background() -> None:
     """Notify connected Executors; the notification never carries work."""
 
+    try:
+        devices = await run_in_threadpool(_prepare_queue_targets)
+        await notify_execution_targets(devices)
+    except Exception:
+        logger.exception("[RobotQueue] Work availability notification failed")
+
+
+@trace_async("robot_queue.notify_targets", tracer_name="backend")
+async def notify_execution_targets(devices: list[tuple[int, str]]) -> None:
+    """Signal already selected targets without reading or preparing the queue."""
     from app.core.socketio import get_sio
-    from app.db.session import get_db_session
 
     try:
-        with get_db_session() as db:
-            devices = _queued_devices(db)
         if devices:
             logger.info(
                 "[RobotQueue] Publishing work availability source=api targets=%s",
@@ -224,11 +293,37 @@ async def consume_queues_background() -> None:
         logger.exception("[RobotQueue] Work availability notification failed")
 
 
-def _robot_queue_internal_url() -> str:
-    base = (
-        (settings.BACKEND_INTERNAL_URL or "http://localhost:8000").strip().rstrip("/")
-    )
-    return base if base.endswith("/api") else f"{base}/api"
+def wake_executions(db: Session, executions: list[LoopItemExecution]) -> None:
+    """Wake only committed executions from this operation, without a queue scan."""
+    from app.core.async_utils import schedule_async_task
+    from app.services.runner_routing import execution_environment_ids
+
+    targets: set[tuple[int, str]] = set()
+    for execution in executions:
+        if execution.status != "queued" or execution.execution_environment not in {
+            "local",
+            "cloud",
+        }:
+            continue
+        if execution.execution_device_id:
+            targets.add(
+                (execution.executor_owner_user_id, execution.execution_device_id)
+            )
+            continue
+        device_ids = execution_environment_ids(
+            db, execution.cloud_project_id, execution.agent_id
+        )
+        for device in db.query(Kind).filter(
+            Kind.id.in_(device_ids),
+            Kind.kind == "Device",
+            Kind.namespace == "default",
+            Kind.is_active.is_(True),
+        ):
+            route_id = runtime_device_route_id(device)
+            if route_id:
+                targets.add((int(device.user_id), route_id))
+    if targets:
+        schedule_async_task(notify_execution_targets, sorted(targets))
 
 
 def emit_runtime_cancels(executions: list[LoopItemExecution]) -> set[int]:
@@ -239,51 +334,18 @@ def emit_runtime_cancels(executions: list[LoopItemExecution]) -> set[int]:
     trusted transcript snapshot proves that the task actually stopped.
     """
 
-    import httpx
-
-    accepted_execution_ids: set[int] = set()
+    execution_ids_by_target: dict[tuple[int, str, str], set[int]] = {}
+    targets = []
     for execution in executions:
-        runtime_task_id = execution.runtime_task_id or ""
-        runtime_device_id = execution.runtime_device_id or ""
-        execution_target_id = (
-            execution.execution_device_id or execution.runtime_device_id or ""
-        )
-        owner_user_id = execution.executor_owner_user_id
-        if not runtime_task_id or not execution_target_id or not owner_user_id:
-            continue
-        try:
-            with httpx.Client(
-                base_url=_robot_queue_internal_url(),
-                timeout=5,
-                trust_env=False,
-            ) as client:
-                response = client.post(
-                    "/internal/robot-queue/emit-runtime-rpc",
-                    headers={
-                        "Authorization": f"Bearer {settings.INTERNAL_SERVICE_TOKEN}"
-                    },
-                    json={
-                        "user_id": owner_user_id,
-                        "device_id": execution_target_id,
-                        "method": "runtime.tasks.cancel",
-                        "payload": {
-                            "taskId": runtime_task_id,
-                            "deviceId": runtime_device_id,
-                        },
-                        "wait_ack": True,
-                        "ack_timeout_seconds": 15,
-                    },
-                )
-                result = response.json() if response.status_code == 200 else {}
-                if response.status_code != 200 or not result.get("accepted"):
-                    continue
-            accepted_execution_ids.add(execution.id)
-        except Exception:
-            logger.exception(
-                "[RobotQueue] Runtime cancel failed execution=%s",
-                execution.id,
-            )
-    return accepted_execution_ids
+        target = execution_cancellation_target(execution)
+        if target is not None:
+            targets.append(target)
+            execution_ids_by_target.setdefault(target.identity, set()).add(execution.id)
+    return {
+        execution_id
+        for target in emit_runtime_cancellations(targets)
+        for execution_id in execution_ids_by_target[target.identity]
+    }
 
 
 async def reconcile_device_executions(
@@ -305,7 +367,11 @@ async def reconcile_device_executions(
             needs_confirmation_only=needs_confirmation_only,
         )
         execution_refs = [
-            (execution.id, execution.runtime_task_id) for execution in executions
+            (execution.id, execution.runtime_task_id)
+            for execution in executions
+            # Dispatch envelopes are aggregates, not Runtime conversations.
+            # Manager decisions own completion across successive member rounds.
+            if execution.executor_type != "collaboration_group_dispatch"
         ]
     if not execution_refs:
         return 0

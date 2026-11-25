@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, test, vi } from 'vitest'
 import { createResponseApiStreamState, emitResponseApiEvent } from './responseApiStream'
 
@@ -62,6 +64,29 @@ describe('emitResponseApiEvent', () => {
         clientUserMessageId: 'client-user-1',
       })
     )
+  })
+
+  test('maps a recovered turn to the canonical completed turn identity', () => {
+    const onChatRecovered = vi.fn()
+
+    emitResponseApiEvent(
+      { onChatRecovered },
+      'response.recovered',
+      {
+        taskId: 'task-1',
+        subtaskId: 'failed-turn',
+        deviceId: 'device-1',
+        data: { turnId: 'failed-turn' },
+      },
+      createResponseApiStreamState()
+    )
+
+    expect(onChatRecovered).toHaveBeenCalledWith({
+      taskId: 'task-1',
+      subtaskId: 'failed-turn',
+      deviceId: 'device-1',
+      turnId: 'failed-turn',
+    })
   })
 
   test('preserves the Codex turn identifier on runtime goal updates', () => {
@@ -136,6 +161,48 @@ describe('emitResponseApiEvent', () => {
     })
   })
 
+  test.each([true, false])('preserves explicit archive state %s in work changes', archived => {
+    const onRuntimeWorkChanged = vi.fn()
+    emitResponseApiEvent(
+      { onRuntimeWorkChanged },
+      'runtime.work.changed',
+      { taskId: 'task-1', deviceId: 'device-1', data: { archived } },
+      createResponseApiStreamState()
+    )
+    expect(onRuntimeWorkChanged).toHaveBeenCalledWith({
+      taskId: 'task-1',
+      deviceId: 'device-1',
+      archived,
+    })
+  })
+
+  test('maps background archive cleanup failures with workspace identity', () => {
+    const onRuntimeWorkChanged = vi.fn()
+    emitResponseApiEvent(
+      { onRuntimeWorkChanged },
+      'runtime.work.changed',
+      {
+        taskId: 'task-1',
+        deviceId: 'device-1',
+        data: {
+          archiveCleanup: {
+            workspacePath: '/managed/task-1/repo',
+            errors: ['Git metadata is missing', 42],
+          },
+        },
+      },
+      createResponseApiStreamState()
+    )
+    expect(onRuntimeWorkChanged).toHaveBeenCalledWith({
+      taskId: 'task-1',
+      deviceId: 'device-1',
+      archiveCleanup: {
+        workspacePath: '/managed/task-1/repo',
+        errors: ['Git metadata is missing'],
+      },
+    })
+  })
+
   test('maps task supervisor state updates', () => {
     const onRuntimeSupervisorUpdated = vi.fn()
     const supervisor = {
@@ -202,13 +269,13 @@ describe('emitResponseApiEvent', () => {
   })
 
   test('maps root goal turn lifecycle events', () => {
-    const onRuntimeGoalContinuation = vi.fn()
+    const onRuntimeTurnUpdated = vi.fn()
     const state = createResponseApiStreamState()
 
     for (const status of ['started', 'settled'] as const) {
       emitResponseApiEvent(
-        { onRuntimeGoalContinuation },
-        'runtime.goal.continuation',
+        { onRuntimeTurnUpdated },
+        'runtime.turn.updated',
         {
           taskId: 'task-1',
           subtaskId: '2',
@@ -219,7 +286,7 @@ describe('emitResponseApiEvent', () => {
       )
     }
 
-    expect(onRuntimeGoalContinuation).toHaveBeenNthCalledWith(1, {
+    expect(onRuntimeTurnUpdated).toHaveBeenNthCalledWith(1, {
       taskId: 'task-1',
       subtaskId: '2',
       deviceId: 'device-1',
@@ -227,7 +294,7 @@ describe('emitResponseApiEvent', () => {
       turnId: 'turn-2',
       status: 'started',
     })
-    expect(onRuntimeGoalContinuation).toHaveBeenNthCalledWith(2, {
+    expect(onRuntimeTurnUpdated).toHaveBeenNthCalledWith(2, {
       taskId: 'task-1',
       subtaskId: '2',
       deviceId: 'device-1',

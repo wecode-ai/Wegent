@@ -365,63 +365,78 @@ describe('SocketProvider reconnect notification', () => {
   })
 
   it('recreates a fresh authenticated namespace socket after connect_error', async () => {
+    jest.useFakeTimers()
     const firstSocket = createMockSocket()
     const secondSocket = createMockSocket()
     mockIo.mockReturnValueOnce(firstSocket).mockReturnValueOnce(secondSocket)
 
     let socketApi: SocketApi | undefined
-    render(
-      <SocketProvider>
-        <SocketProbe
-          onReady={api => {
-            socketApi = api
-          }}
-        />
-      </SocketProvider>
+    const { unmount } = await act(async () =>
+      render(
+        <SocketProvider>
+          <SocketProbe
+            onReady={api => {
+              socketApi = api
+            }}
+          />
+        </SocketProvider>
+      )
     )
+    try {
+      expect(firstSocket.connect).toHaveBeenCalledTimes(1)
+      expect(socketApi).toBeDefined()
 
-    await waitFor(() => expect(firstSocket.connect).toHaveBeenCalledTimes(1))
-    expect(socketApi).toBeDefined()
-
-    await act(async () => {
-      firstSocket.triggerSocket('connect')
-      firstSocket.triggerSocket('connect_error', new Error('timeout'))
-    })
-
-    expect(firstSocket.connect).toHaveBeenCalledTimes(1)
-    expect(mockIo).toHaveBeenCalledTimes(1)
-    expect(mockIo.mock.calls[0][1]).toEqual(
-      expect.objectContaining({
-        autoConnect: false,
-        reconnection: false,
-        transports: ['websocket', 'polling'],
-        tryAllTransports: true,
+      await act(async () => {
+        firstSocket.triggerSocket('connect')
+        firstSocket.triggerSocket('connect_error', new Error('timeout'))
       })
-    )
-    expect(mockIo.mock.calls[0][1]).not.toHaveProperty('query')
-    await waitFor(() => expect(socketApi?.connectionError?.message).toBe('timeout'))
-    expect(socketApi?.socket?.connected).toBe(false)
-    await waitFor(() => expect(socketApi?.reconnectAttempts).toBe(1))
 
-    await waitFor(() => expect(mockIo).toHaveBeenCalledTimes(2), { timeout: 2000 })
-    expect(mockIo.mock.calls[1][1]).toEqual(
-      expect.objectContaining({
-        auth: { token: 'token' },
-        autoConnect: false,
-        reconnection: false,
-        forceNew: true,
-        multiplex: false,
-        transports: ['websocket', 'polling'],
-        tryAllTransports: true,
+      expect(firstSocket.connect).toHaveBeenCalledTimes(1)
+      expect(mockIo).toHaveBeenCalledTimes(1)
+      expect(mockIo.mock.calls[0][1]).toEqual(
+        expect.objectContaining({
+          autoConnect: false,
+          reconnection: false,
+          transports: ['websocket', 'polling'],
+          tryAllTransports: true,
+        })
+      )
+      expect(mockIo.mock.calls[0][1]).not.toHaveProperty('query')
+      expect(socketApi?.connectionError?.message).toBe('timeout')
+      expect(socketApi?.socket?.connected).toBe(false)
+      expect(socketApi?.reconnectAttempts).toBe(1)
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(999)
       })
-    )
-    expect(mockIo.mock.calls[1][1]).not.toHaveProperty('query')
-    expect(secondSocket.connect).toHaveBeenCalledTimes(1)
+      expect(mockIo).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(1)
+      })
+      expect(mockIo).toHaveBeenCalledTimes(2)
+      expect(mockIo.mock.calls[1][1]).toEqual(
+        expect.objectContaining({
+          auth: { token: 'token' },
+          autoConnect: false,
+          reconnection: false,
+          forceNew: true,
+          multiplex: false,
+          transports: ['websocket', 'polling'],
+          tryAllTransports: true,
+        })
+      )
+      expect(mockIo.mock.calls[1][1]).not.toHaveProperty('query')
+      expect(secondSocket.connect).toHaveBeenCalledTimes(1)
+    } finally {
+      unmount()
+      jest.useRealTimers()
+    }
   })
 
-  it('waits for the server acknowledgement when cancelling chat', async () => {
+  it('settles cancellation on acknowledgement, disconnect, and timeout', async () => {
     const socket = createMockSocket()
-    mockIo.mockReturnValue(socket)
+    const reconnectedSocket = createMockSocket()
+    mockIo.mockReturnValueOnce(socket).mockReturnValue(reconnectedSocket)
 
     let socketApi: SocketApi | undefined
     render(
@@ -463,5 +478,59 @@ describe('SocketProvider reconnect notification', () => {
     ack({ success: true })
     await cancellation
     expect(cancelResult).toEqual({ success: true })
+
+    let interruptedResult: { success: boolean; error?: string } | undefined
+    const interruptedCancellation = socketApi!
+      .cancelChatStream(78, 'partial', 'Chat')
+      .then(result => {
+        interruptedResult = result
+      })
+    const interruptedAck = socket.emit.mock.calls.at(-1)?.[2]
+    if (!interruptedAck) throw new Error('Interrupted cancellation acknowledgement is missing')
+
+    await act(async () => {
+      socket.triggerSocket('disconnect', 'ping timeout')
+    })
+
+    expect(interruptedResult).toEqual({
+      success: false,
+      error: 'Connection lost before cancellation was acknowledged',
+    })
+    await interruptedCancellation
+
+    await act(async () => {
+      socketApi!.connect('token')
+    })
+    await waitFor(() => expect(reconnectedSocket.connect).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      reconnectedSocket.triggerSocket('connect')
+      interruptedAck({ success: true })
+    })
+    expect(interruptedResult).toEqual({
+      success: false,
+      error: 'Connection lost before cancellation was acknowledged',
+    })
+
+    jest.useFakeTimers()
+    try {
+      let timeoutResult: { success: boolean; error?: string } | undefined
+      const timedCancellation = socketApi!.cancelChatStream(79, 'partial', 'Chat').then(result => {
+        timeoutResult = result
+      })
+      const lateAck = reconnectedSocket.emit.mock.calls.at(-1)?.[2]
+      if (!lateAck) throw new Error('Timed cancellation acknowledgement is missing')
+      await act(async () => {
+        jest.advanceTimersByTime(20_000)
+      })
+      expect(timeoutResult).toEqual({
+        success: false,
+        error: 'Cancellation acknowledgement timed out',
+      })
+      await timedCancellation
+      lateAck({ success: true })
+      expect(timeoutResult?.success).toBe(false)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

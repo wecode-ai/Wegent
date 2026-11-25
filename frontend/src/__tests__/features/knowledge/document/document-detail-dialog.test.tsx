@@ -16,6 +16,7 @@ const mockRefreshDetail = jest.fn()
 const mockSynchronizeExternalDocument = jest.fn()
 const mockToast = jest.fn()
 let mockDocumentSummary: DocumentSummary | null = null
+let mockFullContent = 'plain text content'
 const mockDialogContent = jest.fn(
   ({ children }: { children: React.ReactNode; className?: string }) => <div>{children}</div>
 )
@@ -97,7 +98,7 @@ jest.mock('@/features/knowledge/document/hooks/useDocumentDetail', () => ({
       summary: mockDocumentSummary,
       chunks: [],
     },
-    fullContent: 'plain text content',
+    fullContent: mockFullContent,
     loading: false,
     error: null,
     loadingMore: false,
@@ -171,6 +172,7 @@ beforeEach(() => {
   mockSynchronizeExternalDocument.mockReset()
   mockToast.mockReset()
   mockDocumentSummary = null
+  mockFullContent = 'plain text content'
   mockListKnowledgeBases.mockResolvedValue({ items: [] })
   mockListWikiConnections.mockReset()
   mockListWikiConnections.mockResolvedValue({
@@ -942,6 +944,115 @@ const syncedWikiDocument: KnowledgeDocument = {
 }
 
 describe('DocumentDetailDialog manual source sync', () => {
+  it('shows the DingTalk authorization error and offers only a source retry for an empty copy', async () => {
+    mockSynchronizeExternalDocument.mockResolvedValue(createDingtalkCopy())
+    render(
+      <DocumentDetailDialog
+        open
+        onOpenChange={jest.fn()}
+        document={createDingtalkCopy({
+          attachment_id: null,
+          index_status: 'failed',
+          processing_error: {
+            code: 'dingtalk_authorization_required',
+            stage: 'system',
+            message: 'Reconnect the service',
+            retryable: true,
+            generation: 1,
+            occurred_at: '2026-04-02T00:00:00Z',
+          },
+        })}
+        knowledgeBaseId={21}
+        canEdit
+        onDocumentSynced={jest.fn()}
+      />
+    )
+
+    expect(
+      screen.getByText(
+        'knowledge:document.document.processingError.codes.dingtalkAuthorizationRequired'
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Reconnect the service')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'common:actions.retry' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'document.document.syncRetry' }))
+    expect(mockSynchronizeExternalDocument).toHaveBeenCalledWith(41)
+    expect(mockRefreshDetail).not.toHaveBeenCalled()
+  })
+
+  it('does not synchronize expired links until the user explicitly clicks sync', async () => {
+    mockFullContent =
+      '[expired.pdf](https://cdn.example.com/expired.pdf?Expires=1&Signature=expired)'
+    mockSynchronizeExternalDocument.mockResolvedValue(createDingtalkCopy())
+    const onDocumentSynced = jest.fn()
+
+    render(
+      <DocumentDetailDialog
+        open
+        onOpenChange={jest.fn()}
+        document={createDingtalkCopy()}
+        knowledgeBaseId={21}
+        canEdit
+        onDocumentSynced={onDocumentSynced}
+      />
+    )
+
+    await act(async () => {})
+    expect(mockSynchronizeExternalDocument).not.toHaveBeenCalled()
+    expect(onDocumentSynced).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('document-detail-sync-dingtalk-41'))
+    await waitFor(() => expect(mockSynchronizeExternalDocument).toHaveBeenCalledWith(41))
+    expect(mockSynchronizeExternalDocument).toHaveBeenCalledTimes(1)
+    expect(onDocumentSynced).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not synchronize an unexpired DingTalk resource link when the document opens', async () => {
+    mockFullContent =
+      '[current.pdf](https://cdn.example.com/current.pdf?Expires=4102444800&Signature=current)'
+
+    render(
+      <DocumentDetailDialog
+        open
+        onOpenChange={jest.fn()}
+        document={createDingtalkCopy()}
+        knowledgeBaseId={21}
+        canEdit
+        onDocumentSynced={jest.fn()}
+      />
+    )
+
+    await act(async () => {})
+    expect(mockSynchronizeExternalDocument).not.toHaveBeenCalled()
+  })
+
+  it('reloads the body after the synchronized document version changes', async () => {
+    const document = createDingtalkCopy()
+    const { rerender } = render(
+      <DocumentDetailDialog
+        open
+        onOpenChange={jest.fn()}
+        document={document}
+        knowledgeBaseId={21}
+        canEdit
+        onDocumentSynced={jest.fn()}
+      />
+    )
+
+    rerender(
+      <DocumentDetailDialog
+        open
+        onOpenChange={jest.fn()}
+        document={{ ...document, index_generation: document.index_generation + 1 }}
+        knowledgeBaseId={21}
+        canEdit
+        onDocumentSynced={jest.fn()}
+      />
+    )
+
+    await waitFor(() => expect(mockRefreshDetail).toHaveBeenCalledTimes(1))
+  })
+
   it('offers no manual sync for documents that are not DingTalk copies', () => {
     const { rerender } = render(
       <DocumentDetailDialog
@@ -969,8 +1080,12 @@ describe('DocumentDetailDialog manual source sync', () => {
     expect(screen.queryByTestId('document-detail-sync-dingtalk-26')).not.toBeInTheDocument()
   })
 
-  it('syncs the DingTalk copy and refreshes the preview and the owning list', async () => {
-    mockSynchronizeExternalDocument.mockResolvedValue(createDingtalkCopy())
+  it('queues the DingTalk refresh and lets the owning list observe its progress', async () => {
+    const synchronizedDocument = createDingtalkCopy({
+      index_generation: 2,
+      index_status: 'queued',
+    })
+    mockSynchronizeExternalDocument.mockResolvedValue(synchronizedDocument)
     const onDocumentSynced = jest.fn()
 
     render(
@@ -987,8 +1102,8 @@ describe('DocumentDetailDialog manual source sync', () => {
     fireEvent.click(screen.getByTestId('document-detail-sync-dingtalk-41'))
 
     await waitFor(() => expect(mockSynchronizeExternalDocument).toHaveBeenCalledWith(41))
-    await waitFor(() => expect(mockRefreshDetail).toHaveBeenCalled())
-    expect(onDocumentSynced).toHaveBeenCalled()
+    expect(mockRefreshDetail).not.toHaveBeenCalled()
+    expect(onDocumentSynced).toHaveBeenCalledWith(synchronizedDocument)
   })
 
   it('disables the entry and reports progress while the sync request runs', async () => {
@@ -1055,4 +1170,29 @@ describe('DocumentDetailDialog manual source sync', () => {
       expect(screen.getByTestId('document-detail-sync-dingtalk-41')).not.toBeDisabled()
     )
   })
+})
+
+it('copies the document URL with both the selected KB ID and document ID', async () => {
+  const user = userEvent.setup()
+  const writeText = jest.spyOn(navigator.clipboard, 'writeText')
+  render(
+    <DocumentDetailDialog
+      open={true}
+      onOpenChange={jest.fn()}
+      document={baseDocument}
+      knowledgeBaseId={21}
+      knowledgeBaseName="Same name"
+      knowledgeBaseNamespace="company"
+      isOrganization={true}
+    />
+  )
+  const displayedUrl = screen.getByText(text =>
+    text.startsWith('http://localhost/knowledge/public/')
+  )
+  const url = new URL(displayedUrl.textContent!)
+  expect(url.searchParams.get('kb')).toBe('21')
+  expect(url.searchParams.get('documentId')).toBe('11')
+  await user.click(screen.getByTestId('knowledge-document-copy-link'))
+  expect(writeText).toHaveBeenCalledWith(url.toString())
+  writeText.mockRestore()
 })

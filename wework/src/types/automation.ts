@@ -5,7 +5,7 @@ export type AutomationConversationMode = 'independent' | 'continue_thread'
 export type AutomationNotificationPolicy = 'all_runs' | 'attention_only' | 'never'
 
 export type AutomationSchedule =
-  | { type: 'cron'; expression: string }
+  | { type: 'cron'; expression: string; workdayOnly?: boolean }
   | { type: 'interval'; value: number; unit: 'minutes' | 'hours' | 'days' }
   | { type: 'one_time'; executeAt: string }
 
@@ -46,6 +46,7 @@ export interface AutomationRun {
   scheduledFor: string
   trigger: 'scheduled' | 'manual' | string
   status: AutomationRunStatus
+  conversationMode?: AutomationConversationMode
   taskId?: string | null
   deviceId?: string | null
   workspacePath?: string | null

@@ -52,28 +52,6 @@ NOTIFICATION_LINK_LABEL = "查看详情"
 class IMNotificationDispatcher:
     """Send provider-neutral best-effort notifications to private IM sessions."""
 
-    async def send_task_switched(
-        self,
-        db: Session,
-        sessions: Sequence[IMPrivateSession],
-        task_title: str,
-    ) -> dict[str, Any]:
-        """Notify each session that subsequent IM messages target a task."""
-
-        title = task_title or "当前任务"
-        message = f"已切换到任务「{title}」，后续消息将继续发送到该任务。"
-        results: list[dict[str, Any]] = []
-        sent = 0
-
-        for session in sessions:
-            result = await self.send_text(db, session, message)
-            result.setdefault("session_key", session.session_key)
-            results.append(result)
-            if result.get("success"):
-                sent += 1
-
-        return {"sent": sent, "results": results}
-
     async def send_runtime_task_update(
         self,
         db: Session,
@@ -190,18 +168,13 @@ class IMNotificationDispatcher:
     ) -> dict[str, Any]:
         """Send one inbox notification, linking it when the channel supports it.
 
-        Each channel renders the notification its own way: DingTalk bolds the
-        headline above the links, or draws a card when the channel asked for
-        one, while other channels receive the text followed by the addresses. A
-        notification can offer more than one destination — the web board and the
-        Wework deep link — so the links travel as a list.
+        DingTalk draws a card when the channel asked for one; a notification
+        without links still uses that card. A notification can offer more than
+        one destination — the web board and the Wework deep link — so the links
+        travel as a list.
         """
 
         text = push.plain_text()
-        if not links:
-            return await self.send_text(
-                db, session, notification_message(push.headline, text)
-            )
         try:
             channel = self._get_channel(db, session.channel_id)
             if channel is None:
@@ -224,14 +197,13 @@ class IMNotificationDispatcher:
                     headline=push.headline,
                     push=push,
                 )
-            return await self.send_text(
-                db,
-                session,
-                f"{notification_message(push.headline, text)}\n\n{_plain_links(links)}",
-            )
+            message = notification_message(push.headline, text)
+            if links:
+                message = f"{message}\n\n{_plain_links(links)}"
+            return await self.send_text(db, session, message)
         except Exception as exc:
             logger.exception(
-                "[IMNotificationDispatcher] Failed to send notification link: "
+                "[IMNotificationDispatcher] Failed to send notification: "
                 "session_key=%s channel_type=%s",
                 session.session_key,
                 session.channel_type,
@@ -243,6 +215,41 @@ class IMNotificationDispatcher:
                 "error": str(exc),
             }
 
+    def notification_sessions(
+        self,
+        db: Session,
+        sessions: Sequence[IMPrivateSession],
+    ) -> list[IMPrivateSession]:
+        """Keep sessions whose channel opted into Wework notification cards.
+
+        A Messager channel opts in by carrying ``notification_card`` in its
+        spec; the same block selects the card template. Channels without it do
+        not receive Wework IM pushes, so a recipient connected to several bots
+        only hears from the one configured for notifications.
+        """
+
+        channel_ids = {session.channel_id for session in sessions}
+        if not channel_ids:
+            return []
+        channels = (
+            db.query(Kind)
+            .filter(
+                Kind.id.in_(channel_ids),
+                Kind.kind == MESSAGER_KIND,
+                Kind.user_id == MESSAGER_USER_ID,
+                Kind.is_active == True,
+            )
+            .all()
+        )
+        enabled_channel_ids = {
+            channel.id
+            for channel in channels
+            if _notification_card_template(_channel_config(channel))
+        }
+        return [
+            session for session in sessions if session.channel_id in enabled_channel_ids
+        ]
+
     async def _runtime_notification_sessions(
         self,
         *,
@@ -253,14 +260,6 @@ class IMNotificationDispatcher:
         settings = await im_session_service.get_global_notification_settings(user_id)
         if not settings.enabled:
             return []
-
-        active_sessions = await im_session_service.list_active_runtime_task_sessions(
-            db,
-            user_id=user_id,
-            runtime_task=address,
-        )
-        if active_sessions:
-            return _dedupe_sessions(active_sessions)
 
         subscribed_sessions = (
             await im_session_service.list_runtime_task_notification_sessions(
@@ -400,7 +399,12 @@ class IMNotificationDispatcher:
                 "error": "Missing DingTalk staff ID",
             }
 
-        sender = DingTalkRobotSender(client_id, client_secret)
+        sender_options = (
+            {"api_base_url": config["api_base_url"]}
+            if config.get("api_base_url")
+            else {}
+        )
+        sender = DingTalkRobotSender(client_id, client_secret, **sender_options)
         card_template_id = _notification_card_template(config)
         if push is not None and card_template_id:
             result = await self._send_dingtalk_card(
@@ -449,9 +453,8 @@ class IMNotificationDispatcher:
     ) -> dict[str, Any] | None:
         """Deliver one notification as an AI card, or nothing when that fails.
 
-        A channel that never opted into cards keeps its markdown push, and so
-        does one whose card the tenant cannot deliver — the notification itself
-        matters more than its shape.
+        A channel whose card the tenant cannot deliver still gets the markdown
+        notification; the notification itself matters more than its shape.
         """
 
         from app.services.channels.dingtalk.notification_card import card_param_map
@@ -504,8 +507,7 @@ class IMNotificationDispatcher:
         if not recipient_id:
             return ""
 
-        session.proactive_recipient_id = recipient_id
-        await im_session_service.save_session(session)
+        await im_session_service.set_proactive_recipient_id(session, recipient_id)
         return recipient_id
 
     async def _send_telegram(
@@ -565,12 +567,14 @@ class IMNotificationDispatcher:
         }
 
 
-def _get_channel_config(channel: Kind) -> dict[str, Any]:
+def _channel_config(channel: Kind) -> dict[str, Any]:
     spec = channel.json.get("spec", {}) if isinstance(channel.json, dict) else {}
     config = spec.get("config", {}) if isinstance(spec, dict) else {}
-    if not isinstance(config, dict):
-        return {}
-    return _decrypt_config(config)
+    return config if isinstance(config, dict) else {}
+
+
+def _get_channel_config(channel: Kind) -> dict[str, Any]:
+    return _decrypt_config(_channel_config(channel))
 
 
 def _decrypt_config(config: dict[str, Any]) -> dict[str, Any]:

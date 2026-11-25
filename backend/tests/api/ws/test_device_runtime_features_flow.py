@@ -40,6 +40,13 @@ class _MemoryDeviceCache:
     ) -> bool:
         return await self.set(key, value, expire)
 
+    async def update_json_if_present(self, key, update, *, expire):
+        current = copy.deepcopy(self.values.get(key))
+        if current is None or not update(current):
+            return False
+        self.values[key] = current
+        return True
+
     async def mget(self, keys: list[str]) -> dict[str, dict]:
         return {
             key: copy.deepcopy(self.values[key]) for key in keys if key in self.values
@@ -52,9 +59,17 @@ class _MemoryDeviceCache:
 def _runtime_features(*, managed: bool) -> dict:
     return {
         "schemaVersion": 3,
+        "pluginSync": {"protocolVersion": 2},
+        "connectionEvents": {"protocolVersion": 1},
         "interactiveSessions": {
             "codeServer": False,
             "terminal": True,
+        },
+        "projectEditing": {
+            "multiRoots": True,
+            "aiSettings": True,
+            "defaultProjectSpace": True,
+            "plugins": False,
         },
         "worktrees": {
             "version": 1,
@@ -122,7 +137,7 @@ def _patch_namespace(
         yield None
 
     monkeypatch.setattr(
-        device_namespace, "app_identity_lock", _passthrough_identity_lock
+        device_namespace, "device_identity_lock", _passthrough_identity_lock
     )
     monkeypatch.setattr(namespace, "get_session", AsyncMock(return_value=session))
     monkeypatch.setattr(namespace, "save_session", AsyncMock())
@@ -195,7 +210,11 @@ async def test_cloud_registration_runtime_features_reach_provider_projection(
     await _wait_for_registration_followups(namespace)
     devices = await CloudDeviceProvider().list_devices(test_db, test_user.id)
 
-    assert result == {"success": True, "device_id": device_id}
+    assert result == {
+        "success": True,
+        "device_id": device_id,
+        "device_route_id": device_id,
+    }
     assert devices[0]["status"] == "online"
     assert devices[0]["runtime_features"] == runtime_features
     assert (
@@ -245,7 +264,11 @@ async def test_remote_heartbeat_runtime_features_reach_provider_projection(
     )
     devices = await RemoteDeviceProvider().list_devices(test_db, test_user.id)
 
-    assert registered == {"success": True, "device_id": device_id}
+    assert registered == {
+        "success": True,
+        "device_id": device_id,
+        "device_route_id": device_id,
+    }
     assert heartbeat == {"success": True}
     assert devices[0]["status"] == "online"
     assert devices[0]["executor_version"] == "1.0.1"
@@ -292,7 +315,13 @@ async def test_app_heartbeat_reconciles_wegent_tasks(
     )
     await _wait_for_registration_followups(namespace)
 
-    assert registered == {"success": True, "device_id": device_id}
+    # The mocked registration layer returns no dedicated route, so the ack
+    # echoes the submitted device id.
+    assert registered == {
+        "success": True,
+        "device_id": device_id,
+        "device_route_id": device_id,
+    }
     assert heartbeat == {"success": True}
     assert session["device_type"] == DeviceType.APP.value
     assert reconcile.await_count == 2
@@ -308,6 +337,66 @@ async def test_app_heartbeat_reconciles_wegent_tasks(
     plugin_removal_sync.sync_pending_plugin_removals.assert_awaited_once_with(
         test_user.id, device_id
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "malformed", [{"worktrees": {"version": "invalid"}}, {"schemaVersion": "invalid"}]
+)
+async def test_registration_and_heartbeat_preserve_explicit_project_denials(
+    test_db, test_user, monkeypatch, malformed
+):
+    device_id = "legacy-explicit-project-denials"
+    test_db.add(_device(test_user.id, device_id, DeviceType.REMOTE))
+    test_db.commit()
+    _patch_device_cache(monkeypatch)
+    namespace = DeviceNamespace()
+    _patch_namespace(monkeypatch, namespace, {"user_id": test_user.id})
+    monkeypatch.setattr(
+        "app.services.device.remote_provider.executor_version_service.get_latest_version",
+        AsyncMock(return_value="1.8.6"),
+    )
+    denials = {
+        "multiRoots": False,
+        "aiSettings": False,
+        "defaultProjectSpace": False,
+        "plugins": False,
+    }
+    features = {"schemaVersion": 4, "projectEditing": denials, **malformed}
+    registered = await namespace.on_device_register(
+        "socket-explicit-project-denials",
+        {
+            "device_id": device_id,
+            "name": "Legacy Runtime",
+            "device_type": "remote",
+            "executor_version": "1.8.6",
+            "runtime_instance_id": "legacy-runtime",
+            "runtime_features": features,
+        },
+    )
+    await _wait_for_registration_followups(namespace)
+    devices = await RemoteDeviceProvider().list_devices(test_db, test_user.id)
+    assert registered == {
+        "success": True,
+        "device_id": device_id,
+        "device_route_id": device_id,
+    }
+    assert devices[0]["runtime_features"]["projectEditing"] == denials
+    assert "worktrees" not in devices[0]["runtime_features"]
+
+    heartbeat = await namespace.on_device_heartbeat(
+        "socket-explicit-project-denials",
+        {
+            "device_id": device_id,
+            "executor_version": "1.8.6",
+            "runtime_instance_id": "legacy-runtime",
+            "runtime_features": features,
+        },
+    )
+    devices = await RemoteDeviceProvider().list_devices(test_db, test_user.id)
+    assert heartbeat == {"success": True}
+    assert devices[0]["runtime_features"]["projectEditing"] == denials
+    assert "worktrees" not in devices[0]["runtime_features"]
 
 
 @pytest.mark.asyncio
@@ -347,8 +436,48 @@ async def test_malformed_runtime_features_do_not_block_registration_or_heartbeat
     )
     devices = await RemoteDeviceProvider().list_devices(test_db, test_user.id)
 
-    assert registered == {"success": True, "device_id": device_id}
+    assert registered == {
+        "success": True,
+        "device_id": device_id,
+        "device_route_id": device_id,
+    }
     assert heartbeat == {"success": True}
     assert devices[0]["status"] == "online"
     assert devices[0]["executor_version"] == "1.0.1"
     assert devices[0]["runtime_features"] is None
+
+
+@pytest.mark.parametrize(
+    "advertisement",
+    [
+        None,
+        {},
+        [],
+        "1",
+        {"protocolVersion": "1"},
+        {"protocolVersion": True},
+        {"protocolVersion": 0},
+    ],
+)
+def test_malformed_event_protocol_does_not_erase_other_features(advertisement):
+    from app.schemas.device import RuntimeFeatures
+
+    features = RuntimeFeatures.model_validate(
+        {
+            "schemaVersion": 4,
+            "connectionEvents": advertisement,
+            "projectEditing": {"plugins": False},
+        }
+    )
+    document = features.model_dump(by_alias=True, exclude_none=True)
+    assert "connectionEvents" not in document
+    assert document["projectEditing"]["plugins"] is False
+
+
+def test_legacy_features_do_not_infer_event_protocol():
+    from app.schemas.device import RuntimeFeatures
+
+    document = RuntimeFeatures.model_validate({"schemaVersion": 4}).model_dump(
+        by_alias=True, exclude_none=True
+    )
+    assert "connectionEvents" not in document

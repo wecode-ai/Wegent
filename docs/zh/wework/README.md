@@ -16,18 +16,22 @@ Wework 是面向 AI 协作的桌面工作台。你可以直接打开本地项目
 
 ## 使用指南
 
+- [界面导航与功能位置](./interface-navigation.md)：查找按钮、菜单和设置的具体入口
 - [快速开始](./getting-started.md)
 - [项目与工作区](./projects.md)
 - [与 AI 协作](./tasks.md)
 - [代码工作台](./workbench.md)
 - [内置浏览器](./browser.md)
 - [设备与云端工作](./devices.md)
+- [Wework 手机版](./mobile.md)：手机主页、设备筛选与远程会话操作
+- [移动端文件预览](./mobile-file-preview.md)：浏览云设备文件、查看附件与变更、查找和系统分享
 - [插件与 Skills](./plugins-and-skills.md)
 - [设置与数据](./settings.md)
 - [故障排查](./troubleshooting.md)
 
 ## 开发者文档
 
+- [组件库与 Storybook](./component-library.md)：统一基础控件、业务组件、运行示例和 AI MCP 入口
 - [插件市场开发指南](./developer-guide/wework-plugin-marketplace-dev.md)：开发插件、迁移开源插件、本地联调与发布路径
 - [Core DSH 插件隔离开发](./developer-guide/wework-core-dsh-plugin-development.md)：使用第二个 Wework 实例、HMR、DevTools 和独立日志调试 Wework 插件
 - [插件市场 V2](./developer-guide/plugin-marketplace-v2.md)：云端控制面架构与运维

@@ -4,6 +4,90 @@ sidebar_position: 10
 
 # Troubleshooting
 
+<!-- ui-source: src/components/common/WorkbenchErrorPage.tsx -->
+<!-- ui-source: src/pages/ProcessExplorerPage.tsx -->
+
+## Inspect process resource usage
+
+<a id="process-explorer-controls"></a>
+
+Open the read-only window with the native desktop menu **Help → Developer tools → Process Explorer**.
+
+| Action                | Steps and limits                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Filter and groups     | Search by name, PID or launch details; expand/collapse owner groups to locate windows, executors or plugin processes                  |
+| Resources and refresh | Inspect CPU, memory and uptime. Sampling is periodic; Refresh reads again. Totals sum listed Wework processes, not the whole computer |
+| Details and copy      | Select a process to inspect/copy launch details; check private directories/arguments before sharing                                   |
+| Columns and pinning   | Drag header edges to resize, double-click to reset; toggle always-on-top                                                              |
+| Errors/degradation    | Inspect unavailable-information reasons and refresh; partial data does not imply the app stopped                                      |
+
+This window does not terminate processes. Inspection differs from pausing tasks, quitting the app or clearing user data.
+
+## Diagnosing release-package upgrades and rollback
+
+During a release workflow diagnostic replay, `[desktop-e2e-startup]` in `app.log`
+records the real process, installed version, selected release and pending transaction.
+`[desktop-e2e-relaunch]` records the next executable. Compare these events with
+`release-state-result.json` and `activation-diagnostics.log` to distinguish a running
+package from the on-disk selection. Diagnostic replays do not produce publishable upgrade proof.
+Upgrade acceptance also starts the retained target after rollback has completed, both with
+and without a native recovery marker. Both delayed handoffs must return to the source version
+and preserve its existing task.
+
+Local verification must isolate both the workbench Home and the native macOS Home;
+never move personal application data to satisfy test prerequisites. The test preserves
+an explicitly configured `CFFIXED_USER_HOME` alongside its isolated `HOME`.
+
+## Clicking the app icon does not open a window
+
+Clicking the Dock icon again should reveal the existing main or startup recovery window,
+including a hidden or minimized window. The main page can appear once its document loads;
+renderer health confirmation belongs to upgrade activation and does not gate window visibility.
+Failures in log retention, the tray, auxiliary window restoration, CLI installation, or local
+model synchronization must not prevent the desktop from opening.
+
+On macOS, when no upgrade or rollback transaction is in progress, ordinary startup runs the
+installed package that was opened. After a manual replacement, old release selections, recovery
+bridges, or staging directories must not redirect startup to an older application. Damaged upgrade
+history produces a warning and allows the installed package to start. Do not delete task data to
+work around a startup problem.
+Native recovery handoffs and versioned recovery payloads are not ordinary startup. Even after
+another process finalized rollback and removed its journal, they must route the selected release
+instead of reopening the rejected target.
+
+If the application still cannot open, inspect `wework-main.log`, `runtime-launch.log`, and
+`dsh-core-runtime.log` in the desktop log directory. Distinguish runtime failures from background
+maintenance warnings. Data migration failures, missing runtime files, and storage permission errors
+still need repair; clearing user data must not hide them. Animation, screenshot, and window geometry
+errors affect presentation and must not prevent a loaded main window from appearing.
+
+## The main window opens while the task list is still loading
+
+The task list can load while worktrees and queued tasks recover. Wework can show the first available
+local list and apply later results in the background. To diagnose a long wait, compare
+`main-window-show` and `renderer-startup-ready` with source `task-list` in `wework-main.log`.
+When `model-loading.log` contains `runtime.inventory.slow`, it reports the time spent reading the
+Executor identity, requesting the list, and verifying the identity again.
+
+At startup, Wework limits concurrent forwarding of pending assignment notifications to leave local
+connections available for foreground requests such as the task list. If identity verification is
+slow, compare request dispatch and response times in `executor-transport.log` from the same period
+to identify local request queueing.
+
+## Conversation export remains on packaging
+
+In the desktop log directory, inspect `dsh-core-runtime.log` for `[wework-conversation-export]` and the export task ID. Finalization logs report the start, completion, or failure of document sync, asset sync, packaging, and destination replacement, including stage duration and asset count. They omit file paths and contents. A stage with only a start event identifies the file operation to investigate; the packaging message alone does not establish that the export has failed.
+
+## Page errors or a blank screen
+
+When a frontend component fails to render, Wework displays “Something went wrong in Wework”.
+Select **Refresh page** to reload the interface; unsaved changes may be lost.
+The startup error page also offers a refresh action when frontend initialization fails.
+
+If the error persists after refreshing, open the debug panel to view the logs and report
+the steps that reproduce the problem. If the renderer process or the entire application
+exits and does not recover, reopen Wework.
+
 ## Models and tasks
 
 - Check Codex sign-in or the local model URL under **Settings → Models**.
@@ -24,9 +108,29 @@ direct Codex tasks, Wework keeps the original conversation and model, waits 5,
 stop the task during recovery. Recovery does not replay the original task or add
 a user message.
 
+A newly created Goal that immediately encounters overload also shows its blocked
+state, then returns to active when recovery starts.
+
+If overload stops an active Goal, recovery resumes that Goal with its objective,
+budget, and accumulated usage intact, including automatic continuation after the
+current turn. Pausing, deleting, or editing the Goal during backoff cancels its
+pending recovery; Wework does not recreate the Goal or overwrite your changes.
+
 If recovery is exhausted, retry later or select **Switch model and retry**.
 Authentication, quota, and context-window errors are not automatically recovered
 under the overload policy.
+
+### Background terminal history
+
+Background terminals retain collected output after restoring a conversation. Use `Shift + PageUp` and `Shift + PageDown` to navigate history. Screen-reader row positions and character alignment update with the output; live output and history navigation should not block other interface actions.
+
+### Tools unavailable after resuming a conversation
+
+If MCP tools failed to start or their connection was interrupted, sending another message in the same conversation checks their actual connection status and attempts recovery while preserving the conversation and healthy tool connections. Restarting the app is unnecessary. Each new execution reconciles at most once, concurrent continuations share recovery, and an execution never loops on a persistent failure. A later continuation can still recover a service that becomes available afterward. Tools requiring login or renewed authorization still require that authorization. Connection recovery does not replay earlier tool operations.
+
+The `codex MCP startup status` log records the process generation, conversation, server, startup status, and redacted error. `codex MCP startup recovery` records the servers that triggered recovery. Preserve these records if the problem persists.
+
+MCP tool approvals have their own deadline. The tool execution timeout starts after approval, when the tool is called. At the approval deadline, the local executor sends a cancellation to Codex even if the current turn did not receive the request. Use the request and turn IDs in the `codex native MCP elicitation expired` log to identify the cancellation.
 
 ### Unable to connect to the model service
 
@@ -70,9 +174,13 @@ When the network is working but the cloud status occasionally shows unavailable,
 
 Every request has a `requestId`. In the desktop client, this value is sent to the Backend as `X-Request-ID`; `backendRequestId` is recorded only when a slow-response or HTTP-error diagnostic event includes the backend's returned request ID. Use these IDs to correlate frontend and Backend logs. The logs do not include Authorization headers, tokens, or request bodies.
 
+<a id="getting-help"></a>
+
 ## Getting help
 
-Select **Report a problem** in the upper-right corner of the affected task (or in the toolbar for a new conversation). Start with the required problem description. You can paste screenshots or files into the field, or select **Add attachment** to choose files manually. Select **Review problem** to inspect everything that will be submitted or exported.
+If Wework displays a page error or startup error screen, select **Copy debug info** to copy the current error and any available stack traces to the clipboard. Save this information before refreshing, then review it before pasting it into a problem report. If copying fails, select the button again to retry.
+
+Select **Report a problem** in the upper-right corner of any Wework desktop page, including tasks, new conversations, Plugins, My assistants, Scheduled and Settings. Start with the required problem description. You can paste screenshots or files into the field, or select **Add attachment** to choose files manually. Select **Review problem** to inspect everything that will be submitted or exported.
 
 Optional information behaves as follows:
 

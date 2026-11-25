@@ -1,3 +1,15 @@
+import type { GitPatchAction } from '@/api/environment'
+import { PierreCodeProvider } from '@/components/code/PierreCodeProvider'
+import { createTransientFeedback } from '@/components/common/transientFeedback'
+import { useDialogRequests } from '@/components/common/useDialogRequests'
+import { defaultAppearance, useOptionalAppearance } from '@/features/appearance'
+import { useTranslation } from '@/hooks/useTranslation'
+import { cn } from '@/lib/utils'
+import type { CodeCommentContext } from '@/types/workspace-files'
+import { Virtualizer } from '@pierre/diffs/react'
+import { SelectField } from '@wegent/collaboration/controls/SelectField'
+import { useScrollRequest } from '@wegent/collaboration/dom-events'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowRight,
   Check,
@@ -15,64 +27,29 @@ import {
   Rows3,
   WrapText,
 } from 'lucide-react'
-import { PatchDiff } from '@pierre/diffs/react'
-import type { RefObject } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useOptionalAppearance } from '@/features/appearance'
-import { useTranslation } from '@/hooks/useTranslation'
-import { cn } from '@/lib/utils'
-import type { CodeCommentContext } from '@/types/workspace-files'
-import type { GitPatchAction } from '@/api/environment'
-import { parseUnifiedDiff, type DiffFileSection } from './parseUnifiedDiff'
+import type { CSSProperties, RefObject } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { FileChangesPatchDiff } from './FileChangesPatchDiff'
 import { DiffCommentComposer, ReviewPatchActionButton } from './fileChangesReviewInteractions'
+import { ReviewFileTree } from './FileChangesReviewTree'
 import {
   ensureTrailingNewline,
   fileNameFromPath,
-  getDiffSelection,
   getFirstChangedLine,
-  getHunkActionAnchor,
-  getHunkPatches,
-  getOpenSourceLine,
   getReviewActions,
   type DiffCommentSelection,
   type FileChangesReviewMode,
 } from './fileChangesReviewUtils'
-import { ReviewFileTree } from './FileChangesReviewTree'
+import {
+  getDiffStats,
+  getSectionsDiffStats,
+  parseUnifiedDiff,
+  type DiffFileSection,
+} from './parseUnifiedDiff'
 
-const LARGE_DIFF_FILE_COUNT_THRESHOLD = 12
-const LARGE_DIFF_LINE_COUNT_THRESHOLD = 700
-const PIERRE_DIFF_CSS = `
-  :host {
-    --diffs-light-bg: rgb(var(--color-bg-base));
-    --diffs-light: rgb(var(--color-text-primary));
-    --diffs-dark-bg: rgb(var(--color-bg-base));
-    --diffs-dark: rgb(var(--color-text-primary));
-    --diffs-fg-number-override: rgb(var(--color-text-muted));
-    --diffs-bg-context-override: rgb(var(--color-bg-base));
-    --diffs-bg-context-gutter-override: rgb(var(--color-bg-surface));
-    --diffs-bg-hover-override: rgb(var(--color-muted));
-    background: rgb(var(--color-bg-base)) !important;
-  }
-  :host, pre, code {
-    font-family: var(--font-code);
-    font-size: var(--text-code);
-    line-height: 1.8;
-  }
-  [data-diffs-file-header], [data-diffs-header] {
-    min-height: 36px;
-    border-bottom: 1px solid rgb(var(--color-border));
-    background: rgb(var(--color-bg-base));
-    font-family: var(--font-ui);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-  [data-diffs-line-addition], [data-diffs-line-added] {
-    background: rgb(34 197 94 / 0.12);
-  }
-  [data-diffs-line-deletion], [data-diffs-line-deleted] {
-    background: rgb(239 68 68 / 0.12);
-  }
-`
+const COPY_FEEDBACK_DURATION_MS = 1500
+const REFRESH_FEEDBACK_DURATION_MS = 600
+
 interface FileChangesReviewPanelProps {
   loading: boolean
   diff: string
@@ -119,7 +96,15 @@ export function FileChangesReviewPanel({
   onAddCodeComment,
 }: FileChangesReviewPanelProps) {
   const { t } = useTranslation('chat')
+  const { t: dialogTranslate } = useTranslation('common')
+  const { confirm: requestConfirmation, dialogs: requestDialogs } = useDialogRequests(
+    (key, fallback) => dialogTranslate(key, { defaultValue: fallback })
+  )
+
   const appearance = useOptionalAppearance()
+  const codeLineHeight = Math.round(
+    (appearance?.appearance.codeFontSize ?? defaultAppearance.codeFontSize) * 1.8
+  )
   const themeType =
     appearance?.resolvedMode ??
     (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark'
@@ -138,6 +123,12 @@ export function FileChangesReviewPanel({
   const [actionError, setActionError] = useState<string | null>(null)
   const [commentSelection, setCommentSelection] = useState<DiffCommentSelection | null>(null)
   const [comment, setComment] = useState('')
+  // Kept here rather than in the toolbar, which unmounts while a refresh reloads the diff.
+  const [gitApplyCommandCopied, showGitApplyCommandCopied] =
+    useTransientFlag(COPY_FEEDBACK_DURATION_MS)
+  const [refreshFeedbackActive, showRefreshFeedback] = useTransientFlag(
+    REFRESH_FEEDBACK_DURATION_MS
+  )
   const diffLinesRef = useRef<HTMLDivElement>(null)
 
   const sections = useMemo(() => parseUnifiedDiff(diff), [diff])
@@ -153,8 +144,6 @@ export function FileChangesReviewPanel({
   const selectedIndex = selectedPathIndex >= 0 ? selectedPathIndex : defaultSelectedIndex
   const selectedSection = sections[selectedIndex] ?? sections[0]
   const diffStats = useMemo(() => getSectionsDiffStats(sections), [sections])
-  const isLargeDiff = useMemo(() => isLargeReviewDiff(sections), [sections])
-  const displayedSections = isLargeDiff && selectedSection ? [selectedSection] : sections
 
   const scrollToSection = useCallback((section: DiffFileSection, behavior: ScrollBehavior) => {
     const container = diffLinesRef.current
@@ -175,18 +164,20 @@ export function FileChangesReviewPanel({
     [focusFilePath, scrollToSection, sections]
   )
 
-  useEffect(() => {
-    if (focusSectionIndex < 0) return
-    const section = sections[focusSectionIndex]
-    requestAnimationFrame(() => scrollToSection(section, 'instant'))
-  }, [focusFilePath, focusSectionIndex, scrollToSection, sections])
+  const focusScrollRequest = useMemo(() => ({ focusFilePath, sections }), [focusFilePath, sections])
+  useScrollRequest(diffLinesRef, `[data-review-index="${focusSectionIndex}"]`, focusScrollRequest, {
+    enabled: focusSectionIndex >= 0,
+    block: 'start',
+    behavior: 'instant',
+    animationFrame: true,
+  })
 
   const applyPatch = useCallback(
     async (action: GitPatchAction, patch: string, operationKey: string) => {
       if (!onApplyPatch || pendingAction) return
       if (
         action === 'revert' &&
-        !window.confirm(t('file_changes.confirm_partial_revert_description'))
+        !(await requestConfirmation(t('file_changes.confirm_partial_revert_description')))
       ) {
         return
       }
@@ -200,7 +191,7 @@ export function FileChangesReviewPanel({
         setPendingAction(null)
       }
     },
-    [onApplyPatch, pendingAction, t]
+    [onApplyPatch, pendingAction, t, requestConfirmation]
   )
 
   const toggleSectionCollapsed = (section: DiffFileSection, index: number) => {
@@ -218,131 +209,148 @@ export function FileChangesReviewPanel({
 
   const copyGitApplyCommand = () => {
     const patch = diff.trimEnd()
-    void navigator.clipboard?.writeText(`git apply <<'PATCH'\n${patch}\nPATCH`)
+    navigator.clipboard
+      ?.writeText(`git apply <<'PATCH'\n${patch}\nPATCH`)
+      .then(showGitApplyCommandCopied, () => undefined)
   }
 
+  const refresh = onRefresh
+    ? () => {
+        showRefreshFeedback()
+        onRefresh()
+      }
+    : undefined
+
   return (
-    <div
-      data-testid="file-changes-review-panel"
-      data-theme={themeType}
-      className={cn('min-h-0 flex-1 overflow-hidden bg-background', className)}
-    >
-      {loading ? (
-        <p className="py-8 text-center text-sm text-text-muted">{t('file_changes.loading_diff')}</p>
-      ) : error ? (
-        <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>
-      ) : (
-        <div className="flex h-full min-h-0 flex-col overflow-hidden">
-          <ReviewToolbar
-            title={reviewTitle}
-            branchName={branchName}
-            targetBranchName={targetBranchName}
-            viewOptions={viewOptions}
-            additions={diffStats.additions}
-            deletions={diffStats.deletions}
-            wrapLines={wrapLines}
-            hunksCollapsed={hunksCollapsed}
-            fileTreeVisible={fileTreeVisible}
-            diffStyle={diffStyle}
-            canRefresh={Boolean(onRefresh)}
-            onRefresh={onRefresh}
-            onToggleWrap={() => setWrapLines(value => !value)}
-            onToggleHunks={() => setHunksCollapsed(value => !value)}
-            onToggleFileTree={() => setFileTreeVisible(value => !value)}
-            onToggleDiffStyle={() =>
-              setDiffStyle(current => (current === 'unified' ? 'split' : 'unified'))
-            }
-            onCopyGitApplyCommand={copyGitApplyCommand}
-          />
-          {isLargeDiff ? (
-            <p className="shrink-0 border-b border-border bg-background px-6 py-2 text-sm text-text-muted">
-              {t('file_changes.large_diff_single_file_notice')}
-            </p>
-          ) : null}
-          {actionError ? (
-            <p
-              role="alert"
-              data-testid="file-changes-review-action-error"
-              className="shrink-0 border-b border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
-            >
-              {actionError}
-            </p>
-          ) : null}
-          <div
-            data-testid="file-changes-review-content"
-            className="relative flex min-h-0 flex-1 overflow-hidden"
-          >
-            {sections.length === 0 ? (
-              <div
-                data-testid="file-changes-review-empty"
-                className="flex min-w-0 flex-1 items-center justify-center px-4 py-8 text-center text-sm text-text-muted"
+    <>
+      {' '}
+      {requestDialogs}{' '}
+      <div
+        data-testid="file-changes-review-panel"
+        data-theme={themeType}
+        className={cn('min-h-0 flex-1 overflow-hidden bg-background', className)}
+      >
+        {loading ? (
+          <p className="py-8 text-center text-sm text-text-muted">
+            {t('file_changes.loading_diff')}
+          </p>
+        ) : error ? (
+          <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive wework:bg-red-50 wework:text-red-700">
+            {error}
+          </p>
+        ) : (
+          <div className="flex h-full min-h-0 flex-col overflow-hidden">
+            <ReviewToolbar
+              title={reviewTitle}
+              branchName={branchName}
+              targetBranchName={targetBranchName}
+              viewOptions={viewOptions}
+              additions={diffStats.additions}
+              deletions={diffStats.deletions}
+              wrapLines={wrapLines}
+              hunksCollapsed={hunksCollapsed}
+              fileTreeVisible={fileTreeVisible}
+              diffStyle={diffStyle}
+              canRefresh={Boolean(onRefresh)}
+              refreshing={refreshFeedbackActive}
+              onRefresh={refresh}
+              onToggleWrap={() => setWrapLines(value => !value)}
+              onToggleHunks={() => setHunksCollapsed(value => !value)}
+              onToggleFileTree={() => setFileTreeVisible(value => !value)}
+              onToggleDiffStyle={() =>
+                setDiffStyle(current => (current === 'unified' ? 'split' : 'unified'))
+              }
+              gitApplyCommandCopied={gitApplyCommandCopied}
+              onCopyGitApplyCommand={copyGitApplyCommand}
+            />
+            {actionError ? (
+              <p
+                role="alert"
+                data-testid="file-changes-review-action-error"
+                className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive wework:border-red-200 wework:bg-red-50 wework:text-red-700"
               >
-                {t('file_changes.empty_diff')}
-              </div>
-            ) : (
-              <AllDiffSections
-                sections={displayedSections}
-                ariaLabel={t('file_changes.all_files_diff_label')}
-                wrapLines={wrapLines}
-                diffLinesRef={diffLinesRef}
-                diffStyle={diffStyle}
-                hunksCollapsed={hunksCollapsed}
-                collapsedSections={collapsedSections}
-                expandFileLabel={t('file_changes.actions.expand_file_diff')}
-                collapseFileLabel={t('file_changes.actions.collapse_file_diff')}
-                onToggleSectionCollapsed={toggleSectionCollapsed}
-                reviewMode={reviewMode}
-                pendingAction={pendingAction}
-                onApplyPatch={applyPatch}
-                onOpenSourceFile={onOpenSourceFile}
-                canComment={Boolean(onAddCodeComment)}
-                commentSelection={commentSelection}
-                onCommentSelectionChange={selection => {
-                  setCommentSelection(selection)
-                  setComment('')
-                }}
-                themeType={themeType}
-              />
-            )}
-            {sections.length > 0 && (
-              <ReviewFileTree
-                visible={fileTreeVisible}
-                selectedSection={selectedSection}
-                sections={sections}
-                onSelectSection={selectSection}
-              />
-            )}
-            {commentSelection ? (
-              <DiffCommentComposer
-                selection={commentSelection}
-                comment={comment}
-                onCommentChange={setComment}
-                onCancel={() => {
-                  setCommentSelection(null)
-                  setComment('')
-                }}
-                onSubmit={() => {
-                  if (!onAddCodeComment || !comment.trim()) return
-                  onAddCodeComment({
-                    id: `code-comment-${Date.now()}`,
-                    source: 'code_selection',
-                    filePath: commentSelection.path,
-                    fileName: fileNameFromPath(commentSelection.path),
-                    startLine: commentSelection.startLine,
-                    endLine: commentSelection.endLine,
-                    selectedText: commentSelection.selectedText,
-                    comment: comment.trim(),
-                    createdAt: new Date().toISOString(),
-                  })
-                  setCommentSelection(null)
-                  setComment('')
-                }}
-              />
+                {actionError}
+              </p>
             ) : null}
+            <div
+              data-testid="file-changes-review-content"
+              className="relative flex min-h-0 flex-1 overflow-hidden"
+            >
+              {sections.length === 0 ? (
+                <div
+                  data-testid="file-changes-review-empty"
+                  className="flex min-w-0 flex-1 items-center justify-center px-4 py-8 text-center text-sm text-text-muted"
+                >
+                  {t('file_changes.empty_diff')}
+                </div>
+              ) : (
+                <AllDiffSections
+                  codeLineHeight={codeLineHeight}
+                  sections={sections}
+                  ariaLabel={t('file_changes.all_files_diff_label')}
+                  wrapLines={wrapLines}
+                  diffLinesRef={diffLinesRef}
+                  diffStyle={diffStyle}
+                  hunksCollapsed={hunksCollapsed}
+                  collapsedSections={collapsedSections}
+                  expandFileLabel={t('file_changes.actions.expand_file_diff')}
+                  collapseFileLabel={t('file_changes.actions.collapse_file_diff')}
+                  onToggleSectionCollapsed={toggleSectionCollapsed}
+                  reviewMode={reviewMode}
+                  pendingAction={pendingAction}
+                  onApplyPatch={applyPatch}
+                  onOpenSourceFile={onOpenSourceFile}
+                  canComment={Boolean(onAddCodeComment)}
+                  commentSelection={commentSelection}
+                  onCommentSelectionChange={selection => {
+                    // A typed draft keeps its selection until it is cancelled or added.
+                    if (comment.trim()) return
+                    setCommentSelection(selection)
+                    setComment('')
+                  }}
+                  themeType={themeType}
+                />
+              )}
+              {sections.length > 0 && (
+                <ReviewFileTree
+                  visible={fileTreeVisible}
+                  selectedSection={selectedSection}
+                  sections={sections}
+                  onSelectSection={selectSection}
+                />
+              )}
+              {commentSelection ? (
+                <DiffCommentComposer
+                  selection={commentSelection}
+                  comment={comment}
+                  onCommentChange={setComment}
+                  onCancel={() => {
+                    setCommentSelection(null)
+                    setComment('')
+                  }}
+                  onSubmit={() => {
+                    if (!onAddCodeComment || !comment.trim()) return
+                    onAddCodeComment({
+                      id: `code-comment-${Date.now()}`,
+                      source: 'code_selection',
+                      filePath: commentSelection.path,
+                      fileName: fileNameFromPath(commentSelection.path),
+                      startLine: commentSelection.startLine,
+                      endLine: commentSelection.endLine,
+                      selectedText: commentSelection.selectedText,
+                      comment: comment.trim(),
+                      createdAt: new Date().toISOString(),
+                    })
+                    setCommentSelection(null)
+                    setComment('')
+                  }}
+                />
+              ) : null}
+            </div>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+      </div>{' '}
+    </>
   )
 }
 
@@ -358,11 +366,13 @@ function ReviewToolbar({
   fileTreeVisible,
   diffStyle,
   canRefresh,
+  refreshing,
   onRefresh,
   onToggleWrap,
   onToggleHunks,
   onToggleFileTree,
   onToggleDiffStyle,
+  gitApplyCommandCopied,
   onCopyGitApplyCommand,
 }: {
   title?: string
@@ -376,15 +386,16 @@ function ReviewToolbar({
   fileTreeVisible: boolean
   diffStyle: 'unified' | 'split'
   canRefresh: boolean
+  refreshing: boolean
   onRefresh?: () => void
   onToggleWrap: () => void
   onToggleHunks: () => void
   onToggleFileTree: () => void
   onToggleDiffStyle: () => void
+  gitApplyCommandCopied: boolean
   onCopyGitApplyCommand: () => void
 }) {
   const { t } = useTranslation('chat')
-  const [menuOpen, setMenuOpen] = useState(false)
   const sourceBranchLabel = branchName?.trim() || t('file_changes.branch_unknown')
   const targetBranchLabel = targetBranchName?.trim()
   const hasBranchContext = Boolean(branchName?.trim() || targetBranchName?.trim())
@@ -402,51 +413,30 @@ function ReviewToolbar({
         <div className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-text-primary">
           <div className="relative shrink-0">
             {canSwitchView ? (
-              <>
-                <button
-                  type="button"
-                  data-testid="review-view-switcher-button"
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  onClick={() => setMenuOpen(open => !open)}
-                  className="flex h-8 items-center gap-1 rounded-md bg-muted px-2 text-xs font-medium text-text-primary transition-colors hover:bg-muted/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                >
-                  <span>{toolbarTitle}</span>
-                  <ChevronDown className="h-3.5 w-3.5" />
-                </button>
-                {menuOpen ? (
-                  <div
-                    data-testid="review-view-switcher-menu"
-                    role="menu"
-                    className="absolute left-0 top-full z-popover mt-1 w-40 overflow-hidden rounded-lg border border-border bg-background py-1 text-xs shadow-lg"
-                  >
-                    {viewOptions?.map(option => (
-                      <button
-                        key={option.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={option.active}
-                        disabled={option.disabled}
-                        data-testid="review-view-switcher-option"
-                        onClick={() => {
-                          setMenuOpen(false)
-                          option.onSelect()
-                        }}
-                        className="flex h-8 w-full items-center gap-2 px-2.5 text-left font-medium text-text-primary transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-45"
-                      >
-                        <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                        {option.active ? <Check className="h-4 w-4 shrink-0" /> : null}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-              </>
+              <SelectField
+                value={viewOptions?.find(option => option.active)?.id ?? ''}
+                onChange={id => viewOptions?.find(option => option.id === id)?.onSelect()}
+                testId="review-view-switcher-button"
+                menuTestId="review-view-switcher-menu"
+                accessibleLabel={toolbarTitle}
+                triggerContent={toolbarTitle}
+                options={(viewOptions ?? []).map(option => ({
+                  value: option.id,
+                  label: option.label,
+                  disabled: option.disabled,
+                  testId: 'review-view-switcher-option',
+                }))}
+              />
             ) : (
               <span className="shrink-0">{toolbarTitle}</span>
             )}
           </div>
-          <span className="shrink-0 font-normal text-green-600">+{additions.toLocaleString()}</span>
-          <span className="shrink-0 font-normal text-red-600">-{deletions.toLocaleString()}</span>
+          <span className="shrink-0 font-normal text-diff-added wework:text-green-600">
+            +{additions.toLocaleString()}
+          </span>
+          <span className="shrink-0 font-normal text-diff-removed wework:text-red-600">
+            -{deletions.toLocaleString()}
+          </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <ToolbarButton
@@ -455,6 +445,7 @@ function ReviewToolbar({
             onClick={onRefresh}
             disabled={!canRefresh}
             icon={RefreshCw}
+            iconClassName={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined}
           />
           <ToolbarButton
             testId="toggle-file-tree-button"
@@ -498,9 +489,13 @@ function ReviewToolbar({
           />
           <ToolbarButton
             testId="copy-git-apply-command-button"
-            label={t('file_changes.actions.copy_git_apply')}
+            label={
+              gitApplyCommandCopied
+                ? t('file_changes.actions.copied_git_apply')
+                : t('file_changes.actions.copy_git_apply')
+            }
             onClick={onCopyGitApplyCommand}
-            icon={Copy}
+            icon={gitApplyCommandCopied ? Check : Copy}
           />
         </div>
       </div>
@@ -532,6 +527,7 @@ function ToolbarButton({
   disabled,
   pressed,
   icon: Icon,
+  iconClassName,
 }: {
   testId: string
   label: string
@@ -539,9 +535,11 @@ function ToolbarButton({
   disabled?: boolean
   pressed?: boolean
   icon: typeof FileText
+  iconClassName?: string
 }) {
   return (
-    <button
+    <ControlButton
+      variant="unstyled"
       type="button"
       data-testid={testId}
       aria-label={label}
@@ -550,16 +548,27 @@ function ToolbarButton({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        'flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-text-secondary transition-colors hover:bg-muted hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-40',
+        'flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-text-secondary transition-colors hover:bg-muted hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-40',
         pressed && 'border-border bg-muted text-text-primary'
       )}
     >
-      <Icon className="h-4 w-4" />
-    </button>
+      <Icon className={cn('h-4 w-4', iconClassName)} />
+    </ControlButton>
   )
 }
 
+function useTransientFlag(durationMs: number) {
+  const feedback = useMemo(() => createTransientFeedback(durationMs), [durationMs])
+  const active = useSyncExternalStore(
+    feedback.subscribe,
+    feedback.getSnapshot,
+    feedback.getServerSnapshot
+  )
+  return [active, feedback.show] as const
+}
+
 function AllDiffSections({
+  codeLineHeight,
   sections,
   ariaLabel,
   wrapLines,
@@ -579,6 +588,7 @@ function AllDiffSections({
   onCommentSelectionChange,
   themeType,
 }: {
+  codeLineHeight: number
   sections: DiffFileSection[]
   ariaLabel: string
   wrapLines: boolean
@@ -607,44 +617,54 @@ function AllDiffSections({
     >
       <div
         ref={diffLinesRef}
+        style={{ '--wework-review-code-line-height': `${codeLineHeight}px` } as CSSProperties}
         data-testid="file-changes-review-diff-lines"
         data-wrap={wrapLines ? 'true' : 'false'}
         data-diff-style={diffStyle}
-        className="scrollbar-soft pierre-diff-view min-h-0 flex-1 overflow-auto bg-background text-xs"
+        className="pierre-diff-view min-h-0 flex-1 overflow-hidden bg-background text-xs"
       >
-        {sections.map((section, index) => {
-          const sectionKey = getDiffSectionKey(section, index)
-          const collapsed = collapsedSections.has(sectionKey)
+        <PierreCodeProvider>
+          <Virtualizer
+            className="scrollbar-soft h-full overflow-auto"
+            contentClassName="min-h-full"
+          >
+            {sections.map((section, index) => {
+              const sectionKey = getDiffSectionKey(section, index)
+              const collapsed = collapsedSections.has(sectionKey)
 
-          return (
-            <FileDiffSection
-              key={sectionKey}
-              section={section}
-              index={index}
-              collapsed={collapsed}
-              wrapLines={wrapLines}
-              diffStyle={diffStyle}
-              hunksCollapsed={hunksCollapsed}
-              expandFileLabel={expandFileLabel}
-              collapseFileLabel={collapseFileLabel}
-              onToggle={() => onToggleSectionCollapsed(section, index)}
-              reviewMode={reviewMode}
-              pendingAction={pendingAction}
-              onApplyPatch={onApplyPatch}
-              onOpenSourceFile={onOpenSourceFile}
-              canComment={canComment}
-              commentSelection={commentSelection}
-              onCommentSelectionChange={onCommentSelectionChange}
-              themeType={themeType}
-            />
-          )
-        })}
+              return (
+                <FileDiffSection
+                  codeLineHeight={codeLineHeight}
+                  key={sectionKey}
+                  section={section}
+                  index={index}
+                  collapsed={collapsed}
+                  wrapLines={wrapLines}
+                  diffStyle={diffStyle}
+                  hunksCollapsed={hunksCollapsed}
+                  expandFileLabel={expandFileLabel}
+                  collapseFileLabel={collapseFileLabel}
+                  onToggle={() => onToggleSectionCollapsed(section, index)}
+                  reviewMode={reviewMode}
+                  pendingAction={pendingAction}
+                  onApplyPatch={onApplyPatch}
+                  onOpenSourceFile={onOpenSourceFile}
+                  canComment={canComment}
+                  commentSelection={commentSelection}
+                  onCommentSelectionChange={onCommentSelectionChange}
+                  themeType={themeType}
+                />
+              )
+            })}
+          </Virtualizer>
+        </PierreCodeProvider>
       </div>
     </section>
   )
 }
 
 function FileDiffSection({
+  codeLineHeight,
   section,
   index,
   collapsed,
@@ -663,6 +683,7 @@ function FileDiffSection({
   onCommentSelectionChange,
   themeType,
 }: {
+  codeLineHeight: number
   section: DiffFileSection
   index: number
   collapsed: boolean
@@ -692,10 +713,12 @@ function FileDiffSection({
     <article
       data-testid="file-changes-review-file-diff-section"
       data-review-path={section.path}
+      data-review-index={index}
       className="group/file-diff overflow-clip border-b border-border bg-background last:border-b-0"
     >
       <div className="group/diff-header sticky top-0 z-10 flex h-8 items-center gap-1 border-b border-border bg-background px-2 text-xs font-medium text-text-primary">
-        <button
+        <ControlButton
+          variant="unstyled"
           type="button"
           data-testid="file-changes-review-file-diff-toggle"
           aria-expanded={!collapsed}
@@ -703,7 +726,7 @@ function FileDiffSection({
           aria-label={`${actionLabel}: ${section.path}`}
           title={actionLabel}
           onClick={onToggle}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/35"
         >
           {collapsed ? (
             <ChevronRight className="h-3.5 w-3.5 text-text-muted" />
@@ -711,9 +734,10 @@ function FileDiffSection({
             <ChevronDown className="h-3.5 w-3.5 text-text-muted" />
           )}
           <span className="sr-only">{section.path}</span>
-        </button>
+        </ControlButton>
         <FileText className="h-3.5 w-3.5 shrink-0 text-text-muted" />
-        <button
+        <ControlButton
+          variant="unstyled"
           type="button"
           data-testid="file-changes-review-open-source-button"
           title={section.path}
@@ -721,9 +745,13 @@ function FileDiffSection({
           className="min-w-0 flex-1 truncate rounded px-1 text-left hover:bg-muted hover:underline"
         >
           {section.path}
-        </button>
-        <span className="shrink-0 font-normal text-green-600">+{stats.additions}</span>
-        <span className="shrink-0 font-normal text-red-600">-{stats.deletions}</span>
+        </ControlButton>
+        <span className="shrink-0 font-normal text-diff-added wework:text-green-600">
+          +{stats.additions}
+        </span>
+        <span className="shrink-0 font-normal text-diff-removed wework:text-red-600">
+          -{stats.deletions}
+        </span>
         {fileActions.length > 0 ? (
           <div
             data-testid="file-changes-review-file-actions"
@@ -748,91 +776,28 @@ function FileDiffSection({
           data-testid="file-changes-review-file-diff-body"
           data-theme={themeType}
         >
-          {patchChunks.flatMap((patch, patchIndex) =>
-            getHunkPatches(patch).map((hunkPatch, hunkIndex) => {
-              const selectionKey = `${index}:${patchIndex}:${hunkIndex}`
-              const hunkActionAnchor = getHunkActionAnchor(hunkPatch)
-              return (
-                <div
-                  key={`${wrapLines}:${diffStyle}:${hunksCollapsed}:${selectionKey}:${hunkPatch}`}
-                  className="relative"
-                >
-                  <PatchDiff<{ kind: 'hunk-actions' }>
-                    patch={hunkPatch}
-                    disableWorkerPool
-                    lineAnnotations={
-                      fileActions.length > 0 && hunkActionAnchor
-                        ? [{ ...hunkActionAnchor, metadata: { kind: 'hunk-actions' } }]
-                        : []
-                    }
-                    renderAnnotation={() => (
-                      <div
-                        data-testid="file-changes-review-hunk-actions"
-                        className="pointer-events-none absolute -top-8 right-0.5 z-20 flex items-center gap-1 rounded-full bg-surface/90 p-0.5 opacity-0 shadow-sm ring-1 ring-border/60 transition-opacity group-hover/file-diff:pointer-events-auto group-hover/file-diff:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
-                      >
-                        {fileActions.map(action => (
-                          <ReviewPatchActionButton
-                            key={action}
-                            action={action}
-                            scope="hunk"
-                            disabled={Boolean(pendingAction)}
-                            pending={pendingAction === `hunk:${selectionKey}:${action}`}
-                            onClick={() =>
-                              onApplyPatch(action, hunkPatch, `hunk:${selectionKey}:${action}`)
-                            }
-                          />
-                        ))}
-                      </div>
-                    )}
-                    selectedLines={
-                      commentSelection?.key === selectionKey ? commentSelection.range : null
-                    }
-                    options={{
-                      collapsed: hunksCollapsed,
-                      controlledSelection: true,
-                      diffStyle,
-                      disableFileHeader: true,
-                      enableLineSelection: canComment,
-                      lineHoverHighlight: 'both',
-                      onLineNumberClick: line => {
-                        const sourceLine = getOpenSourceLine(line)
-                        if (sourceLine === null) return
-                        onOpenSourceFile?.(section.path, sourceLine, sourceLine)
-                      },
-                      onLineSelectionEnd: range => {
-                        if (!range) {
-                          onCommentSelectionChange(null)
-                          return
-                        }
-                        const selected = getDiffSelection(hunkPatch, range)
-                        if (!selected) return
-                        onCommentSelectionChange({
-                          key: selectionKey,
-                          path: section.path,
-                          range,
-                          ...selected,
-                        })
-                      },
-                      overflow: wrapLines ? 'wrap' : 'scroll',
-                      stickyHeader: false,
-                      themeType,
-                      tokenizeMaxLength: 250_000,
-                      tokenizeMaxLineLength: 2_000,
-                      unsafeCSS: PIERRE_DIFF_CSS,
-                    }}
-                    metrics={{
-                      diffHeaderHeight: 0,
-                      hunkLineCount: 120,
-                      lineHeight: 20,
-                      paddingBottom: 0,
-                      paddingTop: 0,
-                      spacing: 0,
-                    }}
-                  />
-                </div>
-              )
-            })
-          )}
+          {patchChunks.map((patch, patchIndex) => (
+            <FileChangesPatchDiff
+              key={patchIndex}
+              patch={patch}
+              selectionKey={`${index}:${patchIndex}`}
+              path={section.path}
+              codeLineHeight={codeLineHeight}
+              wrapLines={wrapLines}
+              diffStyle={diffStyle}
+              hunksCollapsed={hunksCollapsed}
+              reviewMode={reviewMode}
+              pendingAction={pendingAction}
+              onApplyPatch={onApplyPatch}
+              onOpenSourceFile={onOpenSourceFile}
+              canComment={canComment}
+              selectedLines={
+                commentSelection?.key === `${index}:${patchIndex}` ? commentSelection.range : null
+              }
+              onCommentSelectionChange={onCommentSelectionChange}
+              themeType={themeType}
+            />
+          ))}
         </div>
       ) : null}
     </article>
@@ -870,39 +835,4 @@ function getPierrePatchChunks(sections: DiffFileSection[]) {
 
     return chunks.map(chunk => chunk.join('\n')).filter(Boolean)
   })
-}
-
-function getDiffStats(lines: string[]) {
-  return lines.reduce(
-    (stats, line) => {
-      if (line.startsWith('+') && !line.startsWith('+++')) {
-        stats.additions += 1
-      } else if (line.startsWith('-') && !line.startsWith('---')) {
-        stats.deletions += 1
-      }
-      return stats
-    },
-    { additions: 0, deletions: 0 }
-  )
-}
-
-function getSectionsDiffStats(sections: DiffFileSection[]) {
-  return sections.reduce(
-    (total, section) => {
-      const stats = getDiffStats(section.lines)
-      total.additions += stats.additions
-      total.deletions += stats.deletions
-      return total
-    },
-    { additions: 0, deletions: 0 }
-  )
-}
-
-function isLargeReviewDiff(sections: DiffFileSection[]) {
-  if (sections.length > LARGE_DIFF_FILE_COUNT_THRESHOLD) {
-    return true
-  }
-
-  const lineCount = sections.reduce((total, section) => total + section.lines.length, 0)
-  return lineCount > LARGE_DIFF_LINE_COUNT_THRESHOLD
 }

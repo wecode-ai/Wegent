@@ -1,24 +1,27 @@
 import {
-  app,
-  BrowserWindow,
-  Menu,
-  WebContentsView,
-  session,
-  shell,
-  type ContextMenuParams,
-  type DownloadItem,
-  type MenuItemConstructorOptions,
-  type WebContents,
-} from 'electron'
+  copyDshBrowserAuthentication,
+  dshBrowserRequestHeaders,
+} from '../runtime/dsh-browser-auth.js'
+import { BrowserWindow, WebContentsView, session, shell, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   BrowserHistoryStore,
   type BrowserHistoryEntry,
   type BrowserHistorySearch,
 } from './browser-history-store.js'
-import { prepareLocalFileNavigation } from './local-file-preview.js'
+import { BrowserDownloads } from './browser-downloads.js'
+import { BrowserAgentApprovals, type BrowserApprovalDecision } from './browser-agent-approvals.js'
+import type { DownloadTargetPolicy } from './download-target-policy.js'
+import { createNativeContextMenuActions, installContextMenu } from './image-context-actions.js'
+import { isGeneratedLocalFilePreview, prepareLocalFileNavigation } from './local-file-preview.js'
+import { withDebuggerSession } from './debugger-session.js'
+import { BrowserScriptEvaluator } from './browser-script-evaluator.js'
+import {
+  BrowserDeviceMetricsController,
+  type BrowserDeviceMetrics,
+} from './browser-device-metrics.js'
 import {
   captureWebContentsDataUrl,
   type WebContentsCaptureOptions,
@@ -56,11 +59,14 @@ interface BrowserEntry {
   requestedUrl: string | null
   previewDisplayUrl: string | null
   previewSourceUrl: string | null
-  ownsDeviceMetricsDebugger: boolean
+  deviceMetrics: BrowserDeviceMetricsController
   navigationError: BrowserPageState['navigationError']
-  historyId: string | null
+  historyVisit: { id: string | null } | null
   historyGeneration: number
   initialNavigation: boolean
+  navigationCompletion: Promise<void>
+  pendingLocalNavigation?: symbol
+  scripts: BrowserScriptEvaluator
 }
 
 interface BrowserOpenInput {
@@ -86,20 +92,6 @@ export interface BrowserHostEvent {
   payload: Record<string, unknown>
 }
 
-interface BrowserAgentApproval {
-  label: string
-  signature: string
-  approved: boolean
-  payload: {
-    approvalId: string
-    risk: string
-    actionKind: string
-    reason: string
-    target: unknown
-    expiresAtUnixMs: number
-  }
-}
-
 interface BrowserAgentCursorState {
   x: number
   y: number
@@ -110,14 +102,6 @@ interface BrowserAgentCursorArrivalWaiter {
   moveSequence: number
   resolve: (arrived: boolean) => void
   timeout: NodeJS.Timeout
-}
-
-interface BrowserDownload {
-  id: string
-  item: DownloadItem
-  label: string
-  nativeLabel: string
-  path: string | null
 }
 
 export interface BrowserRequestHeaderRule {
@@ -165,10 +149,12 @@ export class EmbeddedBrowserManager {
     }>
   >()
   private readonly activeTabs = new Map<string, string>()
-  private readonly downloads = new Map<string, BrowserDownload>()
+  readonly downloads: BrowserDownloads
   private readonly agentControlPaused = new Set<string>()
   private readonly agentActive = new Set<string>()
-  private readonly agentApprovals = new Map<string, BrowserAgentApproval>()
+  private readonly agentApprovals = new BrowserAgentApprovals(label =>
+    this.emitAgentState(label, 'idle')
+  )
   private readonly agentCursorStates = new Map<string, BrowserAgentCursorState>()
   private readonly agentCursorArrivals = new Map<string, number>()
   private readonly agentCursorArrivalWaiters = new Map<
@@ -193,19 +179,89 @@ export class EmbeddedBrowserManager {
 
   constructor(
     dataDirectory: string,
-    private readonly onEvent: (event: BrowserHostEvent) => void = () => {}
+    private readonly onEvent: (event: BrowserHostEvent) => void = () => {},
+    private readonly openWeworkScheme: (url: string) => void = url => {
+      void shell.openExternal(url)
+    },
+    private readonly downloadPolicy?: Pick<
+      DownloadTargetPolicy,
+      'apply' | 'downloadUrlAs' | 'downloadsFolder'
+    >
   ) {
+    this.downloads = new BrowserDownloads(dataDirectory, event =>
+      this.emit('download', { ...event })
+    )
     this.history = new BrowserHistoryStore(join(dataDirectory, 'browser-history.json'))
     const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
-    browserSession.on('will-download', (_event, item, webContents) => {
+    browserSession.on('will-download', (event, item, webContents) => {
+      this.downloadPolicy?.apply(item, webContents)
+      if (event.defaultPrevented) return
       const entry = [...this.entries.values()].find(
         candidate => candidate.contents.id === webContents.id
       )
-      if (entry) this.trackDownload(entry, item)
+      if (entry) this.downloads.track(entry, item)
     })
     browserSession.webRequest.onBeforeSendHeaders((details, callback) => {
       callback({ requestHeaders: this.requestHeaders(details.url, details.requestHeaders) })
     })
+  }
+
+  private interceptWeworkNavigation(contents: WebContents): void {
+    const handleNavigation = (event: Electron.Event, url: string) => {
+      if (!url.startsWith('wework://')) return
+      event.preventDefault()
+      this.openWeworkScheme(url)
+    }
+    contents.on('will-navigate', handleNavigation)
+    contents.on('will-redirect', handleNavigation)
+  }
+
+  private interceptLocalFileNavigation(entry: BrowserEntry): void {
+    const handleNavigation = (
+      event: Electron.Event,
+      url: string,
+      _isInPlace?: boolean,
+      isMainFrame?: boolean
+    ) => {
+      // Directory previews are generated local HTML pages; only their file links need re-routing.
+      // Remote pages must never turn a redirect into a host-driven local file load.
+      const currentUrl = entry.contents.getURL()
+      if (isMainFrame === false || !url.startsWith('file:') || !currentUrl.startsWith('file:')) {
+        return
+      }
+      if (url === entry.previewDisplayUrl || isGeneratedLocalFilePreview(url)) {
+        return
+      }
+      event.preventDefault()
+      console.info('[embedded-browser-local-navigation]', {
+        contentsId: entry.contents.id,
+        stage: 'intercepted',
+      })
+      const navigation = entry.navigationCompletion
+      const request = Symbol('local-navigation')
+      entry.pendingLocalNavigation = request
+      void entry.scripts
+        .afterActions(async () => {
+          if (
+            this.entries.get(entry.label) !== entry ||
+            entry.navigationCompletion !== navigation ||
+            entry.pendingLocalNavigation !== request
+          )
+            return
+          delete entry.pendingLocalNavigation
+          await this.navigate(entry.label, url)
+        })
+        .catch(error => {
+          this.recordNavigationFailure(
+            entry,
+            -2,
+            error instanceof Error ? error.message : String(error),
+            url
+          )
+        })
+    }
+    entry.contents.on('will-navigate', handleNavigation)
+    entry.contents.on('will-redirect', handleNavigation)
   }
 
   setRequestHeaderRule(rule: BrowserRequestHeaderRule): void {
@@ -240,9 +296,11 @@ export class EmbeddedBrowserManager {
     }
     this.backgroundPages.set(normalizedId, entry)
     view.webContents.setWindowOpenHandler(({ url }) => {
-      if (isBrowserUrl(url)) void shell.openExternal(url)
+      if (url.startsWith('wework://')) this.openWeworkScheme(url)
+      else if (isBrowserUrl(url)) void shell.openExternal(url)
       return { action: 'deny' }
     })
+    this.interceptWeworkNavigation(view.webContents)
     view.webContents.on(
       'did-fail-load',
       (_event, code: number, message: string, url: string, isMainFrame: boolean) => {
@@ -325,7 +383,7 @@ export class EmbeddedBrowserManager {
         next = { ...next, ...rule.headers }
       }
     }
-    return next
+    return dshBrowserRequestHeaders(rawUrl, next)
   }
 
   private requiredBackgroundPage(id: string) {
@@ -363,6 +421,7 @@ export class EmbeddedBrowserManager {
       }
       for (const [entryLabel, entry] of this.entries) {
         if (entry.contents.id !== contents.id) continue
+        entry.deviceMetrics.dispose()
         this.entries.delete(entryLabel)
         removedLabels.add(entryLabel)
       }
@@ -377,7 +436,8 @@ export class EmbeddedBrowserManager {
   requestPopupTab(parentLabel: string, url: string): void {
     const entry = this.entries.get(parentLabel)
     if (!entry || !isBrowserUrl(url)) {
-      if (isBrowserUrl(url)) void shell.openExternal(url)
+      if (url.startsWith('wework://')) this.openWeworkScheme(url)
+      else if (isBrowserUrl(url)) void shell.openExternal(url)
       return
     }
     this.emit('popup', {
@@ -410,11 +470,13 @@ export class EmbeddedBrowserManager {
       requestedUrl: validBrowserUrl(input.url),
       previewDisplayUrl: null,
       previewSourceUrl: null,
-      ownsDeviceMetricsDebugger: false,
+      deviceMetrics: new BrowserDeviceMetricsController(contents),
       navigationError: null,
-      historyId: null,
+      historyVisit: null,
       historyGeneration: this.historyGeneration,
       initialNavigation: true,
+      navigationCompletion: Promise.resolve(),
+      scripts: new BrowserScriptEvaluator(contents),
     }
     contents.on('before-input-event', (event, input) => {
       const isBareF12 =
@@ -431,11 +493,27 @@ export class EmbeddedBrowserManager {
       if (contents.isDevToolsOpened()) contents.closeDevTools()
       else contents.openDevTools({ mode: 'detach', activate: true })
     })
-    contents.on('context-menu', (_event, params) => {
-      this.showContextMenu(entry, params)
-    })
+    installContextMenu(
+      contents,
+      'browser',
+      createNativeContextMenuActions(contents, url => this.requestPopupTab(entry.label, url), {
+        canReload: () => Boolean(this.currentVisibleUrl(entry) || entry.requestedUrl),
+        requestAnnotation: (mode, x, y) => {
+          this.emit('annotation-request', {
+            label: entry.label,
+            nativeLabel: entry.nativeLabel,
+            mode,
+            x,
+            y,
+          })
+        },
+        saveUrlAs: url => this.saveUrlAs(entry.label, url),
+      })
+    )
     contents.setWindowOpenHandler(({ url }) => {
-      if (isBrowserUrl(url)) {
+      if (url.startsWith('wework://')) {
+        this.openWeworkScheme(url)
+      } else if (isBrowserUrl(url)) {
         this.emit('popup', {
           popupId: randomUUID(),
           parentLabel: entry.label,
@@ -453,14 +531,22 @@ export class EmbeddedBrowserManager {
       }
       return { action: 'deny' }
     })
+    this.interceptWeworkNavigation(contents)
+    this.interceptLocalFileNavigation(entry)
     const emitPageState = () => this.emitPageState(entry)
     contents.on('did-start-loading', emitPageState)
     contents.on('did-stop-loading', emitPageState)
     contents.on('page-title-updated', emitPageState)
     contents.on('page-title-updated', (_event, title) => {
-      if (entry.historyId) void this.history.backfillTitle(entry.historyId, title)
+      if (entry.historyVisit?.id) void this.history.backfillTitle(entry.historyVisit.id, title)
     })
-    contents.on('did-navigate', (_event, url) => {
+    const commitNavigation = (url: string) => {
+      // The host's bootstrap commit can arrive after the requested navigation
+      // starts. It must not replace that destination while it is still loading.
+      if (entry.initialNavigation && url === 'about:blank' && entry.requestedUrl !== url) {
+        emitPageState()
+        return
+      }
       if (entry.initialNavigation && url !== 'about:blank') {
         entry.initialNavigation = false
         const history = contents.navigationHistory
@@ -478,14 +564,10 @@ export class EmbeddedBrowserManager {
         entry.previewSourceUrl = null
       }
       emitPageState()
-    })
-    contents.on('did-navigate-in-page', (_event, url) => {
-      if (url !== entry.previewDisplayUrl) {
-        entry.requestedUrl = url
-        entry.previewDisplayUrl = null
-        entry.previewSourceUrl = null
-      }
-      emitPageState()
+    }
+    contents.on('did-navigate', (_event, url) => commitNavigation(url))
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame) commitNavigation(url)
     })
     contents.on('did-fail-load', (_event, code, message, validatedURL, isMainFrame) => {
       if (!isMainFrame || code === NAVIGATION_ABORTED_ERROR_CODE) return
@@ -493,8 +575,9 @@ export class EmbeddedBrowserManager {
     })
     contents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
       if (isMainFrame) {
+        this.agentApprovals.cancelLabel(entry.label)
         entry.navigationError = null
-        entry.historyId = null
+        entry.historyVisit = null
         entry.historyGeneration = this.historyGeneration
       }
     })
@@ -502,8 +585,8 @@ export class EmbeddedBrowserManager {
       void this.recordHistoryVisit(entry)
     })
     this.entries.set(label, entry)
-    // Registration, not navigation completion, is the browser host readiness boundary.
-    // The requested URL is already authoritative in state() while Chromium finishes loading.
+    // Register the host before loading so renderer attachment can complete independently.
+    // Agent open requests must await waitForNavigation before inspecting this document.
     await this.load(entry, entry.requestedUrl as string)
     return this.state(label)
   }
@@ -539,6 +622,31 @@ export class EmbeddedBrowserManager {
     this.emitPageState(entry)
   }
 
+  async waitForNavigation(label: string, timeoutMs = 10_000): Promise<void> {
+    const entry = this.required(label)
+    let completion: Promise<void>
+    do {
+      completion = entry.navigationCompletion
+      await completion
+    } while (completion !== entry.navigationCompletion)
+    await waitForState(
+      () => {
+        if (entry.contents.isDestroyed()) throw new Error('Browser closed during navigation')
+        if (entry.navigationError) throw new Error(entry.navigationError.message)
+        return (
+          !entry.contents.isLoadingMainFrame() &&
+          this.currentVisibleUrl(entry) === entry.requestedUrl
+        )
+      },
+      timeoutMs,
+      'Timed out waiting for the requested browser document'
+    )
+  }
+
+  backgroundThrottling(label: string): boolean {
+    return this.required(label).contents.getBackgroundThrottling()
+  }
+
   reload(label: string): void {
     this.required(label).contents.reload()
   }
@@ -560,44 +668,18 @@ export class EmbeddedBrowserManager {
     this.required(label).contents.setZoomFactor(scaleFactor)
   }
 
-  async setDeviceMetrics(
-    label: string,
-    metrics: { width: number; height: number; scale: number } | null
-  ): Promise<void> {
-    const contents = this.required(label).contents
-    const target = contents.debugger
-    const entry = this.required(label)
-    if (metrics && !target.isAttached()) {
-      target.attach('1.3')
-      entry.ownsDeviceMetricsDebugger = true
-    }
-    try {
-      if (metrics) {
-        if (!Number.isFinite(metrics.scale) || metrics.scale <= 0 || metrics.scale > 5) {
-          throw new Error('Browser device scale is invalid')
-        }
-        await target.sendCommand('Emulation.setDeviceMetricsOverride', {
-          width: Math.max(1, Math.round(metrics.width)),
-          height: Math.max(1, Math.round(metrics.height)),
-          deviceScaleFactor: 1,
-          mobile: false,
-          scale: metrics.scale,
-        })
-      } else {
-        if (target.isAttached()) {
-          await target.sendCommand('Emulation.clearDeviceMetricsOverride')
-        }
-      }
-    } finally {
-      if (!metrics && entry.ownsDeviceMetricsDebugger && target.isAttached()) {
-        target.detach()
-        entry.ownsDeviceMetricsDebugger = false
-      }
-    }
+  async setDeviceMetrics(label: string, metrics: BrowserDeviceMetrics | null): Promise<void> {
+    await this.required(label).deviceMetrics.set(metrics)
   }
 
-  async evaluate(label: string, expression: string): Promise<unknown> {
-    return this.required(label).contents.executeJavaScript(expression, true)
+  async evaluate(
+    label: string,
+    expression: string,
+    options: { awaitPromise?: boolean } = {}
+  ): Promise<unknown> {
+    // Hidden guests can execute Electron's script while leaving its isolated-world
+    // reply Promise pending. Return the main-world result through Chromium instead.
+    return this.required(label).scripts.evaluate(expression, options)
   }
 
   async uploadFiles(
@@ -606,10 +688,7 @@ export class EmbeddedBrowserManager {
     files: string[]
   ): Promise<{ selector: string }> {
     const contents = this.required(label).contents
-    const target = contents.debugger
-    const ownsAttach = !target.isAttached()
-    if (ownsAttach) target.attach('1.3')
-    try {
+    return withDebuggerSession(contents, async target => {
       const effectiveSelector = selector?.trim() || 'input[type="file"]'
       const { root } = (await target.sendCommand('DOM.getDocument', { depth: 1 })) as {
         root: { nodeId: number }
@@ -625,9 +704,7 @@ export class EmbeddedBrowserManager {
       }
       await target.sendCommand('DOM.setFileInputFiles', { files, nodeId })
       return { selector: effectiveSelector }
-    } finally {
-      if (ownsAttach && target.isAttached()) target.detach()
-    }
+    })
   }
 
   clickAt(label: string, x: number, y: number): void {
@@ -697,12 +774,8 @@ export class EmbeddedBrowserManager {
       if (activeLabel === entry.label) this.activeTabs.set(baseLabel, target)
     }
     if (this.agentControlPaused.delete(entry.label)) this.agentControlPaused.add(target)
-    for (const approval of this.agentApprovals.values()) {
-      if (approval.label === entry.label) approval.label = target
-    }
-    for (const download of this.downloads.values()) {
-      if (download.label === entry.label) download.label = target
-    }
+    this.agentApprovals.cancelLabel(entry.label)
+    this.downloads.relabel(entry.label, target)
     this.entries.delete(entry.label)
     entry.label = target
     this.entries.set(target, entry)
@@ -759,75 +832,20 @@ export class EmbeddedBrowserManager {
     this.emitAgentState(normalizedLabel, paused ? 'paused' : 'idle')
   }
 
-  consumeApprovedAgentRisk(label: string, signature: string): boolean {
-    const normalizedLabel = requiredLabel(label)
-    const approval = [...this.agentApprovals.values()].find(
-      candidate =>
-        candidate.label === normalizedLabel &&
-        candidate.signature === signature &&
-        candidate.approved &&
-        candidate.payload.expiresAtUnixMs > Date.now()
-    )
-    if (!approval) return false
-    this.agentApprovals.delete(approval.payload.approvalId)
-    return true
+  registerAgentApproval(label: string, action: string, result: Record<string, unknown>) {
+    return this.agentApprovals.register(requiredLabel(label), action, result)
   }
 
-  registerAgentApproval(
+  waitForAgentApproval(
     label: string,
-    signature: string,
-    action: string,
-    result: Record<string, unknown>
-  ): BrowserAgentApproval['payload'] | null {
-    const error = result.error as { code?: unknown } | undefined
-    if (error?.code !== 'approval_required') return null
-    const source = (result.approval ?? {}) as Record<string, unknown>
-    const payload = {
-      approvalId: `browser-approval-${randomUUID()}`,
-      risk: typeof source.risk === 'string' ? source.risk : 'high',
-      actionKind: typeof source.actionKind === 'string' ? source.actionKind : action,
-      reason:
-        typeof source.reason === 'string'
-          ? source.reason
-          : 'This browser action may change data on the page.',
-      target: source.target ?? null,
-      expiresAtUnixMs: Date.now() + 60_000,
-    }
-    result.approval = payload
-    this.agentApprovals.set(payload.approvalId, {
-      label: requiredLabel(label),
-      signature,
-      approved: false,
-      payload,
-    })
-    return payload
+    approvalId: string,
+    signal: AbortSignal
+  ): Promise<BrowserApprovalDecision> {
+    return this.agentApprovals.wait(requiredLabel(label), approvalId, signal)
   }
 
   resolveAgentApproval(label: string, approvalId: string, approved: boolean): void {
-    const normalizedLabel = requiredLabel(label)
-    const approval = this.agentApprovals.get(approvalId)
-    if (!approval) throw new Error('Browser approval request not found')
-    if (approval.label !== normalizedLabel) {
-      throw new Error('Browser approval request belongs to a different label')
-    }
-    if (approval.payload.expiresAtUnixMs <= Date.now()) {
-      this.agentApprovals.delete(approvalId)
-      throw new Error('Browser approval request expired')
-    }
-    if (approved) {
-      approval.approved = true
-      this.emitAgentState(normalizedLabel, 'idle', {
-        action: approval.payload.actionKind,
-        message: 'Browser action approved. The agent can retry it now.',
-      })
-      return
-    }
-    this.agentApprovals.delete(approvalId)
-    this.emitAgentState(normalizedLabel, 'error', {
-      action: approval.payload.actionKind,
-      message: 'Browser action was rejected by the user.',
-      errorCode: 'approval_rejected',
-    })
+    this.agentApprovals.resolve(requiredLabel(label), approvalId, approved)
   }
 
   emitAgentState(
@@ -838,10 +856,14 @@ export class EmbeddedBrowserManager {
       target?: string | null
       message?: string | null
       errorCode?: string | null
-      approval?: BrowserAgentApproval['payload'] | null
     } = {}
   ): void {
     const normalizedLabel = requiredLabel(label)
+    if (this.agentControlPaused.has(normalizedLabel)) status = 'paused'
+    const approval = status === 'paused' ? null : this.agentApprovals.latest(normalizedLabel)
+    const awaitingApproval =
+      approval &&
+      (status === 'idle' || status === 'running' || detail.errorCode === 'approval_required')
     if (status === 'running') {
       this.agentActive.add(normalizedLabel)
       this.clearAgentCursorHide(normalizedLabel)
@@ -852,12 +874,12 @@ export class EmbeddedBrowserManager {
     }
     this.emit('agent-state', {
       label: normalizedLabel,
-      status,
-      action: detail.action ?? null,
-      target: detail.target ?? null,
-      message: detail.message ?? null,
-      errorCode: detail.errorCode ?? null,
-      approval: detail.approval ?? null,
+      status: awaitingApproval ? 'needs_user' : status,
+      action: awaitingApproval ? approval.actionKind : (detail.action ?? null),
+      target: awaitingApproval ? null : (detail.target ?? null),
+      message: awaitingApproval ? approval.reason : (detail.message ?? null),
+      errorCode: awaitingApproval ? 'approval_required' : (detail.errorCode ?? null),
+      approval: approval ?? null,
       createdAtUnixMs: Date.now(),
     })
   }
@@ -869,6 +891,16 @@ export class EmbeddedBrowserManager {
     }
     this.clearAgentCursorHide(normalizedLabel)
     const moveSequence = ++this.agentCursorSequence
+    if (process.env.VITE_WEWORK_E2E === 'true')
+      console.info(
+        '[browser-cursor] ' +
+          JSON.stringify({
+            stage: 'emitted',
+            label: normalizedLabel,
+            moveSequence,
+            timestamp: Date.now(),
+          })
+      )
     this.agentCursorStates.set(normalizedLabel, { x, y, moveSequence })
     this.emit('agent-cursor', {
       label: normalizedLabel,
@@ -900,6 +932,16 @@ export class EmbeddedBrowserManager {
 
   notifyAgentCursorArrived(label: string, moveSequence: number): void {
     const normalizedLabel = requiredLabel(label)
+    if (process.env.VITE_WEWORK_E2E === 'true')
+      console.info(
+        '[browser-cursor] ' +
+          JSON.stringify({
+            stage: 'acknowledged',
+            label: normalizedLabel,
+            moveSequence,
+            timestamp: Date.now(),
+          })
+      )
     if (!Number.isInteger(moveSequence) || moveSequence < 1) {
       throw new Error('Browser agent cursor sequence is invalid')
     }
@@ -927,6 +969,17 @@ export class EmbeddedBrowserManager {
     }
     return new Promise(resolve => {
       const timeout = setTimeout(() => {
+        if (process.env.VITE_WEWORK_E2E === 'true')
+          console.info(
+            '[browser-cursor] ' +
+              JSON.stringify({
+                stage: 'timed-out',
+                label: normalizedLabel,
+                moveSequence,
+                latestArrival: this.agentCursorArrivals.get(normalizedLabel) ?? null,
+                timestamp: Date.now(),
+              })
+          )
         const waiters = this.agentCursorArrivalWaiters.get(normalizedLabel)
         if (waiters) {
           for (const waiter of waiters) {
@@ -955,13 +1008,13 @@ export class EmbeddedBrowserManager {
       label: normalizedLabel,
       nativeLabel: entry.nativeLabel,
     })
-    await this.waitForAttachedContents(normalizedLabel)
   }
 
   close(label: string, expectedNativeLabel?: string | null): void {
     const entry = this.entries.get(label)
     if (!entry) return
     if (expectedNativeLabel && entry.nativeLabel !== expectedNativeLabel) return
+    entry.deviceMetrics.dispose()
     this.entries.delete(label)
     this.clearActiveTabReferences(label)
     this.clearLabelScopedState(label)
@@ -981,9 +1034,7 @@ export class EmbeddedBrowserManager {
     this.agentCursorStates.delete(label)
     this.agentCursorArrivals.delete(label)
     this.cancelAgentCursorArrivalWaiters(label)
-    for (const [approvalId, approval] of this.agentApprovals) {
-      if (approval.label === label) this.agentApprovals.delete(approvalId)
-    }
+    this.agentApprovals.cancelLabel(label)
     this.attachedContents.delete(label)
     this.rejectAttachmentWaiters(
       label,
@@ -1025,6 +1076,7 @@ export class EmbeddedBrowserManager {
 
   async clearData(kinds: string[] | null): Promise<number> {
     const clearAll = !kinds || kinds.length === 0
+    if (clearAll) this.downloads.clearHistory()
     if (clearAll || kinds.includes('history')) {
       this.historyGeneration += 1
       await this.history.clear()
@@ -1098,23 +1150,40 @@ export class EmbeddedBrowserManager {
   }> {
     const entry = this.required(this.activeLabel(label))
     const contents = entry.contents
+    const startedAt = Date.now()
+    const logStage = (stage: string) =>
+      console.info('[embedded-browser-inspector]', {
+        stage,
+        label: entry.label,
+        contentsId: contents.id,
+        elapsedMs: Date.now() - startedAt,
+      })
+    logStage('layout-started')
     const beforeFrame = await waitForSettledFrame(entry, 5_000)
+    logStage('layout-settled')
     const beforeWindowCount = this.nativeWindowCount()
+    logStage('open-requested')
     contents.openDevTools({ mode: 'detach', activate: true })
+    logStage('open-request-returned')
     await waitForState(
       () => contents.isDevToolsOpened() && contents.devToolsWebContents !== null,
       DETACHED_INSPECTOR_OPEN_TIMEOUT_MS,
       'Timed out waiting for detached embedded browser Inspector'
     )
+    logStage('opened')
     await waitForStableFrame(entry, beforeFrame, 5_000)
+    logStage('frame-verified')
     const afterFrame = browserFrame(entry.bounds)
     const afterWindowCount = this.nativeWindowCount()
+    logStage('close-requested')
     contents.closeDevTools()
+    logStage('close-request-returned')
     await waitForState(
       () => !contents.isDevToolsOpened(),
       5_000,
       'Timed out closing detached embedded browser Inspector'
     )
+    logStage('closed')
     return {
       beforeFrame,
       afterFrame,
@@ -1133,29 +1202,22 @@ export class EmbeddedBrowserManager {
     return BrowserWindow.getAllWindows().length + detachedInspectors
   }
 
-  pauseDownload(id: string): void {
-    const download = this.requiredDownload(id)
-    if (download.item.getState() === 'progressing') {
-      download.item.pause()
-      this.emitDownload(download, 'paused')
-    }
+  async openDownloadsFolder(): Promise<void> {
+    if (!this.downloadPolicy) throw new Error('Download folder is unavailable')
+    const path = this.downloadPolicy.downloadsFolder()
+    const info = await stat(path)
+    if (!info.isDirectory()) throw new Error('Download folder is unavailable')
+    const error = await shell.openPath(path)
+    if (error) throw new Error(error)
   }
 
-  resumeDownload(id: string): void {
-    const download = this.requiredDownload(id)
-    if (!download.item.canResume()) {
-      throw new Error(`Embedded browser download cannot resume: ${id}`)
+  saveUrlAs(label: string, url: string): void {
+    const entry = this.required(label)
+    if (this.downloadPolicy) {
+      this.downloadPolicy.downloadUrlAs(entry.contents, url)
+      return
     }
-    download.item.resume()
-    this.emitDownload(download, 'progress')
-  }
-
-  async deleteDownload(id: string): Promise<void> {
-    const download = this.requiredDownload(id)
-    if (download.item.getState() === 'progressing') download.item.cancel()
-    if (download.path) await rm(download.path, { force: true })
-    this.emitDownload(download, 'deleted')
-    this.downloads.delete(id)
+    entry.contents.downloadURL(url)
   }
 
   layoutAll(): void {
@@ -1163,10 +1225,7 @@ export class EmbeddedBrowserManager {
   }
 
   stop(): void {
-    for (const download of this.downloads.values()) {
-      if (download.item.getState() === 'progressing') download.item.cancel()
-    }
-    this.downloads.clear()
+    this.downloads.stop()
     for (const id of [...this.backgroundPages.keys()]) this.closeBackgroundPage(id)
     this.requestHeaderRules.clear()
     this.closeMany([...this.entries.keys()])
@@ -1186,56 +1245,24 @@ export class EmbeddedBrowserManager {
     return entry
   }
 
-  private trackDownload(entry: BrowserEntry, item: DownloadItem): void {
-    const download: BrowserDownload = {
-      id: randomUUID(),
-      item,
-      label: entry.label,
-      nativeLabel: entry.nativeLabel,
-      path: item.getSavePath() || null,
-    }
-    this.downloads.set(download.id, download)
-    this.emitDownload(download, 'started')
-    item.on('updated', (_event, state) => {
-      download.path = item.getSavePath() || download.path
-      this.emitDownload(download, state === 'interrupted' ? 'failed' : 'progress')
-    })
-    item.once('done', (_event, state) => {
-      download.path = item.getSavePath() || download.path
-      this.emitDownload(download, state === 'completed' ? 'finished' : 'failed')
-    })
-  }
-
-  private requiredDownload(id: string): BrowserDownload {
-    const download = this.downloads.get(id)
-    if (!download) {
-      throw new Error(`Embedded browser download is unavailable: ${id}`)
-    }
-    return download
-  }
-
-  private emitDownload(
-    download: BrowserDownload,
-    status: 'started' | 'progress' | 'paused' | 'finished' | 'failed' | 'deleted'
-  ): void {
-    this.emit('download', {
-      id: download.id,
-      label: download.label,
-      nativeLabel: download.nativeLabel,
-      url: download.item.getURL(),
-      path: download.path,
-      status,
-      receivedBytes: download.item.getReceivedBytes(),
-      totalBytes: download.item.getTotalBytes(),
-    })
-  }
-
   private emitPageState(entry: BrowserEntry): void {
     if (this.entries.get(entry.label) !== entry) return
     this.emit('page-state', this.state(entry.label) as unknown as Record<string, unknown>)
   }
 
-  private async load(entry: BrowserEntry, url: string): Promise<void> {
+  private load(entry: BrowserEntry, url: string): Promise<void> {
+    entry.navigationCompletion = this.loadPage(entry, url)
+    return entry.navigationCompletion
+  }
+
+  private async loadPage(entry: BrowserEntry, url: string): Promise<void> {
+    const localFile = url.startsWith('file:')
+    if (localFile) {
+      console.info('[embedded-browser-local-navigation]', {
+        contentsId: entry.contents.id,
+        stage: 'preparing',
+      })
+    }
     try {
       const navigation = await prepareLocalFileNavigation(url)
       if (navigation.kind === 'blocked') {
@@ -1249,7 +1276,27 @@ export class EmbeddedBrowserManager {
       }
       entry.previewDisplayUrl = navigation.kind === 'preview' ? navigation.displayUrl : null
       entry.previewSourceUrl = navigation.kind === 'preview' ? navigation.sourceUrl : null
+      if (entry.contents.session === session.fromPartition(EMBEDDED_BROWSER_PARTITION)) {
+        await copyDshBrowserAuthentication(
+          session.defaultSession,
+          entry.contents.session,
+          navigation.displayUrl
+        )
+      }
+      if (localFile) {
+        console.info('[embedded-browser-local-navigation]', {
+          contentsId: entry.contents.id,
+          stage: 'loading',
+          preview: navigation.kind === 'preview',
+        })
+      }
       await entry.contents.loadURL(navigation.displayUrl)
+      if (localFile) {
+        console.info('[embedded-browser-local-navigation]', {
+          contentsId: entry.contents.id,
+          stage: 'completed',
+        })
+      }
     } catch (error) {
       if (!entry.navigationError) {
         const message = error instanceof Error ? error.message : String(error)
@@ -1273,15 +1320,11 @@ export class EmbeddedBrowserManager {
 
   private async recordHistoryVisit(entry: BrowserEntry): Promise<void> {
     const url = this.currentVisibleUrl(entry)
-    if (
-      !url ||
-      !isHistoryRecordableUrl(url) ||
-      entry.historyGeneration !== this.historyGeneration
-    ) {
-      return
-    }
-    const historyId = await this.history.recordVisit(url, Date.now(), entry.contents.getTitle())
-    if (entry.historyGeneration === this.historyGeneration) entry.historyId = historyId
+    if (!url || entry.historyGeneration !== this.historyGeneration) return
+    // A completed write belongs to this visit even if another page has since loaded.
+    const visit: { id: string | null } = { id: null }
+    entry.historyVisit = visit
+    visit.id = await this.history.recordVisit(url, Date.now(), entry.contents.getTitle())
   }
 
   private recordNavigationFailure(
@@ -1292,56 +1335,6 @@ export class EmbeddedBrowserManager {
   ): void {
     entry.navigationError = { code, message, url }
     this.emitPageState(entry)
-  }
-
-  private showContextMenu(entry: BrowserEntry, params: ContextMenuParams): void {
-    const contents = entry.contents
-    const labels = embeddedBrowserContextMenuLabels(app.getLocale())
-    const requestAnnotation = (mode: 'quick' | 'batch') => {
-      this.emit('annotation-request', {
-        label: entry.label,
-        nativeLabel: entry.nativeLabel,
-        mode,
-        x: params.x,
-        y: params.y,
-      })
-    }
-    const items: MenuItemConstructorOptions[] = [
-      {
-        label: labels.quickAnnotate,
-        click: () => requestAnnotation('quick'),
-      },
-      {
-        label: labels.annotate,
-        click: () => requestAnnotation('batch'),
-      },
-      { type: 'separator' },
-    ]
-    if (isPlainBrowserContext(params)) {
-      items.push(
-        {
-          label: labels.back,
-          enabled: contents.navigationHistory.canGoBack(),
-          click: () => contents.navigationHistory.goBack(),
-        },
-        {
-          label: labels.forward,
-          enabled: contents.navigationHistory.canGoForward(),
-          click: () => contents.navigationHistory.goForward(),
-        },
-        {
-          label: labels.reload,
-          enabled: Boolean(this.currentVisibleUrl(entry) || entry.requestedUrl),
-          click: () => contents.reload(),
-        },
-        { type: 'separator' }
-      )
-    }
-    items.push({
-      label: labels.inspect,
-      click: () => contents.inspectElement(params.x, params.y),
-    })
-    Menu.buildFromTemplate(items).popup()
   }
 
   private emit(type: BrowserHostEvent['type'], payload: Record<string, unknown>): void {
@@ -1548,55 +1541,6 @@ function validRemoteBrowserUrl(value: string): string {
 function isBrowserUrl(value: string): boolean {
   try {
     return ['http:', 'https:', 'file:', 'about:'].includes(new URL(value).protocol)
-  } catch {
-    return false
-  }
-}
-
-interface EmbeddedBrowserContextMenuLabels {
-  quickAnnotate: string
-  annotate: string
-  back: string
-  forward: string
-  reload: string
-  inspect: string
-}
-
-function embeddedBrowserContextMenuLabels(language: string): EmbeddedBrowserContextMenuLabels {
-  if (language.trim().toLowerCase().startsWith('zh')) {
-    return {
-      quickAnnotate: '快速评论',
-      annotate: '评论',
-      back: '返回',
-      forward: '前进',
-      reload: '重新加载',
-      inspect: '检查',
-    }
-  }
-  return {
-    quickAnnotate: 'Quick annotate',
-    annotate: 'Annotate',
-    back: 'Back',
-    forward: 'Forward',
-    reload: 'Reload',
-    inspect: 'Inspect',
-  }
-}
-
-function isPlainBrowserContext(params: ContextMenuParams): boolean {
-  return (
-    !params.isEditable &&
-    params.formControlType === 'none' &&
-    params.mediaType === 'none' &&
-    !params.linkURL &&
-    !params.srcURL &&
-    !params.selectionText.trim()
-  )
-}
-
-function isHistoryRecordableUrl(value: string): boolean {
-  try {
-    return ['http:', 'https:', 'file:'].includes(new URL(value).protocol)
   } catch {
     return false
   }

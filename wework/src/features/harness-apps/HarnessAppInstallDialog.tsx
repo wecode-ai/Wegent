@@ -1,12 +1,22 @@
-import { AlertTriangle, Archive, CheckCircle2, ChevronDown, Loader2, X } from 'lucide-react'
 import type { HarnessAppPreview } from '@/api/local/harnessApps'
 import { Button } from '@/components/ui/button'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import { useTranslation } from '@/hooks/useTranslation'
 import { localizeSmartAppIssue } from '@/lib/smart-app-error-message'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import {
+  SelectContent,
+  SelectItem,
+  SelectRoot,
+  SelectTrigger,
+} from '@wegent/collaboration/controls/SelectParts'
+import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { AlertTriangle, Archive, CheckCircle2, ChevronDown, Loader2, X } from 'lucide-react'
 
 interface HarnessAppInstallDialogProps {
   busy: boolean
+  installDisabled?: boolean
   error: string | null
   modelKey: string
   modelOptions: LocalHarnessModelOption[]
@@ -18,6 +28,7 @@ interface HarnessAppInstallDialogProps {
 
 export function HarnessAppInstallDialog({
   busy,
+  installDisabled = false,
   error,
   modelKey,
   modelOptions,
@@ -29,7 +40,8 @@ export function HarnessAppInstallDialog({
   const { t } = useTranslation('common')
   const packageName = preview.archivePath.split(/[\\/]/).pop() ?? preview.archivePath
   const manifest = preview.manifest
-  const canInstall = preview.valid && Boolean(manifest) && Boolean(modelKey) && !busy
+  const canInstall =
+    preview.valid && Boolean(manifest) && Boolean(modelKey) && !busy && !installDisabled
 
   return (
     <div
@@ -39,13 +51,18 @@ export function HarnessAppInstallDialog({
         if (!busy) onCancel()
       }}
     >
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="harness-app-install-title"
-        data-testid="harness-app-preview"
-        className="plugin-dialog-surface flex max-h-[min(720px,92vh)] w-full max-w-[560px] flex-col overflow-hidden"
-        onClick={event => event.stopPropagation()}
+      <DialogSurface
+        onClose={() => {
+          if (!busy) onCancel()
+        }}
+        render={
+          <section
+            aria-labelledby="harness-app-install-title"
+            data-testid="harness-app-preview"
+            className="plugin-dialog-surface flex max-h-[min(720px,92vh)] w-full max-w-[560px] flex-col overflow-hidden"
+            onClick={event => event.stopPropagation()}
+          />
+        }
       >
         <header className="plugin-dialog-divider flex items-start justify-between gap-4 border-b px-6 py-5">
           <div className="flex min-w-0 items-start gap-3">
@@ -64,7 +81,8 @@ export function HarnessAppInstallDialog({
               </p>
             </div>
           </div>
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             data-testid="harness-app-install-close"
             aria-label={t('common.close', '关闭')}
@@ -73,7 +91,7 @@ export function HarnessAppInstallDialog({
             onClick={onCancel}
           >
             <X className="h-4 w-4" />
-          </button>
+          </ControlButton>
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
@@ -107,7 +125,7 @@ export function HarnessAppInstallDialog({
                 </h3>
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   <div className="flex items-center gap-2 rounded-xl border border-border/30 px-3 py-2.5">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-green-600" />
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-success wework:text-green-600" />
                     <div className="min-w-0">
                       <p className="text-xs text-text-muted">DeepSeek Harness</p>
                       <p className="truncate text-sm font-medium text-text-primary">
@@ -116,7 +134,7 @@ export function HarnessAppInstallDialog({
                     </div>
                   </div>
                   <div className="flex items-center gap-2 rounded-xl border border-border/30 px-3 py-2.5">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-green-600" />
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-success wework:text-green-600" />
                     <div className="min-w-0">
                       <p className="text-xs text-text-muted">Node.js</p>
                       <p className="truncate text-sm font-medium text-text-primary">
@@ -138,25 +156,32 @@ export function HarnessAppInstallDialog({
                   )}
                 </span>
                 <span className="relative mt-2 block">
-                  <select
-                    data-testid="harness-app-model-select"
-                    className="h-10 w-full appearance-none rounded-xl border border-border/50 bg-background px-3 pr-10 text-sm text-text-primary outline-none transition-colors focus:border-focus focus:ring-2 focus:ring-focus/15"
-                    value={modelKey}
-                    onChange={event => onModelChange(event.target.value)}
+                  <SelectRoot
+                    value={normalizeSelectValue(modelKey)}
+                    onValueChange={selectedValue => {
+                      if (selectedValue !== null) return onModelChange(selectedValue)
+                    }}
                   >
-                    <option value="">{t('workbench.harness_apps_model_choose')}</option>
-                    {modelOptions.map(option => (
-                      <option key={option.key} value={option.key}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      data-value={modelKey}
+                      data-testid="harness-app-model-select"
+                      className="h-10 w-full appearance-none pr-10 transition-colors"
+                    />
+                    <SelectContent>
+                      <SelectItem value="">{t('workbench.harness_apps_model_choose')}</SelectItem>
+                      {modelOptions.map(option => (
+                        <SelectItem key={option.key} value={String(option.key)}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </SelectRoot>
                   <ChevronDown className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-text-muted" />
                 </span>
               </label>
 
               {modelOptions.length === 0 ? (
-                <div className="flex items-start gap-2 rounded-xl bg-orange-500/8 px-3 py-3 text-sm text-orange-700">
+                <div className="flex items-start gap-2 rounded-xl bg-warning/8 px-3 py-3 text-sm text-warning wework:bg-orange-500/8 wework:text-orange-700">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>
                     {t(
@@ -168,11 +193,11 @@ export function HarnessAppInstallDialog({
               ) : null}
             </div>
           ) : (
-            <div className="rounded-xl bg-red-500/8 px-4 py-4">
+            <div className="rounded-xl bg-destructive/8 px-4 py-4 wework:bg-red-500/8">
               <div className="flex items-start gap-3">
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-destructive wework:text-red-600" />
                 <div>
-                  <h3 className="text-sm font-medium text-red-600">
+                  <h3 className="text-sm font-medium text-destructive wework:text-red-600">
                     {t('workbench.harness_apps_invalid_title', '无法安装这个智能工作台')}
                   </h3>
                   <p className="mt-1 text-sm leading-5 text-text-secondary">
@@ -194,7 +219,7 @@ export function HarnessAppInstallDialog({
           {error ? (
             <div
               data-testid="harness-app-error"
-              className="mt-4 flex items-start gap-2 rounded-xl bg-red-500/8 px-3 py-3 text-sm text-red-600"
+              className="mt-4 flex items-start gap-2 rounded-xl bg-destructive/8 px-3 py-3 text-sm text-destructive wework:bg-red-500/8 wework:text-red-600"
             >
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
@@ -229,7 +254,7 @@ export function HarnessAppInstallDialog({
             ) : null}
           </div>
         </footer>
-      </section>
+      </DialogSurface>
     </div>
   )
 }

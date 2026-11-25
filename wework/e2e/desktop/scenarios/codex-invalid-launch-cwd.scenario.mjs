@@ -1,9 +1,17 @@
+import { fetchLocalRuntimeJson } from '../modules/runtime-request.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { verifyModelCatalogRecovery } from '../modules/model-catalog-recovery.mjs'
 
+import { isReplyPredictionRequest } from '../modules/response-protocol.mjs'
 import {
+  currentExecutorPid,
+  waitForRestartedExecutor,
+} from '../modules/executor-restart-readiness.mjs'
+import {
+  WORKBENCH_READY_TIMEOUT_MS,
   createSingleRootLocalProject,
   selectE2EModel,
   waitForLogPattern,
@@ -19,7 +27,7 @@ const BUILTIN_MODEL_ID = 'gpt-5.5'
 const BUILTIN_MODEL_LABEL = 'GPT-5.5'
 const WEBSOCKET_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
-function responseEvents(responseId) {
+function responseEvents(responseId, text = COMPLETION) {
   const itemId = `${responseId}-message`
   return [
     { type: 'response.created', response: { id: responseId } },
@@ -47,7 +55,7 @@ function responseEvents(responseId) {
       item_id: itemId,
       output_index: 0,
       content_index: 0,
-      text: COMPLETION,
+      text,
     },
     {
       type: 'response.output_item.done',
@@ -57,7 +65,7 @@ function responseEvents(responseId) {
         type: 'message',
         status: 'completed',
         role: 'assistant',
-        content: [{ type: 'output_text', text: COMPLETION, annotations: [] }],
+        content: [{ type: 'output_text', text, annotations: [] }],
         phase: 'final_answer',
       },
     },
@@ -192,10 +200,63 @@ function acceptWebSocket(request, socket, head, onMessage) {
   consumeWebSocketFrames(socket, head, onMessage)
 }
 
-async function currentExecutorPid(control) {
-  const diagnostics = JSON.parse(await control.command('getDesktopRuntimeDiagnostics', 'body'))
-  const pid = Number(diagnostics.executorPid)
-  return Number.isInteger(pid) && pid > 0 ? pid : null
+export function attachCodexModelWebSocket(
+  server,
+  {
+    modelServerUrl,
+    onForegroundRequest,
+    isVerificationComplete,
+    paths = ['/v1/responses', '/responses'],
+    modelEvents,
+  }
+) {
+  const sockets = new Set()
+  let closing = false
+  server.on('upgrade', (request, socket, head) => {
+    let auxiliaryRequest = false
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+    socket.on('error', error => {
+      const peerDisconnected = ['ECONNRESET', 'EPIPE'].includes(error.code)
+      // Composer predictions and warmups may be cancelled while the model is writing.
+      // Foreground transport errors must still fail the checkpoint.
+      if (!(peerDisconnected && (auxiliaryRequest || closing || isVerificationComplete()))) {
+        server.emit('error', error)
+      }
+      socket.destroy()
+    })
+    const url = new URL(request.url ?? '/', modelServerUrl)
+    if (!paths.includes(url.pathname)) {
+      socket.destroy()
+      return
+    }
+    acceptWebSocket(request, socket, head, message => {
+      const body = JSON.parse(message)
+      if (body.type !== 'response.create') return
+
+      const responseId = `wework-invalid-cwd-${Date.now()}`
+      const isWarmup = body.generate === false
+      const isPrediction = isReplyPredictionRequest(body)
+      auxiliaryRequest = isWarmup || isPrediction
+      if (!auxiliaryRequest) onForegroundRequest?.(body)
+      const events =
+        modelEvents?.(request, body, { isWarmup, isPrediction }) ??
+        (isWarmup
+          ? warmupResponseEvents(responseId)
+          : responseEvents(
+              responseId,
+              isPrediction ? JSON.stringify({ suggestion: null }) : COMPLETION
+            ))
+      if (!socket.destroyed) {
+        socket.write(Buffer.concat(events.map(event => websocketFrame(JSON.stringify(event)))))
+      }
+    })
+  })
+  return () => {
+    closing = true
+    for (const socket of sockets) socket.destroy()
+    sockets.clear()
+  }
 }
 
 async function restartExecutorAfterRemovingCwd(
@@ -204,6 +265,10 @@ async function restartExecutorAfterRemovingCwd(
   launchWorkingDirectory,
   timeoutMs
 ) {
+  // Complete bootstrap before the intentional process exit interrupts the runtime.
+  await control.command('ensureLocalModelCatalogReady', 'body', {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
   const originalPid = await currentExecutorPid(control)
   assert.ok(originalPid, 'The initial executor process was not running')
   const logOffset = (await readFile(executorLogPath, 'utf8').catch(() => '')).length
@@ -211,20 +276,13 @@ async function restartExecutorAfterRemovingCwd(
   await rm(launchWorkingDirectory, { recursive: true })
   process.kill(originalPid, 'SIGTERM')
 
-  const startedAt = Date.now()
-  while (Date.now() - startedAt < timeoutMs) {
-    const restartedPid = await currentExecutorPid(control)
-    const newLogContent = (await readFile(executorLogPath, 'utf8').catch(() => '')).slice(logOffset)
-    if (
-      restartedPid &&
-      restartedPid !== originalPid &&
-      /method=executor\.protocol\.describe.*ok=true/.test(newLogContent)
-    ) {
-      return restartedPid
-    }
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  throw new Error('The executor did not become protocol-ready after the Electron cwd was removed')
+  return waitForRestartedExecutor({
+    control,
+    originalPid,
+    executorLogPath,
+    logOffset,
+    timeoutMs,
+  })
 }
 
 export function createDesktopScenario({
@@ -235,7 +293,7 @@ export function createDesktopScenario({
 }) {
   let requestCount = 0
   let verificationComplete = false
-  const sockets = new Set()
+  let closeModelSockets
   const executorLogPath = join(resultDir, 'executor.log')
   const launchWorkingDirectory = join(resultDir, 'invalid-launch-cwd')
   const modelServerPort = process.env.WEWORK_E2E_MODEL_SERVER_PORT
@@ -245,38 +303,39 @@ export function createDesktopScenario({
     'The built-in OpenAI provider scenario requires the reserved model server port'
   )
   const modelServerUrl = `http://127.0.0.1:${modelServerPort}`
+  let configPath
+  const configStates = []
+  let loadedConfigState
+  const captureConfigState = async phase => {
+    const content = await readFile(configPath, 'utf8')
+    const state = {
+      phase,
+      bytes: Buffer.byteLength(content),
+      sha256: createHash('sha256').update(content).digest('hex'),
+      expectedModelPresent: content.includes(`model = "${BUILTIN_MODEL_ID}"`),
+      expectedBaseUrlPresent: content.includes(`openai_base_url = "${modelServerUrl}/v1"`),
+    }
+    configStates.push(state)
+    console.log(`[desktop-e2e] invalid-cwd config state: ${JSON.stringify(state)}`)
+  }
 
   return {
+    async prepareApp({ codexHome }) {
+      configPath = join(codexHome, 'config.toml')
+      await captureConfigState('before-launch')
+    },
     attachServer(server) {
-      server.on('upgrade', (request, socket, head) => {
-        sockets.add(socket)
-        socket.once('close', () => sockets.delete(socket))
-        socket.on('error', error => {
-          if (!verificationComplete || error.code !== 'ECONNRESET') server.emit('error', error)
-          socket.destroy()
-        })
-        const url = new URL(request.url ?? '/', modelServerUrl)
-        if (!['/v1/responses', '/responses'].includes(url.pathname)) {
-          socket.destroy()
-          return
-        }
-        acceptWebSocket(request, socket, head, message => {
-          const body = JSON.parse(message)
-          if (body.type !== 'response.create') return
-
-          const responseId = `wework-invalid-cwd-${Date.now()}`
-          const isWarmup = body.generate === false
-          if (!isWarmup) {
-            assert.match(
-              JSON.stringify(body),
-              new RegExp(PROMPT),
-              'The built-in OpenAI request did not contain the submitted prompt'
-            )
-            requestCount += 1
-          }
-          const events = isWarmup ? warmupResponseEvents(responseId) : responseEvents(responseId)
-          for (const event of events) socket.write(websocketFrame(JSON.stringify(event)))
-        })
+      closeModelSockets = attachCodexModelWebSocket(server, {
+        modelServerUrl,
+        isVerificationComplete: () => verificationComplete,
+        onForegroundRequest(body) {
+          assert.match(
+            JSON.stringify(body),
+            new RegExp(PROMPT),
+            'The built-in OpenAI request did not contain the submitted prompt'
+          )
+          requestCount += 1
+        },
       })
     },
     codexConfigToml: `openai_base_url = "${modelServerUrl}/v1"`,
@@ -285,11 +344,12 @@ export function createDesktopScenario({
     modelId: BUILTIN_MODEL_ID,
     modelServerUrl,
     close() {
-      for (const socket of sockets) socket.destroy()
-      sockets.clear()
+      closeModelSockets?.()
     },
 
     async verify(control) {
+      await verifyModelCatalogRecovery(control, { resultDir, uiTimeoutMs })
+      await captureConfigState('before-executor-restart')
       if (process.platform !== 'win32') {
         await restartExecutorAfterRemovingCwd(
           control,
@@ -298,16 +358,40 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
       }
-      await createSingleRootLocalProject(control, workspacePath, 'codex-invalid-launch-cwd')
-      // The restarted runtime must refresh the real catalog before interacting with its menu.
+      await captureConfigState('after-executor-restart')
+      // Project creation refreshes Codex threads, so first await cold-start catalog readiness.
       const modelCatalogLogOffset = (await readFile(executorLogPath, 'utf8')).length
       await control.command('dispatchLocalModelSettingsChanged', '')
       await waitForLogPattern(
         executorLogPath,
         /app IPC request started request_id=(\S+) method=runtime\.codex\.models\.list[\s\S]*?app IPC request finished request_id=\1 method=runtime\.codex\.models\.list[^\n]*ok=true/,
-        { fromOffset: modelCatalogLogOffset, timeoutMs: uiTimeoutMs }
+        { fromOffset: modelCatalogLogOffset, timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
       )
+      await createSingleRootLocalProject(control, workspacePath, 'codex-invalid-launch-cwd')
       await selectE2EModel(control, BUILTIN_MODEL_ID, BUILTIN_MODEL_LABEL, '', 'openai')
+      await captureConfigState('before-send')
+      const origin = await control.command('getLocationOrigin', 'body')
+      const response = await fetchLocalRuntimeJson(control, `${origin}/wework/executor/v1/rpc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'invalid-cwd-config-diagnostics',
+          method: 'runtime.codex.app_server.request',
+          params: { method: 'config/read', params: { includeLayers: true, cwd: null } },
+        }),
+      })
+      assert.equal(response.ok, true, 'The restarted Codex could not read its configuration')
+      loadedConfigState = {
+        expectedModelPresent: response.result.config.model === BUILTIN_MODEL_ID,
+        layers: response.result.layers?.map(layer => ({
+          type: layer.name.type,
+          file: layer.name.file,
+          disabled: Boolean(layer.disabledReason),
+          modelPresent: typeof layer.config?.model === 'string',
+          openaiBaseUrlPresent: typeof layer.config?.openai_base_url === 'string',
+        })),
+      }
+      console.log(`[desktop-e2e] invalid-cwd loaded config: ${JSON.stringify(loadedConfigState)}`)
       await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await control.command('fill', COMPOSER_SELECTOR, { value: PROMPT })
       await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
@@ -336,7 +420,7 @@ export function createDesktopScenario({
     },
 
     diagnostics() {
-      return { requestCount }
+      return { requestCount, configStates, loadedConfigState }
     },
   }
 }

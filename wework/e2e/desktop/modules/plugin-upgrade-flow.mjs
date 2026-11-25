@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { fetchJson, resultDir } from './shared.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from './shared.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
+import { cleanupPluginUpgradeFixtures } from './plugin-upgrade-fixture-cleanup.mjs'
+import { waitForValue } from './workspace-agent-setup.mjs'
 
 const pluginKey = 'desktop-e2e-upgrade'
 const oldVersion = '0.1.1'
@@ -12,7 +14,8 @@ const retiredSkill = 'retired-check'
 const addedSkill = 'added-check'
 const oldContent = 'Old release upgrade marker'
 const newContent = 'New release upgrade marker'
-const E2E_CATALOG_REFRESH_OBSERVATION_MS = 15_000
+// E2E catalog refresh runs every five seconds; include timer jitter.
+const E2E_CATALOG_REFRESH_OBSERVATION_MS = 5_500
 const PLUGIN_SYNC_TIMEOUT_MS = 30_000
 
 async function waitForManagedPlugin(manifestPath, managedKey, timeoutMs = PLUGIN_SYNC_TIMEOUT_MS) {
@@ -34,9 +37,14 @@ async function waitForManagedPlugin(manifestPath, managedKey, timeoutMs = PLUGIN
 }
 
 export async function verifyPluginUpgrade({ cloudEnvironment: env, control, codexHome, setPhase }) {
-  const deviceId = (
-    await readFile(join(resultDir, 'electron-user-data/desktop-device-id'), 'utf8')
-  ).trim()
+  const device = await env.waitForConnectedAppDevice()
+  const deviceId = device.execution_target_id
+  assert.ok(deviceId, 'Plugin fixture needs a registered Runtime route')
+  assert.equal(
+    deviceId,
+    device.socket_device_id,
+    'Plugin fixture must use its registered Runtime route'
+  )
   const headers = { Authorization: `Bearer ${env.authToken}`, 'Content-Type': 'application/json' }
   const request = (path, method = 'GET', body) =>
     fetchJson(`${env.backendUrl}/api${path}`, {
@@ -97,7 +105,130 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
     (await readFile(join(oldRoot, 'skills', sharedSkill, 'SKILL.md'), 'utf8')).includes(oldContent)
   )
   await access(join(oldRoot, 'skills', retiredSkill, 'SKILL.md'))
+  setPhase('plugin-parallel-installs-are-targeted')
+  const parallelFixtures = await Promise.all(
+    ['alpha', 'beta'].map(suffix =>
+      env.publishPluginRelease({
+        slug: `${pluginKey}-${suffix}`,
+        version: oldVersion,
+        skills: { [sharedSkill]: `Parallel install ${suffix}` },
+      })
+    )
+  )
+  const parallelInstalls = await Promise.all(
+    parallelFixtures.map(fixture =>
+      request(`/plugins/marketplace/${fixture.pluginId}/install?device_id=${deviceId}`, 'POST')
+    )
+  )
+  for (const installation of parallelInstalls) {
+    const result = installation.sync.results.find(result => result.plugin_sync?.version === 2)
+    assert.ok(result?.success, 'A new runtime must acknowledge targeted plugin synchronization')
+    assert.equal(result.scope, 'plugin_delta')
+    assert.equal(result.plugin_sync.complete, false)
+    assert.deepEqual(
+      result.plugins.map(plugin => String(plugin.id)),
+      [String(installation.plugin.metadata.labels.id)],
+      'Each concurrent install must synchronize only its affected plugin'
+    )
+  }
+  assert.deepEqual(
+    (await readCapabilities()).plugins[managedKey],
+    managed,
+    'Installing other plugins must preserve the existing plugin and its sync generation'
+  )
+  setPhase('plugin-upgrade-from-management')
+  const managementPluginId = parallelInstalls[0].plugin.metadata.labels.id
+  await request(`/plugins/installed/${managementPluginId}?device_id=${deviceId}`, 'PUT', {
+    updatePolicy: 'manual',
+  })
   await control.command('click', '[data-testid="plugins-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="plugins-manage-button"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', `[data-testid="installed-plugin-row-${managementPluginId}"]`, {
+    timeoutMs: PLUGIN_SYNC_TIMEOUT_MS,
+  })
+  const managementRelease = await env.publishPluginRelease({
+    slug: `${pluginKey}-alpha`,
+    version: newVersion,
+    skills: { [sharedSkill]: newContent },
+  })
+  await control.command('click', '[data-testid="plugin-management-surface-marketplaces"]')
+  await control.command('click', '[data-testid="plugin-management-surface-wework"]')
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="installed-plugin-update-${managementPluginId}"]`,
+    { timeoutMs: PLUGIN_SYNC_TIMEOUT_MS }
+  )
+  await control.command('clickWhenEnabled', '[data-testid="plugin-management-update-confirm"]', {
+    timeoutMs: PLUGIN_SYNC_TIMEOUT_MS,
+  })
+  await waitForValue(
+    () => request(`/plugins/marketplace?device_id=${deviceId}`),
+    snapshot =>
+      snapshot.items.some(
+        item =>
+          String(item.id) === String(managementRelease.pluginId) &&
+          item.currentDeviceInstallation?.actualReleaseId === managementRelease.releaseId &&
+          item.currentDeviceInstallation?.state === 'installed'
+      ),
+    'Updating from management did not install the confirmed release on the current device',
+    PLUGIN_SYNC_TIMEOUT_MS
+  )
+  setPhase('plugin-management-rejects-stale-confirmation')
+  const competingId = parallelInstalls[1].plugin.metadata.labels.id
+  const competingPath = `/plugins/installed/${competingId}?device_id=${deviceId}`
+  await request(competingPath, 'PUT', { updatePolicy: 'manual' })
+  const competingSlug = `${pluginKey}-beta`
+  const conflictingRelease = await env.publishPluginRelease({
+    slug: competingSlug,
+    version: '0.2.1',
+  })
+  await env.publishPluginRelease({ slug: competingSlug, version: newVersion })
+  await control.command('click', '[data-testid="plugin-management-surface-marketplaces"]')
+  await control.command('click', '[data-testid="plugin-management-surface-wework"]')
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="installed-plugin-update-${competingId}"]`,
+    {
+      timeoutMs: PLUGIN_SYNC_TIMEOUT_MS,
+    }
+  )
+  await control.command('waitFor', '[data-testid="plugin-management-update-confirm"]', {
+    text: 'v' + newVersion,
+    timeoutMs: PLUGIN_SYNC_TIMEOUT_MS,
+  })
+  await request(competingPath, 'PUT', { releaseId: conflictingRelease.releaseId })
+  await control.command('clickWhenEnabled', '[data-testid="plugin-management-update-confirm"]', {
+    timeoutMs: PLUGIN_SYNC_TIMEOUT_MS,
+  })
+  await control.command(
+    'waitFor',
+    '[data-testid="plugin-operation-notice"][data-notice-kind="error"]',
+    {
+      text: '可用版本已变化',
+      timeoutMs: PLUGIN_SYNC_TIMEOUT_MS,
+    }
+  )
+  const updatedFixtures = await request(`/plugins/installed?device_id=${deviceId}`)
+  const updated = [managementPluginId, competingId].map(id =>
+    updatedFixtures.items.find(item => item.metadata.labels.id === id)
+  )
+  assert.deepEqual(
+    updated.map(plugin => plugin?.spec.releaseId),
+    [managementRelease.releaseId, conflictingRelease.releaseId]
+  )
+  const deviceCatalog = await request(`/plugins/marketplace?device_id=${deviceId}`)
+  const competingDevice = deviceCatalog.items.find(
+    item => String(item.id) === String(conflictingRelease.pluginId)
+  )?.currentDeviceInstallation
+  assert.equal(competingDevice?.actualReleaseId, conflictingRelease.releaseId)
+  await cleanupPluginUpgradeFixtures(
+    env,
+    updated.map(plugin => ({ plugin })),
+    PLUGIN_SYNC_TIMEOUT_MS
+  )
+  await control.command('click', '[data-testid="plugin-management-back-button"]')
   await control.command('waitFor', `[data-testid="plugin-marketplace-row-${old.pluginId}"]`, {
     timeoutMs: 30000,
   })
@@ -129,7 +260,19 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
   const repaired = await readCapabilities()
   assert.deepEqual(repaired.skills, beforeRepair.skills)
   assert.deepEqual(repaired.mcps, beforeRepair.mcps)
+  const marketplaceManifest = join(
+    codexHome,
+    'plugins/marketplaces',
+    managed.marketplace,
+    '.agents/plugins/marketplace.json'
+  )
+  const metadataBefore = await stat(marketplaceManifest)
   await refreshAndVerify()
+  assert.equal(
+    (await stat(marketplaceManifest)).mtimeMs,
+    metadataBefore.mtimeMs,
+    'An unchanged, verified plugin must not republish native marketplace metadata'
+  )
   assert.equal(
     Object.keys((await readCapabilities()).plugins).filter(key => key === managedKey).length,
     1
@@ -196,6 +339,8 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
   )
   const beforeUninstall = await readCapabilities()
   const removedEntry = beforeUninstall.plugins[managedKey]
+  assert.equal(removedEntry.runtime.codex_link, newRoot)
+  assert.equal(newRoot, join(codexHome, 'plugins/cache/wegent', pluginKey, newVersion))
   const residueBackup = join(resultDir, 'plugin-reconciliation-residue')
   await cp(removedEntry.store_path, residueBackup, { recursive: true })
   setPhase('plugin-upgrade-uninstall')
@@ -203,7 +348,6 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
   await control.command('waitFor', `[data-testid="plugin-detail-uninstall-${installedId}"]`)
   await control.command('click', `[data-testid="plugin-detail-uninstall-${installedId}"]`)
   await control.command('click', '[data-testid="plugin-uninstall-confirm-button"]')
-  await new Promise(resolve => setTimeout(resolve, 3000))
   await control.command('waitFor', '[data-testid^="plugin-detail-toggle-"]', { text: '安装插件' })
   const uninstalled = await capture('05-after-uninstall')
   assert.ok(
@@ -216,7 +360,12 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
     false,
     'Uninstall left the cloud install active'
   )
-  assert.equal((await readCapabilities()).plugins[managedKey], undefined)
+  await waitForValue(
+    readCapabilities,
+    capabilities => capabilities.plugins[managedKey] === undefined,
+    'Uninstall did not remove the managed plugin from the local capability manifest',
+    PLUGIN_SYNC_TIMEOUT_MS
+  )
   // Immutable packages remain available to running agents; Codex owns its cache.
   await access(removedEntry.store_path)
   setPhase('plugin-refresh-cleans-cloud-uninstall-residue')
@@ -228,12 +377,14 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
   const sharedPluginKey = `${pluginKey}-shared`
   const sharedManagedKey = `${sharedPluginKey}@wework-personal`
   const sharedStorePath = `${removedEntry.store_path}-shared`
-  const sharedClaudeRoot = join(
-    dirname(dirname(dirname(removedEntry.runtime.claude_link))),
-    'wework-personal',
-    sharedPluginKey,
-    newVersion
-  )
+  const sharedClaudeRoot = removedEntry.runtime.claude_link
+    ? join(
+        dirname(dirname(dirname(removedEntry.runtime.claude_link))),
+        'wework-personal',
+        sharedPluginKey,
+        newVersion
+      )
+    : undefined
   const sharedCodexRoot = join(
     dirname(dirname(dirname(removedEntry.runtime.codex_link))),
     'wework-personal',
@@ -241,7 +392,7 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
     newVersion
   )
   await cp(residueBackup, sharedStorePath, { recursive: true })
-  await cp(residueBackup, sharedClaudeRoot, { recursive: true })
+  if (sharedClaudeRoot) await cp(residueBackup, sharedClaudeRoot, { recursive: true })
   await cp(residueBackup, sharedCodexRoot, { recursive: true })
   stale.plugins[sharedManagedKey] = {
     ...removedEntry,
@@ -251,7 +402,7 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
     installed_plugin_id: Number(removedEntry.installed_plugin_id) + 100000,
     store_path: sharedStorePath,
     runtime: {
-      claude_link: sharedClaudeRoot,
+      ...(sharedClaudeRoot ? { claude_link: sharedClaudeRoot } : {}),
       codex_link: sharedCodexRoot,
     },
   }
@@ -263,7 +414,7 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
   await access(removedEntry.store_path)
   await access(newRoot)
   await access(sharedStorePath)
-  await access(sharedClaudeRoot)
+  if (sharedClaudeRoot) await access(sharedClaudeRoot)
   await access(sharedCodexRoot)
   await capture('05b-refresh-cleared-uninstalled-residue')
   await control.command('click', `[data-testid="plugin-marketplace-row-${old.pluginId}"]`)
@@ -277,11 +428,29 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
     timeoutMs: 30000,
   })
   await control.command('click', '[data-testid="install-plugin-dialog-confirm"]')
+  // Observe the whole reinstall window: an older removal receipt must never
+  // relabel the newly accepted install as uninstalling.
+  const reinstallDeadline = Date.now() + PLUGIN_SYNC_TIMEOUT_MS
+  let reinstallReady = false
+  while (Date.now() < reinstallDeadline) {
+    const snapshot = JSON.parse(await control.command('snapshot', 'body'))
+    assert.ok(!snapshot.text.includes('正在卸载'), 'Reinstall must not show old removal state')
+    if (snapshot.text.includes('立即对话')) {
+      reinstallReady = true
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.ok(reinstallReady, 'Reinstall must converge before the receipt deadline')
   await control.command('waitFor', '[data-testid^="plugin-detail-toggle-"]', {
     text: '立即对话',
     timeoutMs: 30000,
   })
-  await capture('07-reinstalled')
+  const reinstalled = await capture('07-reinstalled')
+  assert.equal(reinstalled.item.currentDeviceInstallation?.state, 'installed')
+  assert.equal(
+    reinstalled.item.currentDeviceInstallation?.actualReleaseId,
+    reinstalled.item.currentDeviceInstallation?.desiredReleaseId
+  )
   assert.equal(JSON.parse(await readFile(currentManifestPath, 'utf8')).version, newVersion)
   assert.ok(
     (await readFile(join(newRoot, 'skills', sharedSkill, 'SKILL.md'), 'utf8')).includes(newContent)

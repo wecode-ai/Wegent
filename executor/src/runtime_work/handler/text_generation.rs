@@ -45,6 +45,10 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "requestId is required"))?;
         let (_guard, cancellation) = self.register_text_generation(request_id)?;
         let source = self.task_link_from_payload(&payload, false).await?;
+        // Legacy in-memory threads have no rollout for prediction's resume/fork flow.
+        if runtime_task_uses_ephemeral_codex_thread(&source) {
+            return Ok(json!({"suggestion": null}));
+        }
         if source.running || self.is_active_local_task(&source.local_task_id) {
             return Ok(json!({"suggestion": null}));
         }
@@ -59,7 +63,8 @@ impl RuntimeWorkRpcHandler {
             },
             None => None,
         };
-        let request = runtime_event_request_from_link(&source);
+        let mut request = runtime_model_request(&source, &payload)?;
+        self.apply_backend_connection(&mut request);
         let client = self
             .codex_app_server
             .for_request(&request)
@@ -93,11 +98,11 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn generate_text(&self, payload: Value) -> Result<Value, AppIpcError> {
         let mut request = execution_request(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
-        request.ephemeral = true;
+        request.use_ephemeral_codex_thread();
         let local_task_id = request.task_id.clone();
         let stream_request = request.clone();
         let (_guard, cancel_rx) = self.register_text_generation(local_task_id.clone())?;
-        let (notification_tx, mut notification_rx) = mpsc::unbounded_channel::<Value>();
+        let (notification_tx, mut notification_rx) = mpsc::unbounded_channel::<CodexNotification>();
         let mut turn_future = Box::pin(self.codex_app_server.run_turn_with_cancel(
             request,
             CodexAppServerTurnOptions {
@@ -112,7 +117,7 @@ impl RuntimeWorkRpcHandler {
                 result = &mut turn_future => break result,
                 message = notification_rx.recv() => {
                     let Some(message) = message else { break turn_future.await; };
-                    mapper.map(&self.event_tx, &self.device_id, &local_task_id, &stream_request, message);
+                    mapper.map(&self.event_tx, &self.device_id, &local_task_id, &stream_request, message.into_value());
                 }
             }
         };
@@ -122,7 +127,7 @@ impl RuntimeWorkRpcHandler {
                 &self.device_id,
                 &local_task_id,
                 &stream_request,
-                message,
+                message.into_value(),
             );
         }
         match result

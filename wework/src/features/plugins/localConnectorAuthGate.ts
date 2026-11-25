@@ -1,353 +1,135 @@
-import {
-  isLocalConnector,
-  localConnectorAuthHealth,
-  type LocalConnectorAuthTarget,
-} from '@/api/local/localConnectorAuth'
-import { parsePluginUri } from '@/features/plugins/pluginNavigation'
-import type { InstalledPlugin, PluginLocalAuthDefinition } from '@/types/api'
+import { collectMarkdownLiteralRanges } from '@wegent/collaboration/markdown/composerReferenceMarkdown'
+import { isGitlabCliTarget } from '@/api/local/gitlabCli'
 import type { WorkbenchMessage } from '@/types/workbench'
 
-const PLUGIN_URI_PATTERN = /plugin:\/\/[^\s)\]]+/g
-const CONNECTOR_AUTH_TEXT_LIMIT = 64 * 1024
-const CONNECTOR_AUTH_FIELD_TEXT_LIMIT = 16 * 1024
-const CONNECTOR_AUTH_OBJECT_KEYS = [
-  'error',
-  'message',
-  'detail',
-  'content',
-  'text',
-  'output',
-  'stderr',
-  'pluginKey',
-  'plugin_key',
-  'connectorSlug',
-  'connector_slug',
-  'data',
-  'result',
-  'cause',
-  'response',
-] as const
+const TEXT_LIMIT = 64 * 1024
+const authCode = /^(?:connector_auth_required|need_login)$/i
+const marker = /^[ \t]*(?:[-*+] +)?`?(?:connector_auth_required|need_login)`?(?=[ \t\r\n]|$)/gim
+const field =
+  /^[ \t]*(?:[-*+] +)?`?(pluginKey|connectorSlug|instance)`?[ \t]*[:=][ \t]*`?([^\s`,"<>]+)`?(?=[ \t\r\n]|$)/i
 
-export interface LocalConnectorRequirement {
-  plugin: InstalledPlugin
-  pluginKey: string
+export interface ConnectorAuthHint {
+  pluginKey: string | null
   connectorSlug: string
-  localAuth: PluginLocalAuthDefinition
   displayName: string
+  instance?: string
 }
 
-export interface MentionedPluginReference {
-  pluginName: string
-  marketplaceName: string
+function resolveTarget(
+  plugin: unknown,
+  connector: unknown,
+  instance: unknown
+): ConnectorAuthHint | null {
+  if (typeof connector !== 'string' || !/^[\w.:-]+$/.test(connector)) return null
+  if (plugin != null && (typeof plugin !== 'string' || !/^[\w.:@-]+$/.test(plugin))) return null
+  const pluginKey = typeof plugin === 'string' ? plugin : null
+  const target = {
+    pluginKey,
+    connectorSlug: connector,
+    displayName: pluginKey ?? connector,
+    ...(typeof instance === 'string' ? { instance } : {}),
+  }
+  if (pluginKey === 'gitlab' && connector.startsWith('wework-gitlab-cli-')) {
+    if (!isGitlabCliTarget({ ...target, pluginKey })) return null
+  }
+  return target
 }
 
-function normalized(value: unknown): string {
-  return typeof value === 'string' ? value.trim().toLowerCase() : ''
-}
-
-function pluginMatchesName(plugin: InstalledPlugin, pluginName: string): boolean {
-  const wanted = normalized(pluginName)
-  if (!wanted) return false
-  const candidates = [
-    plugin.spec.source.pluginKey,
-    plugin.spec.displayName,
-    plugin.metadata.name,
-    plugin.spec.source.catalogItemId,
-  ]
-  return candidates.some(candidate => normalized(candidate) === wanted)
-}
-
-export function listLocalConnectors(
-  plugins: InstalledPlugin[],
-  options?: { authPolicies?: Array<'on_install' | 'on_use' | 'optional'> }
-): LocalConnectorRequirement[] {
-  const policies = new Set(options?.authPolicies ?? ['on_install', 'on_use', 'optional'])
-  const results: LocalConnectorRequirement[] = []
-  for (const plugin of plugins) {
-    for (const connector of plugin.spec.components.connectors ?? []) {
-      if (!policies.has(connector.authPolicy)) continue
-      if (!isLocalConnector(connector) || !connector.localAuth) continue
-      results.push({
-        plugin,
-        pluginKey: String(plugin.spec.source.pluginKey || plugin.metadata.name),
-        connectorSlug: connector.slug,
-        localAuth: connector.localAuth,
-        displayName: String(plugin.spec.displayName || plugin.spec.source.pluginKey),
-      })
+function structuredHint(value: unknown, depth = 0): ConnectorAuthHint | null {
+  if (depth > 5 || value == null) return null
+  if (typeof value === 'string') {
+    const input = value.trim()
+    if ((!input.startsWith('{') && !input.startsWith('[')) || input.length > TEXT_LIMIT) return null
+    try {
+      return structuredHint(JSON.parse(input), depth + 1)
+    } catch {
+      return null
     }
   }
-  return results
-}
-
-export function findLocalConnectorsForMessage(
-  message: string,
-  plugins: InstalledPlugin[]
-): LocalConnectorRequirement[] {
-  const uris = message.match(PLUGIN_URI_PATTERN) ?? []
-  if (uris.length === 0) return []
-
-  const mentioned = new Set<string>()
-  for (const uri of uris) {
-    const parsed = parsePluginUri(uri)
-    if (parsed) mentioned.add(normalized(parsed.pluginName))
-  }
-
-  return listLocalConnectors(plugins, {
-    authPolicies: ['on_install', 'on_use', 'optional'],
-  }).filter(
-    requirement =>
-      mentioned.has(normalized(requirement.pluginKey)) ||
-      mentioned.has(normalized(requirement.displayName)) ||
-      plugins.some(
-        plugin =>
-          plugin === requirement.plugin &&
-          [...mentioned].some(name => pluginMatchesName(plugin, name))
-      )
-  )
-}
-
-export function messageNeedsConnectorPreflight(text: string | null | undefined): boolean {
-  if (!text) return false
-  return text.match(PLUGIN_URI_PATTERN) !== null
-}
-
-/** Plugin names referenced by explicit `plugin://` mentions in composer text. */
-export function listMentionedPluginNames(text: string | null | undefined): string[] {
-  if (!text) return []
-  const names = new Set<string>()
-  for (const uri of text.match(PLUGIN_URI_PATTERN) ?? []) {
-    const parsed = parsePluginUri(uri)
-    if (parsed?.pluginName) names.add(parsed.pluginName)
-  }
-  return Array.from(names)
-}
-
-export function listMentionedPluginReferences(
-  text: string | null | undefined
-): MentionedPluginReference[] {
-  if (!text) return []
-  const seen = new Set<string>()
-  const refs: MentionedPluginReference[] = []
-  for (const uri of text.match(PLUGIN_URI_PATTERN) ?? []) {
-    const parsed = parsePluginUri(uri)
-    if (!parsed?.pluginName || !parsed.marketplaceName) continue
-    const pluginName = parsed.pluginName.trim()
-    const marketplaceName = parsed.marketplaceName.trim()
-    if (!pluginName || !marketplaceName) continue
-    const key = `${pluginName.toLowerCase()}@@${marketplaceName.toLowerCase()}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    refs.push({ pluginName, marketplaceName })
-  }
-  return refs
-}
-
-export function installedPluginMatchesName(plugin: InstalledPlugin, pluginName: string): boolean {
-  return pluginMatchesName(plugin, pluginName)
-}
-
-export function toLocalConnectorAuthTarget(
-  requirement: LocalConnectorRequirement
-): LocalConnectorAuthTarget {
-  return {
-    pluginKey: requirement.pluginKey,
-    connectorSlug: requirement.connectorSlug,
-    localAuth: requirement.localAuth,
-  }
-}
-
-export async function findFirstLocalNeedingLogin(
-  requirements: LocalConnectorRequirement[]
-): Promise<LocalConnectorRequirement | null> {
-  for (const requirement of requirements) {
-    const health = await localConnectorAuthHealth(toLocalConnectorAuthTarget(requirement), {
-      bypassCache: true,
-    })
-    if (health.status === 'ok') continue
-    if (health.status === 'error') {
-      throw new Error(health.hint || 'local_auth_health_failed')
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const hint = structuredHint(entry, depth + 1)
+      if (hint) return hint
     }
-    return requirement
+    return null
+  }
+  if (typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  if ([record.error, record.code].some(code => typeof code === 'string' && authCode.test(code))) {
+    const target =
+      record.authTarget && typeof record.authTarget === 'object'
+        ? (record.authTarget as Record<string, unknown>)
+        : record
+    return resolveTarget(
+      target.pluginKey ?? target.plugin_key,
+      target.connectorSlug ?? target.connector_slug,
+      target.instance
+    )
+  }
+  for (const key of [
+    'error',
+    'data',
+    'result',
+    'cause',
+    'response',
+    'content',
+    'text',
+    'output',
+    'stderr',
+  ]) {
+    const hint = structuredHint(record[key], depth + 1)
+    if (hint) return hint
   }
   return null
 }
 
-function appendBoundedText(parts: string[], value: string, remaining: number): number {
-  if (remaining <= 0 || !value) return remaining
-  const separatorLength = parts.length > 0 ? 1 : 0
-  const available = Math.min(remaining - separatorLength, CONNECTOR_AUTH_FIELD_TEXT_LIMIT)
-  if (available <= 0) return remaining
-  if (value.length <= available) {
-    parts.push(value)
-    return remaining - separatorLength - value.length
-  }
-
-  const headLength = Math.floor(available / 2)
-  const tailLength = available - headLength
-  parts.push(value.slice(0, headLength) + value.slice(-tailLength))
-  return remaining - separatorLength - available
-}
-
-function appendConnectorAuthObjectText(
-  parts: string[],
-  value: unknown,
-  remaining: number,
-  depth = 0
-): number {
-  if (remaining <= 0 || value == null || depth > 3) return remaining
-  if (typeof value === 'string') return appendBoundedText(parts, value, remaining)
-  if (typeof value !== 'object') return remaining
-
-  const record = value as Record<string, unknown>
-  for (const key of CONNECTOR_AUTH_OBJECT_KEYS) {
-    const field = record[key]
-    if (field == null) continue
-    if (typeof field === 'string') {
-      remaining = appendBoundedText(parts, `${key}=${field}`, remaining)
-    } else {
-      remaining = appendConnectorAuthObjectText(parts, field, remaining, depth + 1)
+function textHint(text: string): ConnectorAuthHint | null {
+  if (text.length > TEXT_LIMIT) return null
+  const matches = [...text.matchAll(marker)]
+  if (!matches.length) return null
+  const literals = collectMarkdownLiteralRanges(text)
+  for (const match of matches) {
+    const start = match.index
+    const end = start + match[0].length
+    // Individually backticked protocol atoms are allowed, but code blocks and
+    // inline examples containing a whole record are not.
+    if (literals.some(range => range.start <= start && range.end > end)) continue
+    let cursor = end
+    const fields = new Map<string, string>()
+    while (cursor < text.length) {
+      const next = cursor + (text.slice(cursor).match(/^\s*/)?.[0].length ?? 0)
+      const entry = text.slice(next).match(field)
+      if (!entry) break
+      cursor = next + entry[0].length
+      if (literals.some(range => range.start <= next && range.end > cursor)) break
+      const key = entry[1].toLowerCase()
+      if (fields.has(key)) return null
+      fields.set(key, entry[2])
     }
-    if (remaining <= 0) break
+    const hint = resolveTarget(
+      fields.get('pluginkey'),
+      fields.get('connectorslug'),
+      fields.get('instance')
+    )
+    if (hint) return hint
   }
-  return remaining
-}
-
-export function connectorAuthMessageText(message: WorkbenchMessage): string {
-  const parts: string[] = []
-  let remaining = CONNECTOR_AUTH_TEXT_LIMIT
-  remaining = appendBoundedText(parts, message.error ?? '', remaining)
-
-  for (const block of [...(message.blocks ?? [])].reverse()) {
-    if (remaining <= 0) break
-    if ('content' in block && typeof block.content === 'string') {
-      remaining = appendBoundedText(parts, block.content, remaining)
-    }
-    if ('toolOutput' in block) {
-      remaining = appendConnectorAuthObjectText(parts, block.toolOutput, remaining)
-    }
-  }
-  appendBoundedText(parts, message.content, remaining)
-  return parts.join('\n')
+  return null
 }
 
 export function latestConnectorAuthMessage(
   messages: WorkbenchMessage[]
-): { message: WorkbenchMessage; text: string } | null {
-  const message = messages.findLast(
-    candidate => candidate.role === 'assistant' || candidate.role === 'system'
-  )
-  if (!message) return null
+): { message: WorkbenchMessage; hint: ConnectorAuthHint } | null {
+  const message = messages.at(-1)
+  if (!message || (message.role !== 'assistant' && message.role !== 'system')) return null
 
-  const text = connectorAuthMessageText(message)
-  return messageRequiresConnectorAuth(text) ? { message, text } : null
-}
-
-export function messageRequiresConnectorAuth(text: string | null | undefined): boolean {
-  if (!text) return false
-  if (
-    text.includes('connector_auth_required') ||
-    /"error"\s*:\s*"connector_auth_required"/i.test(text) ||
-    /need_login/i.test(text)
-  ) {
-    return true
+  const error = message.error
+  let hint = error ? (structuredHint(error) ?? textHint(error)) : null
+  for (const block of [...(message.blocks ?? [])].reverse()) {
+    if (hint) break
+    if ('toolOutput' in block) hint = structuredHint(block.toolOutput)
+    if (!hint && block.type === 'text')
+      hint = structuredHint(block.content) ?? textHint(block.content)
   }
-  // Agents often paraphrase the machine error; match host-resume phrasing.
-  return /尚未登录|需要重新登录|会话已过期|登录会话已失效|重新认证|身份认证|主机连接器|二维码(?:登录|卡片)|扫码登录|\b\w[\w.-]*\s+Connector\b/i.test(
-    text
-  )
-}
-
-export function extractConnectorAuthPluginKey(text: string | null | undefined): string | null {
-  if (!text) return null
-  const match =
-    text.match(/"plugin(?:Key|_key)"\s*:\s*"([^"]+)"/i) ||
-    text.match(/pluginKey[`*_]*\s*[=:]\s*[`*_]*([a-z0-9._-]+)/i)
-  return match?.[1] ?? null
-}
-
-export function extractConnectorAuthConnectorSlug(text: string | null | undefined): string | null {
-  if (!text) return null
-  const match =
-    text.match(/"connector(?:Slug|_slug)"\s*:\s*"([^"]+)"/i) ||
-    text.match(/connectorSlug[`*_]*\s*[=:]\s*[`*_]*([a-z0-9._-]+)/i)
-  if (match?.[1]) return match[1]
-  const prose = text.match(/\b([a-z][a-z0-9._-]*)\s+Connector\b/i)
-  return prose?.[1] ?? null
-}
-
-/**
- * Build a minimal auth target from assistant/tool text.
- * Prefer structured `pluginKey` / `connectorSlug` fields. When only a connector
- * slug is present, use it as a last-resort pluginKey so the executor can resolve
- * localAuth from the installed plugin manifest. Prefer matching installed
- * plugins via `filterLocalRequirements` before relying on this hint.
- */
-export function resolveLocalConnectorAuthHint(
-  text: string | null | undefined
-): { pluginKey: string; connectorSlug: string; displayName: string } | null {
-  if (!text || !messageRequiresConnectorAuth(text)) return null
-  const pluginKey = extractConnectorAuthPluginKey(text)
-  const connectorSlug = extractConnectorAuthConnectorSlug(text)
-  if (pluginKey && connectorSlug) {
-    return { pluginKey, connectorSlug, displayName: pluginKey }
-  }
-  if (!pluginKey && connectorSlug) {
-    return { pluginKey: connectorSlug, connectorSlug, displayName: connectorSlug }
-  }
-  return null
-}
-
-/**
- * `plugin/installed` summaries omit connector localAuth. Enrich from plugin/read
- * so mid-task QR resume can resolve health/start/poll commands.
- *
- * Callers on the send path must pass `shouldEnrich` so only mentioned plugins are
- * detailed — never fan out `plugin/read` (or worse, `plugin/list`) across the
- * whole install set before a conversation can open.
- */
-export async function enrichInstalledPluginsForLocalAuth(
-  plugins: InstalledPlugin[],
-  readDetail: (plugin: InstalledPlugin) => Promise<InstalledPlugin>,
-  options?: { shouldEnrich?: (plugin: InstalledPlugin) => boolean }
-): Promise<InstalledPlugin[]> {
-  const shouldEnrich = options?.shouldEnrich
-  return Promise.all(
-    plugins.map(async plugin => {
-      if (shouldEnrich && !shouldEnrich(plugin)) return plugin
-      // The installed manifest owns connector identity. A cached localAuth stub
-      // may belong to the release that was replaced during an upgrade.
-      return readDetail(plugin)
-    })
-  )
-}
-
-export function filterLocalRequirements(
-  plugins: InstalledPlugin[],
-  options?: {
-    pluginKey?: string | null
-    connectorSlug?: string | null
-  }
-): LocalConnectorRequirement[] {
-  const pluginKey = options?.pluginKey?.trim()
-  const connectorSlug = options?.connectorSlug?.trim()
-  // Resume/auth cards must target an explicit plugin or connector. Never return
-  // every local connector — that incorrectly surfaces unrelated QR flows
-  // (e.g. Wegent) during GitHub cloud-connector failures.
-  if (!pluginKey && !connectorSlug) return []
-
-  let requirements = pluginKey
-    ? listLocalConnectors(plugins).filter(
-        item =>
-          item.pluginKey.toLowerCase() === pluginKey.toLowerCase() ||
-          item.displayName.toLowerCase() === pluginKey.toLowerCase()
-      )
-    : listLocalConnectors(plugins, { authPolicies: ['on_install', 'on_use'] })
-  if (connectorSlug) {
-    const matched = requirements.filter(
-      item => item.connectorSlug.toLowerCase() === connectorSlug.toLowerCase()
-    )
-    if (matched.length > 0) requirements = matched
-    else if (!pluginKey) requirements = []
-  }
-  return requirements
+  hint ??= structuredHint(message.content) ?? textHint(message.content)
+  return hint ? { message, hint } : null
 }

@@ -33,7 +33,7 @@ from app.models.user import User
 from app.schemas.base_role import BaseRole, has_permission
 from app.schemas.delivery import LoopItemCreate, LoopItemUpdate
 from app.schemas.project_chat import LoopItemApproval, LoopItemAssign
-from app.services.cloud_project_visibility import explicit_project_member_ids
+from app.services.cloud_project_visibility import project_participant_ids
 from app.services.cloud_projects.access import (
     CloudProjectAccess,
     IssueAction,
@@ -42,6 +42,7 @@ from app.services.cloud_projects.access import (
     require_issue_action,
 )
 from app.services.delivery.storage import delivery_storage
+from app.services.issue_badges import issue_badges
 from app.services.loop_item_executions.service import (
     execution_ai_state,
     execution_display_state,
@@ -51,8 +52,15 @@ from app.services.loop_items.access import default_issue_security, is_related_it
 from app.services.loop_items.assignment_notification import (
     notify_project_task_assignee,
 )
+from app.services.loop_items.change_requests import persist_external_badge_source
+from app.services.loop_items.task_bindings import (
+    owned_binding_cancellation_targets,
+    uncovered_binding_cancellation_targets,
+)
 from app.services.notification_copy import NotificationTarget
+from app.services.notification_target import board_status_label
 from app.services.project_automation_domain import runnable_wegent_team
+from app.services.runtime_cancellation import emit_runtime_cancellations
 
 logger = logging.getLogger(__name__)
 
@@ -129,10 +137,13 @@ class ExternalLoopItemProvider:
                 access,
                 user_id,
                 include_description=False,
+                include_badges=False,
             )
             for issue in issues
         ]
-        return [response for response in responses if response["can_view_detail"]]
+        return self._attach_badges(
+            db, [response for response in responses if response["can_view_detail"]]
+        )
 
     def list_page(
         self,
@@ -204,11 +215,14 @@ class ExternalLoopItemProvider:
                 access,
                 user_id,
                 include_description=False,
+                include_badges=False,
             )
             for issue in matched
         ]
         return (
-            [response for response in responses if response["can_view_detail"]],
+            self._attach_badges(
+                db, [response for response in responses if response["can_view_detail"]]
+            ),
             next_cursor,
         )
 
@@ -229,13 +243,27 @@ class ExternalLoopItemProvider:
         )
 
     def get(self, db: Session, item_id: str, user_id: int) -> dict[str, object]:
+        _, _, response = self._visible_issue(db, item_id, user_id)
+        return response
+
+    def get_notification_target(
+        self, db: Session, item_id: str, user_id: int
+    ) -> NotificationTarget:
+        """Build a target from provider data only after recipient authorization."""
+
+        project, issue, _ = self._visible_issue(db, item_id, user_id)
+        return self._notification_target(project, issue, item_id)
+
+    def _visible_issue(
+        self, db: Session, item_id: str, user_id: int
+    ) -> tuple[CloudProject, dict[str, Any], dict[str, object]]:
         project, number = self._resolve_project(db, item_id)
         access = require_cloud_project_role(db, project.id, user_id, BaseRole.Viewer)
         issue = self._get_issue(project, number)
         response = self._response(db, project, issue, access, user_id)
         if not response["can_view_detail"]:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
-        return response
+        return project, issue, response
 
     def get_many(
         self,
@@ -311,6 +339,29 @@ class ExternalLoopItemProvider:
         )
         self._invalidate_issue_page_cache(project.id)
         item_id = f"{project.project_key}-{self._number(issue)}"
+        persist_external_badge_source(
+            db,
+            project_id=str(project.id),
+            item_id=item_id,
+            source="issue",
+            content=f"{values.title}\n{values.description}",
+        )
+        from app.services.wework_notifications import notify_issue_participation
+
+        target = self._notification_target(project, issue, item_id)
+        notify_issue_participation(
+            db, user_id=user_id, actor_user_id=user_id, target=target, created=True
+        )
+        assignee = self._assignee_from_labels(labels)
+        if (
+            values.notify_assignee
+            and assignee
+            and assignee["type"] == "user"
+            and assignee["id"] != str(user_id)
+        ):
+            notify_issue_participation(
+                db, user_id=int(assignee["id"]), actor_user_id=user_id, target=target
+            )
         if values.assignee_agent_id:
             agent = db.get(ProjectChatAgent, values.assignee_agent_id)
             if agent is None:  # Already validated while building the label.
@@ -323,6 +374,7 @@ class ExternalLoopItemProvider:
                 assignee_id=agent.id,
                 assignee_name=agent.title or agent.name,
                 user_id=user_id,
+                automation_context=automation_context,
             )
             self._create_execution_for_agent(
                 db,
@@ -334,9 +386,10 @@ class ExternalLoopItemProvider:
                 automation_context=automation_context,
                 instruction=instruction,
             )
-            db.commit()
         elif values.assignee_team_id:
-            team = runnable_wegent_team(db, user_id, values.assignee_team_id)
+            team = runnable_wegent_team(
+                db, user_id, values.assignee_team_id, project_id=project.id
+            )
             self._ensure_index_row(
                 db,
                 item_id=item_id,
@@ -345,6 +398,7 @@ class ExternalLoopItemProvider:
                 assignee_id=str(team.id),
                 assignee_name=team.name,
                 user_id=user_id,
+                automation_context=automation_context,
             )
             loop_item_execution_service.create_for_team_assignment(
                 db,
@@ -354,9 +408,8 @@ class ExternalLoopItemProvider:
                 assigner_user_id=user_id,
                 priority=values.priority,
             )
-            db.commit()
         elif values.assignee_group_id:
-            from app.services.workspaces import workspace_service
+            from app.services.workspaces.service import workspace_service
 
             group = next(
                 entry
@@ -373,6 +426,7 @@ class ExternalLoopItemProvider:
                 assignee_id=str(group["id"]),
                 assignee_name=str(group["name"]),
                 user_id=user_id,
+                automation_context=automation_context,
             )
             self._dispatch_collaboration_group(
                 db,
@@ -382,7 +436,7 @@ class ExternalLoopItemProvider:
                 group=group,
                 user_id=user_id,
             )
-            db.commit()
+        db.commit()
         return self._response(db, project, issue, access, user_id)
 
     def attach_gitlab_upload(
@@ -688,6 +742,11 @@ class ExternalLoopItemProvider:
     ) -> dict[str, object]:
         project, number = self._resolve_project(db, item_id)
         access = require_cloud_project_role(db, project.id, user_id, BaseRole.Viewer)
+        if values.position is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Manual ordering is not supported by this Issue provider",
+            )
         schedule_fields = {"start_at", "due_at"} & values.model_fields_set
         if any(getattr(values, field) is not None for field in schedule_fields):
             raise HTTPException(
@@ -708,6 +767,10 @@ class ExternalLoopItemProvider:
                 action=action,
                 issue_creator_user_id=self._creator_id(self._labels(current)),
                 user_id=user_id,
+            )
+        if "archived" in values.model_fields_set:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "Use project archive actions"
             )
         payload: dict[str, object] = {}
         dumped = values.model_dump(exclude_unset=True)
@@ -773,6 +836,15 @@ class ExternalLoopItemProvider:
         if "status" in dumped:
             payload["state"] = self._open_state(project)
         issue = current if not payload else self._update_issue(project, number, payload)
+        if "title" in dumped or "description" in dumped:
+            persist_external_badge_source(
+                db,
+                project_id=str(project.id),
+                item_id=item_id,
+                source="issue",
+                content=f"{issue.get('title') or ''}\n{issue.get(self._body_key(project)) or ''}",
+            )
+            db.commit()
         if payload:
             self._invalidate_issue_page_cache(project.id)
         if (
@@ -802,7 +874,7 @@ class ExternalLoopItemProvider:
         return self._response(db, project, issue, access, user_id)
 
     def archive(self, db: Session, item_id: str, user_id: int) -> None:
-        """Archive a completed external issue subtree by closing it upstream."""
+        """Archive an editable external issue subtree by closing it upstream."""
 
         project, _ = self._resolve_project(db, item_id)
         access = require_cloud_project_role(db, project.id, user_id, BaseRole.Viewer)
@@ -815,22 +887,31 @@ class ExternalLoopItemProvider:
         target = responses.get(item_id)
         if target is None or not target[1]["can_edit"]:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
-        subtree_ids = self._subtree_ids(responses, item_id)
-        if any(
-            responses[current_id][1]["status"] != "completed"
-            for current_id in subtree_ids
-        ):
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Only completed TODO subtrees can be archived",
-            )
+        subtree_ids = self._editable_subtree_ids(responses, item_id)
+        binding_targets = owned_binding_cancellation_targets(
+            db, project_id=project.id, item_ids=subtree_ids, user_id=user_id
+        )
         closed: list[int] = []
+        cancelled_runs = []
         try:
             for current_id in reversed(subtree_ids):
                 number = self._number(responses[current_id][0])
                 self._update_issue(project, number, {"state": "closed"})
                 closed.append(number)
+            for current_id in subtree_ids:
+                cancelled_runs.extend(
+                    self._cancel_active_executions(
+                        db,
+                        current_id,
+                        note="Issue was archived while the Run was active",
+                    )
+                )
+            binding_targets = uncovered_binding_cancellation_targets(
+                db, targets=binding_targets, executions=cancelled_runs
+            )
+            db.commit()
         except Exception:
+            db.rollback()
             for number in reversed(closed):
                 try:
                     self._update_issue(
@@ -845,6 +926,13 @@ class ExternalLoopItemProvider:
                         number,
                     )
             raise
+        if cancelled_runs:
+            from app.services.loop_item_executions.cancellation import (
+                request_execution_cancellations,
+            )
+
+            request_execution_cancellations(cancelled_runs)
+        emit_runtime_cancellations(binding_targets)
         self._invalidate_issue_page_cache(project.id)
 
     def list_archived(
@@ -856,7 +944,7 @@ class ExternalLoopItemProvider:
         offset: int,
         limit: int,
     ) -> tuple[list[dict[str, object]], str | None]:
-        """List closed completed external Issue roots."""
+        """List readable closed external Issue roots regardless of status."""
 
         access = require_cloud_project_role(db, project_id, user_id, BaseRole.Viewer)
         project = access.project
@@ -870,11 +958,7 @@ class ExternalLoopItemProvider:
             }
             for issue in self._list_issues_state(project, "closed")
         ]
-        visible = [
-            response
-            for response in responses
-            if response["can_view_detail"] and response["status"] == "completed"
-        ]
+        visible = [response for response in responses if response["can_view_detail"]]
         archived_ids = {str(response["id"]) for response in visible}
         roots = [
             response
@@ -915,7 +999,7 @@ class ExternalLoopItemProvider:
                 status.HTTP_409_CONFLICT,
                 "Restore the archived subtree from its root TODO",
             )
-        subtree_ids = self._subtree_ids(responses, item_id)
+        subtree_ids = self._editable_subtree_ids(responses, item_id)
         reopened: list[dict[str, object]] = []
         opened: list[int] = []
         try:
@@ -944,7 +1028,7 @@ class ExternalLoopItemProvider:
         return reopened
 
     @staticmethod
-    def _subtree_ids(
+    def _editable_subtree_ids(
         responses: dict[str, tuple[dict[str, Any], dict[str, object]]],
         root_id: str,
     ) -> list[str]:
@@ -952,6 +1036,8 @@ class ExternalLoopItemProvider:
         pending = [root_id]
         while pending:
             current = pending.pop(0)
+            if not responses[current][1]["can_edit"]:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
             ordered.append(current)
             pending.extend(
                 candidate_id
@@ -983,7 +1069,7 @@ class ExternalLoopItemProvider:
                 )
             return self._assignee_label("agent", agent.id, agent.title or agent.name)
         if values.assignee_group_id:
-            from app.services.workspaces import workspace_service
+            from app.services.workspaces.service import workspace_service
 
             group = next(
                 (
@@ -1002,10 +1088,14 @@ class ExternalLoopItemProvider:
                 )
             return self._assignee_label("group", str(group["id"]), str(group["name"]))
         if values.assignee_team_id:
-            team = runnable_wegent_team(db, user_id, values.assignee_team_id)
+            team = runnable_wegent_team(
+                db, user_id, values.assignee_team_id, project_id=project.id
+            )
             return self._assignee_label("team", str(team.id), team.name)
         if values.assignee_user_id:
-            if values.assignee_user_id not in explicit_project_member_ids(db, project):
+            if values.assignee_user_id not in project_participant_ids(
+                db, project, required_role=BaseRole.Developer
+            ):
                 raise HTTPException(422, "Assignee is not a member of this project")
             target = db.get(User, values.assignee_user_id)
             return self._assignee_label(
@@ -1021,8 +1111,9 @@ class ExternalLoopItemProvider:
         item_id: str,
         *,
         preserve_automation_run_id: str = "",
+        note: str = "Assignee changed before the run finished",
     ) -> list:
-        """Cancel any active runs of one issue (assignee changed/unassigned).
+        """Cancel active runs when an Issue is reassigned or archived.
 
         Returns the runs that were cancelled and already handed to a device so
         callers can ask the executor to stop them after the change commits.
@@ -1037,6 +1128,7 @@ class ExternalLoopItemProvider:
                     {
                         "pending_approval",
                         "queued",
+                        "waiting_runtime",
                         "claimed",
                         "running",
                         "cancel_requested",
@@ -1049,7 +1141,7 @@ class ExternalLoopItemProvider:
             cancelled = loop_item_execution_service.cancel(
                 db,
                 execution_id=execution.id,
-                note="Assignee changed before the run finished",
+                note=note,
                 commit=False,
             )
             if (
@@ -1095,7 +1187,9 @@ class ExternalLoopItemProvider:
                     priority=priority,
                 )
         elif values.assignee_team_id:
-            team = runnable_wegent_team(db, user_id, values.assignee_team_id)
+            team = runnable_wegent_team(
+                db, user_id, values.assignee_team_id, project_id=project.id
+            )
             self._ensure_index_row(
                 db,
                 item_id=item_id,
@@ -1114,7 +1208,7 @@ class ExternalLoopItemProvider:
                 priority=priority,
             )
         elif values.assignee_group_id:
-            from app.services.workspaces import workspace_service
+            from app.services.workspaces.service import workspace_service
 
             group = next(
                 entry
@@ -1260,7 +1354,9 @@ class ExternalLoopItemProvider:
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
                     "User assignee id must be numeric",
                 ) from exc
-            if target_user_id not in explicit_project_member_ids(db, project):
+            if target_user_id not in project_participant_ids(
+                db, project, required_role=BaseRole.Developer
+            ):
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
                     "Assignee is not a member of this project",
@@ -1280,11 +1376,13 @@ class ExternalLoopItemProvider:
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
                     "Team assignee id must be numeric",
                 ) from exc
-            team = runnable_wegent_team(db, user_id, target_team_id)
+            team = runnable_wegent_team(
+                db, user_id, target_team_id, project_id=project.id
+            )
             assignee_label = self._assignee_label("team", str(team.id), team.name)
             assignee_name = team.name
         elif values.assignee_type == "group":
-            from app.services.workspaces import workspace_service
+            from app.services.workspaces.service import workspace_service
 
             group = next(
                 (
@@ -1309,6 +1407,16 @@ class ExternalLoopItemProvider:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown assignee type"
             )
+        selection_values = (
+            values.runner_selection.model_dump(exclude_none=True)
+            if values.runner_selection
+            else (automation_context or {}).get("runner_selection")
+        )
+        # An automation stores its model selection; a request body carries a
+        # new selection, which still has to come from the visible catalog.
+        allow_hidden_models = values.runner_selection is None and bool(
+            (automation_context or {}).get("runner_selection")
+        )
         if agent is not None:
             from app.services.project_chat.service import compiled_bot_config
             from app.services.runner_routing import resolve_routing
@@ -1318,15 +1426,13 @@ class ExternalLoopItemProvider:
                 resolve_routing(
                     db,
                     config=config,
+                    agent_id=agent.id,
                     project_id=str(project.id),
                     issue_id=item_id,
                     user_id=user_id,
-                    selection=(
-                        values.runner_selection.model_dump(exclude_none=True)
-                        if values.runner_selection
-                        else (automation_context or {}).get("runner_selection")
-                    ),
+                    selection=selection_values,
                     automatic=bool((automation_context or {}).get("run_id")),
+                    allow_hidden_models=allow_hidden_models,
                 )
         if group is not None:
             from app.services.runner_routing import resolve_group_routing
@@ -1337,12 +1443,9 @@ class ExternalLoopItemProvider:
                 project_id=str(project.id),
                 issue_id=item_id,
                 user_id=user_id,
-                selection=(
-                    values.runner_selection.model_dump(exclude_none=True)
-                    if values.runner_selection
-                    else (automation_context or {}).get("runner_selection")
-                ),
+                selection=selection_values,
                 automatic=bool((automation_context or {}).get("run_id")),
+                allow_hidden_models=allow_hidden_models,
             )
         # Preserve the creator label: provider label writes replace the whole
         # set, and a dropped creator would lose access to their own Issue.
@@ -1383,6 +1486,7 @@ class ExternalLoopItemProvider:
             ),
             assignee_name=assignee_name,
             user_id=user_id,
+            automation_context=automation_context,
         )
         if group is not None:
             self._dispatch_collaboration_group(
@@ -1418,6 +1522,7 @@ class ExternalLoopItemProvider:
             workflow_step=values.workflow_step,
             notify=values.notify_assignee,
             trigger=values.trigger,
+            automation_context=automation_context,
         )
         if agent is not None and assignment_created:
             self._create_execution_for_agent(
@@ -1480,6 +1585,7 @@ class ExternalLoopItemProvider:
                     str(issue.get(self._body_key(project)) or "").strip()
                     or str(issue.get("title") or item_id)
                 ),
+                notification_target=self._notification_target(project, issue, item_id),
             )
         db.commit()
         return self._response(db, project, issue, access, user_id)
@@ -1494,6 +1600,7 @@ class ExternalLoopItemProvider:
         assignee_id: str,
         assignee_name: str | None,
         user_id: int,
+        automation_context: dict[str, Any] | None = None,
     ) -> LoopItem:
         """Create or refresh the local index row of an assigned external task.
 
@@ -1521,8 +1628,13 @@ class ExternalLoopItemProvider:
             row.assignee_team_id = None
             # Production MySQL stores unset user assignees as 0, not NULL.
             row.assignee_user_id = 0
-            loop_item_service._write_assignment_change(
-                metadata, user_id, "agent", assignee_id, assignee_name
+            loop_item_service.record_assignment_change(
+                metadata,
+                user_id,
+                "agent",
+                assignee_id,
+                assignee_name,
+                automation_context=automation_context,
             )
         elif assignee_type == "team":
             metadata.pop("collaboration_group", None)
@@ -1530,8 +1642,13 @@ class ExternalLoopItemProvider:
             row.assignee_user_id = 0
             row.assignee_agent_id = ""
             row.assignee_team_id = int(assignee_id)
-            loop_item_service._write_assignment_change(
-                metadata, user_id, "team", assignee_id, assignee_name
+            loop_item_service.record_assignment_change(
+                metadata,
+                user_id,
+                "team",
+                assignee_id,
+                assignee_name,
+                automation_context=automation_context,
             )
         elif assignee_type == "group":
             previous_group = metadata.get("collaboration_group")
@@ -1549,8 +1666,13 @@ class ExternalLoopItemProvider:
                 "id": assignee_id,
                 "name": assignee_name or "",
             }
-            loop_item_service._write_assignment_change(
-                metadata, user_id, "group", assignee_id, assignee_name
+            loop_item_service.record_assignment_change(
+                metadata,
+                user_id,
+                "group",
+                assignee_id,
+                assignee_name,
+                automation_context=automation_context,
             )
         else:
             metadata.pop("collaboration_group", None)
@@ -1558,10 +1680,16 @@ class ExternalLoopItemProvider:
             row.assignee_user_id = int(assignee_id) if assignee_id else 0
             row.assignee_agent_id = ""
             row.assignee_team_id = None
-            loop_item_service._write_assignment_change(
-                metadata, user_id, "user", assignee_id or None, assignee_name
+            loop_item_service.record_assignment_change(
+                metadata,
+                user_id,
+                "user",
+                assignee_id or None,
+                assignee_name,
+                automation_context=automation_context,
             )
         row.metadata_json = metadata
+        db.flush()
         return row
 
     def _dispatch_collaboration_group(
@@ -1776,7 +1904,22 @@ class ExternalLoopItemProvider:
             issue_creator_user_id=self._creator_id(self._labels(issue)),
             user_id=user_id,
         )
-        return self._create_comment(project, number, body)
+        comment = self._create_comment(project, number, body)
+        row = persist_external_badge_source(
+            db,
+            project_id=str(project.id),
+            item_id=item_id,
+            source=f"provider-comment:{comment['id']}",
+            content=body,
+        )
+        db.commit()
+        if row is not None:
+            from app.services.loop_item_events import publish_loop_item_changed
+
+            publish_loop_item_changed(
+                db, item=row, reason="badges", actor_user_id=user_id
+            )
+        return comment
 
     def list_comments(
         self, db: Session, item_id: str, user_id: int
@@ -1797,6 +1940,7 @@ class ExternalLoopItemProvider:
         user_id: int,
         *,
         include_description: bool = True,
+        include_badges: bool = True,
     ) -> dict[str, object]:
         """Provider view merged with the active Wegent-side execution run."""
 
@@ -1808,7 +1952,30 @@ class ExternalLoopItemProvider:
             user_id,
             include_description=include_description,
         )
-        return self._with_execution_state(db, values, user_id)
+        response = self._with_execution_state(db, values, user_id)
+        return self._attach_badges(db, [response])[0] if include_badges else response
+
+    @staticmethod
+    def _attach_badges(
+        db: Session, responses: list[dict[str, object]]
+    ) -> list[dict[str, object]]:
+        ids = [str(value["id"]) for value in responses if value.get("can_view_detail")]
+        metadata = (
+            dict(
+                db.query(LoopItem.id, LoopItem.metadata_json)
+                .filter(LoopItem.id.in_(ids))
+                .all()
+            )
+            if ids
+            else {}
+        )
+        for value in responses:
+            value["badges"] = (
+                issue_badges(metadata.get(str(value["id"])))
+                if value.get("can_view_detail")
+                else []
+            )
+        return responses
 
     @staticmethod
     def _derived_version(updated_at: str) -> int:
@@ -1900,7 +2067,7 @@ class ExternalLoopItemProvider:
                     assignee_team_name = team.name if team is not None else None
             elif assignee["type"] == "group":
                 assignee_group_id = assignee["id"]
-                from app.services.workspaces import workspace_service
+                from app.services.workspaces.service import workspace_service
 
                 group = next(
                     (
@@ -2641,15 +2808,16 @@ class ExternalLoopItemProvider:
 
         labels = ExternalLoopItemProvider._labels(issue)
         priority = ExternalLoopItemProvider._priority(labels)
+        item_status = ExternalLoopItemProvider._status(
+            labels, str(issue.get("state") or "")
+        )
         return NotificationTarget(
             project_id=str(project.id),
             project_name=project.name or "",
             item_id=item_id,
             item_key=item_id,
             item_title=str(issue.get("title") or item_id),
-            item_status=ExternalLoopItemProvider._status(
-                labels, str(issue.get("state") or "")
-            ),
+            item_status=board_status_label(project, item_status),
             item_priority=None if priority == "none" else priority,
         )
 

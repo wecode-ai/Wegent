@@ -16,6 +16,26 @@ export const CODEX_IMPLEMENT_PLAN_RESPONSE_LABEL = '是的，执行此计划'
 export const ASYNC_REQUEST_USER_INPUT_DELIVERY = 'async'
 const IMPLEMENT_PLAN_TEXT_MARKERS = ['实施此计划', '执行此计划']
 
+/** Presentation metadata shared by native approvals and notification summaries. */
+export function requestUserInputApprovalDescription(payload: RequestUserInputPayload) {
+  const kind = payload.approvalKind ?? payload.approval_kind ?? 'command'
+  const detail =
+    kind === 'command'
+      ? payload.command
+      : kind === 'file_change'
+        ? (payload.grantRoot ?? payload.grant_root ?? payload.reason)
+        : (payload.reason ?? payload.cwd)
+  return {
+    key:
+      kind === 'file_change'
+        ? 'request_user_input.approval_file_change'
+        : kind === 'permissions'
+          ? 'request_user_input.approval_permissions'
+          : 'request_user_input.approval_command',
+    detail,
+  }
+}
+
 export function hasImplementationPlanText(text: string | null | undefined): boolean {
   const normalizedText = text?.trim()
   return Boolean(
@@ -30,28 +50,32 @@ export type RequestUserInputBlock = ToolBlock & {
 export function requestUserInputPayloadKey(
   payload: RequestUserInputPayload | null | undefined
 ): string | null {
-  const requestId = payload?.requestId ?? payload?.request_id
-  if (requestId !== undefined && requestId !== null && String(requestId).trim()) {
-    return `request:${String(requestId)}`
-  }
-
-  const itemId = payload?.itemId ?? payload?.item_id
-  if (itemId !== undefined && itemId !== null && String(itemId).trim()) {
-    return `item:${String(itemId)}`
-  }
-
-  return null
+  return requestUserInputIdentityKey(payload)
 }
 
 export function requestUserInputResponseKey(response: RequestUserInputResponse): string | null {
-  const requestId = response.requestId ?? response.request_id
+  return requestUserInputIdentityKey(response)
+}
+
+function requestUserInputIdentityKey(
+  identity:
+    | Pick<
+        RequestUserInputResponse,
+        'requestId' | 'request_id' | 'itemId' | 'item_id' | 'interactionScope'
+      >
+    | null
+    | undefined
+): string | null {
+  const scope = identity?.interactionScope?.trim()
+  const scopedKey = (key: string) => (scope ? `interaction:${JSON.stringify([scope, key])}` : key)
+  const requestId = identity?.requestId ?? identity?.request_id
   if (requestId !== undefined && requestId !== null && String(requestId).trim()) {
-    return `request:${String(requestId)}`
+    return scopedKey(`request:${String(requestId)}`)
   }
 
-  const itemId = response.itemId ?? response.item_id
+  const itemId = identity?.itemId ?? identity?.item_id
   if (itemId !== undefined && itemId !== null && String(itemId).trim()) {
-    return `item:${String(itemId)}`
+    return scopedKey(`item:${String(itemId)}`)
   }
 
   return null
@@ -63,6 +87,10 @@ export function requestUserInputResponseText(response: RequestUserInputResponse)
     .map(answer => answer.trim())
     .filter(Boolean)
   return answers.length > 0 ? answers.join('\n') : '继续'
+}
+
+export function requestUserInputResponseAttachments(response: RequestUserInputResponse) {
+  return Object.values(response.answers).flatMap(answer => answer.attachments ?? [])
 }
 
 export function isImplementationPlanRequestUserInput(
@@ -116,12 +144,38 @@ export function isAsyncRequestUserInputPayload(
 export function resolveAsyncRequestUserInputAnswers<TAttachment, TFileChanges>(
   messages: WorkbenchMessage<TAttachment, TFileChanges>[]
 ): WorkbenchMessage<TAttachment, TFileChanges>[] {
+  if (!messages.some(hasAsyncRequestUserInput)) return messages
+  const rowsByReply = resolveAsyncRequestUserInputReplies(messages)
   const replyByIndex = asyncReplyByMessageIndex(messages)
+  const offsetByReply = new Map<string, number>()
   let changed = false
   const resolved = messages.map((message, index) => {
     const reply = replyByIndex[index]
     if (!reply) return message
-    const blocks = message.blocks?.map(block => resolveAsyncBlock(block, reply))
+    const rows = rowsByReply.get(reply.id)
+    const blocks = message.blocks?.map(block => {
+      if (
+        block.type !== 'tool' ||
+        !isRequestUserInputPayload(block.renderPayload) ||
+        !isAsyncRequestUserInputPayload(block.renderPayload) ||
+        hasRequestUserInputResponse(block.renderPayload)
+      ) {
+        return block
+      }
+      if (
+        !asyncReplyCanAnswerTurn(reply, {
+          ...asyncQuestionTurn(message),
+          createdAtMs: block.createdAt,
+        })
+      )
+        return block
+      if (!rows) return resolveAsyncBlock<TFileChanges>(block, [])
+      const offset = offsetByReply.get(reply.id) ?? 0
+      const count = block.renderPayload.questions?.length ?? 0
+      if (rows.length < offset + count) return block
+      offsetByReply.set(reply.id, offset + count)
+      return resolveAsyncBlock<TFileChanges>(block, rows.slice(offset, offset + count))
+    })
     if (!blocks || blocks.every((block, blockIndex) => block === message.blocks![blockIndex])) {
       return message
     }
@@ -129,6 +183,18 @@ export function resolveAsyncRequestUserInputAnswers<TAttachment, TFileChanges>(
     return { ...message, blocks }
   })
   return changed ? resolved : messages
+}
+
+function hasAsyncRequestUserInput<TAttachment, TFileChanges>(
+  message: WorkbenchMessage<TAttachment, TFileChanges>
+): boolean {
+  return Boolean(
+    message.blocks?.some(block => {
+      if (block.type !== 'tool') return false
+      const payload = block.renderPayload
+      return isRequestUserInputPayload(payload) && isAsyncRequestUserInputPayload(payload)
+    })
+  )
 }
 
 export interface AsyncRequestUserInputReply {
@@ -151,30 +217,55 @@ export function resolveAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
   messages: WorkbenchMessage<TAttachment, TFileChanges>[]
 ): Map<string, AsyncRequestUserInputReply[]> {
   const replies = new Map<string, AsyncRequestUserInputReply[]>()
-  messages.forEach((message, index) => {
-    const questions = asyncQuestionPrompts(message)
-    if (questions.length === 0) return
-    const reply = messages.slice(index + 1).find(isUserReply)
-    if (!reply) return
-    const rows = pairQuestionsWithReply(questions, reply.content)
-    if (rows.length > 0) replies.set(reply.id, rows)
-  })
+  let questions: PendingAsyncQuestion[] = []
+  for (const message of messages) {
+    if (isDeliveredRequestUserInputReply(message)) {
+      const eligible = questions.filter(question =>
+        asyncReplyCanAnswerTurn(message, {
+          clientUserMessageId: question.clientUserMessageId,
+          createdAtMs: question.createdAtMs,
+          turnId: question.turnId,
+        })
+      )
+      if (eligible.length > 0) {
+        const rows = pairQuestionsWithReply(
+          eligible.map(question => question.prompt),
+          message.content
+        )
+        if (rows.length > 0) replies.set(message.id, rows)
+        questions = questions.filter(question => !eligible.includes(question))
+      }
+    } else {
+      questions.push(...asyncQuestionPrompts(message))
+    }
+  }
   return replies
+}
+
+interface PendingAsyncQuestion {
+  prompt: string
+  turnId: string | null
+  clientUserMessageId: string | null
+  createdAtMs: number | null
 }
 
 function asyncQuestionPrompts<TAttachment, TFileChanges>(
   message: WorkbenchMessage<TAttachment, TFileChanges>
-): string[] {
+): PendingAsyncQuestion[] {
+  const { clientUserMessageId, turnId } = asyncQuestionTurn(message)
   return (message.blocks ?? []).flatMap(block => {
     if (block.type !== 'tool') return []
     const payload = block.renderPayload
     if (!isRequestUserInputPayload(payload) || !isAsyncRequestUserInputPayload(payload)) {
       return []
     }
-    return (payload.questions ?? []).map(
-      (question, index) =>
-        question.question?.trim() || question.id?.trim() || `question_${index + 1}`
-    )
+    return (payload.questions ?? []).map((question, index) => ({
+      prompt:
+        question.question?.trim() || question.id?.trim() || `question_${index + 1}`,
+      turnId,
+      clientUserMessageId,
+      createdAtMs: Number.isFinite(block.createdAt) ? block.createdAt : null,
+    }))
   })
 }
 
@@ -183,10 +274,7 @@ function asyncQuestionPrompts<TAttachment, TFileChanges>(
  * lines as questions maps line to question. A single question answers with its
  * whole reply; anything else is left unattributed.
  */
-function pairQuestionsWithReply(
-  questions: string[],
-  reply: string
-): AsyncRequestUserInputReply[] {
+function pairQuestionsWithReply(questions: string[], reply: string): AsyncRequestUserInputReply[] {
   if (questions.length === 1) {
     const answer = reply.trim()
     return answer ? [{ question: questions[0], answer }] : []
@@ -196,12 +284,15 @@ function pairQuestionsWithReply(
     .map(line => line.trim())
     .filter(Boolean)
   if (lines.length !== questions.length) return []
-  return questions.map((question, index) => ({ question, answer: lines[index] }))
+  return questions.map((question, index) => ({
+    question,
+    answer: lines[index],
+  }))
 }
 
 function resolveAsyncBlock<TFileChanges>(
   block: WorkbenchProcessingBlock<TFileChanges>,
-  reply: string
+  rows: AsyncRequestUserInputReply[]
 ): WorkbenchProcessingBlock<TFileChanges> {
   if (block.type !== 'tool') return block
   const payload = block.renderPayload
@@ -214,38 +305,79 @@ function resolveAsyncBlock<TFileChanges>(
     status: 'done',
     renderPayload: {
       ...payload,
-      response: asyncRequestUserInputResponse(payload, reply),
+      response: asyncRequestUserInputResponse(payload, rows),
     },
   }
 }
 
-function asyncReplyByMessageIndex(messages: WorkbenchMessage[]): (string | null)[] {
-  const replies: (string | null)[] = new Array(messages.length).fill(null)
-  let reply: string | null = null
+function asyncReplyByMessageIndex<TAttachment, TFileChanges>(
+  messages: WorkbenchMessage<TAttachment, TFileChanges>[]
+): (WorkbenchMessage<TAttachment, TFileChanges> | null)[] {
+  const replies: (WorkbenchMessage<TAttachment, TFileChanges> | null)[] = new Array(
+    messages.length
+  ).fill(null)
+  let reply: WorkbenchMessage<TAttachment, TFileChanges> | null = null
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    replies[index] = reply
-    if (isUserReply(messages[index])) reply = messages[index].content
+    replies[index] = reply && asyncReplyCanAnswerTurn(reply, asyncQuestionTurn(messages[index]))
+      ? reply
+      : null
+    if (isDeliveredRequestUserInputReply(messages[index])) reply = messages[index]
   }
   return replies
 }
 
+type AsyncReplyMessage = Pick<WorkbenchMessage, 'createdAt' | 'id' | 'turnId'> & {
+  runtimeClientUserMessageId?: string | null
+  runtimeGuidance?: boolean | null
+}
+
+interface AsyncQuestionTurn {
+  clientUserMessageId: string | null
+  createdAtMs: number | null
+  turnId: string | null
+}
+
+function asyncQuestionTurn<TAttachment, TFileChanges>(
+  message: WorkbenchMessage<TAttachment, TFileChanges>
+): AsyncQuestionTurn {
+  return {
+    clientUserMessageId:
+      (message as WorkbenchMessage & { runtimeClientUserMessageId?: string | null })
+        .runtimeClientUserMessageId?.trim() || null,
+    createdAtMs: null,
+    turnId: message.turnId?.trim() || null,
+  }
+}
+
+/** A turn prompt introduces its questions; only later turns or guidance can answer them. */
+function asyncReplyCanAnswerTurn(reply: AsyncReplyMessage, question: AsyncQuestionTurn): boolean {
+  if (question.clientUserMessageId && reply.id === question.clientUserMessageId) return false
+  const replyTime = Date.parse(reply.createdAt)
+  if (Number.isFinite(replyTime) && question.createdAtMs != null && replyTime < question.createdAtMs)
+    return false
+  const replyTurnId = reply.turnId
+  if (!question.turnId || !replyTurnId || question.turnId !== replyTurnId) return true
+  return reply.runtimeGuidance === true
+}
+
 /** The user message that answers a preceding question, whenever the composer sent it. */
-function isUserReply(message: WorkbenchMessage): boolean {
-  return message.role === 'user' && Boolean(message.content.trim())
+export function isDeliveredRequestUserInputReply(message: WorkbenchMessage): boolean {
+  return message.role === 'user' && message.status === 'done' && Boolean(message.content.trim())
 }
 
 /** A single free-form reply answers every question the async card asked. */
 function asyncRequestUserInputResponse(
   payload: RequestUserInputPayload,
-  reply: string
+  rows: AsyncRequestUserInputReply[]
 ): RequestUserInputResponse {
   return {
     requestId: payload.requestId ?? payload.request_id,
     itemId: payload.itemId ?? payload.item_id,
+    interactionScope: payload.interactionScope,
     answers: Object.fromEntries(
       (payload.questions ?? []).map((question, index) => [
         question.id?.trim() || `question_${index + 1}`,
-        { answers: [reply] },
+        { answers: rows[index] ? [rows[index].answer] : [] },
       ])
     ),
   }
@@ -274,13 +406,24 @@ export function isPendingRequestUserInputBlock(
 ): block is RequestUserInputBlock {
   if (!isRequestUserInputBlock(block)) return false
   if (block.status === 'error') return false
-  if (hasRequestUserInputResponse(block.renderPayload)) return false
+  if (isSettledRequestUserInputBlock(block)) return false
   return !isHiddenRequestUserInputBlock(block, hiddenRequestUserInputIds)
 }
 
 export function isAnsweredRequestUserInputBlock(block: ProcessingBlock): boolean {
   if (!isRequestUserInputBlock(block)) return false
   return hasRequestUserInputResponse(block.renderPayload)
+}
+
+export function isSettledRequestUserInputBlock(block: ProcessingBlock): boolean {
+  if (!isRequestUserInputBlock(block)) return false
+  const status = block.renderPayload.interactionStatus
+  const deadline = block.renderPayload.expiresAtUnixMs
+  return (
+    Boolean(status && status !== 'pending') ||
+    hasRequestUserInputResponse(block.renderPayload) ||
+    (typeof deadline === 'number' && Number.isFinite(deadline) && deadline <= Date.now())
+  )
 }
 
 export function isHiddenRequestUserInputBlock(
@@ -345,8 +488,15 @@ function isMatchingRequestUserInputBlock(
   block: ProcessingBlock,
   responseKey: string | null
 ): block is RequestUserInputBlock {
-  if (!isPendingRequestUserInputBlock(block)) return false
-  if (!responseKey) return true
+  if (!isRequestUserInputBlock(block) || block.status === 'error') return false
+  if (hasRequestUserInputResponse(block.renderPayload)) return false
+  if (
+    block.renderPayload.interactionStatus === 'cancelled' ||
+    block.renderPayload.interactionStatus === 'expired'
+  ) {
+    return false
+  }
+  if (!responseKey) return false
   const payloadKey = requestUserInputPayloadKey(block.renderPayload)
   return payloadKey === responseKey
 }

@@ -1,9 +1,20 @@
+import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { verifyExecutionEnvironmentConflict } from '../modules/execution-environment-conflict.mjs'
 import assert from 'node:assert/strict'
+import { createDispatchIssueBoundaryRegression } from '../modules/dispatch-issue-boundary.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyExecutionActivityOrder } from '../modules/issue-execution-activity-order.mjs'
 import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
-import { selectCloudAgentModel } from '../modules/workspace-flows.mjs'
+import { verifyUnconfiguredAssignment } from '../modules/unconfigured-issue-archive.mjs'
+import {
+  createSharedWorkspaceAgent,
+  assertCreatedWorkspaceIssueAgent,
+  createAndAssignCloudIssue,
+  createWorkspaceAndProject,
+  verifyRevokedWorkspaceIssueAgent,
+  waitForValue,
+} from '../modules/workspace-agent-setup.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -17,6 +28,7 @@ import {
   responseCompleted,
   responseCreated,
   selectProgrammaticExec,
+  toolOutputText,
 } from '../modules/response-protocol.mjs'
 import {
   REMOTE_DOCKER_DEVICE_ID,
@@ -28,7 +40,9 @@ import {
 import {
   configureFirstProjectExecutionEnvironment,
   selectCollaborationDomain,
+  waitForControlValue,
 } from '../modules/workspace-flows.mjs'
+import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const MODEL = 'desktop-e2e-cloud-responses'
@@ -37,6 +51,7 @@ const WORKSPACE = `远程单智能体空间-${process.pid}`
 const PROJECT = `远程单智能体项目-${process.pid}`
 const AGENT = `远程执行智能体-${process.pid}`
 const ISSUE = `远程执行闭环-${process.pid}`
+const UNCONFIGURED_ISSUE = `等待执行配置-${process.pid}`
 const MARKER = `REMOTE_AGENT_DISPATCH_${process.pid}`
 const COMPLETION = `${MARKER}_COMPLETED_BY_REMOTE_EXECUTOR`
 const CONTINUATION = `${MARKER}_CONTINUE_MANUAL_SESSION`
@@ -77,7 +92,7 @@ function advertisedToolNames(body) {
   })
 }
 
-async function requestJson(baseUrl, token, pathname, options = {}) {
+export async function requestJson(baseUrl, token, pathname, options = {}) {
   const response = await fetch(`${baseUrl}${pathname}`, {
     ...options,
     headers: {
@@ -87,25 +102,12 @@ async function requestJson(baseUrl, token, pathname, options = {}) {
     },
   })
   const text = await response.text()
-  const body = text ? JSON.parse(text) : null
   assert.equal(
     response.ok,
     true,
     `${options.method ?? 'GET'} ${pathname} failed with HTTP ${response.status}: ${text}`
   )
-  return body
-}
-
-async function waitForValue(load, predicate, message, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let latest = null
-  while (Date.now() < deadline) {
-    latest = await load()
-    const result = predicate(latest)
-    if (result) return result === true ? latest : result
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`${message}: ${JSON.stringify(latest)}`)
+  return text ? JSON.parse(text) : null
 }
 
 async function waitForPromise(promise, message, timeoutMs) {
@@ -122,101 +124,14 @@ async function waitForPromise(promise, message, timeoutMs) {
   }
 }
 
-async function createWorkspaceAndProject(control, request, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-workspace-create"]'))
-  await control.command('fill', scoped('[data-testid="collaboration-workspace-name-input"]'), {
-    value: WORKSPACE,
-  })
-  await control.command(
-    'clickWhenEnabled',
-    scoped('[data-testid="collaboration-workspace-create-confirm"]'),
-    { timeoutMs }
-  )
-  const workspace = await waitForValue(
-    async () => (await request('/api/v1/workspaces')).items,
-    items => items?.find(item => item.name === WORKSPACE),
-    'Wework UI did not persist the workspace',
-    timeoutMs
-  )
-
-  await control.command(
-    'waitFor',
-    scoped('[data-testid="collaboration-workspace-project-create"]'),
-    {
-      visible: true,
-      timeoutMs,
-    }
-  )
-  await control.command('click', scoped('[data-testid="collaboration-workspace-project-create"]'))
-  await control.command('click', '[data-testid="collaboration-workspace-project-create-blank"]')
-  await control.command('fill', scoped('[data-testid="collaboration-project-name-input"]'), {
-    value: PROJECT,
-  })
-  await control.command('click', scoped('[data-testid="collaboration-project-create-advanced"]'))
-  await control.command('click', scoped('[data-testid="cloud-project-task-provider-local"]'))
-  await control.command(
-    'clickWhenEnabled',
-    scoped('[data-testid="collaboration-project-create-confirm"]'),
-    { timeoutMs }
-  )
-  return waitForValue(
-    async () => (await request(`/api/v1/workspaces/${workspace.id}/projects`)).items,
-    items => items?.find(item => item.name === PROJECT),
-    'Wework UI did not persist the project',
-    timeoutMs
-  )
-}
-
-async function createAgent(control, request, projectId, timeoutMs, environmentId) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
-  await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'), {
-    timeoutMs,
-  })
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', { timeoutMs })
-  await control.command('fill', '[data-testid="wework-agent-display-name"]', { value: AGENT })
-  await selectCloudAgentModel(control, request, MODEL, timeoutMs, environmentId)
-  await control.command('fill', '[data-testid="wework-agent-system-prompt"]', {
-    value: `${MARKER}。直接执行当前 Issue，不创建工作流、不调用负责人或协作小组。`,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
-    timeoutMs,
-  })
-  return waitForValue(
-    () => request(`/api/v1/cloud-projects/${projectId}/chat-agents`),
-    agents => agents.find(agent => agent.name === AGENT),
-    'Wework UI did not persist the agent',
-    timeoutMs
-  )
-}
-
-async function createAndAssignIssue(control, request, projectId, agent, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-tab-board"]'))
-  await control.command('click', scoped('[data-testid="collaboration-issue-create"]'))
-  await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), { value: ISSUE })
-  await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
-    value: `${MARKER}。由单个智能体在远程 Executor 上完成并提交待确认。`,
-  })
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-confirm"]'), {
-    timeoutMs,
-  })
-  const issue = await waitForValue(
-    async () => (await request(`/api/v1/cloud-projects/${projectId}/loop-items`)).items,
-    items => items.find(item => item.title === ISSUE),
-    'Wework UI did not persist the Issue',
-    timeoutMs
-  )
-  await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
-  await control.command(
-    'click',
-    `[data-testid="cloud-todo-detail-assignee-option-agent:${agent.id}"]`
-  )
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-save"]'), {
-    timeoutMs,
-  })
-  return issue
-}
-
-async function createAutoTaggedIssue(control, request, projectId, agent, timeoutMs) {
+export async function createAutoTaggedIssue(
+  control,
+  request,
+  projectId,
+  agent,
+  timeoutMs,
+  onCreated
+) {
   const rule = await request(`/api/v1/cloud-projects/${projectId}/automations`, {
     method: 'POST',
     body: JSON.stringify({
@@ -245,15 +160,25 @@ async function createAutoTaggedIssue(control, request, projectId, agent, timeout
     'The auto-tagged Issue was not persisted',
     timeoutMs
   )
-  await control.command('click', scoped('[data-testid="cloud-todo-more-properties"]'))
+  // The tag can dispatch the model before the remaining UI commands finish.
+  onCreated(issue)
+  // Persistence can be visible before the create dialog becomes the saved Issue.
+  await waitForControlValue(
+    control,
+    scoped('[data-testid="cloud-todo-detail-title"]'),
+    title,
+    'The newly created Issue detail was not opened',
+    timeoutMs
+  )
+  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"]'), {
+    visible: true,
+    timeoutMs,
+  })
   await control.command('fill', '[data-testid="cloud-todo-detail-tag-input"]', { value: 'auto' })
   await control.command('press', '[data-testid="cloud-todo-detail-tag-input"]', { key: 'Enter' })
   await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
-  await control.command('waitFor', '[data-testid="cloud-todo-more-properties-popover"]', {
-    visible: false,
-    timeoutMs,
-  })
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-save"]'), {
+  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"]'), {
+    visible: true,
     timeoutMs,
   })
   return { issue, rule }
@@ -355,13 +280,18 @@ async function verifyManualSessionReply(
     timeoutMs
   )
   const content = scoped(`[data-testid="task-activity-content-${replyId}"]`)
-  await control.command('waitFor', content, { text: CONTINUATION_RESULT, timeoutMs })
-  assert.equal((await control.command('getText', content)).trim(), CONTINUATION_RESULT)
   await control.command(
     'waitFor',
     scoped(`[data-testid="cloud-task-activity-execution-badge-${replyId}"]`),
     { text: '已完成', timeoutMs }
   )
+  // Read the settled reply in the same command that observes its final text.
+  const replyText = await control.command('waitFor', content, {
+    text: CONTINUATION_RESULT,
+    stableMs: 300,
+    timeoutMs,
+  })
+  assert.equal(replyText.trim(), CONTINUATION_RESULT)
   const replyMessages = await readProjectChatMessages(cloud, issueId, timeoutMs)
   const continuedResponse = replyMessages.find(message => message.messageId === replyId)
   assert.equal(continuedResponse?.rootMessageId, userRoot.messageId)
@@ -371,6 +301,43 @@ async function verifyManualSessionReply(
     afterReply.map(binding => [binding.device_id, binding.task_id]).sort(),
     bindings.map(binding => [binding.device_id, binding.task_id]).sort(),
     'The reply created a new task instead of continuing the bound session'
+  )
+  await waitForValue(
+    () => readProjectChatMessages(cloud, issueId, timeoutMs),
+    messages =>
+      messages.some(
+        message =>
+          message.messageId === replyId &&
+          message.status === 'completed' &&
+          message.content.trim() === CONTINUATION_RESULT
+      ),
+    'The completed reply was not persisted before refreshing its Issue',
+    timeoutMs
+  )
+  const completedIssue = await request(`/api/v1/loop-items/${issueId}`)
+  const refreshedTitle = `${completedIssue.title} · refreshed`
+  const refreshedIssue = await request(`/api/v1/loop-items/${issueId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ version: completedIssue.version, title: refreshedTitle }),
+  })
+  assert.ok(refreshedIssue.version > completedIssue.version)
+  assert.equal(refreshedIssue.status, completedIssue.status)
+  await waitForValue(
+    () => control.command('getValue', scoped('[data-testid="cloud-todo-detail-title"]')),
+    value => value === refreshedTitle,
+    'The Issue update did not refresh the open activity view',
+    timeoutMs
+  )
+  await control.command('waitFor', content, {
+    text: CONTINUATION_RESULT,
+    stableMs: 500,
+    timeoutMs,
+  })
+  assert.equal((await control.command('getText', content)).trim(), CONTINUATION_RESULT)
+  await control.command(
+    'waitFor',
+    scoped(`[data-testid="cloud-task-activity-execution-badge-${replyId}"]`),
+    { text: '已完成', stableMs: 500, timeoutMs }
   )
   await control.command('scrollIntoView', content)
   await captureScreenshot(control, 'remote-agent-dispatch-04-manual-reply-completed.png', CONTENT)
@@ -384,20 +351,21 @@ async function verifyConfiguredExecutionEnvironment(
   timeoutMs,
   captureScreenshot
 ) {
-  await control.command('click', scoped('[data-testid="collaboration-tab-manage"]'))
+  await selectCollaborationProjectView(control, CONTENT, 'manage')
   await control.command(
     'click',
     scoped('[data-testid="collaboration-project-settings-environments"]')
   )
   const repositoryUrl = pathToFileURL(join(resultDir, 'workspace')).href
+  await verifyExecutionEnvironmentConflict(control, request, projectId, CONTENT)
   await control.command(
     'waitFor',
-    scoped(`[data-testid="${ENVIRONMENT_PREFIX}-preparation"]:not([open])`)
+    scoped(`[data-testid="${ENVIRONMENT_PREFIX}-preparation-toggle"][aria-expanded="false"]`)
   )
   await control.command('click', scoped(`[data-testid="${ENVIRONMENT_PREFIX}-preparation-toggle"]`))
   await control.command(
     'waitFor',
-    scoped(`[data-testid="${ENVIRONMENT_PREFIX}-preparation"][open]`)
+    scoped(`[data-testid="${ENVIRONMENT_PREFIX}-preparation-toggle"][aria-expanded="true"]`)
   )
   await control.command('click', scoped(`[data-testid="${ENVIRONMENT_PREFIX}-add-repository"]`))
   await control.command('fill', scoped(`[data-testid="${ENVIRONMENT_PREFIX}-repository-url-0"]`), {
@@ -419,12 +387,15 @@ async function verifyConfiguredExecutionEnvironment(
       timeoutMs,
     }
   )
-  const initialize = scoped(`[data-testid="${ENVIRONMENT_PREFIX}-initialize-${remoteDeviceId}"]`)
-  await control.command(
-    'click',
-    scoped(`[data-testid="${ENVIRONMENT_PREFIX}-actions-toggle-${remoteDeviceId}"]`)
-  )
-  await control.command('clickWhenEnabled', initialize, { timeoutMs })
+  const actions = scoped(`[data-testid="${ENVIRONMENT_PREFIX}-actions-toggle-${remoteDeviceId}"]`)
+  const menu = `[data-testid="${ENVIRONMENT_PREFIX}-actions-toggle-${remoteDeviceId}-menu"]`
+  const initialize = `${menu} [role="menuitem"][data-testid="${ENVIRONMENT_PREFIX}-initialize-${remoteDeviceId}"]`
+  const initializeEnvironment = async () => {
+    await control.command('scrollIntoView', actions)
+    await control.command('setExpanded', actions, { value: 'true', visible: true, timeoutMs })
+    await control.command('clickWhenEnabled', initialize, { visible: true, timeoutMs })
+  }
+  await initializeEnvironment()
   await waitForValue(
     () => request(`/api/v1/cloud-projects/${projectId}`),
     value =>
@@ -439,6 +410,7 @@ async function verifyConfiguredExecutionEnvironment(
   assert.equal(failedProject.execution_environment.repositories[0].url, repositoryUrl)
   const environmentError = scoped(`[data-testid="${ENVIRONMENT_PREFIX}-environment-error"]`)
   await control.command('waitFor', environmentError, { timeoutMs })
+  await control.command('waitFor', environmentError, { text: '第 1 个初始化步骤失败' })
   await control.command('scrollIntoView', environmentError)
   await control.command('waitFor', environmentError, { visible: true, timeoutMs })
   await captureScreenshot(control, 'remote-environment-01-setup-failed.png', CONTENT)
@@ -459,7 +431,7 @@ async function verifyConfiguredExecutionEnvironment(
       timeoutMs,
     }
   )
-  await control.command('clickWhenEnabled', initialize, { timeoutMs })
+  await initializeEnvironment()
   const readyDevice = await waitForValue(
     () => request(`/api/v1/cloud-projects/${projectId}`),
     value =>
@@ -499,16 +471,17 @@ async function verifyAutomaticProcessingControls(
     scoped('[data-testid="collaboration-project-automatic-processing-page"]'),
     { timeoutMs }
   )
-  await control.command('click', scoped('[data-testid="automatic-processing-create"]'))
+  await control.command('clickWhenEnabled', scoped('[data-testid="automatic-processing-create"]'))
   const form = scoped('[data-testid="automatic-processing-form"]')
   await control.command('waitFor', form, { visible: true, timeoutMs })
   assert.equal(
     await control.command(
       'getAttribute',
-      scoped('[data-testid="automatic-processing-trigger-created"]'),
-      { value: 'checked' }
+      scoped('[data-testid="automatic-processing-trigger-created"][role="radio"]'),
+      { value: 'aria-checked' }
     ),
-    ''
+    'true',
+    'The Issue creation trigger must be selected by default'
   )
   await control.command('click', scoped('[data-testid="automatic-processing-target-kind-human"]'))
   assert.equal(
@@ -535,35 +508,48 @@ async function verifyAutomaticProcessingControls(
   await control.command('waitFor', ruleSelector, { visible: true, timeoutMs })
   await captureScreenshot(control, 'remote-automatic-processing-01-created.png', CONTENT)
   const enabledSelector = scoped(`[data-testid="automatic-processing-enabled-${rule.id}"]`)
-  await control.command('click', enabledSelector)
+  await control.command('clickWhenEnabled', enabledSelector, { timeoutMs })
   await waitForValue(
     () => request(`/api/v1/cloud-projects/${projectId}/automations`),
     rules => rules.find(candidate => candidate.id === rule.id && candidate.enabled === false),
     'The automatic processing rule did not pause',
     timeoutMs
   )
-  await control.command('waitFor', enabledSelector, {
-    attribute: 'aria-checked',
-    value: 'false',
+  await control.command('waitFor', `${enabledSelector}[aria-checked="false"]`, {
+    enabled: true,
     timeoutMs,
   })
-  await control.command('click', enabledSelector)
+  await control.command('clickWhenEnabled', enabledSelector, { timeoutMs })
   await waitForValue(
     () => request(`/api/v1/cloud-projects/${projectId}/automations`),
     rules => rules.find(candidate => candidate.id === rule.id && candidate.enabled === true),
     'The automatic processing rule did not resume',
     timeoutMs
   )
-  await control.command('waitFor', enabledSelector, {
-    attribute: 'aria-checked',
-    value: 'true',
+  await control.command('waitFor', `${enabledSelector}[aria-checked="true"]`, {
+    enabled: true,
     timeoutMs,
   })
   await control.command('click', scoped(`[data-testid="automatic-processing-edit-${rule.id}"]`))
   await control.command('waitFor', form, { visible: true, timeoutMs })
-  await control.command('click', scoped('[data-testid="automatic-processing-cancel"]'))
+  await control.command('clickWhenEnabled', scoped('[data-testid="automatic-processing-cancel"]'), {
+    timeoutMs,
+  })
   await control.command('waitFor', form, { visible: false, timeoutMs })
-  await control.command('click', scoped(`[data-testid="automatic-processing-delete-${rule.id}"]`))
+  await control.command(
+    'clickWhenEnabled',
+    scoped(`[data-testid="automatic-processing-delete-${rule.id}"]`),
+    { timeoutMs }
+  )
+  await control.command('waitFor', scoped('[data-testid="automatic-processing-delete-dialog"]'), {
+    visible: true,
+    timeoutMs,
+  })
+  await control.command(
+    'clickWhenEnabled',
+    scoped('[data-testid="automatic-processing-delete-confirm"]'),
+    { timeoutMs }
+  )
   await waitForValue(
     () => request(`/api/v1/cloud-projects/${projectId}/automations`),
     rules => !rules.some(candidate => candidate.id === rule.id),
@@ -598,7 +584,15 @@ export function createDesktopScenario({
   const modelStarted = new Promise(resolve => {
     resolveModelStarted = resolve
   })
+  const completeModelTurn = async (response, responseId, serialized) => {
+    resolveModelStarted()
+    await modelRelease
+    writeEvents(response, responseId, [
+      assistantMessage(serialized.includes(CONTINUATION) ? CONTINUATION_RESULT : COMPLETION),
+    ])
+  }
   const request = (pathname, options) => requestJson(backendUrl, authToken, pathname, options)
+  const dispatchBoundary = createDispatchIssueBoundaryRegression(request)
 
   return {
     requiresCloudEnvironment: true,
@@ -625,6 +619,11 @@ export function createDesktopScenario({
         return true
       }
       const serialized = JSON.stringify(body)
+      assert.equal(
+        serialized.includes(UNCONFIGURED_ISSUE),
+        false,
+        'A robot blocked on missing configuration invoked the model'
+      )
       if (!serialized.includes(MARKER)) {
         writeEvents(response, responseId, [])
         return true
@@ -637,7 +636,7 @@ export function createDesktopScenario({
         'Direct agent dispatch incorrectly entered the collaboration manager path'
       )
       const toolNames = advertisedToolNames(body)
-      if (requestAdvertisesProgrammaticExec(body)) {
+      if (requestAdvertisesProgrammaticExec(body) && modelRequests >= 3) {
         if (!requestContainsToolOutput(body, MANUAL_READ_CALL)) {
           const selection = selectProgrammaticExec(
             body,
@@ -650,24 +649,24 @@ export function createDesktopScenario({
               `if (!read) throw new Error('Executor cannot read its bound Issue')`,
               `const result = await tools[read.name](${JSON.stringify({ space_id: project.id, item_id: issue.id })})`,
               `if (result.isError || !JSON.stringify(result).includes(${JSON.stringify(issue.id)})) throw new Error('Bound Issue read failed')`,
+              dispatchBoundary.script(),
               `text(${JSON.stringify(MANUAL_READ_OK)})`,
             ].join('\n')
           )
-          const event = customToolCall(MANUAL_READ_CALL, selection.name, selection.input)
-          event.item.namespace = 'functions'
-          writeEvents(response, responseId, [event])
+          writeEvents(
+            response,
+            responseId,
+            selectedToolCall(MANUAL_READ_CALL, { codeMode: selection })
+          )
           return true
         }
-        const output = body.input.find(
-          item => item.type === 'custom_tool_call_output' && item.call_id === MANUAL_READ_CALL
-        )?.output
+        const output = toolOutputText(body, MANUAL_READ_CALL)
         assert.ok(
           JSON.stringify(output)?.includes(MANUAL_READ_OK),
-          `The real bound Issue read did not succeed: ${JSON.stringify(output)}`
+          `The real bound Issue read did not succeed: ${JSON.stringify(output)}; input identities: ${JSON.stringify(body.input.map(item => ({ type: item.type, callId: item.call_id })))}`
         )
-        writeEvents(response, responseId, [
-          assistantMessage(serialized.includes(CONTINUATION) ? CONTINUATION_RESULT : COMPLETION),
-        ])
+        await dispatchBoundary.verify()
+        await completeModelTurn(response, responseId, serialized)
         return true
       }
       for (const toolName of MANAGEMENT_TOOLS) {
@@ -682,6 +681,13 @@ export function createDesktopScenario({
         'Direct execution did not receive the bound Issue reference'
       )
       if (modelRequests >= 3) {
+        if (!dispatchBoundary.verified) {
+          const events = await dispatchBoundary.events(body)
+          if (events) {
+            writeEvents(response, responseId, events)
+            return true
+          }
+        }
         if (!requestContainsToolOutput(body, MANUAL_READ_CALL)) {
           const selection = mcpToolRequestEvents(body, {
             toolName: 'get_board_item',
@@ -709,11 +715,7 @@ export function createDesktopScenario({
           'The real MCP read did not return the bound Issue'
         )
       }
-      resolveModelStarted()
-      await modelRelease
-      writeEvents(response, responseId, [
-        assistantMessage(serialized.includes(CONTINUATION) ? CONTINUATION_RESULT : COMPLETION),
-      ])
+      await completeModelTurn(response, responseId, serialized)
       return true
     },
 
@@ -740,7 +742,22 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await selectCollaborationDomain(control, CONTENT, 'cloud')
-      project = await createWorkspaceAndProject(control, request, uiTimeoutMs)
+      project = await createWorkspaceAndProject(control, request, {
+        contentSelector: CONTENT,
+        workspaceName: WORKSPACE,
+        projectName: PROJECT,
+        timeoutMs: uiTimeoutMs,
+      })
+      await verifyUnconfiguredAssignment(control, request, {
+        projectId: project.id,
+        contentSelector: CONTENT,
+        title: UNCONFIGURED_ISSUE,
+        description: `${MARKER}。由单个智能体在远程 Executor 上完成并提交待确认。`,
+        cloud: { backendUrl, authToken },
+        modelRequests: () => modelRequests,
+        timeoutMs: modelResponseTimeoutMs,
+        captureScreenshot,
+      })
       await configureFirstProjectExecutionEnvironment(
         control,
         CONTENT,
@@ -748,13 +765,47 @@ export function createDesktopScenario({
         remoteDevice.id
       )
       const authorizedProject = await request(`/api/v1/cloud-projects/${project.id}`)
+      await dispatchBoundary.prepare(authorizedProject)
       assert.equal(
         authorizedProject.execution_environment?.repositories?.length ?? 0,
         0,
         'Direct assignment must work with an authorized runner and no code repository'
       )
-      const agent = await createAgent(control, request, project.id, uiTimeoutMs, remoteDevice.id)
-      issue = await createAndAssignIssue(control, request, project.id, agent, uiTimeoutMs)
+      const source = await createSharedWorkspaceAgent(control, request, {
+        contentSelector: CONTENT,
+        project,
+        name: AGENT,
+        model: MODEL,
+        environmentId: remoteDevice.id,
+        systemPrompt: `${MARKER}。直接执行当前 Issue，不创建工作流、不调用负责人或协作小组。`,
+        timeoutMs: uiTimeoutMs,
+      })
+      issue = await createAndAssignCloudIssue(control, request, {
+        contentSelector: CONTENT,
+        projectId: project.id,
+        title: ISSUE,
+        description: `${MARKER}。由单个智能体在远程 Executor 上完成并提交待确认。`,
+        assigneeTarget: `resource:${source.id}`,
+        assignDuringCreate: true,
+        beforeSave: () =>
+          verifyRevokedWorkspaceIssueAgent(control, request, {
+            contentSelector: CONTENT,
+            project,
+            source,
+            title: ISSUE,
+            timeoutMs: uiTimeoutMs,
+          }),
+        timeoutMs: uiTimeoutMs,
+      })
+      const agent = await waitForValue(
+        () => request(`/api/v1/cloud-projects/${project.id}/chat-agents`),
+        agents =>
+          agents.find(
+            candidate => candidate.wegentTeamId === source.team_id && candidate.name === AGENT
+          ),
+        'Selecting the workspace Agent as Issue assignee did not persist a project binding',
+        uiTimeoutMs
+      )
 
       try {
         await waitForPromise(
@@ -824,6 +875,12 @@ export function createDesktopScenario({
         modelResponseTimeoutMs
       )
       assert.equal(String(persistedIssue.id), String(issue.id))
+      assert.equal(String(persistedIssue.assignee_agent_id), String(agent.id))
+      await assertCreatedWorkspaceIssueAgent(request, {
+        projectId: project.id,
+        source,
+        issue: persistedIssue,
+      })
       await control.command('waitFor', scoped('[data-testid="cloud-todo-detail-status"]'), {
         value: 'in_review',
         timeoutMs: uiTimeoutMs,
@@ -851,8 +908,16 @@ export function createDesktopScenario({
         'Direct assignment entered a manager/group execution path'
       )
       assert.equal(modelRequests, 1, 'Direct agent assignment invoked the model more than once')
-      const tagged = await createAutoTaggedIssue(control, request, project.id, agent, uiTimeoutMs)
-      issue = tagged.issue
+      const tagged = await createAutoTaggedIssue(
+        control,
+        request,
+        project.id,
+        agent,
+        uiTimeoutMs,
+        createdIssue => {
+          issue = createdIssue
+        }
+      )
       const autoExecution = await waitForValue(
         async () => {
           const result = await request(
@@ -878,6 +943,17 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       assert.equal(modelRequests, 2, 'The auto tag did not invoke the agent model exactly once')
+      const autoMessages = await readProjectChatMessages(
+        { backendUrl, authToken, projectId: project.id },
+        issue.id,
+        uiTimeoutMs
+      )
+      const autoResponse = autoMessages.find(message => message.content === COMPLETION)
+      assert.match(
+        autoResponse?.metadata.runtime_event_sequence ?? '',
+        /^[1-9]\d+$/,
+        'The persisted final response must preserve its exact Runtime event sequence'
+      )
       await captureScreenshot(control, 'remote-agent-dispatch-03-auto-tag-in-review.png', CONTENT)
       await request(`/api/v1/cloud-projects/${project.id}/automations/${tagged.rule.id}`, {
         method: 'DELETE',
@@ -891,11 +967,14 @@ export function createDesktopScenario({
         captureScreenshot
       )
       assert.equal(
-        modelRequests - toolSearchRequests,
+        modelRequests - toolSearchRequests - dispatchBoundary.modelRequests,
         5,
         'Manual execution and its reply made unexpected model requests'
       )
       const requestsAfterReply = modelRequests
+      const issueClose = scoped('[data-testid="cloud-todo-detail-close"]')
+      await control.command('clickWhenEnabled', issueClose, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', issueClose, { visible: false, timeoutMs: uiTimeoutMs })
       await verifyConfiguredExecutionEnvironment(
         control,
         request,
@@ -916,6 +995,7 @@ export function createDesktopScenario({
         requestsAfterReply,
         'Managing a default human automation invoked the model'
       )
+      assert.equal(dispatchBoundary.verified, true, 'Dispatch scope tools were not exercised')
     },
 
     diagnostics() {

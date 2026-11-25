@@ -6,18 +6,25 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import event
+from sqlalchemy import event, or_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.user import User
 from app.models.wework_notification import WeworkNotification
+from app.schemas.base_role import BaseRole
 from app.schemas.wework_notification import NotificationCreate
 from app.services.notification_copy import (
     WEB_LINK_LABEL,
     WEWORK_LINK_LABEL,
     NotificationLink,
+    NotificationTarget,
+    PersonalIssueInvitationTarget,
     push_copy,
+)
+from app.services.notification_target import (
+    board_notification_target,
+    board_status_label,
 )
 from app.services.wework_notification_preferences import (
     get_notification_preferences,
@@ -29,11 +36,36 @@ logger = logging.getLogger(__name__)
 _PENDING = "wework_notification_ids"
 
 
+@trace_sync()
+def mark_issue_notifications_read(db: Session, *, item_id: str, user_id: int) -> None:
+    """Consume the reader's Issue notifications in the Issue read transaction."""
+    db.query(WeworkNotification).filter(
+        WeworkNotification.user_id == user_id,
+        WeworkNotification.is_read.is_(False),
+        or_(
+            WeworkNotification.payload["itemId"].as_string() == item_id,
+            WeworkNotification.payload["issueId"].as_string() == item_id,
+        ),
+    ).update(
+        {
+            "is_read": True,
+            "read_status_changed_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        },
+        synchronize_session=False,
+    )
+
+
 def _delivery_channels(db: Session, *, user_id: int, kind: str) -> dict[str, bool]:
     user = db.get(User, user_id)
     preferences = get_notification_preferences(user) if user else None
     category = notification_category(kind)
     channel_preferences = getattr(preferences, category) if preferences else None
+    if kind == "issue_participation":
+        return {
+            "in_app": False,
+            "system": False,
+            "im": bool(channel_preferences.im) if channel_preferences else True,
+        }
     return {
         "in_app": channel_preferences.in_app if channel_preferences else True,
         "system": (
@@ -99,7 +131,18 @@ def _notification_links(notification: dict) -> list[NotificationLink]:
         links.append(NotificationLink(label=WEWORK_LINK_LABEL, url=notification["url"]))
     project_id = payload.get("projectId")
     item_id = payload.get("itemId")
-    if project_id and item_id:
+    personal_issue_id = payload.get("personalIssueId")
+    if personal_issue_id:
+        scope = "assigned" if payload.get("assigned") else "participating"
+        base = settings.FRONTEND_URL.rstrip("/")
+        issue = quote(str(personal_issue_id), safe="")
+        links.append(
+            NotificationLink(
+                label=WEB_LINK_LABEL,
+                url=f"{base}/collaboration/{scope}?personalIssueId={issue}",
+            )
+        )
+    elif project_id and item_id:
         links.append(
             NotificationLink(
                 label=WEB_LINK_LABEL,
@@ -156,6 +199,58 @@ def create_notification(
             }
         )
     return notification
+
+
+def notify_issue_participation(
+    db: Session,
+    *,
+    user_id: int,
+    actor_user_id: int,
+    target: NotificationTarget | PersonalIssueInvitationTarget,
+    created: bool = False,
+) -> None:
+    project = target if isinstance(target, NotificationTarget) else None
+    create_notification(
+        db,
+        user_id=user_id,
+        actor_user_id=actor_user_id,
+        kind="issue_participation",
+        title="事项已创建" if created else "你已加入事项",
+        body="打开 Wework 查看事项。",
+        project_id=project.project_id if project else None,
+        item_id=target.item_id,
+        url=(
+            f"wework://personal-issues/{quote(target.item_id, safe='')}"
+            if isinstance(target, PersonalIssueInvitationTarget)
+            else None
+        ),
+        payload=target.payload(),
+    )
+
+
+async def emit_issue_assignments_changed(user_id: int) -> None:
+    """Refresh the recipient's assignment count after an Issue write commits."""
+    from app.api.ws.wework_runtime_namespace import (
+        WEWORK_RUNTIME_EVENT,
+        WEWORK_RUNTIME_NAMESPACE,
+        wework_runtime_user_room,
+    )
+    from app.core.socketio import get_sio
+
+    try:
+        await get_sio().emit(
+            WEWORK_RUNTIME_EVENT,
+            {
+                "event": "wework.issue.assignments.changed",
+                "payload": {"userId": user_id},
+            },
+            room=wework_runtime_user_room(user_id),
+            namespace=WEWORK_RUNTIME_NAMESPACE,
+        )
+    except Exception:
+        logger.exception(
+            "Issue assignment count invalidation failed for user %s", user_id
+        )
 
 
 @event.listens_for(Session, "after_rollback")
@@ -269,7 +364,26 @@ async def _deliver_notification_payload(
     if not channels["im"]:
         return
     try:
-        sessions = await im_session_service.list_user_sessions(db, user_id=user_id)
+        sessions = [
+            session
+            for session in await im_session_service.list_user_sessions(
+                db, user_id=user_id
+            )
+            if session.user_id == user_id
+        ]
+        eligible_sessions = im_notification_dispatcher.notification_sessions(
+            db, sessions
+        )
+        if not eligible_sessions:
+            if sessions:
+                logger.info(
+                    "Wework IM delivery skipped: connected channels lack a "
+                    "notification card: id=%s user_id=%s",
+                    notification_id,
+                    user_id,
+                )
+            return
+        sessions = eligible_sessions
         payload = (
             notification["payload"]
             if isinstance(notification.get("payload"), dict)
@@ -282,8 +396,6 @@ async def _deliver_notification_payload(
             payload=payload,
         )
         for session in sessions:
-            if session.user_id != user_id:
-                continue
             result = await im_notification_dispatcher.send_notification(
                 db,
                 session,
@@ -305,8 +417,9 @@ def send_wework_notification(
     db: Session, *, user_id: int, values: NotificationCreate
 ) -> WeworkNotification:
     recipient_id = values.recipient_user_id or user_id
+    target: NotificationTarget | None = None
     if values.project_id is not None:
-        _validate_project_source(db, user_id, recipient_id, values)
+        target = _validate_project_source(db, user_id, recipient_id, values)
     elif recipient_id != user_id:
         raise HTTPException(403, "Notifying another user requires a shared project")
     row = create_notification(
@@ -318,6 +431,7 @@ def send_wework_notification(
         project_id=str(values.project_id) if values.project_id is not None else None,
         item_id=values.item_id,
         url=values.url,
+        payload=target.payload() if target is not None else None,
     )
     db.commit()
     if row in db:
@@ -327,25 +441,44 @@ def send_wework_notification(
 
 def _validate_project_source(
     db: Session, user_id: int, recipient_id: int, values: NotificationCreate
-) -> None:
-    from app.services.cloud_project_visibility import explicit_project_member_ids
-    from app.services.cloud_projects import cloud_project_service
+) -> NotificationTarget:
+    from app.services.cloud_project_visibility import project_participant_ids
+    from app.services.cloud_projects.service import cloud_project_service
     from app.services.loop_items.external_provider import external_loop_item_provider
     from app.services.loop_items.service import loop_item_service
 
     access = cloud_project_service.access(db, values.project_id, user_id)
-    member_ids = explicit_project_member_ids(db, access.project)
+    member_ids = project_participant_ids(
+        db, access.project, required_role=BaseRole.Developer
+    )
     if access.is_viewer or user_id not in member_ids:
         raise HTTPException(403, "Project membership required")
     recipient = cloud_project_service.access(db, values.project_id, recipient_id)
     if recipient.is_viewer or recipient_id not in member_ids:
         raise HTTPException(403, "Recipient must be a project member")
+    target = NotificationTarget(
+        project_id=str(access.project.id),
+        project_name=access.project.name,
+    )
     if values.item_id:
         if access.project.task_provider in {"github", "gitlab"}:
             item = external_loop_item_provider.get(db, values.item_id, user_id)
             item_project_id = item["cloud_project_id"]
+            target = NotificationTarget(
+                project_id=str(access.project.id),
+                project_name=access.project.name,
+                item_id=values.item_id,
+                item_key=values.item_id,
+                item_title=str(item.get("title") or values.item_id),
+                item_status=board_status_label(
+                    access.project, str(item.get("status") or "")
+                ),
+                assignee_name=str(item.get("assignee_name") or "") or None,
+            )
         else:
             item = loop_item_service.get(db, values.item_id, user_id)
             item_project_id = item.cloud_project_id
+            target = board_notification_target(db, access.project, item)
         if str(item_project_id) != str(values.project_id):
             raise HTTPException(404, "Issue not found in project")
+    return target

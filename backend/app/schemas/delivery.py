@@ -16,16 +16,19 @@ from pydantic import (
     model_validator,
 )
 
-from app.schemas.cloud_project import CloudProjectResponse, SnowflakeId
+from app.schemas.cloud_project import SnowflakeId
 from app.schemas.issue_workflow import IssueWorkflowInstance, WorkflowExecutionConfig
+from app.schemas.loop_item_position import LoopItemPosition
 from app.schemas.runner_routing import RunnerSelection
 from app.schemas.runtime_work import RuntimeModelSelection
-from app.schemas.tagging import MAX_TAGS_PER_ITEM
+from app.schemas.tagging import MAX_TAGS_PER_ITEM, TagName
 from app.schemas.tagging import normalize_tags as _normalize_tags
 from app.utils.schedule_time import normalize_schedule_datetime
 
 
 class LoopItemCreate(BaseModel):
+    request_id: str | None = Field(default=None, min_length=1, max_length=64)
+    personal_task: bool = False
     runner_selection: RunnerSelection | None = None
     notify_assignee: bool = True
     title: str = Field(min_length=1, max_length=255)
@@ -38,8 +41,9 @@ class LoopItemCreate(BaseModel):
     priority: Literal["none", "low", "medium", "high", "urgent"] = "none"
     start_at: datetime | None = None
     due_at: datetime | None = None
+    milestone_id: str | None = Field(default=None, max_length=64)
     parent_id: str | None = Field(default=None, max_length=64)
-    tags: list[str] = Field(default_factory=list, max_length=MAX_TAGS_PER_ITEM)
+    tags: list[TagName] = Field(default_factory=list, max_length=MAX_TAGS_PER_ITEM)
     workflow: IssueWorkflowInstance | None = None
     execution_config: WorkflowExecutionConfig | None = None
     automation_rule_id: str | None = Field(default=None, max_length=64)
@@ -70,9 +74,11 @@ class LoopItemCreate(BaseModel):
 
 
 class LoopItemUpdate(BaseModel):
+    position: LoopItemPosition | None = None
     runner_selection: RunnerSelection | None = None
     notify_assignee: bool = True
     version: int = Field(ge=1)
+    archived: bool | None = None
     security_level: Literal["open", "related"] | None = None
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
@@ -84,8 +90,9 @@ class LoopItemUpdate(BaseModel):
     priority: Literal["none", "low", "medium", "high", "urgent"] | None = None
     start_at: datetime | None = None
     due_at: datetime | None = None
+    milestone_id: str | None = Field(default=None, max_length=64)
     parent_id: str | None = Field(default=None, max_length=64)
-    tags: list[str] | None = Field(default=None, max_length=MAX_TAGS_PER_ITEM)
+    tags: list[TagName] | None = Field(default=None, max_length=MAX_TAGS_PER_ITEM)
     workflow: IssueWorkflowInstance | None = None
     execution_config: WorkflowExecutionConfig | None = None
     automation_rule_id: str | None = Field(default=None, max_length=64)
@@ -96,6 +103,8 @@ class LoopItemUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_assignee(self) -> "LoopItemUpdate":
+        if "archived" in self.model_fields_set and self.archived is None:
+            raise ValueError("archived cannot be null")
         if "security_level" in self.model_fields_set and self.security_level is None:
             raise ValueError("security_level cannot be null")
         values = [
@@ -113,11 +122,15 @@ class LoopItemUpdate(BaseModel):
         return self
 
 
+class LoopItemDelete(BaseModel):
+    version: int = Field(ge=1)
+
+
 class LoopItemReorder(BaseModel):
-    """Manual order of the TODOs inside one board lane (parent + status)."""
+    """Manual sibling order, optionally restricted to a status lane."""
 
     parent_id: str | None = Field(default=None, max_length=64)
-    status: str = Field(max_length=32)
+    status: str | None = Field(default=None, max_length=32)
     item_ids: list[str] = Field(min_length=1, max_length=1000)
 
 
@@ -130,6 +143,22 @@ class LoopItemPermissions(BaseModel):
 
 class LoopItemRead(BaseModel):
     activity_sequence: int | None = Field(default=None, ge=0)
+    content_revision: int | None = Field(default=None, ge=0)
+
+
+class IssueBadge(BaseModel):
+    id: str
+    label: str
+    url: str = ""
+    icon: str = ""
+    tone: Literal["neutral", "success", "warning", "danger"] = "neutral"
+    tooltip: str = ""
+
+
+class IssueResourceParticipant(BaseModel):
+    kind: Literal["agent", "group"]
+    id: int
+    name: str
 
 
 class LoopItemResponse(BaseModel):
@@ -150,7 +179,12 @@ class LoopItemResponse(BaseModel):
     assignee_agent_name: str | None = None
     assignee_team_id: int | None = None
     assignee_team_name: str | None = None
+    resource_participants: list[IssueResourceParticipant] = Field(default_factory=list)
     ai_state: dict[str, Any] | None = None
+    processing_actor: dict[str, str] | None = None
+    human_waiting_since: str | None = None
+    human_requests: list[dict[str, Any]] = Field(default_factory=list)
+    personal_task_assignment_at: str | None = None
     execution_id: int | None = None
     execution_state: str | None = None
     execution_control_state: str | None = None
@@ -162,7 +196,7 @@ class LoopItemResponse(BaseModel):
     assignment_history: list[dict[str, Any]] = Field(default_factory=list)
     status_history: list[dict[str, Any]] = Field(default_factory=list)
     approval: dict[str, Any] | None = None
-    human_work: dict[str, Any] | None = None
+    human_task_binding: dict[str, str] | None = None
     queued_at: str | None = None
     execution_note: str | None = None
     execution_error: str | None = None
@@ -173,14 +207,17 @@ class LoopItemResponse(BaseModel):
     start_at: datetime | None = None
     due_at: datetime | None
     sort_order: int
+    milestone_id: str | None = None
     tags: list[str] = []
     created_by_user_id: int
     created_by_user_name: str | None = None
+    invited_only: bool = False
     can_view_detail: bool = True
     security_level: Literal["open", "related"] = "open"
     can_edit: bool = True
     permissions: LoopItemPermissions = Field(default_factory=LoopItemPermissions)
     detail_loaded: bool = True
+    badges: list[IssueBadge] = Field(default_factory=list)
     content_revision: int = 1
     activity_read_sequence: int = 0
     is_unread: bool = False
@@ -194,6 +231,19 @@ class LoopItemResponse(BaseModel):
     @classmethod
     def populate_tags(cls, value: object) -> object:
         """Fill tags and metadata-derived fields when the input has no tags key."""
+        if isinstance(value, dict):
+            metadata = value.get("metadata_json")
+            value = {
+                **value,
+                "personal_task_assignment_at": (
+                    metadata.get(
+                        "personal_task_assignment_at",
+                        value.get("personal_task_assignment_at"),
+                    )
+                    if isinstance(metadata, dict)
+                    else value.get("personal_task_assignment_at")
+                ),
+            }
         if isinstance(value, dict) and "tags" not in value:
             metadata = value.get("metadata_json")
             metadata = metadata if isinstance(metadata, dict) else {}
@@ -260,8 +310,19 @@ class LoopItemResponse(BaseModel):
                 queued_at = metadata.get("queued_at")
             return {
                 **value,
+                "badges": value.get("badges", metadata.get("badges", [])),
+                "milestone_id": value.get("milestone_id", metadata.get("milestone_id")),
                 "tags": _normalize_tags(metadata.get("tags")),
                 "ai_state": ai_state,
+                "processing_actor": value.get("processing_actor"),
+                "human_waiting_since": value.get("human_waiting_since"),
+                "personal_task_assignment_at": metadata.get(
+                    "personal_task_assignment_at",
+                    value.get("personal_task_assignment_at"),
+                ),
+                "human_requests": value.get(
+                    "human_requests", metadata.get("human_requests", [])
+                ),
                 "execution_state": (
                     value.get("execution_state")
                     if value.get("execution_state") is not None
@@ -311,6 +372,28 @@ class LoopItemResponse(BaseModel):
         if isinstance(value, str) and value.startswith("1970-01-01 00:00:01"):
             return None
         return value
+
+
+class IssueDetailParticipant(BaseModel):
+    user_id: int
+    user_name: str | None
+    direct: bool
+
+
+class IssueDetailResource(IssueResourceParticipant):
+    team_id: int | None = None
+
+
+class IssueDetailEditContext(BaseModel):
+    participants: list[IssueDetailParticipant]
+    resources: list[IssueDetailResource]
+    archived: bool
+    has_shared_source: bool
+
+
+class LoopItemDetailResponse(LoopItemResponse):
+    edit_context: IssueDetailEditContext | None = None
+    related_issues: list[LoopItemResponse] = Field(default_factory=list)
 
 
 class LoopItemListResponse(BaseModel):
@@ -398,16 +481,6 @@ class LoopItemAttachmentImport(BaseModel):
     context_ids: list[int] = Field(min_length=1)
 
 
-class MyWorkItemResponse(LoopItemResponse):
-    project_key: str
-    project_name: str
-    has_active_task: bool
-
-
-class MyWorkListResponse(BaseModel):
-    items: list[MyWorkItemResponse]
-
-
 class LoopItemCollaboratorCreate(BaseModel):
     user_id: int = Field(ge=1)
 
@@ -425,6 +498,11 @@ class LoopItemCollaboratorResponse(BaseModel):
 
 class LoopItemTaskBind(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
+
+    stand_in_pending: bool | None = Field(default=None, alias="standInPending")
+    stand_in_conversation_id: str | None = Field(
+        default=None, alias="standInConversationId", min_length=1, max_length=255
+    )
 
     device_id: str = Field(alias="deviceId", min_length=1, max_length=100)
     task_id: str = Field(alias="taskId", min_length=1, max_length=255)
@@ -470,9 +548,16 @@ class LoopItemTaskBind(BaseModel):
         min_length=1,
         max_length=128,
     )
+    issue_assignment_id: str | None = Field(
+        default=None,
+        alias="issueAssignmentId",
+        min_length=1,
+        max_length=128,
+    )
 
 
 class LoopItemTaskBindingResponse(BaseModel):
+    stand_in_pending: bool | None = None
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
     id: SnowflakeId
@@ -501,6 +586,11 @@ class LoopItemTaskBindingResponse(BaseModel):
     linked_at: datetime
     unlinked_at: datetime | None
 
+    @field_validator("cloud_project_id", mode="before")
+    @classmethod
+    def normalize_missing_project(cls, value: object) -> object:
+        return "" if value is None else value
+
     @field_validator("loop_item_id", "task_title", mode="before")
     @classmethod
     def normalize_empty_text(cls, value: object) -> object:
@@ -517,15 +607,30 @@ class LoopItemTaskBindingResponse(BaseModel):
         return LoopItemResponse.normalize_unset_datetime(value)
 
 
+class MyWorkAssignmentContextResponse(BaseModel):
+    body: str
+    created_by_user_name: str | None
+    created_at: datetime
+
+
+class MyWorkItemResponse(LoopItemResponse):
+    attention_order: tuple[int, int, str] | None = None
+    project_key: str
+    project_name: str
+    has_active_task: bool
+    task_bindings: list[LoopItemTaskBindingResponse] = Field(default_factory=list)
+    assignment_context: MyWorkAssignmentContextResponse | None = None
+
+
+class MyWorkListResponse(BaseModel):
+    items: list[MyWorkItemResponse]
+    next_cursor: str | None = None
+
+
 class LoopItemPageResponse(BaseModel):
     items: list[LoopItemResponse]
     task_bindings: list[LoopItemTaskBindingResponse]
     next_cursor: str | None = None
-
-
-class CloudTaskContextResponse(LoopItemTaskBindingResponse):
-    project: CloudProjectResponse
-    loop_item: LoopItemResponse | None = None
 
 
 class DeliveryChatSelection(BaseModel):
@@ -547,6 +652,7 @@ class DeliveryChatSelection(BaseModel):
 
 
 class DeliveryCreate(BaseModel):
+    title: str = Field(default="", max_length=255)
     markdown: str = ""
     chat: dict[str, Any] | None = None
     chat_selection: DeliveryChatSelection | None = None
@@ -687,6 +793,8 @@ class DeliveryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    title: str = ""
+    version: int = 1
     loop_item_id: str
     created_by_user_id: int
     source_task_binding_id: int | None
@@ -696,6 +804,11 @@ class DeliveryResponse(BaseModel):
     delivered_at: datetime | None
     assets: list[DeliveryAssetResponse] = Field(default_factory=list)
     fulfillments: list[DeliveryFulfillment] = Field(default_factory=list)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def normalize_unset_title(cls, value: object) -> object:
+        return "" if value is None else value
 
     @field_validator("source_task_binding_id", mode="before")
     @classmethod

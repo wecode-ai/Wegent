@@ -2,6 +2,8 @@ const MAX_EVENTS = 500;
 const MAX_STRING_LENGTH = 80;
 
 const SAFE_DETAIL_KEYS = new Set([
+  "acknowledgesPublishedDraft",
+  "acknowledgedPublicationRevision",
   "altKey",
   "code",
   "composerId",
@@ -23,10 +25,21 @@ const SAFE_DETAIL_KEYS = new Set([
   "selectionStart",
   "shiftKey",
   "shouldSetComposer",
+  "scopeKey",
   "sourceValueLength",
   "transactionMs",
+  "trusted",
   "valueLength",
   "viewIsComposing",
+  "canSend",
+  "disabled",
+  "isModelSelectionReady",
+  "hasContent",
+  "submitDisabled",
+  "stateIsComposing",
+  "suppressEnterUntilKeyUp",
+  "keyCode",
+  "sendKey",
 ]);
 
 export type ComposerDiagnosticEventName =
@@ -41,6 +54,10 @@ export type ComposerDiagnosticEventName =
   | "external-value-apply"
   | "input-frame"
   | "keyboard"
+  | "keyboard-text"
+  | "keyboard-policy"
+  | "prediction-accepted"
+  | "submit-policy"
   | "transaction"
   | "value-set";
 

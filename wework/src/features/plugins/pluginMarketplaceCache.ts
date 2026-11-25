@@ -8,10 +8,27 @@ import type {
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
 import { slimPluginComponentsForCache } from '@/features/plugins/slimPluginComponents'
 import { slimPluginManifestForCache } from '@/features/plugins/slimPluginManifest'
-import { compressToUTF16, decompressFromUTF16 } from 'lz-string'
+import { decompressFromUTF16 } from 'lz-string'
+import {
+  encodeMarketplaceCatalog,
+  decodeMarketplaceCatalog,
+  resetMarketplaceCatalogEncoding,
+  type CachedCatalog,
+} from './pluginMarketplaceCatalogCache'
 import { applyInstalledPluginsToMarketplaceItems } from '@/api/local/codexPlugins'
-import { isOpenAiOfficialRemoteMarketplaceId } from './marketplaceIdentity'
+import {
+  isOpenAiOfficialRemoteMarketplaceItem,
+  openAiRemoteCatalog,
+  type RemotePluginCatalogSnapshot,
+} from '@/api/local/codexRemoteCatalog'
 import { reconcileCodexInstallations } from '@/api/local/codexPluginInstallation'
+import {
+  inventoryIdentity,
+  indexLocalPluginSources,
+  localPluginSourceItems,
+  type LocalInstalledSources,
+  type LocalInstalledSourceStatus,
+} from './pluginInventorySources'
 
 export interface PluginMarketplaceCacheSnapshot {
   /** Confirmed mutations invalidate reads started before this revision. */
@@ -20,9 +37,12 @@ export interface PluginMarketplaceCacheSnapshot {
   marketplaceItems: PluginMarketplaceItem[]
   /** Full domain records; presentation fields are derived by each consumer. */
   installedPlugins: InstalledPlugin[]
+  /** Source membership references the canonical records instead of duplicating them. */
+  localInstalledSources?: LocalInstalledSources
+  localInstalledSourceStatus?: LocalInstalledSourceStatus
   /** A complete installed-only refresh succeeded, including an empty inventory. */
   installedPluginsFetchedAt?: number
-  /** Only a successful remote catalog read updates this timestamp, including empty results. */
+  /** Identifies the verified remote directory projected into the live inventory. */
   openAiCatalogFetchedAt?: number
   /** App authorization is separate from package installation and enablement. */
   apps?: LocalDeviceApp[]
@@ -63,8 +83,37 @@ const COMPRESSED_STORAGE_PREFIX = 'lz:'
 interface PersistedMarketplaceCacheStore {
   entries: Record<string, PluginMarketplaceCacheSnapshot>
 }
+type StoredSnapshot =
+  | PluginMarketplaceCacheSnapshot
+  | (Omit<PluginMarketplaceCacheSnapshot, 'marketplaceItems'> & CachedCatalog)
 
 let snapshot: PluginMarketplaceCacheSnapshot | null = null
+let scopeRevision = 0
+let inventoryMutationVersion = 0
+let accountEpoch = 0
+
+/** Logout invalidates directory metadata without coupling it to plugin mutations. */
+export function getPluginMarketplaceAccountEpoch(): number {
+  return accountEpoch
+}
+
+/** Session fence shared by native inventory readers; presentation refreshes do not advance it. */
+export function getPluginInventoryMutationVersion(): number {
+  return inventoryMutationVersion
+}
+
+function adoptSnapshot(next: PluginMarketplaceCacheSnapshot | null): void {
+  if (!next || snapshot?.cacheKey !== next.cacheKey || snapshot?.deviceId !== next.deviceId)
+    scopeRevision += 1
+  snapshot = next
+}
+
+/** A settings mutation belongs to the inventory scope, including across page navigation. */
+export function capturePluginMarketplaceScope(cacheKey: string, deviceId: string) {
+  const revision = scopeRevision
+  return () =>
+    revision === scopeRevision && snapshot?.cacheKey === cacheKey && snapshot.deviceId === deviceId
+}
 type MarketplaceCacheListener = (next: PluginMarketplaceCacheSnapshot | null) => void
 const listeners = new Set<MarketplaceCacheListener>()
 const PERSIST_DEBOUNCE_MS = 300
@@ -146,20 +195,32 @@ function persistableComponents(components: InstalledPluginComponents): Installed
   }
 }
 
-function toPersistedSnapshot(next: PluginMarketplaceCacheSnapshot): PluginMarketplaceCacheSnapshot {
+function slimMarketplaceItem(item: PluginMarketplaceItem): PluginMarketplaceItem {
+  return {
+    ...item,
+    interface: slimInterface(item.interface),
+    components: persistableComponents(item.components),
+    manifest: slimPluginManifestForCache(item.manifest),
+  }
+}
+
+function toPersistedSnapshot(
+  next: PluginMarketplaceCacheSnapshot,
+  slimItems = true
+): PluginMarketplaceCacheSnapshot {
+  const marketplaceItems =
+    next.openAiCatalogFetchedAt == null
+      ? next.marketplaceItems
+      : next.marketplaceItems.filter(item => !isOpenAiOfficialRemoteMarketplaceItem(item))
   const logosStripped =
     next.logosStripped === true ||
-    next.marketplaceItems.some(item => hasOversizedLogo(item.interface)) ||
+    marketplaceItems.some(item => hasOversizedLogo(item.interface)) ||
     next.installedPlugins.some(plugin => hasOversizedLogo(plugin.spec.interface))
   return {
     ...next,
     logosStripped,
-    marketplaceItems: next.marketplaceItems.map(item => ({
-      ...item,
-      interface: slimInterface(item.interface),
-      components: persistableComponents(item.components),
-      manifest: slimPluginManifestForCache(item.manifest),
-    })),
+    openAiCatalogFetchedAt: undefined,
+    marketplaceItems: slimItems ? marketplaceItems.map(slimMarketplaceItem) : marketplaceItems,
     installedPlugins: next.installedPlugins.map(plugin => ({
       ...plugin,
       spec: {
@@ -193,14 +254,33 @@ function readPersistedStore(): PersistedMarketplaceCacheStore {
       ? decompressFromUTF16(raw.slice(COMPRESSED_STORAGE_PREFIX.length))
       : raw
     if (!json) return { entries: {} }
-    const parsed = JSON.parse(json) as PersistedMarketplaceCacheStore
+    const parsed = JSON.parse(json) as { entries: Record<string, StoredSnapshot> }
     if (!parsed || typeof parsed !== 'object' || !parsed.entries) return { entries: {} }
     const compacted = {
       entries: Object.fromEntries(
-        Object.entries(parsed.entries).map(([key, entry]) => [key, toPersistedSnapshot(entry)])
+        Object.entries(parsed.entries).map(([key, entry]) => {
+          if (typeof entry.marketplaceItems === 'string' && 'marketplaceState' in entry) {
+            const { marketplaceState, ...document } = entry
+            const restored = toPersistedSnapshot({
+              ...document,
+              marketplaceItems: decodeMarketplaceCatalog({
+                marketplaceItems: entry.marketplaceItems,
+                marketplaceState,
+              }),
+            })
+            encodeMarketplaceCatalog(restored.marketplaceItems, slimMarketplaceItem)
+            return [key, restored]
+          }
+          if (!Array.isArray(entry.marketplaceItems))
+            throw new Error('Invalid plugin directory cache')
+          return [key, toPersistedSnapshot({ ...entry, marketplaceItems: entry.marketplaceItems })]
+        })
       ),
     }
-    const compactedRaw = JSON.stringify(compacted)
+    const legacy = Object.values(parsed.entries).some(entry =>
+      Array.isArray(entry.marketplaceItems)
+    )
+    const compactedRaw = legacy ? JSON.stringify(compacted) : raw
     if (compactedRaw.length < raw.length) {
       // Early inventory builds could persist complete plugin details and large
       // data-URL logos. Rewrite the current format without importing legacy keys.
@@ -223,17 +303,22 @@ function isQuotaExceededError(error: unknown): boolean {
   return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || code === 22
 }
 
-function writePersistedStore(store: PersistedMarketplaceCacheStore): void {
+function writePersistedStore(store: PersistedMarketplaceCacheStore, compact = false): void {
   if (typeof window === 'undefined') return
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
-}
-
-function writeCompressedPersistedStore(store: PersistedMarketplaceCacheStore): void {
-  if (typeof window === 'undefined') return
-  window.localStorage.setItem(
-    STORAGE_KEY,
-    `${COMPRESSED_STORAGE_PREFIX}${compressToUTF16(JSON.stringify(store))}`
+  const entries = Object.fromEntries(
+    Object.entries(store.entries).map(([key, entry]) => {
+      const catalog = encodeMarketplaceCatalog(entry.marketplaceItems, slimMarketplaceItem, compact)
+      return [
+        key,
+        {
+          ...entry,
+          marketplaceItems: catalog.marketplaceItems,
+          marketplaceState: catalog.marketplaceState,
+        },
+      ]
+    })
   )
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ entries }))
 }
 
 function isUsableSnapshot(
@@ -248,9 +333,13 @@ function isUsableSnapshot(
 }
 
 function readPersistedSnapshot(cacheKey: string): PluginMarketplaceCacheSnapshot | null {
-  const entry = readPersistedStore().entries[cacheKey]
+  const store = readPersistedStore()
+  const entry = store.entries[cacheKey]
   if (!isUsableSnapshot(entry, cacheKey)) return null
-  if (splitPluginMarketplaceCacheKey(cacheKey).tokenHint !== 'anon') {
+  if (
+    splitPluginMarketplaceCacheKey(cacheKey).tokenHint !== 'anon' &&
+    Object.keys(store.entries).length > 1
+  ) {
     try {
       // Only the active authenticated account can paint the next app launch.
       // Keeping several full catalogs consumed the quota needed by the canonical
@@ -275,29 +364,31 @@ function trimPersistedEntries(store: PersistedMarketplaceCacheStore): void {
 }
 
 function snapshotPersistSignature(next: PluginMarketplaceCacheSnapshot): string {
+  const catalog = encodeMarketplaceCatalog(next.marketplaceItems, slimMarketplaceItem)
   return [
     next.cacheKey,
     next.deviceId,
     next.selectedMarketplaceKey,
     next.marketplaces.map(entry => `${entry.key}:${entry.id}:${entry.path ?? ''}`).join(','),
-    JSON.stringify(next.marketplaceItems),
+    String(catalog.revision),
+    JSON.stringify(catalog.marketplaceState),
     JSON.stringify(next.installedPlugins),
+    JSON.stringify(next.localInstalledSources ?? {}),
+    JSON.stringify(next.localInstalledSourceStatus ?? {}),
     String(Boolean(next.installedPluginsFetchedAt)),
-    String(next.openAiCatalogFetchedAt ?? ''),
     JSON.stringify(next.apps ?? []),
     JSON.stringify(next.connectorApps ?? []),
   ].join('|')
 }
 
-function persistSnapshot(next: PluginMarketplaceCacheSnapshot): void {
-  if (typeof window === 'undefined') return
+function persistSnapshot(persisted: PluginMarketplaceCacheSnapshot): boolean {
+  if (typeof window === 'undefined') return false
   const previousRaw = window.localStorage.getItem(STORAGE_KEY)
-  const persisted = toPersistedSnapshot(next)
   const store =
-    splitPluginMarketplaceCacheKey(next.cacheKey).tokenHint === 'anon'
+    splitPluginMarketplaceCacheKey(persisted.cacheKey).tokenHint === 'anon'
       ? readPersistedStore()
       : { entries: {} }
-  store.entries[next.cacheKey] = persisted
+  store.entries[persisted.cacheKey] = persisted
   trimPersistedEntries(store)
 
   try {
@@ -305,23 +396,21 @@ function persistSnapshot(next: PluginMarketplaceCacheSnapshot): void {
   } catch (error) {
     if (!isQuotaExceededError(error)) {
       console.warn('[Wework] Failed to persist plugin marketplace cache.', error)
-      return
+      return false
     }
     try {
       // Account switches can leave several otherwise valid snapshots. Under quota
       // pressure, the active account is the only one needed for the next paint.
-      writePersistedStore({ entries: { [next.cacheKey]: persisted } })
+      writePersistedStore({ entries: { [persisted.cacheKey]: persisted } }, true)
       console.warn(
         '[Wework] Plugin marketplace cache exceeded storage quota; kept the active account only.'
       )
     } catch {
       try {
-        // WebKit may count the value being replaced against quota. Release this
-        // exact rebuildable key, then synchronously compress the compact snapshot.
-        // Reading remains synchronous, so background restore still paints in the
-        // first React render instead of waiting on IndexedDB or plugin/list.
+        // The directory is already compressed independently of installation state.
+        // Release only this key when WebKit counts the replaced value against quota.
         window.localStorage.removeItem(STORAGE_KEY)
-        writeCompressedPersistedStore({ entries: { [next.cacheKey]: persisted } })
+        writePersistedStore({ entries: { [persisted.cacheKey]: persisted } }, true)
       } catch (retryError) {
         if (previousRaw) {
           try {
@@ -331,9 +420,11 @@ function persistSnapshot(next: PluginMarketplaceCacheSnapshot): void {
           }
         }
         console.warn('[Wework] Failed to persist plugin marketplace cache.', retryError)
+        return false
       }
     }
   }
+  return true
 }
 
 function clearPersistTimer(): void {
@@ -343,10 +434,10 @@ function clearPersistTimer(): void {
 }
 
 function persistIfChanged(next: PluginMarketplaceCacheSnapshot): void {
-  const signature = snapshotPersistSignature(next)
+  const persisted = toPersistedSnapshot(next, false)
+  const signature = snapshotPersistSignature(persisted)
   if (signature === lastPersistedSignature) return
-  persistSnapshot(next)
-  lastPersistedSignature = signature
+  if (persistSnapshot(persisted)) lastPersistedSignature = signature
 }
 
 function schedulePersistSnapshot(next: PluginMarketplaceCacheSnapshot): void {
@@ -390,20 +481,25 @@ export function getPluginMarketplaceCache(cacheKey: string): PluginMarketplaceCa
 
   const exact = readPersistedSnapshot(cacheKey)
   if (exact) {
-    snapshot = exact
+    adoptSnapshot(exact)
     return snapshot
   }
 
   return null
 }
 
-/** Read-only diagnostics omit account keys, tokens and component configuration. */
+/** Read-only diagnostics omit account keys, tokens and MCP configuration. */
 export function getPluginInventoryDiagnostics() {
   return {
     deviceId: snapshot?.deviceId ?? null,
+    mutationRevision: snapshot?.mutationRevision ?? 0,
+    localInstalledSources: snapshot?.localInstalledSources ?? {},
+    localInstalledSourceStatus: snapshot?.localInstalledSourceStatus ?? {},
     installedPlugins: (snapshot?.installedPlugins ?? []).map(plugin => ({
+      inventoryId: inventoryIdentity(plugin),
       pluginKey: plugin.spec.source.pluginKey,
       enabled: plugin.spec.enabled,
+      componentStates: plugin.spec.componentStates ?? {},
       installState: plugin.spec.installState,
     })),
   }
@@ -413,6 +509,7 @@ export function setPluginMarketplaceCache(
   next: PluginMarketplaceCacheSnapshot,
   options?: { persistImmediately?: boolean; mutation?: boolean; remoteCatalog?: boolean }
 ): void {
+  if (options?.mutation) inventoryMutationVersion += 1
   // Catalog refreshes do not own app authorization. Preserve that source only
   // within the same account and device; explicit empty arrays clear it.
   const previous = getPluginMarketplaceCache(next.cacheKey)
@@ -435,17 +532,13 @@ export function setPluginMarketplaceCache(
   }
   // Local/catalog readers never own the remote slice. Overlay current membership
   // on the retained metadata so late reads cannot undo remote refreshes or installs.
-  if (sameDevice && previous?.openAiCatalogFetchedAt && !options?.remoteCatalog) {
-    const isRemote = (item: PluginMarketplaceItem) =>
-      isOpenAiOfficialRemoteMarketplaceId(
-        typeof item.manifest?.marketplaceId === 'string' ? item.manifest.marketplaceId : null
-      )
+  if (sameDevice && previous?.openAiCatalogFetchedAt != null && !options?.remoteCatalog) {
     next = {
       ...next,
       marketplaceItems: [
-        ...next.marketplaceItems.filter(item => !isRemote(item)),
+        ...next.marketplaceItems.filter(item => !isOpenAiOfficialRemoteMarketplaceItem(item)),
         ...applyInstalledPluginsToMarketplaceItems(
-          previous.marketplaceItems.filter(isRemote),
+          previous.marketplaceItems.filter(isOpenAiOfficialRemoteMarketplaceItem),
           next.installedPlugins
         ),
       ],
@@ -453,6 +546,18 @@ export function setPluginMarketplaceCache(
   }
   next = {
     ...next,
+    localInstalledSources:
+      next.localInstalledSources ??
+      (sameDevice && previous?.localInstalledSources
+        ? indexLocalPluginSources(
+            next.installedPlugins,
+            localPluginSourceItems(previous),
+            next.deviceId
+          )
+        : undefined),
+    localInstalledSourceStatus:
+      next.localInstalledSourceStatus ??
+      (sameDevice ? previous?.localInstalledSourceStatus : undefined),
     mutationRevision: (previous?.mutationRevision ?? 0) + (options?.mutation ? 1 : 0),
     apps: next.apps ?? (sameDevice ? previous?.apps : undefined) ?? [],
     connectorApps: next.connectorApps ?? (sameDevice ? previous?.connectorApps : undefined) ?? [],
@@ -468,7 +573,16 @@ export function setPluginMarketplaceCache(
     connectorAppsFetchedAt:
       next.connectorAppsFetchedAt ?? (sameDevice ? previous?.connectorAppsFetchedAt : undefined),
   }
-  snapshot = { ...next, logosStripped: false }
+  if (next.localInstalledSources) {
+    const present = new Set(next.installedPlugins.map(inventoryIdentity))
+    next.localInstalledSources = Object.fromEntries(
+      Object.entries(next.localInstalledSources).map(([source, ids]) => [
+        source,
+        Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && present.has(id)) : [],
+      ])
+    )
+  }
+  adoptSnapshot({ ...next, logosStripped: false })
   if (options?.persistImmediately) {
     clearPersistTimer()
     pendingPersist = null
@@ -476,6 +590,50 @@ export function setPluginMarketplaceCache(
   } else {
     schedulePersistSnapshot(next)
   }
+  for (const listener of listeners) listener(snapshot)
+}
+
+export function projectOpenAiRemoteCatalog(
+  cacheKey: string,
+  deviceId: string,
+  catalog: RemotePluginCatalogSnapshot | undefined
+): void {
+  const previous = getPluginMarketplaceCache(cacheKey)
+  const current =
+    previous && (!previous.deviceId || previous.deviceId === deviceId) ? previous : null
+  if (!catalog && current?.openAiCatalogFetchedAt == null) return
+  const installedPlugins = current?.installedPlugins ?? []
+  setPluginMarketplaceCache(
+    {
+      ...current,
+      cacheKey,
+      deviceId,
+      marketplaceItems: [
+        ...(current?.marketplaceItems ?? []).filter(
+          item => !isOpenAiOfficialRemoteMarketplaceItem(item)
+        ),
+        ...applyInstalledPluginsToMarketplaceItems(catalog?.items ?? [], installedPlugins),
+      ],
+      installedPlugins,
+      marketplaces: current?.marketplaces ?? [],
+      selectedMarketplaceKey: current?.selectedMarketplaceKey ?? '',
+      fetchedAt: current?.fetchedAt ?? Date.now(),
+      openAiCatalogFetchedAt: catalog?.fetchedAt,
+    },
+    { remoteCatalog: true }
+  )
+}
+
+export function detachOpenAiRemoteCatalog(cacheKey: string): boolean {
+  if (snapshot?.cacheKey !== cacheKey || snapshot.openAiCatalogFetchedAt == null) return false
+  projectOpenAiRemoteCatalog(cacheKey, snapshot.deviceId, undefined)
+  return true
+}
+
+export function invalidateOpenAiRemoteCatalogAccount(): void {
+  accountEpoch += 1
+  openAiRemoteCatalog.clear()
+  if (snapshot && detachOpenAiRemoteCatalog(snapshot.cacheKey)) return
   for (const listener of listeners) listener(snapshot)
 }
 
@@ -528,10 +686,12 @@ export function removePluginMarketplaceInstallation(
     const labelId =
       labels && typeof labels === 'object' ? (labels as Record<string, unknown>).id : null
     const payload = item.spec.sourcePayload
-    const itemIds = normalizedInventoryIdentities([
+    const itemInstalledIds = normalizedInventoryIdentities([
       labelId as string | number | null,
-      item.spec.pluginId,
       payload?.cloudInstalledPluginId as string | number | null,
+    ])
+    const itemCatalogIds = normalizedInventoryIdentities([
+      item.spec.pluginId,
       payload?.cloudPluginId as string | number | null,
       payload?.remotePluginId as string | number | null,
     ])
@@ -549,25 +709,21 @@ export function removePluginMarketplaceInstallation(
         (typeof item.metadata.namespace === 'string' ? item.metadata.namespace : null)
     )
     const keyMatches =
-      intersects(itemKeys, pluginKeys) && (!marketplaceId || itemMarketplaceId === marketplaceId)
-    return !intersects(itemIds, installedIds) && !keyMatches
+      itemCatalogIds.size === 0 &&
+      intersects(itemKeys, pluginKeys) &&
+      (!marketplaceId || itemMarketplaceId === marketplaceId)
+    return (
+      !intersects(itemInstalledIds, installedIds) &&
+      !intersects(itemCatalogIds, marketplaceItemIds) &&
+      !keyMatches
+    )
   })
   const marketplaceItems = current.marketplaceItems.map(item => {
-    const itemIds = normalizedInventoryIdentities([
-      item.id,
-      item.installedPluginId,
-      item.remotePluginId,
-    ])
-    const itemKeys = normalizedInventoryIdentities([item.name, item.displayName])
-    const itemMarketplaceId = normalizedMarketplaceIdentity(
-      typeof item.manifest?.marketplaceId === 'string' ? item.manifest.marketplaceId : null
-    )
-    const keyMatches =
-      intersects(itemKeys, pluginKeys) && (!marketplaceId || itemMarketplaceId === marketplaceId)
+    const itemInstalledIds = normalizedInventoryIdentities([item.installedPluginId])
+    const itemCatalogIds = normalizedInventoryIdentities([item.id, item.remotePluginId])
     if (
-      !intersects(itemIds, installedIds) &&
-      !intersects(itemIds, marketplaceItemIds) &&
-      !keyMatches
+      !intersects(itemInstalledIds, installedIds) &&
+      !intersects(itemCatalogIds, marketplaceItemIds)
     ) {
       return item
     }
@@ -593,10 +749,14 @@ export function removePluginMarketplaceInstallation(
 }
 
 export function clearPluginMarketplaceCache(): void {
+  accountEpoch += 1
+  inventoryMutationVersion += 1
+  openAiRemoteCatalog.clear()
   clearPersistTimer()
   pendingPersist = null
   lastPersistedSignature = ''
-  snapshot = null
+  resetMarketplaceCatalogEncoding()
+  adoptSnapshot(null)
   forgotLegacyCache = false
   if (typeof window !== 'undefined') {
     try {
@@ -619,8 +779,9 @@ export function subscribePluginMarketplaceCache(listener: MarketplaceCacheListen
 
 /** Test helper: drop memory without clearing durable storage. */
 export function resetPluginMarketplaceCacheMemory(): void {
+  inventoryMutationVersion += 1
   flushPluginMarketplaceCachePersist()
-  snapshot = null
+  adoptSnapshot(null)
 }
 
 function pluginComponentsSignature(components: PluginMarketplaceItem['components']): string {
@@ -657,6 +818,7 @@ export function marketplaceItemsSignature(items: PluginMarketplaceItem[]): strin
         typeof item.manifest?.disabledReason === 'string' ? item.manifest.disabledReason : '',
         typeof item.manifest?.installPolicy === 'string' ? item.manifest.installPolicy : '',
         item.localPersonalSource?.marketplacePath ?? '',
+        item.sharedVersion ?? '',
         item.localPersonalSource?.pluginName ?? '',
         pluginComponentsSignature(item.components),
       ].join(':')
@@ -677,9 +839,11 @@ export function installedPluginsSignature(items: InstalledPluginItem[]): string 
         item.sourceLabel,
         item.distribution,
         item.raw.spec.installState,
+        item.raw.spec.updatePolicy,
         JSON.stringify(item.raw.spec.interface),
         JSON.stringify(item.raw.spec.componentStates),
         item.raw.spec.sourcePayload?.localPresent,
+        JSON.stringify(item.raw.status.devices),
         pluginComponentsSignature(item.raw.spec.components),
       ].join(':')
     )
@@ -690,12 +854,12 @@ export function sameMarketplaceItems(
   left: PluginMarketplaceItem[],
   right: PluginMarketplaceItem[]
 ): boolean {
-  return marketplaceItemsSignature(left) === marketplaceItemsSignature(right)
+  return left === right || marketplaceItemsSignature(left) === marketplaceItemsSignature(right)
 }
 
 export function sameInstalledPlugins(
   left: InstalledPluginItem[],
   right: InstalledPluginItem[]
 ): boolean {
-  return installedPluginsSignature(left) === installedPluginsSignature(right)
+  return left === right || installedPluginsSignature(left) === installedPluginsSignature(right)
 }

@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn workspace_task_lookup_tracks_moves_rekeys_and_persisted_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let index = root.path().join("index.json");
+    let store = RuntimeWorkStore::new(index.clone());
+    let old = root.path().join("old").display().to_string();
+    let new = root.path().join("new").display().to_string();
+    let task_ids = |store: &RuntimeWorkStore, path: &str| {
+        store
+            .workspace_task_summaries(path, |_| true)
+            .into_iter()
+            .map(|task| task.local_task_id)
+            .collect::<Vec<_>>()
+    };
+    store.upsert_task(RuntimeTaskLink::new_pending(
+        "task".to_owned(),
+        old.clone(),
+        "Task".to_owned(),
+    ));
+    assert_eq!(task_ids(&store, &old), ["task"]);
+
+    store.update_task("task", |task| task.workspace_path = new.clone());
+    assert!(task_ids(&store, &old).is_empty());
+    assert_eq!(task_ids(&store, &new), ["task"]);
+
+    let reopened = RuntimeWorkStore::new(index);
+    assert_eq!(task_ids(&reopened, &new), ["task"]);
+    reopened.rekey_task("task", "renamed-task", |_| {}).unwrap();
+    assert_eq!(task_ids(&store, &new), ["renamed-task"]);
+    reopened.delete_task("renamed-task").unwrap();
+    assert!(task_ids(&store, &new).is_empty());
+}
+
+#[test]
 fn atomic_write_replaces_existing_index() {
     let directory = tempfile::tempdir().expect("temporary directory should be created");
     let index_path = directory.path().join("index.json");
@@ -13,6 +46,64 @@ fn atomic_write_replaces_existing_index() {
         b"new index"
     );
     assert!(temporary_files(directory.path()).is_empty());
+}
+
+#[test]
+fn atomic_write_preserves_open_readers_and_publishes_each_index() {
+    use std::io::Read;
+
+    let directory = tempfile::tempdir().expect("temporary directory should be created");
+    let index_path = directory.path().join("index.json");
+    let mut previous_payload = b"index 0".to_vec();
+    atomic_write_file(&index_path, &previous_payload).expect("initial index should be written");
+
+    for sequence in 1..=64 {
+        let mut reader = fs::File::open(&index_path).expect("existing index should be opened");
+        let payload = format!("index {sequence}").into_bytes();
+
+        atomic_write_file(&index_path, &payload)
+            .expect("index replacement must succeed while the old index is being read");
+
+        let mut old_payload = Vec::new();
+        reader
+            .read_to_end(&mut old_payload)
+            .expect("open readers must retain the complete old index");
+        assert_eq!(old_payload, previous_payload);
+        assert_eq!(
+            fs::read(&index_path).expect("new index should be readable"),
+            payload
+        );
+        previous_payload = payload;
+    }
+    assert!(temporary_files(directory.path()).is_empty());
+}
+
+#[test]
+fn atomic_write_preserves_open_readers_beyond_windows_max_path() {
+    use std::io::Read;
+
+    let directory = tempfile::tempdir().expect("temporary directory should be created");
+    let mut parent = directory.path().to_path_buf();
+    for _ in 0..5 {
+        parent.push("long-index-directory-".repeat(3));
+    }
+    let index_path = parent.join("index.json");
+    assert!(index_path.as_os_str().len() > 260);
+    atomic_write_file(&index_path, b"old index").expect("long-path index should be created");
+    let mut reader = fs::File::open(&index_path).expect("old index should be opened");
+
+    atomic_write_file(&index_path, b"new index").expect("long-path index should be replaced");
+
+    let mut old_payload = Vec::new();
+    reader
+        .read_to_end(&mut old_payload)
+        .expect("old index should remain readable");
+    assert_eq!(old_payload, b"old index");
+    assert_eq!(
+        fs::read(&index_path).expect("new index should be readable"),
+        b"new index"
+    );
+    assert!(temporary_files(&parent).is_empty());
 }
 
 #[test]
@@ -101,6 +192,8 @@ fn shared_index_reload_preserves_process_local_execution_state() {
         task.runtime_handle["collaborationMemberRuntimeProfiles"] = serde_json::json!([{
             "runtimePayload": {"executionRequest": {"model_config": {"api_key": "memory-only"}}}
         }]);
+        task.runtime_handle["collaborationCoordinatorIdentity"] =
+            serde_json::json!({"authToken":"memory-only-coordinator-token"});
     });
     peer_store.update_task("owner-task", |task| {
         task.title = "Updated owner task".to_owned();
@@ -129,6 +222,10 @@ fn shared_index_reload_preserves_process_local_execution_state() {
     );
     assert_eq!(owner_task.runtime_handle["queuePosition"], Value::from(2));
     assert_eq!(
+        owner_task.runtime_handle["collaborationCoordinatorIdentity"]["authToken"],
+        "memory-only-coordinator-token"
+    );
+    assert_eq!(
         owner_task.runtime_handle["lastError"],
         Value::from("temporary error")
     );
@@ -152,6 +249,9 @@ fn shared_index_reload_preserves_process_local_execution_state() {
     assert!(persisted_owner["runtime_handle"]
         .get("collaborationMemberRuntimeProfiles")
         .is_none());
+    assert!(persisted_owner["runtime_handle"]
+        .get("collaborationCoordinatorIdentity")
+        .is_none());
     assert!(!persisted_owner.contains_key("status"));
     assert!(!persisted_owner.contains_key("thread_status"));
     assert!(!persisted_owner.contains_key("turn_status"));
@@ -161,6 +261,148 @@ fn shared_index_reload_preserves_process_local_execution_state() {
         persisted_owner.get("recency_at"),
         Some(&Value::from(owner_task.recency_at))
     );
+}
+
+#[test]
+fn native_snapshot_revision_covers_interaction_goal_and_model_metadata() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::new(directory.path().join("index.json"));
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
+    crate::runtime_work::lifecycle::begin_native_request(&mut task);
+    let initial = task.execution_state.clone().unwrap();
+    store.upsert_task(task);
+    let mut revision = initial.revision.clone();
+    for status in [Some("waitingForUserInput"), Some("awaitingUserReply"), None] {
+        let task = store
+            .update_task("task", |task| {
+                task.interaction_status = status.map(str::to_owned);
+            })
+            .unwrap();
+        let state = task.execution_state.unwrap();
+        assert!(state.revision.parse::<u128>().unwrap() > revision.parse::<u128>().unwrap());
+        assert_eq!(state.phase, initial.phase);
+        assert_eq!(state.native_sequence, initial.native_sequence);
+        assert_eq!(state.updated_at, initial.updated_at);
+        revision = state.revision;
+    }
+    for update in [0, 1] {
+        let task = store
+            .update_task("task", |task| {
+                if update == 0 {
+                    task.goal_status = Some("active".into());
+                } else {
+                    task.runtime_handle["modelSelection"] =
+                        serde_json::json!({"modelName":"changed"});
+                }
+            })
+            .unwrap();
+        let state = task.execution_state.unwrap();
+        assert!(state.revision.parse::<u128>().unwrap() > revision.parse::<u128>().unwrap());
+        revision = state.revision;
+    }
+    let unchanged = store.update_task("task", |_| {}).unwrap();
+    assert_eq!(unchanged.execution_state.unwrap().revision, revision);
+}
+
+#[test]
+fn persistent_metadata_revision_survives_restart_without_inventing_native_execution_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    let task = RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
+    let updated_at = task.updated_at;
+    let recency_at = task.recency_at;
+    store.upsert_task(task);
+    let first = store
+        .update_task("task", |task| {
+            task.runtime_handle["connectionEventSubscriptions"] =
+                serde_json::json!([{"status":"armed","error_code":"connection_unavailable"}])
+        })
+        .unwrap();
+    let revision = first.snapshot_revision.unwrap();
+    let restarted = RuntimeWorkStore::new(path);
+    let restored = restarted.get_task("task").unwrap();
+    assert_eq!(
+        restored.snapshot_revision.as_deref(),
+        Some(revision.as_str())
+    );
+    assert!(restored.execution_state.is_none());
+    let healthy = restarted
+        .update_task("task", |task| {
+            task.runtime_handle["connectionEventSubscriptions"][0]["error_code"] = Value::Null
+        })
+        .unwrap();
+    assert!(
+        healthy
+            .snapshot_revision
+            .as_ref()
+            .unwrap()
+            .parse::<u128>()
+            .unwrap()
+            > revision.parse::<u128>().unwrap()
+    );
+    assert!(healthy.execution_state.is_none());
+    assert_eq!(healthy.updated_at, updated_at);
+    assert_eq!(healthy.recency_at, recency_at);
+    assert_eq!(
+        super::super::response::local_task_json(healthy.clone())["snapshotRevision"],
+        healthy.snapshot_revision.unwrap()
+    );
+}
+
+#[test]
+fn persistent_metadata_revision_never_regresses_when_the_saved_clock_is_ahead() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::new(directory.path().join("index.json"));
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
+    task.snapshot_revision = Some((u64::MAX - 10).to_string());
+    store.upsert_task(task);
+    let changed = store
+        .update_task("task", |task| {
+            task.runtime_handle["connectionEventSubscriptions"] = serde_json::json!([])
+        })
+        .unwrap();
+    assert_eq!(changed.snapshot_revision, Some((u64::MAX - 9).to_string()));
+    assert_eq!(
+        store.update_task("task", |_| {}).unwrap().snapshot_revision,
+        changed.snapshot_revision
+    );
+}
+
+#[test]
+fn transactional_metadata_updates_advance_the_same_durable_snapshot_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    store.upsert_task(RuntimeTaskLink::new_pending(
+        "task".into(),
+        "/tmp/task".into(),
+        "Task".into(),
+    ));
+    let before = store.get_task("task").unwrap().snapshot_revision.unwrap();
+    let changed = store
+        .try_update_task("task", |task| {
+            task.runtime_handle["changeRequests"] =
+                serde_json::json!([{"url":"https://github.com/org/repo/pull/1"}])
+        })
+        .unwrap()
+        .unwrap();
+    assert!(
+        changed
+            .snapshot_revision
+            .as_ref()
+            .unwrap()
+            .parse::<u128>()
+            .unwrap()
+            > before.parse::<u128>().unwrap()
+    );
+    let restarted = RuntimeWorkStore::new(path).get_task("task").unwrap();
+    assert_eq!(restarted.snapshot_revision, changed.snapshot_revision);
+    assert_eq!(
+        restarted.runtime_handle["changeRequests"],
+        changed.runtime_handle["changeRequests"]
+    );
+    assert!(restarted.execution_state.is_none());
 }
 
 #[test]
@@ -501,4 +743,150 @@ fn claude_restart_never_resurrects_a_running_process() {
     assert_eq!(restored.status, "interrupted");
     assert!(!restored.running);
     assert_eq!(restored.completed_at, None);
+}
+
+#[test]
+fn codex_terminal_turn_survives_cold_store_without_native_liveness() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
+    task.runtime = "codex".into();
+    task.status = "done".into();
+    task.turn_status = Some("completed".into());
+    task.completed_at = Some(1234);
+    task.runtime_handle["lastTurnId"] = serde_json::json!("finished-turn");
+    store.upsert_task(task);
+    let restored = RuntimeWorkStore::new(path.clone())
+        .get_task("task")
+        .unwrap();
+    assert_eq!(restored.status, "done");
+    assert_eq!(restored.turn_status.as_deref(), Some("completed"));
+    assert_eq!(restored.completed_at, Some(1234));
+    assert!(!restored.running);
+    assert!(restored.execution_state.is_none());
+
+    for queued in [false, true] {
+        store.update_task("task", |task| {
+            task.execution_state = None;
+            task.running = false;
+            task.status = "done".into();
+            task.completed_at = Some(1234);
+            if queued {
+                crate::runtime_work::lifecycle::queue_native_execution(task, 1, false);
+            } else {
+                crate::runtime_work::lifecycle::begin_native_request(task);
+            }
+        });
+        let restarted = RuntimeWorkStore::new(path.clone())
+            .get_task("task")
+            .unwrap();
+        assert_ne!(restarted.status, "done");
+        assert!(restarted.completed_at.is_none());
+        assert!(restarted.execution_state.is_none());
+    }
+}
+
+#[test]
+fn codex_terminal_fact_cannot_restore_another_turn_or_active_native_request() {
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
+    task.runtime = "codex".into();
+    task.status = "done".into();
+    task.completed_at = Some(1234);
+    task.runtime_handle["lastTurnId"] = serde_json::json!("old-turn");
+    let terminal = PersistedLocalExecution::from_runtime(&task).unwrap();
+    task.status = "active".into();
+    task.completed_at = None;
+    task.runtime_handle["lastTurnId"] = serde_json::json!("new-turn");
+    terminal.clone().restore(&mut task);
+    assert_eq!(task.status, "active");
+    assert!(task.completed_at.is_none());
+    task.status = "running".into();
+    task.running = true;
+    assert!(PersistedLocalExecution::from_runtime(&task).is_none());
+    task.status = "queued".into();
+    task.running = false;
+    assert!(PersistedLocalExecution::from_runtime(&task).is_none());
+    task.runtime_handle["lastTurnId"] = serde_json::json!("old-turn");
+    crate::runtime_work::lifecycle::queue_native_execution(&mut task, 1, false);
+    terminal.restore(&mut task);
+    assert_eq!(task.status, "queued");
+    assert!(task.completed_at.is_none());
+}
+
+#[test]
+fn task_list_does_not_wait_for_telemetry_database_writes() {
+    use crate::task_runtime::LocalTaskStore;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    let facts = LocalTaskStore::open(&path).unwrap();
+    facts.configure_stand_in_telemetry(7, true, None).unwrap();
+    let store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "".into(), "".into());
+    task.runtime_handle =
+        serde_json::json!({"origin": {"initiatedBy":"stand_in_identity", "userId":7}});
+    store.upsert_task(task);
+    store.set_telemetry_path(path.clone());
+    let mut writer = rusqlite::Connection::open(path).unwrap();
+    let transaction = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let updater = store.clone();
+    let (started_tx, started_rx) = mpsc::channel();
+    let update = std::thread::spawn(move || {
+        updater.update_task("task", |task| {
+            task.running = true;
+            task.status = "running".into();
+            started_tx.send(()).unwrap();
+        });
+    });
+    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (read_tx, read_rx) = mpsc::channel();
+    let reader =
+        std::thread::spawn(move || read_tx.send(store.list_task_summaries(false)).unwrap());
+    let result = read_rx.recv_timeout(Duration::from_secs(2));
+    transaction.rollback().unwrap();
+    update.join().unwrap();
+    reader.join().unwrap();
+    let tasks = result.expect("task list waited for telemetry persistence");
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0].running);
+    assert_eq!(
+        facts.list_stand_in_telemetry(7).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn unchanged_task_list_does_not_wait_for_the_persistence_lock() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    store.upsert_task(RuntimeTaskLink::new_pending(
+        "task".into(),
+        "".into(),
+        "".into(),
+    ));
+    let persistence = store.write_lock.lock().unwrap();
+    let reader = store.clone();
+    let (sender, receiver) = mpsc::channel();
+    let thread =
+        std::thread::spawn(move || sender.send(reader.list_task_summaries(false)).unwrap());
+    let result = receiver.recv_timeout(Duration::from_secs(2));
+    drop(persistence);
+    thread.join().unwrap();
+    assert_eq!(
+        result
+            .expect("unchanged startup list waited for persistence")
+            .len(),
+        1
+    );
 }

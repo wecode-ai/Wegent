@@ -26,6 +26,7 @@ def _context() -> RemoteDeviceCommandContext:
 def test_remote_docker_command_binds_device_identity_to_stable_home(monkeypatch):
     monkeypatch.delenv("REMOTE_DEVICE_BACKEND_URL", raising=False)
     monkeypatch.delenv("REMOTE_DEVICE_DOCKER_IMAGE", raising=False)
+    monkeypatch.delenv("REMOTE_DEVICE_EXECUTOR_INSTALL_URL", raising=False)
     monkeypatch.setattr(settings, "WEGENT_BACKEND_PUBLIC_URL", "")
     monkeypatch.setattr(settings, "WEGENT_SOCKET_URL", "")
     provider = DefaultRemoteDeviceCommandProvider()
@@ -34,10 +35,15 @@ def test_remote_docker_command_binds_device_identity_to_stable_home(monkeypatch)
     rebuilt = provider.build(_context())
 
     assert first.command == rebuilt.command
+    assert (
+        "https://raw.githubusercontent.com/wecode-ai/Wegent/main/"
+        "executor/scripts/local_executor_install.sh"
+    ) in first.commands[1].command
     assert first.env["DEVICE_ID"] == "device-stable-1"
     assert first.env["DEVICE_CODE_SERVER_ENABLED"] == "true"
     assert first.env["DEVICE_TERMINAL_ENABLED"] == "true"
     assert first.env["WEGENT_EXECUTOR_HOME_ID"] == "device-stable-1"
+    assert "-e WEGENT_WORKBENCH_HOME=/home/wegent/.wegent/workbench" in first.command
     assert first.env["WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED"] == "true"
     assert (
         "-v remote-device-1-home:/home/wegent/.wecode/wegent-executor" in first.command
@@ -51,6 +57,7 @@ def test_remote_docker_command_binds_device_identity_to_stable_home(monkeypatch)
     assert "DEVICE_VNC" not in first.command
     assert "DEVICE_VNC" not in first.commands[1].command
     assert "WEGENT_EXECUTOR_HOME_ID" not in first.commands[1].command
+    assert "WEGENT_WORKBENCH_HOME" not in first.commands[1].command
     assert (
         "WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED=true" in first.commands[1].command
     )

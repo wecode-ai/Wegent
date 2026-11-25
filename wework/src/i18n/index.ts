@@ -15,7 +15,10 @@ import enCapabilities from './locales/en/capabilities.json'
 import zhCapabilities from './locales/zh-CN/capabilities.json'
 import enHooks from './locales/en/hooks.json'
 import zhHooks from './locales/zh-CN/hooks.json'
+import enCollaborationExp from './locales/en/collaborationExp.json'
+import zhCollaborationExp from './locales/zh-CN/collaborationExp.json'
 import { extensionI18nResources } from '@extensions/i18n'
+import { personalIssueMessages } from '@wegent/collaboration/platform'
 
 const extensionNamespaces = Array.from(
   new Set(Object.values(extensionI18nResources).flatMap(resources => Object.keys(resources ?? {})))
@@ -28,22 +31,32 @@ i18n
     resources: {
       en: {
         chat: enChat,
-        common: enCommon,
+        common: {
+          ...enCommon,
+          ...personalIssueMessages.en,
+          todo: { ...enCommon.todo, ...personalIssueMessages.en.todo },
+        },
         localRuntime: enLocalRuntime,
         sites: enSites,
         hooks: enHooks,
         capabilities: enCapabilities,
         modelConnections: enModelConnections,
+        collaborationExp: enCollaborationExp,
         ...(extensionI18nResources.en ?? {}),
       },
       'zh-CN': {
         chat: zhChat,
-        common: zhCommon,
+        common: {
+          ...zhCommon,
+          ...personalIssueMessages['zh-CN'],
+          todo: { ...zhCommon.todo, ...personalIssueMessages['zh-CN'].todo },
+        },
         localRuntime: zhLocalRuntime,
         sites: zhSites,
         hooks: zhHooks,
         capabilities: zhCapabilities,
         modelConnections: zhModelConnections,
+        collaborationExp: zhCollaborationExp,
         ...(extensionI18nResources['zh-CN'] ?? {}),
       },
     },
@@ -59,6 +72,7 @@ i18n
       'hooks',
       'capabilities',
       'modelConnections',
+      'collaborationExp',
       ...extensionNamespaces,
     ],
     interpolation: { escapeValue: false },

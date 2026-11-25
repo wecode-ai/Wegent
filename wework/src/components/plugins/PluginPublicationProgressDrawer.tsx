@@ -1,5 +1,3 @@
-import { Check, Circle, ExternalLink, FileWarning, RotateCcw, X, XCircle } from 'lucide-react'
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { formatUTC8DateTime } from '@/lib/utc-date'
@@ -9,6 +7,10 @@ import type {
   PluginPublicationRequestItem,
   PluginPublicationStatus,
 } from '@/types/api'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { Check, Circle, ExternalLink, FileWarning, RotateCcw, X, XCircle } from 'lucide-react'
+import { useRef, useState } from 'react'
 
 interface PluginPublicationProgressDrawerProps {
   publication: PluginPublicationRequestItem
@@ -34,10 +36,13 @@ function statusTone(status: PluginPublicationStatus): 'normal' | 'warning' | 'er
 }
 
 function checkTone(check: PluginPublicationCheckItem) {
-  if (check.status === 'passed') return 'text-green-700 bg-green-600/10'
-  if (check.status === 'failed' || check.status === 'blocked') return 'text-red-600 bg-red-500/10'
-  if (check.status === 'not_run') return 'text-orange-700 bg-orange-500/10'
-  return 'text-blue-600 bg-blue-500/10'
+  if (check.status === 'passed')
+    return 'text-success bg-success/10 wework:text-green-700 wework:bg-green-600/10'
+  if (check.status === 'failed' || check.status === 'blocked')
+    return 'text-destructive bg-destructive/10 wework:text-red-600 wework:bg-red-500/10'
+  if (check.status === 'not_run')
+    return 'text-warning bg-warning/10 wework:text-orange-700 wework:bg-orange-500/10'
+  return 'text-focus bg-focus/10 wework:text-blue-600 wework:bg-blue-500/10'
 }
 
 export function PluginPublicationProgressDrawer({
@@ -57,7 +62,6 @@ export function PluginPublicationProgressDrawer({
   const [confirmingWithdraw, setConfirmingWithdraw] = useState(false)
   const drawerRef = useRef<HTMLElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const onCloseRef = useRef(onClose)
   const revision = publication.revision
   const revisionHistory = [...publication.revisions].sort(
     (left, right) => right.number - left.number
@@ -103,46 +107,6 @@ export function PluginPublicationProgressDrawer({
     )
   }
 
-  useEffect(() => {
-    onCloseRef.current = onClose
-  }, [onClose])
-
-  useEffect(() => {
-    const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null
-    closeButtonRef.current?.focus()
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      onCloseRef.current()
-    }
-    document.addEventListener('keydown', handleEscape)
-    return () => {
-      document.removeEventListener('keydown', handleEscape)
-      previousFocus?.focus()
-    }
-  }, [])
-
-  const trapDrawerFocus = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Tab') return
-    const focusable = Array.from(
-      drawerRef.current?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      ) ?? []
-    )
-    if (focusable.length === 0) return
-    const currentIndex = focusable.indexOf(document.activeElement as HTMLElement)
-    const nextIndex = event.shiftKey
-      ? currentIndex <= 0
-        ? focusable.length - 1
-        : currentIndex - 1
-      : currentIndex === focusable.length - 1
-        ? 0
-        : currentIndex + 1
-    event.preventDefault()
-    focusable[nextIndex]?.focus()
-  }
-
   return (
     <div
       data-testid="plugin-publication-progress-overlay"
@@ -158,14 +122,19 @@ export function PluginPublicationProgressDrawer({
         }
       }}
     >
-      <section
-        ref={drawerRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="plugin-publication-progress-title"
-        data-testid="plugin-publication-progress-drawer"
-        className="flex h-full w-full max-w-[520px] flex-col border-l border-border/30 bg-background shadow-xl"
-        onKeyDown={trapDrawerFocus}
+      <DialogSurface
+        initialFocus={() => closeButtonRef.current}
+        onClose={() => {
+          if (!loading && !withdrawing && !confirmingWithdraw) onClose()
+        }}
+        render={
+          <section
+            ref={drawerRef}
+            aria-labelledby="plugin-publication-progress-title"
+            data-testid="plugin-publication-progress-drawer"
+            className="flex h-full w-full max-w-[520px] flex-col border-l border-border/30 bg-background shadow-xl"
+          />
+        }
       >
         <header className="flex items-start justify-between gap-4 border-b border-border/25 px-5 py-5">
           <div>
@@ -199,7 +168,8 @@ export function PluginPublicationProgressDrawer({
               <ul className="overflow-hidden rounded-xl border border-border/30">
                 {requestHistory.map(item => (
                   <li key={item.id} className="border-b border-border/25 last:border-b-0">
-                    <button
+                    <ControlButton
+                      variant="unstyled"
                       type="button"
                       className={cn(
                         'flex w-full items-center justify-between gap-3 px-3 py-3 text-left text-sm hover:bg-surface',
@@ -215,7 +185,7 @@ export function PluginPublicationProgressDrawer({
                       <span className="text-xs text-text-muted">
                         {t('workbench.plugins_publication_status_' + item.status, item.status)}
                       </span>
-                    </button>
+                    </ControlButton>
                   </li>
                 ))}
               </ul>
@@ -231,12 +201,12 @@ export function PluginPublicationProgressDrawer({
                 className={cn(
                   'rounded-full px-2.5 py-1 text-xs',
                   tone === 'success'
-                    ? 'bg-green-600/10 text-green-700'
+                    ? 'bg-success/10 text-success wework:bg-green-600/10 wework:text-green-700'
                     : tone === 'error'
-                      ? 'bg-red-500/10 text-red-600'
+                      ? 'bg-destructive/10 text-destructive wework:bg-red-500/10 wework:text-red-600'
                       : tone === 'warning'
-                        ? 'bg-orange-500/10 text-orange-700'
-                        : 'bg-blue-500/10 text-blue-600'
+                        ? 'bg-warning/10 text-warning wework:bg-orange-500/10 wework:text-orange-700'
+                        : 'bg-focus/10 text-focus wework:bg-blue-500/10 wework:text-blue-600'
                 )}
               >
                 {t(
@@ -268,7 +238,7 @@ export function PluginPublicationProgressDrawer({
 
           {latestRequiredChanges?.length ? (
             <section
-              className="space-y-3 rounded-xl border border-orange-500/25 bg-orange-500/5 px-4 py-4"
+              className="space-y-3 rounded-xl border border-warning/25 bg-warning/5 px-4 py-4 wework:border-orange-500/25 wework:bg-orange-500/5"
               data-testid="plugin-publication-required-changes"
             >
               <h3 className="text-sm font-medium text-text-primary">
@@ -289,7 +259,8 @@ export function PluginPublicationProgressDrawer({
             <ul className="overflow-hidden rounded-xl border border-border/30">
               {revisionHistory.map(item => (
                 <li key={item.id} className="border-b border-border/25 last:border-b-0">
-                  <button
+                  <ControlButton
+                    variant="unstyled"
                     type="button"
                     data-testid={'plugin-publication-revision-' + item.number}
                     aria-current={item.number === revision.number ? 'true' : undefined}
@@ -311,7 +282,7 @@ export function PluginPublicationProgressDrawer({
                     <span className="mt-1 block break-all font-mono text-xs leading-4 text-text-muted">
                       {item.snapshotSha256}
                     </span>
-                  </button>
+                  </ControlButton>
                 </li>
               ))}
             </ul>
@@ -372,7 +343,7 @@ export function PluginPublicationProgressDrawer({
                           href={check.jobUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="mt-2 inline-flex items-center gap-1 text-xs text-blue-600 hover:underline"
+                          className="mt-2 inline-flex items-center gap-1 text-xs text-focus hover:underline wework:text-blue-600"
                           data-testid={'plugin-publication-check-evidence-' + check.id}
                         >
                           {t('workbench.plugins_publication_view_evidence', '查看证据')}
@@ -404,7 +375,7 @@ export function PluginPublicationProgressDrawer({
                       href={publication.gitlab.mergeRequestUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-blue-600 hover:underline"
+                      className="inline-flex items-center gap-1 text-focus hover:underline wework:text-blue-600"
                       data-testid="plugin-publication-progress-mr-link"
                     >
                       {t('workbench.plugins_publication_open_mr', '打开 MR')}
@@ -416,7 +387,7 @@ export function PluginPublicationProgressDrawer({
                       href={publication.gitlab.pipelineUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-blue-600 hover:underline"
+                      className="inline-flex items-center gap-1 text-focus hover:underline wework:text-blue-600"
                       data-testid="plugin-publication-progress-pipeline-link"
                     >
                       {t('workbench.plugins_publication_open_pipeline', '查看 Pipeline')}
@@ -467,7 +438,7 @@ export function PluginPublicationProgressDrawer({
                                 href={failure.jobUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="mt-1 inline-flex items-center gap-1 text-xs text-blue-600 hover:underline"
+                                className="mt-1 inline-flex items-center gap-1 text-xs text-focus hover:underline wework:text-blue-600"
                                 data-testid={`plugin-publication-failed-job-${event.id}-${index}`}
                               >
                                 {t('workbench.plugins_publication_open_failed_job')}
@@ -537,7 +508,7 @@ export function PluginPublicationProgressDrawer({
                   <Button
                     type="button"
                     variant="outline"
-                    className="border-red-500/40 text-red-600 hover:border-red-500/60 hover:bg-red-500/10 hover:text-red-700"
+                    className="border-destructive/40 text-destructive hover:border-destructive/60 hover:bg-destructive/10 hover:text-destructive wework:border-red-500/40 wework:text-red-600 wework:hover:border-red-500/60 wework:hover:bg-red-500/10 wework:hover:text-red-700"
                     disabled={withdrawing}
                     data-testid="plugin-publication-progress-withdraw"
                     onClick={() => setConfirmingWithdraw(true)}
@@ -583,7 +554,7 @@ export function PluginPublicationProgressDrawer({
             </div>
           )}
         </footer>
-      </section>
+      </DialogSurface>
     </div>
   )
 }

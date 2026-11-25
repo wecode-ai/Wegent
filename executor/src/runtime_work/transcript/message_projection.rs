@@ -42,6 +42,7 @@ pub(super) struct AssistantTurnAccumulation {
     pub(super) file_changes: Option<Value>,
     assistant_parts: Vec<AssistantTextPart>,
     item_order: Vec<AssistantItemIdentity>,
+    positioned_item_count: usize,
     memory_citations: Vec<Value>,
 }
 
@@ -49,6 +50,8 @@ struct AssistantTextPart {
     id: String,
     content: String,
     created_at: i64,
+    explicit_final: bool,
+    deduplicated_final_id: Option<String>,
 }
 
 enum AssistantItemIdentity {
@@ -63,6 +66,7 @@ impl AssistantTurnAccumulation {
             file_changes,
             assistant_parts: Vec::new(),
             item_order: Vec::new(),
+            positioned_item_count: 0,
             memory_citations: Vec::new(),
         }
     }
@@ -98,6 +102,7 @@ impl AssistantTurnAccumulation {
         self.file_changes = None;
         self.assistant_parts.clear();
         self.item_order.clear();
+        self.positioned_item_count = 0;
         self.memory_citations.clear();
     }
 
@@ -130,6 +135,31 @@ impl AssistantTurnAccumulation {
             .extend((part_start..self.assistant_parts.len()).map(AssistantItemIdentity::Text));
     }
 
+    pub(super) fn record_item_positions(
+        &mut self,
+        positions: &mut HashMap<String, u64>,
+        position: u64,
+    ) {
+        // Each identity is visited once, including items preceding the first position.
+        for identity in &self.item_order[self.positioned_item_count..] {
+            let id = match identity {
+                AssistantItemIdentity::Block(index) => self
+                    .blocks
+                    .get(*index)
+                    .and_then(|block| block.get("id"))
+                    .and_then(Value::as_str),
+                AssistantItemIdentity::Text(index) => self
+                    .assistant_parts
+                    .get(*index)
+                    .map(|part| part.id.as_str()),
+            };
+            if let Some(id) = id.map(str::trim).filter(|id| !id.is_empty()) {
+                positions.entry(id.to_owned()).or_insert(position);
+            }
+        }
+        self.positioned_item_count = self.item_order.len();
+    }
+
     pub(super) fn runtime_items(&self) -> Vec<Value> {
         self.item_order
             .iter()
@@ -137,20 +167,27 @@ impl AssistantTurnAccumulation {
                 AssistantItemIdentity::Block(index) => {
                     let block = self.blocks.get(*index)?;
                     let id = string_field(block, "id")?;
-                    Some(json!({
-                        "id": id,
-                        "type": "block",
-                        "block": block,
-                    }))
+                    Some(Value::Object(Map::from_iter([
+                        ("id".to_owned(), Value::String(id)),
+                        ("type".to_owned(), Value::String("block".to_owned())),
+                        ("block".to_owned(), block.clone()),
+                    ])))
                 }
                 AssistantItemIdentity::Text(index) => {
                     self.assistant_parts.get(*index).map(|part| {
-                        json!({
+                        let mut item = json!({
                             "id": part.id,
                             "type": "assistant_text",
                             "content": part.content,
                             "createdAt": part.created_at,
-                        })
+                        });
+                        if part.explicit_final {
+                            item["phase"] = json!("final_answer");
+                        }
+                        if let Some(final_id) = &part.deduplicated_final_id {
+                            item["deduplicatedFinalItemId"] = json!(final_id);
+                        }
+                        item
                     })
                 }
             })
@@ -158,7 +195,7 @@ impl AssistantTurnAccumulation {
     }
 }
 
-fn is_projected_guidance_block(block: &Value) -> bool {
+pub(super) fn is_projected_guidance_block(block: &Value) -> bool {
     string_field(block, "tool_name")
         .or_else(|| string_field(block, "toolName"))
         .is_some_and(|name| name == "conversation_guidance")
@@ -180,7 +217,7 @@ pub(super) fn push_accumulated_assistant(
     assistant: &mut AssistantTurnAccumulation,
     include_file_only: bool,
     options: TranscriptBuildOptions,
-) {
+) -> Vec<Value> {
     let has_content = if include_file_only {
         assistant.has_output()
     } else {
@@ -190,7 +227,7 @@ pub(super) fn push_accumulated_assistant(
         include_file_only && context.status == "failed" && *segment_index == 0;
     let should_emit = has_content || is_first_failed_turn;
     if !should_emit {
-        return;
+        return Vec::new();
     }
 
     apply_turn_completed_at(&mut assistant.blocks, context.completed_at);
@@ -224,6 +261,7 @@ pub(super) fn push_accumulated_assistant(
     }));
     *segment_index += 1;
     assistant.clear_after_emit();
+    runtime_items
 }
 
 fn user_message(
@@ -291,55 +329,19 @@ pub(super) fn push_user_message_once(
 }
 
 pub(crate) fn normalized_user_request_content(content: &str) -> String {
-    let request_content = content
-        .find(CODEX_REQUEST_MARKER)
-        .map(|index| &content[index + CODEX_REQUEST_MARKER.len()..])
-        .filter(|request| !request.trim().is_empty())
-        .unwrap_or(content);
-    let visible_content = strip_leading_application_context(request_content);
-    visible_content
+    visible_user_request_content(content)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn strip_leading_application_context(content: &str) -> &str {
-    let trimmed = content.trim_start();
-    if !trimmed.starts_with(APPLICATION_CONTEXT_OPEN) {
-        return trimmed;
-    }
-    let Some(close_index) = matching_application_context_close_index(trimmed) else {
-        return trimmed;
-    };
-    trimmed[close_index + APPLICATION_CONTEXT_CLOSE.len()..].trim_start()
-}
-
-fn matching_application_context_close_index(content: &str) -> Option<usize> {
-    let mut depth = 1;
-    let mut offset = APPLICATION_CONTEXT_OPEN.len();
-
-    while offset < content.len() {
-        let next_open = content[offset..]
-            .find(APPLICATION_CONTEXT_OPEN)
-            .map(|index| offset + index);
-        let next_close = content[offset..]
-            .find(APPLICATION_CONTEXT_CLOSE)
-            .map(|index| offset + index)?;
-
-        if let Some(next_open) = next_open.filter(|index| *index < next_close) {
-            depth += 1;
-            offset = next_open + APPLICATION_CONTEXT_OPEN.len();
-            continue;
-        }
-
-        depth -= 1;
-        if depth == 0 {
-            return Some(next_close);
-        }
-        offset = next_close + APPLICATION_CONTEXT_CLOSE.len();
-    }
-
-    None
+pub(crate) fn visible_user_request_content(content: &str) -> &str {
+    let request_content = content
+        .find(CODEX_REQUEST_MARKER)
+        .map(|index| &content[index + CODEX_REQUEST_MARKER.len()..])
+        .filter(|request| !request.trim().is_empty())
+        .unwrap_or(content);
+    request_content.trim_start()
 }
 
 pub(crate) fn merge_missing_user_message_metadata(target: &mut Value, source: &Value) {
@@ -583,18 +585,23 @@ pub(super) fn push_reasoning_block(
 pub(super) fn plan_block(
     item: &Value,
     fallback_timestamp: i64,
+    turn_status: &str,
     options: TranscriptBuildOptions,
 ) -> Value {
+    // Native Plan items omit status; their owning turn supplies the streaming boundary.
     let status = string_field(item, "status")
         .map(normalized_phase_or_status)
-        .filter(|status| {
-            matches!(
+        .map(|status| {
+            if matches!(
                 status.as_str(),
                 "inprogress" | "pending" | "running" | "streaming"
-            )
+            ) {
+                "streaming"
+            } else {
+                "done"
+            }
         })
-        .map(|_| "streaming")
-        .unwrap_or("done");
+        .unwrap_or(turn_status);
     let mut block = json!({
         "id": format!("plan-{}", item_id(item, "plan")),
         "type": "plan",
@@ -613,42 +620,46 @@ pub(super) fn collect_assistant_message(
     item: &Value,
     fallback_timestamp: i64,
     fold_commentary: bool,
-    interleave_visible_text: bool,
-    has_later_process: bool,
+    unphased_process: bool,
     assistant: &mut AssistantTurnAccumulation,
     options: TranscriptBuildOptions,
 ) {
     if let Some(content) = extract_text(item) {
-        if interleave_visible_text {
-            assistant.blocks.push(process_text_block(
-                item,
-                content,
-                fallback_timestamp,
-                options,
-            ));
-        } else {
-            match assistant_message_phase(item, fold_commentary, has_later_process) {
-                AssistantMessagePhase::Process => {
-                    assistant.blocks.push(process_text_block(
-                        item,
-                        content,
-                        fallback_timestamp,
-                        options,
-                    ));
-                }
-                AssistantMessagePhase::Final => {
-                    if !duplicates_completed_plan_block(&content, &assistant.blocks)
-                        && !assistant
-                            .assistant_parts
-                            .iter()
-                            .any(|part| part.content == content)
-                    {
-                        assistant.assistant_parts.push(AssistantTextPart {
-                            id: item_id(item, "assistant-text"),
-                            content,
-                            created_at: item_timestamp(item).unwrap_or(fallback_timestamp),
-                        });
+        match assistant_message_phase(item, fold_commentary, unphased_process) {
+            AssistantMessagePhase::Process => {
+                assistant.blocks.push(process_text_block(
+                    item,
+                    content,
+                    fallback_timestamp,
+                    options,
+                ));
+            }
+            AssistantMessagePhase::Final => {
+                let native_final = item["id"]
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty())
+                    .filter(|_| {
+                        assistant_message_phase_name(item).as_deref() == Some("finalanswer")
+                    });
+                if let Some(part) = assistant
+                    .assistant_parts
+                    .iter_mut()
+                    .find(|part| part.content == content)
+                {
+                    if let Some(final_id) = native_final {
+                        // Keep the projected item's display identity and the actual terminal item's proof.
+                        part.deduplicated_final_id =
+                            (final_id != part.id).then(|| final_id.to_owned());
+                        part.explicit_final |= final_id == part.id;
                     }
+                } else if !duplicates_completed_plan_block(&content, &assistant.blocks) {
+                    assistant.assistant_parts.push(AssistantTextPart {
+                        id: item_id(item, "assistant-text"),
+                        content,
+                        created_at: item_timestamp(item).unwrap_or(fallback_timestamp),
+                        explicit_final: native_final.is_some(),
+                        deduplicated_final_id: None,
+                    });
                 }
             }
         }
@@ -683,18 +694,23 @@ enum AssistantMessagePhase {
 fn assistant_message_phase(
     item: &Value,
     fold_commentary: bool,
-    has_later_process: bool,
+    unphased_process: bool,
 ) -> AssistantMessagePhase {
     match assistant_message_phase_name(item).as_deref() {
         Some("analysis") => AssistantMessagePhase::Process,
         Some("commentary") if fold_commentary => AssistantMessagePhase::Process,
-        None if has_later_process => AssistantMessagePhase::Process,
+        None if unphased_process
+            || string_field(item, "status")
+                .is_some_and(|status| normalized_phase_or_status(status) == "inprogress") =>
+        {
+            AssistantMessagePhase::Process
+        }
         _ => AssistantMessagePhase::Final,
     }
 }
 
 pub(super) fn assistant_message_phase_name(item: &Value) -> Option<String> {
-    string_field(item, "phase").map(normalized_phase_or_status)
+    crate::codex_phase::codex_phase_name(item)
 }
 
 pub(super) fn normalized_phase_or_status(value: String) -> String {
@@ -786,9 +802,9 @@ fn synthetic_assistant_message(draft: AssistantMessageDraft<'_>) -> Value {
         "subtaskId": draft.subtask_id,
         "turnId": draft.turn_id,
         "createdAt": draft.created_at,
-        "blocks": draft.blocks,
-        "runtimeItems": draft.runtime_items,
     });
+    message["blocks"] = Value::Array(draft.blocks.to_vec());
+    message["runtimeItems"] = Value::Array(draft.runtime_items.to_vec());
     if draft.options.truncate_content {
         limit_content_field(&mut message, MAX_TRANSCRIPT_MESSAGE_CONTENT_CHARS);
     }

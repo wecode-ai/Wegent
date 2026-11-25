@@ -398,7 +398,7 @@ async def test_dingtalk_runtime_notification_enables_quoted_reply_continuation(
             "任务标题：Native Codex task\n\n"
             "任务状态：有新的 AI 回复\n\n"
             "最新回复：Implemented from native Codex\n\n"
-            "引用本通知回复，即可继续该任务。"
+            "在助理模式下引用本通知回复，可交给当前助理处理。发送 /standin 可进入。"
         ),
     }
     assert (
@@ -663,6 +663,72 @@ async def test_dingtalk_notification_card_uses_the_selected_template(
 
 
 @pytest.mark.asyncio
+async def test_notification_without_links_still_uses_the_card(
+    test_db: Session,
+    test_user,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Card channels keep their shape even when the notification has no link."""
+
+    _create_channel(
+        test_db,
+        channel_id=9426,
+        channel_type="dingtalk",
+        config={
+            "client_id": "ding-client-id",
+            "client_secret": encrypt_sensitive_data("ding-client-secret"),
+            "notification_card": {},
+        },
+    )
+    session = _create_session(
+        user_id=test_user.id,
+        channel_id=9426,
+        channel_type="dingtalk",
+        sender_id="sender-union-1",
+        proactive_recipient_id="staff-1",
+    )
+    test_db.commit()
+    calls: list[dict[str, Any]] = []
+
+    class FakeDingTalkRobotSender:
+        def __init__(self, client_id: str, client_secret: str):
+            pass
+
+        async def send_card(
+            self,
+            user_id: str,
+            card_template_id: str,
+            card_param_map: dict[str, str],
+            preview: str = "",
+        ):
+            calls.append(
+                {
+                    "card_template_id": card_template_id,
+                    "card_param_map": card_param_map,
+                }
+            )
+            return {"success": True, "outTrackId": "track-1"}
+
+        async def send_text_message(self, user_ids, content):
+            raise AssertionError("a delivered card must replace the text push")
+
+    monkeypatch.setattr(
+        "app.services.channels.dingtalk.sender.DingTalkRobotSender",
+        FakeDingTalkRobotSender,
+    )
+
+    result = await im_notification_dispatcher.send_notification(
+        test_db,
+        session,
+        PushNotification(headline="Hello", card_headline="Hello", facts=()),
+    )
+
+    assert result["success"] is True
+    assert calls[0]["card_template_id"] == BUILTIN_NOTIFICATION_CARD_TEMPLATE_ID
+    assert "sys_full_json_obj" not in calls[0]["card_param_map"]
+
+
+@pytest.mark.asyncio
 async def test_dingtalk_notification_card_failure_falls_back_to_markdown(
     test_db: Session,
     test_user,
@@ -843,13 +909,11 @@ async def test_runtime_task_update_suppresses_global_target_while_client_is_acti
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("target_kind", ["active", "subscribed"])
 async def test_runtime_task_update_master_switch_suppresses_session_targets(
     test_db: Session,
     test_user,
     fake_im_session_cache,
     monkeypatch: pytest.MonkeyPatch,
-    target_kind: str,
 ) -> None:
     address = {
         "deviceId": "device-1",
@@ -863,18 +927,11 @@ async def test_runtime_task_update_master_switch_suppresses_session_targets(
         proactive_recipient_id="staff-1",
     )
     await im_session_service.save_session(session)
-    if target_kind == "active":
-        await im_session_service.bind_active_runtime_task(
-            test_db,
-            session=session,
-            runtime_task=address,
-        )
-    else:
-        await im_session_service.subscribe_runtime_task_notification(
-            test_db,
-            session=session,
-            runtime_task=address,
-        )
+    await im_session_service.subscribe_runtime_task_notification(
+        test_db, session=session, runtime_task=address
+    )
+
+    await im_session_service.disable_global_notification(test_user.id)
 
     send_text = AsyncMock(return_value={"success": True})
     monkeypatch.setattr(im_notification_dispatcher, "send_text", send_text)
@@ -894,7 +951,7 @@ async def test_runtime_task_update_master_switch_suppresses_session_targets(
 
 
 @pytest.mark.asyncio
-async def test_runtime_task_update_uses_active_session_when_master_switch_enabled(
+async def test_runtime_task_update_does_not_use_retired_task_bindings(
     test_db: Session,
     test_user,
     fake_im_session_cache,
@@ -912,10 +969,10 @@ async def test_runtime_task_update_uses_active_session_when_master_switch_enable
         proactive_recipient_id="staff-1",
     )
     await im_session_service.save_session(session)
-    await im_session_service.bind_active_runtime_task(
-        test_db,
-        session=session,
-        runtime_task=address,
+    legacy = session.to_dict()
+    legacy["active_runtime_task"] = address
+    await fake_im_session_cache.set(
+        f"channel:private_session:{session.session_key}", legacy
     )
     await im_session_service.enable_global_notification(test_db, session=session)
     await im_session_service.update_im_notification_presence(
@@ -936,8 +993,8 @@ async def test_runtime_task_update_uses_active_session_when_master_switch_enable
         source="codex_watcher",
     )
 
-    assert result["sent"] == 1
-    send_text.assert_awaited_once()
+    assert result["sent"] == 0
+    send_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio

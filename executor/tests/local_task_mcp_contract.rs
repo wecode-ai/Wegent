@@ -8,13 +8,16 @@ use std::{
 };
 
 use axum::{
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::json;
 use serde_json::Value;
+
+#[path = "local_task_mcp_contract/parent_issue.rs"]
+mod parent_issue;
 
 fn context_grant(space_id: &str, item_id: Option<&str>) -> String {
     context_grant_expiring_at(space_id, item_id, 4_102_444_800)
@@ -190,6 +193,7 @@ fn list_spaces_remains_available_locally_without_backend_connection() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wegent-executor"))
         .arg("space-mcp-server")
         .env("WEGENT_EXECUTOR_HOME", executor_home.path())
+        .env("WEGENT_APP_IPC_DEVICE_ID", "contract-device")
         .env_remove("WEWORK_SPACE_BACKEND_URL")
         .env_remove("WEWORK_SPACE_AUTH_TOKEN")
         .stdin(Stdio::piped())
@@ -208,10 +212,17 @@ fn list_spaces_remains_available_locally_without_backend_connection() {
     let text = response["result"]["content"][0]["text"].as_str().unwrap();
 
     assert_eq!(response["result"]["isError"], false);
-    let projects = serde_json::from_str::<Value>(text).unwrap();
+    let page = serde_json::from_str::<Value>(text).unwrap();
+    assert_eq!(page.get("next_cursor"), Some(&Value::Null));
+    assert_eq!(page["matched_total"], 1);
+    assert_eq!(page["coverage"]["complete"], true);
+    let projects = &page["items"];
     assert_eq!(projects.as_array().unwrap().len(), 1);
     assert_eq!(projects[0]["id"], "default-work-items");
     assert_eq!(projects[0]["name"], "我的任务");
+    assert_eq!(projects[0]["space"]["project_store"], "local");
+    assert_eq!(projects[0]["space"]["space_id"], "default-work-items");
+    assert_eq!(projects[0]["space"]["device_id"], "contract-device");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -259,6 +270,7 @@ async fn list_spaces_merges_cloud_and_local_projects_for_the_signed_in_user() {
         .env("WEWORK_SPACE_BACKEND_URL", format!("http://{address}"))
         .env("WEWORK_SPACE_AUTH_TOKEN", "backend-token")
         .env_remove("WEWORK_SPACE_CONTEXT_GRANT")
+        .env("WEGENT_APP_IPC_DEVICE_ID", "contract-device")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -271,10 +283,14 @@ async fn list_spaces_merges_cloud_and_local_projects_for_the_signed_in_user() {
     .unwrap();
     let output = child.wait_with_output().unwrap();
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let projects: Value =
+    let page: Value =
         serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
 
     assert_eq!(response["result"]["isError"], false);
+    assert_eq!(page.get("next_cursor"), Some(&Value::Null));
+    assert_eq!(page["matched_total"], 3);
+    assert_eq!(page["coverage"]["complete"], true);
+    let projects = &page["items"];
     assert_eq!(projects.as_array().unwrap().len(), 3);
     assert!(projects
         .as_array()
@@ -316,6 +332,21 @@ async fn space_mcp_routes_board_operations_through_backend() {
     async fn get_board_item(headers: HeaderMap) -> Json<Value> {
         assert_auth(&headers);
         Json(json!({"id": "GL-11", "title": "Existing"}))
+    }
+
+    async fn list_other_board_items(headers: HeaderMap) -> Json<Value> {
+        assert_auth(&headers);
+        Json(json!({"items": [{
+            "id": "OTHER-21", "cloud_project_id": 9002, "title": "Other project Issue"
+        }]}))
+    }
+
+    async fn deny_board_access(headers: HeaderMap) -> (StatusCode, Json<Value>) {
+        assert_auth(&headers);
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"detail": "Project access denied"})),
+        )
     }
 
     async fn create_board_item(headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
@@ -369,7 +400,11 @@ async fn space_mcp_routes_board_operations_through_backend() {
                 )
                 .route(
                     "/api/v1/cloud-projects/9002/loop-items",
-                    get(list_board_items),
+                    get(list_other_board_items),
+                )
+                .route(
+                    "/api/v1/cloud-projects/9003/loop-items",
+                    get(deny_board_access),
                 )
                 .route(
                     "/api/v1/cloud-projects/9001/loop-items/reorder",
@@ -379,7 +414,10 @@ async fn space_mcp_routes_board_operations_through_backend() {
                     "/api/v1/loop-items/GL-11",
                     get(get_board_item).patch(update_board_item),
                 )
-                .route("/api/v1/loop-items/GL-11/comments", post(add_comment))
+                .route(
+                    "/api/v1/cloud-projects/9001/loop-items/GL-11/activity-comments",
+                    post(add_comment),
+                )
                 .route(
                     "/api/v1/loop-items/GL-11/attachments",
                     get(list_attachments),
@@ -399,6 +437,7 @@ async fn space_mcp_routes_board_operations_through_backend() {
         .env("WEWORK_SPACE_CONTEXT_GRANT", context_grant("9001", None))
         .env("WEWORK_SPACE_BACKEND_URL", format!("http://{address}"))
         .env("WEWORK_SPACE_AUTH_TOKEN", "backend-token")
+        .env("WEGENT_APP_IPC_DEVICE_ID", "contract-device")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -485,6 +524,11 @@ async fn space_mcp_routes_board_operations_through_backend() {
         r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"list_board_items","arguments":{{"space_id":"9002"}}}}}}"#
     )
     .unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"list_board_items","arguments":{{"space_id":"9003"}}}}}}"#
+    )
+    .unwrap();
     drop(stdin);
 
     let status = child.wait().unwrap();
@@ -494,23 +538,37 @@ async fn space_mcp_routes_board_operations_through_backend() {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(responses[1].pointer("/result/isError"), Some(&json!(false)));
-    assert_eq!(responses[2].pointer("/result/isError"), Some(&json!(false)));
-    assert_eq!(responses[9].pointer("/result/isError"), Some(&json!(true)));
-    assert!(responses[9]
+    assert_eq!(responses.len(), 11);
+    for response in &responses[..10] {
+        assert_eq!(response.pointer("/result/isError"), Some(&json!(false)));
+    }
+    assert_eq!(responses[10].pointer("/result/isError"), Some(&json!(true)));
+    assert!(responses[10]
         .pointer("/result/content/0/text")
         .and_then(Value::as_str)
-        .is_some_and(|text| text.contains("outside this Agent session")));
+        .is_some_and(|text| text.contains("403") && text.contains("Project access denied")));
     assert_eq!(std::fs::read(attachment_path).unwrap(), b"diagnostic");
-    let projects = responses[0]
+    let page = responses[0]
         .pointer("/result/content/0/text")
         .and_then(Value::as_str)
         .and_then(|value| serde_json::from_str::<Value>(value).ok())
         .unwrap();
-    assert_eq!(projects[0]["id"], 9001);
+    assert_eq!(page.get("next_cursor"), Some(&Value::Null));
+    assert_eq!(page["coverage"]["complete"], true);
+    let projects = page["items"].as_array().unwrap();
+    assert_eq!(page["matched_total"], projects.len());
+    let cloud_project = projects
+        .iter()
+        .find(|project| project["id"] == 9001)
+        .unwrap();
+    assert_eq!(cloud_project["id"], 9001);
+    assert_eq!(
+        cloud_project["space"],
+        json!({"project_store": "backend", "space_id": "9001"})
+    );
     let decoded = responses
         .iter()
-        .take(9)
+        .take(10)
         .map(|response| {
             serde_json::from_str::<Value>(
                 response
@@ -528,5 +586,7 @@ async fn space_mcp_routes_board_operations_through_backend() {
     assert_eq!(decoded[6]["title"], "Updated through MCP");
     assert_eq!(decoded[7]["body"], "MCP comment");
     assert_eq!(decoded[8]["items"][0]["status"], "in_progress");
+    assert_eq!(decoded[9][0]["id"], "OTHER-21");
+    assert_eq!(decoded[9][0]["cloud_project_id"], 9002);
     server.abort();
 }

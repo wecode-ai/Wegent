@@ -1,36 +1,49 @@
-import { runtimeTaskProgress, runtimeToolActivityText } from '@wegent/collaboration'
-import {
-  IssueBoardCard,
-  IssueBoardCardContent,
-  IssueCardTaskSummary,
-  createIssueBoardCardLabels,
-  createCollaborationTranslator,
-} from '@wegent/collaboration'
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import type { CloudLoopItem } from '@/api/deliveries'
-import { canEditProjectSpaceIssue } from './projectSpaceSelection'
 import type { TaskChangeRequestSnapshot, TaskChangeRequestTarget } from '@/api/changeRequests'
-import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
-import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
+import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
+import { isRuntimeChatStreamDebugEnabled } from '@/api/runtime/runtimeChatStream'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Tooltip } from '@/components/ui/tooltip'
-import {
-  getRuntimeConversationTurns,
-  subscribeRuntimeConversation,
-} from '@/features/workbench/runtimeConversationCache'
-import type { RuntimeLiveActivity } from '@/features/workbench/runtimeThinking'
-import { useTranslation } from '@/hooks/useTranslation'
-import type { ModelSelectionConfig, RuntimeGoal, RuntimeTaskAddress } from '@/types/api'
-import type { RuntimeConversationTurn } from '@/types/workbench'
+import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
+import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import type { ChangeRequestMonitor } from '@/features/workbench/changeRequestMonitor'
 import { useTaskChangeRequest } from '@/features/workbench/changeRequestMonitor'
 import {
   autoRepairStatus,
   stoppedTaskNeedsAttention,
 } from '@/features/workbench/changeRequestStatus'
-import { isLoopItemExecutionActive } from './cloudMyWorkModel'
-import { runtimeTaskBindingAddress } from './runtimeTaskBindingAddress'
+import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
+import { useTranslation } from '@/hooks/useTranslation'
+import type {
+  ModelSelectionConfig,
+  RuntimeGoal,
+  RuntimeTaskAddress,
+  RuntimeTaskSummary,
+} from '@/types/api'
+import type { RuntimeConversationTurn } from '@/types/workbench'
+import type { CollaborationIssueBadge } from '@wegent/collaboration'
+import {
+  createCollaborationTranslator,
+  createIssueBoardCardLabels,
+  IssueBoardCard,
+  IssueBoardCardContent,
+  IssueCardTaskSummary,
+  runtimeTaskProgress,
+  runtimeToolActivityText,
+  standInProcessingActor,
+} from '@wegent/collaboration'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, CircleCheck } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { useCallback, useMemo, useState } from 'react'
+import { BoardRuntimeConversations } from './boardRuntimeConversations'
+import type { BoardRuntimeGoalLoader } from './boardRuntimeGoal'
+import { useBoardRuntimeGoal } from './boardRuntimeGoal'
+import { isLoopItemExecutionActive } from './cloudMyWorkModel'
+import { IssueBadges } from './IssueBadges'
+import { canEditProjectSpaceIssue } from './projectSpaceSelection'
+import { runtimeTaskBindingAddress } from './runtimeTaskBindingAddress'
+import type { UseBoardRuntimeConversationsOptions } from './useBoardRuntimeConversations'
+import { useBoardRuntimeConversations } from './useBoardRuntimeConversations'
 
 export interface BoardCardDisplaySettings {
   showAssignee: boolean
@@ -42,14 +55,13 @@ export interface BoardCardDisplaySettings {
 
 export type BoardCardProgressDisplay = 'compact' | 'focused'
 
-const EMPTY_RUNTIME_CONVERSATION_TURNS: RuntimeConversationTurn[] = []
-
 function useBoardTranslate() {
   const { i18n } = useTranslation('common')
   return createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en')
 }
 
 interface CloudTodoCardContentProps {
+  statusNames?: Record<string, string>
   item: CloudLoopItem
   goalBinding?: CloudTodoBoardTaskBinding
   display: BoardCardDisplaySettings
@@ -59,6 +71,7 @@ interface CloudTodoCardContentProps {
 }
 
 export function CloudTodoCardContent({
+  statusNames,
   item,
   goalBinding,
   display,
@@ -67,10 +80,21 @@ export function CloudTodoCardContent({
   const t = useBoardTranslate()
   return (
     <IssueBoardCardContent
-      item={item}
+      item={{
+        ...item,
+        execution_state: goalBinding?.running ? 'running' : item.execution_state,
+        processing_actor:
+          standInProcessingActor(
+            goalBinding?.runtimeTask?.runtimeHandle,
+            goalBinding?.running === true
+          ) ?? item.processing_actor,
+      }}
       reference={item.id}
       display={display}
-      labels={createIssueBoardCardLabels(t)}
+      labels={{
+        ...createIssueBoardCardLabels(t),
+        ...(statusNames ? { statuses: statusNames } : {}),
+      }}
       agentNames={agentNames}
       translate={t}
       goal={
@@ -99,10 +123,16 @@ export interface CloudTodoBoardTaskBinding {
   } | null
   runtimeGoal?: RuntimeGoal | null
   runtimeGoalLoaded?: boolean
+  runtimeAddress?: RuntimeTaskAddress
+  runtimeTask?: RuntimeTaskSummary | null
 }
 
 interface CloudTodoBoardCardProps {
+  metadata?: ReactNode
+  childrenAction?: ReactNode
+  statusNames?: Record<string, string>
   item: CloudLoopItem
+  projectStore: CloudProject['project_store'] | null
   unread?: boolean
   taskBindings?: CloudTodoBoardTaskBinding[]
   onClick: () => void
@@ -110,8 +140,9 @@ interface CloudTodoBoardCardProps {
   previewPinned?: boolean
   onPreviewPinnedChange?: (pinned: boolean) => void
   onMarkRead?: (item: CloudLoopItem) => void
-  onLoadRuntimeGoal?: (address: RuntimeTaskAddress) => Promise<void>
+  onLoadRuntimeGoal?: BoardRuntimeGoalLoader
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
+  getRuntimeTranscript?: UseBoardRuntimeConversationsOptions['getRuntimeTranscript']
   display: BoardCardDisplaySettings
   agentNames?: Record<string, string>
   dragDisabled?: boolean
@@ -128,6 +159,7 @@ interface CloudTodoBoardCardProps {
   }
   progressDisplay?: BoardCardProgressDisplay
   changeRequestMonitor?: ChangeRequestMonitor | null
+  renderBadges?: (badges: CollaborationIssueBadge[]) => ReactNode
   onContinueChangeRequestRepair?: (
     binding: CloudTodoBoardTaskBinding,
     snapshot: TaskChangeRequestSnapshot
@@ -135,7 +167,11 @@ interface CloudTodoBoardCardProps {
 }
 
 export function CloudTodoBoardCard({
+  metadata,
+  childrenAction,
+  statusNames,
   item,
+  projectStore,
   unread,
   taskBindings = [],
   onClick,
@@ -145,6 +181,7 @@ export function CloudTodoBoardCard({
   onMarkRead,
   onLoadRuntimeGoal,
   onOpenRuntimeTask,
+  getRuntimeTranscript,
   display,
   agentNames,
   dragDisabled = false,
@@ -155,13 +192,39 @@ export function CloudTodoBoardCard({
   cardAction,
   progressDisplay = 'compact',
   changeRequestMonitor = null,
+  renderBadges,
   onContinueChangeRequestRepair,
 }: CloudTodoBoardCardProps) {
   const t = useBoardTranslate()
   const editable = canEditProjectSpaceIssue(item)
   const hasActiveTask = isLoopItemExecutionActive(item)
-  const runningTaskBindings = taskBindings.filter(binding => binding.running)
-  const currentTaskBinding = runningTaskBindings[0] ?? taskBindings[0]
+  const taskBindingsByConversation = new Map<string, CloudTodoBoardTaskBinding>()
+  for (const binding of taskBindings) {
+    const key = runtimeConversationKey({
+      deviceId: binding.device_id,
+      taskId: binding.task_id,
+    })
+    const existing = taskBindingsByConversation.get(key)
+    if (!existing) {
+      taskBindingsByConversation.set(key, binding)
+    } else if (binding.running && !existing.running) {
+      taskBindingsByConversation.set(key, { ...existing, running: true })
+    }
+  }
+  const conversationTaskBindings = [...taskBindingsByConversation.values()]
+  const [conversationSession] = useState(() => new BoardRuntimeConversations())
+  const conversationOptions: UseBoardRuntimeConversationsOptions = {
+    session: conversationSession,
+    item,
+    conversations: conversationTaskBindings.map(binding => ({
+      address: boardTaskAddress(item, binding, projectStore),
+      task: binding.runtimeTask,
+    })),
+    enabled: hasActiveTask || item.status === 'in_review',
+    getRuntimeTranscript,
+  }
+  const runningTaskBindings = conversationTaskBindings.filter(binding => binding.running)
+  const currentTaskBinding = runningTaskBindings[0] ?? conversationTaskBindings[0]
   const changeRequestSnapshot = useTaskChangeRequest(
     changeRequestMonitor,
     currentTaskBinding?.changeRequestTarget ?? null
@@ -173,6 +236,15 @@ export function CloudTodoBoardCard({
       item.status === 'in_review' ||
       stoppedTaskNeedsAttention(changeRequestSnapshot?.changeRequest ?? null))
   )
+  const currentGoalAddress = useMemo(
+    () => (currentTaskBinding ? boardTaskAddress(item, currentTaskBinding, projectStore) : null),
+    [currentTaskBinding, item, projectStore]
+  )
+  const currentGoal = useBoardRuntimeGoal(currentGoalAddress, onLoadRuntimeGoal, {
+    enabled: showCurrentTask,
+    loaded: currentTaskBinding?.runtimeGoalLoaded,
+    goal: currentTaskBinding?.runtimeGoal,
+  })
   const [repairingChangeRequest, setRepairingChangeRequest] = useState(false)
   const progressTaskBindings =
     runningTaskBindings.length > 0
@@ -182,11 +254,23 @@ export function CloudTodoBoardCard({
         : []
   return (
     <IssueBoardCard
-      item={item}
+      metadata={metadata}
+      item={{
+        ...item,
+        execution_state: runningTaskBindings.length ? 'running' : item.execution_state,
+        processing_actor:
+          standInProcessingActor(
+            currentTaskBinding?.runtimeTask?.runtimeHandle,
+            currentTaskBinding?.running === true
+          ) ?? item.processing_actor,
+      }}
       unread={unread}
       reference={item.id}
       display={display}
-      labels={createIssueBoardCardLabels(t)}
+      labels={{
+        ...createIssueBoardCardLabels(t),
+        ...(statusNames ? { statuses: statusNames } : {}),
+      }}
       agentNames={agentNames}
       translate={t}
       archiveLabel={archiveLabel}
@@ -198,50 +282,69 @@ export function CloudTodoBoardCard({
       onMarkRead={onMarkRead ? () => onMarkRead(item) : undefined}
       progressTaskBindings={progressTaskBindings}
       goal={
-        currentTaskBinding?.runtimeGoal
+        currentTaskBinding && currentGoal.goal
           ? {
               bindingId: currentTaskBinding.id,
-              objective: currentTaskBinding.runtimeGoal.objective,
+              objective: currentGoal.goal.objective,
             }
           : null
       }
       dragEnabled={editable && !dragDisabled}
       cardClassName="group/cloud-todo-card"
       onOpen={onClick}
+      summary={
+        item.can_view_detail !== false && item.badges?.length ? (
+          renderBadges ? (
+            renderBadges(item.badges)
+          ) : (
+            <IssueBadges
+              badges={item.badges}
+              compact
+              testId={`cloud-todo-card-badges-${item.id}`}
+            />
+          )
+        ) : null
+      }
       childrenAction={
-        cardAction ? (
-          <span className="absolute right-2 top-2 z-20">
-            <Tooltip label={cardAction.label} side="bottom" align="end">
-              <button
-                type="button"
-                data-testid={cardAction.testId}
-                aria-label={cardAction.label}
-                onClick={event => {
-                  event.stopPropagation()
-                  cardAction.onClick()
-                }}
-                className={
-                  cardAction.kind === 'archive'
-                    ? 'flex h-7 w-7 items-center justify-center rounded-md bg-background/90 text-text-muted opacity-0 shadow-sm transition hover:bg-muted hover:text-red-600 focus:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 group-hover/cloud-todo-card:opacity-100'
-                    : 'flex h-7 w-7 items-center justify-center rounded-md bg-background/90 text-text-muted opacity-0 shadow-sm transition hover:bg-muted hover:text-text-primary focus:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30 group-hover/cloud-todo-card:opacity-100'
-                }
-              >
-                {cardAction.kind === 'archive' ? (
-                  <Archive className="h-3.5 w-3.5" />
-                ) : (
-                  <CircleCheck className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </Tooltip>
-          </span>
-        ) : undefined
+        <>
+          {childrenAction}
+          {cardAction ? (
+            <span className="absolute right-2 top-2 z-20">
+              <Tooltip label={cardAction.label} side="bottom" align="end">
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={cardAction.testId}
+                  aria-label={cardAction.label}
+                  onClick={event => {
+                    event.stopPropagation()
+                    cardAction.onClick()
+                  }}
+                  className={
+                    cardAction.kind === 'archive'
+                      ? 'flex h-7 w-7 items-center justify-center rounded-md bg-background/90 text-text-muted opacity-0 shadow-sm transition hover:bg-muted hover:text-destructive focus:opacity-100 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30 group-hover/cloud-todo-card:opacity-100 wework:hover:text-red-600'
+                      : 'flex h-7 w-7 items-center justify-center rounded-md bg-background/90 text-text-muted opacity-0 shadow-sm transition hover:bg-muted hover:text-text-primary focus:opacity-100 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30 group-hover/cloud-todo-card:opacity-100'
+                  }
+                >
+                  {cardAction.kind === 'archive' ? (
+                    <Archive className="h-3.5 w-3.5" />
+                  ) : (
+                    <CircleCheck className="h-3.5 w-3.5" />
+                  )}
+                </ControlButton>
+              </Tooltip>
+            </span>
+          ) : undefined}
+        </>
       }
       renderTaskSummary={(binding, compact) => (
         <RuntimeTaskProgressSummary
           key={binding.id}
           item={item}
+          projectStore={projectStore}
           binding={binding}
           compact={compact}
+          conversationOptions={conversationOptions}
           progressDisplay={progressDisplay}
           active={binding.running || (binding.id === currentTaskBinding?.id && hasActiveTask)}
           changeRequestSnapshot={
@@ -272,11 +375,35 @@ export function CloudTodoBoardCard({
   )
 }
 
+function boardTaskAddress(
+  item: CloudLoopItem,
+  binding: CloudTodoBoardTaskBinding,
+  projectStore: CloudProject['project_store'] | null
+): RuntimeTaskAddress {
+  const address = { ...runtimeTaskBindingAddress(binding), ...binding.runtimeAddress }
+  return {
+    ...address,
+    ...(binding.modelSelection
+      ? { runtimeHandle: { ...address.runtimeHandle, modelSelection: binding.modelSelection } }
+      : {}),
+    ...(projectStore === 'backend'
+      ? {
+          projectSession: address.projectSession ?? {
+            projectId: String(item.cloud_project_id),
+            issueId: String(item.id),
+          },
+        }
+      : {}),
+  }
+}
+
 function RuntimeTaskProgressSummary({
   item,
+  projectStore,
   binding,
   compact,
   progressDisplay = 'compact',
+  conversationOptions,
   active,
   changeRequestSnapshot,
   repairingChangeRequest,
@@ -285,47 +412,41 @@ function RuntimeTaskProgressSummary({
   onOpenRuntimeTask,
 }: {
   item: CloudLoopItem
+  projectStore: CloudProject['project_store'] | null
   binding: CloudTodoBoardTaskBinding
   compact: boolean
   progressDisplay?: BoardCardProgressDisplay
+  conversationOptions: UseBoardRuntimeConversationsOptions
   active: boolean
   changeRequestSnapshot: TaskChangeRequestSnapshot | null
   repairingChangeRequest: boolean
   onContinueChangeRequestRepair?: () => Promise<void>
-  onLoadRuntimeGoal?: (address: RuntimeTaskAddress) => Promise<void>
+  onLoadRuntimeGoal?: BoardRuntimeGoalLoader
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
 }) {
   const t = useBoardTranslate()
   const { t: toolTranslate } = useTranslation('chat')
   const taskAddress = useMemo<RuntimeTaskAddress>(
-    () => ({
-      ...runtimeTaskBindingAddress({
-        device_id: binding.device_id,
-        task_id: binding.task_id,
-        modelSelection: binding.modelSelection,
-        executionContext: binding.executionContext,
-      }),
-      projectSession: {
-        projectId: String(item.cloud_project_id),
-        issueId: String(item.id),
-      },
-    }),
-    [
-      binding.device_id,
-      binding.executionContext,
-      binding.modelSelection,
-      binding.task_id,
-      item.cloud_project_id,
-      item.id,
-    ]
+    () => boardTaskAddress(item, binding, projectStore),
+    [binding, item, projectStore]
   )
-  useEffect(() => {
-    if (binding.runtimeGoalLoaded || !onLoadRuntimeGoal) return
-    void onLoadRuntimeGoal(taskAddress)
-  }, [binding.runtimeGoalLoaded, onLoadRuntimeGoal, taskAddress])
-  const { activity, responsePreview } = useRuntimeTaskProjection(
-    compact ? taskAddress : null,
-    active
+  const runtimeGoal = useBoardRuntimeGoal(taskAddress, onLoadRuntimeGoal, {
+    loaded: binding.runtimeGoalLoaded,
+    goal: binding.runtimeGoal,
+  })
+  const { t: goalTranslate } = useTranslation('common')
+  const recordTurns = useCallback(
+    (turns: RuntimeConversationTurn[]) => recordBoardRuntimeProjection(taskAddress, active, turns),
+    [active, taskAddress]
+  )
+  const turns = useBoardRuntimeConversations({
+    ...conversationOptions,
+    observedAddress: compact ? taskAddress : null,
+    onTurns: recordTurns,
+  })
+  const { activity, responsePreview } = useMemo(
+    () => runtimeTaskProgress(turns, active),
+    [active, turns]
   )
   const taskTitle = binding.task_title || binding.task_id
   const showCompactChangeRequest = compact && Boolean(changeRequestSnapshot?.changeRequest)
@@ -337,8 +458,8 @@ function RuntimeTaskProgressSummary({
       title={taskTitle}
       compact={compact}
       focused={progressDisplay === 'focused'}
-      goal={binding.runtimeGoal?.objective}
-      goalLoading={!binding.runtimeGoalLoaded && Boolean(onLoadRuntimeGoal)}
+      goal={runtimeGoal.goal?.objective}
+      goalLoading={runtimeGoal.loading}
       translate={t}
       activity={{
         ...activity,
@@ -352,18 +473,40 @@ function RuntimeTaskProgressSummary({
       reserveTrailingAction={showCompactChangeRequest}
       hideTaskIcon={Boolean(changeRequestSnapshot?.changeRequest)}
       status={
-        <DshContributionSlotSurface
-          attachedClassName="contents"
-          props={{
-            binding,
-            compact,
-            itemId: item.id,
-            onContinueRepair: onContinueChangeRequestRepair,
-            repairing: repairingChangeRequest,
-            snapshot: changeRequestSnapshot,
-          }}
-          slot={WEWORK_DSH_SLOTS.boardCardStatus}
-        />
+        <>
+          <DshContributionSlotSurface
+            attachedClassName="contents"
+            props={{
+              binding,
+              compact,
+              itemId: item.id,
+              onContinueRepair: onContinueChangeRequestRepair,
+              repairing: repairingChangeRequest,
+              snapshot: changeRequestSnapshot,
+            }}
+            slot={WEWORK_DSH_SLOTS.boardCardStatus}
+          />
+          {!compact && runtimeGoal.failed && (
+            <div
+              role="alert"
+              className="mb-2 flex items-center justify-between gap-2 text-xs text-destructive"
+            >
+              <span>{goalTranslate('todo.current_conversation_goal_failed')}</span>
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid={`cloud-todo-card-goal-retry-${item.id}-${binding.id}`}
+                className="shrink-0 rounded-md px-2 py-1 hover:bg-muted"
+                onClick={event => {
+                  event.stopPropagation()
+                  void runtimeGoal.retry()
+                }}
+              >
+                {goalTranslate('workbench.retry')}
+              </ControlButton>
+            </div>
+          )}
+        </>
       }
       conversation={
         !compact ? (
@@ -389,27 +532,34 @@ function RuntimeTaskProgressSummary({
   )
 }
 
-function useRuntimeTaskProjection(
-  address: RuntimeTaskAddress | null,
-  active: boolean
-): {
-  activity: RuntimeLiveActivity
-  responsePreview: string | null
-} {
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      address
-        ? subscribeRuntimeConversation(address, listener, {
-            retainWhileSubscribed: false,
-          })
-        : () => undefined,
-    [address]
-  )
-  const getSnapshot = useCallback(
-    () => (address ? getRuntimeConversationTurns(address) : EMPTY_RUNTIME_CONVERSATION_TURNS),
-    [address]
-  )
-  const turns = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-
-  return useMemo(() => runtimeTaskProgress(turns, active), [active, turns])
+function recordBoardRuntimeProjection(
+  address: RuntimeTaskAddress,
+  active: boolean,
+  turns: RuntimeConversationTurn[]
+) {
+  if (!isRuntimeChatStreamDebugEnabled()) return
+  const projection = runtimeTaskProgress(turns, active)
+  console.debug('[Wework project board] runtime progress projection', {
+    deviceId: address.deviceId,
+    taskId: address.taskId,
+    active,
+    turns: turns.map(turn => ({
+      id: turn.id,
+      status: turn.status,
+      items: turn.items.length,
+      itemOrder: turn.items.map(item => ({
+        id: item.id,
+        type: item.type,
+        ...(item.type === 'block'
+          ? {
+              blockType: item.block.type,
+              blockStatus: item.block.status,
+              contentLength: 'content' in item.block ? item.block.content?.length : undefined,
+            }
+          : {}),
+      })),
+    })),
+    activityActive: projection.activity.active,
+    processTextLength: projection.activity.processText.length,
+  })
 }

@@ -3,7 +3,7 @@ import { streamTerminalEvents } from './sse-events.js'
 import { TerminalRuntime, TerminalRuntimeError } from './terminal-runtime.js'
 
 export const name = 'wework-terminal-runtime'
-export const inject = ['webServer']
+export const inject = ['webServer', 'weworkRequestSecurity']
 
 const BASE_PATH = '/wework/terminal/v1'
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
@@ -12,19 +12,23 @@ export function apply(ctx) {
   const runtime = new TerminalRuntime({ spawn })
   ctx.effect(() => () => runtime.dispose(), 'wework-terminal-runtime: PTY registry')
   register(ctx, BASE_PATH, (req, res) => describe(req, res, runtime))
-  register(ctx, `${BASE_PATH}/rpc`, (req, res) => rpc(req, res, runtime))
+  register(ctx, `${BASE_PATH}/rpc`, (req, res) => rpc(req, res, runtime), { rpc: true })
   register(ctx, `${BASE_PATH}/events`, (req, res) => events(req, res, runtime))
 }
 
-function register(ctx, path, handler) {
+function register(ctx, path, handler, options) {
   ctx.effect(
-    () => ctx.webServer.register({ kind: 'exact', path, handler }),
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path,
+        handler: ctx.weworkRequestSecurity.wrap(handler, options),
+      }),
     `wework-terminal-runtime: ${path}`
   )
 }
 
 function describe(req, res, runtime) {
-  if (!trustedBrowserRequest(req)) return forbidden(res)
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return methodNotAllowed(res, 'GET, HEAD')
   }
@@ -32,10 +36,10 @@ function describe(req, res, runtime) {
 }
 
 async function rpc(req, res, runtime) {
-  if (!trustedBrowserRequest(req)) return forbidden(res)
   if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
   try {
     const body = await readJsonBody(req)
+    if (res.writableEnded || res.destroyed) return
     if (!isRecord(body) || typeof body.method !== 'string' || !isRecord(body.params)) {
       throw new TerminalRuntimeError(
         'invalid_params',
@@ -46,12 +50,13 @@ async function rpc(req, res, runtime) {
     const result = await runtime.request(body.method, body.params)
     sendJson(res, 200, { ok: true, result: result ?? null })
   } catch (error) {
+    if (res.writableEnded || res.destroyed) return
+    if (res.headersSent) return res.destroy()
     sendError(res, error)
   }
 }
 
 function events(req, res, runtime) {
-  if (!trustedBrowserRequest(req)) return forbidden(res)
   if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
   streamTerminalEvents(req, res, runtime, eventCursor(req))
 }
@@ -67,7 +72,7 @@ function eventCursor(req) {
 async function readJsonBody(req) {
   let bytes = 0
   const chunks = []
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     bytes += buffer.byteLength
     if (bytes > MAX_REQUEST_BODY_BYTES) {
@@ -83,22 +88,6 @@ async function readJsonBody(req) {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
     throw new TerminalRuntimeError('invalid_json', 'Request body is not valid JSON', 400)
-  }
-}
-
-function trustedBrowserRequest(req) {
-  const remoteAddress = req.socket?.remoteAddress ?? ''
-  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress)) return false
-  const fetchSite = singleHeader(req.headers['sec-fetch-site'])
-  if (fetchSite && !['same-origin', 'none'].includes(fetchSite)) return false
-  const origin = singleHeader(req.headers.origin)
-  const host = singleHeader(req.headers.host)
-  if (!origin) return true
-  if (!host) return false
-  try {
-    return new URL(origin).host === host
-  } catch {
-    return false
   }
 }
 
@@ -126,15 +115,9 @@ function sendJson(res, status, value, head = false) {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'content-length': Buffer.byteLength(body),
+    ...(status >= 400 ? { connection: 'close' } : {}),
   })
   res.end(head ? undefined : body)
-}
-
-function forbidden(res) {
-  sendJson(res, 403, {
-    ok: false,
-    error: { code: 'forbidden', message: 'Forbidden', retryable: false },
-  })
 }
 
 function methodNotAllowed(res, allow) {

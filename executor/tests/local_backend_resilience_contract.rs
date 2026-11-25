@@ -37,6 +37,7 @@ fn local_backend_config_uses_heartbeat_call_timeout_env() {
             backend_url: "http://localhost:8000".to_owned(),
             socket_url: String::new(),
             auth_token: "wg-token".to_owned(),
+            authenticated_user_id: None,
             runtime_auth_token: "runtime-wg-token".to_owned(),
         },
         ..DeviceConfig::default()
@@ -122,7 +123,7 @@ fn assert_log_timestamp(line: &str) {
     assert_eq!(timestamp.as_bytes()[16], b':');
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn runner_reconnects_after_two_consecutive_heartbeat_failures_to_preserve_online_ttl() {
     let transport = ScriptedTransport::with_call_results(vec![
         Ok(json!({"success": true})),
@@ -248,7 +249,7 @@ struct RecordedCall {
 #[derive(Clone, Debug)]
 struct RecordedEmit {
     event: String,
-    recorded_at: Instant,
+    recorded_at: tokio::time::Instant,
     failed: bool,
 }
 
@@ -381,7 +382,7 @@ impl LocalBackendTransport for ScriptedTransport {
             }
             self.emits.lock().unwrap().push(RecordedEmit {
                 event: event.to_owned(),
-                recorded_at: Instant::now(),
+                recorded_at: tokio::time::Instant::now(),
                 failed,
             });
             self.notify.notify_waiters();

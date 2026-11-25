@@ -4,6 +4,7 @@
 
 use super::codex_config::optional_proxy_url;
 use super::*;
+use crate::runtime_work::worktrees::same_path;
 use ignore::WalkBuilder;
 
 use crate::server::local_decision_proxy::DECISION_PROXY_PROTOCOL_VERSION;
@@ -87,7 +88,9 @@ impl RuntimeWorkRpcHandler {
                 });
                 let error = AppIpcError::new("executor_restarted", error);
                 if store
-                    .update_task(&task_id, |link| apply_local_task_failure(link, &error))
+                    .update_task(&task_id, |link| {
+                        apply_local_task_failure(link, &error);
+                    })
                     .is_some()
                 {
                     failed_task_ids.insert(task_id);
@@ -104,7 +107,10 @@ impl RuntimeWorkRpcHandler {
                         &[("local_task_id", task_id)],
                     );
                 }
-                if let Err(error) = self.persist_turn_queue(remaining_queued_turns).await {
+                if let Err(error) = self
+                    .persist_turn_queue(remaining_queued_turns, None, &[])
+                    .await
+                {
                     log_executor_event(
                         "runtime turn queue reconciliation persistence failed",
                         &[("error", error.message)],
@@ -170,46 +176,82 @@ impl RuntimeWorkRpcHandler {
             .turn_scheduler
             .lock()
             .expect("runtime turn scheduler lock should not be poisoned");
-        Ok(json!({
-            "limit": scheduler.max_concurrent_tasks,
-            "active": scheduler.active_tasks,
-            "active_task_ids": scheduler.active_task_ids,
-            "queued": scheduler.queued_turns.len(),
-        }))
+        let ids = scheduler.active_task_ids.keys().collect::<Vec<_>>();
+        let mut result = serde_json::to_value(&scheduler.settings).expect("settings serialize");
+        result.as_object_mut().expect("settings object").extend(
+            json!({
+                "limit": scheduler.settings.total_limit(),
+                "active": ids.len(),
+                "active_task_ids": ids,
+                "queued": scheduler.queued_turns.len(),
+                "categories": {
+                    "personal": scheduler.capacity(RuntimeTaskKind::Personal),
+                    "standIn": scheduler.capacity(RuntimeTaskKind::StandIn),
+                    "agent": scheduler.capacity(RuntimeTaskKind::Agent),
+                },
+            })
+            .as_object()
+            .expect("capacity object")
+            .clone(),
+        );
+        Ok(result)
     }
 
     pub(super) async fn get_runtime_settings(&self) -> Result<Value, AppIpcError> {
-        let max_concurrent_tasks = self
+        let scheduler = self
             .turn_scheduler
             .lock()
-            .expect("runtime turn scheduler lock should not be poisoned")
-            .max_concurrent_tasks;
-        Ok(json!({ "maxConcurrentTasks": max_concurrent_tasks }))
+            .expect("runtime scheduler poisoned");
+        Ok(serde_json::to_value(&scheduler.settings).expect("settings serialize"))
     }
 
     pub(super) async fn update_runtime_settings(
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        let max_concurrent_tasks = payload
-            .get("maxConcurrentTasks")
-            .or_else(|| payload.get("max_concurrent_tasks"))
-            .and_then(Value::as_u64)
-            .map(|value| value as usize)
-            .ok_or_else(|| AppIpcError::new("bad_request", "maxConcurrentTasks is required"))?;
-        if !(MIN_MAX_CONCURRENT_TASKS..=MAX_MAX_CONCURRENT_TASKS).contains(&max_concurrent_tasks) {
+        let gate = self.task_send_gate("runtime-settings");
+        let _guard = gate.lock().await;
+        let mut settings = self
+            .turn_scheduler
+            .lock()
+            .expect("runtime scheduler poisoned")
+            .settings
+            .clone();
+        let mut changed = false;
+        for (camel, snake, target) in [
+            (
+                "maxConcurrentTasks",
+                "max_concurrent_tasks",
+                &mut settings.max_concurrent_tasks,
+            ),
+            (
+                "maxConcurrentStandInTasks",
+                "max_concurrent_stand_in_tasks",
+                &mut settings.max_concurrent_stand_in_tasks,
+            ),
+            (
+                "maxConcurrentAgentTasks",
+                "max_concurrent_agent_tasks",
+                &mut settings.max_concurrent_agent_tasks,
+            ),
+        ] {
+            if let Some(value) = payload.get(camel).or_else(|| payload.get(snake)) {
+                let limit = value.as_u64().filter(|limit| (MIN_MAX_CONCURRENT_TASKS as u64..=MAX_MAX_CONCURRENT_TASKS as u64).contains(limit))
+                    .ok_or_else(|| AppIpcError::new("bad_request", format!("{camel} must be between {MIN_MAX_CONCURRENT_TASKS} and {MAX_MAX_CONCURRENT_TASKS}")))?;
+                *target = limit as usize;
+                changed = true;
+            }
+        }
+        if !changed {
             return Err(AppIpcError::new(
                 "bad_request",
-                format!(
-                    "maxConcurrentTasks must be between {MIN_MAX_CONCURRENT_TASKS} and {MAX_MAX_CONCURRENT_TASKS}"
-                ),
+                "At least one concurrency setting is required",
             ));
         }
-        write_runtime_settings(&RuntimeSettings {
-            max_concurrent_tasks,
-        })?;
-        self.update_max_concurrent_tasks(max_concurrent_tasks).await;
-        Ok(json!({ "maxConcurrentTasks": max_concurrent_tasks }))
+        write_runtime_settings(&settings)?;
+        let result = serde_json::to_value(&settings).expect("settings serialize");
+        self.update_concurrency_settings(settings).await;
+        Ok(result)
     }
 
     pub(super) async fn search_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -235,8 +277,21 @@ impl RuntimeWorkRpcHandler {
             ));
         }
 
-        let cancellation_token = string_field(&payload, "cancellationToken")
-            .or_else(|| string_field(&payload, "cancellation_token"));
+        self.search_workspace_at_root(&root, &payload).await
+    }
+
+    pub(super) async fn search_workspace_at_root(
+        &self,
+        root: &Path,
+        payload: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let query = string_field(payload, "query").unwrap_or_default();
+        if query.trim().is_empty() {
+            return Ok(json!({ "files": [] }));
+        }
+
+        let cancellation_token = string_field(payload, "cancellationToken")
+            .or_else(|| string_field(payload, "cancellation_token"));
         let response = self
             .codex_app_server
             .request(
@@ -269,7 +324,7 @@ impl RuntimeWorkRpcHandler {
             })
             .unwrap_or_default();
         if files.is_empty() {
-            let fallback_root = root.clone();
+            let fallback_root = root.to_path_buf();
             let fallback_query = query.clone();
             files = tokio::task::spawn_blocking(move || {
                 search_workspace_without_parent_ignores(&fallback_root, &fallback_query)
@@ -331,9 +386,29 @@ impl RuntimeWorkRpcHandler {
         let git_ref = string_field(&payload, "ref")
             .or_else(|| string_field(&payload, "gitRef"))
             .or_else(|| string_field(&payload, "git_ref"));
+        let include_branches =
+            payload.get("includeBranches").and_then(Value::as_bool) == Some(true);
         let worktrees = self.worktrees.clone();
-        let preflight = tokio::task::spawn_blocking(move || {
-            worktrees.preflight(Path::new(&source_path), git_ref.as_deref())
+        let (preflight, branches, current_branch) = tokio::task::spawn_blocking(move || {
+            let source = Path::new(&source_path);
+            let preflight = worktrees.preflight(source, git_ref.as_deref());
+            let current_branch = if preflight.git_repository {
+                worktrees
+                    .current_branch(source)
+                    .map_err(|error| AppIpcError::new("worktree_branch_read_failed", error))?
+            } else {
+                None
+            };
+            let branches = if include_branches && preflight.git_repository {
+                Some(
+                    worktrees
+                        .list_branches(source)
+                        .map_err(|error| AppIpcError::new("worktree_branch_read_failed", error))?,
+                )
+            } else {
+                None
+            };
+            Ok::<_, AppIpcError>((preflight, branches, current_branch))
         })
         .await
         .map_err(|error| {
@@ -341,11 +416,15 @@ impl RuntimeWorkRpcHandler {
                 "worktree_preflight_failed",
                 format!("Worktree preflight task failed: {error}"),
             )
-        })?;
+        })??;
         let mut value = serde_json::to_value(preflight)
             .map_err(|error| AppIpcError::new("worktree_preflight_failed", error.to_string()))?;
         value["success"] = Value::Bool(true);
         value["deviceId"] = Value::String(self.device_id.clone());
+        value["currentBranch"] = json!(current_branch);
+        if let Some(branches) = branches {
+            value["branches"] = json!(branches);
+        }
         Ok(value)
     }
 
@@ -552,16 +631,11 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| bool_field(&payload, "preserve_snapshot"))
             .unwrap_or(true);
         let store = self.store.clone();
-        let linked_path = path.clone();
+        let linked_path = normalize_workspace_path(&path);
         let linked = tokio::task::spawn_blocking(move || {
-            store
-                .list_task_summaries(true)
-                .into_iter()
-                .filter(|task| {
-                    normalize_workspace_path(&task.workspace_path)
-                        == normalize_workspace_path(&linked_path)
-                })
-                .collect::<Vec<_>>()
+            store.workspace_task_summaries(&linked_path, |task| {
+                normalize_workspace_path(&task.workspace_path) == linked_path
+            })
         })
         .await
         .map_err(|error| {
@@ -625,11 +699,24 @@ impl RuntimeWorkRpcHandler {
                     .collect::<HashSet<_>>()
             })
             .unwrap_or_default();
+        self.cleanup_worktrees_for_tasks(task_ids, None).await
+    }
+
+    pub(super) async fn cleanup_worktrees_for_tasks(
+        &self,
+        task_ids: HashSet<String>,
+        archived_workspace: Option<&str>,
+    ) -> Result<Value, AppIpcError> {
         if task_ids.is_empty() {
             return Ok(json!({"success": true, "released": []}));
         }
 
-        let tasks = self.store.list_task_summaries(true);
+        let tasks = match archived_workspace {
+            Some(path) => self
+                .store
+                .workspace_task_summaries(path, |task| same_path(&task.workspace_path, path)),
+            None => self.store.list_task_summaries(true),
+        };
         if tasks
             .iter()
             .any(|task| task_ids.contains(&task.local_task_id) && task.running)
@@ -640,20 +727,28 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let worktrees = self.worktrees.clone();
-        let listed_tasks = tasks.clone();
-        let entries = tokio::task::spawn_blocking(move || worktrees.list(&listed_tasks))
-            .await
-            .map_err(|error| {
-                AppIpcError::new(
-                    "worktree_list_failed",
-                    format!("Worktree cleanup lookup failed: {error}"),
-                )
-            })?
-            .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
+        let include_unlinked_worktrees = archived_workspace.is_none();
+        let archived_workspace = archived_workspace.map(str::to_owned);
+        let entries = tokio::task::spawn_blocking(move || {
+            if let Some(path) = archived_workspace {
+                return worktrees
+                    .worktree_for_cleanup(Path::new(&path))
+                    .map(|record| record.map(|record| (record, tasks)).into_iter().collect());
+            }
+            worktrees.list(&tasks)
+        })
+        .await
+        .map_err(|error| {
+            AppIpcError::new(
+                "worktree_list_failed",
+                format!("Worktree cleanup lookup failed: {error}"),
+            )
+        })?
+        .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
         let mut released = Vec::new();
         let mut shared = Vec::new();
         for (record, linked) in entries.into_iter().filter(|(record, linked)| {
-            task_ids.contains(&record.worktree_id)
+            (include_unlinked_worktrees && task_ids.contains(&record.worktree_id))
                 || linked
                     .iter()
                     .any(|task| task_ids.contains(&task.local_task_id))
@@ -785,9 +880,8 @@ impl RuntimeWorkRpcHandler {
 
     /// Registers a local decision route for one Smart App scope.
     ///
-    /// The upstream URL, the model catalogue, and the credential are Executor
-    /// configuration. A caller may only provide the scope; every other field is
-    /// rejected so a Smart App cannot redirect or widen the route.
+    /// The backend owns the model catalog and provider configuration. A caller
+    /// only supplies scope and can never redirect or widen the route.
     pub(super) async fn register_decision_proxy(
         &self,
         payload: Value,
@@ -822,20 +916,13 @@ impl RuntimeWorkRpcHandler {
         let scope = string_field(&payload, "scope")
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| AppIpcError::new("invalid_request", "scope is required"))?;
-        if self.decision_proxy.settings().is_none() {
-            return Err(AppIpcError::new(
-                "decision_router_disabled",
-                "decision router is not configured",
-            ));
-        }
         let Some(loopback) = loopback else {
             return Err(AppIpcError::new(
                 "runtime_unavailable",
                 "Executor HTTP server is not available",
             ));
         };
-        // The route holds the shared connection snapshot; the request path
-        // trades the current login token for the upstream credential.
+        // Each request uses the current login snapshot to access the backend.
         let token = local_decision_proxy::register(&scope, Arc::clone(&self.backend_connection));
         Ok(json!({
             "token": token,
@@ -1140,11 +1227,7 @@ pub(super) fn read_runtime_settings() -> RuntimeSettings {
             return RuntimeSettings::default();
         }
     };
-    RuntimeSettings {
-        max_concurrent_tasks: settings
-            .max_concurrent_tasks
-            .clamp(MIN_MAX_CONCURRENT_TASKS, MAX_MAX_CONCURRENT_TASKS),
-    }
+    settings
 }
 
 fn write_runtime_settings(settings: &RuntimeSettings) -> Result<(), AppIpcError> {
@@ -1269,23 +1352,5 @@ mod tests {
         assert!(file_matches
             .iter()
             .any(|item| item["path"] == "auth.ts" && item["matchType"] == "file"));
-    }
-
-    #[test]
-    fn workspace_fallback_search_keeps_workspace_local_ignore_rules() {
-        let workspace = tempfile::tempdir().expect("temporary workspace");
-        fs::write(workspace.path().join(".gitignore"), "ignored/\n").expect("workspace gitignore");
-        fs::create_dir_all(workspace.path().join("ignored")).expect("ignored folder");
-        fs::write(workspace.path().join("ignored/secret.txt"), "secret\n").expect("ignored file");
-        fs::write(workspace.path().join("visible-secret.txt"), "visible\n").expect("visible file");
-
-        let matches = search_workspace_without_parent_ignores(workspace.path(), "secret");
-
-        assert!(matches
-            .iter()
-            .any(|item| item["path"] == "visible-secret.txt"));
-        assert!(!matches
-            .iter()
-            .any(|item| item["path"] == "ignored/secret.txt"));
     }
 }

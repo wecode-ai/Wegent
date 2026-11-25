@@ -1,6 +1,9 @@
-import { useEffect, useRef } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { useRef } from 'react'
 import type { PluginDistribution } from '../pluginDistribution'
+import { PluginInstallWarning } from '../PluginInstallWarning'
 import { PluginSourceAvatar } from '../PluginSourceAvatar'
 
 export interface InstallPluginDialogTarget {
@@ -12,41 +15,54 @@ export interface InstallPluginDialogTarget {
   logoContrastPad?: boolean
   useLogoInitial?: boolean
   logoDistribution?: PluginDistribution
+  isOfficial?: boolean
   componentCount: number
   requiredConnectionNames?: string[]
 }
 
 interface InstallPluginDialogProps {
   plugin: InstallPluginDialogTarget
+  confirmDisabled?: boolean
   onCancel: () => void
   onConfirm: () => void
 }
 
-export function InstallPluginDialog({ plugin, onCancel, onConfirm }: InstallPluginDialogProps) {
+export function InstallPluginDialog({
+  plugin,
+  confirmDisabled = false,
+  onCancel,
+  onConfirm,
+}: InstallPluginDialogProps) {
   const { t } = useTranslation('common')
-  const confirmRef = useRef<HTMLButtonElement>(null)
+  const unofficial = !plugin.isOfficial
+  const dialogRef = useRef<HTMLElement>(null)
   const logo = plugin.logoUrl?.trim() || ''
   const useInitial = Boolean(plugin.useLogoInitial) || !logo
   const requiredConnectionNames = plugin.requiredConnectionNames ?? []
   const requiredConnectionName =
     requiredConnectionNames.length === 1 ? requiredConnectionNames[0]?.trim() || null : null
 
-  useEffect(() => {
-    confirmRef.current?.focus()
-  }, [])
-
   return (
     <div
       className="plugin-dialog-overlay fixed inset-0 z-modal flex items-center justify-center px-6"
       onClick={onCancel}
     >
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="install-plugin-dialog-title"
-        data-testid="install-plugin-dialog"
-        className="plugin-dialog-surface w-full max-w-[480px] overflow-hidden"
-        onClick={event => event.stopPropagation()}
+      <DialogSurface
+        onClose={onCancel}
+        initialFocus={
+          unofficial
+            ? '[data-testid="install-plugin-dialog-cancel"]'
+            : '[data-testid="install-plugin-dialog-confirm"]'
+        }
+        render={
+          <section
+            ref={dialogRef}
+            aria-labelledby="install-plugin-dialog-title"
+            data-testid="install-plugin-dialog"
+            className="plugin-dialog-surface w-full max-w-[480px] overflow-hidden"
+            onClick={event => event.stopPropagation()}
+          />
+        }
       >
         <div className="plugin-dialog-divider border-b px-6 py-5">
           <div className="flex items-center gap-3">
@@ -69,6 +85,7 @@ export function InstallPluginDialog({ plugin, onCancel, onConfirm }: InstallPlug
           </div>
         </div>
         <div className="space-y-3 px-6 py-5 text-sm leading-5 text-text-secondary">
+          {unofficial && <PluginInstallWarning />}
           <p>
             <strong className="text-text-primary">{plugin.name}</strong>
             {(plugin.publisher || plugin.version) && (
@@ -104,19 +121,19 @@ export function InstallPluginDialog({ plugin, onCancel, onConfirm }: InstallPlug
           </ul>
         </div>
         <div className="plugin-dialog-divider flex justify-end gap-2 border-t px-6 py-4">
-          <button
+          <ControlButton
+            variant="ghost"
             type="button"
             data-testid="install-plugin-dialog-cancel"
-            className="h-9 rounded-lg px-4 text-sm font-medium text-text-secondary hover:bg-surface"
             onClick={onCancel}
           >
             {t('workbench.cancel', '取消')}
-          </button>
-          <button
-            ref={confirmRef}
+          </ControlButton>
+          <ControlButton
+            variant="primary"
             type="button"
             data-testid="install-plugin-dialog-confirm"
-            className="flex h-9 items-center gap-2 rounded-lg bg-text-primary px-4 text-sm font-medium text-background hover:bg-text-primary/90"
+            disabled={confirmDisabled}
             onClick={onConfirm}
           >
             {requiredConnectionNames.length > 0
@@ -127,9 +144,9 @@ export function InstallPluginDialog({ plugin, onCancel, onConfirm }: InstallPlug
                   })
                 : t('workbench.plugins_install_and_connect', '安装并连接')
               : t('workbench.plugins_install_plugin', '安装插件')}
-          </button>
+          </ControlButton>
         </div>
-      </section>
+      </DialogSurface>
     </div>
   )
 }

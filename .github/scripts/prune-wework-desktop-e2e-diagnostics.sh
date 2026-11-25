@@ -13,6 +13,9 @@ find "$diagnostics_root" \
   -maxdepth 2 \
   -type d \
   ! -name 'electron-user-data' \
+  ! -name 'backend-rs-logs' \
+  ! -name 'electron-logs' \
+  ! -name 'release-logs' \
   -prune \
   -exec rm -rf {} +
 

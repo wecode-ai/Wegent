@@ -3,7 +3,7 @@ import { cp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { until } from './plugin-regression-fixture.mjs'
 
-export function bundledPluginUpgradeFixture(codexHome, plugins) {
+export function bundledPluginUpgradeFixture(codexHome, plugins, readyTimeoutMs) {
   const chatPath = join(codexHome, 'sessions', 'bundled-upgrade-preservation.jsonl')
   return {
     async prepare() {
@@ -30,11 +30,27 @@ export function bundledPluginUpgradeFixture(codexHome, plugins) {
       await writeFile(chatPath, 'preserve this conversation\n')
     },
     async verify(control) {
-      await until(
-        async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
-        result => plugins.every(({ name }) => result.states[name]?.status === 'ready'),
-        'Bundled plugin upgrades did not reach ready'
-      )
+      let lastStates
+      try {
+        // Startup RPCs can defer cache upgrades, so use the workbench readiness budget.
+        await until(
+          async () => {
+            const result = JSON.parse(await control.command('getBundledPluginUpdates', 'body'))
+            lastStates = result.states
+            return result
+          },
+          result => plugins.every(({ name }) => result.states[name]?.status === 'ready'),
+          'Bundled plugin upgrades did not reach ready',
+          readyTimeoutMs
+        )
+      } catch (cause) {
+        throw new Error(
+          `Bundled plugin upgrades did not reach ready: ${JSON.stringify(lastStates)}`,
+          {
+            cause,
+          }
+        )
+      }
       for (const { name, version } of plugins) {
         const result = JSON.parse(
           await control.command('ensureBundledPluginUpdated', 'body', { value: name })

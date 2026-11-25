@@ -1,13 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { createSkillPreviewResource } from './capabilityResources'
+import { useState, useSyncExternalStore } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-import {
-  previewSkills,
-  installSkills,
-  discardSkillPreview,
-  type SkillPreview,
-} from '@/api/local/capabilities'
+import { previewSkills, installSkills } from '@/api/local/capabilities'
 import { useTranslation } from '@/hooks/useTranslation'
 import { CapabilityDialog, fieldClass } from './CapabilityDialog'
 
@@ -36,17 +32,15 @@ export function SkillInstallDialog({
   const [gitRef, setGitRef] = useState('')
   const [remember, setRemember] = useState(true)
   const [scope, setScope] = useState<'personal' | 'project'>('personal')
-  const [preview, setPreview] = useState<SkillPreview | null>(null)
-  const token = useRef<string | null>(null)
+  const [previewResource] = useState(createSkillPreviewResource)
+  const preview = useSyncExternalStore(
+    previewResource.subscribe,
+    previewResource.getSnapshot,
+    previewResource.getSnapshot
+  )
   const [selected, setSelected] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  useEffect(
-    () => () => {
-      if (token.current) void discardSkillPreview(token.current).catch(() => {})
-    },
-    []
-  )
   async function choose(directory: boolean) {
     try {
       const result = await invokeDesktopHost<{ canceled: boolean; filePaths: string[] }>(
@@ -66,8 +60,7 @@ export function SkillInstallDialog({
     setError('')
     try {
       const result = await previewSkills(source.trim(), kind, gitRef.trim() || undefined)
-      token.current = result.token
-      setPreview(result)
+      if (!previewResource.accept(result)) return
       setSelected([])
       if (kind === 'git' && remember) {
         try {
@@ -93,7 +86,7 @@ export function SkillInstallDialog({
     setError('')
     try {
       await installSkills(preview.token, selected, scope === 'project' ? projectPath : undefined)
-      token.current = null
+      previewResource.installed()
       onInstalled()
     } catch (e) {
       setError(`${t('installFailed')} ${e instanceof Error ? e.message : ''}`)
@@ -201,12 +194,10 @@ export function SkillInstallDialog({
                 disabled={busy}
                 data-testid="skill-change-source"
                 onClick={async () => {
-                  if (!token.current) return
+                  if (!preview) return
                   setBusy(true)
                   try {
-                    await discardSkillPreview(token.current)
-                    token.current = null
-                    setPreview(null)
+                    await previewResource.discard()
                   } catch {
                     setError(t('previewFailed'))
                   } finally {
@@ -282,6 +273,7 @@ export function SkillInstallDialog({
           </Button>
           <Button
             size="sm"
+            type="submit"
             data-testid="skill-install-submit"
             disabled={busy || (preview ? !selected.length : !source.trim())}
           >

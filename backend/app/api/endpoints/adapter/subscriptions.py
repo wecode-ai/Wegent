@@ -28,16 +28,11 @@ from app.schemas.subscription import (
     DiscoverSubscriptionsListResponse,
     SubscriptionCreate,
     SubscriptionInDB,
-    SubscriptionListResponse,
-    SubscriptionTriggerType,
     SubscriptionUpdate,
 )
 from app.services.subscription import subscription_service
 from app.services.subscription.follow_service import subscription_follow_service
 from app.services.subscription.helpers import validate_subscription_for_read
-from app.services.subscription.notification_service import (
-    subscription_notification_service,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -45,39 +40,6 @@ router = APIRouter()
 
 
 # ========== Subscription Configuration Endpoints ==========
-
-
-@router.get("", response_model=SubscriptionListResponse)
-def list_subscriptions(
-    page: int = Query(1, ge=1, description="Page number"),
-    limit: int = Query(20, ge=1, le=100, description="Items per page"),
-    enabled: Optional[bool] = Query(None, description="Filter by enabled status"),
-    trigger_type: Optional[SubscriptionTriggerType] = Query(
-        None, description="Filter by trigger type"
-    ),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """
-    List current user's Subscription configurations.
-
-    Returns paginated list of Subscriptions with support for filtering by enabled status
-    and trigger type.
-    """
-    skip = (page - 1) * limit
-
-    items, total, invalid_count = subscription_service.list_subscriptions(
-        db=db,
-        user_id=current_user.id,
-        skip=skip,
-        limit=limit,
-        enabled=enabled,
-        trigger_type=trigger_type,
-    )
-
-    return SubscriptionListResponse(
-        total=total, items=items, invalid_schedule_count=invalid_count
-    )
 
 
 @router.post("", response_model=SubscriptionInDB, status_code=status.HTTP_201_CREATED)
@@ -148,6 +110,14 @@ def list_executions(
     include_silent: bool = Query(
         False, description="Include silent executions (COMPLETED_SILENT)"
     ),
+    preview_chars: Optional[int] = Query(
+        None,
+        ge=200,
+        le=20000,
+        description="Cut prompt and result_summary of the caller's own executions "
+        "to this many characters and set the truncated flags. Omit to return full "
+        "content.",
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
 ):
@@ -159,6 +129,11 @@ def list_executions(
 
     By default, silent executions (COMPLETED_SILENT) are excluded. Set include_silent=True
     to include them in the results.
+
+    When preview_chars is set, prompt and result_summary of the caller's own
+    executions are cut to that many characters and the matching *_truncated flags
+    are set, so the timeline can load the full execution on demand. Executions of
+    followed or public subscriptions are returned whole.
     """
     skip = (page - 1) * limit
 
@@ -172,6 +147,7 @@ def list_executions(
         start_date=start_date,
         end_date=end_date,
         include_silent=include_silent,
+        preview_chars=preview_chars,
     )
 
     return BackgroundExecutionListResponse(total=total, items=items)
@@ -202,7 +178,6 @@ def get_stale_executions(
 
     from app.models.kind import Kind
     from app.models.subscription import BackgroundExecution
-    from app.schemas.subscription import Subscription
 
     # Calculate threshold
     threshold = datetime.utcnow() - timedelta(hours=hours)

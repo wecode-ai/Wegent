@@ -7,6 +7,8 @@ import { queueMessages } from "./conversation/queueMessages";
 import { projectWorkMessages } from "./controls/projectWorkMessages";
 import { conversationMessages } from "./conversation/messages";
 import { boardCardMessages } from "./issue-card/messages";
+import { boardSortMessages } from "./project-board/messages";
+import { boardViewMessages } from "./project-board/viewMessages";
 import { composerMessages } from "./controls/messages";
 import { modelMessages } from "./controls/modelMessages";
 import { markdownMessages } from "./markdown/MarkdownServices";
@@ -17,6 +19,7 @@ import { activityMessages } from "./issue-detail/activityMessages";
 
 import { runtimeProfileMessages } from "./runtime-profile/messages";
 import { executionEnvironmentMessages } from "./execution-environment/messages";
+import { settingsMessages } from "./project-manage/settingsMessages";
 
 export type CollaborationLocale = "zh-CN" | "en";
 
@@ -257,8 +260,76 @@ const sharedMessages: Record<
   Readonly<Record<string, string>>
 > = {
   "zh-CN": {
+    "todo.milestone": "里程碑",
+    "todo.no_milestone": "未设置里程碑",
+    "todo.milestone_error": "里程碑操作失败，请重试",
+    "todo.milestone_retry": "重试",
+    "todo.permission_owner": "所有者",
+    "todo.project_members_intro": "管理项目访问权限与成员职责。",
+    "todo.project_membership_inherit_hint":
+      "分组成员自动获得项目访问权限，分组管理员始终可管理项目。",
+    "todo.project_membership_restricted_hint":
+      "仅分组管理员自动加入，其他成员需直接邀请。",
+    "todo.project_membership_restricted_short": "仅邀请成员",
+    "todo.project_member_access": "角色与来源",
+    "todo.project_member_inherited_named": "继承自 {{space}}",
+    "todo.project_member_inherited_parent": "继承自父分组",
+    "todo.project_member_direct": "直接邀请",
+    "todo.project_member_project_role": "项目角色",
+    "todo.reset_member_role": "恢复 {{name}} 的分组角色",
+    "todo.reset_member_role_confirm":
+      "移除“{{name}}”的项目角色，恢复分组角色？",
+    "todo.project_member_owner": "本地项目所有者",
+    "todo.project_members_loading": "正在加载成员…",
+    "todo.project_members_empty": "暂无项目成员",
+    "todo.project_member_inherited_hint":
+      "项目角色可覆盖分组成员或只读成员的继承角色，移除项目角色后恢复继承。分组管理员始终可管理项目。",
+    "todo.project_member_capability_hint":
+      "职责与能力在离开输入框后自动保存，帮助 AI 选择合适的负责人。",
+    "todo.permission_admin": "管理员",
+    "todo.permission_member": "成员",
+    "todo.permission_viewer": "只读成员",
+    "todo.project_membership_mode": "项目成员模式",
+    "todo.project_membership_inherit": "继承分组成员",
+    "todo.project_membership_restricted": "受限：仅继承分组管理员",
+    "todo.agent_disabled": "已停用",
+    "todo.agent_authorization_revoked": "资源授权已失效",
+    "todo.agent_permission_readonly": "只读账号无法执行",
+    "todo.agent_reactivate_share": "授权并重新启用",
+    "todo.agent_resource_sharing_required": "需要资源所有者共享到分组",
+    "todo.agent_private_share_required": "原私有绑定需要明确共享后启用",
+    "todo.add_project_agent_description":
+      "添加后会共享到父分组并向项目成员开放使用。原定义和私人凭据仍按原权限管理。",
+    "todo.agent_picker_search": "搜索智能体",
+    "todo.add_project_agent": "添加智能体",
+    "todo.create_agent": "新建智能体",
+    "todo.add_to_project": "加入项目",
+    "todo.add_to_workspace": "加入分组",
+    "todo.agent_picker_list": "选择一个智能体",
+    "todo.agent_picker_loading": "正在加载智能体…",
+    "todo.agent_picker_load_failed": "无法加载智能体",
+    "todo.agent_picker_shared": "分组共享",
+    "todo.agent_picker_personal": "我的智能体",
+    "todo.agent_picker_added": "已添加",
+    "todo.agent_picker_no_match": "没有匹配的智能体",
+    "todo.agent_picker_empty": "还没有可添加的智能体",
+    "todo.agent_picker_try_search": "试试其他名称，或清除搜索。",
+    "todo.agent_picker_create_hint": "新建一个智能体，让它协助处理任务。",
+    "todo.agent_picker_share_hint": "请让分组管理员共享智能体后再添加。",
+    "todo.agent_picker_clear_search": "清除搜索",
+    "todo.agent_picker_selected": "已选择：{{name}}",
+    "todo.agent_picker_select_hint": "选择智能体后即可添加",
+    "todo.agent_picker_adding": "添加中…",
+    "todo.agent_picker_description": "选择一个智能体，加入后即可分配项目任务。",
+    "todo.agent_picker_workspace_description":
+      "选择一个智能体，供分组内项目复用。",
+    "todo.agent_picker_workspace_share":
+      "添加后分组内项目可复用此智能体。原定义和私人凭据仍按原权限管理。",
     "common.actions": "操作",
-    "issue_creation.owner": "负责人",
+    "standIn.start_failed": "任务已创建，助理未能启动：",
+    "standIn.retry": "重试处理",
+    "issue_creation.do_myself": "我",
+    "issue_creation.owner": "分配给",
     "issue_creation.user": "成员",
     "issue_creation.agent": "智能体",
     "issue_creation.group": "协作小组",
@@ -272,7 +343,9 @@ const sharedMessages: Record<
     "common.create": "创建",
     "common.delete": "删除",
     "common.remove": "移除",
+    "common.more": "更多",
     "common.retry": "重试",
+    "common.loading": "正在加载…",
     "common.save": "保存",
     "todo.codex_environment_hint":
       "任务会在所选执行环境的独立工作目录中运行，并关联当前协作项目。",
@@ -281,6 +354,14 @@ const sharedMessages: Record<
     "todo.status_in_progress": "进行中",
     "todo.status_in_review": "待确认",
     "todo.status_completed": "已完成",
+    "todo.trigger_status_changed": "进入指定状态后",
+    "todo.trigger_status_changed_description": "Issue 进入指定状态时",
+    "todo.matching_status": "状态",
+    "todo.select_matching_status": "请选择状态",
+    "todo.trigger_entered_processing": "进入处理阶段后",
+    "todo.automatic_processing_prompt": "提示词（可选）",
+    "todo.automatic_processing_prompt_hint":
+      "触发时发送给 AI，用于处理当前 Issue；留空按目标职责处理。",
     "todo.projects_home": "项目空间",
     "todo.projects_home_subtitle": "跨项目的个人工作台与项目空间概览",
     "todo.new_project_space": "新建项目空间",
@@ -304,9 +385,9 @@ const sharedMessages: Record<
     "todo.home_my_todos": "待我处理",
     "todo.my_work": "我的工作",
     "todo.home_no_todos": "暂无待处理事项",
-    "todo.home_all_spaces": "全部空间",
+    "todo.home_all_spaces": "全部分组",
     "todo.projects_home_footnote":
-      "本地空间保存在当前设备；云端空间可与项目成员共享任务、文件和交付。",
+      "本地分组保存在当前设备；云端分组可与项目成员共享任务、文件和交付。",
     "todo.home_manage_title": "管理项目空间",
     "todo.home_manage_search": "搜索项目空间",
     "todo.home_manage_empty": "没有匹配的项目空间",
@@ -317,7 +398,7 @@ const sharedMessages: Record<
       "浏览共享文件，以及按 Issue 和任务整理的交付快照。",
     "todo.shared_files": "共享文件",
     "todo.file_count": "{{count}} 个文件",
-    "todo.delivery_issue_count": "{{count}} 个 Issue · 只读交付快照",
+    "todo.delivery_issue_count": "{{count}} 个 Issue · 交付物",
     "todo.folder": "文件夹",
     "todo.task_with_id": "任务 · {{id}}",
     "todo.issue_with_id": "Issue · {{id}}",
@@ -359,6 +440,40 @@ const sharedMessages: Record<
     "todo.file_move_failed": "重命名或移动失败",
     "todo.manage_project": "管理项目",
     "todo.manage_project_description": "管理项目成员、标签和看板布局。",
+    "todo.execution_environment_configuration_conflict":
+      "配置已在别处更新，草稿尚未保存。载入最新配置会替换草稿；也可保留草稿并刷新版本，检查后再保存。保存会替换最新的执行环境配置。",
+    "todo.execution_environment_draft_rebased":
+      "已读取最新版本。草稿尚未保存，请检查后再保存。",
+    "todo.execution_environment_configuration_reloaded": "已载入最新配置。",
+    "todo.execution_environment_refresh_failed":
+      "读取最新配置失败，草稿已保留。请重试读取。",
+    "todo.execution_environment_reload_configuration": "载入最新配置",
+    "todo.execution_environment_rebase_configuration": "保留草稿并刷新版本",
+    "todo.settings_connection_failed": "无法连接服务，请检查连接后重试。",
+    "todo.execution_environment_setup_exit":
+      "第 {{step}} 个初始化步骤失败（退出码 {{code}}）。请检查命令后重新准备项目目录。",
+    "todo.execution_environment_setup_timeout":
+      "第 {{step}} 个初始化步骤超时。请检查命令后重新准备项目目录。",
+    "todo.execution_environment_setup_failed":
+      "第 {{step}} 个初始化步骤失败。请检查命令和工作目录后重新准备。",
+    "todo.event_sources_empty":
+      "当前项目尚未接入事件来源。请由项目管理员完成来源接入，再刷新列表。",
+    "todo.event_sources_setup_help": "查看接入说明",
+    "todo.event_sources_refresh": "刷新来源",
+    "todo.event_sources_load_failed": "读取事件来源失败，请重试。",
+    "todo.automatic_processing_issue_description": "新 Issue 说明（可选）",
+    "todo.automatic_processing_human_description_hint":
+      "触发后创建新 Issue，并将此内容写入事项说明，再指派给所选成员。",
+    "todo.automatic_processing_group_prompt_hint":
+      "新建 Issue 时写入事项说明。已有 Issue 的处理要求请写在 Issue 内容或小组协作规则中。",
+    "todo.automatic_processing_human_hint":
+      "触发后将 Issue 指派给所选成员。成员按 Issue 内容处理，此规则不会启动 AI 执行。",
+    "todo.automatic_processing_group_runner_hint":
+      "由小组负责人协调处理；AI 执行时使用小组与成员已配置的运行方式。",
+    "todo.automatic_processing_agent_runner_hint":
+      "AI 按智能体已保存的执行环境与模型策略运行，同一 Issue 的后续执行会沿用其绑定关系。",
+    "todo.ai_configuration": "AI 配置",
+    "todo.execution_environment_ready": "项目目录已准备好",
     "todo.ai_team": "AI 团队",
     "todo.ai_team_members": "成员",
     "todo.ai_team_groups": "协作团队",
@@ -382,16 +497,34 @@ const sharedMessages: Record<
     "todo.private_project_description": "仅项目成员可以进入。",
     "todo.public_project": "公开项目",
     "todo.public_project_description":
-      "所有登录用户按所选角色进入；任务可见范围由安全级别控制。",
+      "所有登录用户可只读浏览；任务可见范围由安全级别控制。",
     "todo.public_access_role": "所有登录用户的角色",
     "todo.default_issue_security": "新任务默认可见范围",
     "todo.issue_security": "任务可见范围",
     "todo.issue_security_open": "项目可访问者可见",
     "todo.issue_security_related": "仅相关人员可见",
+    "todo.batch_status_failed": "部分任务更新失败，请查看以下原因并重试。",
     "todo.project_tags": "标签",
     "todo.project_tags_description": "用于区分任务类型并筛选看板。",
     "todo.create_tag": "新建标签",
     "todo.tag_name_placeholder": "输入标签名称",
+    "todo.tag_name": "标签名称",
+    "todo.matching_tag": "标签",
+    "todo.matching_tag_placeholder": "输入需要匹配的标签",
+    "todo.trigger_tag_added": "添加标签后",
+    "todo.delete_automatic_rule": "删除自动处理规则",
+    "todo.delete_automatic_rule_description":
+      "删除后将停止此规则的后续自动处理，且无法恢复。",
+    "todo.view_automatic_processing": "查看自动处理",
+    "todo.automatic_rule_read_only":
+      "只读：你可以查看规则，只有项目管理者可以修改。",
+    "todo.execution_environment_setup_command": "初始化命令",
+    "todo.execution_environment_setup_directory_label": "工作目录（可选）",
+    "common.deleting": "删除中…",
+    "todo.project_settings_refresh_failed":
+      "配置已保存，但项目信息刷新失败。请重试刷新。",
+    "todo.tag_name_too_long": "标签名称不能超过 32 个字符",
+    "todo.tag_limit_exceeded": "最多添加 20 个不同标签",
     "todo.confirm_rename": "确认重命名",
     "todo.cancel_rename": "取消重命名",
     "todo.tag_menu": "{{tag}} 标签菜单",
@@ -403,7 +536,15 @@ const sharedMessages: Record<
     "todo.keep_existing_token": "留空保留当前令牌",
     "todo.access_token": "访问令牌",
     "todo.saved": "已保存",
+    "todo.save_failed": "保存失败，请重试",
+    "todo.unsaved_changes": "有未保存的修改",
     "todo.save_assignment": "保存分配",
+    "todo.notify_assignee": "通知负责人",
+    "todo.search_milestone": "搜索里程碑",
+    "todo.no_matching_milestone": "没有匹配的里程碑",
+    "todo.save_and_notify": "保存并通知",
+    "todo.save_without_notification": "仅保存不通知",
+    "todo.save_options": "保存选项",
     "todo.token_required": "需要配置令牌",
     "todo.board_layout": "看板布局",
     "todo.board_layout_description": "配置项目状态和任务卡片显示内容。",
@@ -437,7 +578,9 @@ const sharedMessages: Record<
     "todo.remove_member_confirm": "从项目中移除“{{name}}”？",
     "todo.delete_tag_confirm": "删除标签“{{tag}}”{{suffix}}？",
     "todo.delete_tag_usage_suffix": "，并从 {{count}} 个任务上移除",
+    "todo.load_collaboration_data_failed": "加载协作数据失败",
     "todo.load_project_failed": "加载项目失败",
+    "todo.load_tag_catalog_failed": "加载标签目录失败",
     "todo.update_visibility_failed": "更新项目权限失败",
     "todo.save_card_display_failed": "保存卡片显示设置失败",
     "todo.save_statuses_failed": "保存状态设置失败",
@@ -457,6 +600,8 @@ const sharedMessages: Record<
     "todo.file_downloading": "下载中…",
     "todo.view_all_count": "查看全部 {{count}} 个",
     "todo.collapse": "收起",
+    "todo.expand_properties": "展开更多属性",
+    "todo.collapse_properties": "收起更多属性",
     "todo.download_name": "下载 {{name}}",
     "todo.remove_name": "删除 {{name}}",
     "todo.not_set": "未设置",
@@ -471,6 +616,33 @@ const sharedMessages: Record<
     "todo.back": "返回",
     "todo.delivered": "已交付",
     "todo.no_delivery_description": "无交付说明",
+    "delivery.title_label": "交付标题",
+    "delivery.notes_label": "备注",
+    "delivery.files_label": "文件",
+    "delivery.edit": "编辑",
+    "delivery.replace_file": "替换文件",
+    "delivery.conflict": "交付物已被更新，本次修改尚未保存。请重新加载后编辑。",
+    "delivery.reload": "重新加载（放弃本次修改）",
+    "delivery.save": "保存修改",
+    "delivery.saving": "正在保存…",
+    "delivery.save_failed": "保存失败，请重试",
+    "delivery.load_source_messages": "补选来源会话消息",
+    "delivery.source_unavailable":
+      "来源会话不可用，已收录的内容仍可保留或移除。",
+    "delivery.selected_chat": "\u9009\u62e9\u6d88\u606f",
+    "delivery.select_files": "\u9009\u62e9\u6587\u4ef6",
+    "delivery.remove_file": "\u79fb\u9664\u6587\u4ef6",
+    "todo.delivery_notes": "交付说明",
+    "todo.delivery_message_count": "{{count}} 条消息",
+    "todo.delivery_summary_failed": "内容加载失败，点击查看",
+    "todo.delivery_summary_loading": "正在加载内容…",
+    "todo.delivery_empty": "无交付内容",
+    "todo.delivery_unknown_author": "交付人未知",
+    "todo.delivery_author_id": "用户 #{{id}}",
+    "todo.delivery_by": "{{name}} 交付",
+    "todo.delivery_conversation": "交付会话",
+    "todo.delivery_user": "用户",
+    "todo.delivery_assistant": "助手",
     "todo.priority_none": "无",
     "todo.issue_status": "状态",
     "todo.issue_priority": "优先级",
@@ -480,12 +652,26 @@ const sharedMessages: Record<
     "todo.priority_urgent": "紧急",
     "todo.assignee": "负责人",
     "todo.search_assignee": "搜索负责人",
+    "todo.comment_assign_to": "转派给：",
+    "todo.comment_assignment_mode": "分派方式",
+    "todo.assign_current_issue": "分派当前事项",
+    "todo.create_child_issue": "创建子事项",
+    "todo.send_and_create_child": "发送并创建子事项",
+    "todo.child_created_from_comment": "已根据这条评论创建子事项：{{title}}",
+    "todo.assignment_suggestion": "转派建议：{{name}}",
+    "todo.dismiss_assignment_suggestion": "忽略转派建议",
+    "todo.send_and_assign": "发送并转派",
+    "todo.keep_assignee": "保持当前",
+    "todo.confirm_assignment": "填入转派对象",
+    "todo.assign_only": "转派",
     "todo.no_matching_assignee": "没有匹配的负责人",
+    "todo.no_matching_collaborator": "没有匹配的参与者",
     "todo.assignee_add_member": "添加人员",
     "todo.assignee_add_agent": "添加智能体",
     "todo.members": "成员",
     "todo.agents": "机器人",
     "todo.agent_teams": "Wegent 智能体",
+    "todo.workspace_agents": "分组智能体",
     "todo.parent_issue": "父任务",
     "todo.top_level_issue": "顶层任务",
     "todo.no_parent_issue": "无父任务",
@@ -498,29 +684,49 @@ const sharedMessages: Record<
     "todo.schedule_range_invalid": "开始时间不能晚于结束时间",
     "todo.creator": "创建人",
     "todo.add_tag": "添加标签",
-    "todo.iteration": "迭代",
     "todo.collaborators": "参与者",
     "todo.add_collaborator": "添加参与者",
     "todo.none": "暂无",
-    "todo.select_project_member": "选择项目空间成员",
-    "todo.requirement": "关联需求",
+    "todo.select_project_member": "搜索并选择参与者",
+    "todo.outside_issue_person":
+      "非项目成员：确认后仅可管理该 Issue，不会加入项目。",
+    "todo.confirm_outside_issue_person": "确认邀请非项目成员",
+    "todo.issue_person_access":
+      "仅授予该 Issue 的管理权限，不改变项目成员关系。",
+    "todo.confirm_issue_invitation": "确认 Issue 邀请",
+    "todo.collaborators_unavailable": "此项目暂不支持编辑参与者",
     "todo.new_issue": "新建任务",
+    "todo.issue_markdown_hint": "支持 Markdown，可拖拽文件到编辑器添加附件",
+    "todo.created_at_short": "创建于 {{date}}",
+    "todo.automation_source": "自动化",
     "todo.issue_detail": "任务详情",
     "todo.project_space": "项目空间",
     "todo.new_sub_issue": "新建子任务",
     "todo.copy_issue_id": "复制任务编号",
     "todo.saving": "保存中…",
     "todo.exit_full_screen": "退出全屏",
+    "todo.restore_issue_sidebar": "还原侧边栏",
+    "todo.expand_issue_detail": "展开详情",
+    "todo.current_state": "当前状态",
+    "todo.more_properties": "更多信息",
     "todo.full_screen": "全屏显示",
     "todo.issue_details": "任务详情",
     "todo.close_issue_detail": "关闭任务详情",
     "todo.manual_trigger": "手动触发",
     "todo.scheduled_trigger": "定时触发",
+    "todo.schedule_weekdays": "周一至周五",
+    "todo.automation_workday_only": "仅中国大陆法定工作日执行",
+    "todo.automation_workday_only_hint":
+      "按北京时间日期跳过法定休息日，包含补班周末。选择“每天”可覆盖全部补班日；其他重复规则仍限制执行日期。",
     "todo.unassigned": "未指派",
     "todo.issue_title": "任务标题",
+    "todo.title_required": "请输入事项标题",
     "todo.issue_title_placeholder": "目标或事项标题",
     "todo.issue_description": "任务描述",
+    "todo.issue_description_placeholder": "添加描述，说明背景、目标或处理要求…",
+    "todo.no_issue_description": "暂无描述",
     "todo.expand_description": "展开描述",
+    "todo.edit_description": "编辑描述",
     "todo.current_conversation": "当前会话",
     "todo.expand_conversation": "点击展开会话",
     "todo.assignment": "指派",
@@ -597,11 +803,16 @@ const sharedMessages: Record<
     "todo.draft_saved": "草稿已保存",
     "todo.create_shortcut_hint": "ESC 关闭 · ⌘↵ 创建{{draft}}",
     "todo.save_shortcut_hint": "ESC 关闭 · ⌘↵ 保存",
-    "notifications.ask_title": "是否通知负责人",
-    "notifications.ask_body": "可以选择是否向负责人发送通知。",
-    "notifications.without_notification": "不通知",
-    "notifications.with_notification": "通知",
     "todo.assignment_chain_trigger": "查看指派详情",
+    "todo.assignment_chain_collapse": "收起指派详情",
+    "todo.assignment_chain_title": "指派详情",
+    "todo.assignment_chain_unassigned": "未指派",
+    "todo.assignment_chain_agent": "机器人",
+    "todo.assignment_chain_team": "Wegent 智能体",
+    "todo.assignment_chain_group": "协作小组",
+    "todo.assignment_action_assign": "指派",
+    "todo.assignment_action_reassign": "转派",
+    "todo.assignment_action_unassign": "取消指派",
     "todo.delete_issue": "删除任务",
     "todo.delete_issue_action": "删除任务 {{title}}",
     "todo.delete_issue_title": "删除任务？",
@@ -615,7 +826,7 @@ const sharedMessages: Record<
     "todo.archive_issue_title": "归档任务？",
     "todo.archive_issue_description": "“{{title}}”将从看板中归档。",
     "todo.archive_issue_children_description":
-      "“{{title}}”及同批已完成子任务将从看板中归档。",
+      "“{{title}}”及其子任务将从看板中归档。",
     "todo.archive_issue_restore_hint": "归档后可从当前项目的归档箱恢复。",
     "todo.archive_issue_failed_count": "{{count}} 个任务归档失败，请重试。",
     "todo.archive_completed_tasks": "归档已完成任务",
@@ -648,8 +859,6 @@ const sharedMessages: Record<
       "可见范围：{{value}}。控制谁可以查看这个 Issue 的详情。",
     "todo.execution_duration_help":
       "执行时长：{{duration}}。从本轮执行开始后持续计时。",
-    "todo.expand_execution_details": "展开",
-    "todo.collapse_execution_details": "收起",
     "todo.follow_up_owner": "跟进人",
     "todo.new_task": "新建任务",
     "todo.no_linked_task": "暂无关联任务",
@@ -679,14 +888,96 @@ const sharedMessages: Record<
       "本地项目仅支持使用 Codex 或 Claude Code 执行器的智能体",
     "todo.project_owned_agent": "项目智能体",
     "todo.edit_project_agent": "编辑",
+    "todo.delete_project_agent": "删除",
+    "todo.delete_project_agent_title": "删除项目智能体？",
+    "todo.delete_project_agent_hint":
+      "删除后，已有任务和执行历史会保留，共享智能体不受影响。",
+    "todo.delete_project_agent_failed": "删除失败，请重试",
+    "todo.project_agent_in_use":
+      "此智能体仍在协作小组中。请先替换或移除小组成员，再删除。",
+    "todo.project_agent_managed": "当前设备智能体由系统管理，无法删除。",
     "todo.update_project_agent_failed": "更新项目智能体失败",
     "todo.codex_runtime_selection_hint":
       "运行环境在启动任务时选择，不与智能体绑定。",
     "workbench.quick_view_conversation": "查看对话",
   },
   en: {
+    "todo.milestone": "Milestone",
+    "todo.no_milestone": "No milestone",
+    "todo.milestone_error": "Milestone operation failed. Try again",
+    "todo.milestone_retry": "Retry",
+    "todo.permission_owner": "Owner",
+    "todo.project_members_intro":
+      "Manage project access and member responsibilities.",
+    "todo.project_membership_inherit_hint":
+      "Group members inherit project access. Group administrators always manage this project.",
+    "todo.project_membership_restricted_hint":
+      "Only group administrators inherit access. Invite other members directly.",
+    "todo.project_membership_restricted_short": "Invite only",
+    "todo.project_member_access": "Role and source",
+    "todo.project_member_inherited_named": "Inherited from {{space}}",
+    "todo.project_member_inherited_parent": "Inherited from parent group",
+    "todo.project_member_direct": "Direct invitation",
+    "todo.project_member_project_role": "Project role",
+    "todo.reset_member_role": "Restore {{name}}’s group role",
+    "todo.reset_member_role_confirm":
+      "Remove the project role for “{{name}}” and restore the group role?",
+    "todo.project_member_owner": "Local project owner",
+    "todo.project_members_loading": "Loading members…",
+    "todo.project_members_empty": "No project members yet",
+    "todo.project_member_inherited_hint":
+      "Project roles can override inherited member or viewer roles. Removing a project role restores inheritance. Group administrators always manage the project.",
+    "todo.project_member_capability_hint":
+      "Responsibilities save when you leave the field and help AI choose the right assignee.",
+    "todo.permission_admin": "Administrator",
+    "todo.permission_member": "Member",
+    "todo.permission_viewer": "Viewer",
+    "todo.project_membership_mode": "Project membership",
+    "todo.project_membership_inherit": "Inherit group members",
+    "todo.project_membership_restricted":
+      "Restricted: inherit group administrators",
+    "todo.agent_disabled": "Disabled",
+    "todo.agent_authorization_revoked": "Resource authorization revoked",
+    "todo.agent_permission_readonly": "Your role permits viewing only",
+    "todo.agent_reactivate_share": "Share and re-enable",
+    "todo.agent_resource_sharing_required":
+      "The resource owner needs to share this Agent with the group",
+    "todo.agent_private_share_required":
+      "This private binding requires explicit sharing before enabling",
+    "todo.add_project_agent_description":
+      "Adding an Agent shares it with the parent group for project use. Definitions and private credentials retain their own permissions.",
+    "todo.agent_picker_search": "Search agents",
+    "todo.add_project_agent": "Add agent",
+    "todo.create_agent": "Create agent",
+    "todo.add_to_project": "Add to project",
+    "todo.add_to_workspace": "Add to group",
+    "todo.agent_picker_list": "Choose an agent",
+    "todo.agent_picker_loading": "Loading agents…",
+    "todo.agent_picker_load_failed": "Unable to load agents",
+    "todo.agent_picker_shared": "Shared with group",
+    "todo.agent_picker_personal": "My agents",
+    "todo.agent_picker_added": "Already added",
+    "todo.agent_picker_no_match": "No matching agents",
+    "todo.agent_picker_empty": "No agents available to add",
+    "todo.agent_picker_try_search": "Try another name or clear your search.",
+    "todo.agent_picker_create_hint": "Create an agent to help with tasks.",
+    "todo.agent_picker_share_hint":
+      "Ask a group administrator to share an agent first.",
+    "todo.agent_picker_clear_search": "Clear search",
+    "todo.agent_picker_selected": "Selected: {{name}}",
+    "todo.agent_picker_select_hint": "Select an agent to continue",
+    "todo.agent_picker_adding": "Adding…",
+    "todo.agent_picker_description":
+      "Choose an agent to assign project tasks to.",
+    "todo.agent_picker_workspace_description":
+      "Choose an agent for projects in this group to reuse.",
+    "todo.agent_picker_workspace_share":
+      "Projects in this group can reuse this agent. Definitions and private credentials retain their own permissions.",
     "common.actions": "Actions",
-    "issue_creation.owner": "Assignee",
+    "standIn.start_failed": "Issue created. Stand-in could not start:",
+    "standIn.retry": "Retry",
+    "issue_creation.do_myself": "Me",
+    "issue_creation.owner": "Assign to",
     "issue_creation.user": "People",
     "issue_creation.agent": "Agents",
     "issue_creation.group": "Teams",
@@ -700,7 +991,9 @@ const sharedMessages: Record<
     "common.create": "Create",
     "common.delete": "Delete",
     "common.remove": "Remove",
+    "common.more": "More",
     "common.retry": "Retry",
+    "common.loading": "Loading…",
     "common.save": "Save",
     "todo.codex_environment_hint":
       "Tasks run in their own working directories on the selected execution environment and remain linked to this collaboration project.",
@@ -709,8 +1002,17 @@ const sharedMessages: Record<
     "todo.status_in_progress": "In progress",
     "todo.status_in_review": "In review",
     "todo.status_completed": "Completed",
+    "todo.trigger_status_changed": "Status reached",
+    "todo.trigger_status_changed_description":
+      "When an issue enters the selected status",
+    "todo.matching_status": "Status",
+    "todo.select_matching_status": "Select a status",
+    "todo.trigger_entered_processing": "Processing phase entered",
+    "todo.automatic_processing_prompt": "Prompt (optional)",
+    "todo.automatic_processing_prompt_hint":
+      "Sent to AI when triggered to work on the current Issue. Leave blank to use the target's responsibilities.",
     "todo.projects_home": "Project spaces",
-    "todo.projects_home_subtitle": "Your cross-project workspace overview",
+    "todo.projects_home_subtitle": "Your cross-project space overview",
     "todo.new_project_space": "New project space",
     "todo.home_stat_projects": "Project spaces",
     "todo.home_stat_total_items": "Total issues",
@@ -732,9 +1034,9 @@ const sharedMessages: Record<
     "todo.home_my_todos": "Needs my action",
     "todo.my_work": "My work",
     "todo.home_no_todos": "Nothing needs your action",
-    "todo.home_all_spaces": "All spaces",
+    "todo.home_all_spaces": "All groups",
     "todo.projects_home_footnote":
-      "Local spaces stay on this device. Cloud spaces share issues, files, and deliveries with project members.",
+      "Local groups stay on this device. Cloud groups share issues, files, and deliveries with project members.",
     "todo.home_manage_title": "Manage project spaces",
     "todo.home_manage_search": "Search project spaces",
     "todo.home_manage_empty": "No matching project spaces",
@@ -745,8 +1047,7 @@ const sharedMessages: Record<
       "Browse shared files and delivery snapshots organized by issue and task.",
     "todo.shared_files": "Shared files",
     "todo.file_count": "{{count}} files",
-    "todo.delivery_issue_count":
-      "{{count}} issues · read-only delivery snapshots",
+    "todo.delivery_issue_count": "{{count}} issues · deliveries",
     "todo.folder": "Folder",
     "todo.task_with_id": "Task · {{id}}",
     "todo.issue_with_id": "Issue · {{id}}",
@@ -790,6 +1091,46 @@ const sharedMessages: Record<
     "todo.manage_project": "Manage project",
     "todo.manage_project_description":
       "Manage project members, tags, and board layout.",
+    "todo.execution_environment_configuration_conflict":
+      "Configuration changed elsewhere. Your draft is unsaved. Loading the latest configuration replaces your draft. Alternatively, keep your draft and refresh the version, then review it before saving. Saving replaces the latest environment configuration.",
+    "todo.execution_environment_draft_rebased":
+      "Latest version loaded. Your draft is unsaved; review it before saving.",
+    "todo.execution_environment_configuration_reloaded":
+      "Latest configuration loaded.",
+    "todo.execution_environment_refresh_failed":
+      "Could not read the latest configuration. Your draft is preserved. Retry reading.",
+    "todo.execution_environment_reload_configuration":
+      "Load latest configuration",
+    "todo.execution_environment_rebase_configuration":
+      "Keep draft and refresh version",
+    "todo.settings_connection_failed":
+      "Could not connect to the service. Check the connection and retry.",
+    "todo.execution_environment_setup_exit":
+      "Setup step {{step}} failed (exit code {{code}}). Check the command, then prepare the project directory again.",
+    "todo.execution_environment_setup_timeout":
+      "Setup step {{step}} timed out. Check the command, then prepare the project directory again.",
+    "todo.execution_environment_setup_failed":
+      "Setup step {{step}} failed. Check its command and working directory, then prepare again.",
+    "todo.event_sources_empty":
+      "No event sources are connected to this project. Ask a project administrator to connect a source, then refresh the list.",
+    "todo.event_sources_setup_help": "Setup instructions",
+    "todo.event_sources_refresh": "Refresh sources",
+    "todo.event_sources_load_failed":
+      "Could not load event sources. Please retry.",
+    "todo.automatic_processing_issue_description":
+      "New Issue description (optional)",
+    "todo.automatic_processing_human_description_hint":
+      "When triggered, create a new Issue with this description and assign it to the selected member.",
+    "todo.automatic_processing_group_prompt_hint":
+      "Used as the description when creating an Issue. For an existing Issue, put handling requirements in its content or the collaboration group rules.",
+    "todo.automatic_processing_human_hint":
+      "Assign the Issue to the selected member. They work from the Issue content; this rule does not start an AI execution.",
+    "todo.automatic_processing_group_runner_hint":
+      "The group leader coordinates the work. AI execution uses the group and members’ configured runtime policies.",
+    "todo.automatic_processing_agent_runner_hint":
+      "AI uses the Agent’s saved environment and model policies. Follow-up execution for the same Issue retains its bindings.",
+    "todo.ai_configuration": "AI configuration",
+    "todo.execution_environment_ready": "Project directory ready",
     "todo.ai_team": "AI team",
     "todo.ai_team_members": "Members",
     "todo.ai_team_groups": "Collaboration teams",
@@ -821,10 +1162,30 @@ const sharedMessages: Record<
     "todo.issue_security": "Issue visibility",
     "todo.issue_security_open": "Visible to project users",
     "todo.issue_security_related": "Related people only",
+    "todo.batch_status_failed":
+      "Some issues could not be updated. Review the errors and retry.",
     "todo.project_tags": "Tags",
     "todo.project_tags_description": "Classify issues and filter the board.",
     "todo.create_tag": "New tag",
     "todo.tag_name_placeholder": "Tag name",
+    "todo.tag_name": "Tag name",
+    "todo.matching_tag": "Tag",
+    "todo.matching_tag_placeholder": "Enter the tag to match",
+    "todo.trigger_tag_added": "Tag added",
+    "todo.delete_automatic_rule": "Delete automatic rule",
+    "todo.delete_automatic_rule_description":
+      "Deleting stops future processing by this rule and cannot be undone.",
+    "todo.view_automatic_processing": "View automatic rule",
+    "todo.automatic_rule_read_only":
+      "Read only: you can view this rule. Project managers can change it.",
+    "todo.execution_environment_setup_command": "Setup command",
+    "todo.execution_environment_setup_directory_label":
+      "Working directory (optional)",
+    "common.deleting": "Deleting…",
+    "todo.project_settings_refresh_failed":
+      "Configuration saved, but project details could not be refreshed. Retry the refresh.",
+    "todo.tag_name_too_long": "Tag names cannot exceed 32 characters",
+    "todo.tag_limit_exceeded": "Cannot have more than 20 distinct tags",
     "todo.confirm_rename": "Confirm rename",
     "todo.cancel_rename": "Cancel rename",
     "todo.tag_menu": "{{tag}} tag menu",
@@ -837,7 +1198,15 @@ const sharedMessages: Record<
     "todo.keep_existing_token": "Leave empty to keep the current token",
     "todo.access_token": "Access token",
     "todo.saved": "Saved",
+    "todo.save_failed": "Save failed. Try again.",
+    "todo.unsaved_changes": "Unsaved changes",
     "todo.save_assignment": "Save assignment",
+    "todo.notify_assignee": "Notify assignee",
+    "todo.search_milestone": "Search milestones",
+    "todo.no_matching_milestone": "No matching milestones",
+    "todo.save_and_notify": "Save and notify",
+    "todo.save_without_notification": "Save without notifying",
+    "todo.save_options": "Save options",
     "todo.token_required": "A token is required",
     "todo.board_layout": "Board layout",
     "todo.board_layout_description":
@@ -873,7 +1242,9 @@ const sharedMessages: Record<
     "todo.remove_member_confirm": "Remove “{{name}}” from the project?",
     "todo.delete_tag_confirm": "Delete tag “{{tag}}”{{suffix}}?",
     "todo.delete_tag_usage_suffix": " and remove it from {{count}} issues",
+    "todo.load_collaboration_data_failed": "Failed to load collaboration data",
     "todo.load_project_failed": "Failed to load project",
+    "todo.load_tag_catalog_failed": "Failed to load tag catalog",
     "todo.update_visibility_failed": "Failed to update project visibility",
     "todo.save_card_display_failed": "Failed to save card display settings",
     "todo.save_statuses_failed": "Failed to save status settings",
@@ -894,6 +1265,8 @@ const sharedMessages: Record<
     "todo.file_downloading": "Downloading…",
     "todo.view_all_count": "View all {{count}}",
     "todo.collapse": "Collapse",
+    "todo.expand_properties": "Show more properties",
+    "todo.collapse_properties": "Show fewer properties",
     "todo.download_name": "Download {{name}}",
     "todo.remove_name": "Remove {{name}}",
     "todo.not_set": "Not set",
@@ -908,6 +1281,34 @@ const sharedMessages: Record<
     "todo.back": "Back",
     "todo.delivered": "Delivered",
     "todo.no_delivery_description": "No delivery description",
+    "delivery.title_label": "Delivery title",
+    "delivery.notes_label": "Notes",
+    "delivery.files_label": "Files",
+    "delivery.edit": "Edit",
+    "delivery.replace_file": "Replace file",
+    "delivery.conflict":
+      "This delivery has changed. Your edits have not been saved. Reload before editing again.",
+    "delivery.reload": "Reload and discard edits",
+    "delivery.save": "Save changes",
+    "delivery.saving": "Saving…",
+    "delivery.save_failed": "Could not save changes. Try again.",
+    "delivery.load_source_messages": "Select more source messages",
+    "delivery.source_unavailable":
+      "The source conversation is unavailable. Existing messages can still be kept or removed.",
+    "delivery.selected_chat": "Selected messages",
+    "delivery.select_files": "Select files",
+    "delivery.remove_file": "Remove file",
+    "todo.delivery_notes": "Delivery notes",
+    "todo.delivery_message_count": "{{count}} messages",
+    "todo.delivery_summary_failed": "Content unavailable, click to view",
+    "todo.delivery_summary_loading": "Loading contents…",
+    "todo.delivery_empty": "No delivery content",
+    "todo.delivery_unknown_author": "Unknown author",
+    "todo.delivery_author_id": "User #{{id}}",
+    "todo.delivery_by": "Delivered by {{name}}",
+    "todo.delivery_conversation": "Delivered conversation",
+    "todo.delivery_user": "User",
+    "todo.delivery_assistant": "Assistant",
     "todo.priority_none": "None",
     "todo.issue_status": "Status",
     "todo.issue_priority": "Priority",
@@ -917,12 +1318,27 @@ const sharedMessages: Record<
     "todo.priority_urgent": "Urgent",
     "todo.assignee": "Assignee",
     "todo.search_assignee": "Search assignees",
+    "todo.comment_assign_to": "Assign to:",
+    "todo.comment_assignment_mode": "Assignment action",
+    "todo.assign_current_issue": "Assign current Issue",
+    "todo.create_child_issue": "Create child Issue",
+    "todo.send_and_create_child": "Send and create child Issue",
+    "todo.child_created_from_comment":
+      "Created a child Issue from this comment: {{title}}",
+    "todo.assignment_suggestion": "Suggested assignee: {{name}}",
+    "todo.dismiss_assignment_suggestion": "Dismiss assignment suggestion",
+    "todo.send_and_assign": "Send and assign",
+    "todo.keep_assignee": "Keep current",
+    "todo.confirm_assignment": "Use as assignment target",
+    "todo.assign_only": "Assign",
     "todo.no_matching_assignee": "No matching assignees",
+    "todo.no_matching_collaborator": "No matching participants",
     "todo.assignee_add_member": "Add member",
     "todo.assignee_add_agent": "Add agent",
     "todo.members": "Members",
     "todo.agents": "Bots",
     "todo.agent_teams": "Wegent agents",
+    "todo.workspace_agents": "Group agents",
     "todo.parent_issue": "Parent issue",
     "todo.top_level_issue": "Top-level issue",
     "todo.no_parent_issue": "No parent issue",
@@ -935,29 +1351,54 @@ const sharedMessages: Record<
     "todo.schedule_range_invalid": "Start time cannot be after end time",
     "todo.creator": "Creator",
     "todo.add_tag": "Add tag",
-    "todo.iteration": "Iteration",
     "todo.collaborators": "Participants",
     "todo.add_collaborator": "Add participant",
     "todo.none": "None",
-    "todo.select_project_member": "Select a project member",
-    "todo.requirement": "Related requirement",
+    "todo.select_project_member": "Search and select participants",
+    "todo.outside_issue_person":
+      "Outside this project: manage this Issue only; project membership is unchanged.",
+    "todo.confirm_outside_issue_person":
+      "Confirm invitation outside the project",
+    "todo.issue_person_access":
+      "Manage this Issue only; project membership is unchanged.",
+    "todo.confirm_issue_invitation": "Confirm Issue invitation",
+    "todo.collaborators_unavailable":
+      "Editing participants is not available for this project yet",
     "todo.new_issue": "New issue",
+    "todo.issue_markdown_hint":
+      "Markdown supported. Drop files into the editor to attach them.",
+    "todo.created_at_short": "Created {{date}}",
+    "todo.automation_source": "Automation",
     "todo.issue_detail": "Issue details",
     "todo.project_space": "Project space",
     "todo.new_sub_issue": "New sub-issue",
     "todo.copy_issue_id": "Copy issue ID",
     "todo.saving": "Saving…",
     "todo.exit_full_screen": "Exit full screen",
+    "todo.restore_issue_sidebar": "Restore sidebar",
+    "todo.expand_issue_detail": "Expand details",
+    "todo.current_state": "Current status",
+    "todo.more_properties": "More properties",
     "todo.full_screen": "Full screen",
     "todo.issue_details": "Issue details",
     "todo.close_issue_detail": "Close issue details",
     "todo.manual_trigger": "Manual trigger",
     "todo.scheduled_trigger": "Scheduled trigger",
+    "todo.schedule_weekdays": "Monday–Friday",
+    "todo.automation_workday_only":
+      "Run only on mainland China statutory workdays",
+    "todo.automation_workday_only_hint":
+      "Uses Beijing dates, excludes statutory days off and includes make-up working weekends. Choose Daily to include every make-up workday; other recurrence rules still limit dates.",
     "todo.unassigned": "Unassigned",
     "todo.issue_title": "Issue title",
+    "todo.title_required": "Enter an issue title",
     "todo.issue_title_placeholder": "Goal or issue title",
     "todo.issue_description": "Issue description",
+    "todo.issue_description_placeholder":
+      "Add a description with background, goals, or requirements…",
+    "todo.no_issue_description": "No description yet",
     "todo.expand_description": "Expand description",
+    "todo.edit_description": "Edit description",
     "todo.current_conversation": "Current conversation",
     "todo.expand_conversation": "Expand conversation",
     "todo.assignment": "Assignment",
@@ -1038,12 +1479,16 @@ const sharedMessages: Record<
     "todo.draft_saved": "Draft saved",
     "todo.create_shortcut_hint": "ESC close · ⌘↵ create{{draft}}",
     "todo.save_shortcut_hint": "ESC close · ⌘↵ save",
-    "notifications.ask_title": "Notify the assignee?",
-    "notifications.ask_body":
-      "Choose whether to send the assignee a notification.",
-    "notifications.without_notification": "Do not notify",
-    "notifications.with_notification": "Notify",
     "todo.assignment_chain_trigger": "View assignment details",
+    "todo.assignment_chain_collapse": "Hide assignment details",
+    "todo.assignment_chain_title": "Assignment details",
+    "todo.assignment_chain_unassigned": "Unassigned",
+    "todo.assignment_chain_agent": "Bot",
+    "todo.assignment_chain_team": "Wegent Agent",
+    "todo.assignment_chain_group": "Collaboration group",
+    "todo.assignment_action_assign": "Assign",
+    "todo.assignment_action_reassign": "Reassign",
+    "todo.assignment_action_unassign": "Unassign",
     "todo.delete_issue": "Delete issue",
     "todo.delete_issue_action": "Delete issue {{title}}",
     "todo.delete_issue_title": "Delete this issue?",
@@ -1061,7 +1506,7 @@ const sharedMessages: Record<
     "todo.archive_issue_description":
       "“{{title}}” will be archived from the board.",
     "todo.archive_issue_children_description":
-      "“{{title}}” and completed child issues archived with it will be removed from the board.",
+      "“{{title}}” and its child issues will be removed from the board.",
     "todo.archive_issue_restore_hint":
       "You can restore it later from this project's archive.",
     "todo.archive_issue_failed_count":
@@ -1097,8 +1542,6 @@ const sharedMessages: Record<
       "Visibility: {{value}}. Controls who can view this issue's details.",
     "todo.execution_duration_help":
       "Execution duration: {{duration}}. Counts from the start of the current run.",
-    "todo.expand_execution_details": "Expand",
-    "todo.collapse_execution_details": "Collapse",
     "todo.follow_up_owner": "Owner",
     "todo.new_task": "New task",
     "todo.no_linked_task": "No linked tasks",
@@ -1129,12 +1572,23 @@ const sharedMessages: Record<
       "Local projects support only Agents that use the Codex or Claude Code runtime.",
     "todo.project_owned_agent": "Project agent",
     "todo.edit_project_agent": "Edit",
+    "todo.delete_project_agent": "Delete",
+    "todo.delete_project_agent_title": "Delete project Agent?",
+    "todo.delete_project_agent_hint":
+      "Existing tasks, execution history and the shared Agent will be kept.",
+    "todo.delete_project_agent_failed": "Deletion failed. Please try again.",
+    "todo.project_agent_in_use":
+      "This Agent is still in a collaboration group. Replace or remove it from the group first.",
+    "todo.project_agent_managed":
+      "The current-device Agent is managed by the system and cannot be deleted.",
     "todo.update_project_agent_failed": "Failed to update the project agent",
     "todo.codex_runtime_selection_hint":
       "Choose an execution environment when starting a run; it is not bound to the agent.",
     "workbench.quick_view_conversation": "View conversation",
   },
 };
+
+import { issueCommentMessages } from "./issue-detail/issueCommentMessages";
 
 export function createCollaborationTranslator(
   locale: CollaborationLocale,
@@ -1147,6 +1601,7 @@ export function createCollaborationTranslator(
         ? `${key}_${pluralRules.select(options.count)}`
         : key;
     let value =
+      issueCommentMessages[locale][key] ??
       autocompleteMessages[locale][key] ??
       contextUsageMessages[locale][key] ??
       pluginPickerMessages[locale][key] ??
@@ -1161,9 +1616,12 @@ export function createCollaborationTranslator(
       composerMessages[locale][key] ??
       modelMessages[locale][key] ??
       boardCardMessages[locale][key] ??
+      boardSortMessages[locale][key] ??
+      boardViewMessages[locale][key as keyof typeof boardViewMessages.en] ??
       markdownMessages[locale][key as keyof typeof markdownMessages.en] ??
       runtimeProfileMessages[locale][key] ??
       executionEnvironmentMessages[locale][key] ??
+      settingsMessages[locale][key] ??
       messages[key] ??
       fallback ??
       key;
@@ -1210,8 +1668,24 @@ export function localizeStandardStatuses<
   }
   return statuses.map((status) => ({
     ...status,
-    name: translate(`todo.status_${status.id}`, status.name),
+    name: localizeStandardStatusName(status.id, status.name, translate),
   }));
+}
+
+export function localizeStandardStatusName(
+  statusId: string,
+  name: string | null | undefined,
+  translate: CollaborationTranslate,
+): string {
+  const standardId = standardStatusIds.find((id) => id === statusId);
+  if (
+    !name ||
+    !standardId ||
+    !standardStatusNames[standardId].includes(name.trim())
+  ) {
+    return name ?? "";
+  }
+  return translate(`todo.status_${standardId}`, name);
 }
 
 export const collaborationMyWorkMessages: Record<

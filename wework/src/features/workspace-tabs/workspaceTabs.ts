@@ -1,3 +1,8 @@
+import {
+  COLLABORATION_EXP_TAB_ID,
+  isCollaborationExpPath,
+} from '@/features/collaboration-exp/collaborationExpFeature'
+
 export type WorkspaceTabKind = 'task' | 'board' | 'agent' | 'auxiliary'
 
 export interface WorkspaceTab {
@@ -51,18 +56,31 @@ export function defaultContentRoute(kind: WorkspaceTabKind): string {
   }
 }
 
-export function inferWorkspaceTabKind(pathname: string): WorkspaceTabKind {
+export function resolveWorkspaceTabKind(pathname: string): WorkspaceTabKind | null {
+  if (isCollaborationExpPath(pathname)) return 'auxiliary'
+  if (pathname === '/pending-interactions') return 'auxiliary'
+  const route = resolveDshRoute(pathname)
+  if (route?.workspaceTabKind) return route.workspaceTabKind
   if (pathname === '/todo') return 'board'
   if (pathname === '/app/wegent') return 'agent'
   if (
     pathname === '/' ||
     pathname === '/runtime-tasks' ||
+    pathname === '/stand-in' ||
     pathname === '/settings' ||
     pathname.startsWith('/settings/')
   ) {
     return 'task'
   }
-  return 'auxiliary'
+  const app = getDshApps().find(app => {
+    const prefix = `/app/${encodeURIComponent(app.id)}`
+    return app.path === pathname || pathname === prefix || pathname.startsWith(`${prefix}/`)
+  })
+  return route || app ? 'auxiliary' : null
+}
+
+export function inferWorkspaceTabKind(pathname: string): WorkspaceTabKind {
+  return resolveWorkspaceTabKind(pathname) ?? 'auxiliary'
 }
 
 export function workspaceTabTitle(
@@ -83,7 +101,9 @@ export function createWorkspaceTab(
 ): WorkspaceTab {
   const contentRoute = overrides.contentRoute ?? defaultContentRoute(kind)
   return {
-    id: overrides.id ?? newTabId(kind),
+    id: isCollaborationExpPath(contentRoute)
+      ? COLLABORATION_EXP_TAB_ID
+      : (overrides.id ?? newTabId(kind)),
     kind,
     title: overrides.title ?? workspaceTabTitle(kind, contentRoute, labels),
     contentRoute,
@@ -165,3 +185,5 @@ export const workspaceTabParams = {
   id: WORKSPACE_TAB_PARAM,
   title: WORKSPACE_TAB_TITLE_PARAM,
 }
+import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
+import { getDshApps } from '@/features/dsh-runtime/dshApps'

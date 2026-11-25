@@ -29,11 +29,19 @@ Renderer 通过白名单 Electron capability 调用列举、安装、更新、�
 
 ## 市场和安装
 
-本地市场和 OpenAI 官方市场由 Wework 前端通过本机 executor 的 Codex app-server 读取。列表请求不限制 `marketplaceKinds`，因此 Codex 可以按照当前功能开关和登录态返回本地市场与 `openai-curated-remote` 官方市场。远程 GitHub 自定义市场会被 clone 到本地缓存目录，后续列表读取使用缓存中的 marketplace 数据和插件目录。除 Wework 个人市场的本地缓存安装与卸载外，本地市场操作由 Codex app-server 管理。
+本地市场和 OpenAI 官方市场由 Wework 前端通过本机 executor 的 Codex app-server 读取。本地目录及安装、卸载后的目录校验固定使用 `marketplaceKinds: ['local']`。只有打开 OpenAI 官方页或在该页手动刷新时，才通过独立入口读取默认远程目录；Codex 当前不提供官方目录分页或独立的 remote 市场筛选值。桌面端将官方目录摘要写入用户数据目录下的 `plugin-cache/openai-official-catalog.json`，按设备、Codex 用户及工作区、Wegent 账号隔离。进入官方页先展示匹配的缓存，成功写入后 30 分钟内复用该目录。再次打开时如果已满 30 分钟，则在后台刷新。手动刷新可立即重新请求，并与同一范围内的进行中请求合并。目录请求或本地写入失败时，保留上一次成功保存的列表和时间。安装状态取自当前设备的插件清单。账号或运行实例变化后，旧请求的结果不会发布到当前视图。Executor 在 IPC 返回前精简列表，详情由 `plugin/read` 按需获取，并仅记录各字段字节数以定位大响应。这可减少内部传输，不能替代上游对首次下载量的优化。远程 GitHub 自定义市场会被 clone 到本地缓存目录，后续列表读取使用缓存中的 marketplace 数据和插件目录。除 Wework 个人市场的本地缓存安装与卸载外，本地市场操作由 Codex app-server 管理。
 
-连接 Wegent 云端后，插件页还会展示 Backend 提供的 Wegent 云端市场。云端市场详情和安装状态来自 Backend；普通安装完成后，Backend 将用户的全局 `InstalledPlugin` 期望状态同步到在线本地设备和云设备。设备 Executor 从 Wework Backend / 对象存储取得包后，直接在隔离的 Claude 和 Codex home 中写入运行时缓存、marketplace 元数据和启用配置；云端插件的安装、更新和删除不调用 Codex app-server 的 `plugin/install`、`plugin/uninstall` 或配置 RPC，也不刷新 GitHub / OpenAI 市场。这样企业内部、Wework 公开和已发布个人插件在包已可达后不依赖 GitHub、OpenAI 或 Codex 联网接口。OpenAI 官方市场仍由 Codex 管理，不出现在自定义市场的编辑、排序和删除列表中。
+连接 Wegent 云端后，插件页还会展示 Backend 提供的 Wegent 云端市场。云端市场详情和安装状态来自 Backend；普通安装完成后，Backend 将用户的全局 `InstalledPlugin` 期望状态同步到在线本地设备和云设备。设备 Executor 从 Wework Backend / 对象存储取得包后，直接在隔离的 Claude 和 Codex home 中写入运行时缓存、marketplace 元数据和启用配置；云端插件的安装、更新和删除不调用 Codex app-server 的 `plugin/install`、`plugin/uninstall`，也不刷新 GitHub / OpenAI 市场。纯技能插件提交后通过本机配置重载 RPC 激活，见下文。这样企业内部、Wework 公开和已发布个人插件在包已可达后不依赖 GitHub、OpenAI 或 Codex 联网接口。OpenAI 官方市场仍由 Codex 管理，不出现在自定义市场的编辑、排序和删除列表中。
 
 云端同步中的包替换、两个运行时缓存、注册表和配置文件按一个本地事务提交。任何解压、解析或写入失败都会恢复同步前状态，避免出现新包已落盘但旧运行时仍生效，或删除一半后无法恢复的状态。Connector 的 `localAuth` 仍在包同步完成后由 Wework 独立执行，不因本地物化方式变化而跳过。
+
+### 纯技能插件热更新
+
+受管纯技能插件的安装、卸载在本地事务提交后复用 `config/batchWrite`，发送空 `edits` 和 `reloadUserConfig: true`，只重载对应 Home 中已经运行的 Codex app-server。成功后不增加进程失效版本，保留 PID 和已有聊天；新的技能目录在已有聊天下一轮生效，卸载的技能不再出现在该轮提供给模型的可用目录中。未启动的进程直接在首次启动时读取已提交状态。
+
+判定同时检查变更前后的包、原生启用配置、技能选择器和注册表，只接受已确认的纯技能成员新增或移除。包内容或版本更新、整个插件启停、MCP、Hooks、Apps、未知清单能力、无关配置变化或无法检查的状态继续使用原有进程失效机制。重载 RPC 失败或被取消时，同样使旧进程失效，避免将未完成重载当作成功。此优化避免安装、卸载引起的重启及重复初始化，不消除安装包本身的下载量。
+
+桌面 CI 的 `plugin-toggle-persistence` 场景在同一真实聊天中验证安装前、安装后、卸载后的三轮模型请求：任务和 Codex thread 不变、进程启动记录不增加，且最新技能目录依次不含、包含、不含目标技能；目录查询使用 `forceReload: false`，避免测试读取掩盖缓存未更新的问题。
 
 ### 桌面内置插件升级与恢复
 
@@ -55,9 +63,11 @@ Codex 安装成功但 `plugin/installed` 尚未确认时，安装回执保留原
 
 插件可以在 `connectors[].localAuth` 中声明设备侧授权。`local_qr` 用于二维码登录；`browser_oauth` 用于需要本机 CLI 打开浏览器的 OAuth。两种模式都必须提供相对插件根目录的 `health` 和 `start` 命令，二维码模式还必须提供非阻塞的 `poll` 命令。`authPolicy: on_install` 会在插件包完成本机同步后检查登录状态，未登录时由 Wework 显示授权界面；取消或失败会终止本次安装。首次使用和运行中授权检查继续作为凭据失效后的恢复入口。
 
-发送消息前的连接器授权预检只对明确包含 `plugin://` 引用或连接器认证提示的消息同步执行；普通消息直接发送，不读取插件清单，避免每次发送都被本机插件枚举阻塞。带插件引用时也只对消息中提到的插件做 `plugin/read` 补全连接器信息，禁止在发送路径上调用完整 `plugin/list` / `readState`，以免会话打开被拖慢约 10 秒。
+选择插件和发送消息不执行授权预检，不读取完整的 `plugin/installed`、`plugin/list` 或插件详情。模型按任务需要使用插件；实际调用报告未登录或凭据失效时，保留 `connector_auth_required`、准确的 `pluginKey` 和 `connectorSlug`，停止该插件操作并结束本轮回复，由 Wework 显示登录卡片。不能把网络故障、缺少业务权限或远程 MCP 的原生授权请求转成本地登录卡。
 
-运行中授权恢复只检查当前会话最新的 assistant/system 消息，不在任务切换时重新扫描全部历史。检测文本必须有固定大小上限，只读取消息错误、正文以及工具块中的文本或已知结构化错误字段；不得序列化 `renderPayload` 或其它无界展示载荷。这样历史分页缓存或单条大型工具输出不会阻塞渲染进程主线程，旧的授权错误也不会在后续正常回复后重新弹出。
+运行中恢复直接将插件和连接器身份传给 Executor，由设备侧解析本地 manifest，并绕过历史成功缓存检查登录状态；缺少完整身份时不猜测插件，也不枚举所有安装项。单次本地健康命令保留 45 秒超时上限，登录交互保留独立超时；健康检查不再阻塞消息发送。登录成功后发送一条从授权阻塞处继续的指令，不重发原始用户请求或重试整个失败轮次。
+
+运行中授权恢复只检查当前会话末尾已完成或失败的 assistant/system 消息，不在任务切换时重新扫描全部历史。检测文本必须有固定大小上限，只读取消息错误、正文以及工具块中的文本或已知结构化错误字段；不得序列化 `renderPayload` 或其它无界展示载荷。取消授权、发送新消息或开始新会话时，消费旧的恢复请求；临时切走面板时取消进行中的恢复，回到原会话后可重新授权。延迟返回和重复成功回调不能继续旧任务，自动续传不能读取或清空正在编辑的草稿、附件及代码评论。
 
 `browser_oauth` 使用异步授权会话，状态依次为 `preparing`、`waiting_browser`、`verifying` 和 `ok/error`。关闭界面会调用 Executor 的 `cancel` RPC 并终止登录子进程。CLI 输出必须是单个状态 JSON，不得包含 token、cookie 或其他凭据。
 
@@ -68,7 +78,7 @@ Codex 安装成功但 `plugin/installed` 尚未确认时，安装回执保留原
 
 插件安装是用户级状态，CLI 凭据是设备级状态。因此安装期只保证当前设备完成授权；其他设备需要独立检查和授权。`logoutOnUninstall` 默认为二维码连接器启用、浏览器 OAuth 关闭，避免卸载一个插件时清除由其他插件或 profile 共享的凭据。
 
-`wegent-sites` 和 `weibo-miniapp-h5-develop-agent` 由独立插件仓库维护。构建 Backend 镜像前，`pnpm prepare:builtin-plugins` 会按插件配置将外部插件复制到忽略提交的 `backend/init_data/plugins/<plugin-name>` 目录；标准 `build_image.sh` 和 `build_image_mac.sh` 会自动执行该步骤。正式镜像工作流分别从配置的归档地址下载插件，校验固定 SHA-256 后执行同一 staging。下载、校验或 staging 失败会终止镜像构建。Backend 随后以系统所有者 `user_id=0` 将已 staging 的插件幂等发布为组织范围、推荐的 Wegent 云端市场条目。
+`wegent-sites` 和 `weibo-miniapp-h5-develop-agent` 由独立插件仓库维护。构建 Backend 镜像前，`pnpm prepare:builtin-plugins` 会按插件配置将外部插件复制到忽略提交的 `backend-rs/init_data/plugins/<plugin-name>` 目录；标准 `build_image.sh` 和 `build_image_mac.sh` 会自动执行该步骤。正式镜像工作流分别从配置的归档地址下载插件，校验固定 SHA-256 后执行同一 staging。下载、校验或 staging 失败会终止镜像构建。Backend 随后以系统所有者 `user_id=0` 将已 staging 的插件幂等发布为组织范围、推荐的 Wegent 云端市场条目。
 
 内置应用插件的身份以 Backend 内置插件注册表为准。当前注册表只包含 `wegent-sites` 和 `weibo-miniapp-h5-develop-agent`，二者都使用 `visibility=workspace`，因此规范市场名是 `wegent`。`public` 在数据模型中仍然合法，但只保留给系统/官方公开目录；普通用户的企业投稿不能选择它。只有在内置插件安装路径中，系统所有者 `user_id=0` 下的这两个内置插件市场行仍保存为 `visibility=public` 时，才会被视为历史遗留行并在安装前规范化为 `workspace`。这样可以避免同一个内置插件在旧数据中以 `plugin://...@wework`、在当前应用创建流程中以 `plugin://...@wegent` 出现两套身份。
 
@@ -102,6 +112,8 @@ Wework 使用独立的 Codex home，避免直接污染用户命令行 Codex 的�
 - 从原生 Codex home 迁移配置到 Wework Codex home。
 - 是否启用 Codex 远端 apps 拉取。这个开关只控制远端 app 初始化，不代表特定内置能力。
 
+首次迁移和后续手动导入 Codex 配置时，会移除源配置中的顶层 `model` 字段，让目标运行时的模型目录决定默认模型；不会修改原生 Codex 的源配置文件。
+
 迁移完成后状态写入 Wework Codex home，插件页面和对话运行时都继续从同一个 Codex app-server 读取插件状态。设置页也暴露远端 apps 开关，便于用户后续修改自己的 Wework Codex 配置。
 
 ### 运行配置规范化
@@ -112,6 +124,22 @@ executor 在启动 Codex app-server 前会解析并规范化 Wework Codex home �
 
 交互风格也以同一份 `config.toml` 为唯一来源。设置页修改 Friendly 或 Pragmatic 时通过 `config/batchWrite` 更新 personality，不再把 personality 保存在 localStorage，也不再在每个 thread/turn 请求中重复覆盖。
 
+## 受管插件目录恢复
+
+Executor 仅在启动时执行专门的目录迁移检查：在清单初始化完成后、启动 Codex 和后台连接前，按当前 Home 与插件的稳定身份检查受管安装。路径未变且运行目录完整时直接跳过，不读取并校验整包内容。已有 v2 清单和从 v1 导入的清单共用这条流程；旧绝对路径仅作为迁移线索，不能用来接管或删除原生用户目录。实际重建缓存与市场注册前，共享包必须通过已有 checksum、包记录和内容校验。
+
+恢复保留启用状态、组件开关、云端安装 ID 和授权关联，并处理当前、上一版本与保留缓存的所有权。缺包或无关目录占用只影响对应插件：清单记录仍保留，管理页显示“需要修复”，正常同步可在取得可信包后重试。已经卸载的插件不会因为残留所有权或缓存而重新安装。
+
+正常安装、更新和重试只处理本次请求的插件，使用当前 Home 与本次校验通过的包更新安装记录；`apply_sync` 不执行全量插件恢复，Skills 和 MCP 同步不会触发无关插件的迁移检查。
+
+恢复采用清单锁、原子写入和逐插件操作日志。进程中断后的恢复必须区分本次已发布状态与未完成操作；无法证明归属或发现用户后来改动时保留快照并报告冲突，不覆盖未知文件。恢复不接入每条消息的发送前置流程。
+
+Wework 的受管 Executor 环境固定设置 `WEGENT_PLUGIN_RUNTIME_TARGET=codex`，仅为插件注册 Codex 运行目录。未设置该变量的通用 Executor 保留原有双运行时插件支持，Skills、原生 Home 和凭据不随这个开关清理。Codex-only 模式不会为插件创建 Claude 侧状态，但卸载或清理失效插件时仍会移除早期双运行时安装留下的 Claude 注册信息（installed_plugins.json、settings.json 的启用项与记录的运行缓存），避免插件在卸载后仍出现在 Claude 会话中。
+
+恢复实现位于 Executor，运行目标由 Electron 注入，错误状态由插件界面展示，三者应作为同一桌面版本发布。仅更新前端不会给旧 Executor 增加恢复能力。清单保持 v2 并保留其他字段，不删除 Skills、MCP 或整个清单；未完成的恢复日志应由配套的新 Executor 继续处理。
+
+桌面回归 checkpoint `plugin-runtime-path-recovery` 归入现有 Cloud 分片 14：先实际安装并调用插件，再停机迁移隔离 Home，验证离线恢复、局部失败、开关、更新、卸载不复活及重装调用。运行结果以该次测试报告为准，静态契约检查不能代替桌面实跑。
+
 ## 运行时权限模式
 
 Wework Composer 为本地 Codex 任务提供三种权限模式，并把选择保存在任务的 `modelSelection.options.permissionMode` 中。新任务和缺少该字段的历史任务默认使用“完整访问”；用户从其它模式主动切换到“完整访问”时，界面会显示明确的风险确认：
@@ -120,11 +148,13 @@ Wework Composer 为本地 Codex 任务提供三种权限模式，并把选择保
 | -------- | ------------------------ | --------------- | ---------------------------------------------------------------------- |
 | 只读     | `:read-only`             | `on-request`    | 允许读取工作区；写文件、运行超出权限边界的命令或请求额外权限时需要审批 |
 | 工作区   | `:workspace`             | `on-request`    | 允许在工作区内读写；访问工作区之外或扩大权限时需要审批                 |
-| 完整访问 | `:danger-full-access`    | granular        | 文件、终端和网络执行不弹审批；MCP 插件业务表单仍可以请求用户输入       |
+| 完整访问 | `:danger-full-access`    | granular        | 高危命令可选人工确认、AI 审核或自动执行，MCP 业务表单仍可请求用户输入 |
 
 前端在每次本地运行时请求中发送 `runtime_permission_profile`。Executor 在 `thread/start`、`thread/resume`、`thread/fork` 和 `turn/start` 上同时设置对应的 `permissions` 与 `approvalPolicy`；从任务运行句柄恢复或继续会话时，也必须从保存的权限模式重建相同配置，不能回退为更高权限。
 
-完整访问使用 granular approval policy，关闭 `sandbox_approval`、`rules`、`skill_approval` 和 `request_permissions`，但保留 `mcp_elicitations: true`。MCP elicitation 是插件主动发起的业务交互，不属于命令、文件或权限提升等执行安全审批，因此不能通过 `approvalPolicy: "never"` 一并关闭。
+明确指定完整访问的请求使用 granular approval policy，启用 `sandbox_approval` 和 `mcp_elicitations`，关闭 `rules`、`skill_approval` 和 `request_permissions`。MCP elicitation 是插件主动发起的业务交互，不属于命令、文件或权限提升等执行安全审批，因此不能通过 `approvalPolicy: "never"` 一并关闭。
+
+高危命令的处理方式保存在任务的 `modelSelection.options.commandApproval`。人工确认是默认选项，AI 审核使用 Codex 原生 `auto_review`。自动执行只会单次批准 Codex 风险检测产生的命令请求，规则限制和额外授权请求仍由原有审批策略处理。
 
 Wework 的 Claude Code 普通对话通过非交互子进程运行，无法展示或完成 Claude CLI 自带的审批提示。因此，Claude Code 设置中的 `default` 在这条执行路径上会映射为 `bypassPermissions`；用户明确选择的 `acceptEdits`、`plan`、`auto` 或 `bypassPermissions` 仍会原样传递。交互式本地终端不经过这项映射。
 
@@ -171,3 +201,25 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 Backend 同时接受 Codex 与 Claude Code 插件包，支持上传、云端市场发布、安装与设备同步，并为每个存储包标准化生成两个运行时的清单。Wegent 云端市场以 Backend 的安装记录为准；本地自定义市场和 OpenAI 官方市场仍以本机 Codex app-server 为准。
 
 Backend 重建或迁移市场目录后，会核对已安装 Kind 的 `pluginId`、`releaseId`、`source.catalogItemId` 和 `source.marketplace`。即使插件和 Release ID 都没有变化，只要 `source.marketplace` 与插件当前 visibility 推导出的市场名不一致，也必须更新安装记录并重置失败的设备安装状态。这样 visibility 从 `public` 调整到 `workspace` 时，已安装记录会从 `wework` 修复到 `wegent`，不会因为其他引用字段相同而被误判为 no-op。
+
+## 项目空间 Issue 评论
+
+PR Review 等插件通过 `wework_space.list_board_item_comments` 读取 Issue 动态中的讨论，通过 `add_board_item_comment` 发布可见评论。两个工具使用相同的项目、Issue 权限和动态消息存储；返回的评论 ID 就是动态消息 ID。写入后通过现有 Socket.IO 推送刷新界面，重载后仍可读取。
+
+评论中 @ 成员时，先用 `get_assignment_candidates` 获取成员 ID 和名称，再给 `add_board_item_comment` 传入 `mentions`，例如 `{"body":"@qindi 请 review","mentions":[{"type":"user","id":"52","label":"qindi"}]}`，并显式传入目标 `space_id`、`item_id`。仅在正文写 `@姓名` 不会触发通知。共享 Backend 项目的 MCP 评论和页面共用提及权限校验、事务与通知链路：重复提及同一人只生成一条通知，自我提及不通知，无权接收的提及导致评论和通知一起回滚。不要再调用 `send_notification` 重复提醒。纯本地项目没有共享成员收件箱，结构化提及会明确报错。
+
+```mermaid
+flowchart LR
+    MCP[Backend 或原生 Executor MCP] --> Activity[Issue 评论入口]
+    UI[页面评论] --> Send[ProjectChatSend 与结构化 mentions]
+    Activity --> Send
+    Send --> Auth[已有的作者与接收人权限校验]
+    Auth --> Tx[同一事务保存评论与去重通知]
+    Tx --> Delivery[提交后推送动态与成员通知]
+```
+
+原生 Executor 对应的 HTTP 接口是 `GET/POST /api/v1/cloud-projects/{project_id}/loop-items/{item_id}/activity-comments`。读取默认返回最近 200 条，最多 500 条，按序号升序排列；使用 `after_sequence` 向后分页。只读成员可以读取，不能写入；其它 Issue 的消息不会出现在结果中。
+
+旧的 `/loop-items/{item_id}/comments` 仍承载 provider 评论和历史分配事件，不能直接删除底层数据；这些历史记录不会自动迁入 Issue 动态。插件应使用项目空间工具，不再把旧接口返回 ID 视为 Issue 动态已发布的证据。
+
+桌面 CI 的 Core 分片 15 包含 `collaboration-issue-mcp-comments`：验证 MCP 写入后可见、重载后持久化、原生 HTTP 写入实时可见、两种入口 @ 继承成员后仅一条收件箱通知、普通文本不通知、MCP 读回提及与 PR 链接、跨 Issue 隔离以及页面没有协作加载错误。测试清理先退出 Electron，再关闭云端测试服务，避免仍打开的页面因服务关闭而显示错误。

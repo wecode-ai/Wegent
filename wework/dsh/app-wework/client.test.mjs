@@ -1,16 +1,25 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
+import JSZip from 'jszip'
 
-async function loadClient() {
+import { waitForTerminalStatus } from '../test-support/export-status.mjs'
+
+import { apply as applyConversationExport } from '../conversation-export/index.js'
+
+async function loadClient({ setTimeoutImpl = setTimeout } = {}) {
   const source = await readFile(new URL('./client.js', import.meta.url), 'utf8')
   let registration
+  const chunks = new Map()
   const listeners = new Map()
   const hostWindow = {
     __ModuleLoader__: {
       load(value) {
-        registration = value
+        if (value.chunk) chunks.set(value.chunk, value)
+        else registration = value
       },
     },
     addEventListener(name, listener) {
@@ -20,20 +29,26 @@ async function loadClient() {
       if (listeners.get(name) === listener) listeners.delete(name)
     },
   }
-  vm.runInNewContext(source, {
+  const sandbox = {
     Error,
     Object,
     Promise,
     String,
     Symbol,
     console,
+    setTimeout: setTimeoutImpl,
     window: hostWindow,
-  })
+  }
+  vm.runInNewContext(source, sandbox)
   assert.ok(registration)
+  const backendChunk = await readFile(
+    new URL('./client.backend-request.js', import.meta.url),
+    'utf8'
+  )
+  vm.runInNewContext(backendChunk, sandbox)
 
-  const effects = []
-  const refs = []
-  const exports = registration.factory(specifier => {
+  const mountRefs = []
+  const requireClient = specifier => {
     if (specifier === 'react-dom') {
       return {
         createPortal(node, container, key) {
@@ -45,22 +60,36 @@ async function loadClient() {
     return {
       Fragment: Symbol('Fragment'),
       createElement(type, props, ...children) {
+        if (typeof props?.ref === 'function') mountRefs.push(props.ref)
         return { type, props: { ...props, children } }
       },
-      useEffect(effect) {
-        effects.push(effect)
-      },
-      useRef(value) {
-        const ref = { current: value }
-        refs.push(ref)
-        return ref
+      useCallback(callback) {
+        return callback
       },
       useState(value) {
         return [value, () => {}]
       },
     }
-  })
-  return { effects, exports, hostWindow, listeners, refs }
+  }
+  const chunkExports = new Map()
+  requireClient.async = async specifier => {
+    const fileName = specifier.slice(2)
+    if (!/^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/.test(fileName))
+      throw new Error(`Unexpected chunk: ${specifier}`)
+    if (chunkExports.has(fileName)) return chunkExports.get(fileName)
+    const registration = chunks.get(fileName)
+    if (!registration) throw new Error(`Missing chunk registration: ${fileName}`)
+    const exports = registration.factory(requireClient)
+    chunkExports.set(fileName, exports)
+    return exports
+  }
+  const exports = registration.factory(requireClient)
+  return {
+    exports,
+    hostWindow,
+    listeners,
+    mountRoot: (container = {}) => mountRefs.at(-1)(container),
+  }
 }
 
 test('registers Wework as the DSH root application', async () => {
@@ -113,7 +142,13 @@ test('registers telemetry sinks with Cordis lifecycle cleanup', async () => {
   const client = await loadClient()
   const runtime = client.exports.createExtensionRuntime()
   const cleanups = []
-  const owner = { effect: factory => cleanups.push(factory()) }
+  const owner = {
+    effect(factory) {
+      const cleanup = factory()
+      cleanups.push(cleanup)
+      return cleanup
+    },
+  }
   const sink = {
     id: 'internal',
     protocol: 'telemetry-sink/v1',
@@ -122,12 +157,15 @@ test('registers telemetry sinks with Cordis lifecycle cleanup', async () => {
 
   runtime.service.telemetry.sinks.register(owner, sink)
   assert.equal(runtime.service.telemetry.sinks.list()[0].id, sink.id)
-  assert.equal(runtime.service.telemetry.sinks.list()[0].protocol, sink.protocol)
   assert.throws(
     () => runtime.service.telemetry.sinks.register(owner, { ...sink, accept: undefined }),
     /requires accept\(\)/
   )
-  assert.throws(() => runtime.service.telemetry.sinks.register(owner, sink), /already registered/)
+  assert.throws(
+    () =>
+      runtime.service.telemetry.sinks.register(owner, { ...sink, protocol: 'telemetry-sink/v0' }),
+    /protocol/
+  )
 
   for (const cleanup of cleanups.reverse()) cleanup()
   assert.equal(runtime.service.telemetry.sinks.list().length, 0)
@@ -178,7 +216,7 @@ test('projects native DSH sidebar slot entries into Wework containers', async ()
       return { name, props, options }
     },
   })
-  const cleanup = client.effects[0]()
+  const cleanup = client.mountRoot()
   assert.deepEqual(
     JSON.parse(
       JSON.stringify(client.hostWindow.__WEWORK_DSH_UI__.getEntries('wework.workspace.sidebar.tab'))
@@ -328,7 +366,7 @@ test('projects native DSH workspace tab entries into Wework surfaces', async () 
     entry => entry.options.name === 'wework.internal.workspace'
   ).component
   Root({ renderSlot: () => null })
-  const cleanup = client.effects[0]()
+  const cleanup = client.mountRoot()
   assert.equal(
     JSON.stringify(client.hostWindow.__WEWORK_DSH_UI__.getEntries('wework.workspace.tab')),
     JSON.stringify([{ id: 'dashboard', label: 'Dashboard', order: 5 }])
@@ -440,6 +478,250 @@ test('calls lifecycle-safe plugin backends through the shared runtime', async ()
 
   runtime.dispose()
   await assert.rejects(backend.request('analyze'), /disposed/)
+})
+
+test('retries a plugin backend that is not registered yet', async () => {
+  const client = await loadClient()
+  let attempts = 0
+  const runtime = client.exports.createExtensionRuntime({
+    fetch: async () => {
+      attempts += 1
+      if (attempts === 1) {
+        return {
+          ok: false,
+          status: 404,
+          async json() {
+            return {
+              ok: false,
+              error: { code: 'plugin_not_found', message: 'not registered', retryable: false },
+            }
+          },
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, result: { enabled: true } }
+        },
+      }
+    },
+  })
+
+  const backend = runtime.service.backend.scope('wework-internal-telemetry')
+  assert.deepEqual(await backend.request('ready', {}), { enabled: true })
+  assert.equal(attempts, 2)
+  runtime.dispose()
+})
+
+test('stops retrying when a plugin backend does not register in time', async () => {
+  const delayed = []
+  const client = await loadClient({
+    setTimeoutImpl(resolve) {
+      delayed.push(resolve)
+      return delayed.length
+    },
+  })
+  let attempts = 0
+  const runtime = client.exports.createExtensionRuntime({
+    fetch: async () => {
+      attempts += 1
+      return {
+        ok: false,
+        status: 404,
+        async json() {
+          return {
+            ok: false,
+            error: { code: 'plugin_not_found', message: 'not registered', retryable: false },
+          }
+        },
+      }
+    },
+  })
+
+  const backend = runtime.service.backend.scope('wework-internal-telemetry')
+  const request = backend.request('ready', {})
+  for (let retry = 0; retry < 8; retry += 1) {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(delayed.length, 1)
+    delayed.shift()()
+  }
+
+  await assert.rejects(request, /not registered/)
+  assert.equal(attempts, 9)
+  runtime.dispose()
+})
+
+test('does not retry a plugin backend request after its transport loses the response', async () => {
+  const client = await loadClient()
+  let attempts = 0
+  const runtime = client.exports.createExtensionRuntime({
+    fetch: async () => {
+      attempts += 1
+      if (attempts === 1)
+        throw new TypeError('Failed to fetch after the handler wrote the response')
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, result: { enabled: true } }
+        },
+      }
+    },
+  })
+
+  const backend = runtime.service.backend.scope('wework-internal-telemetry')
+  await assert.rejects(backend.request('ready', {}), /Plugin backend is unreachable/)
+  assert.equal(attempts, 1)
+  runtime.dispose()
+})
+
+test(
+  'does not duplicate a conversation export write after its response is lost',
+  { timeout: 30_000 },
+  async t => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-backend-retry-'))
+    const destination = join(root, 'conversation.zip')
+    let registration
+    const cleanups = []
+    applyConversationExport({
+      effect(factory) {
+        cleanups.push(factory())
+      },
+      weworkPluginRuntime: {
+        register(_owner, value) {
+          registration = value
+        },
+      },
+    })
+    const { exportTaskId } = await registration.methods.start({
+      path: destination,
+      archive: true,
+      documentName: 'conversation.md',
+      assetCount: 1,
+    })
+    const calls = new Map()
+    const client = await loadClient()
+    const runtime = client.exports.createExtensionRuntime({
+      fetch: async (_path, options) => {
+        const request = JSON.parse(options.body)
+        const count = (calls.get(request.method) ?? 0) + 1
+        calls.set(request.method, count)
+        const result = await registration.methods[request.method](request.params)
+        if (count === 1) throw new TypeError('Response lost after the handler wrote the export')
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { ok: true, result }
+          },
+        }
+      },
+    })
+    const backend = runtime.service.backend.scope('conversation-export')
+
+    await assert.rejects(
+      backend.request('append', { exportTaskId, content: 'hello\\n' }),
+      /Plugin backend is unreachable/
+    )
+    await assert.rejects(
+      backend.request('appendAsset', {
+        exportTaskId,
+        archivePath: 'attachments/hello.txt',
+        contentBase64: Buffer.from('hello\\n').toString('base64'),
+      }),
+      /Plugin backend is unreachable/
+    )
+    assert.deepEqual(
+      [...calls],
+      [
+        ['append', 1],
+        ['appendAsset', 1],
+      ]
+    )
+
+    await registration.methods.finish({ exportTaskId })
+    const status = await waitForTerminalStatus(registration.methods, exportTaskId, t.signal)
+    const archive = await JSZip.loadAsync(await readFile(destination))
+    assert.equal(status.state, 'completed')
+    assert.equal(await archive.file('conversation.md').async('string'), 'hello\\n')
+    assert.equal(await archive.file('attachments/hello.txt').async('string'), 'hello\\n')
+
+    runtime.dispose()
+    for (const cleanup of cleanups) cleanup()
+    await rm(root, { recursive: true, force: true })
+  }
+)
+
+test('does not send a delayed retry after the extension runtime is disposed', async () => {
+  let resolveDelay
+  const client = await loadClient({
+    setTimeoutImpl(resolve) {
+      resolveDelay = resolve
+      return 0
+    },
+  })
+  let attempts = 0
+  const runtime = client.exports.createExtensionRuntime({
+    fetch: async () => {
+      attempts += 1
+      if (attempts === 1) {
+        return {
+          ok: false,
+          status: 404,
+          async json() {
+            return {
+              ok: false,
+              error: { code: 'plugin_not_found', message: 'not registered', retryable: false },
+            }
+          },
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, result: { enabled: true } }
+        },
+      }
+    },
+  })
+
+  const backend = runtime.service.backend.scope('wework-internal-telemetry')
+  const request = backend.request('ready', {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(typeof resolveDelay, 'function')
+
+  runtime.dispose()
+  resolveDelay()
+
+  await assert.rejects(request, /disposed/)
+  assert.equal(attempts, 1)
+})
+
+test('surfaces plugin backend failures that retrying cannot fix', async () => {
+  const client = await loadClient()
+  let attempts = 0
+  const runtime = client.exports.createExtensionRuntime({
+    fetch: async () => {
+      attempts += 1
+      return {
+        ok: false,
+        status: 404,
+        async json() {
+          return {
+            ok: false,
+            error: { code: 'method_not_found', message: 'missing method', retryable: false },
+          }
+        },
+      }
+    },
+  })
+
+  const backend = runtime.service.backend.scope('wework-internal-telemetry')
+  await assert.rejects(backend.request('ready', {}), /missing method/)
+  assert.equal(attempts, 1)
+  runtime.dispose()
 })
 
 test('filters menus and keybindings through shared context expressions', async () => {
@@ -704,23 +986,10 @@ test('exposes only the save dialog capability to contribution modules', async ()
   assert.equal('host' in runtime.host, false)
 })
 
-test('provides namespaced state, validated configuration, and secure values', async () => {
+test('provides namespaced state and validated configuration', async () => {
   const client = await loadClient()
   const values = new Map()
-  const secureCalls = []
   const runtime = client.exports.createExtensionRuntime({
-    secureStorage: {
-      get: async key => {
-        secureCalls.push(['get', key])
-        return 'secret'
-      },
-      set: async (key, value) => {
-        secureCalls.push(['set', key, value])
-      },
-      delete: async key => {
-        secureCalls.push(['delete', key])
-      },
-    },
     storage: {
       getItem: key => values.get(key) ?? null,
       setItem: (key, value) => values.set(key, value),
@@ -754,19 +1023,13 @@ test('provides namespaced state, validated configuration, and secure values', as
     () => runtime.service.configuration.update('quality', { threshold: -1 }),
     /Threshold is invalid/
   )
+})
 
-  const secrets = runtime.service.secrets.scope('quality')
-  assert.equal(await secrets.get('token'), 'secret')
-  await secrets.set('token', 'updated')
-  await secrets.delete('token')
-  assert.equal(
-    JSON.stringify(secureCalls),
-    JSON.stringify([
-      ['get', 'quality.token'],
-      ['set', 'quality.token', 'updated'],
-      ['delete', 'quality.token'],
-    ])
-  )
+test('does not expose a credential registry through either renderer SDK surface', async () => {
+  const client = await loadClient()
+  const runtime = client.exports.createExtensionRuntime()
+  assert.equal('secrets' in runtime.service, false)
+  assert.equal('secrets' in runtime.host, false)
 })
 
 test('mounts the Wework bundle with the active DSH context', async () => {
@@ -788,8 +1051,7 @@ test('mounts the Wework bundle with the active DSH context', async () => {
   const element = Root({ renderSlot: () => null })
   const appRoot = element.props.children[0]
   assert.equal(appRoot.props['data-testid'], 'wework-dsh-root')
-  appRoot.props.ref.current = container
-  const cleanup = client.effects[0]()
+  const cleanup = client.mountRoot(container)
   await Promise.resolve()
   cleanup()
   assert.deepEqual(disposeCalls, ['disposed'])
@@ -803,9 +1065,8 @@ test('waits for the Wework application bundle when it loads after DSH plugins', 
   context.slots.entriesOfSlot = () => []
   context.slots.subscribe = () => () => {}
   const Root = client.exports.createWeworkRoot(context, client.hostWindow)
-  const element = Root({ renderSlot: () => null })
-  element.props.children[0].props.ref.current = container
-  const cleanup = client.effects[0]()
+  Root({ renderSlot: () => null })
+  const cleanup = client.mountRoot(container)
 
   assert.equal(client.listeners.has(client.exports.APP_RUNTIME_READY_EVENT), true)
   client.hostWindow.__WEWORK_APP_RUNTIME__ = {

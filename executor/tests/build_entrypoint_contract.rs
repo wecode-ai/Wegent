@@ -7,16 +7,19 @@ use std::{fs, path::Path, process::Command};
 #[test]
 fn docker_dependency_layer_can_parse_manifest_without_example_sources() {
     let directory = tempfile::tempdir().unwrap();
-    fs::copy("Cargo.toml", directory.path().join("Cargo.toml")).unwrap();
-    fs::copy("Cargo.lock", directory.path().join("Cargo.lock")).unwrap();
-    fs::create_dir_all(directory.path().join("src/bin")).unwrap();
+    let executor = directory.path().join("executor");
+    fs::create_dir_all(executor.join("src/bin")).unwrap();
+    fs::copy("Cargo.toml", executor.join("Cargo.toml")).unwrap();
+    fs::copy("Cargo.lock", executor.join("Cargo.lock")).unwrap();
+    copy_dependency_sources(Path::new("crates"), &executor.join("crates"));
+    copy_dependency_sources(Path::new("vendor"), &executor.join("vendor"));
+    copy_dependency_sources(
+        Path::new("../shared/rust"),
+        &directory.path().join("shared/rust"),
+    );
+    fs::write(executor.join("src/lib.rs"), "pub fn placeholder() {}\n").unwrap();
     fs::write(
-        directory.path().join("src/lib.rs"),
-        "pub fn placeholder() {}\n",
-    )
-    .unwrap();
-    fs::write(
-        directory.path().join("src/bin/wegent-executor.rs"),
+        executor.join("src/bin/wegent-executor.rs"),
         "fn main() {}\n",
     )
     .unwrap();
@@ -29,7 +32,7 @@ fn docker_dependency_layer_can_parse_manifest_without_example_sources() {
             "1",
             "--offline",
         ])
-        .current_dir(directory.path())
+        .current_dir(&executor)
         .output()
         .unwrap();
 
@@ -38,9 +41,15 @@ fn docker_dependency_layer_can_parse_manifest_without_example_sources() {
         "Docker dependency-layer manifest failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(!directory.path().join("examples").exists());
+    assert!(!executor.join("examples").exists());
     let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let example = metadata["packages"][0]["targets"]
+    let package = metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|package| package["name"] == "wegent-executor")
+        .expect("executor package must remain in dependency-layer metadata");
+    let example = package["targets"]
         .as_array()
         .unwrap()
         .iter()
@@ -110,16 +119,27 @@ fn executor_build_entrypoints_use_rust_binary_build() {
     let dev_sidecar = fs::read_to_string("../wework/scripts/dev-executor-sidecar.sh").unwrap();
     assert!(dev_sidecar.contains("WEGENT_EXECUTOR_DEV_RELOAD:-1"));
     assert!(dev_sidecar.contains("dev-executor-reload.mjs"));
-    assert!(dev_sidecar.contains("cargo build"));
-    assert!(dev_sidecar.contains("configure_wegent_cargo_target_dir \"$PROJECT_DIR\" \"executor\""));
-    assert!(dev_sidecar.contains("$cache_root/executor-dev"));
+    assert!(dev_sidecar.contains(
+        "build_wegent_cargo_in_target --manifest-path \"$EXECUTOR_DIR/Cargo.toml\" --bin wegent-executor"
+    ));
+    let cargo_cache = fs::read_to_string("../scripts/lib/cargo-cache.sh").unwrap();
+    assert!(cargo_cache.contains("env -u CARGO_TARGET_DIR cargo build --target-dir"));
+    assert!(
+        dev_sidecar.contains("configure_wegent_cargo_target_dir \"$PROJECT_DIR\" \"executor-dev\"")
+    );
+    assert!(
+        dev_sidecar.contains("cargo_target_binary_path \"$EXECUTOR_DIR\" debug wegent-executor")
+    );
     assert!(!dev_sidecar.contains("executor_source_cache_key"));
     assert!(dev_sidecar.contains("WEGENT_EXECUTOR_SOURCE_DIR"));
     assert!(!dev_sidecar.contains("exec cargo run"));
 
     let dev_reload = fs::read_to_string("../wework/scripts/dev-executor-reload.mjs").unwrap();
     assert!(dev_reload.contains("'cargo'"));
-    assert!(dev_reload.contains("'--bin', 'wegent-executor'"));
+    let dev_reload_tokens: Vec<_> = dev_reload.split_whitespace().collect();
+    assert!(dev_reload_tokens
+        .windows(2)
+        .any(|args| args == ["'--bin',", "'wegent-executor',"]));
     assert!(dev_reload.contains("watch(sourceDir, { recursive: true }"));
     assert!(!dev_reload.contains("wegent-executor-dev"));
 
@@ -211,11 +231,12 @@ fn executor_build_entrypoints_use_rust_binary_build() {
     ));
 
     let github_pipeline = fs::read_to_string("../.github/workflows/publish-image.yml").unwrap();
+    // Two device images and one export-only connection runtime use this Dockerfile.
     assert_eq!(
         github_pipeline
             .matches("file: docker/device/Dockerfile")
             .count(),
-        2
+        3
     );
     assert!(!github_pipeline.contains("file: wecode/docker/device/Dockerfile"));
 
@@ -322,4 +343,30 @@ fn is_generated_runtime_component(component: std::path::Component<'_>) -> bool {
         component.as_os_str().to_str(),
         Some("target" | ".venv" | "venv" | ".venv-x86_64" | "__pycache__")
     )
+}
+
+fn copy_dependency_sources(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        if entry
+            .path()
+            .components()
+            .any(is_generated_runtime_component)
+        {
+            continue;
+        }
+        let destination = target.join(entry.file_name());
+        let file_type = entry.file_type().unwrap();
+        if file_type.is_dir() {
+            copy_dependency_sources(&entry.path(), &destination);
+        } else {
+            assert!(
+                file_type.is_file(),
+                "unexpected dependency source: {}",
+                entry.path().display()
+            );
+            fs::copy(entry.path(), destination).unwrap();
+        }
+    }
 }

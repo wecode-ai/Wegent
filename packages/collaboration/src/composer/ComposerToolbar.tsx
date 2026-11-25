@@ -1,27 +1,40 @@
-import { ArrowUp, ChevronDown, ClipboardList, Clock3, CornerDownRight, Zap } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ActionMenu } from '../controls/ActionMenu'
-import type { ComposerSubmitOptions } from './composerInputTypes'
-import type { ComposerFollowUpBehavior } from './composerInputTypes'
-import type { CollaborationTranslate } from '../i18n'
-import { Tooltip } from '../issue-detail/Tooltip'
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
+import { ChevronDown, ClipboardList, Clock3, CornerDownRight, Zap } from 'lucide-react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { composerActionDensity, composerIconActionDensity } from '../controls/recipes'
+import { ActionMenu } from '../controls/ActionMenu'
+import type { CollaborationTranslate } from '../i18n'
+import { Tooltip } from '../controls/Tooltip'
+import { Button as ControlButton } from '../markdown/Button'
+import type { ComposerFollowUpBehavior, ComposerSubmitOptions } from './composerInputTypes'
 
 import { AddContextMenu } from './AddContextMenu'
+import {
+  ComposerSendButton,
+  ComposerSendGroup,
+  composerSendMenuClassName,
+} from './ComposerSendButton'
 import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 
 import type { ModelSelectorCloseReason } from '../controls/model-selector-types'
 
-import { PermissionModeSelector } from '../controls/PermissionModeSelector'
 import {
+  RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
+import {
+  PermissionModeSelector,
+  type ComposerPermissionControls,
+} from '../controls/PermissionModeSelector'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 
 export interface ComposerToolbarProps {
   translate: CollaborationTranslate
-  renderFeatureMenus?: (compact: boolean) => ReactNode
+  hideFeatureActions?: boolean
+  renderFeatureMenus?: (compact: boolean, permissionSelector: ReactNode) => ReactNode
+  renderTrailingActions?: (compact: boolean) => ReactNode
   contextUsageIndicator?: ReactNode
   workspaceMenu?: ReactNode
   renderModelSelector: (
@@ -30,6 +43,7 @@ export interface ComposerToolbarProps {
   className?: string
   canSend: boolean
   disabled?: boolean
+  showModelSelector?: boolean
   showExecutionTools?: boolean
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
@@ -41,6 +55,8 @@ export interface ComposerToolbarProps {
   onSelectModel: (model: UnifiedModel | null) => boolean | void
   onSelectModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
   onSelectModelOption: (optionId: string, value: string) => void
+  onSelectPermissionOptions?: (options: ModelOptions) => void
+  permissionControls?: ComposerPermissionControls | null
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
   modelSelectorOverride?: ReactNode
   onFileSelect: (files: File | File[]) => void
@@ -56,21 +72,25 @@ export interface ComposerToolbarProps {
   goalDraftActive?: boolean
   onCancelGoalDraft?: () => void
   isStreaming?: boolean
+  showPauseButton?: boolean
   onPause?: () => void
   onSubmit: (options?: ComposerSubmitOptions) => void
   sendButtonTestId?: string
   sendButtonLabel?: string
+  showSubmitButton?: boolean
+  showAttachmentActions?: boolean
   leadingContext?: ReactNode
   sendKey?: 'enter' | 'cmd_enter'
   followUpBehavior?: ComposerFollowUpBehavior
 }
 
 const COMPACT_TOOLBAR_WIDTH = 475
-const NARROW_MODEL_SELECTOR_MAX_WIDTH = 160
 
 export function ComposerToolbar({
   translate: t,
   renderFeatureMenus,
+  renderTrailingActions,
+  hideFeatureActions = false,
   contextUsageIndicator,
   workspaceMenu,
   renderModelSelector,
@@ -78,6 +98,7 @@ export function ComposerToolbar({
   canSend,
   disabled = false,
   showExecutionTools = true,
+  showModelSelector = showExecutionTools,
   models,
   selectedModel,
   activeModel,
@@ -87,6 +108,8 @@ export function ComposerToolbar({
   onSelectModel,
   onSelectModelAndOptions,
   onSelectModelOption,
+  onSelectPermissionOptions,
+  permissionControls,
   onBlockedModelSelect,
   modelSelectorOverride,
   onFileSelect,
@@ -101,10 +124,13 @@ export function ComposerToolbar({
   goalDraftActive = false,
   onCancelGoalDraft,
   isStreaming = false,
+  showPauseButton = true,
   onPause,
   onSubmit,
   sendButtonTestId = 'send-message-button',
   sendButtonLabel,
+  showSubmitButton = true,
+  showAttachmentActions = true,
   leadingContext,
   sendKey = 'enter',
   followUpBehavior = 'queue',
@@ -143,13 +169,44 @@ export function ComposerToolbar({
     return () => observer.disconnect()
   }, [])
 
+  const selectedPermissionControls: ComposerPermissionControls | null =
+    permissionControls === undefined
+      ? {
+          value: runtimePermissionMode(selectedModelOptions),
+          commandApproval: runtimeCommandApprovalMode(selectedModelOptions),
+          onCommandApprovalChange: mode =>
+            onSelectModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode),
+          onChange: (mode, approval) => {
+            if (onSelectPermissionOptions) {
+              onSelectPermissionOptions({
+                [RUNTIME_PERMISSION_MODE_OPTION]: mode,
+                ...(approval ? { [RUNTIME_COMMAND_APPROVAL_OPTION]: approval } : {}),
+              })
+              return
+            }
+            if (approval) onSelectModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, approval)
+            onSelectModelOption(RUNTIME_PERMISSION_MODE_OPTION, mode)
+          },
+        }
+      : permissionControls
+  const permissionSelector =
+    showExecutionTools && selectedPermissionControls ? (
+      <PermissionModeSelector
+        translate={t}
+        iconOnly
+        density="dense"
+        {...selectedPermissionControls}
+        disabled={disabled || selectedPermissionControls.disabled}
+      />
+    ) : null
+
   return (
     <div
       ref={toolbarRef}
       data-testid="composer-toolbar"
       data-compact={compact ? 'true' : 'false'}
       className={cn(
-        'mt-auto flex min-h-8 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1',
+        'mt-auto flex min-h-7 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1 max-md:min-h-11 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11',
         className
       )}
     >
@@ -157,171 +214,164 @@ export function ComposerToolbar({
         data-composer-toolbar-group="features"
         className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1"
       >
-        <AddContextMenu
-          translate={t}
-          disabled={disabled}
-          onFileSelect={onFileSelect}
-          onDraw={onDraw}
-          onSetPlanMode={showExecutionTools && !planModeActive ? onSetPlanMode : undefined}
-          onSetGoal={showExecutionTools ? onSetGoal : undefined}
-          onConfigureSupervisor={showExecutionTools ? onConfigureSupervisor : undefined}
-          supervisorEnabled={showExecutionTools && supervisorEnabled}
-          supervisorPending={showExecutionTools && supervisorPending}
-        />
-        {renderFeatureMenus?.(compact)}
-        {leadingContext}
-        {goalDraftActive ? (
-          <GoalDraftPill translate={t} onCancel={onCancelGoalDraft} />
-        ) : planModeActive ? (
-          <ComposerModePill
+        {!hideFeatureActions && (
+          <AddContextMenu
             translate={t}
-            label={t('workbench.plan_mode', '计划模式')}
-            icon={ClipboardList}
-            testId="plan-mode-pill"
-            cancelTestId="cancel-plan-mode-button"
-            cancelLabel={t('workbench.disable_plan_mode', '关闭计划模式')}
             disabled={disabled}
-            onCancel={onClearPlanMode}
-            title={t('workbench.collaboration_mode', '运行模式')}
+            onFileSelect={onFileSelect}
+            onDraw={showAttachmentActions ? onDraw : undefined}
+            showAttachmentActions={showAttachmentActions}
+            onSetPlanMode={showExecutionTools && !planModeActive ? onSetPlanMode : undefined}
+            onSetGoal={showExecutionTools || !showAttachmentActions ? onSetGoal : undefined}
+            onConfigureSupervisor={showExecutionTools ? onConfigureSupervisor : undefined}
+            supervisorEnabled={showExecutionTools && supervisorEnabled}
+            supervisorPending={showExecutionTools && supervisorPending}
           />
-        ) : null}
+        )}
+        {renderFeatureMenus ? renderFeatureMenus(compact, permissionSelector) : permissionSelector}
+        {!hideFeatureActions && (
+          <>
+            {leadingContext && (
+              <div
+                data-testid="composer-toolbar-context"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1"
+              >
+                {leadingContext}
+              </div>
+            )}
+            {goalDraftActive ? (
+              <GoalDraftPill translate={t} onCancel={onCancelGoalDraft} />
+            ) : planModeActive ? (
+              <ComposerModePill
+                translate={t}
+                label={t('workbench.plan_mode', '计划模式')}
+                icon={ClipboardList}
+                testId="plan-mode-pill"
+                cancelTestId="cancel-plan-mode-button"
+                cancelLabel={t('workbench.disable_plan_mode', '关闭计划模式')}
+                disabled={disabled}
+                onCancel={onClearPlanMode}
+                title={t('workbench.collaboration_mode', '运行模式')}
+              />
+            ) : null}
+          </>
+        )}
       </div>
       <div
         data-composer-toolbar-group="actions"
         className="ml-auto flex min-w-40 flex-1 items-center justify-end gap-1.5"
       >
-        {showExecutionTools ? (
-          <>
-            <PermissionModeSelector
-              translate={t}
-              value={runtimePermissionMode(selectedModelOptions)}
-              disabled={disabled}
-              iconOnly
-              onChange={mode => onSelectModelOption(RUNTIME_PERMISSION_MODE_OPTION, mode)}
-            />
-            {contextUsageIndicator}
-            {modelSelectorOverride ??
-              renderModelSelector({
-                models: models,
-                selectedModel: displayedSelectedModel,
-                selectedModelOptions: selectedModelOptions,
-                nextTurn: isStreaming && modelChangePending,
-                openSignal: modelSelectorOpenSignal,
-                onOpenChange: onModelSelectorOpenChange,
-                disabled: disabled,
-                onSelectModel: onSelectModel,
-                onSelectModelAndOptions: onSelectModelAndOptions,
-                onSelectModelOption: onSelectModelOption,
-                onBlockedModelSelect: onBlockedModelSelect,
-                buttonClassName: 'opacity-90 hover:opacity-100',
-                maxClosedWidth: compact ? NARROW_MODEL_SELECTOR_MAX_WIDTH : undefined,
-              })}
-          </>
-        ) : null}
+        {showExecutionTools ? contextUsageIndicator : null}
+        {showModelSelector
+          ? (modelSelectorOverride ??
+            renderModelSelector({
+              models: models,
+              selectedModel: displayedSelectedModel,
+              selectedModelOptions: selectedModelOptions,
+              nextTurn: isStreaming && modelChangePending,
+              openSignal: modelSelectorOpenSignal,
+              onOpenChange: onModelSelectorOpenChange,
+              disabled: disabled,
+              onSelectModel: onSelectModel,
+              onSelectModelAndOptions: onSelectModelAndOptions,
+              onSelectModelOption: onSelectModelOption,
+              onBlockedModelSelect: onBlockedModelSelect,
+              buttonClassName: composerActionDensity + ' md:min-w-7 opacity-90 hover:opacity-100',
+            }))
+          : null}
         {workspaceMenu}
-        {isStreaming && !canSend ? (
-          <Tooltip
-            label={t('workbench.pause_response', '暂停回复')}
-            align="end"
-            testId="composer-pause-tooltip"
-          >
-            <button
-              type="button"
-              data-composer-primary-action="true"
-              data-testid="pause-response-button"
-              onClick={onPause}
-              disabled={disabled || !onPause}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-text-primary p-0 text-background hover:bg-text-primary/90"
-              aria-label={t('workbench.pause_response', '暂停回复')}
+        {renderTrailingActions?.(compact)}
+        {showSubmitButton &&
+          (showPauseButton && isStreaming && !canSend ? (
+            <Tooltip
+              label={t('workbench.pause_response', '暂停回复')}
+              align="end"
+              testId="composer-pause-tooltip"
             >
-              <span className="h-3.5 w-3.5 rounded-sm bg-current" aria-hidden="true" />
-            </button>
-          </Tooltip>
-        ) : isStreaming && canSend ? (
-          <div className="flex shrink-0 items-center rounded-full bg-text-primary text-background">
-            <Tooltip label={primaryBusyLabel} align="end" testId="composer-send-after-turn-tooltip">
-              <button
-                type="submit"
+              <ControlButton
+                variant="primary"
+                size="sm"
+                type="button"
                 data-composer-primary-action="true"
-                data-testid={sendButtonTestId}
-                onMouseDown={event => event.preventDefault()}
-                className="flex h-8 w-8 items-center justify-center rounded-l-full hover:bg-text-primary/90"
-                aria-label={primaryBusyLabel}
+                data-testid="pause-response-button"
+                onClick={onPause}
+                disabled={disabled || !onPause}
+                className={
+                  composerIconActionDensity +
+                  ' flex shrink-0 items-center justify-center rounded-full bg-text-primary text-background hover:bg-text-primary/90'
+                }
+                aria-label={t('workbench.pause_response', '暂停回复')}
               >
-                <ArrowUp className="h-4 w-4" />
-              </button>
+                <span className="h-3.5 w-3.5 rounded-sm bg-current" aria-hidden="true" />
+              </ControlButton>
             </Tooltip>
-            <ActionMenu
-              ariaLabel={t('workbench.choose_send_mode', '选择发送方式')}
-              testId="send-mode-menu-button"
-              icon={ChevronDown}
-              triggerClassName="flex h-8 w-7 items-center justify-center rounded-r-full border-l border-background/20 hover:bg-text-primary/90"
-              items={[
-                {
-                  label: t('workbench.send_after_turn', '当前回复结束后发送'),
-                  icon: Clock3,
-                  testId: 'send-after-turn-option',
-                  onSelect: () => onSubmit(),
-                  shortcut: followUpBehavior === 'queue' ? primarySendShortcut : undefined,
-                },
-                {
-                  label:
-                    modelChangePending && activeModelLabel
-                      ? t(
-                          'workbench.guide_current_turn_with_model',
-                          'Guide current response · {{model}}',
-                          {
-                            model: activeModelLabel,
-                          }
-                        )
-                      : t('workbench.guide_current_turn', '引导当前回复'),
-                  icon: CornerDownRight,
-                  testId: 'guide-current-turn-option',
-                  onSelect: () => onSubmit({ guideWhenBusy: true }),
-                  shortcut: followUpBehavior === 'guide' ? primarySendShortcut : undefined,
-                },
-                {
-                  label:
-                    modelChangePending && selectedModelLabel
-                      ? t(
-                          'workbench.interrupt_and_send_with_model',
-                          'Interrupt and use {{model}}',
-                          {
-                            model: selectedModelLabel,
-                          }
-                        )
-                      : t('workbench.interrupt_and_send', '打断并立即发送'),
-                  icon: Zap,
-                  testId: 'interrupt-and-send-option',
-                  onSelect: () => onSubmit({ interruptWhenBusy: true }),
-                  shortcut: 'Command+Shift+Enter',
-                },
-              ]}
-            />
-          </div>
-        ) : (
-          <Tooltip
-            label={sendButtonLabel ?? t('workbench.send_message', '发送消息')}
-            align="end"
-            testId="composer-send-tooltip"
-          >
-            <button
-              type="submit"
-              data-composer-primary-action="true"
-              data-testid={sendButtonTestId}
+          ) : isStreaming && canSend ? (
+            <ComposerSendGroup>
+              <ComposerSendButton
+                label={primaryBusyLabel}
+                testId={sendButtonTestId}
+                tooltipTestId="composer-send-after-turn-tooltip"
+                disabled={false}
+                split
+              />
+              <ActionMenu
+                density="dense"
+                ariaLabel={t('workbench.choose_send_mode', '选择发送方式')}
+                testId="send-mode-menu-button"
+                icon={ChevronDown}
+                triggerClassName={composerSendMenuClassName}
+                items={[
+                  {
+                    label: t('workbench.send_after_turn', '当前回复结束后发送'),
+                    icon: Clock3,
+                    testId: 'send-after-turn-option',
+                    onSelect: () => onSubmit(),
+                    shortcut: followUpBehavior === 'queue' ? primarySendShortcut : undefined,
+                  },
+                  {
+                    label:
+                      modelChangePending && activeModelLabel
+                        ? t(
+                            'workbench.guide_current_turn_with_model',
+                            'Guide current response · {{model}}',
+                            {
+                              model: activeModelLabel,
+                            }
+                          )
+                        : t('workbench.guide_current_turn', '引导当前回复'),
+                    icon: CornerDownRight,
+                    testId: 'guide-current-turn-option',
+                    onSelect: () => onSubmit({ guideWhenBusy: true }),
+                    shortcut: followUpBehavior === 'guide' ? primarySendShortcut : undefined,
+                  },
+                  {
+                    label:
+                      modelChangePending && selectedModelLabel
+                        ? t(
+                            'workbench.interrupt_and_send_with_model',
+                            'Interrupt and use {{model}}',
+                            {
+                              model: selectedModelLabel,
+                            }
+                          )
+                        : t('workbench.interrupt_and_send', '打断并立即发送'),
+                    icon: Zap,
+                    testId: 'interrupt-and-send-option',
+                    onSelect: () => onSubmit({ interruptWhenBusy: true }),
+                    shortcut: 'Command+Shift+Enter',
+                  },
+                ]}
+              />
+            </ComposerSendGroup>
+          ) : (
+            <ComposerSendButton
+              label={sendButtonLabel ?? t('workbench.send_message', '发送消息')}
+              text={sendButtonLabel}
+              testId={sendButtonTestId}
+              tooltipTestId="composer-send-tooltip"
               disabled={!canSend}
-              onMouseDown={event => event.preventDefault()}
-              className={cn(
-                'flex h-8 shrink-0 items-center justify-center gap-1.5 bg-text-primary text-background disabled:cursor-not-allowed disabled:bg-text-muted/45',
-                sendButtonLabel ? 'rounded-lg px-3 text-sm font-medium' : 'w-8 rounded-full p-0'
-              )}
-              aria-label={sendButtonLabel ?? t('workbench.send_message', '发送消息')}
-            >
-              {sendButtonLabel}
-              <ArrowUp className="h-4 w-4" />
-            </button>
-          </Tooltip>
-        )}
+            />
+          ))}
       </div>
     </div>
   )

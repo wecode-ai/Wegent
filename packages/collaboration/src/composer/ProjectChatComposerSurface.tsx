@@ -1,19 +1,19 @@
-import { useEffect, useRef, useState, type FormHTMLAttributes, type ReactNode } from 'react'
+import { useWindowEvent } from '../dom-events'
+import { useRef, useState, type FormHTMLAttributes, type ReactNode } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import styles from './ProjectChatComposer.module.css'
 
-export const PROJECT_CHAT_EDITOR_CLASS = cn(
-  'min-h-12 w-full resize-none bg-transparent px-0 pb-0 pt-1 text-chat text-text-primary outline-none placeholder:text-text-muted/55',
-  styles.input
-)
+export const PROJECT_CHAT_EDITOR_CLASS = `min-h-12 w-full resize-none bg-transparent px-0 pb-0 pt-1 text-chat text-text-primary outline-none placeholder:text-text-secondary ${styles.input}`
 export const PROJECT_CHAT_TOOLBAR_CLASS = styles.toolbar
+export const PROJECT_CHAT_WORK_BAR_CLASS = '-mb-2 min-h-10 rounded-t-[20px] bg-muted/45 px-3 pb-2'
 export const PROJECT_CHAT_SCROLL_CONTAINER_CLASS = styles.inputViewport
 export const DOCUMENT_EDITOR_CLASS =
-  'min-h-32 max-h-[60vh] w-full overflow-y-auto whitespace-pre-wrap bg-transparent py-2 text-chat text-text-primary outline-none placeholder:text-text-muted/55'
+  'min-h-32 max-h-[60vh] w-full overflow-y-auto whitespace-pre-wrap bg-transparent py-2 text-chat text-text-primary [outline-style:none] placeholder:text-text-secondary'
 
 /** One PC composer surface; host adapters own draft and runtime effects. */
 export function ProjectChatComposerSurface({
   workBar,
+  contextHeader,
   children,
   footer,
   formProps,
@@ -24,36 +24,39 @@ export function ProjectChatComposerSurface({
   embeddedInForm = false,
 }: {
   workBar?: ReactNode
+  contextHeader?: ReactNode
   children: ReactNode
   footer?: ReactNode
   formProps: Omit<FormHTMLAttributes<HTMLFormElement>, 'className' | 'children'>
   canCollapseInShortPane?: boolean
   collapseWhenIdle?: boolean
   isDraggingFiles?: boolean
-  presentation?: 'chat' | 'document'
+  presentation?: 'chat' | 'document' | 'configuration'
   embeddedInForm?: boolean
 }) {
   const formRef = useRef<HTMLElement>(null)
   const [shortComposerExpanded, setShortComposerExpanded] = useState(false)
-  useEffect(() => {
-    if (!shortComposerExpanded) return
-    const outside = (event: MouseEvent) => {
+  useWindowEvent(
+    'click',
+    event => {
       if (!formRef.current?.contains(event.target as Node)) setShortComposerExpanded(false)
-    }
-    window.addEventListener('click', outside, true)
-    return () => window.removeEventListener('click', outside, true)
-  }, [shortComposerExpanded])
+    },
+    { enabled: shortComposerExpanded, capture: true }
+  )
   const surfaceClassName = cn(
     'relative z-10 flex w-full flex-col bg-background transition-colors',
-    presentation === 'document'
-      ? 'rounded-2xl px-5 pb-3 pt-1'
-      : 'min-h-[76px] rounded-[26px] border px-4 pb-1.5 pt-2',
+    presentation === 'configuration'
+      ? 'rounded-xl px-3 pb-2 pt-1'
+      : presentation === 'document'
+        ? 'rounded-2xl px-5 pb-3 pt-1'
+        : 'min-h-[76px] rounded-[20px] border px-3 pb-2 pt-2 shadow-sm keyboard:focus-within:border-focus/70',
     presentation === 'chat' && styles.form,
     presentation === 'chat' && collapseWhenIdle && styles.collapseWhenIdle,
     isDraggingFiles ? 'border-focus ring-2 ring-focus/20' : 'border-border/45'
   )
   const surfaceContent = (
     <>
+      {contextHeader}
       <div data-testid="project-chat-composer-content" className="min-w-0 w-full">
         {children}
       </div>
@@ -77,11 +80,15 @@ export function ProjectChatComposerSurface({
     <div
       data-testid="project-chat-composer"
       data-presentation={presentation}
-      className={
-        presentation === 'document'
-          ? 'relative w-full rounded-2xl border border-border/60 bg-background shadow-sm focus-within:border-focus/70 transition-colors'
-          : 'relative w-full rounded-[26px] bg-background shadow-[0_0_0_0.5px_rgba(13,13,13,0.12),0_3px_7.5px_rgba(0,0,0,0.04),0_0_20px_rgba(0,0,0,0.05)]'
-      }
+      className={cn(
+        styles.surface,
+        'min-w-0',
+        presentation === 'configuration'
+          ? 'relative w-full rounded-xl border border-border/70 bg-background'
+          : presentation === 'document'
+            ? 'relative w-full rounded-2xl border border-border/60 bg-background shadow-sm keyboard:focus-within:border-focus/70 transition-colors'
+            : 'relative w-full'
+      )}
     >
       {workBar}
       {embeddedInForm ? (

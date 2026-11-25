@@ -13,6 +13,7 @@ import logging
 import re
 import zipfile
 from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -22,7 +23,6 @@ from fastapi import HTTPException
 from packaging.version import Version
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import settings
 from app.models.kind import Kind
@@ -35,7 +35,6 @@ from app.models.plugin_marketplace import (
     PluginUpstream,
     is_featured_rank,
     unset_datetime,
-    unset_id,
     unset_str,
 )
 from app.models.resource_member import MemberStatus, ResourceMember
@@ -47,11 +46,8 @@ from app.schemas.installed_plugin import (
     PluginAccessResponse,
     PluginAccessTarget,
     PluginAccessUpdateRequest,
-    PluginAutoUpdateBatchResponse,
-    PluginAutoUpdateItem,
     PluginCopyResponse,
     PluginDeleteImpactResponse,
-    PluginDeviceInstallationItem,
     PluginMarketplaceItem,
     PluginMarketplaceListResponse,
     PluginReleaseItem,
@@ -68,11 +64,16 @@ from app.schemas.installed_plugin import (
 from app.services.marketplace_submission_upload import (
     build_marketplace_submission_upload_url,
 )
+from app.services.plugin_catalog_identity import ensure_catalog_plugin
 from app.services.plugin_device_identity import (
-    coalesce_plugin_device_rows,
-    plugin_device_id,
     plugin_device_rows,
 )
+from app.services.plugin_installation_views import (
+    device_has_materialized_release,
+    device_installation_item,
+    enrich_plugin_installations,
+)
+from app.services.plugin_kind_revision import replace_installed_kind
 from app.services.plugin_marketplace_identity import (
     ENTERPRISE_CATALOG_NAMESPACE,
     OFFICIAL_CATALOG_NAMESPACE,
@@ -91,6 +92,7 @@ from app.services.plugin_package_storage import (
     PluginPackageStorageError,
     plugin_package_storage,
 )
+from app.services.plugin_release_components import components_with_manifest_account_auth
 from app.services.plugin_release_notification_service import (
     notify_plugin_release_available,
 )
@@ -103,6 +105,11 @@ from app.services.plugin_upstream_fetch import (
     fetch_upstream_package,
     validate_upstream_url,
 )
+from app.services.plugin_write_coordination import (
+    acquire_plugin_write_lock,
+    acquire_plugin_write_locks,
+)
+from shared.telemetry.decorators import trace_sync
 
 SEMVER_PATTERN = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -110,7 +117,6 @@ SEMVER_PATTERN = re.compile(
 )
 SLUG_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?$")
 MAX_RESOLVED_INTERFACE_CACHE_ENTRIES = 128
-AUTO_UPDATE_BATCH_SIZE = 1
 logger = logging.getLogger(__name__)
 
 
@@ -153,7 +159,7 @@ class PluginMarketplaceService:
             )
 
     def reconcile_stale_installed_catalog_refs(
-        self, db: Session, *, user_id: int
+        self, db: Session, *, user_id: int, plugin_id: int | None = None
     ) -> int:
         """Repair InstalledPlugin kinds whose catalog IDs drifted after a DB reimport.
 
@@ -175,32 +181,18 @@ class PluginMarketplaceService:
         if not rows:
             return 0
 
+        rows = self._catalog_repair_candidates(db, user_id, rows, plugin_id)
+        rows = self._catalog_repair_work(db, user_id, rows)
+        acquire_plugin_write_locks(db, ((user_id, row.id) for row in rows))
+
         changed = 0
         by_key: dict[tuple[str, str], list[Kind]] = {}
         for row in rows:
-            payload = row.json if isinstance(row.json, dict) else {}
-            spec = payload.get("spec") if isinstance(payload.get("spec"), dict) else {}
-            source = spec.get("source") if isinstance(spec.get("source"), dict) else {}
-            if source.get("type") != "marketplace":
+            if not row.is_active:
                 continue
-            plugin_key = str(source.get("pluginKey") or "").strip()
-            if not plugin_key:
+            identity = self._catalog_repair_identity(db, user_id, row)
+            if identity is None:
                 continue
-            matched = self._matching_published_plugin(
-                db,
-                user_id=user_id,
-                plugin_key=plugin_key,
-                plugin_id=spec.get("pluginId"),
-                marketplace=str(source.get("marketplace") or ""),
-            )
-            identity = (
-                ("plugin", str(matched.id))
-                if matched
-                else (
-                    str(source.get("marketplace") or "").lower(),
-                    plugin_key.lower(),
-                )
-            )
             by_key.setdefault(identity, []).append(row)
 
         # Drop duplicates before remapping so device-install resets are not deleted
@@ -229,31 +221,100 @@ class PluginMarketplaceService:
             ):
                 changed += 1
 
-        # Drop device-install rows that still point at inactive/uninstalled kinds.
-        # These leftovers surface as “devices failed to synchronize” after catalog
-        # reimports even when the visible plugin (e.g. EchoID) is already healthy.
-        stale_device_rows = (
-            db.query(PluginDeviceInstallation)
-            .filter(PluginDeviceInstallation.user_id == user_id)
-            .all()
-        )
-        active_ids = {row.id for row in rows}
-        for device_row in stale_device_rows:
-            kind = db.get(Kind, device_row.installed_kind_id)
-            if (
-                device_row.installed_kind_id in active_ids
-                and kind
-                and kind.is_active
-                and ((kind.json or {}).get("spec") or {}).get("installState")
-                != "uninstalled"
-            ):
-                continue
-            db.delete(device_row)
-            changed += 1
-
         if changed:
             db.commit()
         return changed
+
+    def _catalog_repair_identity(
+        self,
+        db: Session,
+        user_id: int,
+        row: Kind,
+    ) -> tuple[str, str] | None:
+        payload = row.json if isinstance(row.json, dict) else {}
+        spec = payload.get("spec") if isinstance(payload.get("spec"), dict) else {}
+        source = spec.get("source") if isinstance(spec.get("source"), dict) else {}
+        key = str(source.get("pluginKey") or "").strip()
+        if not key:
+            return None
+        matched = self._matching_published_plugin(
+            db,
+            user_id=user_id,
+            plugin_key=key,
+            plugin_id=spec.get("pluginId"),
+            marketplace=str(source.get("marketplace") or ""),
+        )
+        return (
+            ("plugin", str(matched.id))
+            if matched
+            else (str(source.get("marketplace") or "").lower(), key.lower())
+        )
+
+    def _catalog_repair_work(
+        self,
+        db: Session,
+        user_id: int,
+        rows: list[Kind],
+    ) -> list[Kind]:
+        """Healthy catalog reads must not acquire any installation write lease."""
+        groups: dict[tuple[str, str], list[Kind]] = {}
+        for row in rows:
+            identity = self._catalog_repair_identity(db, user_id, row)
+            if identity is not None:
+                groups.setdefault(identity, []).append(row)
+        selected = []
+        for group in groups.values():
+            if len(group) > 1:
+                selected.extend(group)
+                continue
+            row = group[0]
+            source = row.json["spec"]["source"]
+            if self._reconcile_installed_kind_catalog_ref(
+                db,
+                row=row,
+                user_id=user_id,
+                plugin_key=str(source["pluginKey"]).strip(),
+                dry_run=True,
+            ):
+                selected.append(row)
+        return selected
+
+    def _catalog_repair_candidates(
+        self,
+        db: Session,
+        user_id: int,
+        rows: list[Kind],
+        plugin_id: int | None,
+    ) -> list[Kind]:
+        target = db.get(Plugin, plugin_id) if plugin_id is not None else None
+        if plugin_id is not None and target is None:
+            return []
+        keys = {target.name.lower(), (target.slug or "").lower()} if target else None
+        selected = []
+        for row in rows:
+            payload = row.json if isinstance(row.json, dict) else {}
+            spec = payload.get("spec") if isinstance(payload.get("spec"), dict) else {}
+            source = spec.get("source") if isinstance(spec.get("source"), dict) else {}
+            if (
+                source.get("type") != "marketplace"
+                or source.get("providerKey") == "wegent-marketplace"
+            ):
+                continue
+            key = str(source.get("pluginKey") or "").strip()
+            if keys is not None:
+                if key.lower() not in keys:
+                    continue
+                matched = self._matching_published_plugin(
+                    db,
+                    user_id=user_id,
+                    plugin_key=key,
+                    plugin_id=spec.get("pluginId"),
+                    marketplace=str(source.get("marketplace") or ""),
+                )
+                if matched is None or matched.id != plugin_id:
+                    continue
+            selected.append(row)
+        return selected
 
     def enrich_installed_list(
         self,
@@ -262,72 +323,7 @@ class PluginMarketplaceService:
         *,
         device_id: str | None = None,
     ) -> InstalledPluginListResponse:
-        installed_by_id = {
-            int(item.metadata["labels"]["id"]): item
-            for item in response.items
-            if str((item.metadata.get("labels") or {}).get("id", "")).isdigit()
-        }
-        device_rows = (
-            db.query(PluginDeviceInstallation)
-            .filter(
-                PluginDeviceInstallation.installed_kind_id.in_(installed_by_id.keys())
-            )
-            .order_by(PluginDeviceInstallation.device_id)
-            .all()
-            if installed_by_id
-            else []
-        )
-        coalesced_rows = coalesce_plugin_device_rows(db, device_rows)
-        for (_, canonical_id), row in coalesced_rows.items():
-            item = installed_by_id.get(row.installed_kind_id)
-            if not item:
-                continue
-            item.status.devices.append(
-                PluginDeviceInstallationItem(
-                    deviceId=(
-                        device_id
-                        if device_id
-                        and plugin_device_id(db, row.user_id, device_id) == canonical_id
-                        else canonical_id
-                    ),
-                    desiredReleaseId=row.desired_release_id,
-                    actualReleaseId=unset_id(row.actual_release_id),
-                    state=row.state,
-                    errorCode=unset_str(row.error_code),
-                    errorMessage=unset_str(row.error_message),
-                    attemptCount=row.attempt_count,
-                    lastSyncAt=unset_datetime(row.last_sync_at),
-                    updatedAt=row.updated_at,
-                )
-            )
-        rows_by_install = {
-            installed_id: row
-            for (installed_id, canonical_id), row in coalesced_rows.items()
-            if device_id
-            and plugin_device_id(db, row.user_id, device_id) == canonical_id
-        }
-        for item in response.items:
-            plugin_id = item.spec.pluginId
-            if not plugin_id:
-                continue
-            installed_id = self._installed_item_id(item)
-            if device_id and installed_id:
-                device_row = rows_by_install.get(installed_id)
-                if not self._device_has_materialized_release(device_row):
-                    item.spec.installState = (
-                        "failed"
-                        if device_row and device_row.state == "failed"
-                        else "not_installed"
-                    )
-                    continue
-                if device_row.actual_release_id != item.spec.releaseId:
-                    item.spec.installState = "update_available"
-                    continue
-                item.spec.installState = "installed"
-            plugin = db.get(Plugin, plugin_id)
-            if plugin and plugin.latest_release_id != item.spec.releaseId:
-                item.spec.installState = "update_available"
-        return response
+        return enrich_plugin_installations(db, response, device_id=device_id)
 
     def list_plugins(
         self,
@@ -485,41 +481,111 @@ class PluginMarketplaceService:
         user_id: int,
         plugin_id: int,
         release_id: int | None = None,
+        commit: bool = True,
+        restore_deleted: bool = False,
     ) -> InstalledPlugin:
-        self.reconcile_stale_installed_catalog_refs(db, user_id=user_id)
+        if commit:
+            if restore_deleted:
+                # Repair may retain leases after a no-op or release all locks on commit.
+                # Fence it here, then reacquire the catalog below before installation.
+                self.lock_private_plugin_for_install(db, user_id, plugin_id)
+            self.reconcile_stale_installed_catalog_refs(
+                db, user_id=user_id, plugin_id=plugin_id
+            )
+        # Catalog repair may have committed its own transaction.
+        from app.services.plugin_write_identity import acquire_installation_write_lock
+
+        plugin = (
+            self.lock_private_plugin_for_install(db, user_id, plugin_id)
+            if restore_deleted
+            else db.get(Plugin, plugin_id)
+        )
+        if plugin is None:
+            raise HTTPException(404, "Marketplace plugin not found")
+        kind_name = self._kind_name(plugin.catalog_namespace, plugin.slug)
+        existing = acquire_installation_write_lock(
+            db,
+            user_id,
+            creation_name=kind_name,
+            find_existing=lambda: self._find_installation_for_plugin(
+                db, user_id=user_id, plugin=plugin
+            ),
+        )
+        reclaimed_keys = (
+            self._restore_private_plugin_for_install(db, plugin)
+            if restore_deleted
+            else []
+        )
         plugin = self._published_plugin(db, plugin_id, user_id=user_id)
-        plugin = db.query(Plugin).filter(Plugin.id == plugin.id).with_for_update().one()
-        existing = self._find_installed(db, user_id=user_id, plugin_id=plugin.id)
         if release_id is not None:
-            if not existing and release_id != plugin.latest_release_id:
-                raise HTTPException(
-                    status_code=400,
-                    detail="New installs must use the latest marketplace release",
-                )
-            if existing:
+            if existing and (
+                existing.is_active
+                or plugin.visibility != "personal"
+                or plugin.owner_user_id != user_id
+            ):
                 raise HTTPException(
                     status_code=400,
                     detail="Use PUT /plugins/installed/{id} to upgrade an installed plugin",
                 )
-        release = self._installable_release(db, plugin, None)
+            if release_id != plugin.latest_release_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="New installs must use the latest marketplace release",
+                )
+        release = self._installable_release(db, plugin, release_id)
         installed = existing
-        payload = self._installed_payload(plugin, release)
+        payload = (
+            self._installed_release_payload(installed, plugin=plugin, release=release)
+            if installed and installed.is_active
+            else self._installed_payload(plugin, release)
+        )
         if installed:
-            installed.json = payload
-            installed.is_active = True
+            replace_installed_kind(db, installed, payload, is_active=True)
         else:
             installed = Kind(
                 user_id=user_id,
                 kind="InstalledPlugin",
-                name=self._kind_name(plugin.catalog_namespace, plugin.slug),
+                name=kind_name,
                 namespace="default",
                 json=payload,
                 is_active=True,
             )
             db.add(installed)
-        db.commit()
+        if commit:
+            db.commit()
+            for key in reclaimed_keys:
+                self._delete_submission_object_best_effort(key)
+        else:
+            db.flush()
         db.refresh(installed)
         return self._kind_to_installed(installed)
+
+    def lock_private_plugin_for_install(
+        self, db: Session, user_id: int, plugin_id: int
+    ) -> Plugin:
+        """Acquire the catalog row before any installation lease on restore."""
+        plugin = self._lock_plugin(db, plugin_id)
+        if (
+            not plugin
+            or plugin.owner_user_id != user_id
+            or plugin.visibility != "personal"
+        ):
+            raise HTTPException(404, "Owned private plugin not found")
+        return plugin
+
+    def _restore_private_plugin_for_install(
+        self, db: Session, plugin: Plugin
+    ) -> list[str]:
+        if plugin.status not in {"deleted", "published"}:
+            raise HTTPException(404, "Owned private plugin not found")
+        if plugin.status == "published":
+            return []
+        self._installable_release(db, plugin, None)
+        reclaimed_keys = self._require_private_first_install(db, plugin)
+        plugin.status = "published"
+        plugin.allow_copy = False
+        plugin.updated_at = datetime.now()
+        return reclaimed_keys
 
     def update_release(
         self,
@@ -528,7 +594,10 @@ class PluginMarketplaceService:
         user_id: int,
         installed_id: int,
         release_id: int,
+        expected_current_release_id: int | None = None,
+        commit: bool = True,
     ) -> InstalledPlugin:
+        acquire_plugin_write_lock(db, user_id, installed_id=installed_id)
         installed = self._owned_install(db, user_id=user_id, installed_id=installed_id)
         spec = installed.json.get("spec", {})
         plugin_id = spec.get("pluginId")
@@ -537,174 +606,54 @@ class PluginMarketplaceService:
                 status_code=409, detail="Legacy plugin cannot use release update"
             )
         plugin = self._published_plugin(db, plugin_id, user_id=user_id)
+        if expected_current_release_id is not None and (
+            spec.get("releaseId") != expected_current_release_id
+            or release_id != plugin.latest_release_id
+        ):
+            raise HTTPException(409, "PLUGIN_UPDATE_RELEASE_CHANGED")
         release = self._installable_release(db, plugin, release_id)
-        self._apply_installed_release(installed, plugin=plugin, release=release)
-        db.commit()
+        payload = self._installed_release_payload(
+            installed, plugin=plugin, release=release
+        )
+        replace_installed_kind(db, installed, payload)
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(installed)
         return self._kind_to_installed(installed)
 
-    def auto_update_batch(
-        self, db: Session, *, user_id: int
-    ) -> PluginAutoUpdateBatchResponse:
-        """Advance one cloud marketplace install to keep updates isolated."""
-        installed_rows = (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == user_id,
-                Kind.kind == "InstalledPlugin",
-                Kind.namespace == "default",
-                Kind.is_active.is_(True),
-            )
-            .order_by(Kind.id.asc())
-            .with_for_update()
-            .all()
-        )
-        candidates = self._auto_update_candidates(
-            db,
-            user_id=user_id,
-            installed_rows=installed_rows,
-        )
-        updated: list[PluginAutoUpdateItem] = []
-        for installed, plugin, release in candidates[:AUTO_UPDATE_BATCH_SIZE]:
-            spec = installed.json.get("spec", {})
-            from_release_id = spec.get("releaseId")
-            if not isinstance(from_release_id, int):
-                continue
-            self._apply_installed_release(installed, plugin=plugin, release=release)
-            updated.append(
-                PluginAutoUpdateItem(
-                    installedPluginId=installed.id,
-                    pluginId=plugin.id,
-                    fromReleaseId=from_release_id,
-                    toReleaseId=release.id,
-                    version=release.version,
-                )
-            )
-        if updated:
-            db.commit()
-        return PluginAutoUpdateBatchResponse(
-            updated=updated,
-            updatedCount=len(updated),
-            remainingCount=max(0, len(candidates) - len(updated)),
-        )
-
-    def _auto_update_candidates(
-        self,
-        db: Session,
-        *,
-        user_id: int,
-        installed_rows: list[Kind],
-    ) -> list[tuple[Kind, Plugin, PluginRelease]]:
-        eligible_rows = self._auto_update_eligible_rows(installed_rows)
-        if not eligible_rows:
-            return []
-        plugins_by_id, releases_by_id = self._load_auto_update_catalog(
-            db, eligible_rows
-        )
-        plugin_ids = list(plugins_by_id)
-        grants_by_plugin_id = self._load_grants_by_plugin_ids(db, plugin_ids)
-        access_context = self._load_user_plugin_access_context(
-            db,
-            user_id=user_id,
-            grants_by_plugin_id=grants_by_plugin_id,
-        )
-
-        candidates: list[tuple[Kind, Plugin, PluginRelease]] = []
-        for installed, plugin_id, current_release_id in eligible_rows:
-            plugin = plugins_by_id.get(plugin_id)
-            current_release = releases_by_id.get(current_release_id)
-            if (
-                not plugin
-                or not current_release
-                or current_release.plugin_id != plugin_id
-                or plugin.status != "published"
-                or not plugin.latest_release_id
-                or plugin.latest_release_id == current_release_id
-                or not self._can_access_plugin(
-                    db,
-                    plugin=plugin,
-                    user_id=user_id,
-                    grants=grants_by_plugin_id.get(plugin.id, []),
-                    access_context=access_context,
-                )
-            ):
-                continue
-            release = releases_by_id.get(plugin.latest_release_id)
-            if (
-                release
-                and release.plugin_id == plugin.id
-                and release.status == "ready"
-                and release.scan_status == "passed"
-            ):
-                candidates.append((installed, plugin, release))
-        return candidates
-
-    def _auto_update_eligible_rows(
-        self, installed_rows: list[Kind]
-    ) -> list[tuple[Kind, int, int]]:
-        eligible_rows: list[tuple[Kind, int, int]] = []
-        for installed in installed_rows:
-            spec = installed.json.get("spec", {})
-            source = spec.get("source") if isinstance(spec, dict) else None
-            plugin_id = spec.get("pluginId") if isinstance(spec, dict) else None
-            release_id = spec.get("releaseId") if isinstance(spec, dict) else None
-            if (
-                isinstance(source, dict)
-                and source.get("type") == "marketplace"
-                and spec.get("updatePolicy") == "auto"
-                and isinstance(plugin_id, int)
-                and isinstance(release_id, int)
-            ):
-                eligible_rows.append((installed, plugin_id, release_id))
-        return eligible_rows
-
-    def _load_auto_update_catalog(
-        self,
-        db: Session,
-        eligible_rows: list[tuple[Kind, int, int]],
-    ) -> tuple[dict[int, Plugin], dict[int, PluginRelease]]:
-        plugin_ids = {plugin_id for _, plugin_id, _ in eligible_rows}
-        plugins_by_id = {
-            plugin.id: plugin
-            for plugin in db.query(Plugin).filter(Plugin.id.in_(plugin_ids)).all()
-        }
-        release_ids = {release_id for _, _, release_id in eligible_rows}
-        release_ids.update(
-            plugin.latest_release_id
-            for plugin in plugins_by_id.values()
-            if plugin.latest_release_id
-        )
-        releases_by_id = {
-            release.id: release
-            for release in db.query(PluginRelease)
-            .filter(PluginRelease.id.in_(release_ids))
-            .all()
-        }
-        return plugins_by_id, releases_by_id
-
-    def _apply_installed_release(
+    def _installed_release_payload(
         self,
         installed: Kind,
         *,
         plugin: Plugin,
         release: PluginRelease,
-    ) -> None:
+    ) -> dict:
         spec = installed.json.get("spec", {})
         enabled = bool(spec.get("enabled", True))
         component_states = spec.get("componentStates") or {}
         update_policy = spec.get("updatePolicy")
         if update_policy not in {"manual", "auto"}:
             update_policy = "auto"
-        installed.json = self._installed_payload(plugin, release)
-        installed.json["spec"]["enabled"] = enabled
-        installed.json["spec"]["componentStates"] = component_states
-        installed.json["spec"]["updatePolicy"] = update_policy
+        payload = self._installed_payload(plugin, release)
+        payload["spec"]["enabled"] = enabled
+        payload["spec"]["componentStates"] = component_states
+        payload["spec"]["updatePolicy"] = update_policy
+        return payload
 
     def release_package_for_install(
-        self, db: Session, *, user_id: int, installed_id: int
+        self,
+        db: Session,
+        *,
+        user_id: int,
+        installed_id: int,
+        expected_release_id: int | None = None,
     ) -> tuple[bytes, str]:
         installed = self._owned_install(db, user_id=user_id, installed_id=installed_id)
         release_id = installed.json.get("spec", {}).get("releaseId")
+        if expected_release_id is not None and release_id != expected_release_id:
+            raise HTTPException(status_code=409, detail="RELEASE_CHANGED")
         if not isinstance(release_id, int):
             raise HTTPException(status_code=404, detail="Plugin release not found")
         release = db.get(PluginRelease, release_id)
@@ -772,11 +721,7 @@ class PluginMarketplaceService:
                 status_code=409, detail="Source plugin is not a personal plugin"
             )
         parsed, security_report = self._analyze_package(package)
-        if parsed.name != plugin.slug:
-            raise HTTPException(
-                status_code=422,
-                detail="Personal plugin slug must match the manifest name",
-            )
+        self._validate_personal_manifest_name(plugin, parsed)
         try:
             result = self._publish_release(
                 db,
@@ -837,16 +782,25 @@ class PluginMarketplaceService:
                 status_code=422,
                 detail="Official plugin slug must match the manifest name",
             )
-        plugin = (
-            db.query(Plugin)
-            .filter(
-                Plugin.catalog_namespace == catalog_namespace,
-                Plugin.slug == slug,
-            )
-            .with_for_update()
-            .first()
+        plugin = ensure_catalog_plugin(
+            db,
+            {
+                "catalog_namespace": catalog_namespace,
+                "slug": slug,
+                "name": parsed.name,
+                "display_name": parsed.displayName,
+                "listing_type": listing_type,
+                "source_type": "native",
+                "source_provider": "wework",
+                "owner_user_id": 0,
+                "origin_plugin_id": origin_plugin_id,
+                "keywords_json": [],
+                "interface_json": {},
+                "visibility": visibility,
+                "status": "draft",
+            },
         )
-        if plugin and (
+        if (
             plugin.source_type != "native"
             or plugin.source_provider != "wework"
             or plugin.owner_user_id != 0
@@ -855,32 +809,14 @@ class PluginMarketplaceService:
                 status_code=409,
                 detail="Plugin slug is owned by a different publisher",
             )
-        if plugin and plugin.listing_type != listing_type:
+        if plugin.listing_type != listing_type:
             raise HTTPException(
                 status_code=409, detail="Plugin listing type cannot be changed"
             )
-        if plugin and catalog_namespace == ENTERPRISE_CATALOG_NAMESPACE:
+        if catalog_namespace == ENTERPRISE_CATALOG_NAMESPACE:
             self._validate_enterprise_origin(
                 plugin, requested_origin_plugin_id=origin_plugin_id
             )
-        if not plugin:
-            plugin = Plugin(
-                catalog_namespace=catalog_namespace,
-                slug=slug,
-                name=parsed.name,
-                display_name=parsed.displayName,
-                listing_type=listing_type,
-                source_type="native",
-                source_provider="wework",
-                owner_user_id=0,
-                origin_plugin_id=origin_plugin_id,
-                keywords_json=[],
-                interface_json={},
-                visibility=visibility,
-                status="draft",
-            )
-            db.add(plugin)
-            db.flush()
         current_release = (
             db.get(PluginRelease, plugin.latest_release_id)
             if plugin.latest_release_id
@@ -962,6 +898,55 @@ class PluginMarketplaceService:
                 },
             )
 
+    @staticmethod
+    def _can_start_private_first_install(plugin: Plugin) -> bool:
+        return plugin.visibility == "personal" and (
+            plugin.status == "deleted"
+            or (
+                plugin.status not in {"published", "unpublished"}
+                and not plugin.latest_release_id
+            )
+        )
+
+    def _require_private_first_install(self, db: Session, plugin: Plugin) -> list[str]:
+        """Check first private publication while holding the catalog row lock."""
+        if self._can_start_private_first_install(plugin) and not self._plugin_grants(
+            db, plugin.id, for_update=True
+        ):
+            processing = (
+                db.query(PluginRelease)
+                .filter(
+                    PluginRelease.plugin_id == plugin.id,
+                    PluginRelease.status == "processing",
+                )
+                .populate_existing()
+                .all()
+            )
+            reclaimed_keys = []
+            for release in processing:
+                if not (release.scan_report_json or {}).get("pendingAccess"):
+                    continue
+                reclaimed, storage_key = self._discard_reclaimable_submission_release(
+                    db, release=release, lock_submission=True
+                )
+                if not reclaimed:
+                    break
+                if storage_key:
+                    reclaimed_keys.append(storage_key)
+            else:
+                return reclaimed_keys
+        raise self._private_first_install_conflict()
+
+    @staticmethod
+    def _private_first_install_conflict() -> HTTPException:
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "PRIVATE_FIRST_INSTALL_CONFLICT",
+                "message": "This plugin already has a release or sharing in progress",
+            },
+        )
+
     def init_submission(
         self,
         db: Session,
@@ -986,6 +971,10 @@ class PluginMarketplaceService:
                 ),
             )
         visibility = "personal"
+        if request.privateFirstInstall and (request.targets or request.allowCopy):
+            raise HTTPException(
+                status_code=422, detail="First private install cannot grant access"
+            )
         catalog_namespace = catalog_namespace_for_visibility(
             visibility, owner_user_id=user_id
         )
@@ -1003,40 +992,54 @@ class PluginMarketplaceService:
             }
         reclaimed_storage_key: str | None = None
         try:
-            plugin = (
-                db.query(Plugin)
-                .filter(
-                    Plugin.catalog_namespace == catalog_namespace,
-                    Plugin.slug == request.slug,
-                )
-                .first()
+            plugin = ensure_catalog_plugin(
+                db,
+                {
+                    "catalog_namespace": catalog_namespace,
+                    "slug": request.slug,
+                    "name": request.slug,
+                    "display_name": request.displayName.strip() or request.slug,
+                    "listing_type": request.listingType,
+                    "source_type": "submission",
+                    "source_provider": "user",
+                    "owner_user_id": user_id,
+                    "keywords_json": [],
+                    "interface_json": {},
+                    "visibility": visibility,
+                    "status": "draft",
+                },
             )
-            if plugin and plugin.owner_user_id != user_id:
+            if plugin.owner_user_id != user_id:
                 raise HTTPException(
                     status_code=409, detail="Plugin slug is already owned"
                 )
-            if plugin and plugin.listing_type != request.listingType:
+            if (
+                request.privateFirstInstall
+                and not self._can_start_private_first_install(plugin)
+            ):
+                raise self._private_first_install_conflict()
+            # Resolve a reinstall before validating a new publication's metadata.
+            if (
+                request.privateFirstInstall
+                and request.restoreDeleted
+                and plugin.status == "deleted"
+                and plugin.latest_release_id
+            ):
+                latest = self._installable_release(db, plugin, None)
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "PRIVATE_PLUGIN_REINSTALL_REQUIRED",
+                        "message": "Reinstall the existing verified private release",
+                        "pluginId": plugin.id,
+                        "releaseId": latest.id,
+                    },
+                )
+            if plugin.listing_type != request.listingType:
                 raise HTTPException(
                     status_code=409, detail="Plugin listing type cannot be changed"
                 )
-            if not plugin:
-                plugin = Plugin(
-                    catalog_namespace=catalog_namespace,
-                    slug=request.slug,
-                    name=request.slug,
-                    display_name=request.displayName.strip() or request.slug,
-                    listing_type=request.listingType,
-                    source_type="submission",
-                    source_provider="user",
-                    owner_user_id=user_id,
-                    keywords_json=[],
-                    interface_json={},
-                    visibility=visibility,
-                    status="draft",
-                )
-                db.add(plugin)
-                db.flush()
-            elif plugin.status == "published" and plugin.visibility != "personal":
+            if plugin.status == "published" and plugin.visibility != "personal":
                 raise HTTPException(
                     status_code=409,
                     detail=(
@@ -1062,12 +1065,15 @@ class PluginMarketplaceService:
                     )
                 )
                 if not reclaimed:
+                    if request.privateFirstInstall and duplicate.status != "ready":
+                        raise self._private_first_install_conflict()
                     raise HTTPException(
                         status_code=409, detail="Plugin version already exists"
                     )
             release = PluginRelease(
                 plugin_id=plugin.id,
                 version=request.version,
+                release_notes=request.releaseNotes or "",
                 manifest_json={},
                 interface_json={},
                 storage_key="pending",
@@ -1079,6 +1085,11 @@ class PluginMarketplaceService:
                     "filename": request.filename,
                     "requestedVisibility": visibility,
                     **({"pendingAccess": pending_access} if pending_access else {}),
+                    **(
+                        {"privateFirstInstall": True}
+                        if request.privateFirstInstall
+                        else {}
+                    ),
                     **(
                         {
                             "taskBinding": {
@@ -1120,6 +1131,7 @@ class PluginMarketplaceService:
             releaseId=release.id,
             uploadUrl=upload_url,
             expiresAt=expires_at,
+            privateFirstInstall=True if request.privateFirstInstall else None,
         )
 
     def _discard_reclaimable_submission_release(
@@ -1127,12 +1139,14 @@ class PluginMarketplaceService:
         db: Session,
         *,
         release: PluginRelease,
+        lock_submission: bool = False,
     ) -> tuple[bool, str | None]:
-        submission = (
-            db.query(PluginSubmission)
-            .filter(PluginSubmission.release_id == release.id)
-            .first()
+        query = db.query(PluginSubmission).filter(
+            PluginSubmission.release_id == release.id
         )
+        if lock_submission:
+            query = query.with_for_update().populate_existing()
+        submission = query.first()
         if not submission:
             return False, None
         timeout_seconds = (
@@ -1259,12 +1273,17 @@ class PluginMarketplaceService:
             raise HTTPException(status_code=409, detail="Submission is not uploading")
         if submission.status == "uploading":
             submission.status = "scanning"
-            release_id = submission.release_id
-            db.commit()
-        else:
-            release_id = submission.release_id
+        plugin_id = submission.plugin_id
+        release_id = submission.release_id
+        db.commit()
+
+        plugin = self._lock_plugin(db, plugin_id)
+        submission = self._owned_submission(db, user_id, submission_id, for_update=True)
+        if submission.status == "approved":
+            return self._submission_item(submission)
+        if submission.status != "scanning":
+            raise HTTPException(status_code=409, detail="Submission is not scanning")
         release = db.get(PluginRelease, release_id)
-        plugin = db.get(Plugin, submission.plugin_id)
         if not release or not plugin:
             raise HTTPException(
                 status_code=404, detail="Submission resources not found"
@@ -1272,10 +1291,17 @@ class PluginMarketplaceService:
         staging_key = release.storage_key
         final_key: str | None = None
         final_object_created = False
+        reclaimed_shares: list[str] = []
         try:
+            private_first_install = (release.scan_report_json or {}).get(
+                "privateFirstInstall"
+            )
+            if private_first_install:
+                reclaimed_shares = self._require_private_first_install(db, plugin)
             package = plugin_package_storage.get(release.storage_key)
             self._validate_uploaded_package(release, package)
             parsed, security_report = self._analyze_package(package)
+            self._validate_personal_manifest_name(plugin, parsed)
             if parsed.version != release.version:
                 raise HTTPException(
                     status_code=422,
@@ -1317,6 +1343,9 @@ class PluginMarketplaceService:
             release.scan_report_json = scanned_report
             if submission.purpose == "restricted_share":
                 plugin.visibility = "personal"
+                if private_first_install and plugin.status == "deleted":
+                    # The deleted release is historical; promote the confirmed package.
+                    plugin.latest_release_id = 0
                 self._finalize_release(db, plugin=plugin, release=release)
                 submission.status = "approved"
                 submission.reviewed_at = datetime.now()
@@ -1357,7 +1386,15 @@ class PluginMarketplaceService:
                 failed_release.scan_status = "failed"
                 failed_release.scan_report_json = {"error": str(exc)[:1000]}
             db.commit()
+            if (
+                isinstance(exc, HTTPException)
+                and isinstance(exc.detail, dict)
+                and exc.detail.get("code") == "PRIVATE_FIRST_INSTALL_CONFLICT"
+            ):
+                self._delete_submission_object_best_effort(staging_key)
             raise
+        for storage_key in reclaimed_shares:
+            self._delete_submission_object_best_effort(storage_key)
         db.refresh(submission)
         if submission.status == "approved":
             self._notify_release_available(db, submission.release_id)
@@ -1611,6 +1648,24 @@ class PluginMarketplaceService:
             plugin.latest_release_id = release.id
         if unset_datetime(plugin.published_at) is None:
             plugin.published_at = now
+
+    @staticmethod
+    def _validate_personal_manifest_name(
+        plugin: Plugin, parsed: PluginUploadInfo
+    ) -> None:
+        if parsed.name in {".", ".."} or any(
+            character in parsed.name for character in ("/", "\\", ":", "\0")
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Personal plugin manifest name must be a safe path component",
+            )
+        manifest_slug = re.sub(r"[^a-z0-9._-]+", "-", parsed.name.lower())
+        if manifest_slug != plugin.slug:
+            raise HTTPException(
+                status_code=422,
+                detail="Personal plugin slug must match the manifest name",
+            )
 
     def _analyze_package(
         self, package: bytes
@@ -2154,7 +2209,7 @@ class PluginMarketplaceService:
         installed_for_device = bool(
             installed
             and installed.is_active
-            and (not device_id or self._device_has_materialized_release(device_row))
+            and (not device_id or device_has_materialized_release(device_row))
         )
         source_provider = self._source_provider(plugin)
         scan_report = release.scan_report_json or {}
@@ -2216,7 +2271,7 @@ class PluginMarketplaceService:
                 )
             ),
             currentDeviceInstallation=(
-                self._device_installation_item(device_row).model_copy(
+                device_installation_item(device_row).model_copy(
                     update={"deviceId": device_id or device_row.device_id}
                 )
                 if device_row and installed and installed.is_active
@@ -2266,10 +2321,6 @@ class PluginMarketplaceService:
             self._resolved_interface_cache.popitem(last=False)
         return resolved or None
 
-    def _installed_item_id(self, item: InstalledPlugin) -> int | None:
-        value = (item.metadata.get("labels") or {}).get("id")
-        return int(value) if str(value).isdigit() else None
-
     def _device_installation(
         self,
         db: Session,
@@ -2283,28 +2334,11 @@ class PluginMarketplaceService:
             installed_kind_id
         )
 
-    def _device_has_materialized_release(
-        self, row: PluginDeviceInstallation | None
-    ) -> bool:
-        return bool(row and row.actual_release_id)
-
-    def _device_installation_item(
-        self, row: PluginDeviceInstallation
-    ) -> PluginDeviceInstallationItem:
-        return PluginDeviceInstallationItem(
-            deviceId=row.device_id,
-            desiredReleaseId=row.desired_release_id,
-            actualReleaseId=unset_id(row.actual_release_id),
-            state=row.state,
-            errorCode=unset_str(row.error_code),
-            errorMessage=unset_str(row.error_message),
-            attemptCount=row.attempt_count,
-            lastSyncAt=unset_datetime(row.last_sync_at),
-            updatedAt=row.updated_at,
-        )
-
     def _installed_payload(self, plugin: Plugin, release: PluginRelease) -> dict:
-        components = (release.scan_report_json or {}).get("components") or {}
+        components = components_with_manifest_account_auth(
+            (release.scan_report_json or {}).get("components") or {},
+            release.manifest_json or {},
+        )
         return {
             "apiVersion": "agent.wecode.io/v1",
             "kind": "InstalledPlugin",
@@ -2313,6 +2347,7 @@ class PluginMarketplaceService:
                 "namespace": "default",
             },
             "spec": {
+                "revision": 1,
                 "source": {
                     "type": "marketplace",
                     "providerKey": "wegent-market",
@@ -2601,7 +2636,10 @@ class PluginMarketplaceService:
         user_id: int,
         request: PluginAccessUpdateRequest,
     ) -> tuple[PluginAccessResponse, list[tuple[int, int]]]:
-        plugin = self._owned_plugin(db, plugin_id=plugin_id, user_id=user_id)
+        # Keep access validation and grant writes in the same catalog lifecycle.
+        plugin = self._owned_plugin(
+            db, plugin_id=plugin_id, user_id=user_id, for_update=True
+        )
         requested_targets = request.targets if request.scope == "restricted" else []
         targets = self._validated_access_targets(
             db,
@@ -2619,6 +2657,31 @@ class PluginMarketplaceService:
             plugin_id=plugin.id,
             owner_user_id=user_id,
         )
+        grants = [
+            ResourceMember.create(
+                resource_type=ResourceType.PLUGIN.value,
+                resource_id=plugin.id,
+                entity_type=target.entityType,
+                entity_id=target.entityId,
+                entity_display_name=target.displayName,
+                status=MemberStatus.APPROVED.value,
+                invited_by_user_id=user_id,
+                reviewed_by_user_id=user_id,
+                reviewed_at=datetime.now(),
+            )
+            for target in targets
+        ]
+        revoked = [
+            (recipient_user_id, installed_id)
+            for recipient_user_id, installed_id in recipient_installs
+            if not self._can_access_plugin(
+                db,
+                plugin=plugin,
+                user_id=recipient_user_id,
+                grants=grants,
+            )
+        ]
+        acquire_plugin_write_locks(db, revoked)
         (
             db.query(ResourceMember)
             .filter(
@@ -2629,32 +2692,10 @@ class PluginMarketplaceService:
             )
             .delete(synchronize_session=False)
         )
-        for target in targets:
-            db.add(
-                ResourceMember.create(
-                    resource_type=ResourceType.PLUGIN.value,
-                    resource_id=plugin.id,
-                    entity_type=target.entityType,
-                    entity_id=target.entityId,
-                    entity_display_name=target.displayName,
-                    status=MemberStatus.APPROVED.value,
-                    invited_by_user_id=user_id,
-                    reviewed_by_user_id=user_id,
-                    reviewed_at=datetime.now(),
-                )
-            )
+        db.add_all(grants)
         plugin.visibility = "personal"
         plugin.allow_copy = bool(request.allowCopy and targets)
         db.flush()
-        revoked = [
-            (recipient_user_id, installed_id)
-            for recipient_user_id, installed_id in recipient_installs
-            if not self._can_access_plugin(
-                db,
-                plugin=plugin,
-                user_id=recipient_user_id,
-            )
-        ]
         self._deactivate_revoked_installations(db, revoked)
         db.commit()
         return (
@@ -2672,7 +2713,9 @@ class PluginMarketplaceService:
         revoke_and_delete: bool,
     ) -> list[tuple[int, int]]:
         """Remove an owned personal listing and deactivate every installation."""
-        plugin = self._owned_plugin(db, plugin_id=plugin_id, user_id=user_id)
+        plugin = self._owned_plugin(
+            db, plugin_id=plugin_id, user_id=user_id, for_update=True
+        )
         from app.services.plugin_publication_service import (
             plugin_publication_service,
         )
@@ -2702,6 +2745,7 @@ class PluginMarketplaceService:
                 status_code=409,
                 detail="Plugin is shared or installed by other users",
             )
+        acquire_plugin_write_locks(db, installations)
         self._clear_plugin_grants(db, plugin_id=plugin.id)
         self._deactivate_revoked_installations(db, installations)
         plugin.status = "deleted"
@@ -2774,6 +2818,7 @@ class PluginMarketplaceService:
         db: Session,
         revoked: list[tuple[int, int]],
     ) -> None:
+        """Deactivate installations after the caller acquires recipient leases."""
         if not revoked:
             return
         revoked_ids = {installed_id for _, installed_id in revoked}
@@ -2785,15 +2830,16 @@ class PluginMarketplaceService:
                 Kind.namespace == "default",
                 Kind.is_active.is_(True),
             )
+            .populate_existing()
             .all()
         )
         for row in rows:
-            spec = dict(row.json.get("spec", {}))
+            payload = dict(row.json)
+            spec = dict(payload.get("spec", {}))
             spec["enabled"] = False
             spec["installState"] = "uninstalled"
-            row.json["spec"] = spec
-            row.is_active = False
-            flag_modified(row, "json")
+            payload["spec"] = spec
+            replace_installed_kind(db, row, payload, is_active=False)
 
     def plugin_copy_descriptor(
         self, db: Session, *, plugin_id: int, user_id: int
@@ -2823,16 +2869,33 @@ class PluginMarketplaceService:
             expiresAt=expires_at,
         )
 
-    def _owned_plugin(self, db: Session, *, plugin_id: int, user_id: int) -> Plugin:
-        plugin = db.get(Plugin, plugin_id)
+    def _lock_plugin(self, db: Session, plugin_id: int) -> Plugin | None:
+        return (
+            db.query(Plugin)
+            .filter(Plugin.id == plugin_id)
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
+
+    def _owned_plugin(
+        self, db: Session, *, plugin_id: int, user_id: int, for_update: bool = False
+    ) -> Plugin:
+        plugin = (
+            self._lock_plugin(db, plugin_id)
+            if for_update
+            else db.get(Plugin, plugin_id)
+        )
         if not plugin or plugin.owner_user_id != user_id:
             raise HTTPException(status_code=404, detail="Owned plugin not found")
         if plugin.status != "published" or plugin.visibility != "personal":
             raise HTTPException(status_code=409, detail="Plugin is not shareable")
         return plugin
 
-    def _plugin_grants(self, db: Session, plugin_id: int) -> list[ResourceMember]:
-        return (
+    def _plugin_grants(
+        self, db: Session, plugin_id: int, *, for_update: bool = False
+    ) -> list[ResourceMember]:
+        query = (
             db.query(ResourceMember)
             .filter(
                 ResourceMember.resource_type.in_(
@@ -2844,8 +2907,8 @@ class PluginMarketplaceService:
                 ),
             )
             .order_by(ResourceMember.entity_type, ResourceMember.entity_display_name)
-            .all()
         )
+        return (query.with_for_update() if for_update else query).all()
 
     def _validated_access_targets(
         self,
@@ -2981,7 +3044,7 @@ class PluginMarketplaceService:
         entity_type: str,
         entity_id: str,
     ) -> None:
-        plugin = db.get(Plugin, plugin_id)
+        plugin = self._lock_plugin(db, plugin_id)
         if not plugin:
             raise HTTPException(status_code=404, detail="Plugin not found")
         approved = MemberStatus.APPROVED.value
@@ -3068,6 +3131,35 @@ class PluginMarketplaceService:
             plugin_id
         )
 
+    def _find_installation_for_plugin(
+        self, db: Session, *, user_id: int, plugin: Plugin
+    ) -> Kind | None:
+        existing = self._find_installed(db, user_id=user_id, plugin_id=plugin.id)
+        if existing is not None:
+            return existing
+        # Reuse inactive canonical installs after a catalog rebuild as well.
+        return self._find_installed_kind_by_name(
+            db,
+            user_id=user_id,
+            kind_name=self._kind_name(plugin.catalog_namespace, plugin.slug),
+        )
+
+    def _find_installed_kind_by_name(
+        self, db: Session, *, user_id: int, kind_name: str
+    ) -> Kind | None:
+        return (
+            db.query(Kind)
+            .filter(
+                Kind.user_id == user_id,
+                Kind.kind == "InstalledPlugin",
+                Kind.namespace == "default",
+                Kind.name == kind_name,
+            )
+            .order_by(Kind.is_active.desc(), Kind.id.asc())
+            .populate_existing()
+            .first()
+        )
+
     def _published_plugin_by_key(
         self,
         db: Session,
@@ -3150,7 +3242,13 @@ class PluginMarketplaceService:
         return (1 if key_ok else 0, 1 if release_ok else 0, row.id)
 
     def _reconcile_installed_kind_catalog_ref(
-        self, db: Session, *, row: Kind, user_id: int, plugin_key: str
+        self,
+        db: Session,
+        *,
+        row: Kind,
+        user_id: int,
+        plugin_key: str,
+        dry_run: bool = False,
     ) -> bool:
         payload = row.json if isinstance(row.json, dict) else {}
         spec = payload.get("spec") if isinstance(payload.get("spec"), dict) else {}
@@ -3191,7 +3289,9 @@ class PluginMarketplaceService:
             ):
                 target_release = release
             if not target_release:
-                self._deactivate_orphaned_catalog_install(row)
+                if dry_run:
+                    return True
+                self._deactivate_orphaned_catalog_install(db, row)
                 self._clear_device_installations(db, installed_kind_id=row.id)
                 return True
             expected_marketplace = marketplace_name_for_visibility(matched.visibility)
@@ -3202,9 +3302,29 @@ class PluginMarketplaceService:
                 and str(source.get("catalogItemId") or "") == str(matched.id)
                 and str(source.get("marketplace") or "") == expected_marketplace
             ):
-                return False
+                # Repair only the current package's auth snapshot. Do not change
+                # release selection, user preferences, or device update state.
+                if (
+                    spec.get("version") != target_release.version
+                    or (spec.get("packageRef") or {}).get("checksum")
+                    != f"sha256:{target_release.sha256}"
+                ):
+                    return False
+                components = components_with_manifest_account_auth(
+                    spec.get("components") or {}, target_release.manifest_json or {}
+                )
+                if components == (spec.get("components") or {}):
+                    return False
+                if dry_run:
+                    return True
+                replacement = deepcopy(payload)
+                replacement["spec"]["components"] = components
+                replace_installed_kind(db, row, replacement)
+                return True
+            if dry_run:
+                return True
             self._apply_catalog_ref_to_installed_kind(
-                row, plugin=matched, release=target_release
+                db, row, plugin=matched, release=target_release
             )
             self._reset_failed_device_installations(
                 db, installed_kind_id=row.id, release_id=target_release.id
@@ -3212,14 +3332,16 @@ class PluginMarketplaceService:
             return True
         if not (needs_repair or plugin_id or release_id or source.get("catalogItemId")):
             return False
+        if dry_run:
+            return True
         # No accessible package can satisfy this cloud install. Deactivate the
         # orphan so full desired-state sync stops recreating it on every device.
-        self._deactivate_orphaned_catalog_install(row)
+        self._deactivate_orphaned_catalog_install(db, row)
         self._clear_device_installations(db, installed_kind_id=row.id)
         return True
 
     def _apply_catalog_ref_to_installed_kind(
-        self, row: Kind, *, plugin: Plugin, release: PluginRelease
+        self, db: Session, row: Kind, *, plugin: Plugin, release: PluginRelease
     ) -> None:
         payload = dict(row.json) if isinstance(row.json, dict) else {}
         spec = dict(payload.get("spec") or {})
@@ -3258,9 +3380,12 @@ class PluginMarketplaceService:
                 "installState": "installed",
                 "manifest": release.manifest_json or spec.get("manifest"),
                 "interface": release.interface_json or spec.get("interface"),
-                "components": (release.scan_report_json or {}).get("components")
-                or spec.get("components")
-                or {},
+                "components": components_with_manifest_account_auth(
+                    (release.scan_report_json or {}).get("components")
+                    or spec.get("components")
+                    or {},
+                    release.manifest_json or {},
+                ),
                 "packageRef": package_ref,
                 "sourcePayload": source_payload,
             }
@@ -3271,11 +3396,9 @@ class PluginMarketplaceService:
             plugin.catalog_namespace, plugin.slug or plugin.name
         )
         payload["metadata"] = metadata
-        row.json = payload
-        row.name = metadata["name"]
-        flag_modified(row, "json")
+        replace_installed_kind(db, row, payload, name=metadata["name"])
 
-    def _detach_stale_catalog_ref_from_installed_kind(self, row: Kind) -> None:
+    def _detached_catalog_payload(self, row: Kind) -> dict:
         payload = dict(row.json) if isinstance(row.json, dict) else {}
         spec = dict(payload.get("spec") or {})
         source = dict(spec.get("source") or {})
@@ -3293,19 +3416,15 @@ class PluginMarketplaceService:
         source_payload.pop("releaseId", None)
         spec["sourcePayload"] = source_payload
         payload["spec"] = spec
-        row.json = payload
-        flag_modified(row, "json")
+        return payload
 
-    def _deactivate_orphaned_catalog_install(self, row: Kind) -> None:
-        self._detach_stale_catalog_ref_from_installed_kind(row)
-        payload = dict(row.json) if isinstance(row.json, dict) else {}
+    def _deactivate_orphaned_catalog_install(self, db: Session, row: Kind) -> None:
+        payload = self._detached_catalog_payload(row)
         spec = dict(payload.get("spec") or {})
         spec["enabled"] = False
         spec["installState"] = "uninstalled"
         payload["spec"] = spec
-        row.json = payload
-        row.is_active = False
-        flag_modified(row, "json")
+        replace_installed_kind(db, row, payload, is_active=False)
 
     def _deactivate_duplicate_installed_kind(self, db: Session, row: Kind) -> bool:
         payload = dict(row.json) if isinstance(row.json, dict) else {}
@@ -3315,9 +3434,7 @@ class PluginMarketplaceService:
         spec["enabled"] = False
         spec["installState"] = "uninstalled"
         payload["spec"] = spec
-        row.json = payload
-        row.is_active = False
-        flag_modified(row, "json")
+        replace_installed_kind(db, row, payload, is_active=False)
         self._clear_device_installations(db, installed_kind_id=row.id)
         return True
 

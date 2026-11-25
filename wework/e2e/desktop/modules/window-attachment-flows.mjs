@@ -1,5 +1,3 @@
-import { readdir } from 'node:fs/promises'
-
 import {
   distanceFromBottom,
   distanceFromTop,
@@ -17,6 +15,9 @@ import {
 } from './conversation-navigation.mjs'
 
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
+import { logDesktopE2eSignal, processExitDiagnostics } from '../process-lifecycle.mjs'
+import { requestExecutor } from './executor-rpc.mjs'
+import { collectRuntimeQueueEvidence } from './runtime-queue-evidence.mjs'
 
 import {
   ACTIVE_SWITCH_MODEL_RETRY_SELECTOR,
@@ -34,6 +35,8 @@ import {
   PROVIDER_SWITCH_OFFICIAL_LABEL,
   PROVIDER_SWITCH_OFFICIAL_OPTION_ID,
   PROVIDER_SWITCH_PROMPT,
+  PROVIDER_SWITCH_REASONING_COMPLETION,
+  PROVIDER_SWITCH_REASONING_PROMPT,
   PROVIDER_SWITCH_RESUME_COMPLETION,
   PROVIDER_SWITCH_RESUME_PROMPT,
   TURN_NAVIGATION_REGRESSION_COMPLETION_PREFIX,
@@ -69,6 +72,9 @@ const MODEL_REQUEST_TIMEOUT_MS = Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
 // The desktop stop budget is five seconds; a runtime that can exit on its own
 // must beat it, otherwise the app force-kills the tree and the window hangs.
 const RUNTIME_SELF_EXIT_TIMEOUT_MS = 4_000
+// Quitting during startup tears down an in-flight runtime and its child
+// processes, so allow longer than the shared step budget for the process exit.
+const STARTUP_QUIT_TIMEOUT_MS = 20_000
 
 async function waitForProcessExit(processId, message) {
   const startedAt = Date.now()
@@ -85,7 +91,8 @@ async function waitForProcessExitWithin(processId, timeoutMs, message) {
     if (!processIsAlive(processId)) return Date.now() - startedAt
     await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
   }
-  throw new Error(message)
+  const diagnostics = processExitDiagnostics({ pid: processId, exitCode: null, signalCode: null })
+  throw new Error(`${message}: ${JSON.stringify(diagnostics)}`)
 }
 
 function desktopWindowLogPath() {
@@ -166,6 +173,18 @@ async function verifyCrossProviderSwitchRetry(control, composerSelector) {
     1,
     'The failed Luna turn was unexpectedly sent more than once'
   )
+  const sourceAddress = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).pane
+    ?.currentRuntimeTask
+  assert.ok(sourceAddress?.taskId, 'The failed turn did not expose its owning task')
+  const source = await requestExecutor(
+    control,
+    'runtime.tasks.get',
+    { taskId: sourceAddress.taskId },
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  assert.equal(source.success, true)
+  assert.ok(source.task.threadId, 'The failed turn did not retain its native thread')
+  assert.equal(source.task.runtimeHandle.modelProviderRouting, 'thread')
 
   await openBrowserForModelSwitchWarning(control)
   await control.command('scrollIntoView', ACTIVE_SWITCH_MODEL_RETRY_SELECTOR)
@@ -176,7 +195,12 @@ async function verifyCrossProviderSwitchRetry(control, composerSelector) {
   await control.command('waitFor', '[data-testid="model-selector-menu"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await ensureModelOptionVisible(control, `model-option-${PROVIDER_SWITCH_OFFICIAL_OPTION_ID}`)
+  await ensureModelOptionVisible(
+    control,
+    `model-option-${PROVIDER_SWITCH_OFFICIAL_OPTION_ID}`,
+    ACTIVE_SWITCH_MODEL_RETRY_SELECTOR,
+    'openai'
+  )
   const modelPickerMetrics = await getSingleElementMetrics(
     control,
     '[data-testid="model-selector-menu"]',
@@ -226,7 +250,7 @@ async function verifyCrossProviderSwitchRetry(control, composerSelector) {
     'The model flyout did not block interaction with the embedded browser'
   )
   await captureVerificationScreenshot(control, 'model-switch-browser-picker-open.png')
-  const officialModelSelector = `[data-testid="model-option-${PROVIDER_SWITCH_OFFICIAL_OPTION_ID}"]`
+  const officialModelSelector = `[data-testid="model-option-${PROVIDER_SWITCH_OFFICIAL_OPTION_ID}"][data-model-provider-id="openai"]`
   await control.command('waitFor', officialModelSelector, {
     text: PROVIDER_SWITCH_OFFICIAL_LABEL,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -262,15 +286,44 @@ async function verifyCrossProviderSwitchRetry(control, composerSelector) {
     'The embedded browser remained blocked after the model switch dialog closed'
   )
   await captureVerificationScreenshot(control, 'model-switch-browser-dialog-closed.png')
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: PROVIDER_SWITCH_COMPLETION,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  try {
+    await control.command('waitFor', '[data-testid="message-assistant"]', {
+      text: PROVIDER_SWITCH_COMPLETION,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  } catch (error) {
+    try {
+      const evidence = await collectRuntimeQueueEvidence(
+        control,
+        source.task.taskId,
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      await writeFile(
+        join(resultDir, 'provider-switch-queue-evidence.json'),
+        `${JSON.stringify({ stage: 'completion-failed', ...evidence }, null, 2)}\n`,
+        'utf8'
+      )
+    } catch {
+      console.error('[desktop-e2e] Provider-switch queue evidence could not be written')
+    }
+    throw error
+  }
   assert.equal(
     control.scenarioRequests.get('provider_switch_retry')?.length,
     2,
     'The cross-provider retry did not make one Luna request and one official GPT request'
   )
+  const officialIdentity = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+    .pane?.currentRuntimeTask
+  assert.equal(officialIdentity?.taskId, source.task.taskId)
+  const officialTask = await requestExecutor(
+    control,
+    'runtime.tasks.get',
+    { taskId: source.task.taskId },
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  assert.equal(officialTask.success, true)
+  assert.equal(officialTask.task.threadId, source.task.threadId)
   await control.command('waitFor', '[data-testid="model-selector-button"]', {
     text: PROVIDER_SWITCH_OFFICIAL_LABEL,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -287,6 +340,43 @@ async function verifyCrossProviderSwitchRetry(control, composerSelector) {
     3,
     'Resuming the loaded official thread with Luna did not make exactly one additional request'
   )
+  const resumedIdentity = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+    .pane?.currentRuntimeTask
+  assert.equal(resumedIdentity?.taskId, source.task.taskId)
+  const resumedTask = await requestExecutor(
+    control,
+    'runtime.tasks.get',
+    { taskId: source.task.taskId },
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  assert.equal(resumedTask.success, true)
+  assert.equal(resumedTask.task.threadId, source.task.threadId)
+
+  await selectE2EModel(
+    control,
+    PROVIDER_SWITCH_OFFICIAL_OPTION_ID,
+    PROVIDER_SWITCH_OFFICIAL_LABEL,
+    '',
+    'openai'
+  )
+  await sendPrompt(control, composerSelector, PROVIDER_SWITCH_REASONING_PROMPT)
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: PROVIDER_SWITCH_REASONING_COMPLETION,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    control.scenarioRequests.get('provider_switch_retry')?.length,
+    4,
+    'Switching the reasoned Luna thread to official GPT did not make exactly one additional request'
+  )
+  const reasoningTask = await requestExecutor(
+    control,
+    'runtime.tasks.get',
+    { taskId: source.task.taskId },
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  assert.equal(reasoningTask.success, true)
+  assert.equal(reasoningTask.task.threadId, source.task.threadId)
 }
 
 async function verifyRuntimeTaskNotificationNavigation({
@@ -488,15 +578,23 @@ async function verifyBackgroundTaskWindowLifecycle({
     })
 
     await reactivateMacApplication(appIdentifier, appBundlePath)
+    await waitForWindowVisibility(control, { mainVisible: true })
+    assert.equal(
+      control.ready?.clientId,
+      controlClientIdBeforeClose,
+      'Closing to tray replaced the retained Electron renderer'
+    )
+    // Electron retains its renderer when hidden; reload to verify retired-client isolation.
+    await control.command('reloadMainWindow', 'body')
     await withTimeout(
       control.awaitReadyAfter(readyCountBeforeClose),
       WORKBENCH_READY_TIMEOUT_MS,
-      'The reopened Wework WebView did not reconnect to the desktop controller'
+      'The reloaded Wework WebView did not reconnect to the desktop controller'
     )
     assert.notEqual(
       control.ready?.clientId,
       controlClientIdBeforeClose,
-      'The reopened WebView reused the closed control client identity'
+      'The reloaded WebView reused the closed control client identity'
     )
     const reopenedTaskWait = control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
       stableMs: COMPOSER_READY_STABILITY_MS,
@@ -886,6 +984,7 @@ async function verifyBackgroundTaskWindowLifecycle({
     assert.ok(forcedExitDshPid > 0, 'Core DSH PID was unavailable before forced Electron exit')
     assert.ok(forcedExitExecutorPid > 0, 'Executor PID was unavailable before forced Electron exit')
 
+    logDesktopE2eSignal({ action: 'force-exit-app', pid: forcedExitApp.pid, signal: 'SIGKILL' })
     process.kill(forcedExitApp.pid, 'SIGKILL')
     await Promise.all([
       waitForProcessExit(forcedExitApp.pid, 'Wework remained alive after the forced Electron exit'),
@@ -966,6 +1065,94 @@ async function verifyBackgroundTaskWindowLifecycle({
       value: JSON.stringify({ closeToTrayEnabled: true }),
     })
   }
+
+  // Regression: quitting while the startup splash is still on screen must exit the
+  // app. The splash refuses native window closes until the workbench reports
+  // readiness, and that guard used to cancel app.quit() and strand the app on the
+  // splash with its runtime already torn down.
+  setPhase('quit-during-startup-splash')
+  const startupQuitApp = await restartDesktopApp({
+    appEnvironmentOverrides: { WEWORK_E2E_STARTUP_SPLASH_HOLD_MS: '60000' },
+  })
+  const startupSplash = JSON.parse(await control.command('getStartupSplashSnapshot', 'body'))
+  assert.notEqual(
+    startupSplash.state,
+    'closed',
+    'The startup splash had already closed before the quit-during-startup request'
+  )
+  if (process.platform === 'darwin') {
+    requestMacosApplicationQuit(startupQuitApp.pid)
+  } else {
+    const tray = JSON.parse(await control.command('getTraySnapshot', 'body'))
+    assert.ok(
+      tray.menu.some(item => item.id === 'quit'),
+      'The Electron Tray did not expose Quit during startup'
+    )
+    // Quitting tears the desktop host bridge down while this request is still in
+    // flight, so the renderer does not always deliver a command result. The
+    // process exit below is what proves the Tray Quit action was processed.
+    void control
+      .command('activateTray', 'body', {
+        value: JSON.stringify({ type: 'menu-item', menuItemId: 'quit' }),
+      })
+      .catch(() => undefined)
+  }
+  const startupQuitExitMs = await waitForProcessExitWithin(
+    startupQuitApp.pid,
+    STARTUP_QUIT_TIMEOUT_MS,
+    'Wework stayed on the startup splash after the quit request during startup'
+  )
+  await writeFile(
+    join(resultDir, 'quit-during-startup.json'),
+    `${JSON.stringify(
+      {
+        appProcessId: startupQuitApp.pid,
+        platform: process.platform,
+        startupSplash,
+        appExitMs: startupQuitExitMs,
+      },
+      null,
+      2
+    )}\n`
+  )
+
+  // Regression: while the splash is up it is the only visible window, so its
+  // native close button must quit the app too. Refusing the close without
+  // acting on it left the user staring at a window that ignored them. The
+  // harness holds the splash on screen, because it otherwise closes as soon as
+  // the workbench reports readiness, before the controller can command it.
+  setPhase('close-during-startup-splash')
+  const startupCloseApp = await restartDesktopApp({
+    appEnvironmentOverrides: { WEWORK_E2E_STARTUP_SPLASH_HOLD_MS: '60000' },
+  })
+  const closeSplash = JSON.parse(await control.command('getStartupSplashSnapshot', 'body'))
+  assert.notEqual(
+    closeSplash.state,
+    'closed',
+    'The startup splash had already closed before the close-during-startup request'
+  )
+  await control.command('requestStartupSplashClose', 'body')
+  const startupCloseExitMs = await waitForProcessExitWithin(
+    startupCloseApp.pid,
+    STARTUP_QUIT_TIMEOUT_MS,
+    'Wework ignored its startup splash close button and kept running'
+  )
+  await writeFile(
+    join(resultDir, 'close-during-startup.json'),
+    `${JSON.stringify(
+      {
+        appProcessId: startupCloseApp.pid,
+        platform: process.platform,
+        startupSplash: closeSplash,
+        appExitMs: startupCloseExitMs,
+      },
+      null,
+      2
+    )}\n`
+  )
+  await restartDesktopApp({
+    appEnvironmentOverrides: { WEWORK_E2E_STARTUP_SPLASH_HOLD_MS: '' },
+  })
   return taskRowTestId
 }
 
@@ -1307,37 +1494,6 @@ async function waitForDurableAttachmentPreviews(executorHome, expectedCount) {
   throw new Error('The attachment-only tasks did not persist durable attachment previews')
 }
 
-async function waitForDeviceRuntimeAttachments(runtimeWorkspaceRoot, expectedCount) {
-  const startedAt = Date.now()
-  while (Date.now() - startedAt < DEFAULT_STEP_TIMEOUT_MS) {
-    const entries = await readdir(runtimeWorkspaceRoot, { withFileTypes: true })
-    const attachments = (
-      await Promise.all(
-        entries
-          .filter(entry => entry.isDirectory())
-          .map(entry => findAttachmentFiles(join(runtimeWorkspaceRoot, entry.name, 'attachments')))
-      )
-    ).flat()
-    if (attachments.length >= expectedCount) return attachments
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
-  }
-  throw new Error('The remote device did not persist attachments in its task workspace directories')
-}
-
-async function findAttachmentFiles(directory) {
-  const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
-    if (error.code === 'ENOENT') return []
-    throw error
-  })
-  const files = await Promise.all(
-    entries.map(entry => {
-      const path = join(directory, entry.name)
-      return entry.isDirectory() ? findAttachmentFiles(path) : [path]
-    })
-  )
-  return files.flat().filter(path => path.endsWith(ATTACHMENT_ONLY_FILENAME))
-}
-
 function readGitStatus(workspacePath) {
   return commandOutput('git', ['status', '--porcelain', '--untracked-files=all'], {
     cwd: workspacePath,
@@ -1351,11 +1507,15 @@ async function verifyAttachmentOnlySidebarLifecycle({
   composerSelector,
   control,
   executorHome,
-  runtimeWorkspaceRoot,
+  prepareConversation,
+  verifySubmittedTask,
+  verifyTaskAttachments,
   workspacePath,
 }) {
   const gitStatusBefore = workspacePath ? readGitStatus(workspacePath) : null
+  const verifiedTasks = []
   control.setScenario('attachment_only')
+  await prepareConversation?.()
   const rowsBeforeAttachmentOnly = new Set(
     JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
       testId.startsWith('runtime-local-task-row-')
@@ -1369,23 +1529,34 @@ async function verifyAttachmentOnlySidebarLifecycle({
     text: `${ATTACHMENT_ONLY_COMPLETION_TEXT}_1`,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  const firstVerifiedTask = await verifySubmittedTask?.()
+  const firstVerifiedRow = firstVerifiedTask
+    ? `runtime-local-task-row-${firstVerifiedTask.taskId}`
+    : null
+  if (firstVerifiedTask) verifiedTasks.push(firstVerifiedTask)
   const firstSnapshot = await waitForSnapshot(
     control,
     snapshot =>
-      snapshot.testIds.some(
-        testId =>
-          testId.startsWith('runtime-local-task-row-') && !rowsBeforeAttachmentOnly.has(testId)
-      ),
+      firstVerifiedRow
+        ? snapshot.testIds.includes(firstVerifiedRow)
+        : snapshot.testIds.some(
+            testId =>
+              testId.startsWith('runtime-local-task-row-') && !rowsBeforeAttachmentOnly.has(testId)
+          ),
     'The first attachment-only task did not appear in the sidebar'
   )
-  const firstTaskRow = firstSnapshot.testIds.find(
-    testId => testId.startsWith('runtime-local-task-row-') && !rowsBeforeAttachmentOnly.has(testId)
-  )
+  const firstTaskRow =
+    firstVerifiedRow ??
+    firstSnapshot.testIds.find(
+      testId =>
+        testId.startsWith('runtime-local-task-row-') && !rowsBeforeAttachmentOnly.has(testId)
+    )
   assert.ok(firstTaskRow, 'The first attachment-only task row was not found')
   await captureVerificationScreenshot(control, '02-attachment-only-first-completed.png')
 
   await control.command('click', '[data-testid="new-chat-button"]')
   await control.command('waitFor', composerSelector, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+  await prepareConversation?.()
   await attachAndSendOnlyFile(control, composerSelector)
   await captureVerificationScreenshot(control, '03-attachment-only-second-submitted.png')
   await control.awaitScenarioRequestCount('attachment_only', 2)
@@ -1393,12 +1564,15 @@ async function verifyAttachmentOnlySidebarLifecycle({
     text: `${ATTACHMENT_ONLY_COMPLETION_TEXT}_2`,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  const secondVerifiedTask = await verifySubmittedTask?.()
+  const secondVerifiedRow = secondVerifiedTask
+    ? `runtime-local-task-row-${secondVerifiedTask.taskId}`
+    : null
+  if (secondVerifiedTask) verifiedTasks.push(secondVerifiedTask)
   if (executorHome) {
     await waitForDurableAttachmentPreviews(executorHome, 2)
   }
-  if (runtimeWorkspaceRoot) {
-    await waitForDeviceRuntimeAttachments(runtimeWorkspaceRoot, 2)
-  }
+  await verifyTaskAttachments?.(verifiedTasks)
   if (workspacePath) {
     assert.equal(
       readGitStatus(workspacePath),
@@ -1411,20 +1585,24 @@ async function verifyAttachmentOnlySidebarLifecycle({
     control,
     snapshot =>
       snapshot.testIds.includes(firstTaskRow) &&
-      snapshot.testIds.some(
-        testId =>
-          testId.startsWith('runtime-local-task-row-') &&
-          testId !== firstTaskRow &&
-          !rowsBeforeAttachmentOnly.has(testId)
-      ),
+      (secondVerifiedRow
+        ? snapshot.testIds.includes(secondVerifiedRow)
+        : snapshot.testIds.some(
+            testId =>
+              testId.startsWith('runtime-local-task-row-') &&
+              testId !== firstTaskRow &&
+              !rowsBeforeAttachmentOnly.has(testId)
+          )),
     'A same-title attachment-only task disappeared after the authoritative sidebar refresh'
   )
-  const secondTaskRow = twoTaskSnapshot.testIds.find(
-    testId =>
-      testId.startsWith('runtime-local-task-row-') &&
-      testId !== firstTaskRow &&
-      !rowsBeforeAttachmentOnly.has(testId)
-  )
+  const secondTaskRow =
+    secondVerifiedRow ??
+    twoTaskSnapshot.testIds.find(
+      testId =>
+        testId.startsWith('runtime-local-task-row-') &&
+        testId !== firstTaskRow &&
+        !rowsBeforeAttachmentOnly.has(testId)
+    )
   assert.ok(secondTaskRow, 'The second attachment-only task row was not found')
   const expectedRows = [firstTaskRow, secondTaskRow]
   await captureVerificationScreenshot(control, '04-attachment-only-two-tasks-after-refresh.png')

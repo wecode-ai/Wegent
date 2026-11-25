@@ -271,7 +271,14 @@ class InstalledPluginUpdateRequest(BaseModel):
     displayName: Optional[str] = None
     description: Optional[str] = None
     releaseId: Optional[int] = None
+    expectedCurrentReleaseId: Optional[int] = Field(default=None, gt=0)
     updatePolicy: Optional[Literal["manual", "auto"]] = None
+
+    @model_validator(mode="after")
+    def validate_release_precondition(self) -> "InstalledPluginUpdateRequest":
+        if self.expectedCurrentReleaseId is not None and self.releaseId is None:
+            raise ValueError("expectedCurrentReleaseId requires releaseId")
+        return self
 
 
 class PluginUploadInfo(BaseModel):
@@ -384,24 +391,6 @@ class PluginDeviceReportResponse(BaseModel):
     acknowledgedInstalledPluginIds: List[int] = Field(default_factory=list)
 
 
-class PluginAutoUpdateItem(BaseModel):
-    """One account installation advanced to a newer marketplace release."""
-
-    installedPluginId: int
-    pluginId: int
-    fromReleaseId: int
-    toReleaseId: int
-    version: str
-
-
-class PluginAutoUpdateBatchResponse(BaseModel):
-    """One bounded batch of automatic marketplace plugin updates."""
-
-    updated: List[PluginAutoUpdateItem] = Field(default_factory=list)
-    updatedCount: int = 0
-    remainingCount: int = 0
-
-
 class PluginReleaseItem(BaseModel):
     """Published immutable release exposed by the marketplace API."""
 
@@ -425,6 +414,7 @@ class PluginSubmissionInitRequest(BaseModel):
     filename: str
     sha256: str = Field(min_length=64, max_length=64)
     sizeBytes: int = Field(gt=0, le=50 * 1024 * 1024)
+    releaseNotes: str | None = Field(default=None, min_length=1, max_length=2000)
     listingType: Literal["plugin", "skill"] = "plugin"
     purpose: Literal["marketplace_publish", "restricted_share"] = "restricted_share"
     # Legacy submissions are retained only for personal ACL sharing. Enterprise
@@ -432,6 +422,18 @@ class PluginSubmissionInitRequest(BaseModel):
     visibility: Optional[Literal["personal", "workspace", "public"]] = None
     targets: List["PluginAccessTarget"] = Field(default_factory=list)
     allowCopy: bool = False
+    privateFirstInstall: bool = False
+    restoreDeleted: bool = False
+
+    @field_validator("releaseNotes")
+    @classmethod
+    def validate_release_notes(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("value must not be blank")
+        return normalized
 
     @model_validator(mode="after")
     def resolve_purpose_from_visibility(self) -> "PluginSubmissionInitRequest":
@@ -454,6 +456,7 @@ class PluginSubmissionInitResponse(BaseModel):
     releaseId: int
     uploadUrl: str
     expiresAt: datetime
+    privateFirstInstall: Literal[True] | None = None
 
 
 class PluginSubmissionItem(BaseModel):

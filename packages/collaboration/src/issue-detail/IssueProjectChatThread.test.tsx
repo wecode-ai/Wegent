@@ -68,6 +68,42 @@ describe("shared Issue threads", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ["pending_approval", "等待审批"],
+    ["queued", "排队中"],
+    ["waiting_runtime", "等待设备或模型配置"],
+    ["cancelled", "已停止任务规划"],
+  ])(
+    "shows the actual manager execution state %s without a planning spinner",
+    (status, label) => {
+      act(() =>
+        root.render(
+          <IssueChatMessage
+            message={message}
+            compact
+            plain
+            agentRole="manager"
+            executionStatus={status}
+            translate={translate}
+            onStopExecution={() => {}}
+            onOpenAttachment={() => {}}
+            onOpenUrl={() => {}}
+          />,
+        ),
+      );
+      expect(container.textContent).toContain(label);
+      expect(container.textContent).not.toContain("正在规划任务");
+      expect(container.querySelector(".animate-spin")).toBeNull();
+      expect(
+        Boolean(
+          container.querySelector(
+            '[data-testid="cloud-task-manager-cancel-root"]',
+          ),
+        ),
+      ).toBe(status !== "cancelled");
+    },
+  );
+
   it("groups shuffled events under the actual root and keeps replies chronological", () => {
     const reply = {
       ...message,
@@ -153,6 +189,45 @@ describe("shared Issue threads", () => {
     ).toHaveLength(1);
   });
 
+  it("shows one public start comment with the recorded task link and threaded result", () => {
+    const runtimeAddress = { deviceId: "executor", taskId: "member-task" };
+    const execution: ProjectChatMessage = {
+      ...message,
+      runtimeAddress,
+      metadata: {
+        activity_type: "member_execution",
+        workflow_task_title: "Task",
+      },
+    };
+    const start: ProjectChatMessage = {
+      ...message,
+      messageId: "start",
+      sequenceNumber: 2,
+      content: "开始处理",
+      metadata: {
+        execution_dispatch: "comment_only",
+        collaboration_turn_start: true,
+        collaboration_execution_activity_id: execution.messageId,
+      },
+    };
+    const result: ProjectChatMessage = {
+      ...message,
+      messageId: "result",
+      sequenceNumber: 3,
+      rootMessageId: start.messageId,
+      replyToMessageId: start.messageId,
+    };
+    const threads = groupIssueTimelineThreads([result, start, execution]);
+
+    expect(threads).toHaveLength(1);
+    expect(threads[0].root).toMatchObject({
+      messageId: start.messageId,
+      runtimeAddress,
+      metadata: { workflow_task_title: "Task" },
+    });
+    expect(threads[0].replies).toEqual([result]);
+  });
+
   it("renders Markdown, bot avatar, reply row and distinct execution event status", () => {
     act(() =>
       root.render(
@@ -202,7 +277,13 @@ describe("shared Issue threads", () => {
     act(() =>
       root.render(
         <IssueProjectChatThread
-          thread={{ root: message, replies: [] }}
+          thread={{
+            root: {
+              ...message,
+              updatedAt: new Date(2026, 8, 17, 8).toISOString(),
+            },
+            replies: [],
+          }}
           canComment
           send={vi.fn()}
           translate={translate}
@@ -228,7 +309,7 @@ describe("shared Issue threads", () => {
     ).toBe("09-17 08:00");
   });
 
-  it("renders a manager assignment as a compact dispatch event", () => {
+  it("preserves the activity identity for a compact manager dispatch event", () => {
     act(() =>
       root.render(
         <IssueProjectChatThread
@@ -265,17 +346,23 @@ describe("shared Issue threads", () => {
     const event = container.querySelector(
       '[data-testid="collaboration-chat-message-root"]',
     );
-    expect(event?.textContent).toContain("Codex 负责人");
-    expect(event?.textContent).toContain("分配任务：");
-    expect(event?.textContent).toContain("采集运行证据 → 诊断智能体");
-    expect(event?.textContent).toContain("独立复核结论 → 复核成员");
+    expect(event?.textContent).toContain(
+      "Codex 将「采集运行证据」分配给诊断智能体",
+    );
+    expect(event?.textContent).not.toContain("Codex 负责人");
+    expect(event?.textContent).toContain("将「独立复核结论」分配给复核成员");
     expect(container.querySelector(".task-detail-ai-run-card")).toBeNull();
     expect(
       container.querySelector('[data-testid="collaboration-chat-card-root"]'),
     ).not.toBeNull();
+    const activity = container.querySelector(
+      '[data-testid="cloud-task-activity-card-root"]',
+    );
+    expect(activity).not.toBeNull();
+    expect(activity?.contains(event)).toBe(true);
     expect(
-      container.querySelector('[data-testid="cloud-task-activity-card-root"]'),
-    ).toBeNull();
+      activity?.querySelector('[data-testid="collaboration-chat-card-root"]'),
+    ).not.toBeNull();
   });
 
   it("renders a manager answer inside the human reply thread", () => {
@@ -326,6 +413,39 @@ describe("shared Issue threads", () => {
         '[data-testid="collaboration-chat-card-root"]',
       ),
     ).toHaveLength(1);
+  });
+
+  it("renders completed manager output as an Issue comment", () => {
+    act(() =>
+      root.render(
+        <IssueProjectChatThread
+          thread={{
+            root: {
+              ...message,
+              status: "completed",
+              content: "The manager reviewed the implementation.",
+              metadata: {
+                dispatch_role: "manager",
+                activity_type: "manager_execution",
+              },
+            },
+            replies: [],
+          }}
+          canComment
+          send={vi.fn()}
+          translate={translate}
+          executions={[]}
+        />,
+      ),
+    );
+
+    const comment = container.querySelector(
+      '[data-testid="collaboration-chat-message-root"]',
+    );
+    expect(comment?.textContent).toContain(
+      "The manager reviewed the implementation.",
+    );
+    expect(comment?.textContent).not.toContain("已完成本轮评估");
   });
 
   it("renders an optional manager status comment as comment content", () => {
@@ -435,6 +555,30 @@ describe("shared Issue threads", () => {
     ).not.toBeNull();
   });
 
+  it("does not infer agent receipt from a saved mention", () => {
+    act(() =>
+      root.render(
+        <IssueChatMessage
+          message={{
+            ...message,
+            sender: { type: "user", id: "member", name: "Member" },
+            content: "@Codex please review",
+            status: "completed",
+            metadata: {
+              mentions: [{ type: "agent", id: "bot", label: "Codex" }],
+            },
+          }}
+          mine
+          plain
+          translate={translate}
+          onOpenUrl={vi.fn()}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("@Codex please review");
+    expect(container.textContent).not.toContain("机器人已接收");
+  });
+
   it("uses the desktop run disclosure and execution action for web messages", () => {
     const open = vi.fn();
     act(() =>
@@ -462,12 +606,15 @@ describe("shared Issue threads", () => {
     expect(badge.textContent).toContain("查看执行");
     act(() => badge.click());
     expect(open).toHaveBeenCalledOnce();
-    expect(container.querySelector("details")?.textContent).toContain(
-      "Run run-123",
-    );
-    expect(container.querySelector("details")?.textContent).toContain(
-      "test-model",
-    );
+    const disclosure = container.querySelector<HTMLButtonElement>(
+      '[data-testid="task-activity-run-details-' + message.messageId + '"]',
+    )!;
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    act(() => disclosure.click());
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    const metadata = container.querySelector(".task-detail-thread-run-metadata");
+    expect(metadata?.textContent).toContain("Run run-123");
+    expect(metadata?.textContent).toContain("test-model");
   });
 
   it("preserves terminal message status and distinguishes backend Task IDs from execution IDs", () => {
@@ -528,6 +675,74 @@ describe("shared Issue threads", () => {
       content: "Completed",
     };
     expect(mergeIssueChatMessages([completed], [message])).toEqual([completed]);
+  });
+
+  it("orders same-second Runtime snapshots by their exact event sequence", () => {
+    const outcomeOnly = {
+      ...message,
+      content: "",
+      metadata: { runtime_event_sequence: "1793597834818561699" },
+    };
+    const final = {
+      ...message,
+      content: "Completed by remote executor",
+      metadata: { runtime_event_sequence: "1793597834818561700" },
+    };
+    expect(mergeIssueChatMessages([final], [outcomeOnly])).toEqual([final]);
+    expect(mergeIssueChatMessages([outcomeOnly], [final])).toEqual([final]);
+  });
+
+  it.each([
+    {
+      name: "older than the final response",
+      sequence: "1793597834818561699",
+      snapshotStatus: "completed" as const,
+    },
+    {
+      name: "already included in a streaming snapshot",
+      sequence: "1793597834818561700",
+      snapshotStatus: "streaming" as const,
+    },
+  ])("ignores a delta $name", async ({ sequence, snapshotStatus }) => {
+    let receive!: (message: ProjectChatMessage) => void;
+    let receiveChunk!: (message: ProjectChatMessage) => void;
+    const client = {
+      subscribe: vi.fn(
+        async (...args: Parameters<ProjectChatClient["subscribe"]>) => {
+          receive = args[3];
+          receiveChunk = args[4]!;
+          return {
+            snapshot: { messages: [], latestSequence: 0, currentUserId: "1" },
+            unsubscribe: vi.fn(),
+          };
+        },
+      ),
+    } as unknown as ProjectChatClient;
+    function Harness() {
+      const chat = useIssueProjectChat(client, "project", "issue");
+      return <span>{chat.messages.map((item) => item.content).join("")}</span>;
+    }
+    await act(async () => root.render(<Harness />));
+    act(() =>
+      receive({
+        ...message,
+        status: snapshotStatus,
+        content: "Final answer",
+        metadata: { runtime_event_sequence: "1793597834818561700" },
+      }),
+    );
+    act(() =>
+      receiveChunk({
+        ...message,
+        status: "streaming",
+        content: " answer",
+        metadata: {
+          runtime_event_sequence: sequence,
+          contentMode: "delta",
+        },
+      }),
+    );
+    expect(container.textContent).toBe("Final answer");
   });
 
   it("ignores a late subscription from an Issue that was closed", async () => {

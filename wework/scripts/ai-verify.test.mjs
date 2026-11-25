@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { EventEmitter } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -19,21 +21,41 @@ import {
   resolveStartupTimeout,
   startupFailureMessage,
   validateStartOptions,
-  takeWindowCommand,
+  waitForFreshControlClient,
 } from './ai-verify.mjs'
 
-describe('takeWindowCommand', () => {
-  test('keeps commands isolated between main and detached clients', () => {
-    const main = { id: 'main-command', windowLabel: 'main' }
-    const detached = { id: 'detached-command', windowLabel: 'workspace-task' }
-    const queue = [main, detached]
-    expect(takeWindowCommand(queue, undefined)).toBeNull()
-    expect(takeWindowCommand(queue, 'workspace-task')).toBe(detached)
-    expect(queue).toEqual([main])
-    expect(takeWindowCommand(queue, 'workspace-task')).toBeNull()
-    expect(takeWindowCommand(queue, 'main')).toBe(main)
-    expect(queue).toEqual([])
+test('waits for the requested renderer even when workspace windows register first or last', async () => {
+  vi.useFakeTimers()
+  const status = windowClients => ({
+    ok: true,
+    json: async () => ({ windowClients, readyInfo: { clientId: 'workspace-new' } }),
   })
+  const fetchStatus = vi
+    .fn()
+    .mockResolvedValueOnce(status({ main: 'main-old', workspace: 'workspace-new' }))
+    .mockResolvedValueOnce(status({ main: 'main-new', workspace: 'workspace-new' }))
+  vi.stubGlobal('fetch', fetchStatus)
+  try {
+    let complete = false
+    const pending = waitForFreshControlClient(
+      { controlUrl: 'http://127.0.0.1:1234' },
+      'test-token',
+      'main-old',
+      1000
+    ).then(() => {
+      complete = true
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(complete).toBe(false)
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(100)
+    await pending
+    expect(complete).toBe(true)
+    expect(fetchStatus).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
 })
 
 describe('AI_VERIFY_ACTIONS', () => {
@@ -74,11 +96,14 @@ describe('AI_VERIFY_ACTIONS', () => {
       'dismiss-popout': 'dismissPopoutWindow',
       drag: 'drag',
       'drop-file': 'dropFile',
+      'select-file': 'selectFile',
       'drop-paths': 'dropPaths',
       fill: 'fill',
+      select: 'select',
       'get-attribute': 'getAttribute',
       hover: 'hover',
       metrics: 'getElementMetrics',
+      wheel: 'wheel',
       navigate: 'navigate',
       'paste-paths': 'pastePaths',
       'paste-text': 'pasteText',
@@ -94,6 +119,7 @@ describe('AI_VERIFY_ACTIONS', () => {
       'verify-browser-inspector': 'verifyEmbeddedBrowserDetachedInspector',
       'wait-for': 'waitFor',
       'window-focus-snapshot': 'getWindowFocusSnapshot',
+      'window-size': 'setMainWindowSize',
       text: 'getText',
       value: 'getValue',
     })
@@ -108,6 +134,25 @@ describe('acknowledgeStartedCommand', () => {
         clientId: 'client-1',
       })
     ).toEqual({ status: 200, value: { ok: true } })
+  })
+
+  test('binds Runtime admission to the queued action and value while retaining UI acknowledgements', () => {
+    const runtime = { action: 'fetchLocalRuntime', value: 'queued-runtime-value' }
+    const pending = new Map([['command-1', runtime]])
+    const started = { id: 'command-1', clientId: 'client-1', ...runtime }
+    expect(acknowledgeStartedCommand(pending, started).status).toBe(200)
+    for (const change of [
+      { action: 'getText' },
+      { value: 'changed-value' },
+      { action: undefined },
+    ]) {
+      expect(acknowledgeStartedCommand(pending, { ...started, ...change }).status).toBe(409)
+    }
+    const ui = new Map([['command-1', { action: 'click', value: 'ui-value' }]])
+    expect(acknowledgeStartedCommand(ui, { id: 'command-1', clientId: 'client-1' }).status).toBe(
+      200
+    )
+    expect(acknowledgeStartedCommand(ui, { ...started, value: 'ui-value' }).status).toBe(409)
   })
 
   test('rejects acknowledgements for commands that are no longer pending', () => {
@@ -276,6 +321,14 @@ describe('resolveOptionalBoolean', () => {
 })
 
 describe('validateStartOptions', () => {
+  test('accepts an explicit boolean for startup video recording', () => {
+    expect(() => validateStartOptions({ record: 'true' })).not.toThrow()
+    expect(() => validateStartOptions({ record: 'false' })).not.toThrow()
+    expect(() => validateStartOptions({ record: 'yes' })).toThrow(
+      '--record must be "true" or "false"'
+    )
+  })
+
   test('accepts the Electron start options', () => {
     expect(() =>
       validateStartOptions({
@@ -322,6 +375,27 @@ describe('validateStartOptions', () => {
       })
     ).not.toThrow()
   })
+
+  test('preserves an explicit existing profile device only with an explicit home', () => {
+    expect(() => validateStartOptions({ 'device-id': 'electron-existing-device' })).toThrow(
+      '--device-id requires --executor-home'
+    )
+    expect(() =>
+      validateStartOptions({
+        'device-id': 'electron-existing-device',
+        'executor-home': '/tmp/home',
+      })
+    ).not.toThrow()
+  })
+
+  test.each(['', ' device', '../device', 'device.with.dots'])(
+    'rejects invalid device ID %s',
+    id => {
+      expect(() => validateStartOptions({ 'device-id': id, 'executor-home': '/tmp/home' })).toThrow(
+        '--device-id must be a valid nonempty device identifier'
+      )
+    }
+  )
 
   test.each(['', '   ', 'relative/executor-home'])('rejects invalid executor home %s', path => {
     expect(() => validateStartOptions({ 'executor-home': path })).toThrow(

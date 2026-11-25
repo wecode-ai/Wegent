@@ -1,6 +1,19 @@
 {
+  "search": {
+    "label": "Find in chat",
+    "placeholder": "Search chat…",
+    "loading": "Searching history…",
+    "request_failed": "Search failed · Retry",
+    "load_failed": "History unavailable · Retry",
+    "locate_failed": "Result unavailable · Search again"
+  },
   "history": {
     "load_failed": "Could not load conversation history",
+    "retry": "Retry"
+  },
+  "visualization": {
+    "loading": "Loading visualization…",
+    "load_failed": "Could not load visualization",
     "retry": "Retry"
   },
   "table": {
@@ -59,8 +72,7 @@
     "no_output": "This subagent has no messages to display"
   },
   "tool_activity": {
-    "reconnecting": "Connection interrupted. Reconnecting…",
-    "chatgpt_network_unavailable": "The current model uses ChatGPT, but the network is unavailable. Would you like to configure a proxy?",
+    "rate_limit_wait": "Model rate limited. Waiting to retry…",
     "open_proxy_settings": "Configure proxy",
     "summary_one": "Called {{count}} tool",
     "summary_other": "Called {{count}} tools",
@@ -107,7 +119,18 @@
     "edited_file": "Edited {{filename}}",
     "created_file": "Created {{filename}}",
     "deleted_file": "Deleted {{filename}}",
-    "renamed_file": "Renamed {{filename}}"
+    "renamed_file": "Renamed {{filename}}",
+    "overload_retry_in": "Model at capacity. Retrying the same model in {{remaining}}…",
+    "overload_retrying": "Model at capacity. Retrying the same model…",
+    "overload_waiting": "Model at capacity. Waiting to retry the same model automatically.",
+    "quota_waiting": "Usage limit reached. Waiting to continue with the same model automatically.",
+    "quota_wait_unknown": "Usage limit reached. Checking the reset time to continue with the same model.",
+    "cancel_automatic_recovery": "Cancel automatic recovery",
+    "quota_wait_until": "Usage limit reached. Continuing with the same model in {{remaining}}.",
+    "quota_checking": "Checking usage availability to continue with the same model…",
+    "server_overloaded_retry": "Server is busy, reconnecting…",
+    "retry_progress": "{{status}} ({{attempt}}/{{total}})",
+    "reconnecting": "Reconnecting…"
   },
   "assistant_status": {
     "working": "Working",
@@ -230,7 +253,6 @@
     "previous_turn_label": "Previous turn",
     "branch_label": "Branch",
     "branch_unknown": "Current workspace",
-    "large_diff_single_file_notice": "This diff is large, so only one file is shown at a time",
     "file_list_label": "Changed files",
     "file_search_placeholder": "Filter files...",
     "file_search_empty": "No matching files",
@@ -243,6 +265,7 @@
       "collapse_file_diff": "Collapse file diff",
       "expand_file_diff": "Expand file diff",
       "copy_git_apply": "Copy git apply command",
+      "copied_git_apply": "Copied",
       "hide_files": "Hide files",
       "show_files": "Show files",
       "show_split": "Switch to split view",
@@ -287,20 +310,24 @@
       },
       "model_service_connection_error": {
         "title": "Unable to connect to the model service",
-        "description": "Connection error: The request could not be sent to the model service. Check your network or VPN connection and retry.",
-        "description_with_endpoint": "Connection error: The request could not be sent to {{endpoint}}. Check your network or VPN connection and retry."
+        "description": "Connection error: The request could not be sent to the model service. Check your network or VPN connection and retry."
       },
       "network_error": {
         "title": "Network error: Please check your connection and try again",
         "description": "The connection was interrupted or the service is temporarily unreachable."
       },
       "timeout_error": {
-        "title": "Request timeout: Service response time exceeded",
-        "description": "The service did not respond in time. Try sending the message again later."
+        "title": "Timed out waiting for a response",
+        "description": "The request did not receive a response in time. Retry or switch models.",
+        "description_with_seconds": "No model or tool progress was received within {{seconds}} seconds. Retry or switch models."
       },
       "llm_error": {
         "title": "Model error: The model is temporarily unavailable",
         "description": "The model service is unavailable. Try again later or switch models."
+      },
+      "model_unavailable": {
+        "title": "Model unavailable",
+        "description": "The selected model is currently unavailable. Try again later or switch models."
       },
       "llm_unsupported": {
         "title": "Current model does not support this request",
@@ -351,6 +378,10 @@
         "title": "Message generation failed",
         "description": "The request could not be completed. Try again later, or view the error details.",
         "description_without_details": "The request could not be completed. Try again later."
+      },
+      "server_overloaded": {
+        "title": "Model service is busy",
+        "description": "The model service is overloaded. Retry later or switch models."
       }
     }
   }

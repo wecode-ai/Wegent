@@ -32,9 +32,12 @@ export interface ProjectConfig {
 export interface DeviceInfo {
   id: number
   device_id: string
+  execution_target_id?: string | null
   name: string
   status: 'online' | 'offline' | 'busy'
   is_default: boolean
+  last_seen_at?: string | null
+  workspace_ids?: string[]
   device_type?: 'local' | 'app' | 'cloud' | 'remote' | string
   capabilities?: string[] | null
   slot_used?: number
@@ -51,6 +54,7 @@ export interface DeviceInfo {
   app_device_id?: string | null
   socket_device_id?: string | null
   runtime_instance_id?: string | null
+  cloud_config?: { sandboxId?: string }
   runtime_routes?: DeviceRuntimeRoute[]
   runtime_features?: RuntimeFeatureSet | null
 }
@@ -114,10 +118,20 @@ export interface RuntimeInteractiveSessionCapability {
   terminal?: boolean
 }
 
+export interface RuntimeProjectEditingCapability {
+  multiRoots?: boolean | null
+  aiSettings?: boolean | null
+  defaultProjectSpace?: boolean | null
+  plugins?: boolean | null
+}
+
 export interface RuntimeFeatureSet {
   schemaVersion: number
+  connectionEvents?: { protocolVersion: number } | null
+  remoteTaskAccess?: { version: number; enabled: boolean; taskCreation?: boolean } | null
   interactiveSessions?: RuntimeInteractiveSessionCapability | null
   worktrees?: RuntimeWorktreeCapability | null
+  projectEditing?: RuntimeProjectEditingCapability | null
   [feature: string]: unknown
 }
 

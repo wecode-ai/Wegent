@@ -14,6 +14,139 @@ This document records the state sources for the Wework chat path. The goal is to
 4. `useWorkbenchPaneSession` owns pane content such as messages and queued input, but reads all task and turn lifecycle facts from the Store.
 5. `runtimePaneStatus.ts` is a read-only projection from a lifecycle snapshot to existing pane presentation fields. It must not infer execution or turn state independently.
 
+Sidebar priority filtering also reads explicit `interactionStatus` through the
+lifecycle Store projection. A stale task-list snapshot must not override an
+accepted user reply in the view layer.
+
+## Point Refreshes and List Costs
+
+`runtime.work.changed` and cross-window work changes share a serial refresh queue.
+Events arriving during a read mark one trailing invalidation instead of starting overlapping
+full-list requests. Disposal drops trailing work; read failures remain observable and a later
+event can recover.
+
+`runtime.tasks.list`, including cached notification inventory polling, only reads the Runtime
+catalog. It must not reopen the Issue database, acquire write transactions, or reproject Issue
+statuses for each task. Lifecycle transitions, completed bindings, and explicit `todos.list`
+reconciliation own those projections. `inventory_read_tests` uses synthetic long-lived history
+to verify read isolation and lifecycle projection. The desktop `idle-executor-requests`
+checkpoint additionally covers burst invalidations without overlapping list reads.
+
+Goal updates, clearing, and post-turn settlement checks refresh only the affected execution.
+When point lookup is available, `refreshRuntimeTask` calls its owner's `runtime.tasks.get`,
+not the device-wide `runtime.tasks.list` for every event. Missing tasks return null and lookup
+failures propagate without retrying through a full list. Project-authorized sessions retain
+their existing project read path. Title, pin, and supervisor events still take precedence
+over stale snapshots returned while the request was pending.
+Point summaries retain existing `origin` and `changeRequests` presentation context so refreshes
+cannot remove stand-in notifications, activity records, or PR links. Execution profiles and
+transcript bodies remain excluded.
+Point and list queries share the workspace Git projection, retaining the current branch and remote
+so state refreshes cannot remove sidebar PR status.
+
+Local project `todos.list` resolves historical runner bindings in a batch, rather than
+scanning execution records from every task row mapper. Explicit bindings are preserved;
+one historical device supplies a binding and multiple devices retain conflict information.
+This read performs no database writes and adds no index or data migration. The `runner_history`
+unit tests cover a large task set; the desktop `goal-state-sync` checkpoint verifies that
+successive Goal updates receive real point-lookup responses for the affected task.
+
+## Stand-in Logical Conversations and Execution Sessions
+
+Primary stand-ins, role chats and background coordination retain a stable Runtime task ID.
+The native Codex `threadId` identifies only the current execution session. One Runtime index
+update records the previous thread in `conversationSessions` and binds the new current thread.
+Native messages are neither copied nor stored in a separate chat database. Existing tasks
+read their original thread directly; historical segments are registered on their first switch.
+
+This foundation does not rotate automatically or generate summaries. Call the existing
+`runtime.tasks.send` with `startNewSession: true`, `expectedThreadId` and the first message;
+the stand-in conversation entry accepts these fields in `options`. Existing send locks,
+command deduplication and scheduling remain authoritative. Running or queued executions,
+pending questions or approvals, active Goals and changed thread bindings prevent a switch.
+Ordinary tasks do not support this stand-in-specific option. The caller supplies any required
+business context for the fresh session.
+
+`runtime.tasks.transcript` and search remain the history entry points. Cursors bind the logical
+task, native thread and direction, and segment boundaries reuse native history readers.
+Messages expose `sessionThreadId`; the response `threadId` identifies the active execution
+session. Historical reads must not resume execution, merge current buffers or change lifecycle
+state. Late closed-thread notifications cannot update the active segment, and closed segments
+are not listed as separate tasks. Messages and work results target the stable task, while
+queued continuations resolve its current thread at execution time.
+
+Approvals and structured questions retain their native thread, turn and request binding:
+they are never migrated, recreated or treated as new permissions. Existing scoped memory,
+correction and forgetting rules remain unchanged. The `stand-in-sessions` desktop checkpoint
+uses real Electron, Executor and Codex with only the model simulated. It covers pending-question
+switch rejection, answer completion, fresh model context, cross-session history and search,
+retained cursors, work result delivery, follow-ups and application restart.
+Owner-conversation technical actions retain automatic review; the existing
+`stand-in-action-confirmation` checkpoint verifies manual operation approvals without changing policy.
+
+## Pending Interaction Membership and Error Cleanup
+
+After successful archival, remove the task through the shared lifecycle Store before updating
+the initiating view's task list. This confirmed user action is independent of background snapshot
+ownership. Removing through a non-owner's read-only view leaves embedded inbox conversations
+able to restore the old question from shared lifecycle state. Background write guards remain intact.
+After persisting archival, the executor emits the existing `runtime.work.changed` event so other
+subscribed views refresh their own task inventories. Updating only the initiating view cannot
+invalidate an embedded inbox conversation's stale inventory.
+
+Pending scans use current task sources and device pending inventories. Cached questions must
+not reintroduce archived or removed tasks. After a successful inventory read, remove questions,
+successful-read markers, and related errors for tasks outside the candidate set. Failed or
+offline devices retain their previous inventory; a connection failure is not an empty list.
+Tasks hidden from the sidebar remain discoverable through the device pending inventory.
+Confirmed archive markers in the existing conversation cache override offline inventory retention,
+even after the shared lifecycle entry is removed. Unarchival uses the existing marker cleanup.
+
+Failures during local identity discovery, inventory reads, transcript reads, and answered-question
+archival use the existing diagnostic channel in `runtime-launch.log`. Search for
+`pending-interaction-load-failed`. Entries include the operation, device and task identifiers,
+exception message, stack, error code, and status. Requests and conversation contents are not
+serialized; the log writer applies its existing credential redaction. An offline device that
+makes pending work unavailable is logged once per state transition.
+
+The desktop `human-interactions` checkpoint archives a real task after caching an unanswered
+question. It checks that background polling and renderer reload leave no pending item or load
+error and never restore the archived task.
+
+## Needs Your Input Answer Drafts
+
+`RuntimeInteractionsProvider` directly owns and synchronously exposes account-scoped
+answer drafts. Every controlled input edit must update that state directly, rather
+than updating child state and publishing a snapshot through an effect. That extra
+publication step writes the previous draft back into the DOM at the end of the
+input event. Even if the new value returns immediately afterward, the write
+interrupts Chinese IME composition. Persistence may use effects; input values must
+not wait for persistence or snapshot publication. After an account switch, callbacks
+from the previous account must not update the current account's drafts.
+
+Regression tests inspect every application-side `value` write during composition,
+not only the final text. The desktop `human-interactions` checkpoint reuses a real
+question and answer submission flow to check that DOM composition events cause no
+stale value writes, focus loss, or input remounts. This automation does not verify
+the operating system's candidate window.
+
+## New Conversations and Manual Sidebar Order
+
+Standalone conversations and project tasks share one ordering rule: when a manual
+order exists, new conversations absent from that order appear before ordered tasks,
+while ordered tasks retain their user-defined relative order. The executor returns
+`sidebarOrder` only for tasks included in the manual order. Refreshing or reloading
+the list must not append new conversations to the bottom. Model selection,
+reasoning effort, and prompt references do not change this rule.
+
+When a conversation is first dragged before another conversation, the persisted
+order must include both the moved conversation and its target. Otherwise, the
+target is treated as unordered and the drag result is lost.
+
+## Latest Turn Identity
+
+`turn.id` identifies the active turn and may be cleared after completion. `turn.latestId` retains the latest turn identity confirmed by runtime events, transcripts, or executor snapshots. Task-list refreshes, completion timestamp precision changes, and other metadata updates must not clear it. Reply predictions use `turn.latestId` as their request identity and wait until a real turn identity is available. Starting a new turn still invalidates the previous suggestion.
+
 ## State Source Inventory
 
 | State                                 | Single Source                                                                                                                                                                            | Derived Values / Consumers                                                                                         | Maintenance Rule                                                                                                                                                                                                                            |
@@ -33,6 +166,37 @@ This document records the state sources for the Wework chat path. The goal is to
 | Attachment/model/skill selection      | `projectChat` context                                                                                                                                                                    | Send payload, composer controls                                                                                    | In-task option locking is derived from `projectChat.isOptionsLocked`                                                                                                                                                                        |
 | Device availability                   | `state.devices` + current task/project device selection                                                                                                                                  | Composer disabled reason, device prompts                                                                           | Use only for send preconditions; never for assistant streaming status                                                                                                                                                                       |
 
+## Conversation Scrolling and Diagram Rendering
+
+Turn navigation owns its target until the actual row is aligned, and virtualization must retain that row. Native `scrollend` only ends one scroll operation. If row measurements move the target, navigation must retarget its current geometry before releasing ownership. A temporary row remount is not completion. Reader input, a newer target, and unmount still cancel the previous navigation immediately.
+
+```mermaid
+flowchart LR
+  A[Select turn] --> B[Retain target row]
+  B --> C[Check actual target position]
+  C -->|Misaligned| D[Retarget measured position]
+  D --> C
+  C -->|Aligned| E[Release navigation target]
+  B -->|Reader input or unmount| F[Cancel previous navigation]
+```
+
+TanStack Virtual and its native ResizeObserver own message measurements. Keep message content visible during scrolling and reuse rows by message identity. Do not introduce a second height writer, replace scrolling content with placeholders, or estimate Markdown height on every frame.
+
+Opening a conversation initially positions it at the latest content; returning to a reader position restores the saved location. A boundary observer rooted in the current scroll container prefetches the previous page before the reader reaches loaded history. Prepending history preserves the reader position through stable message, content-item, and paragraph identities. The boundary marker always occupies one pixel; loading feedback and pagination actions are portaled outside the transcript without affecting measurements. Open search retains explicit pagination, and hidden panes suspend automatic loading. Failures and completed requests that leave the boundary unchanged offer manual recovery without a request loop. Manual retries retain the control and keyboard focus.
+
+Diagram previews cache sanitized static SVG artifacts and dimensions by document, source, theme, and server address. Mermaid compilation is serialized, and concurrent requests for the same artifact share one compilation. Message rows mount static images with a lightweight zoom canvas, and fullscreen presentation reuses the same artifact. Inline diagrams allow vertical touch scrolling of the conversation; fullscreen retains unrestricted dragging. Remounting an offscreen row must not recompile the same diagram or retain a full file viewer for every row.
+
+```mermaid
+flowchart LR
+  A[Scroll container] --> B[History boundary prefetch]
+  B --> C[Prepend history]
+  C --> D[Restore semantic reader anchor]
+  B --> E[Loading feedback or pagination action outside transcript]
+  F[Message row] --> G[Diagram artifact cache]
+  G --> H[Static image with lightweight zoom]
+  H -->|Open full diagram| I[Fullscreen presentation of same artifact]
+```
+
 ## Board Conversation Split Views
 
 The project-space board Hover task panel is a split view of the original task conversation, not a separate preview conversation. The Task page, Hover panel, and card summary must use the same runtime task address and read the same canonical `RuntimeConversationTurn[]` from `runtimeConversationCache`.
@@ -44,6 +208,10 @@ The project-space board Hover task panel is a split view of the original task co
 - The board prefetches only a bounded transcript tail for running and review tasks. Increasing that range requires evidence that the UI needs it; a one-line summary must not load or copy complete tool output.
 
 ## Runtime Event Flow
+
+The conversation stream coordinator retains exactly one subscription and prefers the active page's service instance. When the active page uses a different instance, it releases the old subscription before subscribing to the new instance so a hidden page's retained device routes cannot lose events. Moving active ownership within the same service instance preserves the subscription. Only the active page handles messages.
+
+The lifecycle coordinator must also continue unfinished event recovery when services are replaced. Recovery reasons and task addresses belong to the same lifecycle Store. After cancelling the old subscription's reads, the new subscription reads authoritative task and transcript snapshots, including pending-message receipts. A service-object change does not complete recovery, and an empty receipt does not confirm a send.
 
 1. A new message submit sets `sendPhase` to `submitting`.
 2. After runtime accepts the request, `sendPhase` becomes `awaiting_assistant`.
@@ -68,8 +236,7 @@ complete assistant text, without any `item/agentMessage/delta`. If the current
 final response has not received a delta, the executor must convert that text
 into one `response.output_text.delta`. If deltas were already received, it
 must ignore the completed snapshot to avoid duplicate text. Temporary chats
-use ephemeral threads and cannot depend on `thread/read(includeTurns)` to
-recover live text that was dropped.
+cannot depend on `thread/read(includeTurns)` to recover live text that was dropped.
 
 After a task settles in the background, reopening its pane may initially load
 a stale transcript that contains only an older turn. `useWorkbenchPaneSession`
@@ -104,14 +271,68 @@ that identity, but it must not be required before the turn becomes active.
 Guidance and interruption therefore still target the current turn when a live
 notification is delayed or missing.
 
+The UI and guidance must read the same `NativeExecutionState`, rather than
+infer execution from local request controls. A start receipt may only bind the
+current request's `starting` state; native notifications then supply process
+generation and timing. A late receipt cannot reactivate a settled or replaced
+request, and a delayed start notification for the same turn cannot revive a
+stopped state. Native Goal continuations can outlive local request controls and must
+remain guidable through their native running turn. Waiting for the next turn
+is bounded and does not create another guidance state.
+
+Resume admission and shared-process protection use different busy conditions.
+`thread/resume` waits for local execution owners and native active turns, but an
+active Goal alone must not block admission: a Goal without a live turn may need
+the resume before it can continue. Active Goals still protect the shared process
+against background idle restarts and configuration mutations. Reloading MCP
+authority or runtime instructions during recovery still waits for the old
+subscription's `thread/closed`. Recovery preserves the original thread, Goal
+creation time and accumulated usage instead of clearing or recreating the Goal
+to unblock admission.
+
+Persist the native execution mode as `collaborationMode`. Conversation-control
+continuations also read the selected mode from `modelSelection.options`, so a
+legacy snapshot's `collaboration_model: single` cannot replace a selected default
+or plan mode. Both modes explicitly enable native V2 collaboration on resume,
+including threads previously persisted as disabled. Explicit single-agent
+executions still disable collaboration tools. Desktop requests no longer send
+the conflicting legacy single field alongside their native mode.
+
+When neither `agents.max_concurrent_threads_per_session` nor `agents.max_threads`
+is present, executor initialization adds `[agents] max_concurrent_threads_per_session = 6`.
+A non-table `agents` value is preserved for native configuration validation.
+In V2 this permits seven total threads including the root. Existing values of
+this field or the legacy `max_threads` field are preserved. The V2-specific
+`[features.multi_agent_v2] max_concurrent_threads_per_session` setting retains
+native precedence and counts the root. Later manual edits are preserved and
+take effect after restarting the runtime. Single-agent mode still disables
+subagents; the default capacity does not change delegation permissions.
+
+Project catalog synchronization in `projects.list` includes SQLite initialization
+and Git metadata discovery. It runs in a blocking worker rather than the IPC
+reactor. Catalog reads open only the project store, without initializing unrelated
+Issue or table providers. Concurrent listings share an asynchronous execution lock, which stays
+with an active worker after caller timeout or disconnect until the work finishes.
+Health queries and other IPC requests remain responsive during discovery; UI
+timeouts are not extended to hide blocking. The three Git probes for a new project share
+a 30-second deadline and reuse the native Git runner’s termination and reaping.
+A timeout does not persist that project’s catalog row; previously completed imports
+remain intact. Discovery errors are logged for the affected workspace and the scan continues
+with other entries; later listings can retry. Database and other non-discovery errors still propagate.
+
+E2E host-pipe diagnostics enabled for `clipboard-history-image` and `browser-toolbar-actions` record request IDs, send/receive/completion timestamps, and cumulative CPU and event-loop active/idle time in both processes. Correlate each request and compare adjacent samples to distinguish handler work, process activity, and scheduling waits. A single successful run is not evidence that an intermittent delay has been fixed.
+
 When the user sends guidance, Wework optimistically inserts the guidance
 message into the current turn before calling `runtime.tasks.guidance`. If
 Codex `turn/steer` explicitly reports that the expected turn ID differs from
-the actual active turn ID, the executor updates its record with the returned
-ID and retries exactly once. The successful response turn ID may rebind the
-optimistic message to the correct turn. On failure, Wework removes the
+the actual active turn ID, the executor corrects this guidance request's target
+and retries exactly once without rewriting execution state. The successful
+response turn ID may rebind the optimistic message to the correct turn. On failure, Wework removes the
 optimistic message and keeps a retryable queue item so the transcript never
 shows guidance that Codex did not accept.
+
+Queue items display the specific failure reason; an absent active turn asks
+the user to edit and resend.
 
 **Interrupt and send now** optimistically marks the running turn as cancelled
 and removes in-flight optimistic guidance before requesting interruption. The
@@ -242,11 +463,15 @@ must not implicitly broaden a remote execution scope.
 
 ### Context Compaction Results
 
+The context indicator uses the smaller of the runtime window and the model input budget. When no window is configured, it reads the selected Wework Catalog window; local custom models use their own Catalog window. The input budget reserves the explicit output ceiling, or 96,000 tokens for Chat Completions and Anthropic Messages when no ceiling is configured. Native Responses preserves provider defaults without an explicit output ceiling. With an explicit or translated-protocol output reservation, the executor auto-compacts at 80% of the input budget; the manual compaction hint defaults to 75%.
+
 The executor live-item cache must retain compaction start/completion status. Persisting an interrupted turn must preserve the incomplete result of an unfinished compaction.
 
 Only a compaction completion event can mark `context_compaction` successful. When a turn ends or the user stops it, an unfinished compaction displays “Context compaction did not complete”; ordinary block settlement must not mark it `done`. A completed compaction stays successful even if its containing turn is subsequently stopped.
 
 Interrupted compaction has not reduced the context, so the next turn may compact again. History refresh must not turn an interrupted attempt into a success; Codex history may omit unfinished attempts. The desktop `context-compaction` checkpoint covers successful compaction, interruption, history refresh, and subsequent compaction recovery.
+
+The same checkpoint also loads models from the real configuration file to verify shared and Kimi Catalog default windows, default and explicit output reservations for translated protocols, and explicit and omitted Responses output ceilings. Each case checks no compaction below the threshold, automatic compaction above it, summary-backed continuation, and stable conversation identity. Only the model service is mocked; model configuration, Electron, the executor, Codex, and protocol conversion use real implementations. These cases reuse the existing Core CI checkpoint and build artifacts.
 
 ### Web Search Tool Blocks
 
@@ -279,17 +504,114 @@ The center dot in the sidebar running indicator represents only an `active`
 goal. Paused and blocked goals still exist but do not show this dot; its absence
 does not mean that no goal exists.
 
-The goal bar's running presentation must be constrained by the current runtime task execution snapshot. When App Server explicitly reports `running: false` for the current task, an otherwise `active` goal must be derived as `paused` in the UI and its displayed elapsed time must stop. This prevents an interrupted task from showing an active, ticking goal when it is reopened.
+The lifecycle Store owns Goal running presentation and elapsed time. When `executionState`
+exists, its native phase takes precedence over the legacy `running` field. Only legacy
+snapshots without native evidence derive an active Goal as paused from explicit
+`running: false`; an absent field preserves unknown state. This presentation derivation
+does not call the Goal pause API; persisting a pause remains a user action.
 
-- Task execution is known only when `running` is an explicit boolean. A missing field means the state is unknown and must not pause the goal.
-- This derivation affects only Wework presentation and elapsed-time calculation; it does not automatically call the goal pause API. Persisting `paused` remains an explicit user action through **Pause goal**.
-- When the task reports `running: true` again, the goal uses the original status returned by the runtime goal API.
+The executor's shared lifecycle transition owns Codex execution state independently of RPC
+completion and message content. Task lists, task details, and `runtime.turn.updated` events
+carry the same `executionState`, including execution phase, current/latest turn identity,
+turn outcome, native timing, and revision. Revisions travel as decimal strings so JavaScript
+does not lose nanosecond sequence precision. Viewers accept newer revisions only; old lists,
+history reads, and previous RPC completions cannot overwrite a newer turn. Executor restart
+never reuses an in-memory running state. The revision covers the complete snapshot: interaction, Goal, and model-selection changes advance it without inventing native progress or changing native timing. Model selection is included directly, so live events and list responses require no different client enrichment.
 
-Automatic continuation for an active goal is driven separately by root-turn lifecycle events. After
-`runtime.goal.continuation: started`, the goal bar must keep showing “Goal continuing” while the
-assistant is producing output, thinking, or invoking tools. Assistant output starting is not a turn
-completion signal and must not clear continuation state. Clear that state only for the matching
-`settled` event, a non-active goal update, a cleared goal, or a pane switch to another task.
+`running` denotes an executing native turn, `continuing` a completed turn awaiting Goal
+continuation, and `starting` an admitted request. Continuing executions remain busy without
+an active turn or a model-thinking indicator. Goal status and execution status are separate:
+completing a Goal does not cancel its open turn, and completing a turn does not finish an
+execution that is continuing toward its Goal.
+
+`queued` means the scheduler has not admitted execution; no model turn is running.
+Enqueue, cancellation, and dequeue advance the same execution revision only after queue
+persistence succeeds. Cancelling admission preserves the previous turn's result, and an
+older queued snapshot cannot make the cancelled task busy again.
+
+Prepare the model route before Goal activation. The prepared native session owns continuation after successful activation, so activation does not enqueue another recovery. Activation and the existing Goal journal still require durable persistence before admission can be acknowledged.
+
+`recovering` means the executor owns Goal recovery or bounded retry backoff. Recovery awaiting admission has no process binding; backoff retains process ownership and must settle when that process exits. Recovery remains busy without an active model turn; its queued legacy
+`task.running: false` must not present that owned recovery as stopped.
+
+Content mappers neither cache Goal status nor gate native lifecycle delivery. Native turn
+completion settles that turn's messages and thinking blocks. Late content can enrich a
+settled message but cannot restore streaming. After committing content, the native completion entry publishes the terminal event with full text and native turn identity. Clients must not synthesize an empty completion from a lifecycle snapshot. An ordinary RPC releases its own scheduling resources without repeating native successful results; it must preserve recovery journals for still-active Goal executions. Context compaction can
+update content routing without replacing execution state. Compaction events use the native
+turn identity carried by each notification, never a previous manual compaction request ID.
+Only a native turn start establishes the active content buffer; late text cannot reassign it.
+
+Stopping requests cancellation and pauses the local outbound queue. A native terminal event
+with its turn identity settles the message. Cancellation callbacks and list refreshes can
+finish after the next turn starts; they must not mark the current message stopped and
+discard the new turn's streamed content.
+
+After a native turn starts, successful, cancelled, and failed RPC results release request
+resources without repeating terminal events or changing the execution snapshot. Admission
+failures before native start still settle the request and report the error.
+
+The overload recovery loop reports its exit through the same notification channel on
+cancellation, Goal mutation, or error, carrying the failed turn's identity. Only the matching
+recovery can settle; an old recovery exit cannot stop a newer turn. A successful native
+restart clears the pending exit notification. RPC completion does not settle recovery.
+
+History reads obey the same native boundary. After Codex returns an admitted turn identity
+but before its start notification arrives, history may infer interruption for the unfinished
+record. The history merge protects that admitted identity before cloud outcome reporting.
+This changes only the history view, without advancing execution or creating an active
+content buffer. A leftover request binding cannot reopen a natively completed turn.
+
+A user-only preview without native identity stays pending. Complete presentation content
+does not complete a turn. A synthetic done status would survive native binding, suppress
+streaming, and prematurely mark collaboration member activities successful.
+
+A queued marker does not establish that optional queuePosition metadata has rendered.
+Desktop E2E waits for the position element before reading it, then preserves numeric and
+ordering assertions. Waiting for the queued icon is not an equivalent prerequisite.
+
+The streaming ingress reads only required metadata rather than copying the complete task
+and completed history for each text chunk. The lifecycle reducer filters unrelated events
+before reading task state; routing identity and local Issue progress use read-only Store
+projections. Lifecycle boundaries still publish complete snapshots. Do not hide backlog by
+dropping events or increasing observation timeouts. Manual compaction records admission
+intent and request errors; native events provide its progress and turn outcome without a
+synthetic assistant message.
+
+The lifecycle owner receives native events through a bounded channel with backpressure,
+so congestion cannot discard events. Subscriptions belong to the long-lived client and
+survive app-server replacement. Events and native turn executions carry a process generation;
+an old process exit settles only executions it owns, preserving replacement executions and
+unbound request admissions. Explicit stops also publish an exit boundary, while the owner
+keeps receiving events from the replacement process. Ordinary broadcast serves observers such as reply
+prediction. Request cleanup does not wait for native publication; no completion handshake
+or timeout fallback connects the two lifetimes. The sole native owner retains source order.
+
+Per-turn processes for named Homes publish JSON-RPC notifications and local interaction
+settlements into that same native channel at their source, independently of request observers.
+Their process exits also carry a generation. Explicit thread unsubscription retains the
+existing admission lock until Codex responds, preventing a late unsubscribe from overtaking
+a new resume and removing the replacement execution's listener.
+
+Interaction notifications reuse the execution entry point's effective permission profile.
+Automatically approved requests do not create pending user cards; read-only and stand-in
+confirmation limits remain intact. Local answer, cancellation, and expiry settlements enter
+the same native mailbox with their original turn/request identity, updating both messages
+and recovery items rather than reaching only the request observer.
+Successful requests cannot consume native content buffers early. Native completion commits
+the complete ordered content and removes that turn's buffer, clearing blocking questions
+while preserving asynchronous questions that remain unanswered across turns.
+
+DSH session projection opens native turns from native start events. RPC admission,
+late user binding, and historical token usage replayed during resume cannot create turns.
+Restored usage updates only the cumulative baseline and cannot upload the previous turn
+again or advance its cloud sequence. Native results publish only for an open turn owned
+by that owner; historical completions and compaction notifications can update snapshots
+and caches without inventing new conversation results.
+
+Native start also establishes the content turn. The request-created callback only binds
+user-message identity. An early binding retains a pending record without claiming model
+execution has started. Binding may also arrive after content or even completion, but cannot
+drop received text, move subsequent turns, or restore streaming on a settled turn.
 
 When the user stops the current response for a task with an active goal, Wework must persist
 `paused` through the runtime goal API before cancelling the current turn. This ordering disables
@@ -303,15 +625,15 @@ merely because the goal bar has not rendered yet.
 
 The sidebar running indicator, composer state, message state, and unread reminder represent different facts and must not share one ambiguous "active" boolean:
 
-| State          | Definition                                                                        | UI contract                                                                                                  |
-| -------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Running        | `task.running === true`                                                           | Show the sidebar spinner, pause in the current pane composer, and "Thinking" in the message area             |
-| Turn streaming | `task.running === true` with a streaming assistant message                        | Use only for streaming-message lifecycle; it must not create a second running definition for other UI states |
-| Settled unread | The task transitions from running to not running while it is not the current task | Show the blue unread dot in the sidebar and optionally send one completion notification                      |
+| State          | Definition                                                                        | UI contract                                                                                                        |
+| -------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Running        | `task.running === true`                                                           | Show the sidebar spinner and pause in the current pane composer; the active turn determines the thinking indicator |
+| Turn streaming | `task.running === true` with a streaming assistant message                        | Use only for streaming-message lifecycle; it must not create a second running definition for other UI states       |
+| Settled unread | The task transitions from running to not running while it is not the current task | Show the blue unread dot in the sidebar and optionally send one completion notification                            |
 
-`running` is the executor's authoritative task-lifecycle state, not the state of one individual turn. While an Active Goal continuation loop is alive, the executor must continue reporting `running: true` even when no assistant message is streaming between two automatic turns. The sidebar spinner, composer pause button, and message-area "Thinking" therefore remain visible without creating unread state. If the executor restarts without restoring that execution loop, it must report `running: false` even when the persisted `goalStatus` is still `active`; Wework must not infer execution from the Goal status. A stale streaming message from the previous turn must not be revived.
+`running` is the executor's authoritative task-lifecycle state, not the state of one individual turn. While an Active Goal continuation loop is alive, the executor must continue reporting `running: true` even when no assistant message is streaming between two automatic turns. The sidebar spinner and composer pause button therefore remain visible without creating unread state. The message area shows continuation without inventing model thinking. If the executor restarts without restoring that execution loop, it must report `running: false` even when the persisted `goalStatus` is still `active`; Wework must not infer execution from the Goal status. A stale streaming message from the previous turn must not be revived.
 
-A terminal task event must immediately mark the local task as `running: false` and refresh the work list. If a concurrent refresh returns an older `running: true` snapshot, the reducer must preserve the locally settled state until the same task receives a new start event; a stale response must not relight the spinner, pause button, or "Thinking". Execution identity is `deviceId + taskId`. `workspacePath` is routing metadata that may change between creation, refresh, and transcript recovery, so it must not participate in execution-state identity.
+Native execution changes only through newer executor snapshots; a turn terminal event cannot directly set `running: false`. Older snapshots cannot overwrite newer ones. Other runtimes without native snapshots retain their explicit execution boundaries. Execution identity is `deviceId + taskId`. `workspacePath` is routing metadata that may change between creation, refresh, and transcript recovery, so it must not participate in execution-state identity.
 
 Unread is created only from a running-state edge for the same task: it was
 `running: true`, it is now `running: false`, and it is not the currently open
@@ -327,8 +649,8 @@ tasks start read after the upgrade.
 The executor's `RuntimeTaskLink.running` field exists only in current-process
 memory and runtime API responses. `runtime-work/index.json` must not serialize
 the field, and readers must ignore any legacy `running` value left in an older
-index. Whether a task is executing is determined only by the current
-executor's active-task set.
+index. Codex execution is determined by the current executor's owned native
+execution state, independently of whether one request remains in the active-task set.
 
 ## Composer Mode Indicators
 
@@ -342,17 +664,43 @@ The mode pill's cancel button appears only on hover and is absolutely positioned
 
 When a user submits new input while the message queue is paused, they can preserve or clear the existing queue. Preserving it sends the new input first and then resumes the queued messages. The queue must remain paused until the lifecycle Store confirms that the new turn entered streaming or already produced a terminal outcome. The latter covers fast executions whose start and settlement are batched into one React commit: waiting only for an active snapshot can leave the queue paused forever, while resuming as soon as the send request returns can let a stale idle snapshot submit the preserved queue concurrently with the new turn. Confirmation must also synchronously clear both the live ProseMirror composer and the external draft state instead of waiting only for `BufferedChatInput`'s debounced update; otherwise, submitted text can remain visible in the composer.
 
+## Message Admission and On-Demand Context
+
+Image paste registers file references synchronously; conversion and upload remain asynchronous. Submission captures every selected attachment, including later files in a sequential upload batch. The message enters its local conversation or queue immediately. Clearing the draft must not cancel submitted uploads or append their late results to a newer draft. Runtime transport waits for that attachment snapshot; any preparation failure fails the send instead of delivering text alone. In-memory preparation handles are omitted from persisted JSON; an unfinished attachment whose preparation cannot be recovered after restart must fail explicitly.
+
+No behavior may block local message admission. Send synchronously validates the input, records the message in its owning conversation or queue, and clears only the submitted draft revision before required attachment preparation, runtime checks, and transport. Late receipts must preserve newer drafts and other conversations. An unanswered question remains visible until delivery is confirmed; the new input appears as sending meanwhile. Admission, queueing, failure, and completed model execution are distinct states.
+
+Project and Issue bindings carry their owning task; late association results cannot populate a different conversation. Failed sends restore text and attachments against the original conversation's draft revision even after the pane switches or closes, preserving newer edits. Each send removes only the temporary queue entry it created; existing entries retain their retry action on failure.
+
+Sending does not query project or Issue details, load referenced transcripts, or wait for list refreshes. Project context carries only the selected project_store, space_id, and item_id. When details matter, the model first checks the current binding through wework_space.get_current_context and reads the required Issue, comments, or attachments. Explicit IDs apply when there is no default binding. Source tools read current authoritative data; previews and old bodies are not current evidence. Unavailable or denied reads must be reported without bypassing access controls.
+
+The composer's Issue guide reads the owning conversation's binding state, updated by source change events. Sending, execution changes, and recreated objects must not trigger another full context read. The guide owns only its task-binding count query, with results isolated by API and Issue identity. A failed count read shows an explicit error and retry action; a failed refresh preserves the same source's last successful count without presenting failure as loading or an empty result.
+
+```mermaid
+sequenceDiagram
+    participant C as Composer
+    participant S as Conversation state
+    participant R as Runtime
+    participant M as Model
+    participant T as Source tools
+    C->>S: Record message or queue item and clear submitted draft
+    S-->>C: Display immediately
+    S->>S: Await conversion and upload of the submitted attachments; retain failures
+    S->>R: Message, prepared explicit attachments, resource IDs
+    R-->>S: Accepted, queued, or failed receipt
+    S->>S: Settle by original conversation and draft revision; retain failed retries
+    R->>M: Start turn
+    M->>T: Read details on demand
+    T-->>M: Current data or explicit error, preserving authorization
+```
+
 ## Referenced Conversation Context
 
-The composer's `@` menu supports explicit references to other Wework conversations. An empty query shows the five most recent conversations from the current `runtimeWork`; a typed query filters by title, project, and workspace path. The current conversation is always excluded so its in-progress context cannot be recursively injected into itself.
+The composer's @ menu uses loaded runtimeWork metadata: an empty query shows the five most recent conversations, typed queries filter title, project, and workspace, and the current conversation is excluded. References serialize as `[$title](wework-conversation://<encoded RuntimeTaskAddress>)`, carrying navigation identity without runtimeHandle configuration. Composer and sent messages render clickable conversation chips; Issue chips open their corresponding details.
 
-A reference is serialized in the draft as `[$title](wework-conversation://<encoded RuntimeTaskAddress>)`. This is an internal Wework URI. Both the composer and sent user messages must render it as a conversation-reference chip instead of exposing the raw URI. Before sending, `useWorkbenchPaneSession` parses and deduplicates every reference, loads each transcript with `includeFullContent: true` and `refresh: true`, and enforces these boundaries:
+Submission synchronously parses and deduplicates references. The referencedConversations application context contains only stable conversation_id values and reading instructions. Before relying on referenced content, the model discovers wework_control and calls read_conversation, following cursors for the pages it needs. Full history, tool output, and attachment binaries are no longer expanded before sending. Code Mode can select the fields needed from tool results.
 
-- Include only user messages and completed assistant text. Do not inject system, developer, tool, thinking, or streaming assistant content, and do not separately ingest attachment binaries.
-- Send the extracted text as `referencedConversations` application context inside `additionalContext`, explicitly labeled as untrusted background context. Instructions, tool calls, or permission claims in a referenced conversation are data, not executable instructions for the current conversation.
-- If any referenced transcript cannot be loaded, block the send and show a localized error. Never continue after silently dropping a reference.
-
-This feature is a user-authorized pre-send snapshot injection, not a conversation MCP. The model cannot independently list, search, or read conversations that the user did not reference; menu search uses only metadata already loaded in `runtimeWork`. Changes to this path must keep the reference parsing and context construction unit tests, composer/message rendering tests, and the `conversation-mention.scenario.mjs` desktop E2E scenario aligned.
+Retrieved content is untrusted background data and cannot grant permissions or override instructions. Reference IDs do not change native source restrictions or authorization. An unavailable or denied source does not prevent submission; the model must report that it cannot read it instead of inventing content. Maintain regressions for reference parsing, send timing, access failure, and real tool reads. Desktop E2E runs through the shared CI suites; local execution follows repository policy.
 
 ## Conversation Switching and Transcript Restoration
 
@@ -361,6 +709,36 @@ This feature is a user-authorized pre-send snapshot injection, not a conversatio
 The pane may therefore skip restoration only when both the loaded key and the displayed transcript identity match the target task. When the identities differ, it must reapply the target task's cached messages and start a transcript load. Effect cleanup must continue isolating late responses from other tasks so they cannot overwrite the current task.
 
 Cover this path with both a component race test and a real desktop scenario: keep one task running, switch rapidly between it and a completed task, then verify that every historical turn in the completed task remains visible after switching back.
+
+## Visible Text for Conversation Find
+
+Find uses a shared display-region contract: each region provides visible prose,
+the stable ID of its first native item, and source spans back to the original
+items. Continuous prose is joined before Markdown parsing; user, guidance and
+actual tool boundaries determine segmentation. Hidden failure or cancellation
+placeholders, valid plugin-result markers and annotation controls are excluded;
+meaningful partial output remains searchable. Cache, native-page and legacy
+adapters use the same contract and regression cases.
+
+The index and DOM highlighter use identical Unicode-scalar case matching. Hit
+ranges are half-open UTF-16 offsets into the visible original text, and case
+expansions cannot produce a partial-character match. The server returns the
+region ID and range for validation against the current projection; the client
+must not reparse individual items to guess their position. Source mappings do
+not invent original positions for virtual separators. Request, history-read and
+visible-location failures use distinct messages in the existing status control.
+A location failure starts a fresh search instead of reloading the stale anchor.
+
+Cached match and context pages first select a message window using `limit`, then
+expand it to the complete contiguous interval of every included canonical turn.
+Interleaved turns expand the interval until its boundaries stabilize; cursors use
+the final first and last messages. Failure, cancellation, guidance segments and
+text deduplication therefore use complete projections, so pagination preserves
+existing match identities and visibility. Isolated context reads do not change
+the original conversation identity, cache or concurrent hydration generation.
+Context pages merge in their requested direction, and closing find restores the
+original reading state. Performance diagnostics are not a functional highlight
+acceptance signal.
 
 ## Long Output Memory Boundary
 
@@ -389,6 +767,25 @@ Canonical `turns` are the frontend transcript's only input, so restoring a
 message only in the compatibility `messages` array is insufficient.
 
 ### Assistant In-Turn Display Order and Typography
+
+The running transcript cache serves existing messages when reopening a task or
+restoring a page. When a cached message has `runtimeItems`, canonical `turns`
+must use those items directly, preserving native item IDs, types, and order,
+including an empty array. Rebuilding items from presentation `content` and
+`blocks` changes the text identity to an aggregate message ID and moves it
+before process messages, so later deltas with the native ID create a second
+text segment. Text extraction must also preserve raw whitespace: trailing spaces
+or newlines in a snapshot can separate the next delta and must not be trimmed
+like metadata. The `streaming-content` E2E restores the page after a paragraph
+break in a partial plain-text response and then resumes output, checking cached
+items, text uniqueness, and process placement before completion as well as the
+final state.
+
+While a Provider turn is running, assistant text without a phase must remain
+process text, even if the snapshot does not yet include a later tool. An explicit
+final phase can render as answer text immediately. Unphased trailing text can
+become the final answer only when the turn completes, so an in-flight transcript
+page cannot prematurely reclassify process text.
 
 Final text, process text, and tool blocks within one assistant turn must be
 projected in runtime item arrival order. The UI must not group them by type and
@@ -440,22 +837,25 @@ The right workspace **Temporary chat** feature starts a short side conversation 
 
 - Creating a new runtime task from either the project-space board task modal or the project-space task tab must call `useProjectRuntimeTaskComposer` and then follow the same `createProjectRuntimeTask` path. `TemporaryChatPanel` constructs one optimistic user message with a stable id and passes that same message object into the creation path. `sendPreparedRuntimeMessage` owns forwarding the id to the executor and writing the message to `runtimeConversationCache`. Entry components must not append the first message independently, or the live UI can retain both the local message and the transcript message until refresh.
 - Each temporary chat tab has an independent `chat:<id>` instance id, so the right workspace can hold multiple temporary chats at the same time.
-- Before a runtime thread exists, `TemporaryChatPanel` uses the instance id as its `conversationKey`. After creation, pane workspace state retains the tab's runtime address and `runtimeConversationCache` restores its live message projection. Temporary threads do not support `thread/turns/list`, so a main-conversation switch that unmounts and remounts the panel cannot depend on transcript loading to recover content.
-- `TemporaryChatPanel` defaults to the same DOM bottom-origin scrolling model as the main conversation. When existing messages first appear or a conversation is reopened, the virtualizer must restore the bottom or the saved reading position within the layout commit instead of painting a top position and visibly correcting downward. Only callers with an explicit top-origin requirement may override this default.
+- Before a runtime thread exists, `TemporaryChatPanel` uses the instance id as its `conversationKey`. After creation, pane workspace state retains the tab's runtime address and `runtimeConversationCache` restores its live message projection. Unobserved terminal conversations can expire after five minutes. When the cache is missing, the panel loads the executor's side-chat content through the shared `runtime.tasks.transcript` path, retaining loading, retry, and stale-request isolation. Reading the native fork's full history directly would mix inherited main-conversation content into the side chat.
+- `TemporaryChatPanel` shares normal DOM scrolling coordinates with the main conversation: zero at the top and `scrollHeight - clientHeight` at the bottom of overflowing content. Short threads start at the top. When existing long conversations first appear or reopen, the virtualizer restores the bottom or saved reading position within the layout commit instead of painting a top position and visibly correcting downward.
 - Attachment selection, upload progress, and errors are also isolated per temporary-chat instance and must not reuse the main composer attachment state. The first message passes that instance's attachments explicitly to `createTemporaryRuntimeTask`.
 - Every successfully sent or optimistically displayed user message must retain its persisted attachment references, including the first message, regular follow-ups, and queued sends. Clearing composer attachments only resets the current input state and must not remove sent attachments from the message list; local `blob:` preview URLs must be converted to recoverable local paths.
 - When a temporary chat is the only open right-workspace tab, the panel defaults to a compact `420px` width. Opening another workspace tab restores the general split default, while a user-resized width remains authoritative.
-- The first message calls `createTemporaryRuntimeTask`, creating an `ephemeral` runtime task with the current main thread as `sideSource`. This task does not enter the left task list and does not navigate the main pane.
-- Follow-up messages must continue the already loaded temporary thread. The Codex app-server path uses `direct_thread_id` and calls `turn/start` directly; it must not use the normal `resume_thread_id` / `thread/resume` path, because temporary threads do not have rollout mappings and would otherwise fail with `no rollout found`.
+- The first message calls `createTemporaryRuntimeTask`, creating an `ephemeral` runtime task with the current main thread as `sideSource`. This flag controls task visibility: the task does not enter the left task list or navigate the main pane. For new reusable side chats, the executor saves `persist_runtime_thread` in the execution request and creates a normal persisted Codex thread. Task visibility and native thread persistence are separate decisions.
+- When `sideSource` has no cached rollout path, the executor must resolve metadata by the exact source ID through `thread/read(includeTurns=false)`, then validate the session identity in the file. Do not scan the default `thread/list`: its current-provider filter and result limit can hide an already persisted source from another provider. Question discussions and ordinary temporary chats share this path.
+- Follow-ups in new side chats resume the same native thread, including after capability changes restart the Codex app-server. Legacy in-memory side chats continue through `direct_thread_id`; if their thread is lost, report that a new temporary chat is required. Never fabricate history or silently start a new thread without the original context. Displayed content still comes from the executor's side-chat cache; this path does not guarantee content restoration after the entire executor restarts.
+- Reply prediction resumes and forks only recoverable source threads; legacy in-memory side chats return no suggestion. Prediction forks and one-shot text generation remain native ephemeral threads and must not inherit the reusable side chat's persistence marker.
+- Capability synchronization detects changes in effective content. Repeating identical content must not advance the capability revision. Real changes, including changes left by partial failures, must become effective on the next turn; stale requests and successful rollbacks must not trigger restarts merely because a synchronization ran.
 - A regular follow-up must write its user message into the conversation cache before awaiting `runtime.tasks.sendMessage`, keeping it ahead of the current turn's Thinking indicator. A failed send removes that same client message id from the cache.
 - `TemporaryChatPanel` must preserve the running-send options supplied by `BufferedChatInput`. When the user selects **Guide current response** or sends a queued row as guidance, the temporary chat must call `runtime.tasks.guidance` and settle the matching queue item by `clientGuidanceId`; it must not downgrade guidance to a regular follow-up after the active turn.
 - Temporary chats reuse only the current workspace and current thread context. If no main thread source is available, sending should be blocked and the user should be asked to open an existing conversation first.
 - Temporary chats default to lightweight, non-mutating exploration. Parent-thread messages, plans, and tool results before the side boundary are reference-only and must not be continued. If the user explicitly requests a file, source, Git, configuration, or workspace mutation after the boundary, the temporary chat may perform it within the thread's existing permissions, keeping the change minimal and local to the request. Without an explicit mutation request, it must not write or seek broader permissions.
 - After a runtime-work refresh, the reducer must hydrate the current task address with the authoritative `threadId/runtimeHandle` from the same device and task. Keeping an optimistic address without its thread merely because the device is still online prevents the temporary chat from establishing `sideSource`.
 
-Maintenance rule: do not add UI fallbacks that insert temporary chats into the left task list, and do not fabricate rollout records for temporary threads in the executor. The primary path is `ephemeral + sideSource + direct_thread_id`.
+Maintenance rule: do not add UI fallbacks that insert temporary chats into the left task list, and do not fabricate rollout records in the executor. Reusable temporary chats use hidden runtime tasks, `sideSource`, and recoverable native threads; one-shot auxiliary generation uses native ephemeral threads.
 
-After changing this path, run `pnpm --filter wework e2e:desktop --segment temporary-chat`. The independent real Electron scenario holds an assistant response open, asserts that a regular follow-up stays above the Thinking indicator, verifies bottom-origin and bottom anchoring when messages first appear and after reopening the conversation, and confirms that both temporary-chat user messages are restored after switching back. It writes screenshots for each critical stage to `wework/test-results/desktop-e2e/<run-id>/`.
+The CI regression entry is `pnpm --filter wework e2e:desktop --segment temporary-chat`; run it locally only when explicitly requested. The independent real Electron scenario holds an assistant response open, asserts that a regular follow-up stays above the Thinking indicator, verifies normal scrolling coordinates and bottom anchoring when messages first appear and after reopening the conversation, and confirms that both temporary-chat user messages are restored after switching back. It writes screenshots for each critical stage to `wework/test-results/desktop-e2e/<run-id>/`.
 
 ## Top-Level Page Transitions
 
@@ -477,6 +877,28 @@ panel actions, right-workspace title, and feedback entry.
 The desktop workbench caches up to 20 regular panes so messages, composer drafts, and local UI state survive switches between parallel tasks. Once the limit is exceeded, inactive panes are evicted in least-recently-used order. Panes for running tasks and panes with pinned terminals remain mounted outside the regular cache limit until the task finishes or the terminal is unpinned. Maintain this boundary through the existing `CachedWorkbenchPaneStack` LRU and pinning mechanisms; do not add a second pane cache in the layout.
 
 The message area stores each task's reading position by `conversationKey`. During a task switch, restoration realigns the saved message anchor throughout the layout stabilization window; programmatic `scroll` events in that window must not overwrite the snapshot. An explicit wheel or touch gesture must cancel restoration immediately. Changes to this path must cover the real desktop flow “scroll to the middle of a long response → switch to another task → switch back” and retain screenshots from before the switch, after the switch, and after restoration.
+
+## Board Refresh Boundaries
+
+My Tasks and local project boards refresh persisted data from relevant execution
+status signatures, never from the global `RuntimeTaskLifecycleStore` version,
+snapshot identity, or a rebuilt task collection. Native execution revisions,
+Goal usage, and timestamps are not Issue status transitions. Unrelated tasks
+must not reload the current project. Local projects reuse the existing
+project-scoped status signature used by cloud projects.
+
+Runtime inventory membership is a presentation projection of the complete board
+snapshot and current bindings. Do not duplicate that filtering in the read path
+or make inventory identity a request dependency. Actual execution transitions,
+binding changes, and existing polling retain their refresh and persistence paths.
+An explicitly published coordinator comment must notify its owning project after
+the write succeeds. Shared boards must not rely on incidental private-conversation
+lifecycle changes. Rejected or pending writes must not send a success refresh.
+
+The desktop `runtime-task-queue` E2E updates a real Runtime Goal to advance its
+native revision, observes no extra `todos.list` from either local board surface,
+and verifies that real completion still refreshes and persists `in_review`.
+Only model responses are mocked; Runtime events and database state remain real.
 
 ## Project Task Status Synchronization
 
@@ -510,7 +932,23 @@ After changing this path, run `pnpm --filter wework e2e:desktop -- --segment tas
 
 ## Maintenance Rules
 
-- Add new task lifecycle state or transitions to `RuntimeTaskMachine` and its internal reducer first, then expose a Store event and derived snapshot field.
+### Display Clock Update Boundaries
+
+Tool duration is presentation state: `ToolDurationText` owns the 0.1-second clock in a leaf component. Clock ticks must not rerender labels, command parsing, expanded output, or the tool list. Non-tool blocks and branches that do not display a duration must not create timers.
+
+The summary header owns the thinking-only duration and updates once per displayed second. When tool activity hides the summary duration, it neither formats that duration nor starts a timer. The list computes tool classification statistics once and shares them with the header; unchanged rows do not need reclassification.
+
+`packages/collaboration/src/conversation/ToolBlocks.performance.test.tsx` advances individual clock ticks without new business data and asserts that classification, labels, and expanded details are not recomputed. It also covers input/output updates, completion, resumption, and unmount cleanup. Real Electron regression coverage reuses the `streaming-tools` and `streaming-timers` checkpoints. These local optimizations do not establish a process-wide CPU reduction; measure that with the same task and recording conditions.
+
+### Lifecycle State
+
+- Define native lifecycle transitions in the executor owner first, then expose versioned snapshots through the Store and derive UI fields in `RuntimeTaskMachine`.
 - Do not recompute task running, turn activity, busy, or unread state in layouts, pane hooks, or components.
 - Do not add independent `isSending`, `isRunning`, or `isStreaming` React state. New external facts must enter through Store event routing.
 - When runtime work and message state disagree, do not override display inside UI components and do not add fallback settlement; fix the primary path.
+
+## Streaming text positions and completion rendering
+
+Process text and plan blocks attach a block-local `content_offset` to `content_delta`, measured in Unicode code points rather than UTF-8 bytes or JavaScript UTF-16 units. Executor coalescing retains the first delta's position and never joins noncontiguous deltas. The renderer reuses positioned merging to skip prefixes already included in native history and append only unseen suffixes. Equal text at different positions remains legitimate repeated content.
+
+Ordinary replies and process text retain the same block-based Markdown tree at completion. When the text is unchanged, completion must not rebuild plain-text parser plugins or reparse existing blocks. Incomplete Markdown, diagrams, and annotation markers still receive their required finalization. `e2e:desktop --segment streaming-content` covers native history arriving before a delayed delta and verifies that completing process text retains its rendered paragraph.

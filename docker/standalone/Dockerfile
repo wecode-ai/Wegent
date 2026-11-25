@@ -5,8 +5,10 @@
 # Standalone Dockerfile - All services in one container
 # This builds a single image containing Backend, Frontend, Wework, Chat Shell, and Executor
 
+ARG NODE_VERSION=22.23.4
+
 # ========== Stage 1: Build Frontend ==========
-FROM node:22-slim AS frontend-builder
+FROM node:${NODE_VERSION}-slim AS frontend-builder
 
 WORKDIR /app
 
@@ -35,6 +37,8 @@ RUN corepack enable \
 # Copy source code
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages ./packages
+COPY shared/assets/codex-models ./shared/assets/codex-models
+COPY shared/data ./shared/data
 COPY frontend ./frontend
 
 # App version injected at build time (e.g. "0.1.5")
@@ -52,7 +56,7 @@ RUN corepack enable \
     && pnpm --config.verify-deps-before-run=false run build
 
 # ========== Stage 2: Build Wework ==========
-FROM node:22-slim AS wework-builder
+FROM node:${NODE_VERSION}-slim AS wework-builder
 
 WORKDIR /app
 
@@ -75,10 +79,14 @@ RUN corepack enable \
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages ./packages
 COPY shared/assets ./shared/assets
+COPY shared/protocol ./shared/protocol
+COPY shared/data ./shared/data
 COPY wework ./wework
 
 ARG WEWORK_APP_BASE_PATH="/wework"
+ARG WEWORK_SOURCE_SHA
 ENV VITE_APP_BASE_PATH=${WEWORK_APP_BASE_PATH}
+ENV WEWORK_SOURCE_SHA=${WEWORK_SOURCE_SHA}
 ENV HUSKY=0
 
 WORKDIR /app/wework
@@ -89,12 +97,19 @@ RUN corepack enable \
 # ========== Stage 3: Build Python Base with Tools ==========
 FROM ghcr.io/wecode-ai/wegent-base-python3.12:latest AS python-base
 
+ARG NODE_VERSION
+
 WORKDIR /app
 
-# Verify Node.js is available (already installed in base image)
-RUN node --version && npm --version
+# Update Node.js even when the published base image predates the security release.
+RUN dnf upgrade -y nodejs-${NODE_VERSION} \
+    && test "$(node --version)" = "v${NODE_VERSION}" \
+    && npm --version \
+    && dnf clean all
 
-# Install system packages for document generation and Redis
+# Install system packages for document generation and embedded services.
+# AlmaLinux MySQL requests CAP_SYS_NICE as an effective file capability.
+# Default Docker containers exclude it, so execve rejects mysqld with EPERM.
 RUN dnf install -y \
     # LibreOffice for document conversion and PDF operations
     libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
@@ -107,12 +122,15 @@ RUN dnf install -y \
     # Public reverse proxy for the bundled frontend applications
     nginx \
     # Development environment and runtime diagnostics
-    procps-ng iproute lsof less tree unzip ripgrep \
+    procps-ng iproute lsof less tree unzip ripgrep libcap \
     # Redis server for standalone mode (embedded)
     redis \
     # MySQL server for standalone mode (embedded)
     mysql-server \
-    && npm install -g @anthropic-ai/claude-code@2.1.277 @openai/codex@0.155.1 \
+    && npm install -g @anthropic-ai/claude-code@2.1.310 @openai/codex@0.155.1 \
+    && { ! getcap /usr/libexec/mysqld | grep -q . || setcap -r /usr/libexec/mysqld; } \
+    && test -z "$(getcap /usr/libexec/mysqld)" \
+    && /usr/sbin/mysqld --version \
     && dnf clean all \
     && rm -rf /var/cache/dnf/*
 
@@ -146,7 +164,8 @@ ARG APP_VERSION=dev
 
 WORKDIR /app
 
-RUN dnf install -y gcc ca-certificates openssl-devel pkgconf-pkg-config \
+# turbojpeg-sys builds libjpeg-turbo from source with CMake.
+RUN dnf install -y gcc gcc-c++ cmake ca-certificates openssl-devel pkgconf-pkg-config \
     && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
         | sh -s -- -y --profile minimal --default-toolchain stable \
     && dnf clean all \
@@ -155,13 +174,18 @@ RUN dnf install -y gcc ca-certificates openssl-devel pkgconf-pkg-config \
 ENV PATH=/root/.cargo/bin:${PATH}
 
 COPY executor/Cargo.toml executor/Cargo.lock /app/executor/
+COPY executor/crates /app/executor/crates
+COPY shared/rust /app/shared/rust
+COPY executor/vendor /app/executor/vendor
 COPY executor/src /app/executor/src
 COPY sdk/plugin-auth /app/sdk/plugin-auth
 COPY sdk/plugin-creator /app/sdk/plugin-creator
 COPY shared/assets /app/shared/assets
+COPY shared/protocol /app/shared/protocol
 RUN cd /app/executor && APP_VERSION="${APP_VERSION}" cargo build --release --locked
 
 COPY backend-rs /app/backend-rs
+COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
 RUN cd /app/backend-rs && cargo build --release --locked --bin wegent-backend-rs
 
 # ========== Stage 5: Runtime ==========
@@ -209,6 +233,7 @@ RUN cd /app/backend && uv pip install --system --no-cache -r pyproject.toml
 # Copy backend application code
 COPY backend/app /app/backend/app
 COPY backend/alembic /app/backend/alembic
+COPY backend-rs/migrations/reference/versions /app/backend-rs/migrations/reference/versions
 COPY backend/alembic.ini /app/backend/alembic.ini
 
 # Copy frontend build (standalone output)
@@ -223,7 +248,7 @@ COPY --from=wework-builder /app/wework/dist /app/wework/dist
 COPY docker/standalone/nginx.conf /etc/nginx/conf.d/default.conf
 
 # Copy init_data directory with default resources and skills
-COPY backend/init_data /app/init_data
+COPY backend-rs/init_data /app/init_data
 
 # Copy startup script
 COPY docker/standalone/start.sh /app/start.sh

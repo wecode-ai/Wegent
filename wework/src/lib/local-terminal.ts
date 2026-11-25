@@ -134,6 +134,7 @@ export interface LocalTerminalSnapshot {
   session_id: string
   sequence: number
   data: string
+  running: boolean
 }
 
 export interface StartLocalHarnessOptions extends StartLocalTerminalOptions {
@@ -517,12 +518,22 @@ export interface LocalWorkspaceOpenerAvailability {
   label?: string
 }
 
+let workspaceOpenersRequest: Promise<LocalWorkspaceOpenerAvailability[]> | null = null
+
 export async function listLocalWorkspaceOpeners(): Promise<LocalWorkspaceOpenerAvailability[]> {
   if (!isLocalTerminalAvailable()) {
     return []
   }
 
-  return invokeDesktopHost<LocalWorkspaceOpenerAvailability[]>('workspace.listOpeners')
+  if (!workspaceOpenersRequest) {
+    const request = invokeDesktopHost<LocalWorkspaceOpenerAvailability[]>(
+      'workspace.listOpeners'
+    ).finally(() => {
+      if (workspaceOpenersRequest === request) workspaceOpenersRequest = null
+    })
+    workspaceOpenersRequest = request
+  }
+  return workspaceOpenersRequest
 }
 
 export async function pickLocalWorkspaceOpenerExe(): Promise<string | null> {
@@ -530,7 +541,9 @@ export async function pickLocalWorkspaceOpenerExe(): Promise<string | null> {
     return null
   }
 
-  return invokeDesktopHost<string | null>('workspace.pickOpener')
+  const picked = await invokeDesktopHost<string | null>('workspace.pickOpener')
+  if (picked) workspaceOpenersRequest = null
+  return picked
 }
 
 export async function openLocalFile(path?: string): Promise<void> {
@@ -779,6 +792,7 @@ export async function connectLocalTerminal(
     const snapshot = await getLocalTerminalSnapshot(sessionId)
     lastSequence = snapshot.sequence
     onOutput(snapshot, 'snapshot')
+    if (!snapshot.running) onExit({ session_id: sessionId })
     snapshotLoaded = true
     pendingOutput.sort((left, right) => left.sequence - right.sequence).forEach(handleOutput)
     console.info('Local terminal connection stage succeeded', {

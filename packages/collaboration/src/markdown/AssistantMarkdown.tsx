@@ -1,39 +1,48 @@
+import { math } from '@streamdown/math'
+import type { Element } from 'hast'
+import 'katex/dist/katex.min.css'
 import { FileReferenceIcon } from '../composer/FileReferenceIcon'
-import {
-  Fragment,
-  createContext,
-  memo,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-} from 'react'
+import { MarkdownLinkScope } from './markdownLinkScope'
+import { Fragment, createContext, memo, useContext, useMemo, useState } from 'react'
 import type { HTMLAttributes, OlHTMLAttributes, ReactNode } from 'react'
 import { Folder, Link2 } from 'lucide-react'
-import { Streamdown } from 'streamdown'
-import { ComposerLinkChip } from './ComposerLinkChip'
-import { unescapeMarkdownReference } from '../composer/composerReference'
+import { Streamdown, defaultRemarkPlugins, type ExtraProps, type StreamdownProps } from 'streamdown'
+import remarkBreaks from 'remark-breaks'
 import 'streamdown/styles.css'
+import { Tooltip } from "../controls/Tooltip"
+import { AssistantFollowup } from './AssistantFollowup'
+import { AssistantMarkdownImage } from './AssistantMarkdownImage'
+import { Button as ControlButton } from './Button'
+import { ComposerLinkChip } from './ComposerLinkChip'
+import { MarkdownCodeBlock } from './MarkdownCodeBlock'
+import { MarkdownDiagramPreview } from './MarkdownDiagramPreview'
+import { useMarkdownServices, type MarkdownFileOpenOptions } from './MarkdownServices'
+import { MarkdownTable } from './MarkdownTable'
+import { WindowedMarkdownChunk } from './WindowedMarkdownChunk'
+import {
+  rehypeAssistantAnnotations,
+  remarkAssistantAnnotations,
+} from './assistantAnnotationMarkdown'
+import {
+  stripUnsupportedContentReferenceCitations,
+  type AssistantFileCitation,
+} from './assistantAnnotations'
 import {
   classifyMarkdownLink,
-  decodeMarkdownFilePath,
-  isHtmlFilePath,
-  localMarkdownImagePath,
+  transformMarkdownUrl,
   type MarkdownLinkTarget,
 } from './assistantMarkdownLinks'
-import { AssistantMarkdownImage } from './AssistantMarkdownImage'
-import { MarkdownCodeBlock } from './MarkdownCodeBlock'
-import { MarkdownTable } from './MarkdownTable'
-import { createTableMarkdownRehypePlugins } from './markdownTableSource'
-import { MarkdownDiagramPreview } from './MarkdownDiagramPreview'
-import { splitStaticMarkdownChunks } from './assistantMarkdownWindowing'
-import { useBufferedStreamingText } from './useBufferedStreamingText'
+import {
+  hasMarkdownReferenceDefinitions,
+  splitStaticMarkdownChunks,
+} from './assistantMarkdownWindowing'
 import { splitCodexInlineVisualizations } from './codex-directives'
+import { protectComposerReferenceLinks } from './composerReferenceMarkdown'
+import { diagramKind } from './diagramLayout'
 import { getRecognizedLink } from './link-preview'
-import { Tooltip } from '../issue-detail/Tooltip'
-import { useMarkdownServices, type MarkdownFileOpenOptions } from './MarkdownServices'
-import { WindowedMarkdownChunk } from './WindowedMarkdownChunk'
+import { createTableMarkdownRehypePlugins } from './markdownTableSource'
+import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
+import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
   'inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-0.5 align-baseline',
@@ -43,16 +52,10 @@ const ASSISTANT_MARKDOWN_LINK_CLASS = [
   '[&_code]:!rounded-none [&_code]:!bg-transparent [&_code]:!px-0 [&_code]:!py-0 [&_code]:!font-[inherit] [&_code]:!text-inherit',
 ].join(' ')
 const CODEX_PLAN_TAG_PATTERN = /<\/?\s*proposed_plan\s*>/gi
-const CONTENT_REFERENCE_CITATION_PATTERN = /\uE200cite\uE202[\s\S]*?\uE201/g
-const TRAILING_CONTENT_REFERENCE_CITATION_PATTERN = /\uE200cite(?:\uE202[\s\S]*)?$/
-const WEWORK_MARKDOWN_FILE_LINK_HOST = 'wework.local'
-const WEWORK_MARKDOWN_FILE_LINK_PATH = '/markdown-file'
-const WEWORK_MARKDOWN_FILE_LINK_PREFIX = `https://${WEWORK_MARKDOWN_FILE_LINK_HOST}${WEWORK_MARKDOWN_FILE_LINK_PATH}?path=`
-const WEWORK_MARKDOWN_IMAGE_PATH = '/markdown-image'
-const WEWORK_MARKDOWN_IMAGE_PREFIX = `https://${WEWORK_MARKDOWN_FILE_LINK_HOST}${WEWORK_MARKDOWN_IMAGE_PATH}?path=`
-const MARKDOWN_LINK_PATTERN = /(!?)\[((?:\\[^\r\n]|[^\]\\\r\n])+)\]\(((?:\\[^\r\n]|[^)\\\r\n])+)\)/g
-const tableMarkdownRehypePlugins = createTableMarkdownRehypePlugins(restoreLocalMarkdownLinks)
-const DIAGRAM_LANGUAGES = new Set(['mermaid', 'mmd', 'plantuml', 'puml'])
+const tableMarkdownRehypePlugins = [
+  ...createTableMarkdownRehypePlugins()!,
+  rehypeAssistantAnnotations,
+]
 const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingmermaid', 'mermaid'],
   ['weworkstreamingmmd', 'mmd'],
@@ -60,78 +63,120 @@ const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingpuml', 'puml'],
 ])
 const MarkdownStreamingContext = createContext(false)
+const completeMarkdownSource = (content: string) => [content]
+const markdownPlugins = { math }
+
+type MarkdownPositionedNode = { position?: { start?: { line?: number } } }
+
+function sourceLineData(
+  node: MarkdownPositionedNode | undefined,
+  enabled: boolean
+): { 'data-source-line'?: number } {
+  if (!enabled) return {}
+  const line = node?.position?.start?.line
+  return typeof line === 'number' ? { 'data-source-line': line } : {}
+}
+
 export interface AssistantMarkdownProps {
   content: string
   isStreaming?: boolean
+  preserveLineBreaks?: boolean
   variant?: 'default' | 'document' | 'process' | 'user'
-  renderLink?: (href: string, text: string) => ReactNode
+  sourceLineAnchors?: boolean
+  renderLink?: (href: string, text: string, children?: ReactNode) => ReactNode
   onOpenFile?: (path: string, options?: MarkdownFileOpenOptions) => void
   renderVisualization?: (part: { file: string; mode?: 'wide'; title?: string }) => ReactNode
 }
 
 const MarkdownCustomLinkContext = createContext<AssistantMarkdownProps['renderLink']>(undefined)
+const MarkdownFileOpenContext = createContext<AssistantMarkdownProps['onOpenFile']>(undefined)
 
 const MARKDOWN_HEADING_CLASSES = {
   default: {
-    h1: 'mb-4 mt-6 text-lg font-semibold text-text-primary',
-    h2: 'mb-3 mt-5 text-base font-semibold text-text-primary',
-    h3: 'mb-2 mt-4 text-sm font-semibold text-text-primary',
+    h1: 'mb-4 mt-6 text-lg font-medium text-text-primary',
+    h2: 'mb-3 mt-5 text-base font-medium text-text-primary',
+    h3: 'mb-2 mt-4 text-sm font-medium text-text-primary',
+    h4: 'mb-2 mt-4 text-sm font-medium text-text-primary',
+    h5: 'mb-2 mt-3 text-sm font-medium text-text-primary',
+    h6: 'mb-2 mt-3 text-sm font-medium text-text-secondary',
   },
   document: {
     h1: 'mb-5 mt-8 text-heading-lg font-semibold tracking-[-0.02em] text-text-primary',
     h2: 'mb-4 mt-7 text-heading-md font-semibold tracking-[-0.01em] text-text-primary',
     h3: 'mb-3 mt-6 text-heading-sm font-semibold text-text-primary',
+    h4: 'mb-2 mt-5 text-lg font-semibold text-text-primary',
+    h5: 'mb-2 mt-4 text-base font-semibold text-text-primary',
+    h6: 'mb-2 mt-4 text-sm font-semibold text-text-secondary',
   },
   process: {
-    h1: 'mb-2 mt-3 text-base font-semibold text-text-primary',
-    h2: 'mb-1.5 mt-3 text-sm font-semibold text-text-primary',
-    h3: 'mb-1 mt-2 text-sm font-semibold text-text-primary',
+    h1: 'mb-2 mt-3 text-base font-medium text-text-primary',
+    h2: 'mb-1.5 mt-3 text-sm font-medium text-text-primary',
+    h3: 'mb-1 mt-2 text-sm font-medium text-text-primary',
+    h4: 'mb-1 mt-2 text-sm font-medium text-text-primary',
+    h5: 'mb-1 mt-2 text-sm font-medium text-text-primary',
+    h6: 'mb-1 mt-2 text-sm font-medium text-text-secondary',
   },
 } as const
 
-const DOCUMENT_MARKDOWN_HEADING_COMPONENTS = {
-  h4: ({ children }: { children?: ReactNode }) => (
-    <h4 data-scroll-anchor className="mb-2 mt-5 text-lg font-semibold text-text-primary">
-      {children}
-    </h4>
-  ),
-  h5: ({ children }: { children?: ReactNode }) => (
-    <h5 data-scroll-anchor className="mb-2 mt-4 text-base font-semibold text-text-primary">
-      {children}
-    </h5>
-  ),
-  h6: ({ children }: { children?: ReactNode }) => (
-    <h6 data-scroll-anchor className="mb-2 mt-4 text-sm font-semibold text-text-secondary">
-      {children}
-    </h6>
-  ),
-}
-
 type AssistantMarkdownPart =
-  | { kind: 'markdown'; content: string; windowed: boolean }
+  | {
+      kind: 'markdown'
+      content: string
+      wholeSource: boolean
+    }
   | { kind: 'visualization'; file: string; mode?: 'wide'; title?: string }
 
+/** Renders assistant and user Markdown with shared link and diagram handling. */
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   content,
   isStreaming = false,
+  preserveLineBreaks = false,
   variant = 'default',
+  sourceLineAnchors = false,
   onOpenFile,
   renderVisualization: renderVisualizationOverride,
   renderLink,
 }: AssistantMarkdownProps) {
   const services = useMarkdownServices()
   const renderVisualization = renderVisualizationOverride ?? services.renderVisualization
-  const bufferedContent = useBufferedStreamingText(content, isStreaming)
   const streamdownMode =
-    variant === 'default' || isStreaming ? ('streaming' as const) : ('static' as const)
+    variant === 'default' || variant === 'process' || isStreaming
+      ? ('streaming' as const)
+      : ('static' as const)
+  // Resolve opaque content markers before Streamdown splits paragraphs into
+  // independent blocks; a marker may span more than one Markdown paragraph.
   const displayContent = useMemo(
     () =>
-      variant === 'user'
-        ? bufferedContent
-        : stripUnsupportedContentReferenceCitations(bufferedContent),
-    [bufferedContent, variant]
+      preprocessCjkEmphasis(
+        normalizeMathDelimiters(
+          protectComposerReferenceLinks(
+            variant === 'user'
+              ? content
+              : stripUnsupportedContentReferenceCitations(content)
+          )
+        )
+      ),
+    [content, variant]
   )
+  // Only unfinished annotation syntax depends on the stream lifecycle. Plain text keeps
+  // the same plugin identities so completed blocks retain their parsed trees.
+  const annotationsStreaming =
+    isStreaming && /:(?:codex-file-citation|codex-followup)[[{][^\n}]*$/.test(displayContent)
+  const remarkPlugins = useMemo<StreamdownProps['remarkPlugins']>(() => {
+    const plugins: NonNullable<StreamdownProps['remarkPlugins']> = [
+      ...Object.values(defaultRemarkPlugins),
+      remarkMathDelimiters,
+    ]
+    if (variant !== 'user')
+      plugins.push([remarkAssistantAnnotations, { isStreaming: annotationsStreaming }])
+    if (preserveLineBreaks) plugins.push(remarkBreaks)
+    return plugins
+  }, [variant, annotationsStreaming, preserveLineBreaks])
   const windowMarkdown = Boolean(services.windowMarkdown) && variant === 'default'
+  const [hasStreamed, setHasStreamed] = useState(isStreaming)
+  if (isStreaming && !hasStreamed) setHasStreamed(true)
+  // Keep live block identities through completion. Settled history already has display chunks.
+  const parseWindowInOnePass = windowMarkdown && !hasStreamed
   const contentParts = useMemo(() => {
     const parts =
       variant === 'user' || !renderVisualization
@@ -139,95 +184,150 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         : splitCodexInlineVisualizations(displayContent)
     return parts.flatMap<AssistantMarkdownPart>(part => {
       if (part.kind === 'visualization') return [part]
-      const chunks = windowMarkdown ? splitStaticMarkdownChunks(part.content) : [part.content]
-      const windowed = windowMarkdown
-      return chunks.map(content => ({ kind: 'markdown', content, windowed }))
+      const wholeSource = hasMarkdownReferenceDefinitions(part.content)
+      const chunks =
+        windowMarkdown && !wholeSource ? splitStaticMarkdownChunks(part.content) : [part.content]
+      return chunks.map(content => ({
+        kind: 'markdown',
+        content,
+        wholeSource,
+      }))
     })
   }, [displayContent, windowMarkdown, variant, renderVisualization])
-  const openFileRef = useRef(onOpenFile)
-
-  useEffect(() => {
-    openFileRef.current = onOpenFile
-  }, [onOpenFile])
-
-  const openFile = useCallback((path: string, options?: MarkdownFileOpenOptions) => {
-    if (options) {
-      openFileRef.current?.(path, options)
-      return
-    }
-    openFileRef.current?.(path)
-  }, [])
+  // A single streamed chunk has no sibling to window. Keep its mounted layout
+  // through completion and let the conversation row own offscreen virtualization.
+  const keepSingleStreamedChunk = hasStreamed && contentParts.length === 1
   const headingClasses = MARKDOWN_HEADING_CLASSES[variant === 'user' ? 'default' : variant]
-  const canOpenFile = Boolean(onOpenFile)
   const components = useMemo(
     () => ({
-      h1: ({ children }: { children?: ReactNode }) => (
-        <h1 data-scroll-anchor className={headingClasses.h1}>
+      h1: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
+        <h1
+          data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={headingClasses.h1}
+        >
           {children}
         </h1>
       ),
-      h2: ({ children }: { children?: ReactNode }) => (
-        <h2 data-scroll-anchor className={headingClasses.h2}>
+      h2: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
+        <h2
+          data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={headingClasses.h2}
+        >
           {children}
         </h2>
       ),
-      h3: ({ children }: { children?: ReactNode }) => (
-        <h3 data-scroll-anchor className={headingClasses.h3}>
+      h3: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
+        <h3
+          data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={headingClasses.h3}
+        >
           {children}
         </h3>
       ),
-      ...(variant === 'document' ? DOCUMENT_MARKDOWN_HEADING_COMPONENTS : {}),
-      p: ({ children }: { children?: ReactNode }) => (
+      h4: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
+        <h4
+          data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={headingClasses.h4}
+        >
+          {children}
+        </h4>
+      ),
+      h5: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
+        <h5
+          data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={headingClasses.h5}
+        >
+          {children}
+        </h5>
+      ),
+      h6: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
+        <h6
+          data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={headingClasses.h6}
+        >
+          {children}
+        </h6>
+      ),
+      p: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
         <p
           data-scroll-anchor
-          className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words leading-6`}
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
         >
           {children}
         </p>
       ),
-      ul: ({ children }: { children?: ReactNode }) => (
+      ul: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
         <ul
+          {...sourceLineData(node, sourceLineAnchors)}
           className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
         >
           {children}
         </ul>
       ),
-      ol: ({ children, start }: OlHTMLAttributes<HTMLOListElement>) => (
+      ol: ({ children, start, node }: OlHTMLAttributes<HTMLOListElement> & ExtraProps) => (
         <ol
           start={start}
+          {...sourceLineData(node, sourceLineAnchors)}
           className={`${variant === 'process' ? 'mb-1.5 space-y-0.5 pl-5' : 'mb-3 space-y-1.5 pl-8'} list-decimal`}
         >
           {children}
         </ol>
       ),
-      li: ({ children }: { children?: ReactNode }) => (
+      li: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
         <li
           data-scroll-anchor
-          className={`min-w-0 break-words leading-6 ${variant === 'process' ? '' : 'pl-1'}`}
+          {...sourceLineData(node, sourceLineAnchors)}
+          className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
         >
           {children}
         </li>
       ),
       strong: ({ children }: { children?: ReactNode }) => (
-        <strong className="font-semibold">{children}</strong>
+        <strong className={variant === 'document' ? 'font-semibold' : 'font-medium'}>
+          {children}
+        </strong>
       ),
       code: (props: MarkdownCodeProps) => (
-        <MarkdownCode {...props} compact={variant === 'process'} />
+        <MarkdownCode
+          {...props}
+          compact={variant === 'process'}
+          sourceLineAnchors={sourceLineAnchors}
+        />
       ),
       inlineCode: ({ children }: { children?: ReactNode }) => (
         <MarkdownInlineCode compact={variant === 'process'}>{children}</MarkdownInlineCode>
       ),
-      blockquote: ({ children }: { children?: ReactNode }) => (
+      blockquote: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
         <blockquote
           data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
           className={`${variant === 'process' ? 'mb-1.5 pl-3 opacity-80' : 'mb-3 pl-4'} border-l-3 border-border text-text-secondary`}
         >
           {children}
         </blockquote>
       ),
-      table: MarkdownTable,
+      hr: ({ node }: ExtraProps) => (
+        <hr
+          data-scroll-anchor
+          {...sourceLineData(node, sourceLineAnchors)}
+          className="my-6 border-border"
+        />
+      ),
+      table: (props: Parameters<typeof MarkdownTable>[0]) => (
+        <MarkdownTable {...props} sourceLineAnchors={sourceLineAnchors} />
+      ),
       th: ({ children, style }: HTMLAttributes<HTMLTableCellElement>) => (
-        <th style={style} className="border-b border-border px-3 py-2 text-left font-semibold">
+        <th
+          style={style}
+          className={`border-b border-border px-3 py-2 text-left ${variant === 'document' ? 'font-semibold' : 'font-medium'}`}
+        >
           {children}
         </th>
       ),
@@ -237,16 +337,28 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         </td>
       ),
       a: function MarkdownAnchor({
-        href: rawHref,
+        href,
         children,
+        node,
       }: {
         href?: string
         children?: ReactNode
+        node?: Pick<Element, 'data'>
       }) {
         const renderLink = useContext(MarkdownCustomLinkContext)
-        const href = decodeLocalMarkdownHref(rawHref)
+        const annotation = node?.data?.assistantAnnotation
+        if (annotation?.kind === 'followup') {
+          return (
+            <AssistantFollowup key={annotation.prompt} prompt={annotation.prompt}>
+              {children}
+            </AssistantFollowup>
+          )
+        }
+        if (annotation?.kind === 'file') {
+          return <AssistantMarkdownLink citation={annotation}>{children}</AssistantMarkdownLink>
+        }
         const text = reactNodeToText(children)
-        const customLink = href ? renderLink?.(href, text) : undefined
+        const customLink = href ? renderLink?.(href, text, children) : undefined
         if (customLink !== undefined) return customLink
         const isComposerLink =
           href &&
@@ -254,80 +366,72 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
           text &&
           text !== href &&
           getRecognizedLink(href)
-        if (isComposerLink && !href?.startsWith(WEWORK_MARKDOWN_FILE_LINK_PREFIX)) {
+        if (isComposerLink) {
           return <ComposerLinkChip payload={{ url: href, label: text }} />
         }
-        return (
-          <AssistantMarkdownLink href={href} onOpenFile={canOpenFile ? openFile : undefined}>
-            {children}
-          </AssistantMarkdownLink>
-        )
+        return <AssistantMarkdownLink href={href}>{children}</AssistantMarkdownLink>
       },
-      img: ({ src, alt }: { src?: string | Blob; alt?: string }) => (
+      img: ({ src, alt, node }: { src?: string | Blob; alt?: string } & ExtraProps) => (
         <AssistantMarkdownImage
-          src={typeof src === 'string' ? decodeLocalMarkdownImageSrc(src.trim()) : undefined}
+          src={typeof src === 'string' ? src.trim() : undefined}
           alt={alt}
+          sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
         />
       ),
     }),
-    [headingClasses, openFile, variant, canOpenFile]
+    [headingClasses, variant, sourceLineAnchors]
   )
 
   return (
     <MarkdownCustomLinkContext.Provider value={renderLink}>
-      <div
-        className={`${variant === 'user' ? 'user-markdown' : variant === 'process' ? 'thinking-markdown' : 'assistant-markdown'} min-w-0 max-w-full break-words`}
-      >
-        {contentParts.map((part, index) =>
-          part.kind === 'visualization' ? (
-            <Fragment key={`${part.file}-${index}`}>{renderVisualization?.(part)}</Fragment>
-          ) : part.windowed ? (
-            <WindowedMarkdownChunk
-              key={`markdown-${index}`}
-              chunkIndex={index}
-              content={part.content}
-              eager={isStreaming && (index === 0 || index === contentParts.length - 1)}
-            >
-              <MarkdownStreamingContext.Provider
-                value={isStreaming && index === contentParts.length - 1}
-              >
+      <MarkdownFileOpenContext.Provider value={onOpenFile}>
+        <div
+          className={`${variant === 'user' ? 'user-markdown' : variant === 'process' ? 'thinking-markdown' : 'assistant-markdown'} min-w-0 max-w-full break-words`}
+        >
+          {contentParts.map((part, index) => {
+            if (part.kind === 'visualization') {
+              return <Fragment key={`${part.file}-${index}`}>{renderVisualization?.(part)}</Fragment>
+            }
+            const key = `markdown-${index}`
+            const isLastPart = index === contentParts.length - 1
+            const partStreaming = isStreaming && (!windowMarkdown || isLastPart)
+            const markdown = (
+              <MarkdownStreamingContext.Provider key={key} value={partStreaming}>
                 <Streamdown
                   mode={streamdownMode}
+                  parseIncompleteMarkdown={variant === 'default' || isStreaming}
+                  plugins={markdownPlugins}
+                  parseMarkdownIntoBlocksFn={
+                    part.wholeSource || parseWindowInOnePass ? completeMarkdownSource : undefined
+                  }
                   isAnimating={false}
                   controls={false}
                   linkSafety={{ enabled: false }}
                   lineNumbers={false}
-                  urlTransform={(url: string) => url}
+                  urlTransform={transformMarkdownUrl}
                   components={components}
                   rehypePlugins={tableMarkdownRehypePlugins}
+                  remarkPlugins={remarkPlugins}
                 >
-                  {prepareAssistantMarkdownContent(
-                    part.content,
-                    isStreaming && index === contentParts.length - 1
-                  )}
+                  {variant === 'user'
+                    ? part.content
+                    : prepareAssistantMarkdownContent(part.content, partStreaming)}
                 </Streamdown>
               </MarkdownStreamingContext.Provider>
-            </WindowedMarkdownChunk>
-          ) : (
-            <MarkdownStreamingContext.Provider key={`markdown-${index}`} value={isStreaming}>
-              <Streamdown
-                mode={streamdownMode}
-                isAnimating={false}
-                controls={false}
-                linkSafety={{ enabled: false }}
-                lineNumbers={false}
-                urlTransform={(url: string) => url}
-                components={components}
-                rehypePlugins={tableMarkdownRehypePlugins}
+            )
+            return windowMarkdown ? (
+              <WindowedMarkdownChunk
+                key={key}
+                chunkIndex={index}
+                content={part.content}
+                eager={keepSingleStreamedChunk || (isStreaming && (index === 0 || isLastPart))}
               >
-                {variant === 'user'
-                  ? encodeLocalMarkdownLinks(part.content)
-                  : prepareAssistantMarkdownContent(part.content, isStreaming)}
-              </Streamdown>
-            </MarkdownStreamingContext.Provider>
-          )
-        )}
-      </div>
+                {markdown}
+              </WindowedMarkdownChunk>
+            ) : markdown
+          })}
+        </div>
+      </MarkdownFileOpenContext.Provider>
     </MarkdownCustomLinkContext.Provider>
   )
 }, areAssistantMarkdownPropsEqual)
@@ -335,11 +439,20 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
 type MarkdownCodeProps = {
   node?: {
     properties?: unknown
+    position?: { start?: { line?: number } }
   }
   compact?: boolean
+  sourceLineAnchors?: boolean
 } & HTMLAttributes<HTMLElement>
 
-function MarkdownCode({ className, children, node, compact = false, ...props }: MarkdownCodeProps) {
+function MarkdownCode({
+  className,
+  children,
+  node,
+  compact = false,
+  sourceLineAnchors = false,
+  ...props
+}: MarkdownCodeProps) {
   const isStreaming = useContext(MarkdownStreamingContext)
   const match = /language-(\w*)/.exec(className || '')
   const text = reactNodeToText(children)
@@ -358,16 +471,32 @@ function MarkdownCode({ className, children, node, compact = false, ...props }: 
     const streamingDiagramLanguage = STREAMING_DIAGRAM_LANGUAGES.get(lang.toLowerCase())
     if (streamingDiagramLanguage) {
       return (
-        <MarkdownCodeBlock lang={streamingDiagramLanguage} compact={compact} isStreaming>
+        <MarkdownCodeBlock
+          lang={streamingDiagramLanguage}
+          compact={compact}
+          isStreaming
+          sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
+        >
           {text || children}
         </MarkdownCodeBlock>
       )
     }
-    if (DIAGRAM_LANGUAGES.has(lang.toLowerCase())) {
-      return <MarkdownDiagramPreview code={text.trimEnd()} language={lang} />
+    if (diagramKind(lang) !== null) {
+      return (
+        <MarkdownDiagramPreview
+          code={text.trimEnd()}
+          language={lang}
+          sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
+        />
+      )
     }
     return (
-      <MarkdownCodeBlock lang={lang} compact={compact} isStreaming={isStreaming}>
+      <MarkdownCodeBlock
+        lang={lang}
+        compact={compact}
+        isStreaming={isStreaming}
+        sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
+      >
         {text || children}
       </MarkdownCodeBlock>
     )
@@ -398,6 +527,8 @@ function areAssistantMarkdownPropsEqual(
   return (
     previous.content === next.content &&
     previous.isStreaming === next.isStreaming &&
+    previous.preserveLineBreaks === next.preserveLineBreaks &&
+    previous.sourceLineAnchors === next.sourceLineAnchors &&
     previous.renderVisualization === next.renderVisualization &&
     previous.variant === next.variant &&
     previous.onOpenFile === next.onOpenFile &&
@@ -407,9 +538,7 @@ function areAssistantMarkdownPropsEqual(
 
 function prepareAssistantMarkdownContent(content: string, isStreaming = false): string {
   const normalizedContent = content.replace(CODEX_PLAN_TAG_PATTERN, '')
-  return encodeLocalMarkdownLinks(
-    isStreaming ? markUnclosedDiagramFence(normalizedContent) : normalizedContent
-  )
+  return isStreaming ? markUnclosedDiagramFence(normalizedContent) : normalizedContent
 }
 
 function markUnclosedDiagramFence(content: string): string {
@@ -447,109 +576,12 @@ function markUnclosedDiagramFence(content: string): string {
     }
   }
 
-  if (!openingFence || !DIAGRAM_LANGUAGES.has(openingFence.language)) return content
+  if (!openingFence || diagramKind(openingFence.language) === null) return content
 
   const [, indent, fence, spacing, , remainder] = openingFence.match
   lines[openingFence.lineIndex] =
     `${indent}${fence}${spacing}` + `weworkstreaming${openingFence.language}${remainder}`
   return lines.join('\n')
-}
-
-function stripUnsupportedContentReferenceCitations(content: string): string {
-  return content
-    .replace(CONTENT_REFERENCE_CITATION_PATTERN, '')
-    .replace(TRAILING_CONTENT_REFERENCE_CITATION_PATTERN, '')
-}
-
-function splitMarkdownImageDestination(rawHref: string): {
-  destination: string
-  titleSuffix: string
-} {
-  const href = rawHref.trim()
-  if (href.startsWith('<')) {
-    const closingBracket = href.indexOf('>')
-    if (closingBracket > 0) {
-      return {
-        destination: href.slice(1, closingBracket),
-        titleSuffix: href.slice(closingBracket + 1),
-      }
-    }
-  }
-
-  const titledDestination = href.match(/^(.*?)(\s+(?:"[^"]*"|'[^']*'))$/)
-  return titledDestination
-    ? {
-        destination: titledDestination[1].trim(),
-        titleSuffix: titledDestination[2],
-      }
-    : { destination: href, titleSuffix: '' }
-}
-
-function encodeLocalMarkdownLinks(content: string): string {
-  return content.replace(MARKDOWN_LINK_PATTERN, (match, imageMarker, label, rawHref) => {
-    const href = unescapeMarkdownReference(String(rawHref).trim())
-    if (imageMarker) {
-      const { destination, titleSuffix } = splitMarkdownImageDestination(href)
-      const localPath = localMarkdownImagePath(destination)
-      return localPath
-        ? `![${label}](${WEWORK_MARKDOWN_IMAGE_PREFIX}${encodeURIComponent(localPath)}${titleSuffix})`
-        : match
-    }
-    const target = classifyMarkdownLink(href)
-    const internal =
-      /^(?:skill|plugin|app|cloud|wework-(?:conversation|issue|member|agent|group)|wegent-sites-project|wegent|folder|file):\/\//.test(
-        href
-      )
-    if (target.kind !== 'file' && !internal) return match
-    return `[${label}](${WEWORK_MARKDOWN_FILE_LINK_PREFIX}${encodeURIComponent(
-      internal ? href : decodeMarkdownFilePath(href)
-    )})`
-  })
-}
-
-function restoreLocalMarkdownLinks(content: string): string {
-  return content.replace(MARKDOWN_LINK_PATTERN, (match, imageMarker, label, rawHref) => {
-    const { destination, titleSuffix } = splitMarkdownImageDestination(String(rawHref))
-    const decoded = imageMarker
-      ? decodeLocalMarkdownImageSrc(destination)
-      : decodeLocalMarkdownHref(destination)
-    if (!decoded || decoded === destination) return match
-    const href = /\s/.test(decoded) ? `<${decoded}>` : decoded
-    return `${imageMarker}[${label}](${href}${titleSuffix})`
-  })
-}
-
-function decodeLocalMarkdownImageSrc(src: string): string {
-  try {
-    const url = new URL(src)
-    if (
-      url.protocol === 'https:' &&
-      url.hostname === WEWORK_MARKDOWN_FILE_LINK_HOST &&
-      url.pathname === WEWORK_MARKDOWN_IMAGE_PATH
-    ) {
-      return url.searchParams.get('path') ?? src
-    }
-  } catch {
-    return src
-  }
-  return src
-}
-
-function decodeLocalMarkdownHref(href?: string): string | undefined {
-  if (!href) return href
-  try {
-    const url = new URL(href)
-    if (
-      url.protocol === 'https:' &&
-      url.hostname === WEWORK_MARKDOWN_FILE_LINK_HOST &&
-      url.pathname === WEWORK_MARKDOWN_FILE_LINK_PATH
-    ) {
-      return url.searchParams.get('path') ?? href
-    }
-  } catch {
-    return href
-  }
-  return href
 }
 
 function reactNodeToText(node: ReactNode): string {
@@ -564,11 +596,6 @@ function formatMarkdownLineLabel(target: Extract<MarkdownLinkTarget, { kind: 'fi
     return `lines ${target.lineStart}-${target.lineEnd}`
   }
   return `line ${target.lineStart}`
-}
-
-function formatMarkdownFileTooltip(target: Extract<MarkdownLinkTarget, { kind: 'file' }>): string {
-  const lineLabel = formatMarkdownLineLabel(target)
-  return lineLabel ? `${target.path} (${lineLabel})` : target.path
 }
 
 function getMarkdownFileOpenOptions(
@@ -594,15 +621,19 @@ function getMarkdownFileIcon(path: string): ReactNode {
 
 function AssistantMarkdownLink({
   href,
-  onOpenFile,
+  citation,
   children,
 }: {
   href?: string
-  onOpenFile?: (path: string, options?: MarkdownFileOpenOptions) => void
+  citation?: AssistantFileCitation
   children?: ReactNode
 }) {
-  const { openExternalUrl, navigateTo, openHtmlFile } = useMarkdownServices()
-  const target = classifyMarkdownLink(decodeLocalMarkdownHref(href))
+  const onOpenFile = useContext(MarkdownFileOpenContext)
+  const { openExternalUrl, navigateTo, translate } = useMarkdownServices()
+  const linkContent = (
+    <MarkdownLinkScope.Provider value={true}>{children}</MarkdownLinkScope.Provider>
+  )
+  const target: MarkdownLinkTarget = citation ?? classifyMarkdownLink(href)
   const icon =
     target.kind === 'file' ? (
       target.isDirectory ? (
@@ -624,9 +655,23 @@ function AssistantMarkdownLink({
 
   if (target.kind === 'file') {
     const filePath = target.path
-    const canOpenWithoutWorkspace = isHtmlFilePath(filePath) && Boolean(openHtmlFile)
-    const lineLabel = formatMarkdownLineLabel(target)
-    const tooltip = formatMarkdownFileTooltip(target)
+    const artifact = citation?.artifact
+    const lineLabel =
+      artifact?.kind === 'document'
+        ? `${translate('citation.page')} ${artifact.page}`
+        : artifact?.kind === 'presentation'
+          ? [
+              artifact.slide
+                ? `${translate('citation.slide')} ${artifact.slide}`
+                : artifact.slideId,
+              artifact.objectId ? citation?.label || artifact.objectId : undefined,
+            ]
+              .filter(Boolean)
+              .join(', ')
+          : artifact?.kind === 'workbook'
+            ? `${artifact.sheet}${artifact.range ? `!${artifact.range}` : `, ${citation?.label || artifact.objectId}`}`
+            : formatMarkdownLineLabel(target)
+    const tooltip = lineLabel ? `${target.path} (${lineLabel})` : target.path
     const openOptions = getMarkdownFileOpenOptions(target)
     return (
       <Tooltip
@@ -635,15 +680,15 @@ function AssistantMarkdownLink({
         testId="assistant-markdown-link-tooltip"
         className="min-w-0 max-w-full !shrink align-baseline"
       >
-        <button
+        <ControlButton
+          variant="unstyled"
           type="button"
           className={ASSISTANT_MARKDOWN_LINK_CLASS}
           data-testid="assistant-markdown-link"
-          disabled={!onOpenFile && !canOpenWithoutWorkspace}
+          data-citation-purpose={citation?.purpose}
+          data-search-excluded={citation ? true : undefined}
+          disabled={!onOpenFile}
           onClick={() => {
-            if (isHtmlFilePath(filePath)) {
-              if (openHtmlFile?.(filePath)) return
-            }
             if (openOptions) {
               onOpenFile?.(filePath, openOptions)
               return
@@ -657,21 +702,22 @@ function AssistantMarkdownLink({
             className="min-w-0 whitespace-normal [overflow-wrap:anywhere]"
             data-testid="assistant-markdown-link-label"
           >
-            {children}
+            {linkContent}
           </span>
           {lineLabel ? (
             <span className="shrink-0" data-testid="assistant-markdown-link-line">
               ({lineLabel})
             </span>
           ) : null}
-        </button>
+        </ControlButton>
       </Tooltip>
     )
   }
 
   if (target.kind === 'internal') {
     return (
-      <button
+      <ControlButton
+        variant="unstyled"
         type="button"
         className={ASSISTANT_MARKDOWN_LINK_CLASS}
         data-testid="assistant-markdown-link"
@@ -679,14 +725,16 @@ function AssistantMarkdownLink({
         onClick={() => navigateTo?.(target.path)}
       >
         {icon}
-        <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{children}</span>
-      </button>
+        <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{linkContent}</span>
+      </ControlButton>
     )
   }
 
   return (
     <a
       href={href}
+      target="_blank"
+      rel="noopener noreferrer"
       className={ASSISTANT_MARKDOWN_LINK_CLASS}
       data-testid="assistant-markdown-link"
       onClick={event => {
@@ -694,7 +742,9 @@ function AssistantMarkdownLink({
         event.stopPropagation()
         if (!href) return
         void Promise.resolve(openExternalUrl(href)).catch(error => {
-          console.error('[Wework] Failed to open assistant link', error)
+          console.error('[Wework] Failed to open assistant link', {
+            error: error instanceof Error ? error.name : typeof error,
+          })
         })
       }}
     >
@@ -703,7 +753,7 @@ function AssistantMarkdownLink({
         className="min-w-0 whitespace-normal [overflow-wrap:anywhere]"
         data-testid="assistant-markdown-link-label"
       >
-        {children}
+        {linkContent}
       </span>
     </a>
   )

@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import BackgroundTasks, Request
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -25,6 +27,8 @@ from app.api.endpoints.openapi_responses import (
     _model_category_from_kind,
     _resolve_requested_model,
     _task_to_response_object,
+    cancel_response,
+    create_response,
 )
 from app.core.security import get_password_hash
 from app.models.api_key import KEY_TYPE_PERSONAL, APIKey
@@ -35,6 +39,24 @@ from app.models.share_link import ResourceType
 from app.models.subtask import SenderType, Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
 from app.models.user import User
+
+
+@pytest.fixture
+def test_client(test_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    """Expose the Python reference handler only inside compatibility tests."""
+    app = test_client.app
+    monkeypatch.setattr(app.router, "routes", list(app.router.routes))
+    app.add_api_route("/api/v1/responses", create_response, methods=["POST"])
+    return test_client
+
+
+def test_create_response_is_owned_by_rust(test_app) -> None:
+    assert not any(
+        isinstance(route, APIRoute)
+        and route.path == "/api/v1/responses"
+        and "POST" in route.methods
+        for route in test_app.routes
+    )
 
 
 @pytest.mark.asyncio
@@ -2043,63 +2065,6 @@ class TestOpenAPIResponsesCreate:
 class TestOpenAPIResponsesGet:
     """Test GET /api/v1/responses/{response_id} endpoint."""
 
-    def test_get_response_invalid_format(self, test_client: TestClient, test_api_key):
-        """Test get response fails with invalid response_id format."""
-        response = test_client.get(
-            "/api/v1/responses/invalid_id",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 400
-        assert "Invalid response_id format" in response.json()["detail"]
-
-    def test_get_response_invalid_number(self, test_client: TestClient, test_api_key):
-        """Test get response fails with invalid response_id number."""
-        response = test_client.get(
-            "/api/v1/responses/resp_abc",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 400
-        assert "Invalid response_id format" in response.json()["detail"]
-
-    def test_get_response_not_found(self, test_client: TestClient, test_api_key):
-        """Test get response fails when response not found."""
-        response = test_client.get(
-            "/api/v1/responses/resp_99999",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 404
-        assert "not found" in response.json()["detail"]
-
-    def test_get_response_without_auth(self, test_client: TestClient):
-        """Test get response fails without authentication."""
-        response = test_client.get("/api/v1/responses/resp_1")
-
-        assert response.status_code == 401
-
-    def test_get_response_success(
-        self,
-        test_client: TestClient,
-        test_api_key,
-        test_task: TaskResource,
-        test_subtasks: list,
-    ):
-        """Test successful response retrieval."""
-        response = test_client.get(
-            f"/api/v1/responses/resp_{test_task.id}",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["id"] == f"resp_{test_task.id}"
-        assert data["status"] == "completed"
-        assert len(data["output"]) == 1
-        assert data["output"][0]["type"] == "message"
-        assert data["output"][0]["role"] == "assistant"
-
     def test_task_to_response_object_omits_pending_user_input_from_subtasks(
         self,
         test_user: User,
@@ -2130,39 +2095,6 @@ class TestOpenAPIResponsesGet:
         assert response.output[0].type == "mcp_call"
         assert "pending_user_input" not in response.output[0].output
         assert "pending_user_input_payload" not in response.output[0].output
-
-    def test_get_response_omits_pending_user_input(
-        self,
-        test_client: TestClient,
-        test_api_key,
-        test_db: Session,
-        test_user: User,
-        test_team: Kind,
-        test_task: TaskResource,
-    ):
-        """GET endpoint should omit legacy pending interactive form state."""
-        assistant_subtask = _assistant_subtask_with_pending_form(
-            subtask_id=304,
-            task_id=test_task.id,
-            user_id=test_user.id,
-            team_id=test_team.id,
-        )
-        assistant_subtask.message_id = 1
-        test_db.add(assistant_subtask)
-        test_db.commit()
-
-        response = test_client.get(
-            f"/api/v1/responses/resp_{test_task.id}",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["pending_user_input"] is None
-        assert data["pending_user_input_payload"] is None
-        assert data["output"][0]["type"] == "mcp_call"
-        assert "pending_user_input" not in data["output"][0]["output"]
-        assert "pending_user_input_payload" not in data["output"][0]["output"]
 
     def test_task_to_response_object_ignores_stale_pending_state_from_earlier_turn(
         self,
@@ -2211,71 +2143,6 @@ class TestOpenAPIResponsesGet:
         assert response.status == "completed"
         assert response.pending_user_input is None
         assert response.pending_user_input_payload is None
-
-    def test_get_response_ignores_stale_pending_state_from_earlier_turn(
-        self,
-        test_client: TestClient,
-        test_api_key,
-        test_db: Session,
-        test_user: User,
-        test_team: Kind,
-        test_task: TaskResource,
-    ):
-        """GET endpoint should compute top-level pending state from the latest assistant turn only."""
-        stale_assistant = _assistant_subtask_with_pending_form(
-            subtask_id=305,
-            task_id=test_task.id,
-            user_id=test_user.id,
-            team_id=test_team.id,
-        )
-        stale_assistant.message_id = 1
-        current_assistant = Subtask(
-            user_id=test_user.id,
-            task_id=test_task.id,
-            team_id=test_team.id,
-            title="Assistant response",
-            bot_ids=[1],
-            role=SubtaskRole.ASSISTANT,
-            executor_namespace="",
-            executor_name="",
-            prompt="",
-            status=SubtaskStatus.COMPLETED,
-            progress=100,
-            message_id=2,
-            parent_id=1,
-            error_message="",
-            completed_at=datetime.now(),
-            result={"value": "done"},
-            sender_type=SenderType.TEAM,
-            sender_user_id=0,
-        )
-        test_db.add(stale_assistant)
-        test_db.add(current_assistant)
-        test_db.commit()
-
-        response = test_client.get(
-            f"/api/v1/responses/resp_{test_task.id}",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["pending_user_input"] is None
-        assert data["pending_user_input_payload"] is None
-
-    def test_get_response_user_isolation(
-        self,
-        test_client: TestClient,
-        test_admin_api_key,
-        test_task: TaskResource,
-    ):
-        """Test users cannot access other users' responses."""
-        response = test_client.get(
-            f"/api/v1/responses/resp_{test_task.id}",
-            headers={"X-API-Key": test_admin_api_key[0]},
-        )
-
-        assert response.status_code == 404
 
 
 @pytest.mark.api
@@ -2398,7 +2265,8 @@ class TestOpenAPIResponsesCancel:
         mock_session_manager.get_streaming_content = AsyncMock(
             return_value="Partial content"
         )
-        mock_session_manager.cancel_stream = AsyncMock()
+        mock_session_manager.response_cancel.prepare.return_value = "intent"
+        mock_session_manager.finish_response_cancel = AsyncMock(return_value=True)
 
         response = test_client.post(
             f"/api/v1/responses/resp_{task.id}/cancel",
@@ -2408,6 +2276,122 @@ class TestOpenAPIResponsesCancel:
         assert response.status_code == 200
         data = response.json()
         assert data["id"] == f"resp_{task.id}"
+        mock_session_manager.response_cancel.prepare.assert_called_once_with(
+            running_subtask.id
+        )
+        mock_session_manager.finish_response_cancel.assert_awaited_once_with(
+            running_subtask.id, "intent"
+        )
+
+    @patch(
+        "app.services.adapters.task_kinds.operations.TaskOperationsMixin.cancel_task"
+    )
+    @patch("app.services.chat.storage.session_manager")
+    def test_cancel_response_routes_device_bound_chat_shell_to_cancel_service(
+        self,
+        mock_session_manager,
+        mock_cancel_task,
+        test_api_key,
+        test_db: Session,
+        test_user: User,
+        test_team: Kind,
+    ):
+        """A device-bound Responses turn must not take the Chat SSE branch."""
+        task_json = {
+            "apiVersion": "agent.wecode.io/v1",
+            "kind": "Task",
+            "metadata": {
+                "name": "task-device-running",
+                "namespace": "default",
+                "labels": {"source": "chat_shell"},
+            },
+            "spec": {
+                "title": "Running device task",
+                "prompt": "Hello",
+                "teamRef": {"name": "test-team", "namespace": "default"},
+                "workspaceRef": {"name": "workspace-1", "namespace": "default"},
+                "device_id": "device-old-route",
+            },
+            "status": {
+                "status": "RUNNING",
+                "progress": 50,
+                "result": None,
+                "errorMessage": "",
+                "createdAt": datetime.now().isoformat(),
+                "updatedAt": datetime.now().isoformat(),
+            },
+        }
+        task = TaskResource(
+            user_id=test_user.id,
+            kind="Task",
+            name="task-device-running",
+            namespace="default",
+            json=task_json,
+            is_active=True,
+        )
+        test_db.add(task)
+        test_db.commit()
+        test_db.refresh(task)
+        running_subtask = Subtask(
+            user_id=test_user.id,
+            task_id=task.id,
+            team_id=test_team.id,
+            title="Assistant response",
+            bot_ids=[1],
+            role=SubtaskRole.ASSISTANT,
+            executor_namespace="user-7",
+            executor_name="device-device-old-route",
+            prompt="",
+            status=SubtaskStatus.RUNNING,
+            progress=50,
+            message_id=1,
+            parent_id=0,
+            error_message="",
+            completed_at=datetime(1970, 1, 1, 0, 0, 0),
+            result=None,
+            sender_type=SenderType.TEAM,
+            sender_user_id=0,
+        )
+        test_db.add(running_subtask)
+        test_db.commit()
+        mock_cancel_task.return_value = {
+            "message": "Cancel request accepted",
+            "status": "CANCELLING",
+        }
+        mock_session_manager.get_streaming_content = AsyncMock(return_value="partial")
+        mock_session_manager.finish_response_cancel = AsyncMock()
+
+        request = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": f"/api/v1/responses/resp_{task.id}/cancel",
+                "headers": [],
+                "client": ("127.0.0.1", 12345),
+                "scheme": "http",
+                "server": ("testserver", 80),
+                "root_path": "",
+                "query_string": b"",
+            }
+        )
+        request.state.user = test_user
+        request.state.api_key_name = "test"
+
+        async def invoke():
+            return await cancel_response(
+                request,  # type: ignore[arg-type]
+                f"resp_{task.id}",
+                BackgroundTasks(),
+                db=test_db,
+                current_user=test_user,
+            )
+
+        result = asyncio.run(invoke())
+
+        mock_cancel_task.assert_awaited_once()
+        mock_session_manager.response_cancel.prepare.assert_not_called()
+        mock_session_manager.finish_response_cancel.assert_not_awaited()
+        assert result.status in {"cancelled", "in_progress"}
 
     @patch("app.services.chat.storage.session_manager")
     def test_cancel_response_chat_shell_group_member_success(
@@ -2514,7 +2498,8 @@ class TestOpenAPIResponsesCancel:
         mock_session_manager.get_streaming_content = AsyncMock(
             return_value="Partial content"
         )
-        mock_session_manager.cancel_stream = AsyncMock()
+        mock_session_manager.response_cancel.prepare.return_value = "intent"
+        mock_session_manager.finish_response_cancel = AsyncMock(return_value=True)
 
         response = test_client.post(
             f"/api/v1/responses/resp_{task.id}/cancel",
@@ -2523,219 +2508,6 @@ class TestOpenAPIResponsesCancel:
 
         assert response.status_code == 200
         assert response.json()["id"] == f"resp_{task.id}"
-
-
-@pytest.mark.api
-class TestOpenAPIResponsesDelete:
-    """Test DELETE /api/v1/responses/{response_id} endpoint."""
-
-    def test_delete_response_invalid_format(
-        self, test_client: TestClient, test_api_key
-    ):
-        """Test delete response fails with invalid response_id format."""
-        response = test_client.delete(
-            "/api/v1/responses/invalid_id",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 400
-        assert "Invalid response_id format" in response.json()["detail"]
-
-    def test_delete_response_invalid_number(
-        self, test_client: TestClient, test_api_key
-    ):
-        """Test delete response fails with invalid response_id number."""
-        response = test_client.delete(
-            "/api/v1/responses/resp_abc",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 400
-        assert "Invalid response_id format" in response.json()["detail"]
-
-    def test_delete_response_not_found(self, test_client: TestClient, test_api_key):
-        """Test delete response fails when response not found."""
-        response = test_client.delete(
-            "/api/v1/responses/resp_99999",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 404
-        assert "not found" in response.json()["detail"]
-
-    def test_delete_response_without_auth(self, test_client: TestClient):
-        """Test delete response fails without authentication."""
-        response = test_client.delete("/api/v1/responses/resp_1")
-
-        assert response.status_code == 401
-
-    def test_delete_response_success(
-        self,
-        test_client: TestClient,
-        test_api_key,
-        test_db: Session,
-        test_user: User,
-    ):
-        """Test successful response deletion."""
-        # Create a task to delete
-        task_json = {
-            "apiVersion": "agent.wecode.io/v1",
-            "kind": "Task",
-            "metadata": {
-                "name": "task-to-delete",
-                "namespace": "default",
-                "labels": {"source": "api"},
-            },
-            "spec": {
-                "title": "Task to delete",
-                "prompt": "Hello",
-                "teamRef": {"name": "test-team", "namespace": "default"},
-                "workspaceRef": {"name": "workspace-1", "namespace": "default"},
-            },
-            "status": {
-                "status": "COMPLETED",
-                "progress": 100,
-                "result": {"value": "Done"},
-                "errorMessage": "",
-                "createdAt": datetime.now().isoformat(),
-                "updatedAt": datetime.now().isoformat(),
-                "completedAt": datetime.now().isoformat(),
-            },
-        }
-        task = TaskResource(
-            user_id=test_user.id,
-            kind="Task",
-            name="task-to-delete",
-            namespace="default",
-            json=task_json,
-            is_active=True,
-        )
-        test_db.add(task)
-        test_db.commit()
-        test_db.refresh(task)
-
-        task_id = task.id
-
-        response = test_client.delete(
-            f"/api/v1/responses/resp_{task_id}",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["id"] == f"resp_{task_id}"
-        assert data["deleted"] is True
-
-        # Verify task is deleted (should return 404)
-        get_response = test_client.get(
-            f"/api/v1/responses/resp_{task_id}",
-            headers={"X-API-Key": test_api_key[0]},
-        )
-        assert get_response.status_code == 404
-
-    def test_delete_response_cleans_runtime_by_task_id_when_binding_missing(
-        self,
-        test_client: TestClient,
-        test_api_key,
-        test_db: Session,
-        test_user: User,
-        test_team: Kind,
-    ):
-        """Deleting an executor response should clean runtime even before executor binding is persisted."""
-        task_json = {
-            "apiVersion": "agent.wecode.io/v1",
-            "kind": "Task",
-            "metadata": {
-                "name": "task-runtime-binding-missing",
-                "namespace": "default",
-                "labels": {"source": "api"},
-            },
-            "spec": {
-                "title": "Running task",
-                "prompt": "Hello",
-                "teamRef": {"name": "test-team", "namespace": "default"},
-                "workspaceRef": {"name": "workspace-1", "namespace": "default"},
-            },
-            "status": {
-                "status": "RUNNING",
-                "progress": 10,
-                "result": None,
-                "errorMessage": "",
-                "createdAt": datetime.now().isoformat(),
-                "updatedAt": datetime.now().isoformat(),
-            },
-        }
-        task = TaskResource(
-            user_id=test_user.id,
-            kind="Task",
-            name="task-runtime-binding-missing",
-            namespace="default",
-            json=task_json,
-            is_active=True,
-        )
-        test_db.add(task)
-        test_db.flush()
-
-        running_subtask = Subtask(
-            user_id=test_user.id,
-            task_id=task.id,
-            team_id=test_team.id,
-            title="Assistant response",
-            bot_ids=[1],
-            role=SubtaskRole.ASSISTANT,
-            executor_namespace="",
-            executor_name="",
-            prompt="",
-            status=SubtaskStatus.RUNNING,
-            progress=10,
-            message_id=1,
-            parent_id=0,
-            error_message="",
-            completed_at=datetime(1970, 1, 1, 0, 0, 0),
-            result=None,
-            sender_type=SenderType.TEAM,
-            sender_user_id=0,
-        )
-        test_db.add(running_subtask)
-        test_db.commit()
-        test_db.refresh(task)
-
-        runtime_client = MagicMock()
-        runtime_client.get_sandbox = AsyncMock(return_value=(None, None))
-        runtime_client.delete_sandbox = AsyncMock(return_value=(True, None))
-        runtime_client.cleanup_sandbox_by_task_id = AsyncMock(
-            return_value={"deleted": True}
-        )
-
-        with patch(
-            "app.services.execution.get_executor_runtime_client",
-            return_value=runtime_client,
-        ):
-            response = test_client.delete(
-                f"/api/v1/responses/resp_{task.id}",
-                headers={"X-API-Key": test_api_key[0]},
-            )
-
-        assert response.status_code == 200
-        assert response.json()["deleted"] is True
-        runtime_client.cleanup_sandbox_by_task_id.assert_awaited_once_with(
-            task_id=task.id,
-            archive_before_delete=False,
-        )
-
-    def test_delete_response_user_isolation(
-        self,
-        test_client: TestClient,
-        test_admin_api_key,
-        test_task: TaskResource,
-    ):
-        """Test users cannot delete other users' responses."""
-        response = test_client.delete(
-            f"/api/v1/responses/resp_{test_task.id}",
-            headers={"X-API-Key": test_admin_api_key[0]},
-        )
-
-        assert response.status_code == 404
 
 
 @pytest.mark.api

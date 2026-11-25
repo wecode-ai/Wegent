@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { InteractiveFormAnswerPayload, SkillRef, TaskType } from './api'
+import type { InteractiveFormAnswerPayload, SkillRef, SubtaskContextBrief, TaskType } from './api'
 import type { ArtifactNodeContext } from './knowledge-artifact'
+import type { ChatErrorInfo } from '@wegent/chat-core'
 
 /**
  * Socket.IO event types and payload definitions
@@ -214,6 +215,8 @@ export interface SourceReference {
   title: string
   /** Knowledge base ID */
   kb_id?: number | null
+  /** Document ID for an internal knowledge base source. */
+  document_id?: number
   /** Provider-specific source ID */
   source_id?: string
   /** Provider source type */
@@ -354,6 +357,8 @@ export interface ChatDonePayload {
   }
   /** Message ID for ordering (primary sort key) */
   message_id?: number
+  /** Committed context metadata for this assistant message */
+  contexts?: SubtaskContextBrief[] | null
   /** Knowledge base source references (for RAG citations) */
   sources?: SourceReference[]
   /** Aggregated retrieval coverage summary */
@@ -364,6 +369,7 @@ export interface ChatErrorPayload {
   subtask_id: number
   error: string
   type?: string
+  error_info?: ChatErrorInfo
   /** Message ID for ordering (primary sort key) */
   message_id?: number
   /** Task ID for page refresh recovery */
@@ -560,6 +566,7 @@ export interface TaskCreatedPayload {
   team_name: string
   created_at: string
   is_group_chat?: boolean
+  project_id?: number | null
 }
 
 export interface TaskDeletedPayload {

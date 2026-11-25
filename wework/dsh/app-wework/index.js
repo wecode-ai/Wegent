@@ -1,16 +1,17 @@
 import { createReadStream, readFileSync, statSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { lstat, readlink, realpath, stat } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const name = 'wework-app'
-export const inject = ['webServer']
+export const inject = ['webServer', 'weworkRequestSecurity']
 
 export const APP_BASE_PATH = '/wework/app'
 const API_PROXY_PATH = '/wework/api'
 const SOCKET_PROXY_PATH = '/wework/socket.io'
+const PROXY_IDLE_TIMEOUT_MS = 60_000
 const DEEP_LINK_PARAMETER = '__wework_route'
 const HOT_RELOAD_BUILD_ID_FILE = '.wework-build-id'
 const configuredWebRoot = process.env.WEWORK_APP_WEB_ROOT?.trim()
@@ -56,18 +57,19 @@ export function apply(ctx) {
     () =>
       ctx.webServer.registerUpgrade({
         path: SOCKET_PROXY_PATH,
-        handler: (req, socket, head) => proxyWebSocket(req, socket, head, backendUrl),
+        handler: ctx.weworkRequestSecurity.wrapUpgrade((req, socket, head) =>
+          proxyWebSocket(req, socket, head, backendUrl)
+        ),
       }),
     `wework-app: ${SOCKET_PROXY_PATH} upgrade`
   )
 }
 
 function register(ctx, kind, path, handler) {
-  ctx.effect(() => ctx.webServer.register({ kind, path, handler }), `wework-app: ${path}`)
-}
-
-function singleHeader(value) {
-  return Array.isArray(value) ? value[0] : value
+  ctx.effect(
+    () => ctx.webServer.register({ kind, path, handler: ctx.weworkRequestSecurity.wrap(handler) }),
+    `wework-app: ${path}`
+  )
 }
 
 export async function serveWeworkApp(req, res) {
@@ -129,7 +131,7 @@ export async function serveWeworkApp(req, res) {
   const metadata = await stat(asset)
   res.writeHead(200, {
     'content-type': MIME_TYPES[extname(asset)] ?? 'application/octet-stream',
-    'cache-control': weworkAssetCacheControl(process.env),
+    'cache-control': weworkAssetCacheControl(relativePath),
     'content-length': metadata.size,
   })
   if (req.method === 'HEAD') {
@@ -203,10 +205,12 @@ function hotReloadBuildId(buildIdPath, appIndexPath) {
   return fileBuildId(appIndexPath)
 }
 
-export function weworkAssetCacheControl(environment = process.env) {
-  return environment.WEWORK_APP_HOT_RELOAD === '1'
-    ? 'no-store'
-    : 'public, max-age=31536000, immutable'
+export function weworkAssetCacheControl(relativePath, environment = process.env) {
+  // Plugin entries use stable filenames, while their imported chunks are build-specific.
+  return environment.WEWORK_APP_HOT_RELOAD !== '1' &&
+    /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath)
+    ? 'public, max-age=31536000, immutable'
+    : 'no-store'
 }
 
 export function injectRuntimeConfig(html, environment = process.env, windowLabel = 'main') {
@@ -253,10 +257,15 @@ export function runtimeConfigScript(environment = process.env, windowLabel = 'ma
       environment.WEWORK_E2E_MODEL_SERVER_URL || environment.VITE_WEWORK_E2E_MODEL_SERVER_URL,
     posthogHost: environment.WEWORK_E2E_POSTHOG_HOST || environment.VITE_WEWORK_POSTHOG_HOST,
     posthogKey: environment.WEWORK_E2E_POSTHOG_KEY || environment.VITE_WEWORK_POSTHOG_KEY,
+    telemetryIdentity: environment.WEWORK_E2E_TELEMETRY_IDENTITY,
     seedLocalModels: environmentBoolean(
       environment,
       'WEWORK_E2E_SEED_LOCAL_MODELS',
       'VITE_WEWORK_E2E_SEED_LOCAL_MODELS'
+    ),
+    conversationCacheIdleTtlMs: environmentPositiveInteger(
+      environment,
+      'WEWORK_E2E_CONVERSATION_CACHE_IDLE_TTL_MS'
     ),
     transcriptPageSize: environmentPositiveInteger(
       environment,
@@ -313,12 +322,13 @@ function environmentPositiveInteger(environment, ...keys) {
   return undefined
 }
 
-function desktopWindowLabel(value) {
+export function desktopWindowLabel(value) {
   const label = Array.isArray(value) ? value[0] : value
   return typeof label === 'string' &&
     (label === 'main' ||
       label === 'popout-window' ||
       label === 'system-drag-panel' ||
+      label === 'process-explorer' ||
       /^workspace-[a-zA-Z0-9_-]+$/.test(label))
     ? label
     : 'main'
@@ -365,41 +375,97 @@ export function resolveSocketUrl(environment) {
   return url.toString().replace(/\/+$/, '')
 }
 
-async function proxyHttpRequest(req, res, backendUrl, sourcePath, targetPath) {
-  const source = new URL(req.url ?? sourcePath, 'http://localhost')
-  const target = new URL(backendUrl)
-  target.pathname = `${target.pathname.replace(/\/+$/, '')}${source.pathname.replace(
-    sourcePath,
-    targetPath
-  )}`
-  target.search = source.search
-  const upstreamRequest = requestFor(target)({
-    protocol: target.protocol,
-    hostname: target.hostname,
-    port: target.port || undefined,
-    method: req.method,
-    path: `${target.pathname}${target.search}`,
-    headers: proxyHeaders(req.headers, target.host),
-  })
-  upstreamRequest.on('response', upstream => {
-    res.writeHead(upstream.statusCode ?? 502, upstream.headers)
-    upstream.pipe(res)
-  })
-  upstreamRequest.on('error', error => {
-    if (res.headersSent) {
-      res.destroy(error)
-      return
-    }
-    res.writeHead(502, {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-    })
-    res.end(
-      JSON.stringify({
-        detail: 'Wegent backend is unavailable',
-        error: error.message,
-      })
+function proxyHttpRequest(req, res, backendUrl, sourcePath, targetPath) {
+  const reportFailure = (code, status = 502) => {
+    const header = req.headers['x-request-id']
+    const requestId =
+      typeof header === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(header) ? header : undefined
+    console.warn(
+      '[wework-app] Backend proxy interrupted ' +
+        JSON.stringify({ requestId, code, status, headersSent: res.headersSent })
     )
+    if (res.destroyed || res.writableEnded) return
+    if (res.headersSent) return res.destroy()
+    try {
+      res.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        connection: 'close',
+      })
+      res.end(JSON.stringify({ detail: 'Wegent backend is unavailable', code }))
+    } catch {
+      res.destroy()
+    }
+  }
+  let upstreamRequest
+  try {
+    const source = new URL(req.url ?? sourcePath, 'http://localhost')
+    const target = new URL(backendUrl)
+    target.pathname = `${target.pathname.replace(/\/+$/, '')}${source.pathname.replace(
+      sourcePath,
+      targetPath
+    )}`
+    target.search = source.search
+    upstreamRequest = requestFor(target)({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || undefined,
+      method: req.method,
+      path: `${target.pathname}${target.search}`,
+      headers: proxyHeaders(req.headers, target.host),
+    })
+  } catch {
+    reportFailure('proxy_request_failed')
+    return
+  }
+  let upstreamResponse
+  let settled = false
+  const stop = () => {
+    if (settled) return false
+    settled = true
+    clearTimeout(headersDeadline)
+    req.unpipe(upstreamRequest)
+    return true
+  }
+  const fail = (code, status = 502) => {
+    if (!stop()) return
+    upstreamResponse?.destroy()
+    upstreamRequest.destroy()
+    reportFailure(code, status)
+  }
+  const headersDeadline = setTimeout(
+    () => fail('upstream_headers_timeout', 504),
+    PROXY_IDLE_TIMEOUT_MS
+  )
+  headersDeadline.unref()
+  upstreamRequest.once('response', upstream => {
+    if (settled) return upstream.destroy()
+    clearTimeout(headersDeadline)
+    upstreamResponse = upstream
+    upstream.once('aborted', () => fail('upstream_response_aborted'))
+    upstream.once('error', () => fail('upstream_response_failed'))
+    upstream.once('close', () => {
+      if (!upstream.complete) fail('upstream_response_incomplete')
+    })
+    upstream.setTimeout(PROXY_IDLE_TIMEOUT_MS, () => fail('upstream_body_timeout', 504))
+    try {
+      res.writeHead(upstream.statusCode ?? 502, upstream.headers)
+      upstream.pipe(res)
+    } catch {
+      fail('proxy_response_failed')
+    }
+  })
+  upstreamRequest.once('error', () => fail('upstream_request_failed'))
+  req.once('aborted', () => fail('downstream_request_aborted'))
+  req.once('error', () => fail('downstream_request_failed'))
+  res.once('error', () => fail('downstream_response_failed'))
+  res.once('finish', () => {
+    if (stop() && !upstreamRequest.writableFinished) upstreamRequest.destroy()
+  })
+  res.once('close', () => {
+    if (!stop()) return
+    upstreamResponse?.destroy()
+    upstreamRequest.destroy()
   })
   req.pipe(upstreamRequest)
 }
@@ -475,7 +541,29 @@ function escapeJsonForHtml(value) {
 async function isFile(path) {
   try {
     return (await stat(path)).isFile()
-  } catch {
+  } catch (error) {
+    if (process.env.VITE_WEWORK_E2E === 'true' && ['.js', '.css'].includes(extname(path))) {
+      console.error('[wework-app] Static asset stat failed', {
+        path,
+        errorCode: error?.code,
+        parent: await assetDirectoryDiagnostic(dirname(path)),
+      })
+    }
     return false
+  }
+}
+
+async function assetDirectoryDiagnostic(path) {
+  try {
+    const metadata = await lstat(path)
+    const target = metadata.isSymbolicLink() ? await readlink(path) : null
+    return {
+      directory: metadata.isDirectory(),
+      symbolicLink: metadata.isSymbolicLink(),
+      target,
+      resolved: await realpath(path).catch(error => ({ errorCode: error?.code })),
+    }
+  } catch (error) {
+    return { errorCode: error?.code }
   }
 }

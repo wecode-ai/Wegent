@@ -53,10 +53,26 @@ import {
 export interface SendMessageOptions {
   interactiveFormAnswer?: InteractiveFormAnswerPayload
   artifactContext?: ArtifactNodeContext
+  /** Previous tasks referenced as background context for this message. */
+  conversationRefs?: Array<{
+    task_id: number
+    name: string
+    task_updated_at?: string
+  }>
 }
 
 function isVirtualKnowledgeBasePath(path: string): boolean {
   return path.startsWith('/knowledge/') && !path.startsWith('/knowledge/document/')
+}
+
+function isRegeneratableContext(context: SubtaskContextBrief): context is SubtaskContextBrief & {
+  context_type: 'attachment' | 'knowledge_base' | 'external_knowledge'
+} {
+  return (
+    context.context_type === 'attachment' ||
+    context.context_type === 'knowledge_base' ||
+    context.context_type === 'external_knowledge'
+  )
 }
 
 export interface UseChatStreamHandlersOptions {
@@ -453,6 +469,7 @@ export function useChatStreamHandlers({
 
   const prepareChatSend = useCallback(
     (
+      teamId: number,
       message: string,
       localMessageId: string,
       immediateTaskId: number,
@@ -464,7 +481,22 @@ export function useChatStreamHandlers({
     ): PreparedChatSend => {
       const isArtifactQuestion = Boolean(sendOptions?.artifactContext)
       const snapshotAttachments = isArtifactQuestion ? [] : [...attachments]
-      const snapshotContexts = isArtifactQuestion ? [] : [...selectedContextsRef.current]
+      const baseContexts = isArtifactQuestion ? [] : [...selectedContextsRef.current]
+      const snapshotContexts = [...baseContexts]
+      sendOptions?.conversationRefs?.forEach(ref => {
+        const exists = snapshotContexts.some(
+          ctx => ctx.type === 'conversation' && ctx.task_id === ref.task_id
+        )
+        if (!exists) {
+          snapshotContexts.push({
+            id: `conversation:${ref.task_id}`,
+            name: ref.name,
+            type: 'conversation',
+            task_id: ref.task_id,
+            task_updated_at: ref.task_updated_at,
+          })
+        }
+      })
       const snapshotAdditionalSkills =
         !isArtifactQuestion && additionalSkills ? [...additionalSkills] : undefined
       const modelId = selectedModel?.name === DEFAULT_MODEL_NAME ? undefined : selectedModel?.name
@@ -476,7 +508,7 @@ export function useChatStreamHandlers({
       }
 
       const contextItems: Array<{
-        type: 'knowledge_base' | 'selected_documents' | 'external_knowledge'
+        type: 'knowledge_base' | 'selected_documents' | 'external_knowledge' | 'conversation'
         data: Record<string, unknown>
       }> = snapshotContexts
         .filter(ctx => ctx.type === 'knowledge_base')
@@ -493,6 +525,18 @@ export function useChatStreamHandlers({
             scope_restricted: ctx.scope_restricted,
           },
         }))
+
+      snapshotContexts
+        .filter(ctx => ctx.type === 'conversation')
+        .forEach(ctx => {
+          contextItems.push({
+            type: 'conversation',
+            data: {
+              task_id: ctx.task_id,
+              name: ctx.name,
+            },
+          })
+        })
 
       if (taskType === 'knowledge' && knowledgeBaseId && !sendOptions?.artifactContext) {
         const workspaceKnowledgeContext = {
@@ -567,7 +611,7 @@ export function useChatStreamHandlers({
 
       const pendingContexts: Array<{
         id: number
-        context_type: 'attachment' | 'knowledge_base' | 'external_knowledge'
+        context_type: 'attachment' | 'knowledge_base' | 'external_knowledge' | 'conversation'
         name: string
         status: 'pending' | 'ready'
         file_extension?: string
@@ -588,6 +632,8 @@ export function useChatStreamHandlers({
         external_node_id?: string
         external_document_id?: string
         external_parent_id?: string
+        task_id?: number
+        task_updated_at?: string
         video_count?: number
         site?: string | null
         source_url?: string
@@ -642,6 +688,16 @@ export function useChatStreamHandlers({
             scope_restricted: kbContext.scope_restricted,
           })
         }
+        if (ctx.type === 'conversation') {
+          pendingContexts.push({
+            id: -(1_000_000 + ctx.task_id),
+            context_type: 'conversation',
+            name: ctx.name,
+            status: 'ready',
+            task_id: ctx.task_id,
+            task_updated_at: ctx.task_updated_at,
+          })
+        }
       }
 
       selectedExternalKnowledgeRefs.forEach(ref => {
@@ -663,7 +719,7 @@ export function useChatStreamHandlers({
 
       const request: ContextSendRequest = {
         message: messageWithQueueContent,
-        team_id: selectedTeam?.id ?? 0,
+        team_id: teamId,
         task_id: currentTaskId ?? undefined,
         model_id: modelId,
         force_override_bot_model: Boolean(modelId),
@@ -776,7 +832,6 @@ export function useChatStreamHandlers({
       taskType,
       selectedDocumentIds,
       knowledgeBaseId,
-      selectedTeam?.id,
       currentTaskId,
       selectedTaskDetail,
       enableDeepThinking,
@@ -1033,6 +1088,7 @@ export function useChatStreamHandlers({
   // Core message sending logic
   const handleSendMessage = useCallback(
     async (overrideMessage?: string, sendOptions?: SendMessageOptions) => {
+      if (!selectedTeam) return
       const message =
         overrideMessage !== undefined ? overrideMessage.trim() : taskInputMessage.trim()
       const hasAttachments = attachments.length > 0
@@ -1073,6 +1129,7 @@ export function useChatStreamHandlers({
       const immediateTaskId = currentTaskId || -Date.now()
       const localMessageId = generateMessageId('user')
       const prepared = prepareChatSend(
+        selectedTeam.id,
         message,
         localMessageId,
         immediateTaskId,
@@ -1270,6 +1327,7 @@ export function useChatStreamHandlers({
       modelOverride: Model,
       existingContexts?: SubtaskContextBrief[]
     ) => {
+      if (!selectedTeam) return
       const message = overrideMessage.trim()
       if (!message && !shouldHideChatInput) return
 
@@ -1329,7 +1387,7 @@ export function useChatStreamHandlers({
 
         // Build context items for backend from existing contexts (knowledge bases)
         const contextItems: Array<{
-          type: 'knowledge_base' | 'selected_documents' | 'external_knowledge'
+          type: 'knowledge_base' | 'selected_documents' | 'external_knowledge' | 'conversation'
           data: Record<string, unknown>
         }> = []
 
@@ -1364,6 +1422,14 @@ export function useChatStreamHandlers({
                   parent_id: ctx.external_parent_id,
                 },
               })
+            } else if (ctx.context_type === 'conversation' && ctx.task_id) {
+              contextItems.push({
+                type: 'conversation',
+                data: {
+                  task_id: ctx.task_id,
+                  name: ctx.name,
+                },
+              })
             }
           }
         }
@@ -1371,7 +1437,7 @@ export function useChatStreamHandlers({
         // Build pending contexts for immediate display from existing contexts
         const pendingContexts: Array<{
           id: number
-          context_type: 'attachment' | 'knowledge_base' | 'external_knowledge'
+          context_type: 'attachment' | 'knowledge_base' | 'external_knowledge' | 'conversation'
           name: string
           status: 'pending' | 'ready'
           file_extension?: string
@@ -1392,12 +1458,14 @@ export function useChatStreamHandlers({
           external_node_id?: string | null
           external_document_id?: string | null
           external_parent_id?: string | null
+          task_id?: number | null
+          task_updated_at?: string | null
           video_count?: number | null
           site?: string | null
           source_url?: string | null
           cover_url?: string | null
         }> =
-          existingContexts?.map(ctx => ({
+          existingContexts?.filter(isRegeneratableContext).map(ctx => ({
             id: ctx.id,
             context_type: ctx.context_type,
             name: ctx.name,
@@ -1420,6 +1488,8 @@ export function useChatStreamHandlers({
             external_node_id: ctx.external_node_id ?? undefined,
             external_document_id: ctx.external_document_id ?? undefined,
             external_parent_id: ctx.external_parent_id ?? undefined,
+            task_id: ctx.task_id ?? undefined,
+            task_updated_at: ctx.task_updated_at ?? undefined,
             video_count: ctx.video_count ?? undefined,
             site: ctx.site ?? undefined,
             source_url: ctx.source_url ?? undefined,
@@ -1429,7 +1499,7 @@ export function useChatStreamHandlers({
         const tempTaskId = await contextSendMessage(
           {
             message: finalMessage,
-            team_id: selectedTeam?.id ?? 0,
+            team_id: selectedTeam.id,
             task_id: currentTaskId ?? undefined,
             model_id: modelId,
             force_override_bot_model: true, // Always force override when using model override
@@ -1554,6 +1624,7 @@ export function useChatStreamHandlers({
       projectId,
       refreshProjects,
       navigateToKnowledgeTask,
+      pathname,
     ]
   )
 

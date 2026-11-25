@@ -4,27 +4,32 @@ import {
   recordConversationDiagnostic,
 } from './conversationDiagnostics'
 
+export const SCROLLBAR_DRAG_POSITION_EVENT = 'ui-sdk:scrollbar-drag-position'
+
 // Numeric sources keep exported diagnostics free of application strings and identify each owner.
-// 1: virtualizer offset adapter; 2: initial virtualizer position; 3: shared bottom-distance writer;
-// 4: shared content-position writer; 5: controller jump to bottom (top-origin);
-// 6/7: streaming settle scrollTo/scrollTop; 8/9: streaming step scrollTo/scrollTop;
-// 10: workbench scrollbar pointer; 11: workbench scrollbar keyboard.
+// 1: virtualizer; 3: shared bottom-distance writer;
+// 4: shared content-position writer; 5: controller bottom follow.
 export const CONVERSATION_SCROLL_WRITE_SOURCE = {
   virtualizerOffset: 1,
-  virtualizerInitialPosition: 2,
   distanceFromBottom: 3,
   contentPosition: 4,
   controllerBottom: 5,
-  streamingSettleScrollTo: 6,
-  streamingSettleScrollTop: 7,
-  streamingStepScrollTo: 8,
-  streamingStepScrollTop: 9,
-  scrollbarPointer: 10,
-  scrollbarKeyboard: 11,
 } as const
 
 type ScrollWriteSource =
   (typeof CONVERSATION_SCROLL_WRITE_SOURCE)[keyof typeof CONVERSATION_SCROLL_WRITE_SOURCE]
+
+const offsetObservers = new WeakMap<HTMLElement, (offset: number) => void>()
+
+export function observeConversationScrollWrites(
+  element: HTMLElement,
+  onOffset: (offset: number) => void
+): () => void {
+  offsetObservers.set(element, onOffset)
+  return () => {
+    if (offsetObservers.get(element) === onOffset) offsetObservers.delete(element)
+  }
+}
 
 export function recordConversationScrollWrite<T>(
   element: HTMLElement,
@@ -33,25 +38,33 @@ export function recordConversationScrollWrite<T>(
   write: () => T,
   details?: () => Record<string, number | boolean | null>
 ): T {
-  if (!isConversationDiagnosticsEnabled()) return write()
-  const previousScrollTop = element.scrollTop
+  const diagnosticsEnabled = isConversationDiagnosticsEnabled()
+  const fromVirtualizer = writeSource === CONVERSATION_SCROLL_WRITE_SOURCE.virtualizerOffset
+  if (!diagnosticsEnabled && fromVirtualizer) return write()
+  const previousScrollTop = diagnosticsEnabled ? element.scrollTop : 0
   try {
     return write()
   } finally {
-    const scrollTop = element.scrollTop
-    const clientHeight = element.clientHeight
-    recordConversationDiagnostic('scroll-write', {
-      ...details?.(),
-      ...getConversationDiagnosticContext(element),
-      writeSource,
-      previousScrollTop,
-      targetScrollTop,
-      appliedCorrection: scrollTop - previousScrollTop,
-      scrollTop,
-      scrollHeight: element.scrollHeight,
-      clientHeight,
-      clientWidth: element.clientWidth,
-      rootHeight: clientHeight,
-    })
+    const observer = fromVirtualizer ? undefined : offsetObservers.get(element)
+    const scrollTop = observer || diagnosticsEnabled ? element.scrollTop : 0
+    // Notify the virtualizer of programmatic writes even if the browser does not
+    // deliver a native scroll event. The observer can coalesce writes in a commit.
+    observer?.(scrollTop)
+    if (diagnosticsEnabled) {
+      const clientHeight = element.clientHeight
+      recordConversationDiagnostic('scroll-write', {
+        ...details?.(),
+        ...getConversationDiagnosticContext(element),
+        writeSource,
+        previousScrollTop,
+        targetScrollTop,
+        appliedCorrection: scrollTop - previousScrollTop,
+        scrollTop,
+        scrollHeight: element.scrollHeight,
+        clientHeight,
+        clientWidth: element.clientWidth,
+        rootHeight: clientHeight,
+      })
+    }
   }
 }

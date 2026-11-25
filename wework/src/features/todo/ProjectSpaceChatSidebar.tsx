@@ -1,19 +1,25 @@
-import { Check, ChevronDown, MessageSquare, Plus, Undo2, X } from 'lucide-react'
+import { usePanelResizeDrag } from '@/components/layout/usePanelResizeDrag'
+import { SearchableSelect } from '@wegent/collaboration/controls/SearchableSelect'
+import { SelectField } from '@wegent/collaboration/controls/SelectField'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { ChevronDown, MessageSquare, Plus, Undo2, X } from 'lucide-react'
 import {
   useCallback,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 
-import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
-import { formatRelativeSidebarTime } from '@/components/layout/runtimeSidebarTime'
-import { Tooltip } from '@/components/ui/tooltip'
-import { useTranslation } from '@/hooks/useTranslation'
-import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import type { CloudProject } from '@/api/deliveries'
+import { formatRelativeSidebarTime } from '@/components/layout/runtimeSidebarTime'
+import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
+import { Tooltip } from '@/components/ui/tooltip'
+import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
+import { useTranslation } from '@/hooks/useTranslation'
 import type {
   ProjectWithTasks,
   RuntimeDeviceWorkspace,
@@ -35,6 +41,8 @@ interface ProjectSpaceChatSidebarProps {
   project: CloudProject
   localProjects: ProjectWithTasks[]
   onClose: () => void
+  localExecution?: boolean
+  startNew?: boolean
 }
 
 const PROJECT_CHAT_DEFAULT_WIDTH = 420
@@ -63,12 +71,14 @@ function taskTimestamp(task: RuntimeTaskSummary): number {
 
 function projectSpaceConversations(
   workspaces: RuntimeDeviceWorkspace[],
-  projectId: string
+  project: CloudProject
 ): ProjectSpaceConversation[] {
   return workspaces
     .flatMap(workspace =>
       workspace.tasks.flatMap(task => {
-        if (runtimeCloudProjectId(task) !== projectId) return []
+        if (runtimeCloudProjectId(task) !== String(project.id)) return []
+        const origin = task.runtimeHandle?.origin as { projectStore?: string } | undefined
+        if ((origin?.projectStore === 'local') !== (project.project_store === 'local')) return []
         const address: RuntimeTaskAddress = {
           deviceId: workspace.deviceId,
           taskId: task.taskId,
@@ -88,17 +98,65 @@ function projectSpaceConversations(
     .sort((left, right) => taskTimestamp(right.task) - taskTimestamp(left.task))
 }
 
-function lastConversationStorageKey(projectId: string): string {
-  return `wework-project-space-chat:${projectId}`
+function lastConversationStorageKey(project: CloudProject): string {
+  return `wework-project-space-chat:${project.project_store}:${project.id}`
+}
+
+function ProjectSpaceConversationFrame(props: ComponentProps<typeof TemporaryChatPanel>) {
+  const { projectChat } = useWorkbenchPaneContext()
+  const { onAddressChange: rememberAddress } = props
+  const active = useRef(true)
+  useLayoutEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
+  const onAddressChange = useCallback(
+    (address: RuntimeTaskAddress | null) => {
+      if (active.current) rememberAddress?.(address)
+    },
+    [rememberAddress]
+  )
+  // Runtime discovery binds the same frame to its new task; it does not replace the composer.
+  const [instanceId] = useState(props.instanceId)
+  const draftKey = `pane:${props.instanceId}`
+  const draftKeyRef = useRef(draftKey)
+  const [value, setValue] = useState(() => projectChat.draftStore.read(draftKey).value)
+  const writeDraft = projectChat.setInputForScope
+  useLayoutEffect(() => {
+    const previousKey = draftKeyRef.current
+    if (previousKey === draftKey) return
+    draftKeyRef.current = draftKey
+    writeDraft(draftKey, value)
+    writeDraft(previousKey, '')
+  }, [draftKey, value, writeDraft])
+  const onChange = useCallback(
+    (value: string) => {
+      setValue(value)
+      writeDraft(draftKeyRef.current, value)
+    },
+    [writeDraft]
+  )
+  return (
+    <TemporaryChatPanel
+      {...props}
+      instanceId={instanceId}
+      draft={{ value, onChange }}
+      onAddressChange={onAddressChange}
+    />
+  )
 }
 
 export function ProjectSpaceChatSidebar({
   project,
   localProjects,
   onClose,
+  localExecution = false,
+  startNew = false,
 }: ProjectSpaceChatSidebarProps) {
   const { t } = useTranslation('common')
-  const { state } = useWorkbenchPaneContext()
+  const { state, services } = useWorkbenchPaneContext()
   const conversations = useMemo(
     () =>
       projectSpaceConversations(
@@ -113,82 +171,63 @@ export function ProjectSpaceChatSidebar({
               ...state.runtimeWork.chats,
             ]
           : [],
-        String(project.id)
+        project
       ),
-    [project.id, state.runtimeWork]
+    [project, state.runtimeWork]
   )
-  const [localProjectId, setLocalProjectId] = useState<number | null>(localProjects[0]?.id ?? null)
+  const [localProjectId, setLocalProjectId] = useState<number | null>(
+    localExecution ? null : (localProjects[0]?.id ?? null)
+  )
   const [selectedConversationKey, setSelectedConversationKey] = useState<string | null>(() =>
-    window.localStorage.getItem(lastConversationStorageKey(String(project.id)))
+    window.localStorage.getItem(lastConversationStorageKey(project))
   )
-  const [creatingNew, setCreatingNew] = useState(false)
+  const [creatingNew, setCreatingNew] = useState(startNew)
+  const [createdAddress, setCreatedAddress] = useState<RuntimeTaskAddress | null>(null)
   const [chatInstance, setChatInstance] = useState(0)
   const [width, setWidth] = useState(storedProjectChatWidth)
-  const [resizing, setResizing] = useState(false)
+  const { startResize, stopResize } = usePanelResizeDrag()
   const [conversationMenuOpen, setConversationMenuOpen] = useState(false)
-  const conversationMenuRef = useRef<HTMLDivElement>(null)
-  const resizeStartRef = useRef({ pointerX: 0, width: PROJECT_CHAT_DEFAULT_WIDTH })
-  const resizedWidthRef = useRef(width)
-
-  useEffect(() => {
-    if (!conversationMenuOpen) return
-
-    function handlePointerDown(event: PointerEvent) {
-      if (!conversationMenuRef.current?.contains(event.target as Node)) {
-        setConversationMenuOpen(false)
-      }
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setConversationMenuOpen(false)
-    }
-
-    document.addEventListener('pointerdown', handlePointerDown)
-    window.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-      window.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [conversationMenuOpen])
+  const [conversationAnchor, setConversationAnchor] = useState<HTMLButtonElement | null>(null)
 
   const selectedConversation = creatingNew
     ? null
     : (conversations.find(conversation => conversation.key === selectedConversationKey) ??
-      conversations[0] ??
+      (createdAddress ? null : conversations[0]) ??
       null)
   const effectiveLocalProjectId = selectedConversation?.localProjectId ?? localProjectId
   const selectedLocalProject =
     localProjects.find(candidate => candidate.id === effectiveLocalProjectId) ?? null
-  const showsNewConversationControls = creatingNew || selectedConversation === null
+  const showsNewConversationControls =
+    creatingNew || (!createdAddress && selectedConversation === null)
 
   const selectConversation = useCallback(
     (key: string) => {
       setCreatingNew(false)
+      setCreatedAddress(null)
       setSelectedConversationKey(key)
       setChatInstance(current => current + 1)
-      window.localStorage.setItem(lastConversationStorageKey(String(project.id)), key)
+      window.localStorage.setItem(lastConversationStorageKey(project), key)
     },
-    [project.id]
+    [project]
   )
 
   const startNewConversation = useCallback(() => {
-    setCreatingNew(current => {
-      if (current) return false
-      setSelectedConversationKey(null)
-      setChatInstance(instance => instance + 1)
-      return true
-    })
-  }, [])
+    setCreatingNew(current => !current)
+    setCreatedAddress(null)
+    if (!creatingNew) setSelectedConversationKey(null)
+    setChatInstance(instance => instance + 1)
+  }, [creatingNew])
 
   const rememberAddress = useCallback(
     (address: RuntimeTaskAddress | null) => {
       if (!address) return
       const key = `${address.deviceId}:${address.taskId}`
+      setCreatedAddress(address)
       setCreatingNew(false)
       setSelectedConversationKey(key)
-      window.localStorage.setItem(lastConversationStorageKey(String(project.id)), key)
+      window.localStorage.setItem(lastConversationStorageKey(project), key)
     },
-    [project.id]
+    [project]
   )
 
   const runtimeContext = useMemo<
@@ -196,53 +235,64 @@ export function ProjectSpaceChatSidebar({
   >(
     () => ({
       cloudProjectId: String(project.id),
+      origin: {
+        type: 'project_chat',
+        cloudProjectId: String(project.id),
+        projectStore: project.project_store === 'local' ? 'local' : 'backend',
+      },
       additionalContext: projectSpaceChatRuntimeContext(project),
     }),
     [project]
   )
-  const createConversation = useProjectRuntimeTaskComposer({
+  const resolveLocalDeviceId = useCallback(async () => {
+    const identity = await services.getLocalRuntimeSidebarIdentity?.()
+    if (!identity?.deviceId) throw new Error(t('standIn.errors.workspace_unavailable'))
+    return identity.deviceId
+  }, [services, t])
+  const createRuntimeConversation = useProjectRuntimeTaskComposer({
+    resolveDeviceId: localExecution ? resolveLocalDeviceId : undefined,
     project: selectedLocalProject,
     workspaceExecution: null,
     runtimeContext,
   })
 
-  const resize = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!resizing) return
-      const parentWidth =
-        event.currentTarget.parentElement?.parentElement?.getBoundingClientRect().width ?? 0
-      const maximumWidth = Math.max(
-        PROJECT_CHAT_MIN_WIDTH,
-        parentWidth - PROJECT_CHAT_MAIN_MIN_WIDTH
-      )
-      const nextWidth = Math.min(
-        Math.max(
-          resizeStartRef.current.width + resizeStartRef.current.pointerX - event.clientX,
-          PROJECT_CHAT_MIN_WIDTH
-        ),
-        maximumWidth
-      )
-      resizedWidthRef.current = nextWidth
-      setWidth(nextWidth)
+  const createConversation = useCallback<
+    NonNullable<ComponentProps<typeof TemporaryChatPanel>['createTask']>
+  >(
+    (...args) => {
+      setCreatingNew(true)
+      return createRuntimeConversation(...args)
     },
-    [resizing]
+    [createRuntimeConversation]
   )
 
-  const finishResize = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!resizing) return
-      setResizing(false)
-      window.localStorage.setItem(PROJECT_CHAT_WIDTH_STORAGE_KEY, String(resizedWidthRef.current))
-      event.currentTarget.releasePointerCapture?.(event.pointerId)
-    },
-    [resizing]
-  )
+  const handleResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    stopResize()
+    const startWidth = width
+    const startX = event.clientX
+    const parentWidth =
+      event.currentTarget.parentElement?.parentElement?.getBoundingClientRect().width ?? 0
+    const maximumWidth = Math.max(PROJECT_CHAT_MIN_WIDTH, parentWidth - PROJECT_CHAT_MAIN_MIN_WIDTH)
+    let nextWidth = width
+    startResize(event, {
+      cursor: 'col-resize',
+      onMove: ({ x }) => {
+        nextWidth = Math.min(
+          Math.max(startWidth + startX - x, PROJECT_CHAT_MIN_WIDTH),
+          maximumWidth
+        )
+        setWidth(nextWidth)
+      },
+      onEnd: () => window.localStorage.setItem(PROJECT_CHAT_WIDTH_STORAGE_KEY, String(nextWidth)),
+    })
+  }
 
   return (
     <aside
       data-testid="project-space-chat-sidebar"
-      className="relative flex min-w-0 shrink-0 flex-col border-l border-border bg-background"
-      style={{ width }}
+      className="relative flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-l border-border bg-background max-md:absolute max-md:inset-0 max-md:z-20 max-md:w-full md:w-[var(--project-chat-width)]"
+      style={{ '--project-chat-width': `${width}px` } as CSSProperties}
     >
       <div
         data-testid="project-space-chat-resize-handle"
@@ -250,24 +300,17 @@ export function ProjectSpaceChatSidebar({
         aria-orientation="vertical"
         aria-label={t('workbench.project_space_chat.resize')}
         className="absolute bottom-0 left-[-4px] top-0 z-critical w-2 cursor-col-resize touch-none bg-transparent after:absolute after:bottom-0 after:left-1/2 after:top-0 after:w-px after:-translate-x-1/2 after:bg-transparent hover:after:bg-primary/40"
-        onPointerDown={event => {
-          event.preventDefault()
-          resizeStartRef.current = { pointerX: event.clientX, width }
-          resizedWidthRef.current = width
-          setResizing(true)
-          event.currentTarget.setPointerCapture?.(event.pointerId)
-        }}
-        onPointerMove={resize}
-        onPointerUp={finishResize}
-        onPointerCancel={finishResize}
+        onPointerDown={handleResizeStart}
       />
       <header
         data-testid="project-space-chat-header"
         className="relative flex h-[52px] shrink-0 items-center gap-0.5 border-b border-border px-1.5"
       >
         <Tooltip label={t('workbench.project_space_chat.conversation')} side="bottom" align="start">
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
+            ref={setConversationAnchor}
             data-testid="project-space-chat-menu"
             aria-label={t('workbench.project_space_chat.conversation')}
             aria-expanded={conversationMenuOpen}
@@ -279,50 +322,53 @@ export function ProjectSpaceChatSidebar({
             }`}
           >
             <MessageSquare className="h-4 w-4" />
-          </button>
+          </ControlButton>
         </Tooltip>
 
         <div className="flex min-w-0 flex-1 items-center">
-          {showsNewConversationControls ? (
+          {showsNewConversationControls && localExecution ? (
+            <span className="truncate pl-2 text-sm font-medium text-text-primary">
+              {project.name}
+            </span>
+          ) : showsNewConversationControls ? (
             <>
               <span className="shrink-0 pl-2 text-sm font-medium text-text-primary">
                 {t('workbench.project_space_chat.new_conversation_option')}
               </span>
-              <label className="relative ml-1.5 flex h-[26px] max-w-[180px] shrink-0 items-center rounded-full bg-muted/60 transition-colors hover:bg-muted">
-                <span className="sr-only">{t('workbench.project_space_chat.runtime_project')}</span>
-                <select
-                  data-testid="project-space-chat-runtime-project"
-                  value={selectedLocalProject?.id ?? ''}
-                  onChange={event =>
-                    setLocalProjectId(event.target.value ? Number(event.target.value) : null)
-                  }
-                  className="h-full w-full appearance-none truncate rounded-full bg-transparent pl-2.5 pr-[22px] text-xs text-text-primary outline-none"
-                >
-                  <option value="">{t('workbench.project_space_chat.no_runtime_project')}</option>
-                  {localProjects.map(localProject => (
-                    <option key={localProject.id} value={localProject.id}>
-                      {t('workbench.project_space_chat.runtime_project_prefix', {
-                        name: localProject.name,
-                      })}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-[7px] h-[11px] w-[11px] text-text-muted" />
-              </label>
+              <SelectField
+                testId="project-space-chat-runtime-project"
+                accessibleLabel={t('workbench.project_space_chat.runtime_project')}
+                value={String(selectedLocalProject?.id ?? '')}
+                options={[
+                  { value: '', label: t('workbench.project_space_chat.no_runtime_project') },
+                  ...localProjects.map(project => ({
+                    value: String(project.id),
+                    label: t('workbench.project_space_chat.runtime_project_prefix', {
+                      name: project.name,
+                    }),
+                  })),
+                ]}
+                onChange={value => setLocalProjectId(value ? Number(value) : null)}
+                className="ml-1.5 max-w-48 shrink-0"
+              />
             </>
           ) : (
-            <button
+            <ControlButton
+              variant="unstyled"
               type="button"
               data-testid="project-space-chat-conversation"
-              onClick={() => setConversationMenuOpen(open => !open)}
-              className="flex h-7 min-w-0 flex-1 items-center gap-0.5 rounded-md py-0 pl-2 pr-1 text-left transition-colors hover:bg-muted"
+              onClick={event => {
+                setConversationAnchor(event.currentTarget)
+                setConversationMenuOpen(true)
+              }}
+              className="min-w-0 flex-1 justify-start"
             >
-              <span className="truncate text-sm font-normal text-text-primary">
+              <span className="truncate">
                 {selectedConversation?.task.title ??
                   t('workbench.project_space_chat.new_conversation_option')}
               </span>
-              <ChevronDown className="h-3 w-3 shrink-0 text-text-muted" />
-            </button>
+              <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+            </ControlButton>
           )}
         </div>
 
@@ -335,7 +381,8 @@ export function ProjectSpaceChatSidebar({
           side="bottom"
           align="end"
         >
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             data-testid="project-space-chat-new"
             aria-label={
@@ -347,10 +394,11 @@ export function ProjectSpaceChatSidebar({
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-muted hover:text-text-primary"
           >
             {creatingNew ? <Undo2 className="h-3.5 w-3.5" /> : <Plus className="h-4 w-4" />}
-          </button>
+          </ControlButton>
         </Tooltip>
         <Tooltip label={t('workbench.project_space_chat.close')} side="bottom" align="end">
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             data-testid="project-space-chat-close"
             onClick={onClose}
@@ -358,76 +406,61 @@ export function ProjectSpaceChatSidebar({
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-primary"
           >
             <X className="h-4 w-4" />
-          </button>
+          </ControlButton>
         </Tooltip>
 
-        {conversationMenuOpen && (
-          <div
-            ref={conversationMenuRef}
-            data-testid="project-space-chat-menu-list"
-            className="absolute left-1.5 top-[38px] z-modal w-[300px] max-w-[calc(100%-12px)] rounded-xl border border-border bg-popover p-1 shadow-lg"
-          >
-            <p className="px-2.5 pb-1 pt-1.5 text-xs text-text-muted">
+        <SearchableSelect
+          hideTrigger
+          anchor={conversationAnchor}
+          testId="project-space-chat-conversation"
+          menuTestId="project-space-chat-menu-list"
+          header={
+            <p className="px-2.5 pb-1 pt-1.5 text-xs text-text-secondary">
               {t('workbench.project_space_chat.menu_title', { name: project.name })}
             </p>
-            <div className="max-h-[320px] overflow-y-auto">
-              {conversations.map(conversation => {
-                const isCurrent = conversation.key === selectedConversation?.key
-                return (
-                  <button
-                    key={conversation.key}
-                    type="button"
-                    data-testid="project-space-chat-menu-item"
-                    onClick={() => {
-                      selectConversation(conversation.key)
-                      setConversationMenuOpen(false)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-muted"
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span
-                        className={`block truncate text-sm ${
-                          isCurrent ? 'font-medium text-text-primary' : 'text-text-primary'
-                        }`}
-                      >
-                        {conversation.task.title}
-                      </span>
-                      <span className="block truncate text-xs text-text-muted">
-                        {formatRelativeSidebarTime(
-                          conversation.task.updatedAt ?? conversation.task.createdAt ?? undefined
-                        )}
-                      </span>
-                    </span>
-                    {isCurrent && <Check className="h-3.5 w-3.5 shrink-0 text-text-secondary" />}
-                  </button>
-                )
-              })}
-              {conversations.length > 0 && <div className="mx-2 my-1 h-px bg-border" />}
-              <button
-                type="button"
-                data-testid="project-space-chat-menu-new"
-                onClick={() => {
-                  startNewConversation()
-                  setConversationMenuOpen(false)
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-text-primary transition-colors hover:bg-muted"
-              >
-                <Plus className="h-3.5 w-3.5 text-text-muted" />
-                {t('workbench.project_space_chat.new_conversation')}
-              </button>
-            </div>
-          </div>
-        )}
+          }
+          accessibleLabel={t('workbench.project_space_chat.menu_title', { name: project.name })}
+          value={selectedConversation?.key ?? ''}
+          options={conversations.map(conversation => ({
+            value: conversation.key,
+            label: conversation.task.title,
+            description: formatRelativeSidebarTime(
+              conversation.task.updatedAt ?? conversation.task.createdAt ?? undefined
+            ),
+            testId: 'project-space-chat-menu-item',
+          }))}
+          onChange={selectConversation}
+          open={conversationMenuOpen}
+          onOpenChange={setConversationMenuOpen}
+          searchPlaceholder={t('workbench.search_conversations')}
+          emptyLabel={t('workbench.project_space_chat.new_conversation_option')}
+          actions={[
+            {
+              label: t('workbench.project_space_chat.new_conversation'),
+              testId: 'project-space-chat-menu-new',
+              icon: <Plus className="h-4 w-4" />,
+              onSelect: startNewConversation,
+            },
+          ]}
+        />
       </header>
 
-      <TemporaryChatPanel
-        key={`${project.id}:${chatInstance}`}
+      <p
+        data-testid="project-space-chat-capabilities"
+        className="shrink-0 px-4 py-2 text-sm text-text-secondary"
+      >
+        {t('workbench.project_space_chat.capabilities', { name: project.name })}
+      </p>
+
+      <ProjectSpaceConversationFrame
+        key={`${project.project_store}:${project.id}:${chatInstance}:${creatingNew || createdAddress ? 'new' : (selectedConversation?.key ?? 'new')}`}
         currentProject={selectedLocalProject}
         source={null}
-        instanceId={`project-space:${project.id}:${selectedConversation?.key ?? 'new'}`}
+        instanceId={`project-space:${project.project_store}:${project.id}:${createdAddress ? `${createdAddress.deviceId}:${createdAddress.taskId}` : (selectedConversation?.key ?? 'new')}`}
         testId="project-space-chat-panel"
-        initialAddress={selectedConversation?.address ?? null}
+        initialAddress={selectedConversation?.address ?? createdAddress}
         createTask={createConversation}
+        runtimeContext={runtimeContext}
         onAddressChange={rememberAddress}
         sendEphemeral={false}
         emptyStateText={

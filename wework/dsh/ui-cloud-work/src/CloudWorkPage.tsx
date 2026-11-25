@@ -1,32 +1,29 @@
-import { Cloud, FolderGit2, Menu, Plus, Settings } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import { DesktopSidebar } from '@/components/layout/DesktopSidebar'
+import { createCloudWorkSource } from './cloudWorkSource'
 import { DesktopCollapsedSidebarToggle } from '@/components/layout/DesktopCollapsedSidebarToggle'
+import { DesktopSidebar } from '@/components/layout/DesktopSidebar'
 import { MobileDrawer } from '@/components/layout/MobileDrawer'
+import { useDesktopSidebarCollapsed } from '@/components/layout/useDesktopSidebarCollapsed'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
 import { DeviceSection } from '@/components/settings/ConnectionsSettingsPage'
-import { useDesktopSidebarCollapsed } from '@/components/layout/useDesktopSidebarCollapsed'
-import { isElectronRuntime } from '@/lib/runtime-environment'
+import { Button } from '@/components/ui/button'
 import { useAuth } from '@/features/auth/useAuth'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useIsMobile } from '@/hooks/useIsMobile'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
+import { isElectronRuntime } from '@/lib/runtime-environment'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
-import type { DeviceInfo as WorkbenchDeviceInfo, RuntimeProjectWork } from '@/types/api'
-import type { DeviceInfo as ManagedDeviceInfo } from '@/types/devices'
-
-function toManagedDeviceInfo(device: WorkbenchDeviceInfo): ManagedDeviceInfo | null {
-  const deviceType = device.device_type
-  if (deviceType !== 'cloud' && deviceType !== 'remote') return null
-
-  return {
-    ...device,
-    device_type: deviceType,
-    bind_shell: device.bind_shell === 'openclaw' ? 'openclaw' : 'claudecode',
-  }
-}
+import type { RuntimeProjectWork } from '@/types/api'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { Cloud } from 'lucide-react'
+import { FolderGit2 } from 'lucide-react'
+import { Menu } from 'lucide-react'
+import { Plus } from 'lucide-react'
+import { Settings } from 'lucide-react'
+import { useCallback } from 'react'
+import { useState } from 'react'
+import { useSyncExternalStore } from 'react'
 
 function getCloudProjectWorkspace(
   projectWork: RuntimeProjectWork,
@@ -41,6 +38,7 @@ function getCloudProjectWorkspace(
   )
 }
 
+/** Keep remote device management separate from the desktop app's local recovery. */
 export function CloudWorkPage() {
   const { t } = useTranslation('common')
   const { logout } = useAuth()
@@ -51,6 +49,7 @@ export function CloudWorkPage() {
   const { sidebarCollapsed, setSidebarCollapsed } = useDesktopSidebarCollapsed()
   const {
     state,
+    services,
     cloudWorkStatus,
     selectProject,
     startNewChat,
@@ -64,7 +63,6 @@ export function CloudWorkPage() {
     archiveChatConversations,
     selectStandaloneDevice,
     openStandaloneWorkspace,
-    getRemoteDeviceStartupCommand,
     refreshDevices,
     createProject,
     createGitWorkspaceProject,
@@ -79,34 +77,36 @@ export function CloudWorkPage() {
     getProjectWorkspaceRoot,
     listDeviceDirectories,
     createDeviceDirectory,
+    cloneGitRepository,
   } = useWorkbench()
 
-  useEffect(() => {
-    void refreshDevices()
-  }, [refreshDevices])
-
-  const cloudDevices = useMemo(
-    () =>
-      state.devices.flatMap(device => {
-        const managedDevice = toManagedDeviceInfo(device)
-        return managedDevice ? [managedDevice] : []
+  const inventoryInput = {
+    devices: state.devices,
+    projects: state.runtimeWork?.projects,
+    refresh: refreshDevices,
+  }
+  const [reader, setReader] = useState(() => ({
+    userId: state.user?.id,
+    api: services?.deviceApi,
+    inventory: createCloudWorkSource(inventoryInput),
+  }))
+  let inventory = reader.inventory
+  if (reader.userId !== state.user?.id || reader.api !== services?.deviceApi) {
+    inventory = createCloudWorkSource(inventoryInput)
+    setReader({ userId: state.user?.id, api: services?.deviceApi, inventory })
+  }
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      inventory.subscribe(listener, {
+        devices: state.devices,
+        projects: state.runtimeWork?.projects,
+        refresh: refreshDevices,
       }),
-    [state.devices]
+    [inventory, state.devices, state.runtimeWork?.projects, refreshDevices]
   )
-  const cloudDeviceIds = useMemo(
-    () => new Set(cloudDevices.map(device => device.device_id)),
-    [cloudDevices]
-  )
-  const cloudProjects = useMemo(
-    () =>
-      (state.runtimeWork?.projects ?? []).filter(projectWork => {
-        const stateDeviceId = projectWork.project.stateDeviceId
-        return (
-          (stateDeviceId ? cloudDeviceIds.has(stateDeviceId) : false) ||
-          projectWork.deviceWorkspaces.some(workspace => cloudDeviceIds.has(workspace.deviceId))
-        )
-      }),
-    [cloudDeviceIds, state.runtimeWork?.projects]
+  const { cloudDevices, cloudDeviceIds, cloudProjects } = useSyncExternalStore(
+    subscribe,
+    inventory.getSnapshot
   )
 
   const handleSelectProject = (projectId: number) => {
@@ -163,6 +163,7 @@ export function CloudWorkPage() {
             collapsed={sidebarCollapsed}
             onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
             onNewChat={handleNewChat}
+            onOpenStandIn={isDesktop ? () => navigateTo('/stand-in') : undefined}
             onStartStandaloneChat={handleStartStandaloneChat}
             onOpenSearch={() => setSearchOpen(true)}
             onSelectProject={handleSelectProject}
@@ -175,13 +176,13 @@ export function CloudWorkPage() {
             onArchiveChatConversations={archiveChatConversations}
             onOpenStandaloneWorkspace={openStandaloneWorkspace}
             onSelectStandaloneDevice={selectStandaloneDevice}
-            onGetRemoteDeviceStartupCommand={getRemoteDeviceStartupCommand}
             onRefreshDevices={refreshDevices}
             onUpdateProjectName={updateProjectName}
             onRemoveProject={removeProject}
             onGetDeviceHomeDirectory={getDeviceHomeDirectory}
             onListDeviceDirectories={listDeviceDirectories}
             onCreateDeviceDirectory={createDeviceDirectory}
+            onCloneGitRepository={cloneGitRepository}
             onOpenSettings={options =>
               navigateTo(options?.settingsPage ? `/settings/${options.settingsPage}` : '/settings')
             }
@@ -191,7 +192,8 @@ export function CloudWorkPage() {
         {isMobile && (
           <>
             <header className="pointer-events-none absolute left-5 top-[max(8px,env(safe-area-inset-top))] z-chrome flex h-11 items-center">
-              <button
+              <ControlButton
+                variant="unstyled"
                 type="button"
                 data-testid="open-mobile-drawer-button"
                 onClick={() => setDrawerOpen(true)}
@@ -199,7 +201,7 @@ export function CloudWorkPage() {
                 aria-label={t('workbench.open_menu', '打开菜单')}
               >
                 <Menu className="h-5 w-5" />
-              </button>
+              </ControlButton>
             </header>
             <MobileDrawer
               open={drawerOpen}
@@ -246,7 +248,8 @@ export function CloudWorkPage() {
                   {t('workbench.cloud_work_page_description', '查看云端设备资源状态并进入云端项目')}
                 </p>
               </div>
-              <button
+              <ControlButton
+                variant="unstyled"
                 type="button"
                 data-testid="cloud-work-settings-button"
                 onClick={() => navigateTo('/settings/connections')}
@@ -254,7 +257,7 @@ export function CloudWorkPage() {
               >
                 <Settings className="h-4 w-4" />
                 {t('workbench.cloud_work_connection_settings', '连接设置')}
-              </button>
+              </ControlButton>
             </header>
 
             <div className="mt-8 space-y-10">
@@ -266,16 +269,37 @@ export function CloudWorkPage() {
                       {t('workbench.cloud_work_devices', '设备')}
                     </h2>
                   </div>
-                  <button
+                  <ControlButton
+                    variant="primary"
+                    size="sm"
                     type="button"
                     data-testid="cloud-work-add-device-button"
                     onClick={handleAddDevice}
-                    className="flex h-8 items-center gap-1.5 rounded-lg bg-text-primary px-3 text-sm font-medium text-background hover:opacity-80"
                   >
                     <Plus className="h-4 w-4" />
                     {t('workbench.cloud_work_add_device', '添加设备')}
-                  </button>
+                  </ControlButton>
                 </div>
+                {isDesktop && (
+                  <div
+                    data-testid="cloud-work-local-device-guidance"
+                    className="mb-4 flex flex-col items-start gap-2 md:flex-row md:items-center md:gap-3"
+                  >
+                    <p className="min-w-0 text-sm text-text-secondary md:flex-1">
+                      {t('workbench.cloud_work_local_device_guidance')}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 md:min-h-8"
+                      data-testid="cloud-work-local-version-button"
+                      onClick={() => navigateTo('/settings/about')}
+                    >
+                      {t('workbench.cloud_work_local_version')}
+                    </Button>
+                  </div>
+                )}
                 {cloudDevices.length > 0 ? (
                   <DeviceSection
                     title={t('workbench.cloud_work_available_devices', '云端与远程设备')}
@@ -301,7 +325,8 @@ export function CloudWorkPage() {
                       {t('workbench.cloud_work_projects', '云端项目')}
                     </h2>
                   </div>
-                  <button
+                  <ControlButton
+                    variant="unstyled"
                     type="button"
                     data-testid="cloud-work-create-project-button"
                     onClick={handleCreateCloudProject}
@@ -310,7 +335,7 @@ export function CloudWorkPage() {
                   >
                     <Plus className="h-4 w-4" />
                     {t('workbench.cloud_work_create_project', '新建项目')}
-                  </button>
+                  </ControlButton>
                 </div>
                 {cloudProjects.length > 0 ? (
                   <div className="space-y-1">
@@ -321,12 +346,13 @@ export function CloudWorkPage() {
                         : null
                       const projectId = runtimeProjectUiId(projectWork.project)
                       return (
-                        <button
+                        <ControlButton
+                          variant="unstyled"
                           key={`${projectWork.project.stateDeviceId ?? ''}:${projectWork.project.key}`}
                           type="button"
                           data-testid={`cloud-work-project-${projectId}`}
                           onClick={() => handleSelectProject(projectId)}
-                          className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                          className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-blue-500"
                         >
                           <FolderGit2 className="h-4 w-4 shrink-0 text-text-secondary" />
                           <span className="min-w-0 flex-1">
@@ -344,7 +370,7 @@ export function CloudWorkPage() {
                               ? t('workbench.cloud_work_project_available', '可用')
                               : t('workbench.cloud_work_project_unavailable', '不可用')}
                           </span>
-                        </button>
+                        </ControlButton>
                       )
                     })}
                   </div>

@@ -10,6 +10,7 @@ from typing import Any, Literal, Optional
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.plugin_config import validate_non_secret_plugin_configs
+from app.schemas.runtime_transcript_transport import RuntimeTranscriptTransferRequest
 
 RuntimeName = Literal["codex", "claude_code"]
 RuntimeWorkspaceKind = Literal["workspace", "worktree", "chat"]
@@ -38,6 +39,9 @@ class RuntimeWorktreePreflightRequest(RuntimeWorktreeDeviceRequest):
 
     source_path: str = Field(..., alias="sourcePath", min_length=1)
     ref: Optional[str] = None
+    include_branches: Optional[bool] = Field(
+        default=None, alias="includeBranches", strict=True
+    )
 
 
 class RuntimeWorktreeSettingsPatch(RuntimeWorktreeDeviceRequest):
@@ -89,6 +93,12 @@ class RuntimeTaskAddress(BaseModel):
     )
 
 
+class RuntimeTaskArchiveRequest(RuntimeTaskAddress):
+    """Archive a task and optionally snapshot its exclusively owned managed worktree."""
+
+    cleanup_worktree: bool = Field(default=False, alias="cleanupWorktree", strict=True)
+
+
 class RuntimeModelSelection(BaseModel):
     """Model selection persisted with a device-local runtime task."""
 
@@ -134,13 +144,18 @@ class ProjectSessionScope(BaseModel):
     issue_id: str = Field(..., alias="issueId", min_length=1)
 
 
-class RuntimeTranscriptRequest(RuntimeTaskAddress):
-    """Request a page of a device-local runtime transcript."""
+class RuntimeSessionReadRequest(RuntimeTaskAddress):
+    """Read one runtime session using device ownership or a project binding."""
 
-    limit: Optional[int] = Field(default=None, ge=1, le=200)
     project_session: Optional[ProjectSessionScope] = Field(
         default=None, alias="projectSession"
     )
+
+
+class RuntimeTranscriptRequest(RuntimeSessionReadRequest):
+    """Request a page of a device-local runtime transcript."""
+
+    limit: Optional[int] = Field(default=None, ge=1, le=200)
     before_cursor: Optional[str] = Field(default=None, alias="beforeCursor")
     after_cursor: Optional[str] = Field(default=None, alias="afterCursor")
     include_full_content: bool = Field(default=False, alias="includeFullContent")
@@ -148,6 +163,33 @@ class RuntimeTranscriptRequest(RuntimeTaskAddress):
         default=False,
         alias="conversationContextOnly",
     )
+    refresh: Optional[bool] = None
+    navigation_only: Optional[bool] = Field(default=None, alias="navigationOnly")
+    reconcile_client_user_message_ids: Optional[list[str]] = Field(
+        default=None, alias="reconcileClientUserMessageIds"
+    )
+    transcript_protocol_version: Optional[int] = Field(
+        default=None, alias="transcriptProtocolVersion", strict=True, ge=1, le=2
+    )
+    transcript_transfer: Optional[RuntimeTranscriptTransferRequest] = Field(
+        default=None, alias="transcriptTransfer"
+    )
+
+    @model_validator(mode="after")
+    def validate_transcript_transfer(self) -> "RuntimeTranscriptRequest":
+        if (
+            self.transcript_transfer is not None
+            and self.transcript_protocol_version != 2
+        ):
+            raise ValueError("Transcript transfer requires protocol 2")
+        return self
+
+
+class RuntimeTranscriptSearchRequest(RuntimeSessionReadRequest):
+    """Search one persisted runtime transcript without loading its pages."""
+
+    query: str = Field(..., min_length=1)
+    limit: Optional[int] = Field(default=None, ge=1, le=250)
 
 
 class RuntimeFileChangesRevertRequest(BaseModel):
@@ -179,6 +221,12 @@ class RuntimeMessageSource(BaseModel):
     message_id: Optional[str] = None
 
 
+class RuntimeConnectionEventSource(BaseModel):
+    """Attribution for a host-delivered connection event."""
+
+    source: Literal["connection_event"]
+
+
 class NormalizedRuntimeMessage(BaseModel):
     """Normalized message rendered by Wework for native runtime transcripts."""
 
@@ -188,13 +236,14 @@ class NormalizedRuntimeMessage(BaseModel):
     client_user_message_id: Optional[str] = Field(
         default=None, alias="clientUserMessageId"
     )
+    runtime_guidance: Optional[bool] = Field(default=None, alias="runtimeGuidance")
     turn_id: Optional[str] = Field(default=None, alias="turnId")
     role: Literal["user", "assistant", "system", "tool"]
     content: str = ""
     subtask_id: Optional[str | int] = Field(default=None, alias="subtaskId")
     status: Optional[str] = None
     created_at: Optional[str | int] = Field(default=None, alias="createdAt")
-    source: Optional[RuntimeMessageSource] = None
+    source: Optional[RuntimeMessageSource | RuntimeConnectionEventSource] = None
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     blocks: list[dict[str, Any]] = Field(default_factory=list)
     file_changes: Optional[dict[str, Any]] = Field(default=None, alias="fileChanges")
@@ -514,13 +563,25 @@ class RuntimeTranscriptResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     local_task_id: str = Field(..., alias="taskId")
+    thread_id: Optional[str] = Field(default=None, alias="threadId")
     workspace_path: str = Field(..., alias="workspacePath")
     runtime: RuntimeName
     title: Optional[str] = None
     messages: list[NormalizedRuntimeMessage] = Field(default_factory=list)
     turns: list[dict[str, Any]]
+    runtime_turns: Optional[list[dict[str, Any]]] = Field(
+        default=None, alias="runtimeTurns"
+    )
+    superseded_turn_ids: list[str] = Field(
+        default_factory=list, alias="supersededTurnIds"
+    )
     running: Optional[bool] = None
     origin: Optional[dict[str, Any]] = None
+    accepted_client_user_message_ids: Optional[list[str]] = Field(
+        default=None,
+        alias="acceptedClientUserMessageIds",
+        exclude_if=lambda value: value is None,
+    )
     history_unavailable: bool = Field(default=False, alias="historyUnavailable")
     turn_navigation: list[dict[str, Any]] = Field(
         default_factory=list, alias="turnNavigation"
@@ -582,6 +643,15 @@ class RuntimeWorkSearchResponse(BaseModel):
     items: list[RuntimeWorkSearchItem] = Field(default_factory=list)
 
 
+class RuntimeIMQuestionAnswer(BaseModel):
+    """An answer interpreted from one authenticated private IM message."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    reply_token: str = Field(..., alias="replyToken", min_length=1)
+    question_id: str = Field(..., alias="questionId", min_length=1)
+
+
 class RuntimeSendRequest(BaseModel):
     """Request to continue a native runtime task."""
 
@@ -589,6 +659,13 @@ class RuntimeSendRequest(BaseModel):
 
     address: RuntimeTaskAddress
     message: str = Field(..., min_length=1)
+    queue_if_busy: bool = Field(default=False, alias="queueIfBusy")
+    resource_event_keys: Optional[list[str]] = Field(
+        default=None, alias="resourceEventKeys", max_length=1000
+    )
+    conversation_context: Optional[Literal["private_discussion"]] = Field(
+        default=None, alias="conversationContext"
+    )
     client_user_message_id: Optional[str] = Field(
         default=None,
         alias="clientUserMessageId",
@@ -598,10 +675,13 @@ class RuntimeSendRequest(BaseModel):
         default=None,
         alias="modelSelection",
     )
-    source: Optional[RuntimeMessageSource] = None
+    source: Optional[RuntimeMessageSource | RuntimeConnectionEventSource] = None
     request_user_input_response: Optional[dict[str, Any]] = Field(
         default=None,
         alias="requestUserInputResponse",
+    )
+    im_question_answer: Optional[RuntimeIMQuestionAnswer] = Field(
+        default=None, alias="imQuestionAnswer"
     )
     additional_context: Optional[dict[str, dict[str, Any]]] = Field(
         default=None,
@@ -619,6 +699,9 @@ class RuntimeSendResponse(BaseModel):
     local_task_id: str = Field(..., alias="taskId")
     status: Optional[Literal["queued", "running"]] = None
     queue_position: Optional[int] = Field(default=None, alias="queuePosition")
+    turn_id: Optional[str] = Field(default=None, alias="turnId")
+    guidance_id: Optional[str] = Field(default=None, alias="guidanceId")
+    code: Optional[str] = None
     error: Optional[str] = None
 
 
@@ -629,6 +712,9 @@ class RuntimeGuidanceRequest(BaseModel):
 
     address: RuntimeTaskAddress
     message: str = ""
+    conversation_context: Optional[Literal["private_discussion"]] = Field(
+        default=None, alias="conversationContext"
+    )
     attachment_ids: list[int] = Field(default_factory=list, alias="attachmentIds")
     client_guidance_id: Optional[str] = Field(
         default=None,
@@ -739,30 +825,6 @@ class RuntimeWorkspaceSearchResponse(BaseModel):
     files: list[RuntimeWorkspaceSearchItem] = Field(default_factory=list)
 
 
-class BindRuntimeTaskIMSessionsRequest(BaseModel):
-    """Bind private IM sessions to a device-local runtime task."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    address: RuntimeTaskAddress
-    task_title: str = Field(..., alias="taskTitle", min_length=1, max_length=255)
-    session_keys: list[str] = Field(..., alias="sessionKeys", min_length=1)
-    model_selection: Optional[RuntimeModelSelection] = Field(
-        default=None,
-        alias="modelSelection",
-    )
-
-
-class BindRuntimeTaskIMSessionsResponse(BaseModel):
-    """Acknowledgement for binding private IM sessions to a runtime task."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    address: RuntimeTaskAddress
-    bound_session_keys: list[str] = Field(..., alias="boundSessionKeys")
-    notified_count: int = Field(..., alias="notifiedCount")
-
-
 class RuntimeIMNotificationSession(BaseModel):
     """Private IM session metadata used for notification target selection."""
 
@@ -818,30 +880,6 @@ class RuntimeGlobalIMNotificationUpdateRequest(BaseModel):
     session_key: Optional[str] = Field(default=None, alias="sessionKey")
 
 
-class RuntimeIMNotificationPresenceUpdateRequest(BaseModel):
-    """Refresh one Wework client's foreground or away presence."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    client_id: str = Field(
-        ...,
-        alias="clientId",
-        min_length=1,
-        max_length=128,
-        pattern=r"^[A-Za-z0-9._:-]+$",
-    )
-    away: bool
-
-
-class RuntimeIMNotificationPresenceResponse(BaseModel):
-    """Aggregated away state after refreshing one Wework client."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    away: bool
-    ttl_seconds: int = Field(..., alias="ttlSeconds")
-
-
 class RuntimeTaskIMNotificationSubscriptionRequest(BaseModel):
     """Subscribe a runtime task to one or more private IM sessions."""
 
@@ -869,6 +907,7 @@ class RuntimeTaskArchiveResponse(BaseModel):
     accepted: bool
     local_task_id: str = Field(..., alias="taskId")
     workspace_path: Optional[str] = Field(default=None, alias="workspacePath")
+    cleanup_error: Optional[str] = Field(default=None, alias="cleanupError")
     error: Optional[str] = None
 
 
@@ -910,6 +949,7 @@ class RuntimeTaskCreateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     schema_version: Literal[1, 2, 3] = Field(default=1, alias="schemaVersion")
+    compile_on_device: bool = Field(default=False, alias="compileOnDevice")
     force_start: Optional[bool] = Field(default=None, alias="forceStart")
     wegent_team_id: Optional[int] = Field(
         default=None,
@@ -1036,11 +1076,15 @@ class RuntimeTaskCreateRequest(BaseModel):
             )
         if self.wegent_team_id is not None and self.schema_version < 3:
             raise ValueError("wegentTeamId requires RuntimeTaskCreateRequest V3")
+        if self.compile_on_device and (
+            self.schema_version != 2 or self.wegent_team_id is not None
+        ):
+            raise ValueError("compileOnDevice requires a direct V2 runtime intent")
         return self
 
 
 class RuntimeTaskMaterializeRequest(RuntimeTaskCreateRequest):
-    """Team intent compiled for direct local Executor dispatch."""
+    """Native or Team intent compiled for direct local Executor dispatch."""
 
     new_session: bool = Field(default=True, alias="newSession")
 

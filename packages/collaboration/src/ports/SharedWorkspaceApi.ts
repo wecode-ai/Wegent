@@ -1,4 +1,5 @@
 import type { RuntimeConversationClient } from "@wegent/chat-core";
+import type { RuntimeTaskAddress } from "@wegent/chat-core/runtime";
 import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
@@ -7,6 +8,7 @@ import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-type
 import type {
   CollaborationAgent,
   CollaborationAssignment,
+  CollaborationAssignmentReceipt,
   CollaborationAttachment,
   CollaborationBoardSnapshot,
   CollaborationComment,
@@ -40,7 +42,8 @@ export interface WorkspaceProjectCreateInput {
   description?: string;
   taskProvider?: "local" | "github" | "gitlab" | "dingtalk_aitable";
   visibility?: CollaborationProjectVisibility;
-  publicAccess?: { role: "Developer" | "Viewer" };
+  membershipMode?: "inherit" | "restricted";
+  publicAccess?: { role: "Viewer" };
   defaultIssueSecurity?: "open" | "related";
   providerConfig?: Record<string, unknown>;
   includeDefaultAgent?: boolean;
@@ -48,14 +51,17 @@ export interface WorkspaceProjectCreateInput {
 
 export interface WorkspaceProjectUpdateInput {
   version: number;
+  tagChange?: { source: string; target: string | null };
   name?: string;
   description?: string;
   tags?: string[];
   visibility?: CollaborationProjectVisibility;
-  publicAccess?: { role: "Developer" | "Viewer" };
+  membershipMode?: "inherit" | "restricted";
+  publicAccess?: { role: "Viewer" };
   defaultIssueSecurity?: "open" | "related";
   providerConfig?: Record<string, unknown>;
   boardConfig?: CollaborationProject["board_config"];
+  boardViews?: CollaborationProject["board_views"];
   cardDisplay?: CollaborationProject["card_display"];
   pullRequestAutomation?: Record<string, unknown>;
   workflowDefinition?: Record<string, unknown>;
@@ -78,10 +84,16 @@ export interface WorkspaceProjectUpdateInput {
 }
 
 export interface WorkspaceMyWorkItem extends CollaborationIssue {
+  attention_order?: [number, number, string] | null;
   project_key: string;
   project_name: string;
   has_active_task: boolean;
   is_unread?: boolean;
+  task_bindings?: WorkspaceTaskBinding[];
+  assignment_context?: Pick<
+    CollaborationAssignment,
+    "body" | "created_by_user_name" | "created_at"
+  > | null;
 }
 
 export interface WorkspaceMessageImportInput {
@@ -99,6 +111,33 @@ export interface WorkspaceIssueListFilters {
   executionState?: string;
 }
 
+export interface AssistantParticipationReference {
+  kind: string;
+  id: string;
+}
+
+export interface AssistantParticipation {
+  id: string;
+  projectId: string;
+  issueId: string;
+  ownerUserId: number;
+  ownerDisplayName: string | null;
+  roleId: string;
+  endpointRef: string;
+  conversationId: string | null;
+  source: AssistantParticipationReference;
+  workroomRef: AssistantParticipationReference | null;
+  traceRef: string | null;
+  historyState: "unverified" | "restricted" | "history-unavailable";
+  auditSource: string;
+}
+
+export interface AssistantParticipationWorkroom {
+  participation: AssistantParticipation;
+  runtimeAddress: RuntimeTaskAddress | null;
+  backendTask?: { taskId: number; executionUrl: string } | null;
+}
+
 export interface WorkspaceIssuePageInput {
   status: string;
   parentId: string | null;
@@ -107,6 +146,7 @@ export interface WorkspaceIssuePageInput {
 }
 
 export interface WorkspaceTaskBinding {
+  standInPending?: boolean | null;
   id: string;
   projectId: string;
   issueId: string | null;
@@ -136,6 +176,9 @@ export interface WorkspaceBoardSnapshot extends CollaborationBoardSnapshot {
 }
 
 export interface WorkspaceIssueCreateInput {
+  requestId?: string;
+  personalTask?: boolean;
+  milestoneId?: string | null;
   title: string;
   description?: string;
   status?: string;
@@ -153,6 +196,8 @@ export interface WorkspaceIssueCreateInput {
 }
 
 export interface WorkspaceIssueUpdateInput {
+  milestoneId?: string | null;
+  position?: { beforeItemId: string | null };
   version: number;
   securityLevel?: "open" | "related";
   title?: string;
@@ -164,12 +209,14 @@ export interface WorkspaceIssueUpdateInput {
   assigneeGroupId?: string | null;
   assigneeAgentId?: string | null;
   assigneeTeamId?: number | null;
+  notifyAssignee?: boolean;
   startAt?: string | null;
   dueAt?: string | null;
   tags?: string[];
 }
 
 export interface WorkspaceIssueAssignmentInput {
+  position?: { beforeItemId: string | null };
   version: number;
   assigneeType: "user" | "agent" | "team" | "group";
   assigneeId: string;
@@ -252,6 +299,63 @@ export interface CollaborationGroupUpdateInput extends Partial<CollaborationGrou
   version: number;
 }
 
+export interface ProjectAssistantRosterEntry {
+  id: string;
+  projectId: string;
+  userId: number;
+  userName: string;
+  roleId: string;
+  endpointRef: string;
+  endpointKind: "local_wework" | "cloud_device" | "wegent_agent";
+  displayName: string;
+  enabled: boolean;
+  capabilityTags: string[];
+  autonomyPolicy: Record<string, unknown>;
+  availability: "online" | "offline" | "unknown";
+  version: number;
+}
+
+export interface ProjectAssistantRosterInput {
+  userId: number;
+  roleId: string;
+  endpointRef: string;
+  displayName: string;
+  enabled: boolean;
+  capabilityTags?: string[];
+  autonomyPolicy?: Record<string, unknown>;
+  availability?: "online" | "offline" | "unknown";
+  version?: number;
+}
+
+export interface ProjectAssistantDispatchInput {
+  intentId: string;
+  goal: string;
+  riskLevel: "low" | "medium" | "high";
+  description?: string;
+  dueAt?: string;
+  managerUserId?: number;
+  confirmationState: "confirmed";
+  assignments: Array<{
+    rosterEntryId?: string;
+    userId: number;
+    brief: string;
+  }>;
+}
+
+export interface ProjectAssistantDispatchResult {
+  dispatchId: string;
+  intentId: string;
+  rootIssueId: string;
+  managerUserId: number;
+  children: Array<{
+    issueId: string;
+    userId: number;
+    rosterEntryId: string;
+    status: string;
+  }>;
+  replayed: boolean;
+}
+
 export interface WorkspaceExecutionEnvironmentCreateInput {
   deviceId: number;
 }
@@ -278,6 +382,10 @@ export interface WorkspaceDeliveryAsset {
 }
 
 export interface WorkspaceDelivery {
+  title?: string;
+  version?: number;
+  sourceTaskSnapshot?: Record<string, unknown> | null;
+  createdByUserId?: number | null;
   id: string;
   issueId: string;
   status: "draft" | "delivered";
@@ -316,6 +424,7 @@ export interface WorkspaceAutomationRule {
   eventType: import("../automation/types").AutomationEventType | null;
   eventConfig: Record<string, unknown>;
   cronExpression: string | null;
+  workdayOnly?: boolean;
   timezone: string;
   runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
   executionDeviceId: string | null;
@@ -338,6 +447,7 @@ export interface WorkspaceAutomationInput {
   eventType: import("../automation/types").AutomationEventType | null;
   eventConfig: Record<string, unknown>;
   cronExpression: string | null;
+  workdayOnly?: boolean;
   timezone: string;
   runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
   executionDeviceId: string | null;
@@ -421,6 +531,10 @@ export interface SharedWorkspaceAutomationExecutionCatalogApi {
 export interface WorkspaceProjectAgent extends CollaborationAgent {
   status?: string;
   systemPrompt?: string;
+  executionPolicy?:
+    | import("../agent-form/runnerRouting").AgentExecutionPolicy
+    | null;
+  modelPolicy?: import("../agent-form/runnerRouting").AgentModelPolicy | null;
   [key: string]: unknown;
 }
 
@@ -469,10 +583,38 @@ export interface SharedWorkspaceProjectsApi {
     input: CollaborationGroupUpdateInput,
   ): Promise<import("../types").CollaborationGroup>;
   removeCollaborationGroup?(projectId: string, groupId: string): Promise<void>;
+  listAssistantRoster?(
+    projectId: string,
+  ): Promise<ProjectAssistantRosterEntry[]>;
+  saveAssistantRosterEntry?(
+    projectId: string,
+    input: ProjectAssistantRosterInput,
+  ): Promise<ProjectAssistantRosterEntry>;
+  createAssistantDispatch?(
+    projectId: string,
+    input: ProjectAssistantDispatchInput,
+  ): Promise<ProjectAssistantDispatchResult>;
+  backfillAssistantParticipations?(
+    projectId: string,
+    input?: { dryRun?: boolean },
+  ): Promise<{
+    dryRun: boolean;
+    created: number;
+    existing: number;
+    items: AssistantParticipation[];
+  }>;
 }
 
 export interface SharedWorkspaceMyWorkApi {
   list(): Promise<WorkspaceMyWorkItem[]>;
+  page?(input?: {
+    cursor?: string;
+    limit?: number;
+    scope?: "assigned" | "created" | "participating";
+    includeCompleted?: boolean;
+    order?: "recent" | "attention" | "activity" | "assignment" | "priority";
+    viewerIds?: readonly (string | number)[];
+  }): Promise<WorkspacePage<WorkspaceMyWorkItem>>;
 }
 
 export interface SharedWorkspaceIssuesApi {
@@ -520,17 +662,55 @@ export interface SharedWorkspaceIssuesApi {
   restore(issueId: string): Promise<CollaborationIssue[]>;
   reorder(
     projectId: string,
-    input: { parentId: string | null; status: string; issueIds: string[] },
+    input: {
+      parentId: string | null;
+      status: string | null;
+      issueIds: string[];
+    },
   ): Promise<CollaborationIssue[]>;
   markRead(
     issueId: string,
     activitySequence?: number,
+    contentRevision?: number,
   ): Promise<CollaborationIssue>;
+  listAssistantParticipations?(
+    issueId: string,
+  ): Promise<AssistantParticipation[]>;
+  readAssistantParticipation?(
+    issueId: string,
+    participationId: string,
+  ): Promise<AssistantParticipationWorkroom>;
+  backfillAssistantParticipations?(
+    issueId: string,
+    input?: { dryRun?: boolean },
+  ): Promise<{
+    dryRun: boolean;
+    created: number;
+    existing: number;
+    items: AssistantParticipation[];
+  }>;
 }
 
 export interface SharedWorkspaceCommentsApi {
   list(issueId: string): Promise<CollaborationComment[]>;
-  create(issueId: string, body: string): Promise<CollaborationComment>;
+  create(
+    issueId: string,
+    body: string,
+    options?: {
+      clientMessageId?: string;
+      projectId?: string;
+      assistantSource?: { deviceId: string; taskId: string };
+    },
+  ): Promise<CollaborationComment>;
+  createAssistantPublication?(
+    issueId: string,
+    body: string,
+    options: {
+      clientMessageId: string;
+      projectId: string;
+      assistantSource: { deviceId: string; taskId: string };
+    },
+  ): Promise<CollaborationComment>;
 }
 
 export interface SharedWorkspaceAssignmentsApi {
@@ -546,6 +726,10 @@ export interface SharedWorkspaceAssignmentsApi {
 }
 
 export interface SharedCollaborationWorkspacesApi {
+  transferOwnership?(
+    workspaceId: string,
+    input: { userId: number; version: number },
+  ): Promise<CollaborationWorkspace>;
   registerRunner?(
     workspaceId: string,
     name: string,
@@ -573,7 +757,15 @@ export interface SharedCollaborationWorkspacesApi {
     input: WorkspaceMemberUpdateInput,
   ): Promise<CollaborationWorkspaceMember>;
   removeMember(workspaceId: string, userId: number): Promise<void>;
-  listAgents(workspaceId: string): Promise<CollaborationOwnedAgent[]>;
+  createTemplateAgent?(
+    workspaceId: string,
+    agent: import("../templates/types").TemplateAgent,
+    routing: import("../templates/types").TemplateAgentRouting,
+  ): Promise<WorkspaceProjectAgent>;
+  listAgents(
+    workspaceId: string,
+    options?: { forceRefresh?: boolean },
+  ): Promise<CollaborationOwnedAgent[]>;
   addAgent(
     workspaceId: string,
     input: WorkspaceAgentCreateInput,
@@ -617,6 +809,7 @@ export interface SharedCollaborationResourcesApi {
     cloud?(): Promise<CollaborationExecutionEnvironment[]>;
   };
   removeAgent?(agent: CollaborationOwnedAgent): Promise<void>;
+  removeDevice?(device: CollaborationExecutionEnvironment): Promise<void>;
 }
 
 /**
@@ -653,6 +846,11 @@ export interface SharedWorkspaceGitRepositoriesApi {
   ): Promise<WorkspaceGitBranch[]>;
 }
 
+export interface IssueAttachmentContext {
+  projectId: string;
+  issueId: string;
+}
+
 export interface SharedWorkspaceAttachmentsApi {
   list(issueId: string): Promise<CollaborationAttachment[]>;
   listProjectTaskAttachments(
@@ -663,10 +861,17 @@ export interface SharedWorkspaceAttachmentsApi {
     issueId: string,
     contextIds: number[],
   ): Promise<CollaborationAttachment[]>;
-  access(attachmentId: string): Promise<WorkspaceBinaryAccess>;
-  read(attachmentId: string): Promise<Blob>;
-  download?(attachmentId: string, filename: string): Promise<void>;
-  remove(attachmentId: string): Promise<void>;
+  access(
+    attachmentId: string,
+    context?: IssueAttachmentContext,
+  ): Promise<WorkspaceBinaryAccess>;
+  read(attachmentId: string, context?: IssueAttachmentContext): Promise<Blob>;
+  download?(
+    attachmentId: string,
+    filename: string,
+    context?: IssueAttachmentContext,
+  ): Promise<void>;
+  remove(attachmentId: string, context?: IssueAttachmentContext): Promise<void>;
 }
 
 export interface SharedWorkspaceCollaboratorsApi {
@@ -734,6 +939,7 @@ export interface SharedWorkspaceDeliveriesApi {
   create(
     issueId: string,
     input: {
+      title?: string;
       markdown: string;
       chat?: Record<string, unknown>;
       sourceTask?: WorkspaceRuntimeTaskAddress;
@@ -749,6 +955,19 @@ export interface SharedWorkspaceDeliveriesApi {
     input: { fulfillments: Array<Record<string, unknown>> },
   ): Promise<WorkspaceDelivery>;
   discardDraft(deliveryId: string): Promise<void>;
+  update?(
+    deliveryId: string,
+    input: WorkspaceDeliveryUpdate,
+  ): Promise<WorkspaceDelivery>;
+}
+
+export interface WorkspaceDeliveryUpdate {
+  title: string;
+  version: number;
+  markdown: string;
+  chat: Record<string, unknown> | null;
+  retained_asset_ids: string[];
+  files: Array<{ relative_path: string; file: File }>;
 }
 
 export interface SharedWorkspaceExecutionsApi {
@@ -848,7 +1067,11 @@ export interface SharedWorkspaceRuntimeProfilesApi {
 }
 
 export interface SharedWorkspaceAgentsApi {
-  list(projectId: string): Promise<WorkspaceProjectAgent[]>;
+  remove(projectId: string, agentId: string, version: number): Promise<void>;
+  list(
+    projectId: string,
+    options?: { includeArchived?: boolean; forceRefresh?: boolean },
+  ): Promise<WorkspaceProjectAgent[]>;
   create(
     projectId: string,
     input: Record<string, unknown>,
@@ -906,7 +1129,47 @@ export interface SharedWorkspaceRuntimeApi extends RuntimeConversationClient {
   ): Promise<Blob>;
 }
 
+export interface WorkspaceStandInWorkspace {
+  projectKey: string;
+  executionMode: "current_workspace" | "git_worktree";
+  branch?: string | null;
+}
+
+export interface WorkspaceStandInSettings {
+  goalMode?: boolean;
+  modelOptions?: Record<string, string>;
+  model?: import("../agent-form/runnerRouting").RunnerModelIdentity | null;
+  workspace?: WorkspaceStandInWorkspace | null;
+  id?: string;
+  name?: string;
+  tags?: string[];
+  enabled: boolean;
+  prompt: string;
+  executionDeviceId: string;
+  version: number;
+}
+
 export interface SharedWorkspaceApi {
+  metrics?: import("../metrics/types").CollaborationMetricsApi;
+  milestones?: import("../milestones/types").MilestonesApi;
+  standIn?: {
+    run?(
+      projectId: string,
+      issueId: string,
+      deviceId: string,
+      standInId?: string,
+    ): Promise<WorkspaceRuntimeTaskAddress>;
+    get(
+      projectId: string,
+      deviceId?: string,
+      standInId?: string,
+    ): Promise<WorkspaceStandInSettings>;
+    save(
+      projectId: string,
+      settings: WorkspaceStandInSettings,
+      deviceId?: string,
+    ): Promise<WorkspaceStandInSettings>;
+  };
   /** Device-addressed execution transcripts and live runtime events. */
   runtime?: SharedWorkspaceRuntimeApi;
   /** Live project threads, when supported by the host. */
@@ -919,6 +1182,14 @@ export interface SharedWorkspaceApi {
   issues: SharedWorkspaceIssuesApi;
   comments: SharedWorkspaceCommentsApi;
   assignments?: SharedWorkspaceAssignmentsApi;
+  assignmentReceipts?: {
+    list(issueId: string): Promise<CollaborationAssignmentReceipt[]>;
+    acknowledge(
+      issueId: string,
+      assignmentId: string,
+      userId: number,
+    ): Promise<unknown>;
+  };
   attachments: SharedWorkspaceAttachmentsApi;
   collaborators: SharedWorkspaceCollaboratorsApi;
   taskBindings: SharedWorkspaceTaskBindingsApi;
@@ -969,10 +1240,6 @@ export interface WeworkWorkspaceRuntimePort {
     title: string,
     description: string,
   ): Promise<{ issue: CollaborationIssue }>;
-  updateTrackedTaskTitle(
-    task: WorkspaceRuntimeTaskAddress,
-    title: string,
-  ): Promise<CollaborationIssue | null>;
   reportExecutionLifecycle(
     projectId: string,
     executionId: number,

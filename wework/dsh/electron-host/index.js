@@ -1,17 +1,28 @@
+import { createRequestSecurity } from './request-security.js'
+import { registerHostEventStream } from './event-stream.js'
 import { ElectronHostClient, ElectronHostError } from './electron-host-client.js'
 import { createWeworkDesktopService, WEWORK_DESKTOP_SERVICE_KEY } from './desktop-service.js'
 
 export const name = 'wework-electron-host'
-export const inject = ['webServer']
+export const inject = ['webServer', 'connection']
 
 const BASE_PATH = '/wework/electron-host/v1'
 const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024
 
 export async function apply(ctx) {
+  const security = createRequestSecurity(ctx.connection, ctx.webServer.port)
+  ctx.effect(
+    () => ctx.reflect.provide('weworkRequestSecurity', security),
+    'wework-electron-host: local HTTP authentication'
+  )
   const client = ElectronHostClient.fromEnvironment(process.env, {
     onDisconnect: hostDisconnectHandler(ctx),
   })
   await client.start()
+  ctx.effect(
+    () => registerHostEventStream(ctx, security, client, `${BASE_PATH}/events`),
+    'wework-electron-host: event stream'
+  )
   const generation = createWeworkDesktopService(client)
   ctx.effect(() => {
     const unprovide = ctx.reflect.provide(WEWORK_DESKTOP_SERVICE_KEY, generation.service)
@@ -26,7 +37,7 @@ export async function apply(ctx) {
       ctx.webServer.register({
         kind: 'exact',
         path: BASE_PATH,
-        handler: (req, res) => describe(req, res, client),
+        handler: security.wrap((req, res) => describe(req, res, client)),
       }),
     `wework-electron-host: ${BASE_PATH}`
   )
@@ -35,7 +46,11 @@ export async function apply(ctx) {
       ctx.webServer.register({
         kind: 'exact',
         path: `${BASE_PATH}/invoke`,
-        handler: (req, res) => invoke(req, res, client),
+        handler: security.wrap((req, res) => invoke(req, res, client), {
+          rpc: true,
+          // Runtime preparation has its own deadline of up to 21 minutes.
+          rpcTimeoutMs: 22 * 60_000,
+        }),
       }),
     `wework-electron-host: ${BASE_PATH}/invoke`
   )
@@ -50,34 +65,44 @@ export function hostDisconnectHandler(ctx) {
 }
 
 async function describe(req, res, client) {
-  if (!trustedBrowserRequest(req)) {
-    sendJson(res, 403, { error: { code: 'forbidden', message: 'Forbidden' } })
-    return
-  }
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     methodNotAllowed(res, 'GET, HEAD')
     return
   }
-  sendJson(res, 200, client.describe(), req.method === 'HEAD')
+  const description = client.describe()
+  sendJson(
+    res,
+    200,
+    {
+      ...description,
+      capabilities: description.capabilities.filter(
+        capability => !capability.startsWith('secureStorage.')
+      ),
+    },
+    req.method === 'HEAD'
+  )
 }
 
 async function invoke(req, res, client) {
-  if (!trustedBrowserRequest(req)) {
-    sendJson(res, 403, { error: { code: 'forbidden', message: 'Forbidden' } })
-    return
-  }
   if (req.method !== 'POST') {
     methodNotAllowed(res, 'POST')
     return
   }
   try {
     const body = await readJsonBody(req)
+    if (res.writableEnded || res.destroyed) return
     if (!isRecord(body) || typeof body.capability !== 'string' || !isRecord(body.params)) {
       throw new ElectronHostError('invalid_params', 'Request must contain capability and params')
+    }
+    // Secret operations are available only to trusted DSH services over the private host pipe.
+    if (body.capability.startsWith('secureStorage.')) {
+      throw new ElectronHostError('capability_denied', 'Secret storage is not available over HTTP')
     }
     const result = await client.invoke(body.capability, body.params)
     sendJson(res, 200, { ok: true, result: result ?? null })
   } catch (error) {
+    if (res.writableEnded || res.destroyed) return
+    if (res.headersSent) return res.destroy()
     const normalized =
       error instanceof ElectronHostError
         ? error
@@ -96,28 +121,10 @@ async function invoke(req, res, client) {
   }
 }
 
-function trustedBrowserRequest(req) {
-  const remoteAddress = req.socket?.remoteAddress ?? ''
-  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress)) {
-    return false
-  }
-  const fetchSite = singleHeader(req.headers['sec-fetch-site'])
-  if (fetchSite && !['same-origin', 'none'].includes(fetchSite)) return false
-  const origin = singleHeader(req.headers.origin)
-  const host = singleHeader(req.headers.host)
-  if (!origin) return true
-  if (!host) return false
-  try {
-    return new URL(origin).host === host
-  } catch {
-    return false
-  }
-}
-
 async function readJsonBody(req) {
   let bytes = 0
   const chunks = []
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     bytes += buffer.byteLength
     if (bytes > MAX_REQUEST_BODY_BYTES) {
@@ -138,6 +145,7 @@ function sendJson(res, status, value, head = false) {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'content-length': Buffer.byteLength(body),
+    ...(status >= 400 ? { connection: 'close' } : {}),
   })
   res.end(head ? undefined : body)
 }
@@ -148,7 +156,8 @@ function methodNotAllowed(res, allow) {
 }
 
 function statusForError(error) {
-  if (['invalid_json', 'invalid_params', 'request_too_large'].includes(error.code)) {
+  if (error.code === 'request_too_large') return 413
+  if (['invalid_json', 'invalid_params'].includes(error.code)) {
     return 400
   }
   if (error.code === 'capability_denied') return 403
@@ -157,10 +166,6 @@ function statusForError(error) {
     return 503
   }
   return 500
-}
-
-function singleHeader(value) {
-  return Array.isArray(value) ? value[0] : value
 }
 
 function isRecord(value) {

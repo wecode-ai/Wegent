@@ -16,21 +16,43 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    case,
+    cast,
     event,
     inspect,
     or_,
     select,
 )
 from sqlalchemy.engine import Connection
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import column_property
 from sqlalchemy.sql import func
 
 from app.core.provider_credentials import mask_provider_config
 from app.db.base import Base
+from app.models.resource_member import ResourceMember
 from shared.models.db.types import big_integer_id_type
 
 
 def _numeric_id() -> str:
     return str(secrets.randbelow(9_000_000_000_000_000_000) + 1)
+
+
+def project_parent_relationships():
+    """Project containment remains in the relationship table used by v1."""
+    return (
+        select(
+            ResourceMember.resource_id.label("project_id"),
+            cast(func.min(ResourceMember.entity_id), Integer).label("workspace_id"),
+        )
+        .where(
+            ResourceMember.resource_type == "CloudProject",
+            ResourceMember.entity_type == "workspace",
+            ResourceMember.status == "approved",
+        )
+        .group_by(ResourceMember.resource_id)
+        .having(func.count(func.distinct(ResourceMember.entity_id)) == 1)
+    )
 
 
 class LoopNode(Base):
@@ -156,8 +178,66 @@ class LoopNode(Base):
     )
 
 
+class ProjectMilestone(LoopNode):
+    """Project delivery milestone stored as a unified node."""
+
+    __mapper_args__ = {"polymorphic_identity": "milestone"}
+
+
+class LoopItemActiveAssignment(LoopNode):
+    """Current-assignment index nodes; parent is the Issue, loop item is the event."""
+
+    __mapper_args__ = {"polymorphic_identity": "assignment_index"}
+
+
+class StandInIssueInbox(LoopNode):
+    """Recipient-owned sequence for durable Issue wakeups, not human reminders."""
+
+    __mapper_args__ = {"polymorphic_identity": "stand_in_issue_inbox"}
+
+
+class StandInIssueEvent(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "stand_in_issue_event"}
+
+
 class CloudProject(LoopNode):
     __mapper_args__ = {"polymorphic_identity": "project"}
+
+    # Old and new backends use the same containment records. Ambiguous parents
+    # provide no authority; neither membership nor creation implies a parent.
+    workspace_id = column_property(
+        select(
+            case(
+                (
+                    func.count(func.distinct(ResourceMember.entity_id)) == 1,
+                    cast(func.min(ResourceMember.entity_id), Integer),
+                ),
+                else_=None,
+            )
+        )
+        .where(
+            ResourceMember.resource_type == "CloudProject",
+            ResourceMember.resource_id == cast(LoopNode.id, Integer),
+            ResourceMember.entity_type == "workspace",
+            ResourceMember.status == "approved",
+        )
+        .correlate_except(ResourceMember)
+        .scalar_subquery()
+    )
+
+    @hybrid_property
+    def membership_mode(self) -> str:
+        return (self.metadata_json or {}).get("membership_mode", "inherit")
+
+    @membership_mode.setter
+    def membership_mode(self, value: str) -> None:
+        self.metadata_json = {**(self.metadata_json or {}), "membership_mode": value}
+
+    @membership_mode.expression
+    def membership_mode(cls):
+        return func.coalesce(
+            cls.metadata_json["membership_mode"].as_string(), "inherit"
+        )
 
     @property
     def tags(self) -> list[str]:
@@ -199,6 +279,20 @@ class CloudProject(LoopNode):
 
 class LoopItem(LoopNode):
     __mapper_args__ = {"polymorphic_identity": "task"}
+
+    @property
+    def badges(self) -> list[dict[str, object]]:
+        metadata = self.metadata_json
+        values = metadata.get("badges") if isinstance(metadata, dict) else None
+        return (
+            [dict(value) for value in values if isinstance(value, dict)]
+            if isinstance(values, list)
+            else []
+        )
+
+    @property
+    def milestone_id(self) -> str | None:
+        return (self.metadata_json or {}).get("milestone_id")
 
     @property
     def tags(self) -> list[str]:
@@ -307,6 +401,12 @@ class CloudProjectLocalBinding(LoopNode):
 
 
 class LoopItemTaskBinding(LoopNode):
+    @property
+    def stand_in_pending(self) -> bool | None:
+        metadata = self.metadata_json
+        value = metadata.get("stand_in_pending") if isinstance(metadata, dict) else None
+        return value if isinstance(value, bool) else None
+
     __mapper_args__ = {"polymorphic_identity": "execution"}
 
     @property
@@ -383,6 +483,10 @@ class CloudProjectFile(LoopNode):
     def __init__(self, **kwargs: object) -> None:
         kwargs.setdefault("size_bytes", 0)
         super().__init__(**kwargs)
+
+
+class LoopItemShareSource(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "issue_share_source"}
 
 
 class LoopItemAttachment(LoopNode):

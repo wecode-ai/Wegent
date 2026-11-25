@@ -1,7 +1,9 @@
-import { useEffect, useRef } from 'react'
-import { Loader2, Trash2 } from 'lucide-react'
 import type { Site } from '@/api/sites'
 import { useTranslation } from '@/hooks/useTranslation'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { Loader2, Trash2 } from 'lucide-react'
+import { useRef } from 'react'
 
 interface DeleteSiteDialogProps {
   site: Site
@@ -19,19 +21,7 @@ export function DeleteSiteDialog({
   onConfirm,
 }: DeleteSiteDialogProps) {
   const { t } = useTranslation('sites')
-  const cancelButtonRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    cancelButtonRef.current?.focus()
-  }, [])
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !loading) onCancel()
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [loading, onCancel])
+  const dialogRef = useRef<HTMLDivElement>(null)
 
   return (
     <div
@@ -40,17 +30,25 @@ export function DeleteSiteDialog({
         if (!loading && event.target === event.currentTarget) onCancel()
       }}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="site-delete-dialog-title"
-        aria-describedby="site-delete-dialog-description"
-        data-testid="site-delete-dialog"
-        className="w-full max-w-[420px] rounded-lg border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
-        onClick={event => event.stopPropagation()}
+      <DialogSurface
+        onClose={() => {
+          if (!loading) onCancel()
+        }}
+        initialFocus={'[data-testid="site-delete-cancel-button"]'}
+        render={
+          <div
+            ref={dialogRef}
+            tabIndex={-1}
+            aria-labelledby="site-delete-dialog-title"
+            aria-describedby="site-delete-dialog-description"
+            data-testid="site-delete-dialog"
+            className="w-full max-w-[420px] rounded-lg border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
+            onClick={event => event.stopPropagation()}
+          />
+        }
       >
         <div className="flex items-start gap-3">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-red-500/10 text-red-500">
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-destructive/10 text-destructive wework:bg-red-500/10 wework:text-red-500">
             <Trash2 className="h-4 w-4" aria-hidden="true" />
           </div>
           <div className="min-w-0 flex-1">
@@ -67,15 +65,18 @@ export function DeleteSiteDialog({
               })}
             </p>
             {error && (
-              <p className="mt-2 text-xs leading-5 text-red-500" role="alert">
+              <p
+                className="mt-2 text-xs leading-5 text-destructive wework:text-red-500"
+                role="alert"
+              >
                 {error}
               </p>
             )}
           </div>
         </div>
         <div className="mt-5 flex justify-end gap-2">
-          <button
-            ref={cancelButtonRef}
+          <ControlButton
+            variant="unstyled"
             type="button"
             data-testid="site-delete-cancel-button"
             onClick={onCancel}
@@ -83,19 +84,21 @@ export function DeleteSiteDialog({
             className="h-8 rounded-md px-3 text-sm text-text-secondary transition-colors hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
             {t('cancel', '取消')}
-          </button>
-          <button
+          </ControlButton>
+          <ControlButton
+            variant="destructive"
+            size="sm"
             type="button"
             data-testid="site-delete-confirm-button"
             onClick={onConfirm}
             disabled={loading}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-red-600 px-3 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-destructive px-3 text-sm font-medium text-destructive-contrast transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50 wework:bg-red-600 wework:text-white wework:hover:bg-red-700"
           >
             {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
             {loading ? t('deleting', '删除中') : t('confirm_delete', '删除')}
-          </button>
+          </ControlButton>
         </div>
-      </div>
+      </DialogSurface>
     </div>
   )
 }

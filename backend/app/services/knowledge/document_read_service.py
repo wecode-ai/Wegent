@@ -10,7 +10,11 @@ from typing import Any, Dict, Optional
 from sqlalchemy.orm import Session
 
 from app.models.knowledge import DocumentStatus, KnowledgeDocument
-from app.models.subtask_context import ContextType, SubtaskContext
+from app.services.knowledge.document_text_sources import (
+    DocumentTextSources,
+    load_document_text_sources,
+)
+from app.services.knowledge.read_reporting import report_read
 
 logger = logging.getLogger(__name__)
 
@@ -46,28 +50,16 @@ class DocumentReadService:
     @staticmethod
     def _load_attachment_contexts(
         db: Session,
-        attachment_ids: set[int],
-    ) -> dict[int, SubtaskContext]:
-        """Load attachment contexts in bulk and index them by ID."""
-        if not attachment_ids:
-            return {}
-
-        contexts = (
-            db.query(SubtaskContext)
-            .filter(
-                SubtaskContext.id.in_(attachment_ids),
-                SubtaskContext.context_type == ContextType.ATTACHMENT.value,
-            )
-            .all()
-        )
-        return {context.id: context for context in contexts}
+        documents: list[KnowledgeDocument],
+    ) -> dict[int, DocumentTextSources]:
+        """Load authorized canonical originals and proven conversions by document."""
+        return load_document_text_sources(db, documents)
 
     @staticmethod
     def _build_document_result(
         *,
         document: KnowledgeDocument,
-        attachment: Optional[SubtaskContext],
-        converted_attachment: Optional[SubtaskContext] = None,
+        text_sources: DocumentTextSources,
         offset: int,
         limit: int,
     ) -> Dict[str, Any]:
@@ -76,12 +68,8 @@ class DocumentReadService:
         total_length = 0
         actual_start = 0
 
-        # Prefer converted attachment content (high-quality Markdown)
-        # Fall back to original attachment's extracted_text
-        source_attachment = converted_attachment or attachment
-
-        if source_attachment and source_attachment.extracted_text:
-            full_content = source_attachment.extracted_text
+        full_content = text_sources.select_text()
+        if full_content is not None:
             total_length = len(full_content)
             actual_start = min(offset, total_length)
             end = min(actual_start + limit, total_length)
@@ -162,6 +150,8 @@ class DocumentReadService:
         knowledge_base_ids: Optional[list[int]] = None,
         user_subtask_id: Optional[int] = None,
         user_id: Optional[int] = None,
+        actor_user_id: Optional[int] = None,
+        entrypoint: Optional[str] = None,
         searchable_only: bool = True,
     ) -> list[Dict[str, Any]]:
         """Read searchable bodies, or stored bodies for authorized management preview."""
@@ -172,20 +162,15 @@ class DocumentReadService:
             db, document_ids, searchable_only=searchable_only
         )
 
-        # Collect all attachment_ids to load (original + converted)
-        all_attachment_ids: set[int] = set()
-        converted_id_map: dict[int, int] = {}  # document_id -> converted_attachment_id
-        for document in documents_by_id.values():
-            if document.attachment_id > 0:
-                all_attachment_ids.add(document.attachment_id)
-            # Use getattr for compatibility with test mocks (SimpleNamespace)
-            converted_id = getattr(document, "converted_attachment_id", None)
-            if converted_id:
-                all_attachment_ids.add(converted_id)
-                converted_id_map[document.id] = converted_id
-
-        attachments_by_id = self._load_attachment_contexts(db, all_attachment_ids)
         allowed_kb_ids = set(knowledge_base_ids or [])
+        text_sources_by_id = self._load_attachment_contexts(
+            db,
+            [
+                document
+                for document in documents_by_id.values()
+                if not allowed_kb_ids or document.kind_id in allowed_kb_ids
+            ],
+        )
         results: list[Dict[str, Any]] = []
         document_ids_by_kb: dict[int, list[int]] = {}
 
@@ -198,6 +183,13 @@ class DocumentReadService:
                         "error": "Document not found",
                         "error_code": DOCUMENT_READ_ERROR_NOT_FOUND,
                     }
+                )
+                report_read(
+                    results[-1],
+                    user_id=user_id,
+                    actor_user_id=actor_user_id,
+                    subtask_id=user_subtask_id,
+                    entrypoint=entrypoint,
                 )
                 continue
 
@@ -215,24 +207,31 @@ class DocumentReadService:
                         "error_code": DOCUMENT_READ_ERROR_ACCESS_DENIED,
                     }
                 )
+                report_read(
+                    results[-1],
+                    user_id=user_id,
+                    actor_user_id=actor_user_id,
+                    subtask_id=user_subtask_id,
+                    entrypoint=entrypoint,
+                )
                 continue
 
-            attachment = attachments_by_id.get(document.attachment_id)
-            converted_attachment = (
-                attachments_by_id.get(converted_id_map[document.id])
-                if document.id in converted_id_map
-                else None
-            )
             results.append(
                 self._build_document_result(
                     document=document,
-                    attachment=attachment,
-                    converted_attachment=converted_attachment,
+                    text_sources=text_sources_by_id[document.id],
                     offset=offset,
                     limit=limit,
                 )
             )
             document_ids_by_kb.setdefault(document.kind_id, []).append(document.id)
+            report_read(
+                results[-1],
+                user_id=user_id,
+                actor_user_id=actor_user_id,
+                subtask_id=user_subtask_id,
+                entrypoint=entrypoint,
+            )
 
         if user_subtask_id and user_id is not None and user_id > 0:
             try:

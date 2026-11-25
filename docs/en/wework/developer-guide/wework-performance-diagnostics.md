@@ -8,21 +8,37 @@ Wework includes an opt-in frontend performance diagnostics switch for investigat
 
 ## Debugging Multiple Instances
 
-For everyday development, `pnpm --filter wework dev:mac` uses the release app's Executor Home by default, so projects and tasks are shared with the locally installed release Wework. Each Wework process still communicates with its own executor child through stdio, preventing endpoint collisions or attachment to another executor. Use `pnpm --filter wework dev:mac -- --executor-isolation` when projects and tasks must be isolated temporarily.
+For everyday development, `pnpm --filter wework dev:mac` shares development history under `~/.wegent/development/workbench` across worktrees, separately from release data. Window state, logs, device identity, and IPC remain separate per worktree. The retained `--executor-isolation` argument is accepted; development data isolation is always enabled.
+
+Multiple dev instances can start concurrently with shared history. Preparation is serialized per Home. When the migration journal is complete and rollout metadata and SQLite indexes are current, later instances perform read-only admission without competing for active conversations' writer leases. Pending migrations, legacy providers, or index drift still require locked migration after writers exit. Startup never bypasses locks, rewrites live sessions, or reports failed preparation as ready.
 
 `ai:verify` and desktop E2E do not use that shared default. They explicitly create a temporary Executor Home, projects directory, device ID, and unique Electron app-data namespace, isolating tasks, projects, application data, and the single-instance lock from release and other verification sessions.
 
-Development instances share one Cargo target directory by default so executor source changes can reuse incremental build artifacts. Set `WEGENT_DISABLE_SHARED_CARGO_TARGET=1` to use the project's default target directory when investigating shared build-cache issues.
+Cargo target directories are isolated by component and worktree; sccache shares compilation content. Set `WEGENT_DISABLE_SHARED_CARGO_TARGET=1` to place artifacts under the current worktree's target directory. See [Debug instance context](./wework-debug-instance-context.md) for directory rules.
 
 ## Diagnosing Startup Time
 
-The desktop startup screen waits only for the local executor to report ready through stdout; debug builds do not delay the workbench to finish an animation cycle. On a cold start, Electron starts a new sidecar directly and does not discover or attach to an existing executor.
+Desktop startup is gated by the local runtime and the current route's first-screen readiness conditions. On a cold start, Electron creates a new sidecar and the executor reports ready through stdout. The Renderer sends `renderer.startupReady` after the current surface and its required data are usable, starting the window handoff. Debug and release builds use the same handoff sequence.
 
-When the startup screen remains visible, align `Frontend logging initialized` in the frontend log with `app IPC stdio ready` in the executor log. The interval primarily measures local executor cold startup. Later entries such as `runtime work list finished` identify workbench data-loading time. Do not mistake a background cloud synchronization timeout for the local startup gate.
+The preferred initial window size is 1440×960. If either dimension reaches or exceeds the selected display's work area, both the splash and main window start with standard native maximization; otherwise they remain normal windows. A maximized handoff inherits that state directly without converting full-display dimensions back into normal-window frame bounds.
+
+The splash animation stage supports native window dragging, while the bottom status area and recovery buttons remain interactive. The stage and workbench use the appearance resolved for the same launch. Comet trails outline the mark from all sides at density 2.5 and speed 1.0, with long tails that taper and fade. Bright heads disappear before first contact with any glyph, leaving only contour strokes on the mark. Light mode uses an off-white surface with pigmented blue strokes; dark mode uses luminous heads. The completed mark immediately starts a left-to-right gradient sweep; waiting schedules no Canvas redraws. The footer shares the stage background, and the theme is set before styles and animation first paint to avoid a color flash.
+
+The complete mark and strands scale uniformly within the window and the footer's top edge, with clearance from the status content. If an extremely short window's footer covers the full-window center, decorative drawing is omitted until space returns, continuing the same animation timeline.
+
+During handoff, the splash completes formation, freezes the current gradient position, and advances progress to 100% over approximately 200ms. After two frame confirmations and a 50ms hold, the host aligns the main window's position and size and uses `capturePage()` to confirm a nonempty composited main-window frame. It then fades out the splash through native window opacity over 600ms on macOS and Windows. Electron native window opacity has no effect on Linux. The host records startup success after closing the splash and focusing the main window. Reduced motion presents the completed frame directly and skips the settling, hold, and fade animations.
+
+When the startup screen remains visible, correlate `Frontend logging initialized`, `app IPC stdio ready`, the current route's data-loading entries such as `runtime work list finished`, and the host's `renderer-startup-ready`, `main-window-show`, and `startup-splash-close` records. These distinguish executor cold startup, first-screen data loading, and window handoff. Measure `renderer-startup-ready` to `startup-splash-close` separately because that interval includes the completed frame, main-window compositing, and fade. Investigate background cloud synchronization through its corresponding sync logs.
+
+Normal desktop E2E reloads share `reloadMainWindow` from `workspace-flows.mjs`.
+A connected control channel does not imply a completed native startup handoff;
+the helper waits for splash closure, reloads, and waits for the replacement client.
+Combining `reloadApp` and `awaitReadyAfter` inside a scenario bypasses that gate,
+which can invalidate an in-flight `capturePage()` and hide the main window.
 
 ### First-Paint Gates and Idle Work
 
-The workbench first paint depends only on the local executor being available. It does not wait for the Codex app-server, plugin marketplace synchronization, or scans of directories eligible for cleanup. Features that need Codex start it on demand; maintenance such as plugin auto-updates, bundled marketplace preparation, and temporary-image cleanup runs through one renderer idle-task scheduler.
+Workbench first-paint gating requires the local executor and the current route's usable surface and required data. Features that need Codex start it on demand. Maintenance such as plugin auto-updates, bundled marketplace preparation, and temporary-image cleanup runs through one renderer idle-task scheduler.
 
 An idle task starts only when all of these conditions hold:
 
@@ -33,6 +49,12 @@ An idle task starts only when all of these conditions hold:
 Pending requests with the same task ID are coalesced, and idle tasks start serially. New user input postpones work that has not started, and a failed pressure probe prevents execution. The scheduler only decides when work may begin; a task must not perform synchronous heavy work on the renderer main thread. File scanning and copying belongs in the Executor blocking pool, directory cleanup uses asynchronous I/O in the Electron main process, and network synchronization remains asynchronous.
 
 After first paint, the bundled plugin marketplace computes a deterministic content SHA-256. When `.wework-content-sha256` in the destination matches the current content, Wework skips the copy. Changed content is replaced through a staging directory, and the hash participates in the Codex local-marketplace registration key. Bundled plugins therefore refresh after a Wework upgrade without recopied content on every launch of the same version.
+
+## Local RPC Queueing
+
+When `/wework/executor/v1/rpc` and `/wework/electron-host/v1/invoke` slow down together, inspect Timing in DevTools Network. If most time is spent in `Blocked` before sending, group the requests in that interval by the RPC body's `method` and correlate `x-request-id` with the Core DSH `RPC HTTP response` log. The log's `elapsed_ms` starts when DSH handles the request, which helps distinguish browser queueing from runtime processing.
+
+Concurrent task reads in the hybrid workbench share an in-flight local device discovery when their device routes are missing. Once discovery settles, a later route miss can still read live state. The `idle-executor-requests` desktop E2E checks that 30 concurrent reads send one `runtime.worktrees.capabilities` request and retain their individual task results.
 
 ## Diagnosing Runtime Task Creation
 
@@ -106,9 +128,9 @@ Codex filters `<codex_internal_context>` from history APIs, so Wework must prese
 
 The desktop workbench caches at most 10 ordinary panes and evicts them in least-recently-used order. An inactive pane that is no longer running releases transcript messages, historical DOM, pagination ranges, navigation indexes, and processing expansion state; returning to it reloads from the original runtime transcript.
 
-Electron conversations use one `@tanstack/react-virtual` message-row virtualizer for every conversation size instead of switching implementations at a message-count threshold. While the user remains at the bottom, the virtualizer uses `anchorTo: 'end'` to follow the list end. After the user scrolls upward, it must switch to `anchorTo: 'start'` so streaming row growth cannot make TanStack Virtual keep rewriting the scroll position. Scroll snapshots are consistently represented as the distance from the viewport bottom to the list bottom. Its shared `ResizeObserver` measures mounted message rows. An active streaming message must remain in the virtual range even when it is outside the visible range and overscan, so its growth continues to reach TanStack Virtual's measurement pipeline; otherwise, replacing its estimated height with its real height when it remounts can corrupt the historical reading position. While the user remains at the bottom, height changes preserve the end distance. After the user scrolls upward, the list instead records the first visible text scroll anchor and its viewport offset, then restores that text anchor when streaming content is remeasured. This keeps bottom-follow behavior without allowing the text being read to drift upward during streaming. The rendered range keeps 2 rows of overscan on each side. Message rows no longer use `IntersectionObserver` as a second windowing layer; an individual oversized Markdown response retains independent chunk windowing to bound the DOM inside one visible message. Chunks whose rich Markdown is not mounted retain lightweight plain text so rapid scrolling cannot expose a height-only blank region. Remaining `IntersectionObserver` usage covers independent behavior such as bottom-follow state and attachment previews.
+Electron conversations use one `@tanstack/react-virtual` message-row virtualizer for every conversation size instead of switching implementations at a message-count threshold. Follow and read modes use `anchorTo: 'end'`; reading disables `followOnAppend` and the end tolerance. Navigation and scrollbar dragging use `anchorTo: 'start'`. Scroll snapshots store the distance from the bottom, with message and text-anchor identities while reading. Synchronous layout and one shared `ResizeObserver` write real row heights through the same `resizeItem` entry. An active streaming message must remain in the virtual range even when it is outside the visible range and overscan, so its growth continues to reach TanStack Virtual's measurement pipeline; otherwise, replacing its estimated height with its real height when it remounts can corrupt the historical reading position. While the user remains at the bottom, height changes preserve the end distance. After the user scrolls upward, the list instead records the first visible text scroll anchor and its viewport offset, then restores that text anchor when streaming content is remeasured. This keeps bottom-follow behavior without allowing the text being read to drift upward during streaming. The rendered range keeps 2 rows of overscan on each side. Message rows no longer use `IntersectionObserver` as a second windowing layer; an individual oversized Markdown response retains independent chunk windowing to bound the DOM inside one visible message. Chunks whose rich Markdown is not mounted retain lightweight plain text so rapid scrolling cannot expose a height-only blank region. Remaining `IntersectionObserver` usage covers independent behavior such as bottom-follow state and attachment previews.
 
-The desktop conversation scroller uses a DOM bottom origin: `scrollTop` is `0` at the newest message and becomes negative while moving toward history. Business state, scroll snapshots, turn navigation, and E2E assertions use distance-from-bottom or content coordinates and must not depend directly on a top-origin `scrollTop`. TanStack Virtual still uses top offsets internally, but that conversion belongs exclusively in `useBottomOriginVirtualizer`; business components must not perform their own top-coordinate conversion. On a task switch, the hook writes the new conversation's bottom distance in the same layout commit so the UI never paints a top position and corrects it on the next frame.
+Desktop conversations use normal DOM coordinates: zero at the top and `scrollHeight - clientHeight` at the bottom. TanStack, scrollbar and navigation share this range without negative-offset conversion. `useConversationVirtualizer` owns virtual geometry; the controller owns follow, read, navigation and drag policy. Row and Markdown caches validate width, typography and content. Ordinary scrolling does not automatically start diagnostic capture.
 
 In non-split mode, the pane-stack parent owns the shared workbench content width and passes that stable value to a newly selected task pane. A pane's own measurement is only a fallback for startup, zero-width measurements, and split mode. The new pane must decide whether to dock the environment information panel from the shared width on its first frame. Rendering the chat at width `0` first and then subtracting the 320px side panel on the next frame causes a visible horizontal flash in the messages and composer.
 
@@ -189,9 +211,9 @@ WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # enable runtime work cache/emit mapping de
 
 ## Streaming Message Rendering
 
-Wework separates high-frequency executor text deltas from the visible Markdown cadence. Message state still receives and retains the complete content in real time, while `AssistantMarkdown` uses a lightweight buffer to advance visible text on browser frames. It catches up adaptively when the backlog grows, then retains a small character reserve and drains it slowly near the tail to smooth executor bursts and short delivery gaps. The renderer immediately aligns with complete content when streaming ends, content is replaced, or an update is not append-only, preserving final-message correctness.
+The desktop conversation cache keeps the full executor text as deltas arrive and coalesces high-frequency presentation notifications. Shared Markdown passes each published prefix directly to Streamdown. Terminal and interactive updates publish immediately.
 
-Live process-text, thinking, and plan block updates carry only `content_delta`; they must not resend cumulative `content` after every delta or at the completion boundary. A completion update normally carries only `status: done`. If the provider completion snapshot contains only an unstreamed suffix, the executor sends that suffix as one final delta. Wework coalesces consecutive updates for the same block within a browser animation frame before updating React state, preventing quadratic IPC copying and rendering pressure during long-running tasks. Streaming block updates are droppable bulk events: terminal events retain priority under app IPC backpressure, and transcript reconciliation restores authoritative content. The Electron main process must not write every `response.*` delta to stdout; a synchronous console write can block the Browser main thread and all window input when a terminal or parent process does not consume output promptly.
+Live process-text, thinking, and plan block updates carry only `content_delta`; they must not resend cumulative `content` after every delta or at the completion boundary. A completion update normally carries only `status: done`. If the provider completion snapshot contains only an unstreamed suffix, the executor sends that suffix as one final delta. Wework coalesces consecutive updates for the same block in a 16 ms window at the runtime event boundary, preventing quadratic IPC copying and rendering pressure during long-running tasks. Streaming block updates are droppable bulk events: terminal events retain priority under app IPC backpressure, and transcript reconciliation restores authoritative content. The Electron main process must not write every `response.*` delta to stdout; a synchronous console write can block the Browser main thread and all window input when a terminal or parent process does not consume output promptly.
 
 Streaming messages skip full Pretext height measurement and use a stable offscreen intrinsic height. Completed messages are measured precisely and cached. Height lookup first uses the message object and width, avoiding repeated full-text hashes for unchanged historical messages during every stream update. Stable props and memo boundaries also keep the composer, workspace actions, right workspace, and bottom terminal from rerendering for every text delta.
 
@@ -200,10 +222,8 @@ While the bottom Terminal panel is being resized, height updates are coalesced t
 Distinguish these cases when investigating streaming stalls:
 
 - The frame rate is stable but output alternates between fast and slow: inspect stream `message` event intervals. Executor batching or network/IPC delivery gaps are usually responsible.
-- Long frames, dense style recalculation, or Markdown parsing appear: check whether code bypasses the text buffer, destabilizes Streamdown component references, or reintroduces per-character DOM animation.
+- Long frames, dense style recalculation, or Markdown parsing appear: check whether code bypasses batched conversation updates, destabilizes Streamdown component references, or reintroduces per-character DOM animation.
 - GC time is unexpectedly high: verify whether DevTools has **Heap Allocations** enabled. That instrument can significantly amplify GC during longer recordings and should be disabled when diagnosing interaction smoothness alone.
-
-Streaming-buffer unit tests live in `wework/src/components/chat/useBufferedStreamingText.test.ts`. Changes to the reserve or advance rate must continue to cover Unicode boundaries, non-append updates, and immediate alignment when streaming ends.
 
 ## Persistent Animation Rendering
 
@@ -248,6 +268,8 @@ window.__WEWORK_PERF__.snapshot();
 
 The snapshot includes the current URL, page visibility, DOM node count, memory snapshot, navigation timing, resource count, recent events, and Wework process-group data. macOS reparents Chromium XPC processes to PID 1; diagnostics use LaunchServices to associate the current Wework instance with its Web Content, GPU, and Networking processes.
 
+Performance Diagnostics deliberately keeps its own collector. It still reads macOS `ps` RSS through `wework/electron/src/host/process-diagnostics.ts`, while the Process Explorer reads Electron metrics plus `systeminformation` and uses Electron `workingSetSize` for Electron-owned processes. The numbers are close but not interchangeable: do not reuse one surface's memory thresholds for the other, and treat a consolidation as a separate change that re-baselines the memory E2E suites.
+
 Each process group reports both `rss_kib` and `physical_footprint_kib`. RSS includes shared mappings and reclaimable resident pages and is commonly much larger than actual memory pressure. Prefer `physical_footprint_kib` when investigating leaks or system resource usage, and treat RSS as a secondary residency metric. When comparing multiple snapshots, focus on:
 
 - Whether `memory.usedJSHeapSize` keeps growing.
@@ -258,6 +280,8 @@ Each process group reports both `rss_kib` and `physical_footprint_kib`. RSS incl
 - Repeated `slow-react-commit` events.
 
 The workbench's full-height sidebar and content-wide top bar should use ordinary semantic backgrounds instead of applying `backdrop-filter` to large persistent surfaces. These filters can cause Chromium to retain additional graphics backing stores for the entire region. When investigating Web Content memory, compare `physical_footprint_kib` before and after the change at the same window size and page state, and exclude the temporary reclaimable high-water mark created by DevTools heap snapshots from the steady-state baseline.
+
+Streaming activity shimmer widths use dimensions from `ResizeObserverEntry` without synchronously calling `getBoundingClientRect()` on mount. The highlight starts at zero width until dimensions arrive, keeping the base text visible. Long turns repeatedly mount progress indicators, so synchronous layout reads followed by style writes accumulate forced-layout work. Use source maps from the same CI build to map profile hotspots back to source.
 
 Manual marks can also be added:
 

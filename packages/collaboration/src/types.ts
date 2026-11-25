@@ -2,17 +2,24 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
+import type { ProjectSettingsPagesProps } from "./project-manage/ProjectSettingsPages";
 import type { ProjectAgentConfigurationHost } from "./project-agent-config/types";
 import type { ProjectCreateHostAdapter } from "./project-create/types";
 
 export type CollaborationProjectId = string;
 
+export interface CollaborationIssueBadge {
+  id: string;
+  label: string;
+  url?: string;
+  icon?: string;
+  tone?: "neutral" | "success" | "warning" | "danger";
+  tooltip?: string;
+}
+
 export type CollaborationRole = "Owner" | "Maintainer" | "Developer" | "Viewer";
-export type CollaborationWorkspaceRole =
-  | CollaborationRole
-  | "Reporter"
-  | "RestrictedAnalyst";
+export type CollaborationWorkspaceRole = CollaborationRole;
 
 export type CollaborationProjectVisibility = "private" | "public";
 
@@ -60,6 +67,9 @@ export interface CollaborationScheduleViewConfig {
 
 export interface CollaborationProject {
   id: CollaborationProjectId;
+  workspace_access_role?: CollaborationWorkspaceRole | null;
+  membership_mode?: "inherit" | "restricted";
+  permission_sources?: CollaborationPermissionSource[];
   workspace_id?: string | null;
   workspace_context?: Omit<
     CollaborationWorkspaceNavigationContext,
@@ -73,6 +83,9 @@ export interface CollaborationProject {
   task_provider: string;
   provider_config: Record<string, unknown>;
   execution_environment?: CollaborationExecutionEnvironmentConfig;
+  board_views?:
+    | import("./project-board/projectBoardViews").ProjectBoardViews
+    | null;
   board_config?: {
     group_by: "status" | "priority" | "assignee" | "tag";
     processing_start_status_id: string | null;
@@ -91,7 +104,7 @@ export interface CollaborationProject {
   current_user_id?: number;
   current_user_name?: string;
   access_role?: CollaborationRole;
-  public_access?: { role: "Developer" | "Viewer" } | null;
+  public_access?: { role: "Viewer" } | null;
   default_issue_security?: "open" | "related";
   visibility?: CollaborationProjectVisibility;
   status: string;
@@ -111,28 +124,14 @@ export type BackendCollaborationProject = CollaborationProject & {
   access_role: CollaborationRole;
 };
 
-export interface CollaborationHumanWork {
-  assignment_id: string;
-  ai_task_binding?: {
-    humanAssignmentId: string;
-    dispatchId: string;
-    dispatchRoundId: string;
-    assignmentId: string;
-  } | null;
-  assignee_user_id: number;
-  reviewer_user_id: number | null;
-  submission_message_id: string | null;
-  submitted_by_user_id: number | null;
-  state: "none" | "submitted" | "accepted" | "changes_requested";
-  result: string;
-  return_reason: string;
-  ai_draft_delivery_id: string | null;
-  can_start: boolean;
-  can_submit: boolean;
-  can_review: boolean;
-}
-
 export interface CollaborationIssue {
+  resource_participants?: Array<{
+    kind: "agent" | "group";
+    id: number;
+    name: string;
+  }>;
+  human_requests?: import("./issueParticipation").IssueHumanRequest[];
+  milestone_id?: string | null;
   id: string;
   cloud_project_id: CollaborationProjectId;
   sequence_number: number;
@@ -149,10 +148,17 @@ export interface CollaborationIssue {
   assignee_team_name?: string | null;
   execution_id?: number | null;
   execution_state?: string | null;
+  processing_actor?: { kind: "agent" | "stand_in"; name: string } | null;
   execution_note?: string | null;
   can_approve?: boolean;
-  human_work?: CollaborationHumanWork | null;
+  human_task_binding?: {
+    humanAssignmentId: string;
+    dispatchId: string;
+    dispatchRoundId: string;
+    assignmentId: string;
+  } | null;
   ai_state?: {
+    agent_name?: string | null;
     status?: string | null;
     last_error?: string | null;
     started_at?: string | null;
@@ -162,6 +168,7 @@ export interface CollaborationIssue {
   description: string;
   status: string;
   priority: CollaborationPriority;
+  badges?: CollaborationIssueBadge[];
   start_at?: string | null;
   due_at: string | null;
   tags: string[];
@@ -175,6 +182,7 @@ export interface CollaborationIssue {
   updated_at: string;
   completed_at: string | null;
   archived_at?: string | null;
+  invited_only?: boolean;
   can_view_detail?: boolean;
   can_edit?: boolean;
   security_level?: "open" | "related";
@@ -188,7 +196,44 @@ export interface CollaborationIssue {
 
 export type CollaborationAssignmentTargetType = "human" | "agent";
 
+export interface DirectHumanAssignmentReceipt {
+  projectId: string;
+  issueId: string;
+  humanAssignmentId: string;
+  ownerUserId: number;
+  state:
+    | "queued"
+    | "waiting_device"
+    | "blocked_policy"
+    | "running"
+    | "waiting_user"
+    | "completed"
+    | "failed"
+    | "cancelled";
+  reasonCode: string | null;
+  runtimeTaskId: string | null;
+  deliveryId: string | null;
+  publicMessageId?: string | null;
+  updatedAt: string;
+}
+
+export interface CollaborationAssignmentReceipt {
+  dispatch_receipt?: DirectHumanAssignmentReceipt | null;
+  id: string;
+  target_type: string;
+  target_id: string;
+  target_name: string | null;
+  receipt_tracking: boolean;
+  human_read_at: string | null;
+  stand_in_received_at: string | null;
+}
+
 export interface CollaborationAssignment {
+  dispatch_receipt?: DirectHumanAssignmentReceipt | null;
+  automation?: IssueHistoryAutomation | null;
+  receipt_tracking?: boolean;
+  human_read_at?: string | null;
+  stand_in_received_at?: string | null;
   id: string;
   issue_id: string;
   target_type: CollaborationAssignmentTargetType;
@@ -204,12 +249,14 @@ export interface CollaborationAssignment {
 }
 
 export interface CollaborationWorkspace {
+  is_system_default?: boolean;
+  owner_user_id?: number;
   id: string;
   location: "local" | "cloud";
   name: string;
   description: string;
   namespace: string;
-  access_role: CollaborationWorkspaceRole | "Member";
+  access_role: CollaborationWorkspaceRole;
   member_count: number;
   agent_count: number;
   execution_environment_count: number;
@@ -260,11 +307,18 @@ export interface CollaborationWorkspaceNavigationContext {
 }
 
 export interface CollaborationExecutionEnvironment {
+  can_use?: boolean;
+  unavailable_reason?: string | null;
   id: string;
   device_id?: number;
   device_key?: string;
   app_device_id?: string;
+  runtime_instance_id?: string;
   is_current_device?: boolean;
+  is_current_device_candidate?: boolean;
+  local_identity_unresolved?: boolean;
+  last_seen_at?: string | null;
+  workspace_ids?: string[];
   name: string;
   kind: "local_device" | "cloud_host";
   coding_tools: string[];
@@ -276,12 +330,14 @@ export interface CollaborationExecutionEnvironment {
 }
 
 export interface CollaborationOwnedAgent extends CollaborationAgent {
+  can_edit?: boolean;
   location?: "local" | "cloud";
   version?: number;
   owner_type: "user" | "workspace";
   owner_id: string;
   owner_name: string;
-  status: "available" | "unavailable";
+  /** Catalog reads do not promise execution readiness; launch revalidates it. */
+  status: "available" | "unavailable" | "unchecked";
   execution_environment_ids: string[];
   project_binding_input?: Record<string, unknown>;
 }
@@ -294,6 +350,8 @@ export interface CollaborationPlatformResources {
 export interface CollaborationGroupMember {
   kind: "human" | "agent";
   id: string;
+  /** Display name persisted with the roster so managers can resolve @names. */
+  name?: string;
   responsibility: string;
 }
 
@@ -333,8 +391,18 @@ export type BackendCollaborationIssue = CollaborationIssue & {
   can_edit: boolean;
 };
 
+export interface IssueHistoryAutomation {
+  rule_id: string;
+  rule_name: string;
+  run_id: string;
+}
+
 export interface SharedIssueAssignmentHistoryEntry {
+  automation?: IssueHistoryAutomation;
+  by_agent_id?: string;
+  by_agent_name?: string;
   by_user_id: number;
+  by_user_name?: string | null;
   to_type: "user" | "agent" | "team" | "group" | null;
   to_id: string | null;
   to_name?: string | null;
@@ -343,16 +411,29 @@ export interface SharedIssueAssignmentHistoryEntry {
 }
 
 export interface SharedIssueStatusHistoryEntry {
+  automation?: IssueHistoryAutomation;
   from_status: string;
   from_status_name?: string | null;
   to_status: string;
   to_status_name?: string | null;
   trigger: string;
   by_user_id: number | null;
+  by_user_name?: string | null;
   at: string;
 }
 
+export interface CollaborationPermissionSource {
+  type: "workspace" | "direct" | "ownership" | "public";
+  role?: CollaborationRole;
+  workspace_id?: string;
+}
+
 export interface CollaborationMember {
+  direct_role?: Exclude<CollaborationRole, "Owner"> | null;
+  inherited_role?: Exclude<CollaborationRole, "Owner"> | null;
+  inherited_from_workspace_id?: string | null;
+  permission_sources?: CollaborationPermissionSource[];
+  can_be_assignee?: boolean;
   id: number;
   user_id: number;
   user_name: string;
@@ -388,6 +469,7 @@ export interface CollaborationAgent {
 }
 
 export interface CollaborationAttachment {
+  removable?: boolean;
   id: string;
   loop_item_id: string;
   display_name: string;
@@ -478,6 +560,7 @@ export interface CollaborationDefaultAssistant {
 }
 
 export type CollaborationView =
+  | "milestones"
   | "board"
   | "calendar"
   | "gantt"
@@ -486,6 +569,7 @@ export type CollaborationView =
   | "manage";
 export type CollaborationRootView = "home" | "my-work";
 export type ProjectSettingsSectionId =
+  | "configuration-sharing"
   | "project"
   | "agents"
   | "members"
@@ -502,6 +586,7 @@ export interface CollaborationLocation {
 }
 
 export interface CollaborationHostAdapter {
+  settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   capabilities: CollaborationCapabilities;
   defaultAssistant?: CollaborationDefaultAssistant;
   location: CollaborationLocation;
@@ -516,6 +601,8 @@ export interface CollaborationHostAdapter {
     namespace: string;
   };
   projectCreate?: ProjectCreateHostAdapter;
+  renderBoardToolbarAction?(project: CollaborationProject): ReactNode;
+  renderProjectHeaderAction?(project: CollaborationProject): ReactNode;
   projectActions?: Array<{
     id: string;
     label: string;

@@ -1,12 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import type { PluginReference } from '@/features/plugins/pluginNavigation'
 import { isWegentCloudMarketplace } from '@/features/plugins/pluginNavigation'
 import type { PluginMarketplaceItem } from '@/types/api'
 import { marketplaceItemMarketplaceId, marketplacePluginDistribution } from '../pluginDistribution'
 import type { InstalledPluginItem } from '../PluginManagementRows'
-import { marketplaceItemOwnsLocalCreatedPackage } from '../pluginOwnerLocalPackage'
+import {
+  createdPluginSlugFromKey,
+  marketplaceItemOwnsLocalCreatedPackage,
+} from '../pluginOwnerLocalPackage'
 import type { PluginMarketplaceState } from '../workspace/marketplaceWorkspaceHelpers'
+import { isLocalMarketplaceItem, localMarketplaceDedupeKey } from '../marketplaceCatalogMerge'
+
+function localSourceIdentity(item: PluginMarketplaceItem): string | undefined {
+  if (isLocalMarketplaceItem(item)) return localMarketplaceDedupeKey(item)
+  if (item.visibility === 'personal' && item.accessRole === 'owner' && item.localPersonalSource)
+    return `personal:${item.localPersonalSource.pluginName.trim().toLowerCase()}`
+}
 
 export function findMarketplaceItemForPluginReference(
   items: PluginMarketplaceItem[],
@@ -43,6 +53,7 @@ function pluginReferenceKey(reference: PluginReference | null | undefined): stri
 }
 
 export function usePluginDetailSelection({
+  scopeKey,
   pluginReference,
   pluginMarketplaceState,
   installedPlugins,
@@ -51,6 +62,7 @@ export function usePluginDetailSelection({
   setSelectedPluginId,
   setSelectedMarketplacePluginId,
 }: {
+  scopeKey: string
   pluginReference: PluginReference | null
   pluginMarketplaceState: PluginMarketplaceState
   installedPlugins: InstalledPluginItem[]
@@ -59,7 +71,14 @@ export function usePluginDetailSelection({
   setSelectedPluginId: Dispatch<SetStateAction<string | number | null>>
   setSelectedMarketplacePluginId: Dispatch<SetStateAction<string | number | null>>
 }) {
-  const dismissedPluginReferenceKeyRef = useRef<string | null>(null)
+  const [dismissedReference, setDismissedReference] = useState<string | null>(null)
+  const [referenceSelection, setReferenceSelection] = useState<string | null>(null)
+  const selectionKey = JSON.stringify([scopeKey, selectedMarketplacePluginId])
+  const [localSelection, setLocalSelection] = useState<{
+    key: string
+    identity?: string
+  }>({ key: selectionKey })
+  const localIdentity = localSelection.key === selectionKey ? localSelection.identity : undefined
   const selectedPlugin = useMemo(
     () =>
       selectedPluginId === null
@@ -67,42 +86,45 @@ export function usePluginDetailSelection({
         : (installedPlugins.find(plugin => plugin.id === selectedPluginId) ?? null),
     [installedPlugins, selectedPluginId]
   )
-  const selectedMarketplacePlugin = useMemo(
-    () =>
-      selectedMarketplacePluginId === null
-        ? null
-        : (pluginMarketplaceState.items.find(item => item.id === selectedMarketplacePluginId) ??
-          null),
-    [pluginMarketplaceState.items, selectedMarketplacePluginId]
-  )
-
-  useEffect(() => {
-    const referenceKey = pluginReferenceKey(pluginReference)
-    if (!referenceKey) {
-      dismissedPluginReferenceKeyRef.current = null
-      return
-    }
-    if (dismissedPluginReferenceKeyRef.current === referenceKey) return
-
-    const requestedPlugin = findMarketplaceItemForPluginReference(
-      pluginMarketplaceState.items,
-      pluginReference
+  const selectedMarketplacePlugin = useMemo(() => {
+    if (selectedMarketplacePluginId === null) return null
+    const direct = pluginMarketplaceState.items.find(
+      item => item.id === selectedMarketplacePluginId
     )
-    if (!requestedPlugin) return
+    if (direct) return direct
+    // Background publication can replace the same author source's disk-only row.
+    const matches = localIdentity
+      ? pluginMarketplaceState.items.filter(item => localSourceIdentity(item) === localIdentity)
+      : []
+    return matches.length === 1 ? matches[0] : null
+  }, [localIdentity, pluginMarketplaceState.items, selectedMarketplacePluginId])
+  const selectedLocalIdentity = selectedMarketplacePlugin
+    ? localSourceIdentity(selectedMarketplacePlugin)
+    : undefined
+  if (localSelection.key !== selectionKey || localSelection.identity !== selectedLocalIdentity) {
+    setLocalSelection({ key: selectionKey, identity: selectedLocalIdentity })
+  }
 
-    setSelectedPluginId(null)
-    setSelectedMarketplacePluginId(current =>
-      current === requestedPlugin.id ? current : requestedPlugin.id
-    )
-  }, [
+  const referenceKey = pluginReferenceKey(pluginReference)
+  const requestedPlugin = findMarketplaceItemForPluginReference(
     pluginMarketplaceState.items,
-    pluginReference,
-    setSelectedMarketplacePluginId,
-    setSelectedPluginId,
-  ])
+    pluginReference
+  )
+  const requestedSelection = JSON.stringify([scopeKey, referenceKey, requestedPlugin?.id ?? null])
+  if (referenceSelection !== requestedSelection) {
+    setReferenceSelection(requestedSelection)
+    if (!referenceKey) {
+      if (dismissedReference !== null) setDismissedReference(null)
+    } else if (dismissedReference !== referenceKey && requestedPlugin) {
+      // These setters belong to the same component that owns this hook.
+      if (selectedPluginId !== null) setSelectedPluginId(null)
+      if (selectedMarketplacePluginId !== requestedPlugin.id)
+        setSelectedMarketplacePluginId(requestedPlugin.id)
+    }
+  }
 
   const dismissPluginReferenceDetail = useCallback(() => {
-    dismissedPluginReferenceKeyRef.current = pluginReferenceKey(pluginReference)
+    setDismissedReference(pluginReferenceKey(pluginReference))
     setSelectedPluginId(null)
     setSelectedMarketplacePluginId(null)
   }, [pluginReference, setSelectedMarketplacePluginId, setSelectedPluginId])
@@ -134,6 +156,7 @@ export function openMarketplacePluginDetailSelection({
   const packableCreated = marketplaceItemOwnsLocalCreatedPackage(item)
     ? findPackableCreatedPlugin(installedPlugins, [
         item.name,
+        createdPluginSlugFromKey(item.name),
         item.displayName,
         installed?.raw.spec.source.pluginKey,
         installed?.name,

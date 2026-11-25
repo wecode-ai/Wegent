@@ -21,8 +21,17 @@ export * from './UserMessageEditForm'
 export * from './UserMessage'
 export * from './MessageList'
 export * from './conversationScrollWrite'
+export { getScrollViewportElement } from './scrollViewportElement'
 export { ScrollableMessageArea } from './ScrollableMessageArea'
 export type { ScrollableMessageAreaProps } from './scrollableMessageTypes'
+export type { ConversationSearchTarget } from './useConversationSearchTarget'
+export { readConversationSearchContent } from './useConversationSearchTarget'
+export { getAssistantContentPresentation, getAssistantSearchRegions } from './assistantMessagePresentation'
+export { projectConversationSearchRegion } from './conversationSearchProjection'
 export * from './TemporaryConversationLayout'
 
 export * from './ProcessingDurationLabel'
+
+export { AutomaticRetryStatus } from './AutomaticRetryStatus'
+
+export type { MessageSelectionContext, ConversationShareSelectionContext } from './messageTextSelectionState'

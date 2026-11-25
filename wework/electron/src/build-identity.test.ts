@@ -11,6 +11,7 @@ import identityModule from '../scripts/build-identity.cjs'
 const { DEFAULT_IDENTITY, resolveBuildIdentity } = identityModule
 const require = createRequire(import.meta.url)
 const builderConfigPath = require.resolve('../electron-builder.config.cjs')
+const launcherName = `wework-launcher${process.platform === 'win32' ? '.exe' : ''}`
 
 test('uses the public Electron identity by default', () => {
   expect(resolveBuildIdentity({})).toEqual(DEFAULT_IDENTITY)
@@ -112,7 +113,7 @@ test.each([
   {
     name: 'unsigned',
     signingIdentity: '',
-    signIgnore: ['/Contents/Resources/wework-core-plugins/'],
+    signIgnore: [],
   },
   {
     name: 'signed',
@@ -121,9 +122,6 @@ test.each([
       '/Contents/Resources/harness-runtime/',
       '/Contents/Resources/bin/',
       '/Contents/Resources/codex/',
-      '/Contents/Resources/wework-core-plugins/',
-      '/Contents/Resources/wework-app-static/',
-      '/Contents/Resources/bundled-plugins/',
     ],
   },
 ])(
@@ -167,6 +165,7 @@ test.each(['', 'true'])(
     )
 
     expect(config.mac.hardenedRuntime).toBe(true)
+    expect(config.mac.extendInfo.NSDownloadsFolderUsageDescription).toContain('Downloads')
     expect(config.mac.extendInfo.NSMicrophoneUsageDescription).toContain('microphone')
     for (const path of [config.mac.entitlements, config.mac.entitlementsInherit]) {
       const entitlements = await readFile(path, 'utf8')
@@ -233,6 +232,7 @@ process.stdout.write(JSON.stringify({
   expect(config.output).toBe('release-online-update')
   expect(config.compression).toBe('normal')
   expect(config.resources).toEqual([
+    { from: `resources/${launcherName}`, to: launcherName },
     { from: 'resources/components.json', to: 'components.json' },
     { from: '../resources/licenses', to: 'licenses' },
     { from: '../resources/icons', to: 'icons' },
@@ -268,15 +268,54 @@ process.stdout.write(JSON.stringify(config.extraResources.map(resource => resour
   )
 
   expect(config).toEqual([
+    launcherName,
     'harness-runtime',
     'bin',
     'codex',
-    'wework-core-plugins',
-    'wework-app-static',
-    'bundled-plugins',
+    'wework-core-plugins.tar.gz',
+    'wework-app-static.tar.gz',
+    'bundled-plugins.tar.gz',
     'components.json',
     'licenses',
     'icons',
     'LICENSE',
   ])
 })
+
+test.each([
+  ['false', 'false', false],
+  ['true', 'false', true],
+  ['true', 'true', false],
+])(
+  'bundles the Windows startup migration executor exactly once (host=%s, components=%s)',
+  (hostUpdate, includeComponents, bootstrapOnly) => {
+    const config = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['-e', 'process.stdout.write(JSON.stringify(require(process.argv[1])))', builderConfigPath],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            WEWORK_ONLINE_UPDATE_BUILD: hostUpdate,
+            WEWORK_ONLINE_UPDATE_INCLUDE_COMPONENTS: includeComponents,
+          },
+        }
+      )
+    )
+    const resources = [...config.extraResources, ...config.win.extraResources]
+    expect(
+      resources.filter(resource => ['bin', 'bin/wegent-executor.exe'].includes(resource.to))
+    ).toHaveLength(1)
+    expect(config.win.extraResources).toEqual(
+      bootstrapOnly
+        ? [{ from: 'resources/bin/wegent-executor.exe', to: 'bin/wegent-executor.exe' }]
+        : []
+    )
+    expect(config.mac.extraResources).toBeUndefined()
+    expect(config.linux.extraResources).toBeUndefined()
+    expect(require(builderConfigPath).afterPack).toBe(
+      require('../scripts/verify-windows-migration-lock.cjs')
+    )
+  }
+)

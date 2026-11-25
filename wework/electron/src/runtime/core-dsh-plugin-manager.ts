@@ -1,7 +1,20 @@
 import { spawn } from 'node:child_process'
-import { access, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import {
+  access,
+  mkdir,
+  readFile,
+  readdir,
+  readlink,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
+import { isAbsolute, join, relative, resolve, toNamespacedPath } from 'node:path'
 import { runtimeNodeArgs } from './electron-node-runtime.js'
+import { recordReleaseDiagnostic } from './release-diagnostics.js'
+import { terminateProcessTree } from './runtime-supervisor.js'
 
 const PROFILE_NAME = 'wework-core'
 const STATE_FILE = '.wework-core-plugins.json'
@@ -16,11 +29,14 @@ const SNAPSHOT_FILES = [
 export const IMMUTABLE_CORE_DSH_PLUGINS = new Set([
   '@deepseek-ai/dsh-base',
   '@deepseek-ai/dsh-web-app',
+  '@wework/dsh-browser-auth',
   '@wegent/dsh-app-wework',
   '@wegent/dsh-electron-host',
   '@wegent/dsh-executor-runtime',
   '@wegent/dsh-terminal-runtime',
   '@wegent/dsh-plugin-runtime',
+  '@wegent/dsh-connection-host',
+  '@wegent/dsh-coordination-runtime',
   '@wegent/dsh-wework-plugin-developer',
 ])
 
@@ -98,6 +114,19 @@ export interface CoreDshPluginManagerOptions {
   nodeCommand: string
   environment: NodeJS.ProcessEnv
   runCommand?: CommandRunner
+  confirmInstall?: (request: CoreDshPluginInstallRequest) => Promise<boolean>
+}
+
+export interface CoreDshPluginInstallRequest {
+  action: 'install' | 'update'
+  spec: string
+}
+
+export async function authorizeCoreDshPluginInstall(
+  request: CoreDshPluginInstallRequest,
+  confirm: CoreDshPluginManagerOptions['confirmInstall']
+): Promise<void> {
+  if (!(await confirm?.(request))) throw new Error('Core plugin installation was cancelled')
 }
 
 export class CoreDshPluginManager {
@@ -115,29 +144,38 @@ export class CoreDshPluginManager {
   }
 
   install(spec: string): Promise<CoreDshPlugin[]> {
-    return this.mutate(async () => {
-      validateSpec(spec)
-      const before = await this.readManifest()
-      const beforeNames = new Set(Object.keys(before.dependencies ?? {}))
-      await this.runPnpm(['add', spec.trim()])
-      const after = await this.readManifest()
-      const added = Object.keys(after.dependencies ?? {}).filter(name => !beforeNames.has(name))
-      if (added.length !== 1) {
-        throw new Error(
-          added.length === 0
-            ? 'The requested DSH plugin is already installed'
-            : 'Installing one DSH plugin added multiple direct dependencies'
+    logPluginCommand(this.options.environment, { stage: 'install-requested' })
+    return this.mutate(
+      async () => {
+        const before = await this.readManifest()
+        const beforeNames = new Set(Object.keys(before.dependencies ?? {}))
+        await this.runPnpm(['add', spec.trim()])
+        const after = await this.readManifest()
+        const added = Object.keys(after.dependencies ?? {}).filter(name => !beforeNames.has(name))
+        if (added.length !== 1) {
+          throw new Error(
+            added.length === 0
+              ? 'The requested DSH plugin is already installed'
+              : 'Installing one DSH plugin added multiple direct dependencies'
+          )
+        }
+        const [name] = added
+        await this.requireBundle(name)
+        const state = await this.readState(after)
+        state.order = [...state.order.filter(item => item !== name), name]
+        state.disabled = state.disabled.filter(item => item !== name)
+        await this.writeState(state)
+        await this.writeActiveBundles(after, state)
+        await this.preflight()
+      },
+      async () => {
+        validateSpec(spec)
+        await authorizeCoreDshPluginInstall(
+          { action: 'install', spec: spec.trim() },
+          this.options.confirmInstall
         )
       }
-      const [name] = added
-      await this.requireBundle(name)
-      const state = await this.readState(after)
-      state.order = [...state.order.filter(item => item !== name), name]
-      state.disabled = state.disabled.filter(item => item !== name)
-      await this.writeState(state)
-      await this.writeActiveBundles(after, state)
-      await this.preflight()
-    })
+    )
   }
 
   ensureDevelopmentPlugin(sourceRoot: string): Promise<CoreDshDevelopmentPlugin> {
@@ -157,25 +195,36 @@ export class CoreDshPluginManager {
         await this.preflight()
         return source
       } catch (error) {
+        logPluginCommand(this.options.environment, { stage: 'rollback-started' })
         await this.restore(snapshot).catch(restoreError => {
           throw new Error(
             `${errorMessage(error)}\nProfile recovery failed: ${errorMessage(restoreError)}`
           )
         })
+        logPluginCommand(this.options.environment, { stage: 'rollback-completed' })
         throw error
       }
     })
   }
 
   update(name: string): Promise<CoreDshPlugin[]> {
-    return this.mutate(async () => {
-      validateMutableName(name)
-      const manifest = await this.readManifest()
-      if (!manifest.dependencies?.[name]) throw new Error(`${name} is not installed`)
-      await this.runPnpm(['update', name])
-      await this.requireBundle(name)
-      await this.preflight()
-    })
+    return this.mutate(
+      async () => {
+        await this.runPnpm(['update', name])
+        await this.requireBundle(name)
+        await this.preflight()
+      },
+      async () => {
+        validateMutableName(name)
+        const manifest = await this.readManifest()
+        const source = manifest.dependencies?.[name]
+        if (!source) throw new Error(`${name} is not installed`)
+        await authorizeCoreDshPluginInstall(
+          { action: 'update', spec: `${name}@${source}` },
+          this.options.confirmInstall
+        )
+      }
+    )
   }
 
   setEnabled(name: string, enabled: boolean): Promise<CoreDshPlugin[]> {
@@ -220,18 +269,30 @@ export class CoreDshPluginManager {
     return next
   }
 
-  private mutate(action: () => Promise<void>): Promise<CoreDshPlugin[]> {
+  private mutate(
+    action: () => Promise<void>,
+    authorize?: () => Promise<void>
+  ): Promise<CoreDshPlugin[]> {
     return this.serial(async () => {
+      // Cancellation must happen before the snapshot/restore transaction can run pnpm.
+      await authorize?.()
+      logPluginCommand(this.options.environment, { stage: 'snapshot-started' })
       const snapshot = await this.snapshot()
       try {
+        logPluginCommand(this.options.environment, { stage: 'mutation-started' })
         await action()
-        return await this.readInventory()
+        logPluginCommand(this.options.environment, { stage: 'inventory-started' })
+        const inventory = await this.readInventory()
+        logPluginCommand(this.options.environment, { stage: 'mutation-completed' })
+        return inventory
       } catch (error) {
+        logPluginCommand(this.options.environment, { stage: 'rollback-started' })
         await this.restore(snapshot).catch(restoreError => {
           throw new Error(
             `${errorMessage(error)}\nProfile recovery failed: ${errorMessage(restoreError)}`
           )
         })
+        logPluginCommand(this.options.environment, { stage: 'rollback-completed' })
         throw error
       }
     })
@@ -312,8 +373,16 @@ export class CoreDshPluginManager {
 
   private async writeActiveBundles(manifest: ProfileManifest, state: PluginState): Promise<void> {
     const current = manifest.dsh?.profile?.bundles ?? []
-    const builtIns = current.filter(name => IMMUTABLE_CORE_DSH_PLUGINS.has(name))
     const dependencies = new Set(Object.keys(manifest.dependencies ?? {}))
+    const installationBundles = await Promise.all(
+      current.map(async name => {
+        if (IMMUTABLE_CORE_DSH_PLUGINS.has(name)) return name
+        if (dependencies.has(name)) return null
+        const installed = await this.readRuntimePackage(name)
+        return installed?.dsh?.bundle?.patch ? name : null
+      })
+    )
+    const builtIns = installationBundles.filter((name): name is string => name !== null)
     const disabled = new Set(state.disabled)
     const enabledUsers = state.order.filter(name => dependencies.has(name) && !disabled.has(name))
     manifest.dsh = {
@@ -346,9 +415,16 @@ export class CoreDshPluginManager {
   private async readPackage(name: string): Promise<PackageManifest | null> {
     const profilePackage = await readJson(join(this.packageRoot(name), 'package.json'))
     if (profilePackage) return profilePackage as PackageManifest
-    return (await readJson(
-      join(this.options.runtimeRoot, 'node_modules', ...name.split('/'), 'package.json')
-    )) as PackageManifest | null
+    return this.readRuntimePackage(name)
+  }
+
+  private async readRuntimePackage(name: string): Promise<PackageManifest | null> {
+    const require = createRequire(await realpath(this.options.dshEntry))
+    for (const directory of require.resolve.paths(name) ?? []) {
+      const manifest = await readJson(join(directory, ...name.split('/'), 'package.json'))
+      if (manifest) return manifest as PackageManifest
+    }
+    return null
   }
 
   private packageRoot(name: string): string {
@@ -358,22 +434,46 @@ export class CoreDshPluginManager {
   private async runPnpm(args: string[]): Promise<void> {
     const command = this.options.nodeCommand
     const pnpmEntry = join(this.options.runtimeRoot, 'node_modules', 'pnpm', 'bin', 'pnpm.cjs')
+    const commandArgs = runtimeNodeArgs(this.options.environment, [
+      pnpmEntry,
+      '--dir',
+      this.profileRoot,
+      '--store-dir',
+      join(this.options.dshHome, 'pnpm-store'),
+      ...args,
+    ])
+    await this.logManagedAssets('before-pnpm')
     try {
-      await this.runCommand(
-        command,
-        runtimeNodeArgs(this.options.environment, [pnpmEntry, ...args]),
-        this.pnpmCommandOptions()
-      )
+      await this.runCommand(command, commandArgs, this.pnpmCommandOptions())
     } catch (error) {
-      const matcher = parseBlockedBuildMatcher(commandOutput(error))
-      if (!matcher) throw commandError('pnpm', error)
-      await allowBuild(this.profileRoot, matcher)
-      await this.runCommand(
-        command,
-        runtimeNodeArgs(this.options.environment, [pnpmEntry, ...args]),
-        this.pnpmCommandOptions()
-      ).catch(reason => {
-        throw commandError('pnpm', reason)
+      throw commandError('pnpm', error)
+    } finally {
+      await this.logManagedAssets('after-pnpm')
+    }
+  }
+
+  private async logManagedAssets(stage: string): Promise<void> {
+    if (process.platform !== 'win32' || this.options.environment.VITE_WEWORK_E2E !== 'true') return
+    try {
+      const manifest = await this.readManifest()
+      const spec = manifest.dependencies?.['@wegent/dsh-app-wework']
+      if (!spec?.startsWith('file:')) return
+      const path = resolve(this.profileRoot, spec.slice('file:'.length), 'web', 'assets')
+      const result = await readdir(path).then(
+        entries => ({ fileCount: entries.length }),
+        error => ({ errorCode: (error as NodeJS.ErrnoException).code })
+      )
+      console.info('[core-dsh-plugins-assets]', {
+        stage,
+        path,
+        ...result,
+        target: await readlink(path).catch(error => ({ errorCode: error.code })),
+        resolved: await realpath(path).catch(error => ({ errorCode: error.code })),
+      })
+    } catch (error) {
+      console.info('[core-dsh-plugins-assets]', {
+        stage,
+        errorCode: (error as NodeJS.ErrnoException).code,
       })
     }
   }
@@ -395,6 +495,8 @@ export class CoreDshPluginManager {
 
   private async writeDevelopmentPatch(sourceRoot: string): Promise<void> {
     const patch = [
+      '- id: client-hmr',
+      '  disabled: false',
       '- id: hmr',
       '  disabled: false',
       '  config:',
@@ -452,27 +554,6 @@ export async function validateCoreDshDevelopmentPlugin(
   sourceRoot: string
 ): Promise<CoreDshDevelopmentPlugin> {
   return readDevelopmentPlugin(sourceRoot)
-}
-
-export function parseBlockedBuildMatcher(output: string): string | null {
-  if (!output.includes('ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED')) return null
-  const matches = [...output.matchAll(/^\s{2}("[^"]+"|'[^']+'|[^:\n]+):\s*(?:true|false)\s*$/gm)]
-  const raw = matches.at(-1)?.[1]?.trim()
-  return raw ? raw.replace(/^(['"])(.*)\1$/, '$2') : null
-}
-
-async function allowBuild(profileRoot: string, matcher: string): Promise<void> {
-  const path = join(profileRoot, 'pnpm-workspace.yaml')
-  let workspace = await readFile(path, 'utf8')
-  if (workspace.includes(`${JSON.stringify(matcher)}: true`)) return
-  if (!/^allowBuilds:\s*$/m.test(workspace)) {
-    workspace = `${workspace.trimEnd()}\n\nallowBuilds:\n`
-  }
-  workspace = workspace.replace(
-    /^allowBuilds:\s*$/m,
-    `allowBuilds:\n  ${JSON.stringify(matcher)}: true`
-  )
-  await writeFile(path, `${workspace.trimEnd()}\n`, { mode: 0o600 })
 }
 
 function validateSpec(spec: string): void {
@@ -593,11 +674,52 @@ function commandError(stage: string, error: unknown): Error {
 function redactDiagnostics(value: string): string {
   return value
     .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1[redacted]@')
-    .replace(/((?:token|password|authorization|_authToken)\s*[:=]\s*)[^\s]+/gi, '$1[redacted]')
+    .replace(/(\bBearer\s+)[^\s'"]+/gi, '$1[redacted]')
+    .replace(
+      /(["']?(?:token|password|authorization|_authToken)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s]+)/gi,
+      '$1[redacted]'
+    )
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function logPluginCommand(environment: NodeJS.ProcessEnv, fields: Record<string, unknown>): void {
+  if (environment.VITE_WEWORK_E2E === 'true') {
+    recordReleaseDiagnostic('core-plugin-command', fields, true)
+    console.info('[core-dsh-plugin-command]', fields)
+  }
+}
+
+function packageManagerProgress(output: string): Record<string, number | string[]> {
+  const progress = [
+    ...output.matchAll(/Progress: resolved (\d+), reused (\d+), downloaded (\d+), added (\d+)/g),
+  ].at(-1)
+  const knownCodes = [
+    'EAI_AGAIN',
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'ENOTFOUND',
+    'ERR_PNPM_META_FETCH_FAIL',
+    'ERR_PNPM_FETCH_FAILED',
+    'ERR_PNPM_NO_MATCHING_VERSION',
+    'ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED',
+    'ERR_PNPM_TARBALL_INTEGRITY',
+    ...[400, 401, 403, 404, 429, 500, 502, 503, 504].map(code => `ERR_PNPM_FETCH_${code}`),
+  ]
+  return {
+    ...(progress
+      ? {
+          resolved: Number(progress[1]),
+          reused: Number(progress[2]),
+          downloaded: Number(progress[3]),
+          added: Number(progress[4]),
+        }
+      : {}),
+    errorCodes: knownCodes.filter(code => new RegExp(`\\b${code}\\b`).test(output)),
+  }
 }
 
 function runCommand(
@@ -606,31 +728,105 @@ function runCommand(
   options: { cwd: string; env: NodeJS.ProcessEnv }
 ): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
+    const startedAt = Date.now()
+    const phase = args.includes('--dump-config') ? 'profile-validation' : 'package-manager'
+    logPluginCommand(options.env, { stage: 'command-spawning', phase, command, cwd: options.cwd })
     const child = spawn(command, args, {
-      cwd: options.cwd,
+      cwd: toNamespacedPath(options.cwd),
       env: options.env,
       shell: false,
+      detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    logPluginCommand(options.env, { stage: 'command-started', phase, pid: child.pid })
     let stdout = ''
     let stderr = ''
+    let settled = false
+    let streamError: Error | undefined
     const timeout = setTimeout(() => {
-      child.kill()
+      logPluginCommand(options.env, {
+        stage: 'command-timed-out',
+        phase,
+        elapsedMs: Date.now() - startedAt,
+      })
+      fail(Object.assign(new Error(`${command} timed out`), { code: 'ETIMEDOUT' }), true)
     }, 120_000)
     timeout.unref()
     child.stdout.on('data', chunk => {
       stdout += chunk
+      if (phase === 'package-manager')
+        logPluginCommand(options.env, {
+          stage: 'command-output',
+          phase,
+          stream: 'stdout',
+          bytes: Buffer.byteLength(stdout),
+          ...packageManagerProgress(stdout),
+        })
     })
     child.stderr.on('data', chunk => {
       stderr += chunk
+      logPluginCommand(options.env, {
+        stage: 'command-output',
+        phase,
+        stream: 'stderr',
+        bytes: Buffer.byteLength(stderr),
+        ...(phase === 'package-manager' ? packageManagerProgress(stderr) : {}),
+      })
     })
-    child.once('error', error => {
+    const fail = (error: Error, stop = false): void => {
+      if (settled) return
+      settled = true
       clearTimeout(timeout)
-      reject(Object.assign(error, { stdout, stderr }))
-    })
-    child.once('exit', code => {
+      logPluginCommand(options.env, {
+        stage: 'command-failed',
+        phase,
+        code: (error as NodeJS.ErrnoException).code,
+        message: error.message,
+        elapsedMs: Date.now() - startedAt,
+      })
+      const failure = Object.assign(error, { stdout, stderr })
+      if (stop && child.pid) {
+        void terminateProcessTree(child, 1000).then(
+          () => reject(failure),
+          cleanupError =>
+            reject(
+              Object.assign(
+                new AggregateError(
+                  [failure, cleanupError],
+                  `${failure.message}; command cleanup failed: ${errorMessage(cleanupError)}`
+                ),
+                { stdout, stderr }
+              )
+            )
+        )
+      } else reject(failure)
+    }
+    const streamFailed = (error: Error) => {
+      const failure = (streamError ??= error)
+      // A failed Windows spawn also reports disconnected stdio pipes. Let the
+      // process error from the same tick preserve its original failure code.
+      queueMicrotask(() => {
+        fail(failure, true)
+      })
+    }
+    child.once('error', fail)
+    child.stdout.once('error', streamFailed)
+    child.stderr.once('error', streamFailed)
+    child.once('close', code => {
+      if (settled) return
+      if (streamError) {
+        fail(streamError)
+        return
+      }
+      settled = true
       clearTimeout(timeout)
+      logPluginCommand(options.env, {
+        stage: 'command-exited',
+        phase,
+        code,
+        elapsedMs: Date.now() - startedAt,
+      })
       if (code === 0) resolve({ stdout, stderr })
       else
         reject(Object.assign(new Error(`${command} exited with code ${code}`), { stdout, stderr }))

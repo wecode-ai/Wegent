@@ -35,6 +35,23 @@ def test_list_runtime_work_endpoint_uses_current_user(
     assert "client_origin" not in service_mock.await_args.kwargs
 
 
+def test_pending_runtime_work_endpoint_keeps_authenticated_user_scope(
+    test_client, test_token, monkeypatch
+):
+    from app.api.endpoints import runtime_work
+
+    service = AsyncMock(return_value={"projects": [], "chats": [], "totalTasks": 0})
+    monkeypatch.setattr(runtime_work.runtime_work_service, "list_runtime_work", service)
+    response = test_client.get(
+        "/api/runtime-work?pending_only=true&device_id=owned-device",
+        headers=_auth_headers(test_token),
+    )
+    assert response.status_code == 200
+    assert service.await_args.kwargs["pending_only"] is True
+    assert service.await_args.kwargs["device_id"] == "owned-device"
+    assert service.await_args.kwargs["user_id"] is not None
+
+
 @pytest.mark.parametrize(
     ("http_method", "path", "rpc_method", "payload"),
     [
@@ -53,6 +70,12 @@ def test_list_runtime_work_endpoint_uses_current_user(
                 "sourcePath": "/repo",
                 "ref": "main",
             },
+        ),
+        (
+            "post",
+            "/api/runtime-work/worktrees/preflight",
+            "runtime.worktrees.preflight",
+            {"deviceId": "device-1", "sourcePath": "/repo", "includeBranches": True},
         ),
         (
             "post",
@@ -248,17 +271,19 @@ def test_create_runtime_task_rejects_team_on_old_request_version(
 
 
 @pytest.mark.parametrize("new_session", [True, False])
+@pytest.mark.parametrize("team_id", [42, None])
 def test_materialize_runtime_task_returns_v2_executor_payload(
     test_client,
     test_token,
     monkeypatch,
     new_session,
+    team_id,
 ) -> None:
     from app.api.endpoints import runtime_work
 
     service_mock = MagicMock(
         return_value=MagicMock(
-            team_id=42,
+            team_id=team_id,
             payload={
                 "schemaVersion": 2,
                 "runtime": "codex",
@@ -268,7 +293,7 @@ def test_materialize_runtime_task_returns_v2_executor_payload(
                 "taskId": "task-1",
                 "executionRequest": {
                     "task_id": "task-1",
-                    "team_id": 42,
+                    "team_id": team_id or 0,
                     "new_session": new_session,
                     "model_config": {
                         "model_id": "deepseek-v4-pro",
@@ -288,8 +313,8 @@ def test_materialize_runtime_task_returns_v2_executor_payload(
         "/api/runtime-work/materialize",
         headers=_auth_headers(test_token),
         json={
-            "schemaVersion": 3,
-            "wegentTeamId": 42,
+            "schemaVersion": 3 if team_id else 2,
+            "wegentTeamId": team_id,
             "newSession": new_session,
             "deviceId": "local-device-1",
             "workspacePath": "/repo",
@@ -308,9 +333,12 @@ def test_materialize_runtime_task_returns_v2_executor_payload(
         "protocol": "openai-responses",
     }
     assert payload["executionRequest"]["new_session"] is new_session
-    assert response.json()["runtimeHandle"] == {"wegentTeam": {"id": 42}}
+    if team_id:
+        assert response.json()["runtimeHandle"] == {"wegentTeam": {"id": team_id}}
+    else:
+        assert "runtimeHandle" not in response.json()
     request = service_mock.call_args.kwargs["request"]
-    assert request.wegent_team_id == 42
+    assert request.wegent_team_id == team_id
     assert request.new_session is new_session
 
 
@@ -713,6 +741,46 @@ def test_runtime_queue_reorder_endpoint_dispatches_position(
     assert request.queue_position == 1
 
 
+def test_runtime_send_endpoint_preserves_async_guidance_receipt(
+    test_client, test_token, monkeypatch
+):
+    from app.api.endpoints import runtime_work
+
+    answer = {
+        "delivery": "async",
+        "itemId": "question-1",
+        "interactionScope": "turn-1",
+        "answers": {"q": {"answers": ["Proceed"]}},
+    }
+    service = AsyncMock(
+        return_value={
+            "accepted": True,
+            "taskId": "task-1",
+            "guidanceId": "answer-1",
+            "turnId": "turn-1",
+        }
+    )
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "send_runtime_message", service
+    )
+    response = test_client.post(
+        "/api/runtime-work/send",
+        headers=_auth_headers(test_token),
+        json={
+            "address": {"deviceId": "device-1", "taskId": "task-1"},
+            "message": "Proceed",
+            "requestUserInputResponse": answer,
+            "clientUserMessageId": "answer-1",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["guidanceId"] == "answer-1"
+    assert response.json()["turnId"] == "turn-1"
+    request = service.await_args.kwargs["request"]
+    assert request.request_user_input_response == answer
+    assert request.client_user_message_id == "answer-1"
+
+
 def test_runtime_guidance_endpoint_dispatches_request(
     test_client,
     test_token,
@@ -1035,39 +1103,6 @@ def test_runtime_workspace_remove_endpoint_dispatches_request(
     assert request.workspace_path == "/Users/crystal/Documents/hello-0"
 
 
-def test_runtime_im_notification_settings_endpoint_uses_current_user(
-    test_client,
-    test_token,
-    monkeypatch,
-):
-    from app.api.endpoints import runtime_work
-
-    service_mock = AsyncMock(
-        return_value={
-            "global": {
-                "enabled": True,
-                "sessionKey": "session-1",
-                "session": None,
-            },
-            "runtimeTaskSubscriptions": [],
-        }
-    )
-    monkeypatch.setattr(
-        runtime_work.runtime_work_service,
-        "get_im_notification_settings",
-        service_mock,
-    )
-
-    response = test_client.get(
-        "/api/runtime-work/im-notifications",
-        headers=_auth_headers(test_token),
-    )
-
-    assert response.status_code == 200
-    assert response.json()["global"]["enabled"] is True
-    assert service_mock.await_args.kwargs["user_id"] > 0
-
-
 def test_runtime_global_im_notification_endpoint_dispatches_payload(
     test_client,
     test_token,
@@ -1103,31 +1138,24 @@ def test_runtime_global_im_notification_endpoint_dispatches_payload(
     assert payload.session_key == "session-1"
 
 
-def test_runtime_im_notification_presence_endpoint_dispatches_payload(
+@pytest.mark.parametrize("enabled", [True, False])
+def test_runtime_global_im_switch_uses_shared_connections_without_a_target(
     test_client,
     test_token,
-    monkeypatch,
+    fake_im_session_cache,
+    enabled,
 ):
-    from app.api.endpoints import runtime_work
-
-    service_mock = AsyncMock(return_value={"away": False, "ttlSeconds": 90})
-    monkeypatch.setattr(
-        runtime_work.runtime_work_service,
-        "update_im_notification_presence",
-        service_mock,
-    )
-
     response = test_client.put(
-        "/api/runtime-work/im-notifications/presence",
+        "/api/runtime-work/im-notifications/global",
         headers=_auth_headers(test_token),
-        json={"clientId": "desktop-client-1", "away": False},
+        json={"enabled": enabled},
     )
-
     assert response.status_code == 200
-    assert response.json() == {"away": False, "ttlSeconds": 90}
-    request = service_mock.await_args.kwargs["request"]
-    assert request.client_id == "desktop-client-1"
-    assert request.away is False
+    assert response.json()["global"] == {
+        "enabled": enabled,
+        "sessionKey": None,
+        "session": None,
+    }
 
 
 def test_runtime_task_im_notification_subscribe_endpoint_dispatches_address(
@@ -1210,7 +1238,7 @@ def test_runtime_task_im_notification_unsubscribe_endpoint_dispatches_address(
     assert address.local_task_id == "codex-1"
 
 
-@pytest.mark.parametrize("endpoint", ["responses", "chat/completions", "messages"])
+@pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])
 def test_llm_responses_proxy_endpoint_streams_from_provider(
     test_client,
     test_token,
@@ -1249,7 +1277,7 @@ def test_llm_responses_proxy_endpoint_streams_from_provider(
     assert call_args.args[2].id > 0
 
 
-@pytest.mark.parametrize("endpoint", ["responses", "chat/completions", "messages"])
+@pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])
 def test_llm_responses_proxy_endpoint_rejects_missing_authorization(
     test_client, endpoint
 ):
@@ -1260,3 +1288,52 @@ def test_llm_responses_proxy_endpoint_rejects_missing_authorization(
     )
 
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize("path", ["archive", "archived-conversations/archive"])
+def test_task_bound_archive_cleanup_survives_http_projection(
+    path,
+    test_client,
+    test_token,
+    monkeypatch,
+):
+    from app.api.endpoints import runtime_work
+
+    service = AsyncMock(
+        return_value={
+            "accepted": True,
+            "taskId": "task-1",
+            "cleanupError": "Snapshot unavailable",
+        }
+    )
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "archive_runtime_task", service
+    )
+    response = test_client.post(
+        f"/api/runtime-work/{path}",
+        headers=_auth_headers(test_token),
+        json={"deviceId": "device-1", "taskId": "task-1", "cleanupWorktree": True},
+    )
+    assert response.status_code == 200
+    assert service.await_args.kwargs["address"].cleanup_worktree is True
+    assert response.json()["accepted"] is True
+    assert response.json()["cleanupError"] == "Snapshot unavailable"
+
+
+@pytest.mark.parametrize("cleanup", ["true", "false", 1, 0])
+def test_archive_runtime_task_rejects_non_boolean_cleanup(
+    test_client, test_token, monkeypatch, cleanup
+):
+    from app.api.endpoints import runtime_work
+
+    service = AsyncMock()
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "archive_runtime_task", service
+    )
+    response = test_client.post(
+        "/api/runtime-work/archive",
+        headers=_auth_headers(test_token),
+        json={"deviceId": "device-1", "taskId": "task-1", "cleanupWorktree": cleanup},
+    )
+    assert response.status_code == 422
+    service.assert_not_awaited()

@@ -1,72 +1,52 @@
-import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { useWorkbench } from '@/features/workbench/useWorkbench'
+import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
+import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
+import { useSessionTelemetryConsent } from '@/telemetry/sessionConsent'
+import { useTelemetryEnabled } from '@/telemetry/client'
+import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import {
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import {
   NotificationTaskContext,
-  type IssueDispatchNotificationAction,
-  type TaskSource,
+  NotificationTaskRegistryContext,
 } from './NotificationTaskSourceContext'
+import { createNotificationTaskRegistry } from './notificationTaskRegistry'
 
 export function NotificationTaskSourceProvider({ children }: { children: ReactNode }) {
-  const [sources, setSources] = useState<Map<string, { source: TaskSource; active: boolean }>>(
-    () => new Map()
+  const [registry] = useState(createNotificationTaskRegistry)
+  const cloud = useContext(CloudConnectionContext)
+  const preferences = useAppPreferencesState()
+  const sessionConsent = useSessionTelemetryConsent()
+  const enabled = useTelemetryEnabled()
+  const policy =
+    sessionConsent === false ||
+    (preferences?.loaded &&
+      preferences.preferences.telemetryConsentAsked === true &&
+      preferences.preferences.telemetryEnabled !== true)
+      ? false
+      : enabled
+        ? true
+        : null
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      registry.subscribe(listener, {
+        mainWindow: getDesktopWindowLabel() === 'main',
+        backendUrl: cloud?.apiBaseUrl ?? 'local',
+        userId: cloud?.user?.id,
+        policy,
+      }),
+    [registry, cloud?.apiBaseUrl, cloud?.user?.id, policy]
   )
-  const [issueDispatchActions, setIssueDispatchActions] = useState<
-    Map<string, { action: IssueDispatchNotificationAction; active: boolean }>
-  >(() => new Map())
-  const registerTaskSource = useCallback(
-    (id: string, source: TaskSource | null, active: boolean) => {
-      setSources(current => {
-        const next = new Map(current)
-        if (source) next.set(id, { source, active })
-        else next.delete(id)
-        return next
-      })
-    },
-    []
-  )
-  const taskSource =
-    [...sources.values()].find(entry => entry.active)?.source ??
-    sources.values().next().value?.source ??
-    null
-  const issueDispatchAction =
-    [...issueDispatchActions.values()].find(entry => entry.active)?.action ??
-    issueDispatchActions.values().next().value?.action ??
-    null
-  const registerIssueDispatchAction = useCallback(
-    (id: string, action: IssueDispatchNotificationAction | null, active: boolean) => {
-      setIssueDispatchActions(current => {
-        const next = new Map(current)
-        if (action) next.set(id, { action, active })
-        else next.delete(id)
-        return next
-      })
-    },
-    []
-  )
-  const value = useMemo(
-    () => ({
-      taskSource,
-      registerTaskSource,
-      issueDispatchAction,
-      registerIssueDispatchAction,
-    }),
-    [issueDispatchAction, registerIssueDispatchAction, registerTaskSource, taskSource]
-  )
+  const taskSource = useSyncExternalStore(subscribe, registry.getSnapshot, registry.getSnapshot)
+  const value = useMemo(() => ({ taskSource }), [taskSource])
   return (
-    <NotificationTaskContext.Provider value={value}>{children}</NotificationTaskContext.Provider>
+    <NotificationTaskRegistryContext.Provider value={registry}>
+      <NotificationTaskContext.Provider value={value}>{children}</NotificationTaskContext.Provider>
+    </NotificationTaskRegistryContext.Provider>
   )
-}
-
-export function NotificationTaskSourceBridge({ active, id }: { active: boolean; id: string }) {
-  const context = useContext(NotificationTaskContext)
-  const registerTaskSource = context?.registerTaskSource
-  const { runtimeTaskReminders } = useWorkbench()
-
-  useEffect(() => {
-    if (!registerTaskSource) return
-    registerTaskSource(id, runtimeTaskReminders, active)
-    return () => registerTaskSource(id, null, active)
-  }, [active, id, registerTaskSource, runtimeTaskReminders])
-
-  return null
 }

@@ -32,15 +32,21 @@ import {
   type ComposerFollowUpBehavior,
 } from './composerTextareaTypes'
 import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
+import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 import { applyWorkspacePathTransfer } from './composerPathTransfer'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
-import { ComposerErrorBanner } from '@wegent/collaboration/composer'
-import { ProjectComposerBody } from '@wegent/collaboration/composer'
+import {
+  ComposerErrorBanner,
+  PROJECT_CHAT_WORK_BAR_CLASS,
+  ProjectComposerBody,
+} from '@wegent/collaboration/composer'
 import { desktopComposerTransferServices } from './desktopComposerServices'
 import { useComposerModelSelector } from './useComposerModelSelector'
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 
 interface ProjectChatComposerProps {
-  presentation?: 'chat' | 'document'
+  composerScopeKey?: string
+  presentation?: 'chat' | 'document' | 'configuration'
   value: string
   onChange: (value: string) => void
   onBlur?: () => void
@@ -48,19 +54,24 @@ interface ProjectChatComposerProps {
   onCompositionEnd?: () => void
   onSubmit: (submittedValue?: string, options?: ComposerSubmitOptions) => void
   disabled: boolean
+  showPluginPicker?: boolean
   pluginPickerIconOnly?: boolean
   submitDisabled?: boolean
   requireText?: boolean
+  allowEmptySubmit?: boolean
   disabledReason?: string
   placeholder: string
   inputTestId?: string
   nativeEmptyCaret?: boolean
   submitButtonTestId?: string
   submitLabel?: string
+  showSubmitButton?: boolean
+  showAttachmentActions?: boolean
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
   selectedModelOptions: ModelOptions
+  permissionControls?: ComposerPermissionControls | null
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean
@@ -68,6 +79,7 @@ interface ProjectChatComposerProps {
   codeComments?: CodeCommentContext[]
   uploadingFiles: Map<string, { file: File; progress: number }>
   attachmentErrors: Map<string, string>
+  onDismissAttachmentError?: (filename: string) => void
   contextUsage?: RuntimeContextUsage
   onSelectModel: (model: UnifiedModel | null) => boolean | void
   onSelectModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
@@ -103,13 +115,16 @@ interface ProjectChatComposerProps {
   projectPhrases?: QuickPhrase[]
   showProjectWorkBar?: boolean
   projectWorkBar?: ReactNode
+  showModelSelector?: boolean
   showExecutionTools?: boolean
   isStreaming?: boolean
+  showPauseButton?: boolean
   onPause?: () => void
   showWorkspaceMenu?: boolean
   collapseWhenIdle?: boolean
   alwaysShowComposerToolbar?: boolean
   inputLeadingContext?: ReactNode
+  contextHeader?: ReactNode
   /** Called when Backspace is pressed on an empty composer (e.g. dismiss Plugin Creator). */
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
@@ -125,6 +140,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
   function ProjectChatComposer(
     {
       value,
+      composerScopeKey,
       presentation,
       onChange,
       onBlur,
@@ -132,19 +148,24 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       onCompositionEnd,
       onSubmit,
       disabled,
+      showPluginPicker = true,
       pluginPickerIconOnly = false,
       submitDisabled = false,
       requireText = false,
+      allowEmptySubmit = false,
       disabledReason,
       placeholder,
       inputTestId,
       nativeEmptyCaret,
       submitButtonTestId,
       submitLabel,
+      showSubmitButton,
+      showAttachmentActions,
       models,
       selectedModel,
       activeModel,
       selectedModelOptions,
+      permissionControls,
       modelSelectorOpenSignal,
       onModelSelectorOpenChange,
       isModelSelectionReady,
@@ -152,6 +173,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       codeComments = [],
       uploadingFiles,
       attachmentErrors,
+      onDismissAttachmentError,
       contextUsage,
       onSelectModel,
       onSelectModelAndOptions,
@@ -187,12 +209,15 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       projectPhrases = [],
       showProjectWorkBar = true,
       showExecutionTools = true,
+      showModelSelector,
       isStreaming = false,
+      showPauseButton,
       onPause,
       showWorkspaceMenu,
       collapseWhenIdle = false,
       alwaysShowComposerToolbar = false,
       inputLeadingContext,
+      contextHeader,
       onDismissInputLeadingContext,
       toolbarLeadingContext,
       projectWorkBarMiddleContext,
@@ -223,6 +248,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
         },
         focus: () => composerRef.current?.focus(),
         getValue: () => composerRef.current?.getValue() ?? value,
+        captureInsertion: () => composerRef.current?.captureInsertion?.() ?? null,
         insertReference: reference => composerRef.current?.insertReference(reference),
         setValue: (nextValue, selectionOffset) =>
           composerRef.current?.setValue(nextValue, selectionOffset),
@@ -259,6 +285,26 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       }
     }
 
+    const previousAdmission = useRef('')
+    if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+      const admission = {
+        composerScopeKey,
+        disabled,
+        submitDisabled,
+        isModelSelectionReady,
+        hasText: Boolean(value.trim()),
+        attachmentCount: attachments.length,
+        uploadingCount: uploadingFiles.size,
+        requireText,
+        allowEmptySubmit,
+      }
+      const key = JSON.stringify(admission)
+      if (previousAdmission.current !== key) {
+        previousAdmission.current = key
+        logRuntimeTaskCreateStage('composer-admission', admission)
+      }
+    }
+
     return (
       <>
         <ComposerErrorBanner error={phraseError} />
@@ -275,6 +321,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           disabled={disabled}
           submitDisabled={submitDisabled}
           requireText={requireText}
+          allowEmptySubmit={allowEmptySubmit}
           isModelSelectionReady={isModelSelectionReady}
           placeholder={placeholder}
           inputTestId={inputTestId}
@@ -287,6 +334,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           supervisorPending={supervisorPending}
           onConfigureSupervisor={onConfigureSupervisor}
           inputLeadingContext={inputLeadingContext}
+          contextHeader={contextHeader}
           onDismissInputLeadingContext={onDismissInputLeadingContext}
           hasToolbarLeadingContext={Boolean(toolbarLeadingContext)}
           planModeActive={planModeActive}
@@ -303,6 +351,8 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
             projectWorkBar ??
             (showProjectWorkBar && projectWork && (
               <ProjectWorkBar
+                selectorLabel={projectWork.projectSelectorLabel}
+                menuLabels={projectWork.projectMenuLabels}
                 projects={projectWork.projects}
                 devices={projectWork.devices}
                 runtimeWork={projectWork.runtimeWork}
@@ -324,8 +374,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
                 middleContext={projectWorkBarMiddleContext}
                 trailingContext={projectWorkBarTrailingContext}
                 endContext={projectWorkBarEndContext}
-                className="min-h-10 rounded-t-[26px] bg-background px-4"
-                buttonClassName="text-sm leading-[18px] text-text-secondary hover:bg-background/70 hover:text-text-primary"
+                className={PROJECT_CHAT_WORK_BAR_CLASS}
               />
             ))
           }
@@ -335,6 +384,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               attachments={attachments}
               uploadingFiles={uploadingFiles}
               errors={attachmentErrors}
+              onDismissAttachmentError={onDismissAttachmentError}
               codeComments={codeComments}
               onRemoveAttachment={onRemoveAttachment}
               onShowTextAttachment={onShowTextAttachment}
@@ -379,6 +429,8 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           )}
           renderToolbar={toolbarProps => (
             <ComposerToolbar
+              composerScopeKey={composerScopeKey}
+              captureInsertion={() => composerRef.current?.captureInsertion?.() ?? null}
               onInsertPluginReference={reference => {
                 composerRef.current?.insertReference(reference)
                 composerRef.current?.focus()
@@ -387,9 +439,14 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               canSend={toolbarProps.canSend}
               sendButtonTestId={submitButtonTestId}
               sendButtonLabel={submitLabel}
+              showSubmitButton={showSubmitButton ?? presentation !== 'configuration'}
+              showAttachmentActions={showAttachmentActions ?? presentation !== 'configuration'}
               disabled={disabled}
+              showPluginPicker={showPluginPicker}
               pluginPickerIconOnly={pluginPickerIconOnly}
               showExecutionTools={showExecutionTools}
+              permissionControls={permissionControls}
+              showModelSelector={showModelSelector}
               models={models}
               selectedModel={selectedModel}
               activeModel={activeModel}
@@ -415,6 +472,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               goalDraftActive={goalDraftActive}
               onCancelGoalDraft={onCancelGoalDraft}
               isStreaming={isStreaming}
+              showPauseButton={showPauseButton}
               onPause={onPause}
               showWorkspaceMenu={showWorkspaceMenu}
               projectWorkMenuContext={

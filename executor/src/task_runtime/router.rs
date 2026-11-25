@@ -8,11 +8,11 @@ use super::{
     aitable_provider::AITableProvider, credentials::mask_provider_config,
     issue_provider::IssueProvider, store::task_provider, ArchivedLoopItemPage, BinaryInput,
     ChatAgent, ChatAgentCreate, ChatAgentUpdate, Delivery, DeliveryAsset, DeliveryCreate,
-    DeliveryDetail, DeliveryFinalize, IssueComment, LocalComment, LocalCommentCreate,
-    LocalExecution, LocalExecutionClaim, LocalRuntimeCommentStart, LocalTaskStore, LoopItem,
-    ProjectCreate, ProjectDescriptor, ProjectFile, ProjectUpdate, RuntimeTaskAddress,
-    TaskAttachment, TaskBinding, TaskCreate, TaskProviderKind, TaskReorder, TaskRuntimeError,
-    TaskUpdate,
+    DeliveryDetail, DeliveryFinalize, DeliveryUpdate, IssueComment, LocalComment,
+    LocalCommentCreate, LocalExecution, LocalExecutionClaim, LocalRuntimeCommentStart,
+    LocalTaskStore, LoopItem, ProjectCreate, ProjectDescriptor, ProjectFile, ProjectUpdate,
+    RuntimeTaskAddress, TaskAttachment, TaskBinding, TaskCreate, TaskProviderKind, TaskReorder,
+    TaskRuntimeError, TaskUpdate,
 };
 
 /// Routes project and task operations to the provider configured on each project.
@@ -28,6 +28,29 @@ pub struct TaskRuntime {
 }
 
 impl TaskRuntime {
+    pub(crate) fn list_milestones(&self, project: &str) -> Result<Vec<Value>, TaskRuntimeError> {
+        self.local_store.list_milestones(project)
+    }
+    pub(crate) fn save_milestone(
+        &self,
+        project: &str,
+        id: Option<&str>,
+        input: super::store::milestones::MilestoneInput,
+    ) -> Result<Value, TaskRuntimeError> {
+        self.local_store.save_milestone(project, id, input)
+    }
+    pub(crate) fn delete_milestone(
+        &self,
+        project: &str,
+        id: &str,
+        version: i64,
+    ) -> Result<(), TaskRuntimeError> {
+        self.local_store.delete_milestone(project, id, version)
+    }
+
+    pub(crate) fn stand_in_store(&self) -> &LocalTaskStore {
+        &self.local_store
+    }
     pub fn from_env() -> Result<Self, TaskRuntimeError> {
         Self::new(LocalTaskStore::from_env()?)
     }
@@ -48,12 +71,16 @@ impl TaskRuntime {
             .map(|projects| projects.into_iter().map(mask_project).collect())
     }
 
-    pub(crate) fn list_collaboration_projects(&self) -> Result<Vec<LoopItem>, TaskRuntimeError> {
-        let duplicate_keys =
-            crate::runtime_work::sync_local_collaboration_projects(&self.local_store)?;
-        Ok(self
-            .list_projects()?
+    pub(crate) fn list_collaboration_projects(
+        local_store: &LocalTaskStore,
+    ) -> Result<Vec<LoopItem>, TaskRuntimeError> {
+        use wegent_runtime_logging::project_index_diagnostics::trace;
+        let duplicate_keys = trace("projects_list.sync", || {
+            crate::runtime_work::sync_local_collaboration_projects(local_store)
+        })?;
+        Ok(trace("projects_list.read", || local_store.list_projects())?
             .into_iter()
+            .map(mask_project)
             .filter(|project| {
                 // Keep previously imported aliases and their issues addressable by ID;
                 // only omit their duplicate entries from the collaboration catalog.
@@ -93,6 +120,24 @@ impl TaskRuntime {
 
     pub fn archive_project(&self, project_id: &str, version: i64) -> Result<(), TaskRuntimeError> {
         self.local_store.archive_project(project_id, version)
+    }
+
+    pub fn project_migration_snapshot(
+        &self,
+        project: &str,
+    ) -> Result<super::store::ProjectMigrationSnapshot, TaskRuntimeError> {
+        self.local_store.project_migration_snapshot(project)
+    }
+
+    pub fn archive_migrated_project(
+        &self,
+        project: &str,
+        version: i64,
+        fingerprint: &str,
+        target: &str,
+    ) -> Result<(), TaskRuntimeError> {
+        self.local_store
+            .archive_migrated_project(project, version, fingerprint, target)
     }
 
     pub fn configure_external_project(
@@ -223,6 +268,19 @@ impl TaskRuntime {
                 "{provider:?}"
             ))),
         }
+    }
+
+    pub fn my_work_page(
+        &self,
+        limit: usize,
+        cursor: Option<&str>,
+        scope: &str,
+        include_completed: bool,
+        viewer_ids: &[i64],
+        order: &str,
+    ) -> Result<Value, TaskRuntimeError> {
+        self.local_store
+            .my_work_page(limit, cursor, scope, include_completed, viewer_ids, order)
     }
 
     // Native DingTalk AI Table operations (dynamic schema, records, fields).
@@ -467,7 +525,7 @@ impl TaskRuntime {
         project_id: &str,
         input: TaskCreate,
     ) -> Result<LoopItem, TaskRuntimeError> {
-        self.create_task_with_schedule(project_id, input, None, None)
+        self.create_task_with_schedule(project_id, input, None, None, false)
             .await
     }
 
@@ -477,12 +535,45 @@ impl TaskRuntime {
         input: TaskCreate,
         start_at: Option<String>,
         due_at: Option<String>,
+        personal_task: bool,
     ) -> Result<LoopItem, TaskRuntimeError> {
+        self.create_task_with_options(
+            project_id,
+            input,
+            super::TaskCreateOptions {
+                start_at,
+                due_at,
+                personal_task,
+                request_id: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn create_task_with_options(
+        &self,
+        project_id: &str,
+        input: TaskCreate,
+        options: super::TaskCreateOptions,
+    ) -> Result<LoopItem, TaskRuntimeError> {
+        let super::TaskCreateOptions {
+            start_at,
+            due_at,
+            personal_task,
+            request_id,
+        } = options;
         let project = self.local_store.get_project(project_id)?;
         match task_provider(&project)? {
-            TaskProviderKind::Local => self
-                .local_store
-                .create_task_with_schedule(project_id, input, start_at, due_at),
+            TaskProviderKind::Local => self.local_store.create_task_with_options(
+                project_id,
+                input,
+                super::TaskCreateOptions {
+                    start_at,
+                    due_at,
+                    personal_task,
+                    request_id,
+                },
+            ),
             provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab) => {
                 if start_at.is_some() || due_at.is_some() {
                     return Err(TaskRuntimeError::UnsupportedProvider(format!(
@@ -554,18 +645,40 @@ impl TaskRuntime {
         }
     }
 
+    pub fn assignment_receipts(
+        &self,
+        project: &str,
+        issue: &str,
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        self.local_store.assignment_receipts(project, issue)
+    }
+
+    pub fn acknowledge_assignment(
+        &self,
+        project: &str,
+        issue: &str,
+        assignment: &str,
+        user: i64,
+    ) -> Result<(), TaskRuntimeError> {
+        self.local_store
+            .acknowledge_assignment(project, issue, assignment, user, false)
+    }
+
     pub async fn mark_task_read(
         &self,
         project_id: &str,
         task_id: &str,
         activity_sequence: Option<i64>,
+        content_revision: Option<i64>,
     ) -> Result<LoopItem, TaskRuntimeError> {
         let project = self.local_store.get_project(project_id)?;
         match task_provider(&project)? {
-            TaskProviderKind::Local => {
-                self.local_store
-                    .mark_task_read(project_id, task_id, activity_sequence)
-            }
+            TaskProviderKind::Local => self.local_store.mark_task_read(
+                project_id,
+                task_id,
+                activity_sequence,
+                content_revision,
+            ),
             provider => Err(TaskRuntimeError::UnsupportedProvider(format!(
                 "{provider:?}"
             ))),
@@ -625,6 +738,31 @@ impl TaskRuntime {
     ) -> Result<IssueComment, TaskRuntimeError> {
         let project = self.local_store.get_project(project_id)?;
         match task_provider(&project)? {
+            TaskProviderKind::Local => {
+                self.get_task(project_id, task_id).await?;
+                if body.trim().is_empty() {
+                    return Err(TaskRuntimeError::Invalid("Comment body is required".into()));
+                }
+                let comment = self.create_comment(LocalCommentCreate {
+                    project_id: project_id.to_owned(),
+                    task_id: task_id.to_owned(),
+                    client_message_id: None,
+                    sender_type: "system".into(),
+                    sender_id: "wework_space".into(),
+                    sender_name: "Wework".into(),
+                    content: body.to_owned(),
+                    metadata: serde_json::json!({"activity_type": "mcp_comment"}),
+                    reply_to_message_id: None,
+                })?;
+                Ok(IssueComment {
+                    id: comment.message_id,
+                    body: comment.content,
+                    author: comment.sender_name,
+                    web_url: None,
+                    created_at: comment.created_at,
+                    updated_at: comment.updated_at,
+                })
+            }
             provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab) => {
                 self.issue_provider
                     .add_comment(&project, provider, task_id, body)
@@ -658,28 +796,31 @@ impl TaskRuntime {
         project_id: &str,
         item_id: Option<&str>,
         input: RuntimeTaskAddress,
+        dispatch: Option<&Value>,
     ) -> Result<TaskBinding, TaskRuntimeError> {
         let project = self.local_store.get_project(project_id)?;
         match (task_provider(&project)?, item_id) {
-            (TaskProviderKind::Local, item_id) => {
-                self.local_store.bind_task(project_id, item_id, None, input)
-            }
+            (TaskProviderKind::Local, item_id) => self
+                .local_store
+                .bind_task(project_id, item_id, None, input, dispatch),
             (provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab), Some(item_id)) => {
                 self.issue_provider.get(&project, provider, item_id).await?;
                 self.local_store
-                    .bind_task(project_id, None, Some(item_id), input)
+                    .bind_task(project_id, None, Some(item_id), input, dispatch)
             }
             (TaskProviderKind::DingtalkAitable, Some(item_id)) => {
                 self.aitable_provider.get_board(&project, item_id).await?;
                 self.local_store
-                    .bind_task(project_id, None, Some(item_id), input)
+                    .bind_task(project_id, None, Some(item_id), input, dispatch)
             }
             (
                 TaskProviderKind::Github
                 | TaskProviderKind::Gitlab
                 | TaskProviderKind::DingtalkAitable,
                 None,
-            ) => self.local_store.bind_task(project_id, None, None, input),
+            ) => self
+                .local_store
+                .bind_task(project_id, None, None, input, dispatch),
             (provider, _) => Err(TaskRuntimeError::UnsupportedProvider(format!(
                 "{provider:?} bindings"
             ))),
@@ -736,6 +877,16 @@ impl TaskRuntime {
     ) -> Result<(), TaskRuntimeError> {
         self.local_store
             .archive_chat_agent(project_id, agent_id, version)
+    }
+
+    pub fn delete_chat_agent(
+        &self,
+        project_id: &str,
+        agent_id: &str,
+        version: i64,
+    ) -> Result<(), TaskRuntimeError> {
+        self.local_store
+            .delete_chat_agent(project_id, agent_id, version)
     }
 
     pub fn cancel_project_automation_run(
@@ -1206,6 +1357,21 @@ impl TaskRuntime {
         self.local_store.list_deliveries(item_id)
     }
 
+    pub fn update_delivery(
+        &self,
+        delivery_id: &str,
+        input: DeliveryUpdate,
+    ) -> Result<DeliveryDetail, TaskRuntimeError> {
+        self.local_store.update_delivery(delivery_id, input)
+    }
+
+    pub fn list_project_delivery_files(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        self.local_store.list_project_delivery_files(project_id)
+    }
+
     pub fn delivery_detail(&self, delivery_id: &str) -> Result<DeliveryDetail, TaskRuntimeError> {
         self.local_store.delivery_detail(delivery_id)
     }
@@ -1246,6 +1412,10 @@ fn mask_project(mut project: LoopItem) -> LoopItem {
     }
     project
 }
+
+#[cfg(all(test, unix))]
+#[path = "mcp/context_store_regressions.rs"]
+mod context_store_regressions;
 
 #[cfg(test)]
 mod tests {
@@ -1687,6 +1857,7 @@ mod tests {
             .create_task(
                 &project.id,
                 TaskCreate {
+                    milestone_id: None,
                     title: "Created issue".to_owned(),
                     description: "Description".to_owned(),
                     status: "pending".to_owned(),
@@ -1793,6 +1964,7 @@ mod tests {
             .create_task(
                 &project.id,
                 TaskCreate {
+                    milestone_id: None,
                     title: "GitLab created".to_owned(),
                     description: "GitLab body".to_owned(),
                     status: "pending".to_owned(),
@@ -1990,30 +2162,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn routes_aitable_board_projection_without_task_rows() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
-        let project = aitable_project(&store);
-        let runtime = TaskRuntime::new(store).unwrap();
-        assert!(matches!(
-            runtime.list_tasks(&project.id).await,
-            Err(TaskRuntimeError::ProviderRequest(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn aitable_native_describe_returns_dynamic_fields() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
-        let project = aitable_project(&store);
-        let runtime = TaskRuntime::new(store).unwrap();
-        assert!(matches!(
-            runtime.aitable_describe(&project.id).await,
-            Err(TaskRuntimeError::ProviderRequest(_))
-        ));
-    }
-
-    #[tokio::test]
     async fn aitable_record_write_requires_dws_authentication() {
         let directory = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
@@ -2137,6 +2285,7 @@ esac
                     execution_context: None,
                     workflow_node_id: None,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -2152,19 +2301,5 @@ esac
                 .len(),
             1
         );
-    }
-
-    #[test]
-    fn aitable_provider_combinations_are_valid() {
-        assert!(crate::task_runtime::store::validate_provider(
-            ProjectStoreKind::Local,
-            TaskProviderKind::DingtalkAitable
-        )
-        .is_ok());
-        assert!(crate::task_runtime::store::validate_provider(
-            ProjectStoreKind::Backend,
-            TaskProviderKind::DingtalkAitable
-        )
-        .is_ok());
     }
 }

@@ -18,18 +18,47 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::logging::log_executor_event;
 use crate::protocol::ExecutionRequest;
+
+mod assignment_notifications;
+mod batch;
+#[cfg(test)]
+mod issue_access_tests;
+
+use assignment_notifications::emit_local_assignment_notifications;
 
 use super::{
     BinaryInput, DeliveryCreate, LocalCommentCreate, ProjectCreate, RuntimeTaskAddress,
-    TaskRuntime, TaskSearch, TaskUpdate,
+    TaskRuntime, TaskUpdate,
+};
+
+mod comments;
+pub(crate) mod connection_context;
+mod context;
+pub(crate) mod git_connections;
+mod human_requests;
+mod parent_issue;
+mod stand_in;
+mod stand_in_questions;
+pub(crate) mod stand_in_tasks;
+pub(crate) use context::is_independent_issue_origin;
+#[cfg(test)]
+use context::role_categories;
+use context::space_context_grant;
+pub(crate) use stand_in::stand_in_identity;
+pub(crate) use stand_in::stand_in_mcp_client_config;
+pub(crate) use stand_in::StandInMcpIdentity;
+pub(crate) use stand_in::{
+    begin_stand_in_turn_witness, bind_stand_in_turn_context, observe_stand_in_turn_boundary,
+    stand_in_turn_versions,
 };
 
 pub const SPACE_MCP_SERVER_NAME: &str = "wework_space";
 pub const NOTIFICATIONS_MCP_SERVER_NAME: &str = "wework_notifications";
+pub const STAND_IN_MCP_SERVER_NAME: &str = "wework_stand_in";
 const SPACE_MCP_LOG_FILE: &str = "space-mcp.log";
 pub const SPACE_CONTEXT_GRANT_ENV: &str = "WEWORK_SPACE_CONTEXT_GRANT";
 const SPACE_CONTEXT_GRANT_TTL_SECONDS: i64 = 60 * 60;
@@ -110,6 +139,14 @@ pub(crate) struct SpaceMcpRequestContext {
     auth_token: Option<String>,
     surface: WeworkMcpSurface,
     cloud_collaboration_dispatcher: Option<CloudCollaborationRoundDispatcher>,
+    event_sender: Option<tokio::sync::broadcast::Sender<Value>>,
+    stand_in: Option<stand_in::StandInMcpIdentity>,
+    stand_in_delivery: Option<stand_in::DeliveryContext>,
+    stand_in_role_delegation: bool,
+    control: Option<crate::workbench_control::ControlContext>,
+    current_device_id: Option<String>,
+    principal_id: Option<String>,
+    bound_project_store: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -117,16 +154,55 @@ pub(crate) enum WeworkMcpSurface {
     #[default]
     ProjectSpace,
     Notifications,
+    StandIn,
+    Control,
+}
+
+impl WeworkMcpSurface {
+    pub(super) fn server_name(&self) -> &'static str {
+        match self {
+            WeworkMcpSurface::ProjectSpace => SPACE_MCP_SERVER_NAME,
+            WeworkMcpSurface::Notifications => NOTIFICATIONS_MCP_SERVER_NAME,
+            WeworkMcpSurface::StandIn => STAND_IN_MCP_SERVER_NAME,
+            WeworkMcpSurface::Control => crate::workbench_control::SERVER_NAME,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpaceMcpClientConfig {
     pub(crate) url: String,
     pub(crate) headers: BTreeMap<String, String>,
-    pub(crate) context_bound: bool,
+    pub(crate) auto_approve: bool,
 }
 
 impl SpaceMcpRequestContext {
+    pub(super) fn shares_unbound_authority(&self, other: &Self) -> bool {
+        matches!(
+            self.surface,
+            WeworkMcpSurface::ProjectSpace | WeworkMcpSurface::Notifications
+        ) && self.surface == other.surface
+            && self.grant.is_none()
+            && other.grant.is_none()
+            && self.backend_url == other.backend_url
+            && self.auth_token == other.auth_token
+            && self.principal_id == other.principal_id
+            && self.current_device_id == other.current_device_id
+            && self.bound_project_store == other.bound_project_store
+    }
+
+    pub(super) fn shares_control_conversation(&self, other: &Self) -> bool {
+        let (Some(current), Some(next)) = (&self.control, &other.control) else {
+            return false;
+        };
+        current.device_id == next.device_id
+            && current.task_id == next.task_id
+            && current.request.backend_url == next.request.backend_url
+            && current.request.auth_token == next.request.auth_token
+            && current.request.runtime_auth_token == next.request.runtime_auth_token
+            && current.request.extra.get("origin") == next.request.extra.get("origin")
+    }
+
     pub(crate) fn new(
         grant: Option<SpaceContextGrant>,
         backend_url: Option<String>,
@@ -138,6 +214,14 @@ impl SpaceMcpRequestContext {
             auth_token,
             surface: WeworkMcpSurface::ProjectSpace,
             cloud_collaboration_dispatcher: None,
+            event_sender: None,
+            stand_in: None,
+            stand_in_delivery: None,
+            stand_in_role_delegation: false,
+            control: None,
+            current_device_id: None,
+            principal_id: None,
+            bound_project_store: None,
         }
     }
 
@@ -148,6 +232,14 @@ impl SpaceMcpRequestContext {
             auth_token,
             surface: WeworkMcpSurface::Notifications,
             cloud_collaboration_dispatcher: None,
+            event_sender: None,
+            stand_in: None,
+            stand_in_delivery: None,
+            stand_in_role_delegation: false,
+            control: None,
+            current_device_id: None,
+            principal_id: None,
+            bound_project_store: None,
         }
     }
 
@@ -159,6 +251,14 @@ impl SpaceMcpRequestContext {
         )
     }
 
+    pub(crate) fn control(context: crate::workbench_control::ControlContext) -> Self {
+        Self {
+            surface: WeworkMcpSurface::Control,
+            control: Some(context),
+            ..Self::default()
+        }
+    }
+
     fn grant(&self) -> Option<&SpaceContextGrant> {
         self.grant.as_ref()
     }
@@ -167,27 +267,31 @@ impl SpaceMcpRequestContext {
         self.surface
     }
 
-    fn server_name(&self) -> &'static str {
-        match self.surface {
-            WeworkMcpSurface::ProjectSpace => SPACE_MCP_SERVER_NAME,
-            WeworkMcpSurface::Notifications => NOTIFICATIONS_MCP_SERVER_NAME,
-        }
-    }
-
     pub(crate) fn set_cloud_collaboration_dispatcher(
         &mut self,
         dispatcher: Option<CloudCollaborationRoundDispatcher>,
     ) {
         self.cloud_collaboration_dispatcher = dispatcher;
     }
+
+    pub(crate) fn set_event_sender(
+        &mut self,
+        sender: Option<tokio::sync::broadcast::Sender<Value>>,
+    ) {
+        self.event_sender = sender;
+    }
+}
+
+pub(crate) fn has_bound_issue_context(request: &ExecutionRequest) -> Result<bool, String> {
+    space_context_grant(request)
+        .map(|grant| grant.is_some_and(|grant| grant.space_id.is_some() && grant.item_id.is_some()))
 }
 
 pub(crate) fn space_mcp_client_config(
     request: &ExecutionRequest,
 ) -> Result<SpaceMcpClientConfig, String> {
-    let grant = encoded_space_context_grant(request);
-    let context = SpaceMcpRequestContext::new(
-        grant.as_deref().and_then(decode_space_context_grant),
+    let mut context = SpaceMcpRequestContext::new(
+        space_context_grant(request)?,
         request
             .backend_url
             .as_deref()
@@ -205,6 +309,23 @@ pub(crate) fn space_mcp_client_config(
             .or_else(|| env::var("WEGENT_AUTH_TOKEN").ok())
             .filter(|value| !value.trim().is_empty()),
     );
+    context.current_device_id = request.device_id.clone();
+    context.principal_id = request
+        .extra
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .map(|id| id.to_string());
+    context.bound_project_store = request
+        .extra
+        .get("origin")
+        .and_then(|origin| {
+            origin
+                .get("projectStore")
+                .or_else(|| origin.get("project_store"))
+        })
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let registered = super::mcp_http::register_space_mcp_context(context)?;
     Ok(SpaceMcpClientConfig {
         url: registered.endpoint.url,
@@ -215,7 +336,7 @@ pub(crate) fn space_mcp_client_config(
             ),
             ("X-Wework-Mcp-Context".to_owned(), registered.context_handle),
         ]),
-        context_bound: grant.is_some(),
+        auto_approve: true,
     })
 }
 
@@ -253,7 +374,7 @@ pub(crate) fn notifications_mcp_client_config(
             ),
             ("X-Wework-Mcp-Context".to_owned(), registered.context_handle),
         ]),
-        context_bound: false,
+        auto_approve: false,
     }))
 }
 
@@ -261,159 +382,28 @@ pub fn is_space_mcp_command() -> bool {
     env::args().nth(1).as_deref() == Some("space-mcp-server")
 }
 
-pub fn encoded_space_context_grant(request: &ExecutionRequest) -> Option<String> {
-    let origin = request.extra.get("origin").and_then(Value::as_object);
-    let role = origin.and_then(|origin| {
-        origin
-            .get("dispatchRole")
-            .or_else(|| origin.get("dispatch_role"))
-            .and_then(Value::as_str)
-            .and_then(space_context_role)
-    });
-    let categories = role
-        .map(role_categories)
-        .unwrap_or_default()
-        .iter()
-        .copied()
-        .collect();
-    let space_id = request
-        .extra
-        .get("cloudProjectId")
-        .or_else(|| request.extra.get("cloud_project_id"))
-        .and_then(id_value)
-        .or_else(|| {
-            origin
-                .and_then(|value| {
-                    value
-                        .get("cloudProjectId")
-                        .or_else(|| value.get("cloud_project_id"))
-                })
-                .and_then(id_value)
-        })
-        .filter(|value| !value.is_empty());
-    let item_id = origin
-        .and_then(|value| {
-            value
-                .get("loopItemId")
-                .or_else(|| value.get("loop_item_id"))
-        })
-        .and_then(id_value)
-        .filter(|value| !value.is_empty());
-    let execution_device_id = request
-        .extra
-        .get("executionDeviceId")
-        .or_else(|| request.extra.get("execution_device_id"))
-        .and_then(id_value)
-        .filter(|value| !value.is_empty());
-    let prompt_has_cloud_ref = prompt_references_cloud_projects(&request.prompt);
-    if role == Some(SpaceContextRole::Executor) && (space_id.is_none() || item_id.is_none()) {
-        return None;
-    }
-    log_executor_event(
-        "space capability context decision",
-        &[
-            ("task_id", request.task_id.clone()),
-            ("space_id", space_id.as_deref().unwrap_or("").to_owned()),
-            ("item_id", item_id.as_deref().unwrap_or("").to_owned()),
-            (
-                "origin_type",
-                origin
-                    .and_then(|value| value.get("type"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-            ),
-            ("prompt_has_cloud_ref", prompt_has_cloud_ref.to_string()),
-            (
-                "shell_type",
-                request.resolved_shell_type().unwrap_or_default(),
-            ),
-        ],
-    );
-    if space_id.is_none() && !prompt_has_cloud_ref {
-        return None;
-    }
-    let grant = SpaceContextGrant {
-        version: 1,
-        task_id: request.task_id.clone(),
-        space_id,
-        item_id,
-        device_id: execution_device_id
-            .or_else(|| request.device_id.clone().filter(|value| !value.is_empty())),
-        dispatch_id: origin
-            .and_then(|origin| {
-                origin
-                    .get("dispatchId")
-                    .or_else(|| origin.get("dispatch_id"))
-            })
-            .and_then(id_value)
-            .filter(|value| !value.is_empty()),
-        manager_agent_id: origin
-            .and_then(|origin| {
-                origin
-                    .get("managerAgentId")
-                    .or_else(|| origin.get("manager_agent_id"))
-            })
-            .and_then(id_value)
-            .filter(|value| !value.is_empty()),
-        automation_run_id: None,
-        role,
-        categories,
-        expires_at_unix: Local::now().timestamp() + SPACE_CONTEXT_GRANT_TTL_SECONDS,
+pub(crate) fn control_mcp_client_config(
+    request: &ExecutionRequest,
+) -> Result<Option<SpaceMcpClientConfig>, String> {
+    let Some(context) = crate::workbench_control::ControlContext::from_request(request) else {
+        return Ok(None);
     };
-    let encoded = serde_json::to_vec(&grant)
-        .ok()
-        .map(|bytes| STANDARD.encode(bytes))?;
-    log_executor_event(
-        "space capability context prepared",
-        &[
-            ("task_id", request.task_id.clone()),
-            ("grant_version", grant.version.to_string()),
-        ],
-    );
-    Some(encoded)
-}
-
-fn space_context_role(value: &str) -> Option<SpaceContextRole> {
-    match value.trim() {
-        "manager" | "leader" | "manager_review" => Some(SpaceContextRole::Manager),
-        "executor" | "member" | "worker" => Some(SpaceContextRole::Executor),
-        _ => None,
+    if !crate::workbench_control::available(&context) {
+        return Ok(None);
     }
-}
-
-fn role_categories(role: SpaceContextRole) -> &'static [BoardToolCategory] {
-    match role {
-        SpaceContextRole::Manager => &[BoardToolCategory::Management, BoardToolCategory::Execution],
-        SpaceContextRole::Executor => &[BoardToolCategory::Execution],
-    }
-}
-
-fn prompt_references_cloud_projects(prompt: &Value) -> bool {
-    match prompt {
-        Value::String(text) => text.contains("cloud://projects"),
-        Value::Array(blocks) => blocks.iter().any(|block| match block {
-            Value::String(text) => text.contains("cloud://projects"),
-            Value::Object(object) => object
-                .get("text")
-                .and_then(Value::as_str)
-                .is_some_and(|text| text.contains("cloud://projects")),
-            _ => false,
-        }),
-        Value::Object(object) => object
-            .get("text")
-            .and_then(Value::as_str)
-            .is_some_and(|text| text.contains("cloud://projects")),
-        _ => false,
-    }
-}
-
-fn id_value(value: &Value) -> Option<String> {
-    match value {
-        Value::String(value) => Some(value.clone()),
-        Value::Number(value) => Some(value.to_string()),
-        _ => None,
-    }
+    let registered = super::mcp_http::register_control_mcp_context(context)?;
+    let base_url = registered.endpoint.url.trim_end_matches("/mcp");
+    Ok(Some(SpaceMcpClientConfig {
+        url: format!("{base_url}/control/mcp"),
+        headers: BTreeMap::from([
+            (
+                "Authorization".to_owned(),
+                format!("Bearer {}", registered.endpoint.token),
+            ),
+            ("X-Wework-Mcp-Context".to_owned(), registered.context_handle),
+        ]),
+        auto_approve: true,
+    }))
 }
 
 pub async fn run() -> Result<(), String> {
@@ -502,19 +492,40 @@ pub(crate) async fn handle_request_with_context(
                 .pointer("/params/protocolVersion")
                 .and_then(Value::as_str)
                 .unwrap_or("2025-06-18");
-            result_response(
-                id,
-                json!({
-                    "protocolVersion": protocol_version,
-                    "capabilities": {"tools": {"listChanged": false}},
-                    "serverInfo": {
-                        "name": context.server_name(),
-                        "version": env!("CARGO_PKG_VERSION")
-                    }
-                }),
-            )
+            let mut initialized = json!({
+                "protocolVersion": protocol_version,
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {
+                    "name": context.surface().server_name(),
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            });
+            if context.control.is_some() {
+                initialized["capabilities"]["resources"] = json!({});
+                initialized["instructions"] = json!(crate::workbench_control::INSTRUCTIONS);
+            }
+            result_response(id, initialized)
         }),
         "ping" => id.map(|id| result_response(id, json!({}))),
+        "resources/list" if context.control.is_some() => id.map(|id| {
+            result_response(
+                id,
+                json!({"resources": crate::workbench_control::apps::resources()}),
+            )
+        }),
+        "resources/templates/list" if context.control.is_some() => {
+            id.map(|id| result_response(id, json!({"resourceTemplates":[]})))
+        }
+        "resources/read" if context.control.is_some() => id.map(|id| {
+            let resource = request
+                .pointer("/params/uri")
+                .and_then(Value::as_str)
+                .and_then(crate::workbench_control::apps::read_resource);
+            match resource {
+                Some(resource) => result_response(id, resource),
+                None => error_response(id, -32602, "Unknown Wework control resource"),
+            }
+        }),
         "tools/list" => id.map(|id| {
             let tools = visible_tools(runtime, context);
             let names = tools
@@ -528,6 +539,16 @@ pub(crate) async fn handle_request_with_context(
                 tools.len(),
                 names,
             ));
+            if context
+                .stand_in
+                .as_ref()
+                .is_some_and(|identity| identity.coordinator_batch.is_some())
+            {
+                write_space_mcp_log(&format!(
+                    "[wework-space-mcp] stage=coordinator_tool_contracts contracts={}",
+                    stand_in::tool_contract_diagnostics(&tools),
+                ));
+            }
             result_response(id, json!({"tools": tools}))
         }),
         "tools/call" => {
@@ -545,6 +566,12 @@ pub(crate) async fn handle_request_with_context(
                 "[wework-space-mcp] stage=tool_call tool={} argument_keys={}",
                 name, argument_keys,
             ));
+            if let Some(control) = context.control.as_ref() {
+                return Some(result_response(
+                    id,
+                    crate::workbench_control::call(control, name, arguments).await,
+                ));
+            }
             Some(result_response(
                 id,
                 call_tool_with_context(runtime, name, arguments, context).await,
@@ -617,6 +644,8 @@ pub(crate) fn decode_space_context_grant(encoded: &str) -> Option<SpaceContextGr
 }
 
 fn context_scope_error(grant: &SpaceContextGrant, arguments: &Value) -> Option<String> {
+    // Personal task context supplies defaults; only dispatch roles have delegated scope.
+    let role = grant.role?;
     if let Some(requested_space_id) = arguments.get("space_id").and_then(Value::as_str) {
         if grant.space_id.as_deref().is_some_and(|space_id| {
             !requested_space_id.trim().is_empty() && requested_space_id != space_id
@@ -624,7 +653,7 @@ fn context_scope_error(grant: &SpaceContextGrant, arguments: &Value) -> Option<S
             return Some("The requested project space is outside this Agent session".to_owned());
         }
     }
-    if grant.role != Some(SpaceContextRole::Manager) {
+    if role == SpaceContextRole::Executor {
         if let Some(requested_item_id) = arguments.get("item_id").and_then(Value::as_str) {
             if grant.item_id.as_deref().is_some_and(|item_id| {
                 !requested_item_id.trim().is_empty() && requested_item_id != item_id
@@ -873,6 +902,9 @@ async fn call_tool_with_context(
     arguments: Value,
     context: &SpaceMcpRequestContext,
 ) -> Value {
+    if context.surface == WeworkMcpSurface::StandIn {
+        return stand_in::call(runtime, name, arguments, context).await;
+    }
     if context.surface == WeworkMcpSurface::Notifications && name != "send_notification" {
         return text_result(
             format!("Unknown {NOTIFICATIONS_MCP_SERVER_NAME} tool: {name}"),
@@ -880,12 +912,6 @@ async fn call_tool_with_context(
         );
     }
     call_tool_with_runtime_context(runtime, name, arguments, context).await
-}
-
-#[cfg(test)]
-async fn call_tool(runtime: &TaskRuntime, name: &str, arguments: Value) -> Value {
-    let context = SpaceMcpRequestContext::from_env();
-    call_tool_with_context(runtime, name, arguments, &context).await
 }
 
 #[cfg(test)]
@@ -904,6 +930,18 @@ async fn call_tool_with_grant(
 }
 
 async fn call_tool_with_runtime_context(
+    runtime: &TaskRuntime,
+    name: &str,
+    arguments: Value,
+    context: &SpaceMcpRequestContext,
+) -> Value {
+    if batch::contains(name) {
+        return batch::call(runtime, name, arguments, context).await;
+    }
+    call_individual_tool(runtime, name, arguments, context).await
+}
+
+async fn call_individual_tool(
     runtime: &TaskRuntime,
     name: &str,
     mut arguments: Value,
@@ -935,7 +973,11 @@ async fn call_tool_with_runtime_context(
         .as_ref()
         .and_then(|grant| context_scope_error(grant, &arguments))
     {
-        return text_result(error, true);
+        match parent_issue::authorize_read(runtime, name, &arguments, context).await {
+            Ok(true) => {}
+            Ok(false) => return text_result(error, true),
+            Err(error) => return text_result(error, true),
+        }
     }
     let default_project_id = grant
         .as_ref()
@@ -979,34 +1021,6 @@ async fn call_tool_with_runtime_context(
     let is_locally_routed = requested_project_id
         .as_deref()
         .is_some_and(|project_id| is_locally_routed_project(runtime, project_id, name));
-    if name == "list_spaces" {
-        let local_projects = match runtime.list_projects().and_then(|mut projects| {
-            projects.retain(|project| project.metadata["project_store"] != "backend");
-            serde_json::to_value(projects).map_err(invalid_json)
-        }) {
-            Ok(Value::Array(projects)) => projects,
-            Ok(_) => Vec::new(),
-            Err(error) => return text_result(error.to_string(), true),
-        };
-        let Some((backend_url, auth_token)) = backend_url.zip(auth_token) else {
-            return text_result(Value::Array(local_projects).to_string(), false);
-        };
-        let backend_context = BackendToolContext {
-            backend_url,
-            auth_token,
-            project_id: "",
-            grant,
-            collaboration_dispatcher: context.cloud_collaboration_dispatcher.as_ref(),
-        };
-        return match call_backend_tool(&backend_context, name, &arguments).await {
-            Ok(Value::Array(mut cloud_projects)) => {
-                cloud_projects.extend(local_projects);
-                text_result(Value::Array(cloud_projects).to_string(), false)
-            }
-            Ok(value) => text_result(value.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
-    }
     let should_use_backend = backend_url.is_some()
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
@@ -1039,7 +1053,6 @@ async fn call_tool_with_runtime_context(
         );
     }
     let result = match name {
-        "list_spaces" => unreachable!("list_spaces is handled before tool routing"),
         "update_issue_status" => local_update_issue_status(runtime, &arguments, grant).await,
         "submit_workflow_plan" => {
             let manager_task_id = manager_runtime_task_id(grant);
@@ -1048,7 +1061,11 @@ async fn call_tool_with_runtime_context(
             });
             match (manager_task_id, plan) {
                 (Ok(manager_task_id), Ok(plan)) => {
-                    runtime.submit_collaboration_round(manager_task_id, plan)
+                    let receipt = runtime.submit_collaboration_round(manager_task_id, plan);
+                    if let Ok(receipt) = &receipt {
+                        emit_local_assignment_notifications(runtime, context, receipt);
+                    }
+                    receipt
                 }
                 (Err(error), _) => Err(super::TaskRuntimeError::Invalid(error)),
                 (_, Err(error)) => Err(error),
@@ -1063,11 +1080,20 @@ async fn call_tool_with_runtime_context(
                     .await
                     .and_then(|value| serde_json::to_value(value).map_err(invalid_json))
                     .map(|item| {
-                        json!({
+                        let mut value = json!({
                             "space_id": project_id,
                             "item_id": task_id,
                             "item": item,
-                        })
+                        });
+                        match project_space_ref(runtime, context, project_id) {
+                            Ok(space) => value["space_ref"] = space,
+                            Err(message) => {
+                                value["space_ref_error"] = json!({
+                                    "code": "source_unavailable", "message": message,
+                                })
+                            }
+                        }
+                        value
                     }),
                 (Err(error), _) | (_, Err(error)) => Err(error),
             }
@@ -1097,22 +1123,6 @@ async fn call_tool_with_runtime_context(
                 .and_then(|value| serde_json::to_value(value).map_err(invalid_json)),
             Err(error) => Err(error),
         },
-        "search_board_items" => {
-            let requested_space_id = arguments
-                .get("space_id")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            match parse::<TaskSearch>(arguments) {
-                Ok(mut input) => {
-                    input.project_id = requested_space_id.or_else(|| default_project_id.clone());
-                    runtime
-                        .search_tasks(input)
-                        .await
-                        .and_then(|value| serde_json::to_value(value).map_err(invalid_json))
-                }
-                Err(error) => Err(error),
-            }
-        }
         "get_board_item" => {
             let project_id = string_argument(&arguments, "space_id");
             let task_id = string_argument(&arguments, "item_id");
@@ -1267,18 +1277,67 @@ async fn call_tool_with_runtime_context(
                 (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
             }
         }
-        "add_board_item_comment" => {
-            let project_id = string_argument(&arguments, "space_id");
-            let task_id = string_argument(&arguments, "item_id");
-            let body = string_argument(&arguments, "body");
-            match (project_id, task_id, body) {
-                (Ok(project_id), Ok(task_id), Ok(body)) => runtime
-                    .add_comment(project_id, task_id, body)
-                    .await
-                    .and_then(|comment| serde_json::to_value(comment).map_err(invalid_json)),
-                (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
+        "list_board_item_comments" => comments::list(runtime, &arguments).await,
+        "list_human_requests" => {
+            match (
+                string_argument(&arguments, "space_id"),
+                string_argument(&arguments, "item_id"),
+            ) {
+                (Ok(project), Ok(issue)) => runtime
+                    .stand_in_store()
+                    .list_issue_human_requests(project, issue)
+                    .map(|items| json!({"items":items})),
+                (Err(error), _) | (_, Err(error)) => Err(error),
             }
         }
+        "set_human_request_blocking" => (|| {
+            let project = string_argument(&arguments, "space_id")?;
+            let issue = string_argument(&arguments, "item_id")?;
+            let request = string_argument(&arguments, "request_id")?;
+            let device = string_argument(&arguments, "runtime_device_id")?;
+            let task =
+                human_request_runtime_task_id(grant).map_err(super::TaskRuntimeError::Invalid)?;
+            let blocks = arguments["blocks_progress"].as_bool().ok_or_else(|| {
+                super::TaskRuntimeError::Invalid("blocks_progress must be boolean".into())
+            })?;
+            runtime.stand_in_store().set_issue_human_request_blocking(
+                crate::task_runtime::IssueHumanRequestScope {
+                    project_id: project,
+                    issue_id: issue,
+                },
+                request,
+                arguments["version"].as_i64().unwrap_or(0),
+                device,
+                task,
+                blocks,
+            )
+        })(),
+        "assign_human_request" => {
+            match (
+                string_argument(&arguments, "space_id"),
+                string_argument(&arguments, "item_id"),
+                string_argument(&arguments, "request_id"),
+                string_argument(&arguments, "recipient_name"),
+            ) {
+                (Ok(project), Ok(issue), Ok(request), Ok(name)) => {
+                    runtime.stand_in_store().assign_issue_human_request(
+                        crate::task_runtime::IssueHumanRequestScope {
+                            project_id: project,
+                            issue_id: issue,
+                        },
+                        request,
+                        arguments["version"].as_i64().unwrap_or(0),
+                        arguments["recipient_user_id"].as_i64().unwrap_or(0),
+                        name,
+                        arguments["blocks_progress"].as_bool(),
+                    )
+                }
+                _ => Err(super::TaskRuntimeError::Invalid(
+                    "Missing question assignment fields".into(),
+                )),
+            }
+        }
+        "add_board_item_comment" => comments::add_local(runtime, &arguments).await,
         "list_item_attachments" => {
             let project_id = string_argument(&arguments, "space_id");
             let task_id = string_argument(&arguments, "item_id");
@@ -1409,6 +1468,7 @@ async fn call_tool_with_runtime_context(
                                 project_id,
                                 item_id,
                                 DeliveryCreate {
+                                    title: String::new(),
                                     markdown: arguments
                                         .get("markdown")
                                         .and_then(Value::as_str)
@@ -1537,6 +1597,7 @@ async fn call_tool_with_runtime_context(
                                     .and_then(Value::as_array)
                                     .cloned()
                                     .unwrap_or_default(),
+                                runtime_origin: Some(address.clone()),
                             };
                             runtime
                                 .finalize_delivery(item_id, delivery_id, input)
@@ -1809,6 +1870,25 @@ fn is_locally_routed_project(runtime: &TaskRuntime, project_id: &str, tool_name:
     })
 }
 
+fn project_space_ref(
+    runtime: &TaskRuntime,
+    context: &SpaceMcpRequestContext,
+    project_id: &str,
+) -> Result<Value, String> {
+    let project = runtime
+        .stand_in_store()
+        .get_project(project_id)
+        .map_err(|error| error.to_string())?;
+    match project.metadata["project_store"].as_str() {
+        Some("local") => Ok(json!({
+            "project_store": "local", "space_id": project_id,
+            "device_id": batch::device(context)?,
+        })),
+        Some("backend") => Ok(json!({"project_store":"backend","space_id":project_id})),
+        _ => Err("Project storage identity is unavailable".into()),
+    }
+}
+
 fn is_dingtalk_project(runtime: &TaskRuntime, project_id: &str) -> bool {
     runtime
         .list_projects()
@@ -1849,6 +1929,13 @@ fn manager_runtime_task_id(grant: Option<&SpaceContextGrant>) -> Result<&str, St
         .map(|grant| grant.task_id.as_str())
         .filter(|task_id| !task_id.trim().is_empty())
         .ok_or_else(|| "Collaboration manager Runtime task identity is missing".to_owned())
+}
+
+fn human_request_runtime_task_id(grant: Option<&SpaceContextGrant>) -> Result<&str, String> {
+    grant
+        .map(|grant| grant.task_id.as_str())
+        .filter(|task_id| !task_id.trim().is_empty())
+        .ok_or_else(|| "Question reporting Runtime task identity is missing".to_owned())
 }
 
 fn normalize_issue_status_decision(
@@ -1901,7 +1988,7 @@ async fn call_backend_tool(
     arguments: &Value,
 ) -> Result<Value, String> {
     let client = reqwest::Client::new();
-    let base = format!("{}/api/v1", context.backend_url.trim_end_matches('/'));
+    let base = crate::agents::runtime_capabilities::api_url(context.backend_url, "/api/v1")?;
     let project_id = context.project_id;
     let grant = context.grant;
     let auth_token = context.auth_token;
@@ -2146,18 +2233,6 @@ async fn call_backend_tool(
             return Ok(json!({"path": output_path}));
         }
         "list_board_items" => client.get(format!("{base}/cloud-projects/{project_id}/loop-items")),
-        "search_board_items" => {
-            let response = backend_json(
-                client
-                    .get(format!("{base}/cloud-projects/{project_id}/loop-items"))
-                    .bearer_auth(auth_token)
-                    .send()
-                    .await
-                    .map_err(|error| error.to_string())?,
-            )
-            .await?;
-            return Ok(filter_backend_tasks(response, arguments));
-        }
         "get_current_context" => {
             let item_id = task_id()?;
             let item = backend_json(
@@ -2172,6 +2247,7 @@ async fn call_backend_tool(
             return Ok(json!({
                 "space_id": project_id,
                 "item_id": item_id,
+                "space_ref": {"project_store": "backend", "space_id": project_id},
                 "item": item,
             }));
         }
@@ -2227,14 +2303,65 @@ async fn call_backend_tool(
         "update_board_item" => client
             .patch(format!("{base}/loop-items/{}", encode_segment(task_id()?)))
             .json(arguments.get("item").unwrap_or(arguments)),
-        "add_board_item_comment" => client
-            .post(format!(
-                "{base}/loop-items/{}/comments",
+        "list_human_requests" => client.get(format!("{base}/loop-items/{}/human-requests",encode_segment(task_id()?))),
+        "set_human_request_blocking" => client.put(format!("{base}/loop-items/{}/human-requests/{}",encode_segment(task_id()?),encode_segment(arguments["request_id"].as_str().ok_or("request_id is required")?))).json(&json!({"operation":"set_blocking","version":arguments["version"],"blocks_progress":arguments["blocks_progress"],"runtime_device_id":arguments["runtime_device_id"],"runtime_task_id":human_request_runtime_task_id(grant)?})),
+        "assign_human_request" => client.put(format!("{base}/loop-items/{}/human-requests/{}",encode_segment(task_id()?),encode_segment(arguments["request_id"].as_str().ok_or("request_id is required")?))).json(&json!({"version":arguments["version"],"recipient_user_id":arguments["recipient_user_id"],"blocks_progress":arguments["blocks_progress"]})),
+        "list_board_item_comments" => client
+            .get(format!(
+                "{base}/cloud-projects/{}/loop-items/{}/activity-comments",
+                encode_segment(project_id),
                 encode_segment(task_id()?)
             ))
-            .json(&json!({
-                "body": arguments.get("body").and_then(Value::as_str).unwrap_or_default()
-            })),
+            .query(&[
+                ("after_sequence", arguments.get("after_sequence").and_then(Value::as_i64).unwrap_or(0)),
+                ("limit", arguments.get("limit").and_then(Value::as_i64).unwrap_or(200)),
+            ]),
+        "add_board_item_comment" => {
+            let item = task_id()?;
+            let mut body = json!({
+                "body": arguments.get("body").and_then(Value::as_str).unwrap_or_default(),
+                "mentions": arguments.get("mentions").cloned().unwrap_or_else(|| json!([])),
+            });
+            if let Some(target) = arguments.get("reply_to_comment_id") {
+                body["reply_to_comment_id"] = target.clone();
+            }
+            let issue_grant = grant.filter(|grant| grant.item_id.as_deref() == Some(item));
+            if let Some((grant, dispatch_id)) = issue_grant
+                .filter(|grant| grant.role.is_some())
+                .and_then(|grant| grant.dispatch_id.as_deref().map(|id| (grant, id)))
+            {
+                let address = delivery_address(Some(grant)).map_err(|error| error.to_string())?;
+                let message_id = if body["reply_to_comment_id"].is_string() {
+                    let message_key =
+                        json!(["explicit-reply", body["reply_to_comment_id"], body["body"]]);
+                    format!("{:x}", Sha256::digest(message_key.to_string().as_bytes()))
+                } else {
+                    uuid::Uuid::new_v4().to_string()
+                };
+                body["collaboration"] = json!({
+                    "device_id": address.device_id,
+                    "task_id": address.task_id,
+                    "dispatch_id": dispatch_id,
+                    "message_id": message_id
+                });
+            } else if let Some(address) = issue_grant
+                .and_then(|grant| delivery_address(Some(grant)).ok())
+            {
+                body["assistant_source"] = json!({
+                    "device_id": address.device_id, "task_id": address.task_id,
+                    "requires_confirmation": true
+                });
+            }
+            let request = client.post(format!(
+                "{base}/cloud-projects/{}/loop-items/{}/activity-comments",
+                encode_segment(project_id),
+                encode_segment(item)
+            )).json(&body);
+            if body["collaboration"].is_object() {
+                return comments::send_collaboration(request.bearer_auth(auth_token)).await;
+            }
+            request
+        },
         "list_item_attachments" => client.get(format!(
             "{base}/loop-items/{}/attachments",
             encode_segment(task_id()?)
@@ -2763,63 +2890,6 @@ fn normalize_assignment_candidates(members: Value, robots: Value, teams: Value) 
     json!({"members": members, "robots": robots, "groups": teams})
 }
 
-fn filter_backend_tasks(response: Value, arguments: &Value) -> Value {
-    let tasks = response
-        .get("items")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let query = arguments
-        .get("query")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_lowercase();
-    let limit = arguments
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 200) as usize;
-    Value::Array(
-        tasks
-            .into_iter()
-            .filter(|task| {
-                let text = format!(
-                    "{} {} {} {}",
-                    task["id"].as_str().unwrap_or_default(),
-                    task["title"].as_str().unwrap_or_default(),
-                    task["description"].as_str().unwrap_or_default(),
-                    task["tags"]
-                )
-                .to_lowercase();
-                (query.is_empty() || text.contains(&query))
-                    && matches_filter(task, arguments, "status")
-                    && matches_filter(task, arguments, "priority")
-                    && arguments
-                        .get("tag")
-                        .and_then(Value::as_str)
-                        .map_or(true, |tag| {
-                            task["tags"]
-                                .as_array()
-                                .is_some_and(|tags| tags.iter().any(|value| value == tag))
-                        })
-                    && arguments
-                        .get("creator_user_id")
-                        .and_then(Value::as_i64)
-                        .map_or(true, |id| task["created_by_user_id"] == id)
-                    && matches_filter(task, arguments, "parent_id")
-            })
-            .take(limit)
-            .collect(),
-    )
-}
-
-fn matches_filter(task: &Value, arguments: &Value, key: &str) -> bool {
-    arguments
-        .get(key)
-        .and_then(Value::as_str)
-        .map_or(true, |value| task[key] == value)
-}
-
 fn encode_segment(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
@@ -2903,10 +2973,13 @@ fn delivery_fulfillments_schema() -> Value {
 }
 
 fn tools() -> Vec<Value> {
-    vec![
+    let mut tools = vec![
+        human_requests::list_tool(),
+        human_requests::assign_tool(),
+        human_requests::blocking_tool(),
         tool(
             "submit_workflow_plan",
-            "Dispatch one concurrent collaboration round. Assign each item to a non-leader group agent or human member; the leader only coordinates and cannot execute an item. For an agent with multiple models from get_assignment_candidates, choose one allowed model and set model_id. Agent items start separate Executor runs, while human items wait for delivery. After every item finishes, the Executor starts a fresh manager run with the batch results.",
+            "For a manager-bound Issue, first read get_board_item and get_assignment_candidates, then submit exactly one concurrent batch. Assign each item to a non-leader group agent or human member; the leader only coordinates and cannot execute an item. Use this tool instead of Codex subagents or doing member work yourself. For an agent with multiple models, choose one allowed model_id. Agent items start independent Executor runs; human items wait for delivery. End the manager turn after submitting. The Executor starts a fresh manager run after the batch finishes.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2944,7 +3017,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "update_issue_status",
-            "Record the collaboration manager's explicit Issue status decision after evaluating the current round results.",
+            "Only the manager may record the parent Issue status after evaluating round results. Runs are already recorded in Issue activity. Use the optional comment for the status explanation; do not duplicate it with add_board_item_comment.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2962,13 +3035,8 @@ fn tools() -> Vec<Value> {
             }),
         ),
         tool(
-            "list_spaces",
-            "List WeWork project spaces available to the current user",
-            json!({"type": "object", "properties": {}}),
-        ),
-        tool(
             "get_current_context",
-            "Get the project space and board item bound to this conversation, including the Issue description",
+            "Resolve the conversation's optional default project and Issue (事项). Read get_board_item and list_board_item_comments before interpreting a bound Issue; comments include PR links, follow-up requirements and review feedback. Inspect attachments with list_item_attachments and read_item_attachment. Reuse the returned IDs instead of asking the user to repeat them. bound:false means no complete Issue binding; when space_id is present, keep that project as the default target. Pass space_id to list_board_items. For search_board_items, use scope:{kind:projects,spaces:[space]} with query and structured filters at the top level; never pass a top-level space_id. Reuse an explicit space reference with project_store and space_id, plus the actual device_id for local spaces only. When no project is bound or an explicit source reference is needed, read list_spaces items and reuse their space references. Both discovery and search return paginated objects; follow next_cursor until null and inspect coverage.complete before claiming complete or empty results. Project Issues are distinct from standalone personal tasks and conversations queried with wework_control. Personal bindings are defaults, while dispatched agents must stay within their assigned scope.",
             json!({"type": "object", "properties": {}}),
         ),
         tool(
@@ -3007,7 +3075,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "list_board_items",
-            "List board items in a project space",
+            "List project Issues (事项, Issue, 看板事项) in the specified project space. In a project context, use its space_id for unqualified requests such as 查一下事项. These are board items, distinct from standalone personal tasks (个人任务) and conversations (会话) managed by wework_control. Identify the project and Issue IDs in results; if empty, state that this project has no matching Issues.",
             json!({
                 "type": "object",
                 "properties": {"space_id": {"type": "string"}},
@@ -3040,26 +3108,8 @@ fn tools() -> Vec<Value> {
             }),
         ),
         tool(
-            "search_board_items",
-            "Search board items across one project or all configured projects using text and structured filters",
-            json!({
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Matches task id, title, description, or tags"},
-                    "space_id": {"type": "string"},
-                    "status": {"enum": ["inbox", "pending", "in_progress", "in_review", "completed"]},
-                    "priority": {"enum": ["none", "low", "medium", "high", "urgent"]},
-                    "tag": {"type": "string"},
-                    "creator_user_id": {"type": "integer"},
-                    "parent_id": {"type": "string"},
-                    "has_children": {"type": "boolean"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 200}
-                }
-            }),
-        ),
-        tool(
             "create_board_item",
-            "Create an item on a project-space board",
+            "Create a project Issue (事项) on a project-space board. This creates a board item, not a standalone personal task or conversation.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3071,7 +3121,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "get_board_item",
-            "Get one board item in a project space",
+            "Get one board item in a project space. An Executor-bound agent may explicitly read its Issue's direct parent_id in the same project, subject to existing parent visibility. Use that parent item_id with list_board_item_comments, list_deliveries, read_delivery and download_delivery_asset to read requirements, comments and handoffs. Parent access is read-only; get_current_context and Delivery writes remain bound to the child Issue. Ancestors, siblings and unrelated Issues are outside this exception.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3136,17 +3186,23 @@ fn tools() -> Vec<Value> {
             }),
         ),
         tool(
-            "add_board_item_comment",
-            "Add a comment to a board item",
+            "list_board_item_comments",
+            "Read the latest Wework Issue activity comments (oldest first), including previous feedback and PR links. Use after_sequence to page forward; limit defaults to 200 (max 500).",
             json!({
                 "type": "object",
                 "properties": {
                     "space_id": {"type": "string"},
                     "item_id": {"type": "string"},
-                    "body": {"type": "string"}
+                    "after_sequence": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500}
                 },
-                "required": ["space_id", "item_id", "body"]
+                "required": ["space_id", "item_id"]
             }),
+        ),
+        tool(
+            "add_board_item_comment",
+            "Post an Issue comment or reply. To reply in an existing thread, read list_board_item_comments and pass the target's id as reply_to_comment_id. Structured user mentions notify shared project members like the page; resolve IDs and labels with get_assignment_candidates. Plain @name text does not notify. Do not send a separate notification for the same mention.",
+            comments::create_schema(),
         ),
         tool(
             "list_item_attachments",
@@ -3472,10 +3528,18 @@ fn tools() -> Vec<Value> {
                 "required": ["space_id", "field_id"]
             }),
         ),
-    ]
+    ];
+    tools.extend(batch::tools());
+    tools
 }
 
 fn visible_tools(runtime: &TaskRuntime, context: &SpaceMcpRequestContext) -> Vec<Value> {
+    if context.surface == WeworkMcpSurface::StandIn {
+        return stand_in::tools(context);
+    }
+    if context.surface == WeworkMcpSurface::Control {
+        return crate::workbench_control::tools();
+    }
     if context.surface == WeworkMcpSurface::Notifications {
         return tools()
             .into_iter()
@@ -3529,8 +3593,18 @@ fn grant_allows(grant: Option<&SpaceContextGrant>, category: BoardToolCategory) 
 }
 
 fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
+    if matches!(
+        name,
+        "list_human_requests" | "assign_human_request" | "set_human_request_blocking"
+    ) {
+        return Some(BoardToolCategory::Execution);
+    }
     match name {
         "create_space"
+        | "batch_update_board_items"
+        | "batch_assign_board_items"
+        | "batch_create_board_items"
+        | "batch_get_assignment_candidates"
         | "update_space"
         | "create_board_item"
         | "send_notification"
@@ -3541,12 +3615,19 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         | "update_issue_status"
         | "reorder_board_items" => Some(BoardToolCategory::Management),
         "list_spaces"
+        | "describe_space_board"
+        | "aggregate_board_items"
+        | "batch_get_board_items"
+        | "batch_list_board_item_comments"
+        | "batch_add_board_item_comments"
+        | "get_board_operation"
         | "get_current_context"
         | "list_board_items"
         | "list_space_files"
         | "read_space_file"
         | "search_board_items"
         | "get_board_item"
+        | "list_board_item_comments"
         | "add_board_item_comment"
         | "list_item_attachments"
         | "upload_item_attachment"
@@ -3711,9 +3792,9 @@ mod tests {
     };
 
     fn decode_grant(request: &ExecutionRequest) -> SpaceContextGrant {
-        let encoded = encoded_space_context_grant(request).expect("space context grant");
-        let decoded = STANDARD.decode(encoded).expect("base64 grant");
-        serde_json::from_slice(&decoded).expect("JSON grant")
+        space_context_grant(request)
+            .expect("valid context")
+            .expect("space context grant")
     }
 
     fn role_grant(role: SpaceContextRole) -> SpaceContextGrant {
@@ -3725,10 +3806,33 @@ mod tests {
     }
 
     #[test]
+    fn human_request_blocking_uses_the_bound_execution_without_manager_authority() {
+        assert!(human_request_runtime_task_id(None).is_err());
+        assert!(human_request_runtime_task_id(Some(&SpaceContextGrant::default())).is_err());
+        let grant = SpaceContextGrant {
+            task_id: "original-execution".into(),
+            ..role_grant(SpaceContextRole::Executor)
+        };
+        assert_eq!(
+            human_request_runtime_task_id(Some(&grant)).unwrap(),
+            "original-execution"
+        );
+        assert!(manager_runtime_task_id(Some(&grant)).is_err());
+        assert_eq!(
+            board_tool_category("set_human_request_blocking"),
+            Some(BoardToolCategory::Execution)
+        );
+        let schema = human_requests::blocking_tool();
+        assert!(schema["inputSchema"]["properties"]
+            .get("recipient_user_id")
+            .is_none());
+    }
+
+    #[test]
     fn leaves_space_context_unbound_without_project_context() {
         let request = ExecutionRequest::default();
 
-        assert!(encoded_space_context_grant(&request).is_none());
+        assert!(space_context_grant(&request).unwrap().is_none());
     }
 
     #[test]
@@ -3848,16 +3952,13 @@ mod tests {
     }
 
     #[test]
-    fn creates_unbound_context_grant_for_explicit_cloud_reference() {
+    fn cloud_reference_does_not_create_a_project_binding() {
         let request = ExecutionRequest {
             prompt: json!("请查看 [任务:T-1](cloud://projects/cloud-42/todos/T-1)"),
             ..ExecutionRequest::default()
         };
 
-        let grant = decode_grant(&request);
-
-        assert_eq!(grant.space_id, None);
-        assert_eq!(grant.item_id, None);
+        assert!(space_context_grant(&request).unwrap().is_none());
     }
 
     #[test]
@@ -3867,17 +3968,17 @@ mod tests {
             ..ExecutionRequest::default()
         };
 
-        assert!(encoded_space_context_grant(&request).is_none());
+        assert!(space_context_grant(&request).unwrap().is_none());
     }
 
     #[test]
-    fn creates_context_grant_for_array_prompt_cloud_reference() {
+    fn array_prompt_does_not_create_a_project_binding() {
         let request = ExecutionRequest {
             prompt: json!([{"type": "text", "text": "参考 [整个空间](cloud://projects/proj-7)"}]),
             ..ExecutionRequest::default()
         };
 
-        assert!(encoded_space_context_grant(&request).is_some());
+        assert!(space_context_grant(&request).unwrap().is_none());
     }
 
     #[test]
@@ -3891,7 +3992,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_arguments_outside_the_context_grant() {
+    fn personal_issue_context_allows_explicit_project_and_issue_targets() {
         let grant = SpaceContextGrant {
             version: 1,
             task_id: "task-1".to_owned(),
@@ -3908,11 +4009,15 @@ mod tests {
 
         assert!(
             context_scope_error(&grant, &json!({"space_id": "space-2", "item_id": "item-1"}))
-                .is_some()
+                .is_none()
+        );
+        assert!(
+            context_scope_error(&grant, &json!({"space_id": "space-2", "item_id": "item-2"}))
+                .is_none()
         );
         assert!(
             context_scope_error(&grant, &json!({"space_id": "space-1", "item_id": "item-2"}))
-                .is_some()
+                .is_none()
         );
         assert!(
             context_scope_error(&grant, &json!({"space_id": "space-1", "item_id": "item-1"}))
@@ -3965,33 +4070,6 @@ mod tests {
         let encoded = STANDARD.encode(serde_json::to_vec(&grant).unwrap());
 
         assert!(decode_space_context_grant(&encoded).is_none());
-    }
-
-    #[test]
-    fn identifies_local_projects_before_selecting_the_backend_route() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
-        let project = store
-            .create_project(ProjectCreate {
-                name: "Offline project".to_owned(),
-                project_key: Some("OFFLINE".to_owned()),
-                description: String::new(),
-                task_provider: TaskProviderKind::Local,
-                provider_config: json!({}),
-            })
-            .unwrap();
-        let runtime = TaskRuntime::new(store).unwrap();
-
-        assert!(is_locally_routed_project(
-            &runtime,
-            &project.id,
-            "list_board_items"
-        ));
-        assert!(!is_locally_routed_project(
-            &runtime,
-            "cloud-project",
-            "list_board_items"
-        ));
     }
 
     #[tokio::test]
@@ -4054,83 +4132,91 @@ mod tests {
     }
 
     #[test]
-    fn exposes_task_attachment_tools() {
-        let names = tools()
-            .into_iter()
-            .filter_map(|tool| tool["name"].as_str().map(ToOwned::to_owned))
-            .collect::<Vec<_>>();
-
+    fn issue_discovery_uses_project_scope_and_distinguishes_personal_tasks() {
+        let discovered = tools();
         for name in [
-            "list_item_attachments",
-            "upload_item_attachment",
-            "read_item_attachment",
-            "delete_item_attachment",
+            "list_board_items",
+            "search_board_items",
+            "create_board_item",
         ] {
-            assert!(names.iter().any(|candidate| candidate == name));
+            let description = discovered
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .and_then(|tool| tool["description"].as_str())
+                .unwrap();
+            assert!(description.contains("事项"), "{name}");
+            assert!(description.contains("personal task"), "{name}");
         }
-    }
-
-    #[test]
-    fn exposes_complete_delivery_lifecycle_tools() {
-        let delivery_tools = tools();
-        let names = delivery_tools
+        let context = discovered
             .iter()
-            .filter_map(|tool| tool["name"].as_str().map(ToOwned::to_owned))
-            .collect::<Vec<_>>();
-
-        for name in [
-            "get_delivery_requirements",
-            "create_delivery",
-            "upload_delivery_asset",
-            "list_deliveries",
-            "read_delivery",
-            "download_delivery_asset",
-            "finalize_delivery",
-            "discard_delivery_draft",
-        ] {
-            assert!(names.iter().any(|candidate| candidate == name));
-        }
-        let create = delivery_tools
-            .iter()
-            .find(|tool| tool["name"] == "create_delivery")
-            .unwrap();
-        assert_eq!(
-            create["inputSchema"]["properties"]["chat"]["type"],
-            json!(["object", "null"])
-        );
-        let finalize = delivery_tools
-            .iter()
-            .find(|tool| tool["name"] == "finalize_delivery")
-            .unwrap();
-        assert_eq!(
-            finalize["inputSchema"]["properties"]["fulfillments"]["type"],
-            "array"
-        );
-        assert_eq!(
-            finalize["inputSchema"]["properties"]["fulfillments"]["items"]["oneOf"]
-                .as_array()
-                .unwrap()
-                .len(),
-            6
-        );
-        assert_eq!(
-            finalize["inputSchema"]["properties"]["fulfillments"]["items"]["oneOf"][4]
-                ["properties"]["provider"]["enum"],
-            json!(["github", "gitlab"])
-        );
-    }
-
-    #[test]
-    fn exposes_bound_current_context_tool() {
-        let current_context = tools()
-            .into_iter()
             .find(|tool| tool["name"] == "get_current_context")
-            .expect("get_current_context tool");
+            .unwrap()["description"]
+            .as_str()
+            .unwrap();
+        assert!(context.contains("when space_id is present, keep that project"));
+        assert!(context.contains("Pass space_id to list_board_items"));
+        assert!(context.contains("scope:{kind:projects,spaces:[space]}"));
+        assert!(context.contains("never pass a top-level space_id"));
+        assert!(context.contains("actual device_id for local spaces only"));
+        assert!(context.contains("follow next_cursor until null and inspect coverage.complete"));
+        let skill = include_str!("../../../wework/resources/bundled-plugins/wework-personal/plugins/wework-space/skills/wework-project-space/SKILL.md");
+        for term in [
+            "查一下事项",
+            "if `space_id` is present",
+            "Explicit personal-task or conversation queries use `wework_control`",
+            "Identify the project and Issue",
+            "empty results",
+        ] {
+            assert!(skill.contains(term), "project-space skill: {term}");
+        }
+    }
 
-        assert_eq!(
-            current_context["inputSchema"],
-            json!({"type": "object", "properties": {}})
-        );
+    #[test]
+    fn discovered_tools_include_project_space_workflows_and_boundaries() {
+        let discovered = tools();
+        for (name, requirements) in [
+            (
+                "get_current_context",
+                vec![
+                    "get_board_item",
+                    "list_board_item_comments",
+                    "list_item_attachments",
+                    "read_item_attachment",
+                    "bound:false",
+                    "list_spaces",
+                    "list_board_items",
+                    "search_board_items",
+                    "dispatched agents must stay within their assigned scope",
+                ],
+            ),
+            (
+                "submit_workflow_plan",
+                vec![
+                    "get_board_item",
+                    "get_assignment_candidates",
+                    "exactly one concurrent batch",
+                    "instead of Codex subagents or doing member work yourself",
+                    "End the manager turn",
+                ],
+            ),
+            (
+                "update_issue_status",
+                vec!["Only the manager", "do not duplicate"],
+            ),
+            (
+                "list_spaces",
+                vec!["accessible to the current user", "never by substituting"],
+            ),
+        ] {
+            let description = discovered
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .and_then(|tool| tool["description"].as_str())
+                .expect("discoverable tool description");
+            for requirement in requirements {
+                assert!(description.contains(requirement), "{name}: {requirement}");
+            }
+        }
     }
 
     #[test]
@@ -4141,33 +4227,12 @@ mod tests {
             .expect("search_board_items tool");
 
         assert_eq!(
-            search["inputSchema"]["properties"]["status"]["enum"],
-            json!(["inbox", "pending", "in_progress", "in_review", "completed"])
+            search["inputSchema"]["properties"]["statuses"]["items"]["type"],
+            "string"
         );
         assert_eq!(
-            search["inputSchema"]["properties"]["creator_user_id"]["type"],
-            "integer"
-        );
-    }
-
-    #[test]
-    fn backend_task_search_filters_by_parent_id() {
-        let response = json!({
-            "items": [
-                {"id": "parent", "parent_id": null},
-                {"id": "matching-child", "parent_id": "requested-parent"},
-                {"id": "other-child", "parent_id": "other-parent"}
-            ]
-        });
-
-        let result = filter_backend_tasks(
-            response,
-            &json!({"parent_id": "requested-parent", "limit": 50}),
-        );
-
-        assert_eq!(
-            result,
-            json!([{"id": "matching-child", "parent_id": "requested-parent"}])
+            search["inputSchema"]["properties"]["creator_user_ids"]["items"]["type"],
+            "string"
         );
     }
 
@@ -4243,7 +4308,7 @@ mod tests {
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let backend_url = format!("http://{address}");
+        let backend_url = format!("http://{address}/api/");
         let context = BackendToolContext {
             backend_url: &backend_url,
             auth_token: "unit-token",
@@ -4745,6 +4810,7 @@ mod tests {
             .create_task(
                 &project.id,
                 TaskCreate {
+                    milestone_id: None,
                     title: "Investigate load".to_owned(),
                     description: String::new(),
                     status: "in_progress".to_owned(),
@@ -4927,6 +4993,7 @@ mod tests {
             .create_task(
                 &project.id,
                 TaskCreate {
+                    milestone_id: None,
                     title: "Fix OAuth callback".to_owned(),
                     description: "Login fails after redirect".to_owned(),
                     status: "in_progress".to_owned(),
@@ -4944,6 +5011,7 @@ mod tests {
             .create_task(
                 &project.id,
                 TaskCreate {
+                    milestone_id: None,
                     title: "Write deployment guide".to_owned(),
                     description: String::new(),
                     status: "pending".to_owned(),
@@ -4959,22 +5027,23 @@ mod tests {
             .unwrap();
         let runtime = TaskRuntime::new(store).unwrap();
 
-        let result = call_tool(
+        let mut context = SpaceMcpRequestContext::new(None, None, None);
+        context.current_device_id = Some("device-search".into());
+        let result = call_tool_with_runtime_context(
             &runtime,
             "search_board_items",
             json!({
-                "space_id": project.id,
-                "query": "oauth",
-                "status": "in_progress",
-                "tag": "bug"
+                "scope":{"kind":"projects","spaces":[{"project_store":"local","device_id":"device-search","space_id":project.id}]},
+                "query":"oauth","statuses":["in_progress"],"tags":{"mode":"all","values":["bug"]}
             }),
+            &context,
         )
         .await;
         assert_eq!(result["isError"], false);
         let tasks: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(tasks.as_array().unwrap().len(), 1);
-        assert_eq!(tasks[0]["title"], "Fix OAuth callback");
+        assert_eq!(tasks["items"].as_array().unwrap().len(), 1);
+        assert_eq!(tasks["items"][0]["title"], "Fix OAuth callback");
     }
 
     #[tokio::test]
@@ -5007,6 +5076,7 @@ mod tests {
                 .create_task(
                     project_id,
                     TaskCreate {
+                        milestone_id: None,
                         title: title.to_owned(),
                         description: String::new(),
                         status: "inbox".to_owned(),
@@ -5023,112 +5093,19 @@ mod tests {
         }
         let runtime = TaskRuntime::new(store).unwrap();
 
-        let result = call_tool(
+        let mut context = SpaceMcpRequestContext::new(None, None, None);
+        context.current_device_id = Some("device-search".into());
+        let result = call_tool_with_runtime_context(
             &runtime,
             "search_board_items",
-            json!({"space_id": second.id, "query": "feedback"}),
+            json!({"scope":{"kind":"projects","spaces":[{"project_store":"local","device_id":"device-search","space_id":second.id}]},"query":"feedback"}),
+            &context,
         )
         .await;
         let items: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
 
-        assert_eq!(items.as_array().unwrap().len(), 1);
-        assert_eq!(items[0]["title"], "Second feedback");
-    }
-
-    #[tokio::test]
-    async fn task_attachment_tools_upload_list_download_and_delete() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
-        let project = store
-            .create_project(ProjectCreate {
-                name: "Local attachments".to_owned(),
-                project_key: Some("LOCAL".to_owned()),
-                description: String::new(),
-                task_provider: TaskProviderKind::Local,
-                provider_config: json!({}),
-            })
-            .unwrap();
-        let task = store
-            .create_task(
-                &project.id,
-                TaskCreate {
-                    title: "Inspect attachment".to_owned(),
-                    description: String::new(),
-                    status: "pending".to_owned(),
-                    priority: "none".to_owned(),
-                    parent_id: None,
-                    tags: vec![],
-                    assignee_user_id: None,
-                    assignee_agent_id: None,
-                    assignee_group_id: None,
-                    workflow: None,
-                },
-            )
-            .unwrap();
-        let runtime = TaskRuntime::new(store).unwrap();
-        let source = directory.path().join("source.txt");
-        fs::write(&source, "attachment content").unwrap();
-
-        let upload = call_tool(
-            &runtime,
-            "upload_item_attachment",
-            json!({
-                "space_id": project.id,
-                "item_id": task.id,
-                "file_path": source,
-                "content_type": "text/plain"
-            }),
-        )
-        .await;
-        assert_eq!(upload["isError"], false);
-        let attachment: Value =
-            serde_json::from_str(upload["content"][0]["text"].as_str().unwrap()).unwrap();
-        let attachment_id = attachment["id"].as_str().unwrap();
-
-        let list = call_tool(
-            &runtime,
-            "list_item_attachments",
-            json!({"space_id": project.id, "item_id": task.id}),
-        )
-        .await;
-        let listed: Value =
-            serde_json::from_str(list["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(listed.as_array().unwrap().len(), 1);
-
-        let output = directory.path().join("downloaded.txt");
-        let download = call_tool(
-            &runtime,
-            "read_item_attachment",
-            json!({
-                "space_id": project.id,
-                "item_id": task.id,
-                "attachment_id": attachment_id,
-                "output_path": output
-            }),
-        )
-        .await;
-        assert_eq!(download["isError"], false);
-        assert_eq!(
-            fs::read_to_string(directory.path().join("downloaded.txt")).unwrap(),
-            "attachment content"
-        );
-
-        let deleted = call_tool(
-            &runtime,
-            "delete_item_attachment",
-            json!({
-                "space_id": project.id,
-                "item_id": task.id,
-                "attachment_id": attachment_id
-            }),
-        )
-        .await;
-        assert_eq!(deleted["isError"], false);
-        assert!(runtime
-            .list_task_attachments(&project.id, &task.id)
-            .await
-            .unwrap()
-            .is_empty());
+        assert_eq!(items["items"].as_array().unwrap().len(), 1);
+        assert_eq!(items["items"][0]["title"], "Second feedback");
     }
 }

@@ -12,6 +12,7 @@ import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 
 import { snapshotHasAssistantActivity } from './response-protocol.mjs'
+import { findRuntimeWorkTask, waitForRunningRuntimeTask } from './runtime-task-evidence.mjs'
 
 import {
   COMPOSER_READY_STABILITY_MS,
@@ -20,6 +21,7 @@ import {
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
   DEFAULT_STEP_TIMEOUT_MS,
+  MODEL_REQUEST_TIMEOUT_MS,
   GOAL_BUSY_COMPLETION_TEXT,
   GOAL_BUSY_OBJECTIVE,
   GOAL_BUSY_PLAN_PROMPT,
@@ -56,6 +58,9 @@ import {
 } from './shared.mjs'
 
 import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './workspace-flows.mjs'
+import { prepareGoalCompletionRace } from './goal-completion-race.mjs'
+import { runtimeTransportGates } from './runtime-transport-gates.mjs'
+import { verifyGoalDraftNavigation } from './goal-draft-flows.mjs'
 
 const SUPERVISOR_MODEL_KEY = `public:${CLOUD_PUBLIC_MODEL_NAME}:default:0`
 
@@ -104,25 +109,60 @@ async function verifyMissingGoalSnapshotReconciliation({ composerSelector, contr
   await control.command('dropNextRuntimeEvent', 'body', {
     value: 'runtime.goal.cleared',
   })
-  const clearResponse = JSON.parse(
-    await control.command('clearRuntimeGoalDirectly', 'body', {
-      value: JSON.stringify({ address }),
-    })
-  )
-  assert.equal(clearResponse.accepted, true, 'The executor rejected the direct Goal clear')
-  const staleSnapshot = JSON.parse(await control.command('snapshot', 'body'))
-  assert.equal(
-    staleSnapshot.testIds.includes('goal-status-bar'),
-    true,
-    'The dropped Goal clear event did not preserve the stale Goal bar fixture'
-  )
-  assert.equal(
-    staleSnapshot.testIds.includes(goalDotTestId),
-    true,
-    'The dropped Goal clear event did not preserve the stale sidebar Goal fixture'
-  )
+  const gates = runtimeTransportGates(control)
+  // Match the cleared snapshot rather than consuming an unrelated in-flight update.
+  await gates.arm({
+    id: 'missing-goal-cleared-snapshot',
+    kind: 'event',
+    name: 'runtime.turn.updated',
+    holdFollowing: true,
+    where: [
+      { path: 'payload.taskId', equals: goalTaskId },
+      { path: 'payload.data.task.goalStatus', equals: null },
+    ],
+  })
+  // A refreshed task list can independently repair the sidebar from the same snapshot.
+  await gates.arm({
+    id: 'missing-goal-task-list',
+    kind: 'response',
+    name: 'runtime.tasks.list',
+    holdFollowing: true,
+  })
+  // Point refreshes can repair the sidebar too; keep every cleared snapshot held.
+  await gates.arm({
+    id: 'missing-goal-task-lookup',
+    kind: 'response',
+    name: 'runtime.tasks.get',
+    holdFollowing: true,
+    where: [
+      { path: 'params.taskId', equals: goalTaskId },
+      { path: 'result.task.goalStatus', equals: null },
+    ],
+  })
+  try {
+    const clearResponse = JSON.parse(
+      await control.command('clearRuntimeGoalDirectly', 'body', {
+        value: JSON.stringify({ address }),
+      })
+    )
+    assert.equal(clearResponse.accepted, true, 'The executor rejected the direct Goal clear')
+    await gates.wait('missing-goal-cleared-snapshot')
+    const staleSnapshot = JSON.parse(await control.command('snapshot', 'body'))
+    assert.equal(
+      staleSnapshot.testIds.includes('goal-status-bar'),
+      true,
+      'The dropped Goal clear event did not preserve the stale Goal bar fixture'
+    )
+    assert.equal(
+      staleSnapshot.testIds.includes(goalDotTestId),
+      true,
+      'The dropped Goal clear event did not preserve the stale sidebar Goal fixture'
+    )
 
-  await control.command('dispatchRuntimeEventLagged', 'body')
+    await control.command('dispatchRuntimeEventLagged', 'body')
+  } finally {
+    await gates.reset()
+  }
   await waitForSnapshot(
     control,
     snapshot =>
@@ -162,7 +202,12 @@ async function getSelectedSupervisorModel(control) {
   })
 }
 
-async function verifyActiveGoalIdleUnreadLifecycle({ composerSelector, control, executorLogPath }) {
+async function verifyActiveGoalIdleUnreadLifecycle({
+  composerSelector,
+  control,
+  executorLogPath,
+  nativeCompletionRace = false,
+}) {
   control.setScenario('goal_idle')
   const executorLogOffset = (await readFile(executorLogPath, 'utf8').catch(() => '')).length
   const taskRowsBeforeGoal = new Set(
@@ -208,8 +253,12 @@ async function verifyActiveGoalIdleUnreadLifecycle({ composerSelector, control, 
   )
   const runningDebugSnapshot = await waitForWorkbenchDebugState(
     control,
-    snapshot => snapshot.pane?.status?.isAssistantStreaming === true,
-    'The running Goal turn never entered visible streaming state'
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
+      snapshot.pane?.currentRuntimeTask?.taskId === goalTaskId &&
+      snapshot.workbench?.lifecycleCurrentTaskRunning === true &&
+      snapshot.pane?.status?.isAssistantStreaming === true,
+    'The running Goal turn never exposed its authoritative streaming state'
   )
   assert.equal(
     runningDebugSnapshot.workbench?.lifecycleCurrentTaskRunning,
@@ -421,6 +470,13 @@ async function verifyActiveGoalIdleUnreadLifecycle({ composerSelector, control, 
   await assertConversationTextNotDuplicated(control, [GOAL_IDLE_PROMPT])
   await captureVerificationScreenshot(control, 'goal-idle-03-reloaded-continuation.png')
 
+  const completionRace = nativeCompletionRace
+    ? await prepareGoalCompletionRace(
+        control,
+        reloadedContinuationDebugSnapshot.workbench.currentRuntimeTask
+      )
+    : null
+
   await control.command('click', '[data-testid="new-chat-button"]')
   await waitForBlankConversation(control, composerSelector)
   await waitForSnapshot(
@@ -435,6 +491,7 @@ async function verifyActiveGoalIdleUnreadLifecycle({ composerSelector, control, 
   await captureVerificationScreenshot(control, 'goal-idle-04-background-unread-free.png')
 
   control.releaseGoalIdleResponse()
+  await completionRace?.settleBeforeStaleReads(executorLogPath)
   await control.command('waitFor', `[data-testid="${goalUnreadTestId}"]`, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -456,6 +513,12 @@ async function verifyActiveGoalIdleUnreadLifecycle({ composerSelector, control, 
     `The completed Goal remained authoritative runtime work: ${JSON.stringify(
       completedDebugSnapshot.workbench?.runningState ?? null
     )}`
+  )
+  assert.equal(completedDebugSnapshot.workbench?.activeLifecycle?.task?.goalStatus, 'complete')
+  assert.equal(
+    completedDebugSnapshot.workbench?.activeLifecycle?.task?.goalExecutionStatus,
+    null,
+    'The completed Goal retained its obsolete autonomous execution hint'
   )
   await waitForSnapshot(
     control,
@@ -491,6 +554,7 @@ async function verifyActiveGoalIdleUnreadLifecycle({ composerSelector, control, 
     'The completed Goal kept the composer busy'
   )
   await captureVerificationScreenshot(control, 'goal-idle-06-completed-read.png')
+  await completionRace?.releaseFreshReads()
 
   await sendPrompt(control, composerSelector, GOAL_IDLE_FOLLOW_UP_PROMPT)
   await withTimeout(
@@ -506,13 +570,18 @@ async function verifyActiveGoalIdleUnreadLifecycle({ composerSelector, control, 
       snapshot.pane?.status?.isAssistantStreaming === true,
     'The ordinary continuation after Goal completion did not enter running state'
   )
-  await control.command('dispatchRuntimeLifecycleEvent', 'body', {
-    value: JSON.stringify({
-      address: followUpDebugSnapshot.workbench.currentRuntimeTask,
-      type: 'goal_status_received',
-      goalStatus: 'complete',
-    }),
-  })
+  if (completionRace) {
+    // Repeat the original native notification while a real explicit follow-up is active.
+    await completionRace.replayComplete()
+  } else {
+    await control.command('dispatchRuntimeLifecycleEvent', 'body', {
+      value: JSON.stringify({
+        address: followUpDebugSnapshot.workbench.currentRuntimeTask,
+        type: 'goal_status_received',
+        goalStatus: 'complete',
+      }),
+    })
+  }
   try {
     await waitForSnapshot(
       control,
@@ -561,6 +630,8 @@ async function verifyActiveGoalIdleUnreadLifecycle({ composerSelector, control, 
     DEFAULT_STEP_TIMEOUT_MS,
     ACTIVE_WORKBENCH_SELECTOR
   )
+  await completionRace?.reset()
+  await verifyGoalDraftNavigation({ composerSelector, control, taskRowTestId: goalTaskRowTestId })
 }
 
 async function verifyBusyTurnGoalHandoff({ composerSelector, control, executorLogPath }) {
@@ -677,7 +748,7 @@ async function verifyBusyTurnGoalHandoff({ composerSelector, control, executorLo
   )
 }
 
-async function verifyTaskSupervisorLifecycle({ composerSelector, control }) {
+async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRuntimeTask }) {
   await ensureExperimentalFeaturesEnabled(control)
   control.setScenario('supervisor')
   const taskRowsBeforeSupervisor = new Set(
@@ -740,19 +811,21 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control }) {
     'The pre-task supervisor indicator remained after the task was created'
   )
 
+  // Scheduled cloud evaluations include transcript reads and a model request.
+  // Use the shared model budget for both waits, including the counter's deadline.
   await withTimeout(
-    control.awaitScenarioRequestCount('supervisor', 2),
-    DEFAULT_STEP_TIMEOUT_MS,
+    control.awaitScenarioRequestCount('supervisor', 2, MODEL_REQUEST_TIMEOUT_MS),
+    MODEL_REQUEST_TIMEOUT_MS,
     'The supervisor evaluator did not inspect the completed task'
   )
   await withTimeout(
-    control.awaitScenarioRequestCount('supervisor', 3),
-    DEFAULT_STEP_TIMEOUT_MS,
+    control.awaitScenarioRequestCount('supervisor', 3, MODEL_REQUEST_TIMEOUT_MS),
+    MODEL_REQUEST_TIMEOUT_MS,
     'Auto-correction did not send a normal follow-up turn after the task became idle'
   )
   await withTimeout(
     control.awaitSupervisorCorrectionResponseStarted(),
-    DEFAULT_STEP_TIMEOUT_MS,
+    MODEL_REQUEST_TIMEOUT_MS,
     'The supervisor correction response did not start'
   )
   const supervisorTaskRowTestId = await waitForNewTaskRow(
@@ -765,8 +838,32 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control }) {
   await control.command('waitFor', `[data-testid="${supervisorRunningTestId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  const beforeStaleSettlement = JSON.parse(
-    await control.command('getWorkbenchDebugSnapshot', 'body')
+  const readOwnerTask =
+    readRuntimeTask ??
+    (async taskId =>
+      findRuntimeWorkTask(JSON.parse(await control.command('getLocalRuntimeWork', 'body')), taskId))
+  // Read the owner's wire response independently of the UI's last cached summary.
+  const runningWireTask = await waitForRunningRuntimeTask(
+    readOwnerTask,
+    supervisorTaskId,
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  const beforeStaleSettlement = await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask?.taskId === supervisorTaskId &&
+      snapshot.workbench?.activeLifecycle?.execution.running === true,
+    'The supervisor correction was not represented as running'
+  )
+  assert.equal(
+    beforeStaleSettlement.workbench?.activeLifecycle?.execution.running,
+    true,
+    'The autonomous supervisor correction was not recognized before its first model output'
+  )
+  assert.equal(
+    runningWireTask.completedAt,
+    null,
+    'The running correction wire summary retained the preceding turn completion'
   )
   assert.equal(
     beforeStaleSettlement.workbench?.currentRuntimeTask?.taskId,
@@ -823,15 +920,15 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control }) {
     'The active supervisor did not retain its selected model'
   )
   await withTimeout(
-    control.awaitScenarioRequestCount('supervisor', 4),
-    DEFAULT_STEP_TIMEOUT_MS,
+    control.awaitScenarioRequestCount('supervisor', 4, MODEL_REQUEST_TIMEOUT_MS),
+    MODEL_REQUEST_TIMEOUT_MS,
     'The supervisor did not inspect the completed auto-correction'
   )
   const supervisorStatusSelector = '[data-testid="task-supervisor-status"]'
   await control.command('clickWhenEnabled', '[data-testid="task-supervisor-run-now-button"]')
   await withTimeout(
-    control.awaitScenarioRequestCount('supervisor', 5),
-    DEFAULT_STEP_TIMEOUT_MS,
+    control.awaitScenarioRequestCount('supervisor', 5, MODEL_REQUEST_TIMEOUT_MS),
+    MODEL_REQUEST_TIMEOUT_MS,
     'The immediate supervisor review did not reach the evaluator'
   )
   await control.command('waitFor', '[data-testid="task-supervisor-run-now-button"]', {
@@ -1175,6 +1272,7 @@ async function waitForRecoveringExecutorGoal(control, taskIds) {
       return (
         taskIds.includes(taskId) &&
         candidate.running === false &&
+        observedTasks.some(other => other.taskId !== taskId && other.running === true) &&
         (goalExecutionStatus === 'recovering' ||
           (goalStatus === 'active' && candidate.status === 'queued'))
       )

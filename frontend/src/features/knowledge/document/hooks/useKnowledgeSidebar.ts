@@ -10,8 +10,11 @@
  */
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import client, { ApiError } from '@/apis/client'
+import { useTranslation } from '@/hooks/useTranslation'
+import { collectNavigationKnowledge, type NavigationKnowledgeBase } from '../navigation'
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
-import { getKnowledgeBase } from '@/apis/knowledge'
+import { getKnowledgeBase, updateKnowledgeBase } from '@/apis/knowledge'
 import { useUser } from '@/features/common/UserContext'
 import { documentViewOf } from '@/types/knowledge'
 import type {
@@ -56,9 +59,9 @@ export type { KbGroupInfo } from '@/types/knowledge'
 
 export interface VisibleKnowledgeBases {
   all: KnowledgeBase[]
-  allWithGroupInfo: KnowledgeBaseWithGroupInfo[]
-  personalCreatedByMe: KnowledgeBaseWithGroupInfo[]
-  personalSharedWithMe: KnowledgeBaseWithGroupInfo[]
+  allWithGroupInfo: NavigationKnowledgeBase[]
+  personalCreatedByMe: NavigationKnowledgeBase[]
+  personalSharedWithMe: NavigationKnowledgeBase[]
 }
 
 export interface UseKnowledgeSidebarReturn {
@@ -83,13 +86,18 @@ export interface UseKnowledgeSidebarReturn {
   selectedGroupId: string | null
   selectedSourceViewId: string | null
   selectedKb: KnowledgeBase | null
+  detailRequest: { kbId: number; status: 'loading' | 'ready' | 'error' } | null
+  retrySelectedKb: () => void
   selectKb: (kb: KnowledgeBase) => void
   syncKnowledgeBase: (kb: KnowledgeBase) => void
-  syncConvertedKnowledgeBase: (kb: KnowledgeBase) => void
+  saveKnowledgeBaseSettings: typeof updateKnowledgeBase
+  viewRefreshErrors: number[]
+  retryViewRefresh: (id: number) => Promise<void>
   selectGroup: (groupId: string) => void
   selectGroups: () => void
   selectSourceView: (sourceViewId: string) => void
   clearSelection: () => void
+  removeInaccessibleKnowledgeBase: (kbId: number) => void
 
   // View mode
   viewMode: ViewMode
@@ -99,7 +107,7 @@ export interface UseKnowledgeSidebarReturn {
 
   // Raw KBs for navigation and ID lookups
   allKnowledgeBases: KnowledgeBase[]
-  allKnowledgeBasesWithGroupInfo: KnowledgeBaseWithGroupInfo[]
+  allKnowledgeBasesWithGroupInfo: NavigationKnowledgeBase[]
   // Filtered KBs for display
   visibleKnowledgeBases: VisibleKnowledgeBases
 
@@ -117,6 +125,10 @@ export interface UseKnowledgeSidebarReturn {
     organization_count: number
   }
 
+  scopeKey: string
+  loadError: string | null
+  listRevision: number
+  hasLoaded: boolean
   // Refresh
   refreshAll: () => Promise<void>
 }
@@ -124,9 +136,9 @@ export interface UseKnowledgeSidebarReturn {
 /**
  * Load recent access from localStorage
  */
-function loadRecentAccess(): RecentAccessItem[] {
+function loadRecentAccess(key: string): RecentAccessItem[] {
   try {
-    const saved = localStorage.getItem(RECENT_STORAGE_KEY)
+    const saved = localStorage.getItem(key)
     return saved ? JSON.parse(saved) : []
   } catch {
     return []
@@ -136,9 +148,9 @@ function loadRecentAccess(): RecentAccessItem[] {
 /**
  * Save recent access to localStorage
  */
-function saveRecentAccess(items: RecentAccessItem[]) {
+function saveRecentAccess(key: string, items: RecentAccessItem[]) {
   try {
-    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(items))
+    localStorage.setItem(key, JSON.stringify(items))
   } catch {
     // Ignore storage errors
   }
@@ -167,8 +179,11 @@ function toKnowledgeBase(kb: KnowledgeBaseWithGroupInfo): KnowledgeBase {
 
 function mergeKnowledgeBase(
   existing: KnowledgeBaseWithGroupInfo,
-  updated: KnowledgeBase
+  updated: KnowledgeBase | Pick<KnowledgeBase, 'id' | 'kb_type'>
 ): KnowledgeBaseWithGroupInfo {
+  if (!('name' in updated)) {
+    return { ...existing, kb_type: updated.kb_type ?? existing.kb_type }
+  }
   return {
     ...existing,
     name: updated.name,
@@ -182,12 +197,62 @@ function mergeKnowledgeBase(
   }
 }
 
+function mapGroupedLibraries(
+  data: AllGroupedKnowledgeResponse,
+  update: (kb: KnowledgeBaseWithGroupInfo) => KnowledgeBaseWithGroupInfo
+): AllGroupedKnowledgeResponse {
+  return {
+    ...data,
+    personal: {
+      created_by_me: data.personal.created_by_me.map(update),
+      shared_with_me: data.personal.shared_with_me.map(update),
+    },
+    groups: data.groups.map(group => ({
+      ...group,
+      knowledge_bases: group.knowledge_bases.map(update),
+    })),
+    organization: {
+      ...data.organization,
+      knowledge_bases: data.organization.knowledge_bases.map(update),
+    },
+  }
+}
+
+type ViewSave = { pending: number; revision: number; overlapping: boolean; readRevision?: number }
+type SavedViews = {
+  revision: number
+  byId: Map<number, { revision: number; type: NonNullable<KnowledgeBase['kb_type']> }>
+}
+
+function preserveSavedView<T extends { id: number; kb_type?: KnowledgeBase['kb_type'] }>(
+  kb: T,
+  views: SavedViews,
+  readRevision: number
+): T {
+  const view = views.byId.get(kb.id)
+  return view && view.revision > readRevision ? { ...kb, kb_type: view.type } : kb
+}
+
 export function useKnowledgeSidebar({
   showAdvancedKnowledge = false,
 }: {
   showAdvancedKnowledge?: boolean
 } = {}): UseKnowledgeSidebarReturn {
   const { user } = useUser()
+  const { t } = useTranslation('knowledge')
+  const scope = JSON.stringify([user?.id, client.getCacheScope()])
+  const recentKey = `${RECENT_STORAGE_KEY}:${scope}`
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
+  const [stateScope, setStateScope] = useState(scope)
+  const viewSaves = useRef(new Map<number, ViewSave>())
+  const savedViews = useRef<SavedViews>({ revision: 0, byId: new Map() })
+  const [viewRefreshErrors, setViewRefreshErrors] = useState<number[]>([])
+  const requestRef = useRef(0)
+  const latestSelectedKbIdRef = useRef<number | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [listRevision, setListRevision] = useState(0)
+  const [hasLoaded, setHasLoaded] = useState(false)
 
   // Data state - using the new all-grouped API response
   const [allGroupedData, setAllGroupedData] = useState<AllGroupedKnowledgeResponse | null>(null)
@@ -200,7 +265,9 @@ export function useKnowledgeSidebar({
   const [favorites, setFavorites] = useState<KnowledgeBase[]>([])
 
   // Recent access state
-  const [recentAccessItems, setRecentAccessItems] = useState<RecentAccessItem[]>(loadRecentAccess)
+  const [recentAccessItems, setRecentAccessItems] = useState<RecentAccessItem[]>(() =>
+    loadRecentAccess(recentKey)
+  )
 
   // Selection state
   const [selectedKbId, setSelectedKbId] = useState<number | null>(null)
@@ -208,77 +275,96 @@ export function useKnowledgeSidebar({
   const [selectedSourceViewId, setSelectedSourceViewId] = useState<string | null>(null)
   const [selectedKb, setSelectedKb] = useState<KnowledgeBase | null>(null)
 
+  const [detailRequest, setDetailRequest] = useState<{
+    kbId: number
+    status: 'loading' | 'ready' | 'error'
+  } | null>(null)
+  const detailVersion = useRef(0)
+
   // View mode state
   const [viewMode, setViewMode] = useState<ViewMode>('all')
   const [filterGroupId, setFilterGroupId] = useState<string | null>(null)
 
-  // Load initial data using the optimized all-grouped API
-  const loadInitialData = useCallback(async () => {
+  if (stateScope !== scope) {
+    viewSaves.current = new Map()
+    savedViews.current = { revision: 0, byId: new Map() }
+    setViewRefreshErrors([])
+    latestSelectedKbIdRef.current = null
+    setDetailRequest(null)
+    detailVersion.current++
+    setStateScope(scope)
+    setAllGroupedData(null)
+    setSelectedKbId(null)
+    setSelectedKb(null)
+    setSelectedGroupId(null)
+    setSelectedSourceViewId(null)
+    setViewMode('all')
+    setFilterGroupId(null)
+    setFavorites([])
+    setRecentAccessItems(loadRecentAccess(recentKey))
     setIsLoading(true)
+    setHasLoaded(false)
+    setListRevision(0)
+    setLoadError(null)
+  }
+
+  const loadInitialData = useCallback(async () => {
+    if (scopeRef.current !== scope) return
+    const request = ++requestRef.current
+    const readRevision = savedViews.current.revision
+    const current = () => scopeRef.current === scope && requestRef.current === request
+    setIsLoading(true)
+    setLoadError(null)
     try {
       const response = await knowledgeBaseApi.getAllGrouped()
-      setAllGroupedData(response)
+      if (!current()) return
+      setAllGroupedData(
+        mapGroupedLibraries(response, kb => preserveSavedView(kb, savedViews.current, readRevision))
+      )
+      setHasLoaded(true)
+      setListRevision(value => value + 1)
+      const ids = new Set(collectNavigationKnowledge(response).map(kb => kb.id))
+      if (latestSelectedKbIdRef.current !== null && !ids.has(latestSelectedKbIdRef.current))
+        latestSelectedKbIdRef.current = null
+      setSelectedKb(prev => (prev && ids.has(prev.id) ? prev : null))
+      setSelectedKbId(prev => (prev !== null && ids.has(prev) ? prev : null))
     } catch (error) {
-      console.error('Failed to load knowledge sidebar data:', error)
+      if (current()) setLoadError(error instanceof Error ? error.message : String(error))
     } finally {
-      setIsLoading(false)
+      if (current()) setIsLoading(false)
     }
-  }, [])
+  }, [scope])
 
   useEffect(() => {
-    if (user) {
-      loadInitialData()
+    if (user) void loadInitialData()
+    else setIsLoading(false)
+    return () => {
+      requestRef.current++
     }
-  }, [user, loadInitialData])
+  }, [user?.id, loadInitialData])
 
-  // Build all knowledge bases with group info list
-  const allKnowledgeBasesWithGroupInfo = useMemo((): KnowledgeBaseWithGroupInfo[] => {
-    if (!allGroupedData) return []
-
-    const all: KnowledgeBaseWithGroupInfo[] = [
-      ...allGroupedData.personal.created_by_me,
-      ...allGroupedData.personal.shared_with_me,
-      ...allGroupedData.groups.flatMap(g => g.knowledge_bases),
-      ...allGroupedData.organization.knowledge_bases,
-    ]
-
-    // Remove duplicates by (id, group_id) so the same KB can appear in different groups
-    const seen = new Set<string>()
-    const deduped = all.filter(kb => {
-      const key = `${kb.id}-${kb.group_id}`
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-
-    // Sort by updated_at DESC globally (most recent first)
-    return deduped.sort((a, b) => {
-      const aTime = a.updated_at ? new Date(a.updated_at).getTime() : 0
-      const bTime = b.updated_at ? new Date(b.updated_at).getTime() : 0
-      return bTime - aTime
-    })
-  }, [allGroupedData])
-
-  // Build all knowledge bases list for search (without group info)
-  const allKnowledgeBases = useMemo((): KnowledgeBase[] => {
-    // Dedupe by id for search/recent items
-    const seen = new Set<number>()
-    return allKnowledgeBasesWithGroupInfo
-      .filter(kb => {
-        if (seen.has(kb.id)) return false
-        seen.add(kb.id)
-        return true
-      })
-      .map(toKnowledgeBase)
-  }, [allKnowledgeBasesWithGroupInfo])
-
-  const personalCreatedByMeRaw = useMemo((): KnowledgeBaseWithGroupInfo[] => {
-    return allGroupedData?.personal.created_by_me || []
-  }, [allGroupedData])
-
-  const personalSharedWithMeRaw = useMemo((): KnowledgeBaseWithGroupInfo[] => {
-    return allGroupedData?.personal.shared_with_me || []
-  }, [allGroupedData])
+  const allKnowledgeBasesWithGroupInfo = useMemo(
+    () => (allGroupedData ? collectNavigationKnowledge(allGroupedData) : []),
+    [allGroupedData]
+  )
+  const allKnowledgeBases = useMemo(
+    () => allKnowledgeBasesWithGroupInfo.map(toKnowledgeBase),
+    [allKnowledgeBasesWithGroupInfo]
+  )
+  const personalCreatedByMeRaw = useMemo(
+    () =>
+      allKnowledgeBasesWithGroupInfo.filter(
+        kb => kb.user_id === user?.id && kb.namespace_level !== 'organization'
+      ),
+    [allKnowledgeBasesWithGroupInfo, user?.id]
+  )
+  const personalSharedWithMeRaw = useMemo(
+    () =>
+      allKnowledgeBasesWithGroupInfo.filter(
+        kb => kb.user_id !== user?.id && kb.namespace_level !== 'organization'
+      ),
+    [allKnowledgeBasesWithGroupInfo, user?.id]
+  )
 
   const visibleKnowledgeBases = useMemo<VisibleKnowledgeBases>(
     () => ({
@@ -305,94 +391,45 @@ export function useKnowledgeSidebar({
     ]
   )
 
-  // Build a map from KB ID to group info for quick lookup
-  const kbGroupInfoMap = useMemo((): Map<number, KbGroupInfo> => {
-    const map = new Map<number, KbGroupInfo>()
-    allKnowledgeBasesWithGroupInfo.forEach(kb => {
-      map.set(kb.id, {
-        groupId: kb.group_id,
-        groupName: kb.group_name,
-        groupType: kb.group_type,
-      })
-    })
-    return map
-  }, [allKnowledgeBasesWithGroupInfo])
-
-  // Get group info for a KB (accepts both KnowledgeBase and KnowledgeBaseWithGroupInfo)
   const getKbGroupInfo = useCallback(
     (kb: KbDataItem): KbGroupInfo => {
-      // If kb has source_group (entity-authorized shared KB), show the source group
-      if ('source_group' in kb && kb.source_group) {
-        return {
-          groupId: 'shared',
-          groupName: kb.source_group,
-          groupType: 'personal-shared',
-        }
-      }
-
-      // If kb already has group info (KnowledgeBaseWithGroupInfo), use it directly
-      if ('group_id' in kb && 'group_name' in kb && 'group_type' in kb) {
-        return {
-          groupId: kb.group_id,
-          groupName: kb.group_name,
-          groupType: kb.group_type,
-        }
-      }
-
-      // Otherwise, look up from the map
-      const info = kbGroupInfoMap.get(kb.id)
-      if (info) return info
-
-      // Fallback: determine group info from namespace
-      if (kb.namespace === 'default') {
-        return {
-          groupId: 'default',
-          groupName: '个人',
-          groupType: 'personal',
-        }
-      }
+      const row = allKnowledgeBasesWithGroupInfo.find(item => item.id === kb.id)
       return {
         groupId: kb.namespace,
-        groupName: kb.namespace,
-        groupType: 'group',
+        groupName:
+          row?.namespace_display_name ||
+          t(
+            kb.namespace === 'default'
+              ? 'document.navigation.personalSpace'
+              : 'document.navigation.unknownSpace'
+          ),
+        groupType:
+          row?.namespace_level === 'organization'
+            ? 'organization'
+            : row?.namespace_level === 'personal'
+              ? 'personal'
+              : row?.namespace_level === 'group'
+                ? 'group'
+                : 'unknown',
       }
     },
-    [kbGroupInfoMap]
+    [allKnowledgeBasesWithGroupInfo, t]
   )
 
   const visibleCounts = useMemo(() => {
-    const totalKbIds = new Set<number>()
-    const personalKbIds = new Set<number>()
-    const groupKbIds = new Set<number>()
-    const organizationKbIds = new Set<number>()
-    const groupIds = new Map<string, Set<number>>(
-      allGroupedData?.groups.map(group => [group.group_name, new Set<number>()]) ?? []
-    )
-
-    visibleKnowledgeBases.allWithGroupInfo.forEach(kb => {
-      totalKbIds.add(kb.id)
-
-      if (kb.group_type === 'personal' || kb.group_type === 'personal-shared') {
-        personalKbIds.add(kb.id)
-      } else if (kb.group_type === 'group') {
-        groupKbIds.add(kb.id)
-        const ids = groupIds.get(kb.group_id) ?? new Set<number>()
-        ids.add(kb.id)
-        groupIds.set(kb.group_id, ids)
-      } else if (kb.group_type === 'organization') {
-        organizationKbIds.add(kb.id)
-      }
-    })
-
+    const rows = visibleKnowledgeBases.allWithGroupInfo
     return {
       groupCounts: new Map(
-        Array.from(groupIds, ([groupName, ids]) => [groupName, ids.size] as const)
+        allGroupedData?.groups.map(group => [
+          group.group_name,
+          rows.filter(kb => kb.team_ids?.includes(group.group_name)).length,
+        ]) ?? []
       ),
       summary: {
-        total_count: totalKbIds.size,
-        personal_count: personalKbIds.size,
-        group_count: groupKbIds.size,
-        organization_count: organizationKbIds.size,
+        total_count: rows.length,
+        personal_count: visibleKnowledgeBases.personalCreatedByMe.length,
+        group_count: rows.filter(kb => kb.team_ids?.length).length,
+        organization_count: rows.filter(kb => kb.namespace_level === 'organization').length,
       },
     }
   }, [allGroupedData, visibleKnowledgeBases])
@@ -408,18 +445,37 @@ export function useKnowledgeSidebar({
       id: 'personal',
       type: 'personal',
       name: 'personal',
-      displayName: '个人',
+      displayName: t('document.navigation.personalSpace'),
       kbCount: visibleCounts.summary.personal_count,
     })
 
-    // Team groups
-    allGroupedData.groups.forEach(group => {
+    result.push({
+      id: 'shared',
+      type: 'personal',
+      name: 'shared',
+      displayName: t('document.navigation.shared'),
+      kbCount: visibleKnowledgeBases.personalSharedWithMe.length,
+    })
+
+    const companyNamespaces = new Set([
+      allGroupedData.organization.namespace,
+      ...allKnowledgeBasesWithGroupInfo
+        .filter(kb => kb.namespace_level === 'organization')
+        .map(kb => kb.namespace),
+    ])
+    const teamNames = new Map(
+      allGroupedData.groups
+        .filter(group => !companyNamespaces.has(group.group_name))
+        .map(group => [group.group_name, group.group_display_name || group.group_name])
+    )
+    teamNames.forEach((displayName, name) => {
       result.push({
-        id: `group-${group.group_name}`,
+        id: 'group-' + name,
         type: 'group',
-        name: group.group_name,
-        displayName: group.group_display_name || group.group_name,
-        kbCount: visibleCounts.groupCounts.get(group.group_name) ?? 0,
+        name,
+        displayName,
+        kbCount: visibleKnowledgeBases.allWithGroupInfo.filter(kb => kb.team_ids?.includes(name))
+          .length,
       })
     })
 
@@ -428,12 +484,12 @@ export function useKnowledgeSidebar({
       id: 'organization',
       type: 'organization',
       name: allGroupedData.organization.namespace || 'organization',
-      displayName: allGroupedData.organization.display_name || '公司',
+      displayName: allGroupedData.organization.display_name || t('document.navigation.company'),
       kbCount: visibleCounts.summary.organization_count,
     })
 
     return result
-  }, [allGroupedData, visibleCounts])
+  }, [allGroupedData, allKnowledgeBasesWithGroupInfo, visibleCounts, visibleKnowledgeBases, t])
 
   // Convert recent access items to KnowledgeBase objects
   const recentItems = useMemo(() => {
@@ -487,34 +543,42 @@ export function useKnowledgeSidebar({
   }, [])
 
   // Recent access management
-  const addRecentAccess = useCallback((kb: KnowledgeBase) => {
-    setRecentAccessItems(prev => {
-      const filtered = prev.filter(item => item.kbId !== kb.id)
-      const newItem: RecentAccessItem = {
-        kbId: kb.id,
-        kbName: kb.name,
-        kbType: documentViewOf(kb.kb_type) ?? 'notebook',
-        namespace: kb.namespace,
-        accessedAt: Date.now(),
-      }
-      const updated = [newItem, ...filtered].slice(0, MAX_RECENT_ITEMS)
-      saveRecentAccess(updated)
-      return updated
-    })
-  }, [])
+  const addRecentAccess = useCallback(
+    (kb: KnowledgeBase) => {
+      setRecentAccessItems(prev => {
+        const filtered = prev.filter(item => item.kbId !== kb.id)
+        const newItem: RecentAccessItem = {
+          kbId: kb.id,
+          kbName: kb.name,
+          kbType: documentViewOf(kb.kb_type) ?? 'notebook',
+          namespace: kb.namespace,
+          accessedAt: Date.now(),
+        }
+        const updated = [newItem, ...filtered].slice(0, MAX_RECENT_ITEMS)
+        saveRecentAccess(recentKey, updated)
+        return updated
+      })
+    },
+    [recentKey]
+  )
 
   const clearRecentAccess = useCallback(() => {
     setRecentAccessItems([])
-    saveRecentAccess([])
-  }, [])
-
-  // Ref to track the latest intended KB selection, used to discard stale async responses
-  const latestSelectedKbIdRef = useRef<number | null>(null)
+    saveRecentAccess(recentKey, [])
+  }, [recentKey])
 
   // Selection management
   const selectKb = useCallback(
     (kb: KnowledgeBase) => {
       // Record the intended selection before starting any async work
+      if (
+        latestSelectedKbIdRef.current === kb.id &&
+        detailRequest?.kbId === kb.id &&
+        detailRequest.status === 'ready'
+      )
+        return
+      const version = ++detailVersion.current
+      setDetailRequest({ kbId: kb.id, status: 'loading' })
       latestSelectedKbIdRef.current = kb.id
       setSelectedKbId(kb.id)
       setSelectedGroupId(null)
@@ -525,87 +589,166 @@ export function useKnowledgeSidebar({
       // Set selectedKb immediately with available data to avoid flashing the empty state,
       // then fetch full KB data for fields omitted from grouped lists.
       setSelectedKb(kb)
+      const selectedScope = scope
+      const readRevision = savedViews.current.revision
       getKnowledgeBase(kb.id)
         .then(fullKb => {
+          if (
+            scopeRef.current !== selectedScope ||
+            latestSelectedKbIdRef.current !== kb.id ||
+            detailVersion.current !== version
+          )
+            return
+          setDetailRequest({ kbId: kb.id, status: 'ready' })
           setSelectedKb(prev => {
-            if (latestSelectedKbIdRef.current !== kb.id) return prev
-            return fullKb
+            if (scopeRef.current !== selectedScope || latestSelectedKbIdRef.current !== kb.id)
+              return prev
+            return preserveSavedView(fullKb, savedViews.current, readRevision)
           })
         })
         .catch(error => {
+          if (
+            scopeRef.current !== selectedScope ||
+            latestSelectedKbIdRef.current !== kb.id ||
+            detailVersion.current !== version
+          )
+            return
+          setDetailRequest({ kbId: kb.id, status: 'error' })
+          if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+            latestSelectedKbIdRef.current = null
+            setSelectedKb(null)
+            setSelectedKbId(null)
+          }
           console.error('Failed to fetch full knowledge base data:', error)
         })
     },
-    [addRecentAccess]
+    [addRecentAccess, scope, detailRequest]
   )
 
-  const syncConvertedKnowledgeBase = useCallback((updatedKb: KnowledgeBase) => {
-    setAllGroupedData(prev => {
-      if (!prev) return prev
-
-      const updateList = (items: KnowledgeBaseWithGroupInfo[]) =>
-        items.map(item => (item.id === updatedKb.id ? mergeKnowledgeBase(item, updatedKb) : item))
-
-      return {
-        ...prev,
-        personal: {
-          created_by_me: updateList(prev.personal.created_by_me),
-          shared_with_me: updateList(prev.personal.shared_with_me),
-        },
-        groups: prev.groups.map(group => ({
-          ...group,
-          knowledge_bases: updateList(group.knowledge_bases),
-        })),
-        organization: {
-          ...prev.organization,
-          knowledge_bases: updateList(prev.organization.knowledge_bases),
-        },
-      }
-    })
-
-    setSelectedKb(prev => {
-      if (!prev || prev.id !== updatedKb.id) return prev
-      return {
-        ...prev,
-        ...updatedKb,
-      }
-    })
-
-    setFavorites(prev => prev.map(kb => (kb.id === updatedKb.id ? { ...kb, ...updatedKb } : kb)))
-
-    setRecentAccessItems(prev => {
-      const next = prev.map(item =>
-        item.kbId === updatedKb.id
-          ? {
-              ...item,
-              kbName: updatedKb.name,
-              kbType: documentViewOf(updatedKb.kb_type) ?? 'notebook',
-              namespace: updatedKb.namespace,
-            }
-          : item
-      )
-      saveRecentAccess(next)
-      return next
-    })
-  }, [])
-
   const syncKnowledgeBase = useCallback(
-    (updatedKb: KnowledgeBase) => {
-      syncConvertedKnowledgeBase(updatedKb)
+    (updatedKb: KnowledgeBase | Pick<KnowledgeBase, 'id' | 'kb_type'>) => {
+      if (scopeRef.current !== scope) return
+      setAllGroupedData(
+        prev =>
+          prev &&
+          mapGroupedLibraries(prev, item =>
+            item.id === updatedKb.id ? mergeKnowledgeBase(item, updatedKb) : item
+          )
+      )
+
+      setSelectedKb(prev => {
+        if (!prev || prev.id !== updatedKb.id) return prev
+        return {
+          ...prev,
+          ...updatedKb,
+        }
+      })
+
+      setFavorites(prev => prev.map(kb => (kb.id === updatedKb.id ? { ...kb, ...updatedKb } : kb)))
+
+      setRecentAccessItems(prev => {
+        const next = prev.map(item =>
+          item.kbId === updatedKb.id
+            ? {
+                ...item,
+                kbName: 'name' in updatedKb ? updatedKb.name : item.kbName,
+                kbType:
+                  documentViewOf(updatedKb.kb_type) ??
+                  ('name' in updatedKb ? 'notebook' : item.kbType),
+                namespace: 'namespace' in updatedKb ? updatedKb.namespace : item.namespace,
+              }
+            : item
+        )
+        saveRecentAccess(recentKey, next)
+        return next
+      })
     },
-    [syncConvertedKnowledgeBase]
+    [recentKey, scope]
+  )
+
+  const syncSavedView = useCallback(
+    (id: number, kb: KnowledgeBase) => {
+      if (kb.id !== id || !kb.kb_type) return
+      const views = savedViews.current
+      views.byId.set(id, { type: kb.kb_type, revision: ++views.revision })
+      syncKnowledgeBase({ id, kb_type: kb.kb_type })
+      setViewRefreshErrors(previous => previous.filter(kbId => kbId !== id))
+    },
+    [syncKnowledgeBase]
+  )
+
+  const retryViewRefresh = useCallback(
+    async (id: number) => {
+      const saves = viewSaves.current
+      const save = saves.get(id)
+      if (
+        scopeRef.current !== scope ||
+        !save ||
+        save.pending > 0 ||
+        save.readRevision === save.revision
+      )
+        return
+      const revision = save.revision
+      save.readRevision = revision
+      const current = () =>
+        scopeRef.current === scope && viewSaves.current === saves && save.revision === revision
+      try {
+        const kb = await getKnowledgeBase(id, { cache: 'no-store' })
+        if (current()) {
+          syncSavedView(id, kb)
+          saves.delete(id)
+        }
+      } catch {
+        if (current()) {
+          setViewRefreshErrors(previous => (previous.includes(id) ? previous : [...previous, id]))
+        }
+      } finally {
+        if (current()) save.readRevision = undefined
+      }
+    },
+    [scope, syncSavedView]
+  )
+
+  const saveKnowledgeBaseSettings = useCallback<typeof updateKnowledgeBase>(
+    async (id, data) => {
+      if (!data.kb_type) return updateKnowledgeBase(id, data)
+
+      const saves = viewSaves.current
+      const existing = saves.get(id)
+      const save = existing ?? { pending: 0, revision: 0, overlapping: false }
+      save.overlapping ||= existing !== undefined
+      save.pending += 1
+      save.revision += 1
+      saves.set(id, save)
+
+      const currentScope = () => scopeRef.current === scope && viewSaves.current === saves
+      try {
+        const updated = await updateKnowledgeBase(id, data)
+        if (currentScope() && !save.overlapping) syncSavedView(id, updated)
+        return updated
+      } finally {
+        save.pending -= 1
+        if (currentScope() && save.pending === 0) {
+          if (save.overlapping) void retryViewRefresh(id)
+          else saves.delete(id)
+        }
+      }
+    },
+    [scope, syncSavedView, retryViewRefresh]
   )
 
   const selectGroup = useCallback((groupId: string) => {
+    latestSelectedKbIdRef.current = null
     setSelectedGroupId(groupId)
     setSelectedKbId(null)
     setSelectedSourceViewId(null)
     setSelectedKb(null)
     setViewMode('group')
-    setFilterGroupId(groupId)
+    setFilterGroupId(groupId.startsWith('group-') ? groupId : null)
   }, [])
 
   const selectAll = useCallback(() => {
+    latestSelectedKbIdRef.current = null
     setSelectedGroupId(null)
     setSelectedKbId(null)
     setSelectedSourceViewId(null)
@@ -615,6 +758,7 @@ export function useKnowledgeSidebar({
   }, [])
 
   const selectGroups = useCallback(() => {
+    latestSelectedKbIdRef.current = null
     setSelectedGroupId(null)
     setSelectedKbId(null)
     setSelectedSourceViewId(null)
@@ -624,6 +768,7 @@ export function useKnowledgeSidebar({
   }, [])
 
   const selectSourceView = useCallback((sourceViewId: string) => {
+    latestSelectedKbIdRef.current = null
     setSelectedGroupId(null)
     setSelectedKbId(null)
     setSelectedSourceViewId(sourceViewId)
@@ -633,6 +778,7 @@ export function useKnowledgeSidebar({
   }, [])
 
   const clearSelection = useCallback(() => {
+    latestSelectedKbIdRef.current = null
     setSelectedKbId(null)
     setSelectedKb(null)
     setSelectedGroupId(null)
@@ -640,6 +786,44 @@ export function useKnowledgeSidebar({
     setViewMode('all')
     setFilterGroupId(null)
   }, [])
+
+  const removeInaccessibleKnowledgeBase = useCallback(
+    (kbId: number) => {
+      if (scopeRef.current !== scope) return
+      requestRef.current++
+      setIsLoading(false)
+      if (latestSelectedKbIdRef.current === kbId) latestSelectedKbIdRef.current = null
+      setSelectedKb(prev => (prev?.id === kbId ? null : prev))
+      setSelectedKbId(prev => (prev === kbId ? null : prev))
+      const retain = (items: KnowledgeBaseWithGroupInfo[]) => items.filter(item => item.id !== kbId)
+      setAllGroupedData(prev =>
+        prev
+          ? {
+              ...prev,
+              personal: {
+                created_by_me: retain(prev.personal.created_by_me),
+                shared_with_me: retain(prev.personal.shared_with_me),
+              },
+              groups: prev.groups.map(group => ({
+                ...group,
+                knowledge_bases: retain(group.knowledge_bases),
+              })),
+              organization: {
+                ...prev.organization,
+                knowledge_bases: retain(prev.organization.knowledge_bases),
+              },
+            }
+          : prev
+      )
+      setFavorites(prev => prev.filter(item => item.id !== kbId))
+      setRecentAccessItems(prev => {
+        const next = prev.filter(item => item.kbId !== kbId)
+        saveRecentAccess(recentKey, next)
+        return next
+      })
+    },
+    [scope, recentKey]
+  )
 
   // Refresh all data
   const refreshAll = useCallback(async () => {
@@ -668,13 +852,21 @@ export function useKnowledgeSidebar({
     selectedGroupId,
     selectedSourceViewId,
     selectedKb,
+    detailRequest,
+    retrySelectedKb: () => {
+      const kb = allKnowledgeBases.find(item => item.id === detailRequest?.kbId)
+      if (kb) selectKb(kb)
+    },
     selectKb,
     syncKnowledgeBase,
-    syncConvertedKnowledgeBase,
+    saveKnowledgeBaseSettings,
+    viewRefreshErrors,
+    retryViewRefresh,
     selectGroup,
     selectGroups,
     selectSourceView,
     clearSelection,
+    removeInaccessibleKnowledgeBase,
 
     // View mode
     viewMode,
@@ -694,8 +886,12 @@ export function useKnowledgeSidebar({
     currentUser: user,
 
     // Summary from backend
-    summary: visibleCounts.summary,
+    summary: hasLoaded ? visibleCounts.summary : undefined,
 
+    scopeKey: scope,
+    loadError,
+    hasLoaded,
+    listRevision,
     // Refresh
     refreshAll,
   }

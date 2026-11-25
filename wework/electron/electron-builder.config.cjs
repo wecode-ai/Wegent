@@ -2,6 +2,7 @@ const path = require('node:path')
 
 const { resolveBuildIdentity } = require('./scripts/build-identity.cjs')
 const macosAppIcon = require('./scripts/macos-app-icon.cjs')
+const bundledComponentLayout = require('./scripts/bundled-component-layout.cjs')
 
 const updateBaseUrl =
   process.env.WEWORK_UPDATE_BASE_URL ||
@@ -17,9 +18,10 @@ const managedComponentResources = [
   { from: 'resources/harness-runtime', to: 'harness-runtime' },
   { from: 'resources/bin', to: 'bin' },
   { from: 'resources/codex', to: 'codex' },
-  { from: 'resources/wework-core-plugins', to: 'wework-core-plugins' },
-  { from: 'resources/wework-app-static', to: 'wework-app-static' },
-  { from: 'resources/bundled-plugins', to: 'bundled-plugins' },
+  ...bundledComponentLayout.directories.map(name => ({
+    from: `resources/${name}.tar.gz`,
+    to: `${name}.tar.gz`,
+  })),
 ]
 
 module.exports = {
@@ -29,7 +31,13 @@ module.exports = {
   executableName: identity.executableName,
   compression: 'normal',
   beforePack: macosAppIcon.prepare,
+  afterPack: require('./scripts/verify-windows-migration-lock.cjs'),
   extraMetadata: {
+    weworkCredentialStorageVersion: 3,
+    weworkCredentialStorageMode: 'isolated-copy-once',
+    weworkReadableCredentialStorageVersions: [2, 3],
+    weworkDataSchema: 2,
+    weworkReadableDataSchemas: [1, 2],
     name: identity.packageName,
     weworkUpdateBaseUrl: updateBaseUrl,
     weworkAppId: identity.identifier,
@@ -47,6 +55,10 @@ module.exports = {
   asar: true,
   asarUnpack: ['**/*.{node,dylib,so,dll}'],
   extraResources: [
+    {
+      from: `resources/wework-launcher${process.platform === 'win32' ? '.exe' : ''}`,
+      to: `wework-launcher${process.platform === 'win32' ? '.exe' : ''}`,
+    },
     ...(!onlineUpdateBuild || onlineUpdateIncludesComponents ? managedComponentResources : []),
     { from: 'resources/components.json', to: 'components.json' },
     { from: '../resources/licenses', to: 'licenses' },
@@ -69,14 +81,17 @@ module.exports = {
     entitlementsInherit: path.resolve(__dirname, 'entitlements.mac.plist'),
     extendInfo: {
       ...macosAppIcon.extendInfo,
+      NSDownloadsFolderUsageDescription: `${identity.productName} needs access to your Downloads folder to save downloaded files.`,
       NSMicrophoneUsageDescription: `${identity.productName} uses the microphone to record audio when you use voice features.`,
     },
     ...(useCustomMacosNotarization ? { notarize: false } : {}),
     icon: macosAppIcon.icon,
     extraFiles: [{ from: macosAppIcon.assetCatalog, to: 'Resources/Assets.car' }],
     signIgnore: process.env.APPLE_SIGNING_IDENTITY
-      ? managedComponentResources.map(resource => '/Contents/Resources/' + resource.to + '/')
-      : ['/Contents/Resources/wework-core-plugins/'],
+      ? managedComponentResources
+          .filter(resource => !resource.to.endsWith('.tar.gz'))
+          .map(resource => '/Contents/Resources/' + resource.to + '/')
+      : [],
     target: onlineUpdateBuild ? ['zip'] : ['dmg', 'zip'],
   },
   dmg: {
@@ -84,6 +99,11 @@ module.exports = {
     writeUpdateInfo: false,
   },
   win: {
+    // Desktop data migration runs before managed components can be resolved.
+    extraResources:
+      onlineUpdateBuild && !onlineUpdateIncludesComponents
+        ? [{ from: 'resources/bin/wegent-executor.exe', to: 'bin/wegent-executor.exe' }]
+        : [],
     artifactName: `${artifactPrefix}_\${version}_windows_\${arch}-setup.\${ext}`,
     electronLanguages: ['en-US', 'zh-CN'],
     icon: path.resolve(__dirname, '../resources/icons/icon.ico'),

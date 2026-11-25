@@ -1,0 +1,6 @@
+- insert:
+    - id: wework-connection-host
+      name: '@wegent/dsh-connection-host'
+      inject:
+        - webServer
+        - profileContext

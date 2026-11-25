@@ -1,16 +1,24 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { isOversizedAtomicMarkdownChunk } from './assistantMarkdownWindowing'
-import { useMarkdownWindowingScope, type MarkdownWindowingScope } from './MarkdownWindowingScope'
+import {
+  MarkdownWindowingDisabledContext,
+  useMarkdownWindowingScope,
+  type MarkdownWindowingScope,
+} from './MarkdownWindowingScope'
 import { getScrollViewportElement } from '../conversation/scrollViewportElement'
+import { splitMarkdownCodeBlocks } from './markdownCodeBlocks'
+import { diagramPreviewHeight } from './diagramLayout'
+import {
+  isNearMarkdownViewport as isNearViewport,
+  MARKDOWN_ROOT_MARGIN as ROOT_MARGIN,
+  windowViewport,
+} from './markdownViewport'
 import {
   getConversationDiagnosticContext,
   isConversationDiagnosticsEnabled,
   recordConversationDiagnostic,
 } from '../conversation/conversationDiagnostics'
-
-const PRE_RENDER_DISTANCE = 1_600
-const ROOT_MARGIN = `${PRE_RENDER_DISTANCE}px 0px`
 
 interface ChunkLayout {
   content: string
@@ -30,9 +38,11 @@ export function WindowedMarkdownChunk({
   children: ReactNode
 }) {
   const scope = useMarkdownWindowingScope()
+  const windowingDisabled = useContext(MarkdownWindowingDisabledContext)
   const chunkRef = useRef<HTMLDivElement>(null)
   // Keep indivisible long chunks mounted across streaming completion and reopening.
-  const effectiveEager = eager || isOversizedAtomicMarkdownChunk(content)
+  // Search expands chunks in place so existing Markdown and code DOM stay mounted.
+  const effectiveEager = eager || windowingDisabled || isOversizedAtomicMarkdownChunk(content)
   const [nearViewport, setNearViewport] = useState(
     () => typeof IntersectionObserver === 'undefined' || effectiveEager
   )
@@ -57,10 +67,13 @@ export function WindowedMarkdownChunk({
       eager: effectiveEager,
     }
   }, [content, shouldRender, effectiveEager])
+  const diagnosticsEnabled = isConversationDiagnosticsEnabled()
   const reservedHeight =
-    retainedLayout?.content === content
+    shouldRender && !diagnosticsEnabled
+      ? undefined
+      : retainedLayout?.content === content
       ? retainedLayout.height
-      : estimateMarkdownChunkHeight(content)
+      : estimateMarkdownChunkHeight(content, scope?.rootFontSize)
 
   const saveRenderedLayout = useCallback(
     (rect: DOMRect) => {
@@ -78,23 +91,48 @@ export function WindowedMarkdownChunk({
     [scope]
   )
   const retainPlaceholderLayout = useCallback(
-    (rect: DOMRect) => {
-      const current = currentRef.current
+    (rect: DOMRect, content = currentRef.current.content) => {
       const previous = renderedLayoutRef.current
       const height =
-        scope?.getHeight(current.content, rect.width) ??
-        (previous?.content === current.content && previous.width === rect.width
+        scope?.getHeight(content, rect.width) ??
+        (previous?.content === content && previous.width === rect.width
           ? previous.height
-          : estimateMarkdownChunkHeight(current.content))
+          : estimateMarkdownChunkHeight(content, scope?.rootFontSize))
       setRetainedLayout(previous =>
-        previous?.content === current.content &&
-        previous.width === rect.width &&
-        previous.height === height
+        previous?.content === content && previous.width === rect.width && previous.height === height
           ? previous
-          : { content: current.content, width: rect.width, height }
+          : { content, width: rect.width, height }
       )
+      return height
     },
     [scope]
+  )
+  const attachChunk = useCallback((chunk: HTMLDivElement | null) => {
+    chunkRef.current = chunk
+    if (!chunk) return
+    return () => {
+      chunkRef.current = null
+      if (!isConversationDiagnosticsEnabled()) return
+      recordConversationDiagnostic('markdown-unmounted', {
+        ...diagnosticDetailsRef.current,
+        elapsedMs: diagnosticLayoutRef.current
+          ? performance.now() - diagnosticLayoutRef.current.measuredAtMs
+          : 0,
+      })
+    }
+  }, [])
+  const attachPlaceholder = useCallback(
+    (placeholder: HTMLDivElement | null) => {
+      const chunk = placeholder?.parentElement
+      if (!placeholder || !chunk) return
+      // Capture native range loss before restoring the width-matched placeholder height.
+      // Parent rows measure in this commit; growing the placeholder first would hide that clamp.
+      scope?.captureNativeScrollRange()
+      const height = retainPlaceholderLayout(chunk.getBoundingClientRect(), content)
+      chunk.style.minHeight = `${height}px`
+      placeholder.style.maxHeight = `${height}px`
+    },
+    [content, retainPlaceholderLayout, scope]
   )
   const viewportRender = useCallback((viewport: DOMRect): (() => void) | undefined => {
     const chunk = chunkRef.current
@@ -108,9 +146,14 @@ export function WindowedMarkdownChunk({
   useLayoutEffect(() => {
     const chunk = chunkRef.current
     if (!chunk) return
-    const rect = chunk.getBoundingClientRect()
     const wasEager = previousEagerRef.current
     previousEagerRef.current = effectiveEager
+    if (effectiveEager && !diagnosticsEnabled) {
+      // The row owner measures visible content. An eager chunk has no placeholder to size.
+      scope?.onChunkLayout(chunk)
+      return
+    }
+    const rect = chunk.getBoundingClientRect()
     if (shouldRender) {
       saveRenderedLayout(rect)
       scope?.onChunkLayout(chunk)
@@ -125,7 +168,7 @@ export function WindowedMarkdownChunk({
       if (viewportHasSize(viewport) && isNearViewport(rect, viewport)) setNearViewport(true)
     }
 
-    if (!isConversationDiagnosticsEnabled()) return
+    if (!diagnosticsEnabled) return
     const previous = diagnosticLayoutRef.current
     const now = performance.now()
     diagnosticDetailsRef.current = {
@@ -136,7 +179,7 @@ export function WindowedMarkdownChunk({
       eager: effectiveEager,
       nearViewport,
       rendered: shouldRender,
-      reservedHeight,
+      reservedHeight: reservedHeight ?? 0,
       retainedHeight: retainedLayout?.content === content ? retainedLayout.height : 0,
       height: rect.height,
       previousHeight: previous?.height ?? rect.height,
@@ -149,6 +192,7 @@ export function WindowedMarkdownChunk({
   }, [
     chunkIndex,
     content,
+    diagnosticsEnabled,
     effectiveEager,
     saveRenderedLayout,
     retainPlaceholderLayout,
@@ -243,23 +287,11 @@ export function WindowedMarkdownChunk({
     return () => observer.disconnect()
   }, [saveRenderedLayout, retainPlaceholderLayout, scope, viewportRender])
 
-  useEffect(
-    () => () => {
-      if (!isConversationDiagnosticsEnabled()) return
-      recordConversationDiagnostic('markdown-unmounted', {
-        ...diagnosticDetailsRef.current,
-        elapsedMs: diagnosticLayoutRef.current
-          ? performance.now() - diagnosticLayoutRef.current.measuredAtMs
-          : 0,
-      })
-    },
-    []
-  )
-
   return (
     <div
-      ref={chunkRef}
+      ref={attachChunk}
       data-markdown-window-chunk
+      data-markdown-chunk-index={chunkIndex}
       className="flow-root"
       style={shouldRender ? undefined : { minHeight: reservedHeight }}
     >
@@ -267,6 +299,7 @@ export function WindowedMarkdownChunk({
         children
       ) : (
         <div
+          ref={attachPlaceholder}
           data-markdown-window-placeholder
           className="overflow-hidden whitespace-pre-wrap leading-6"
           style={{ maxHeight: reservedHeight }}
@@ -278,29 +311,18 @@ export function WindowedMarkdownChunk({
   )
 }
 
-function estimateMarkdownChunkHeight(content: string): number {
-  return Math.max(120, Math.min(1_200, content.split('\n').length * 24))
+function estimateMarkdownChunkHeight(content: string, rootFontSize = 16): number {
+  let diagramHeight = 0
+  let textLines = 0
+  for (const block of splitMarkdownCodeBlocks(content)) {
+    if (block.kind === 'code' && block.diagram) diagramHeight += diagramPreviewHeight(rootFontSize)
+    else textLines += block.kind === 'text' ? block.content.split('\n').length : block.lineCount
+  }
+  return Math.max(120, diagramHeight + Math.min(1_200, textLines * 24))
 }
 
 function viewportHasSize(viewport: DOMRect): boolean {
   return viewport.width > 0 && viewport.height > 0
-}
-
-function isNearViewport(rect: DOMRect, viewport: DOMRect): boolean {
-  return (
-    rect.width > 0 &&
-    rect.bottom >= viewport.top - PRE_RENDER_DISTANCE &&
-    rect.top <= viewport.bottom + PRE_RENDER_DISTANCE
-  )
-}
-
-function windowViewport(): DOMRect {
-  return {
-    top: 0,
-    bottom: window.innerHeight,
-    width: window.innerWidth,
-    height: window.innerHeight,
-  } as DOMRect
 }
 
 function getChunkRoot(

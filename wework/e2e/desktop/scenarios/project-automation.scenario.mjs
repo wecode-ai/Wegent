@@ -3,10 +3,23 @@ import assert from 'node:assert/strict'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   inProjectCreateDialog,
-  selectCloudAgentModel,
+  openDirectProjectCreation,
+  openProjectAgentCreator,
   selectCollaborationDomain,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
+import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
+import { verifyWorkspaceAgentDisplayNames } from '../modules/workspace-agent-setup.mjs'
+import {
+  assertSavedCloudRouting,
+  readCloudDefaultWithoutOpeningRuntime,
+  verifyCloudSaveDuringNativeFaults,
+  verifyLocalBasicDefaultSave,
+} from '../modules/agent-catalog-regressions.mjs'
+import {
+  collaborationProjectViewSelector,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 
 const ACTIVE_WORKBENCH_SELECTOR = '[data-workspace-tab-content][aria-hidden="false"]'
 const WORKSPACE_NAME = '协作组验收空间'
@@ -15,6 +28,8 @@ const WORKSPACE_GROUP_NAME = '空间交付协作组'
 const PROJECT_GROUP_NAME = '项目响应协作组'
 const DELETABLE_GROUP_NAME = '待删除协作小组'
 const PROJECT_AGENT_NAME = '项目 Codex 负责人'
+const WORKSPACE_AGENT_DISPLAY_NAME = '123'
+const WORKSPACE_AGENT_RENAMED_NAME = '代码评审'
 
 async function requestJson(baseUrl, token, pathname, options = {}) {
   const response = await fetch(`${baseUrl}${pathname}`, {
@@ -26,13 +41,12 @@ async function requestJson(baseUrl, token, pathname, options = {}) {
     },
   })
   const text = await response.text()
-  const body = text ? JSON.parse(text) : null
   assert.equal(
     response.ok,
     true,
     `${options.method ?? 'GET'} ${pathname} failed with HTTP ${response.status}: ${text}`
   )
-  return body
+  return text ? JSON.parse(text) : null
 }
 
 function scoped(selector) {
@@ -51,24 +65,33 @@ async function waitForApiValue(load, predicate, message, timeoutMs) {
   assert.fail(`${message}: ${JSON.stringify(latest)}`)
 }
 
-async function createGroup(control, { name, leader }) {
+async function createGroup(control, { name, leader, autoSelectedLeader = false }) {
   const separatorIndex = leader.indexOf(':')
   const leaderKind = leader.slice(0, separatorIndex)
   const leaderId = leader.slice(separatorIndex + 1)
   await control.command('fill', scoped('[data-testid="collaboration-group-name"]'), {
     value: name,
   })
-  await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
-  await control.command(
-    'click',
-    scoped(`[data-testid="collaboration-group-create-member-${leaderKind}-${leaderId}"]`)
-  )
-  await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
-  await control.command('click', scoped('[data-testid="collaboration-group-leader"]'))
-  await control.command(
-    'click',
-    scoped(`[data-testid="collaboration-group-leader-${leaderKind}-${leaderId}"]`)
-  )
+  if (autoSelectedLeader) {
+    // Workspace groups automatically include the authenticated creator as leader.
+    await control.command(
+      'waitFor',
+      scoped(`[data-testid="collaboration-group-leader-${leaderKind}-${leaderId}"]`),
+      { visible: true }
+    )
+  } else {
+    await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
+    await control.command(
+      'click',
+      scoped(`[data-testid="collaboration-group-create-member-${leaderKind}-${leaderId}"]`)
+    )
+    await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
+    await control.command('click', scoped('[data-testid="collaboration-group-leader"]'))
+    await control.command(
+      'click',
+      scoped(`[data-testid="collaboration-group-leader-${leaderKind}-${leaderId}"]`)
+    )
+  }
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-group-create"]'), {
     timeoutMs: 10_000,
   })
@@ -77,9 +100,12 @@ async function createGroup(control, { name, leader }) {
 export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenchReadyTimeoutMs }) {
   let backendUrl = ''
   let authToken = ''
+  let cloudEnvironment
   let workspace = null
   let project = null
   let fixtureArchived = false
+  let proxy
+  const appEnvironment = {}
 
   const request = (pathname, options) => requestJson(backendUrl, authToken, pathname, options)
   const capture = (control, name) => captureScreenshot(control, name, ACTIVE_WORKBENCH_SELECTOR)
@@ -110,11 +136,18 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
 
   return {
     requiresCloudEnvironment: true,
+    appEnvironment,
 
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
       authToken = cloud.authToken
       await request('/api/admin/setup-complete', { method: 'POST' })
+      proxy = await new TransportFaultProxy(backendUrl).start()
+      appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL = proxy.url
+    },
+
+    setCloudEnvironment(value) {
+      cloudEnvironment = value
     },
 
     async verify(control) {
@@ -195,13 +228,17 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           'click',
           scoped('[data-testid="collaboration-workspace-participants-tab-groups"]')
         )
-        await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
+        await control.command(
+          'clickWhenEnabled',
+          scoped('[data-testid="collaboration-group-open-create"]')
+        )
         await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
           timeoutMs: uiTimeoutMs,
         })
         await createGroup(control, {
           name: WORKSPACE_GROUP_NAME,
           leader: `human:${workspace.created_by_user_id}`,
+          autoSelectedLeader: true,
         })
         const workspaceGroup = await waitForApiValue(
           () => request(`/api/v1/workspaces/${workspace.id}/collaboration-groups`),
@@ -235,14 +272,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           'click',
           scoped('[data-testid="collaboration-workspace-nav-projects"]')
         )
-        await control.command(
-          'click',
-          scoped('[data-testid="collaboration-workspace-project-create"]')
-        )
-        await control.command(
-          'click',
-          '[data-testid="collaboration-workspace-project-create-blank"]'
-        )
+        await openDirectProjectCreation(control, ACTIVE_WORKBENCH_SELECTOR)
         await control.command('waitFor', inProjectCreateDialog(), { timeoutMs: uiTimeoutMs })
         await control.command(
           'fill',
@@ -275,10 +305,14 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           scoped(`[data-testid="collaboration-workspace-project-${project.id}"]`),
           { timeoutMs: uiTimeoutMs }
         )
-        await control.command('waitFor', scoped('[data-testid="collaboration-tab-manage"]'), {
-          timeoutMs: uiTimeoutMs,
-        })
-        await control.command('click', scoped('[data-testid="collaboration-tab-manage"]'))
+        await control.command(
+          'waitFor',
+          collaborationProjectViewSelector(ACTIVE_WORKBENCH_SELECTOR, 'manage'),
+          {
+            timeoutMs: uiTimeoutMs,
+          }
+        )
+        await selectCollaborationProjectView(control, ACTIVE_WORKBENCH_SELECTOR, 'manage')
         await control.command(
           'waitFor',
           scoped('[data-testid="project-settings-shell-group-ai-team"]'),
@@ -292,7 +326,35 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
             )
           ),
           3,
-          'AI team navigation must expose agents, members, and collaboration teams'
+          'AI configuration must expose agents, collaboration groups and execution environments'
+        )
+        for (const section of ['agents', 'groups', 'environments']) {
+          assert.equal(
+            Number(
+              await control.command(
+                'getElementCount',
+                scoped(
+                  '[data-testid="project-settings-shell-group-ai-team"] + nav [data-testid="collaboration-project-settings-' +
+                    section +
+                    '"]'
+                )
+              )
+            ),
+            1,
+            'AI configuration must contain ' + section
+          )
+        }
+        assert.equal(
+          Number(
+            await control.command(
+              'getElementCount',
+              scoped(
+                '[data-testid="project-settings-shell-group-settings"] + nav [data-testid="collaboration-project-settings-members"]'
+              )
+            )
+          ),
+          1,
+          'Human project members must remain reachable in project settings'
         )
 
         await control.command(
@@ -339,20 +401,22 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           scoped('[data-testid="collaboration-project-settings-agents"][aria-current="page"]'),
           { timeoutMs: uiTimeoutMs }
         )
-        await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'), {
-          timeoutMs: uiTimeoutMs,
-        })
-        await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-          timeoutMs: uiTimeoutMs,
-        })
+        await openProjectAgentCreator(
+          control,
+          scoped('[data-testid="project-agent-add"]'),
+          uiTimeoutMs,
+          'wework-agent-resource-creator'
+        )
         const agentDialogSnapshot = JSON.parse(
           await control.command('snapshot', '[data-testid="wework-agent-resource-creator"]')
         )
         assert.ok(
-          agentDialogSnapshot.testIds.includes('wework-agent-resource-creator-tab-basic'),
-          'Agent creation must open the basic information tab'
+          agentDialogSnapshot.testIds.includes('wework-agent-resource-creator-panel-basic') &&
+            agentDialogSnapshot.testIds.includes('wework-agent-resource-creator-advanced-toggle') &&
+            agentDialogSnapshot.testIds.includes('wework-agent-resource-creator-runtime-summary'),
+          'Agent creation must show responsibilities, tools and the labeled runtime summary'
         )
-        await capture(control, 'project-automation-02-agent-create-basic-tab.png')
+        await capture(control, 'project-automation-02-agent-create-configuration.png')
         await control.command('fill', '[data-testid="wework-agent-display-name"]', {
           value: PROJECT_AGENT_NAME,
         })
@@ -367,7 +431,12 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           selectableModels.length > 0,
           'No executable model is available for Agent creation'
         )
-        await selectCloudAgentModel(control, request, selectableModels[0].name, uiTimeoutMs)
+        const defaultModel = await readCloudDefaultWithoutOpeningRuntime(
+          control,
+          'wework-agent',
+          'wework-agent-resource-creator',
+          uiTimeoutMs
+        )
         await control.command('fill', '[data-testid="wework-agent-system-prompt"]', {
           value: '负责 Issue 分解、委派与交付验收。按项目约束完成任务并给出可验证证据。',
         })
@@ -387,6 +456,51 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           uiTimeoutMs
         )
         assert.ok(projectAgent.wegentTeamId, 'The project Agent must retain its Team binding')
+        await assertSavedCloudRouting(request, projectAgent, defaultModel, { mode: 'project_pool' })
+        assert.equal(projectAgent.canUse, true, 'A newly created Agent must be usable')
+        const membersPath = `/api/share/Team/${projectAgent.wegentTeamId}/members`
+        const members = await request(membersPath)
+        const workspaceGrant = members.members.find(
+          member => member.entity_type === 'workspace' && member.entity_id === String(workspace.id)
+        )
+        assert.ok(workspaceGrant, 'Agent creation must persist its space authorization')
+        await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command(
+          'clickWhenEnabled',
+          scoped(`[data-testid="project-agent-archive-${projectAgent.id}"]`)
+        )
+        await control.command(
+          'waitFor',
+          scoped(`[data-testid="project-agent-reactivate-${projectAgent.id}"]`)
+        )
+        await request(`${membersPath}/${workspaceGrant.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ role: 'Reporter' }),
+        })
+        const unavailable = await request(
+          `/api/v1/cloud-projects/${project.id}/chat-agents?include_archived=true`
+        )
+        assert.equal(unavailable.find(agent => agent.id === projectAgent.id)?.canUse, false)
+        await control.command(
+          'clickWhenEnabled',
+          scoped(`[data-testid="project-agent-reactivate-${projectAgent.id}"]`)
+        )
+        await waitForApiValue(
+          () => request(`/api/v1/cloud-projects/${project.id}/chat-agents`),
+          agents => agents.find(agent => agent.id === projectAgent.id && agent.canUse),
+          'Explicit Agent reauthorization did not restore project use',
+          uiTimeoutMs
+        )
+        const restoredMembers = await request(membersPath)
+        const restoredGrants = restoredMembers.members.filter(
+          member => member.entity_type === 'workspace' && member.entity_id === String(workspace.id)
+        )
+        assert.equal(restoredGrants.length, 1, 'Reauthorization must update the existing grant')
+        assert.equal(restoredGrants[0].id, workspaceGrant.id)
+        assert.equal(restoredGrants[0].role, 'Developer')
         const localDevice = await waitForApiValue(
           () => request('/api/devices/online'),
           devices => devices.items.find(device => device.device_type === 'app') ?? null,
@@ -422,14 +536,17 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           compiled.payload.executionRequest.model_config.model_id,
           'The assigned Team model was lost during local task materialization'
         )
-        await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-          visible: false,
-          timeoutMs: uiTimeoutMs,
-        })
         await control.command('waitFor', scoped('[data-testid^="project-agent-row-"]'), {
           text: PROJECT_AGENT_NAME,
           timeoutMs: uiTimeoutMs,
         })
+        // A separate reader can see the committed grant before the client has
+        // received the reactivation response and refreshed its Agent list.
+        await control.command(
+          'waitFor',
+          scoped(`[data-testid="project-agent-unavailable-${projectAgent.id}"]`),
+          { visible: false, timeoutMs: uiTimeoutMs }
+        )
         await control.command(
           'click',
           scoped('[data-testid="collaboration-project-settings-groups"]')
@@ -499,6 +616,25 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           'click',
           scoped(`[data-testid="collaboration-group-remove-${workspaceGroup.id}"]`)
         )
+        await control.command(
+          'waitFor',
+          scoped('[data-testid="collaboration-group-delete-dialog"]')
+        )
+        await control.command('click', scoped('[data-testid="collaboration-group-delete-cancel"]'))
+        assert.ok(
+          (await request(`/api/v1/cloud-projects/${project.id}/collaboration-groups`)).items.some(
+            group => group.id === workspaceGroup.id
+          ),
+          'Cancelling removal must preserve the Project association'
+        )
+        await control.command(
+          'click',
+          scoped(`[data-testid="collaboration-group-remove-${workspaceGroup.id}"]`)
+        )
+        await control.command(
+          'clickWhenEnabled',
+          scoped('[data-testid="collaboration-group-delete-confirm"]')
+        )
         await waitForApiValue(
           () => request(`/api/v1/cloud-projects/${project.id}/collaboration-groups`),
           response => !response.items?.some(candidate => candidate.id === workspaceGroup.id),
@@ -516,6 +652,14 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         await control.command(
           'click',
           scoped(`[data-testid="collaboration-group-remove-${projectGroup.id}"]`)
+        )
+        await control.command(
+          'waitFor',
+          scoped('[data-testid="collaboration-group-delete-dialog"]')
+        )
+        await control.command(
+          'clickWhenEnabled',
+          scoped('[data-testid="collaboration-group-delete-confirm"]')
         )
         await waitForApiValue(
           () => request(`/api/v1/cloud-projects/${project.id}/collaboration-groups`),
@@ -573,6 +717,42 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           { visible: false, timeoutMs: uiTimeoutMs }
         )
         await capture(control, 'project-automation-07-group-deleted.png')
+        // A separate App reads the authorized HTTP catalog instead of local IPC.
+        const catalogDeviceId = `catalog-recovery-app-${process.pid}`
+        await cloudEnvironment.startGeneratedRemoteDevice({
+          deviceId: catalogDeviceId,
+          deviceName: 'Catalog recovery App',
+          deviceType: 'app',
+        })
+        const catalogDevice = await cloudEnvironment.waitForDeviceType(catalogDeviceId, 'app')
+        assert.notEqual(catalogDevice.id, localDevice.id)
+        for (const resourcePath of [
+          `/api/v1/workspaces/${workspace.id}`,
+          `/api/v1/cloud-projects/${project.id}`,
+        ]) {
+          await request(`${resourcePath}/execution-environments`, {
+            method: 'POST',
+            body: JSON.stringify({ device_id: catalogDevice.id }),
+          })
+        }
+        await verifyCloudSaveDuringNativeFaults(control, {
+          projectId: project.id,
+          device: catalogDevice,
+          request,
+          proxy,
+          waitForApiValue,
+          timeoutMs: uiTimeoutMs,
+        })
+        await verifyLocalBasicDefaultSave(control, uiTimeoutMs, proxy)
+
+        await verifyWorkspaceAgentDisplayNames(control, request, {
+          contentSelector: ACTIVE_WORKBENCH_SELECTOR,
+          workspaceId: workspace.id,
+          displayName: WORKSPACE_AGENT_DISPLAY_NAME,
+          renamedDisplayName: WORKSPACE_AGENT_RENAMED_NAME,
+          modelName: selectableModels[0].name,
+          timeoutMs: uiTimeoutMs,
+        })
       } finally {
         try {
           await archiveFixture()
@@ -587,7 +767,12 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     },
 
     async cleanup() {
-      await archiveFixture()
+      try {
+        await archiveFixture()
+      } finally {
+        await proxy?.stop()
+      }
     },
+    diagnostics: () => ({ catalogRequests: proxy?.requests }),
   }
 }

@@ -19,12 +19,36 @@ from app.mcp_server.tools import wework_space
 from app.models.delivery import (
     CloudProject,
     LoopItem,
+    ProjectAutomationRule,
+    ProjectAutomationRun,
     ProjectChatAgent,
+    ProjectIncomingEvent,
 )
 from app.models.loop_item_execution import LoopItemExecution
 from app.models.project_chat_message import ProjectChatMessage
 from app.models.user import User
 from app.services import collaboration_manager_decisions
+from app.services.board_tools import candidates
+from app.services.issue_assignments import issue_assignment_service
+from app.services.project_automation_execution import project_automation_execution
+from app.services.project_incoming_hooks import project_incoming_hook_service
+from tests.utils.collaboration import authorize_project, authorize_project_agent
+
+
+@pytest.mark.parametrize("name", ["list_board_items", "search_board_items"])
+def test_issue_query_tool_descriptions_distinguish_personal_tasks(name: str) -> None:
+    if name == "search_board_items":
+        from app.services.board_tools.protocol import TOOLS
+
+        description = TOOLS[name]["description"]
+    else:
+        tool = getattr(wework_space, name)
+        description = tool._mcp_tool_info["description"]
+
+    assert "Issues (事项)" in description
+    assert "distinct from personal tasks and conversations" in description
+    assert "project and Issue ID" in description
+    assert "queried project has no matching Issues" in description
 
 
 class _SessionContext:
@@ -50,6 +74,7 @@ def _project(db: Session, user: User, *, provider: str) -> CloudProject:
         storage_prefix=f"projects/{public_id}",
         metadata_json={"task_provider": provider},
     )
+    authorize_project(db, project)
     db.add(project)
     db.commit()
     db.refresh(project)
@@ -66,8 +91,13 @@ def _token(user: User) -> MCPAuthInfo:
     )
 
 
-def test_update_issue_status_is_scoped_to_manager_board_task(
-    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.asyncio
+@pytest.mark.parametrize("human_round_owner", [False, True])
+async def test_update_issue_status_is_scoped_to_manager_board_task(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    human_round_owner: bool,
 ) -> None:
     project = _project(test_db, test_user, provider="local")
     manager = ProjectChatAgent(
@@ -79,6 +109,7 @@ def test_update_issue_status_is_scoped_to_manager_board_task(
         created_by_user_id=test_user.id,
         metadata_json={"runtime": "codex"},
     )
+    authorize_project_agent(test_db, manager)
     item = LoopItem(
         id=f"{project.project_key}-1",
         cloud_project_id=project.id,
@@ -124,8 +155,25 @@ def test_update_issue_status_is_scoped_to_manager_board_task(
         runtime_device_id="manager-device",
         runtime_task_id="codex-queue-manager",
     )
-    test_db.add_all([manager, item, dispatch])
+    rule = _status_rule(project, test_user)
+    test_db.add_all([manager, item, dispatch, rule])
     test_db.commit()
+    if human_round_owner:
+        from app.services.collaboration_round_assignment import assign_round_owner
+
+        assign_round_owner(
+            test_db,
+            item=item,
+            assignments=[
+                {
+                    "assignee_type": "human",
+                    "human_user_id": test_user.id,
+                    "human_user_name": test_user.user_name,
+                }
+            ],
+            user_id=test_user.id,
+        )
+        test_db.commit()
     labels = {
         "source": "project_automation",
         "weworkSpaceProjectId": str(project.id),
@@ -169,6 +217,22 @@ def test_update_issue_status_is_scoped_to_manager_board_task(
         "target_status": "in_review",
         "reason": "Executor evidence is ready for confirmation.",
     }
+    event = test_db.query(ProjectIncomingEvent).one()
+    assert event.status == "received"
+    assert event.metadata_json["payload"]["previous_status"] == "in_progress"
+    automation_dispatch = AsyncMock()
+    monkeypatch.setattr(project_automation_execution, "dispatch", automation_dispatch)
+    monkeypatch.setattr(
+        "app.tasks.robot_queue_tasks.consume_queues_background", AsyncMock()
+    )
+
+    assert await project_incoming_hook_service.check_pending(test_db) == 1
+
+    run = test_db.query(ProjectAutomationRun).one()
+    assert run.parent_id == rule.id
+    assert run.task_id == item.id
+    assert event.status == "processed"
+    automation_dispatch.assert_awaited_once()
     labels["dispatchRole"] = "executor"
     with pytest.raises(ValueError, match="not a dispatch manager"):
         wework_space.update_issue_status(
@@ -177,6 +241,68 @@ def test_update_issue_status_is_scoped_to_manager_board_task(
             "completed",
             "Executors cannot decide the Issue status.",
         )
+
+
+def _status_rule(project: CloudProject, user: User) -> ProjectAutomationRule:
+    return ProjectAutomationRule(
+        cloud_project_id=project.id,
+        title="Review handler",
+        status="enabled",
+        created_by_user_id=user.id,
+        metadata_json={
+            "trigger_type": "event",
+            "event_type": "task.status_changed",
+            "event_config": {
+                "transition": "any",
+                "statuses": ["in_review"],
+                "execution_target": "existing_issue",
+            },
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_update_board_item_queues_and_dispatches_status_automation(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project(test_db, test_user, provider="local")
+    item = LoopItem(
+        cloud_project_id=project.id,
+        title="Enter review through MCP",
+        sequence_number=1,
+        priority="medium",
+        status="in_progress",
+        created_by_user_id=test_user.id,
+    )
+    rule = _status_rule(project, test_user)
+    test_db.add_all([item, rule])
+    test_db.commit()
+    monkeypatch.setattr(wework_space, "SessionLocal", lambda: _SessionContext(test_db))
+
+    result = await wework_space.update_board_item(
+        _token(test_user),
+        {"version": item.version, "status": "in_review"},
+        space_id=str(project.id),
+        item_id=item.id,
+    )
+
+    assert result["status"] == "in_review"
+    event = test_db.query(ProjectIncomingEvent).one()
+    assert event.status == "received"
+    assert event.metadata_json["payload"]["previous_status"] == "in_progress"
+    dispatch = AsyncMock()
+    monkeypatch.setattr(project_automation_execution, "dispatch", dispatch)
+    monkeypatch.setattr(
+        "app.tasks.robot_queue_tasks.consume_queues_background", AsyncMock()
+    )
+
+    assert await project_incoming_hook_service.check_pending(test_db) == 1
+
+    run = test_db.query(ProjectAutomationRun).one()
+    assert run.parent_id == rule.id
+    assert run.task_id == item.id
+    assert event.status == "processed"
+    dispatch.assert_awaited_once()
 
 
 def test_local_board_comment_uses_internal_provider(
@@ -272,6 +398,10 @@ def test_current_context_resolves_space_and_item_from_authenticated_task(
     assert context["space_id"] == str(project.id)
     assert context["item_id"] == item.id
     assert context["space"]["name"] == "Managed board"
+    assert context["space_ref"] == {
+        "project_store": "backend",
+        "space_id": str(project.id),
+    }
     assert context["item"]["title"] == "Bound board task"
 
 
@@ -286,7 +416,7 @@ def test_project_details_expose_assignable_members(
     test_db.commit()
     monkeypatch.setattr(wework_space, "SessionLocal", lambda: _SessionContext(test_db))
     monkeypatch.setattr(
-        wework_space.project_chat_service,
+        candidates.project_chat_service,
         "list_agents",
         lambda *_args, **_kwargs: [
             SimpleNamespace(
@@ -304,7 +434,7 @@ def test_project_details_expose_assignable_members(
         {
             "id": test_user.id,
             "name": test_user.user_name,
-            "role": "Owner",
+            "role": "Maintainer",
             "capability": "Owns product decisions",
         }
     ]
@@ -319,7 +449,7 @@ def test_project_details_expose_assignable_members(
     assert details["groups"] == []
 
 
-async def test_manager_mcp_assignment_to_human_returns_plain_issue(
+async def test_manager_mcp_assignment_to_human_exposes_task_identity_before_start(
     test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = _project(test_db, test_user, provider="local")
@@ -348,12 +478,22 @@ async def test_manager_mcp_assignment_to_human_returns_plain_issue(
     )
 
     assert assigned["assignee_user_id"] == test_user.id
-    assert assigned["human_work"]["assignee_user_id"] == test_user.id
-    assert assigned["human_work"]["state"] == "none"
-    assert assigned["human_work"]["can_start"] is True
-    assert assigned["human_work"]["ai_task_binding"]["assignmentId"] == (
-        assigned["human_work"]["assignment_id"]
-    )
+    assert assigned["status"] == "pending"
+    assert "human_work" not in assigned
+    assignments = issue_assignment_service.active_for_issue(test_db, assigned["id"])
+    assert len(assignments) == 1
+    assignment_id = assignments[0].id
+    assert assigned["human_task_binding"] == {
+        "humanAssignmentId": str(
+            uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"wegent:direct-human:{assigned['id']}:{assignment_id}",
+            )
+        ),
+        "dispatchId": f"direct-human:{assignment_id}",
+        "dispatchRoundId": "direct",
+        "assignmentId": assignment_id,
+    }
 
 
 async def test_external_project_tools_route_list_read_and_assignment_to_provider(
@@ -439,6 +579,7 @@ async def test_board_robot_task_can_assign_item_to_another_project_robot(
         created_by_user_id=test_user.id,
         metadata_json={"runtime": "codex"},
     )
+    authorize_project_agent(test_db, robot)
     item = LoopItem(
         id=f"{project.project_key}-2",
         cloud_project_id=str(project.id),

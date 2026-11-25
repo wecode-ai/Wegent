@@ -23,8 +23,10 @@ export function mergeExecutionEnvironmentResources(
   const seen = new Set<string>()
   return cloudEnvironments.flatMap(environment => {
     const identity = executionEnvironmentIdentity(environment)
-    if (seen.has(identity)) return []
-    seen.add(identity)
+    // Historical records can share a desktop alias without being the same resource.
+    const resourceId = String(environment.device_id ?? environment.id)
+    if (seen.has(resourceId)) return []
+    seen.add(resourceId)
     return [
       currentLocalDeviceKeys.has(identity)
         ? { ...environment, is_current_device: true }
@@ -49,7 +51,8 @@ export function withoutDefaultWorkItemProject(api: SharedWorkspaceApi): SharedWo
 
 export function createWeworkPlatformApi(
   cloudApi: SharedWorkspaceApi | undefined,
-  localWorkspaceApi: SharedWorkspaceApi | null
+  localWorkspaceApi: SharedWorkspaceApi | null,
+  getProjectStore?: (projectId: string) => 'local' | 'cloud' | undefined
 ): SharedWorkspaceApi | null {
   if (!localWorkspaceApi) return cloudApi ? withoutDefaultWorkItemProject(cloudApi) : null
   const localApi = localWorkspaceApi
@@ -61,7 +64,7 @@ export function createWeworkPlatformApi(
     return projects.find(project => String(project.id) === projectId)
   }
   const projectLocation = async (projectId: string) =>
-    (await localProject(projectId)) ? 'local' : 'cloud'
+    getProjectStore?.(projectId) ?? ((await localProject(projectId)) ? 'local' : 'cloud')
   const projectAutomations = async (projectId: string) => {
     const target = (await projectLocation(projectId)) === 'local' ? localApi : cloudApi
     if (!target.automations) {
@@ -132,10 +135,16 @@ export function createWeworkPlatformApi(
           ? localApi.workspaces!.removeMember(workspaceId, memberUserId)
           : cloudApi.workspaces!.removeMember(workspaceId, memberUserId)
       },
-      listAgents(workspaceId) {
-        return isLocalWorkspace(workspaceId)
-          ? localApi.workspaces!.listAgents(workspaceId)
-          : cloudApi.workspaces!.listAgents(workspaceId)
+      async createTemplateAgent(workspaceId, agent, routing) {
+        if (!isLocalWorkspace(workspaceId) || !localApi.workspaces!.createTemplateAgent)
+          throw new Error('Local template Agent storage is unavailable')
+        return localApi.workspaces!.createTemplateAgent(workspaceId, agent, routing)
+      },
+      listAgents(workspaceId, options) {
+        const api = isLocalWorkspace(workspaceId) ? localApi : cloudApi
+        return options
+          ? api.workspaces!.listAgents(workspaceId, options)
+          : api.workspaces!.listAgents(workspaceId)
       },
       addAgent(workspaceId, input) {
         return isLocalWorkspace(workspaceId)
@@ -210,6 +219,8 @@ export function createWeworkPlatformApi(
         return cloudApi.projects.create(input)
       },
       async get(projectId) {
+        const store = getProjectStore?.(projectId)
+        if (store) return (store === 'local' ? localApi : cloudApi).projects.get(projectId)
         return (await localProject(projectId)) ?? cloudApi.projects.get(projectId)
       },
       async update(projectId, input) {
@@ -308,10 +319,14 @@ export function createWeworkPlatformApi(
     },
     agents: {
       ...cloudApi.agents,
-      async list(projectId) {
+      async remove(projectId, agentId, version) {
         return (await projectLocation(projectId)) === 'local'
-          ? localApi.agents.list(projectId)
-          : cloudApi.agents.list(projectId)
+          ? localApi.agents.remove(projectId, agentId, version)
+          : cloudApi.agents.remove(projectId, agentId, version)
+      },
+      async list(projectId, options) {
+        const api = (await projectLocation(projectId)) === 'local' ? localApi : cloudApi
+        return options ? api.agents.list(projectId, options) : api.agents.list(projectId)
       },
       async create(projectId, input) {
         return (await projectLocation(projectId)) === 'local'
@@ -417,36 +432,41 @@ export function createWeworkPlatformApi(
           ? localApi.issues.reorder(projectId, input)
           : cloudApi.issues.reorder(projectId, input)
       },
-      async markRead(issueId, activitySequence) {
+      async markRead(issueId, activitySequence, contentRevision) {
         return (await issueLocation(issueId)) === 'local'
-          ? localApi.issues.markRead(issueId, activitySequence)
-          : cloudApi.issues.markRead(issueId, activitySequence)
+          ? localApi.issues.markRead(issueId, activitySequence, contentRevision)
+          : cloudApi.issues.markRead(issueId, activitySequence, contentRevision)
       },
     },
     resources: {
+      async removeDevice(device) {
+        if (!cloudApi.resources?.removeDevice) {
+          throw new Error('Device deletion is unavailable')
+        }
+        await cloudApi.resources.removeDevice(device)
+      },
       devices: {
         ...localApi.resources?.devices,
         ...cloudApi.resources?.devices,
       },
       async list() {
-        const localResources = localApi.resources
-          ? await localApi.resources.list()
-          : { agents: [], execution_environments: [] }
-        if (!cloudApi.resources) return localResources
-        try {
-          const cloudResources = await cloudApi.resources.list()
-          return {
-            agents: [
-              ...localResources.agents.map(agent => ({ ...agent, location: 'local' as const })),
-              ...cloudResources.agents.map(agent => ({ ...agent, location: 'cloud' as const })),
-            ],
-            execution_environments: mergeExecutionEnvironmentResources(
-              localResources.execution_environments,
-              cloudResources.execution_environments
-            ),
-          }
-        } catch {
-          return localResources
+        const [local, cloud] = await Promise.allSettled([
+          localApi.resources?.list() ?? Promise.resolve({ agents: [], execution_environments: [] }),
+          cloudApi.resources?.list(),
+        ])
+        if (local.status === 'rejected') throw local.reason
+        const localResources = local.value
+        if (cloud.status === 'rejected' || !cloud.value) return localResources
+        const cloudResources = cloud.value
+        return {
+          agents: [
+            ...localResources.agents.map(agent => ({ ...agent, location: 'local' as const })),
+            ...cloudResources.agents.map(agent => ({ ...agent, location: 'cloud' as const })),
+          ],
+          execution_environments: mergeExecutionEnvironmentResources(
+            localResources.execution_environments,
+            cloudResources.execution_environments
+          ),
         }
       },
       async removeAgent(agent) {

@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
@@ -11,6 +14,7 @@ export interface ProcessDiagnosticsProcess {
   physical_footprint_kib: number
   cpu_percent: number
   command: string
+  executable: string | null
 }
 
 export interface ProcessDiagnosticsGroup {
@@ -50,7 +54,7 @@ export function parseProcessSnapshotLine(line: string): RawProcessInfo | null {
 }
 
 export function collectDescendantProcessIds(
-  processes: RawProcessInfo[],
+  processes: Pick<RawProcessInfo, 'pid' | 'ppid'>[],
   roots: number[]
 ): Set<number> {
   const childrenByParent = new Map<number, number[]>()
@@ -71,6 +75,15 @@ export function collectDescendantProcessIds(
   return descendants
 }
 
+export function parseProcessExecutables(output: string): Map<number, string> {
+  const executables = new Map<number, string>()
+  for (const line of output.split('\n')) {
+    const match = line.trim().match(/^(\d+)\s+(.+)$/)
+    if (match) executables.set(Number(match[1]), match[2])
+  }
+  return executables
+}
+
 export function classifyElectronProcess(processInfo: RawProcessInfo, mainPid: number): string {
   if (processInfo.pid === mainPid) return 'main'
   if (processInfo.command.includes('wegent-executor')) return 'executor'
@@ -86,24 +99,103 @@ export function classifyElectronProcess(processInfo: RawProcessInfo, mainPid: nu
   return 'child'
 }
 
+async function readPhysicalFootprints(pids: number[]): Promise<Map<number, number>> {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-process-footprint-'))
+  try {
+    const reportPath = join(directory, 'footprint.json')
+    await execFileAsync(
+      '/usr/bin/footprint',
+      [
+        '--noCategories',
+        '--format',
+        'bytes',
+        '--json',
+        reportPath,
+        ...pids.flatMap(pid => ['--pid', String(pid)]),
+      ],
+      { timeout: 10_000 }
+    )
+    const report = JSON.parse(await readFile(reportPath, 'utf8'))
+    if (
+      report?.unit !== 'byte' ||
+      report['bytes per unit'] !== 1 ||
+      !Array.isArray(report.processes)
+    ) {
+      throw new Error('Invalid native physical footprint report')
+    }
+    const footprints = new Map<number, number>()
+    for (const entry of report.processes) {
+      if (
+        !Number.isSafeInteger(entry?.pid) ||
+        entry.pid <= 0 ||
+        !Number.isSafeInteger(entry.footprint) ||
+        entry.footprint < 0 ||
+        footprints.has(entry.pid)
+      ) {
+        throw new Error('Invalid native physical footprint process metric')
+      }
+      footprints.set(entry.pid, entry.footprint / 1024)
+    }
+    return footprints
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+function hasExited(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
 export async function getElectronProcessSnapshot(
   mainPid = process.pid
 ): Promise<ProcessDiagnosticsSnapshot> {
   if (process.platform !== 'darwin') {
     throw new Error('Process diagnostics are currently available only on macOS')
   }
-  const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,ppid=,rss=,pcpu=,command='])
+  const { stdout: topology } = await execFileAsync('ps', ['-axo', 'pid=,ppid='])
+  const parents = topology.split('\n').flatMap(line => {
+    const match = line.trim().match(/^(\d+)\s+(\d+)$/)
+    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]) }] : []
+  })
+  const relatedProcessIds = collectDescendantProcessIds(parents, [mainPid])
+  const { stdout } = await execFileAsync('ps', [
+    '-p',
+    [...relatedProcessIds].join(','),
+    '-o',
+    'pid=,ppid=,rss=,pcpu=,command=',
+  ])
   const allProcesses = stdout
     .split('\n')
     .map(parseProcessSnapshotLine)
     .filter((value): value is RawProcessInfo => value !== null)
-  const relatedProcessIds = collectDescendantProcessIds(allProcesses, [mainPid])
+  const footprints = await readPhysicalFootprints([...relatedProcessIds])
+  for (const pid of relatedProcessIds) {
+    if (footprints.has(pid)) continue
+    if (pid !== mainPid && hasExited(pid)) {
+      relatedProcessIds.delete(pid)
+      continue
+    }
+    throw new Error(`Missing native physical footprint for process ${pid}`)
+  }
+  const { stdout: executableOutput } = await execFileAsync('ps', [
+    '-p',
+    [...relatedProcessIds].join(','),
+    '-o',
+    'pid=,comm=',
+  ])
+  const executables = parseProcessExecutables(executableOutput)
   const processes = allProcesses
     .filter(processInfo => relatedProcessIds.has(processInfo.pid))
     .map(processInfo => ({
       ...processInfo,
+      executable: executables.get(processInfo.pid) ?? null,
       group: classifyElectronProcess(processInfo, mainPid),
-      physical_footprint_kib: processInfo.rss_kib,
+      physical_footprint_kib: footprints.get(processInfo.pid)!,
     }))
     .sort((left, right) => right.physical_footprint_kib - left.physical_footprint_kib)
 

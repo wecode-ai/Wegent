@@ -11,6 +11,8 @@ export type RuntimeTaskExecutionPhase =
   | 'queued'
   | 'starting'
   | 'running'
+  | 'continuing'
+  | 'recovering'
   | 'stopping'
 
 export type RuntimeTaskTurnPhase = 'idle' | 'submitting' | 'awaiting' | 'streaming'
@@ -25,6 +27,7 @@ export interface RuntimeTaskLifecycleState {
   turnPhase: RuntimeTaskTurnPhase
   turnOutcome: RuntimeTaskTurnOutcome
   activeTurnId: string | null
+  latestTurnId: string | null
   goalStatus: RuntimeGoalStatus | null
   interactionStatus: RuntimeTaskInteractionStatus | null
   hasAuthoritativeGoalStatus: boolean
@@ -61,6 +64,7 @@ export interface RuntimeTaskLifecycleSnapshot {
     phase: RuntimeTaskTurnPhase
     active: boolean
     id: string | null
+    latestId: string | null
     outcome: RuntimeTaskTurnOutcome
   }
   goalStatus: RuntimeGoalStatus | null
@@ -71,6 +75,7 @@ export interface RuntimeTaskLifecycleSnapshot {
 }
 
 export type RuntimeTaskLifecycleEvent =
+  | { type: 'executor_replaced' }
   | {
       type: 'executor_snapshot_received'
       address: RuntimeTaskAddress

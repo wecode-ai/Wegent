@@ -1,15 +1,20 @@
-import { Check, Copy, ExternalLink, GitBranch, Loader2, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
 import {
   getGitHostingCliStatus,
   type GitHostingCliProvider,
   type GitHostingCliStatus,
 } from '@/api/gitHostingCli'
+import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from '@/api/local/localConnectorAuthEvents'
+import { updateAppPreferences } from '@/desktop/appPreferences'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { useTranslation } from '@/hooks/useTranslation'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { openExternalUrl } from '@/lib/external-links'
-import { updateAppPreferences } from '@/desktop/appPreferences'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { useDeadlineExpired } from '@wegent/collaboration/clock'
+import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { Check, Copy, ExternalLink, GitBranch, Loader2, RefreshCw } from 'lucide-react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import {
   SettingsGroup,
   SettingsPage,
@@ -51,56 +56,60 @@ export function GitHostingSettingsPage() {
   const { t } = useTranslation('common')
   const preferencesState = useAppPreferencesState()
   const enabled = preferencesState?.preferences.changeRequestStatusEnabled ?? true
-  const [statuses, setStatuses] = useState<
-    Partial<Record<GitHostingCliProvider, GitHostingCliStatus>>
-  >({})
-  const [loading, setLoading] = useState(true)
+  const [resources] = useState(() => ({
+    github: createAsyncResource('git-hosting:github', () => getGitHostingCliStatus('github')),
+    gitlab: createAsyncResource('git-hosting:gitlab', () => getGitHostingCliStatus('gitlab')),
+  }))
+  const states = {
+    github: useSyncExternalStore(
+      resources.github.subscribe,
+      resources.github.getSnapshot,
+      resources.github.getSnapshot
+    ),
+    gitlab: useSyncExternalStore(
+      resources.gitlab.subscribe,
+      resources.gitlab.getSnapshot,
+      resources.gitlab.getSnapshot
+    ),
+  }
+  const loading = Object.values(states).some(
+    state => state.status === 'idle' || state.status === 'loading'
+  )
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [copiedProvider, setCopiedProvider] = useState<GitHostingCliProvider | null>(null)
-
-  const detect = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const results = await Promise.allSettled(PROVIDERS.map(getGitHostingCliStatus))
-    const nextStatuses: Partial<Record<GitHostingCliProvider, GitHostingCliStatus>> = {}
-    results.forEach((result, index) => {
-      if (result.status === 'fulfilled') {
-        nextStatuses[PROVIDERS[index]] = result.value
-      }
-    })
-    setStatuses(nextStatuses)
-    if (results.some(result => result.status === 'rejected')) {
-      setError(t('workbench.git_hosting_cli_detection_failed', 'CLI 状态检测失败'))
-    }
-    setLoading(false)
-  }, [t])
-
-  useEffect(() => {
-    const timeout = window.setTimeout(() => void detect(), 0)
-    return () => window.clearTimeout(timeout)
-  }, [detect])
+  const [saveFailed, setSaveFailed] = useState(false)
+  const error = saveFailed
+    ? t('workbench.git_hosting_settings_save_failed', '代码托管设置保存失败')
+    : Object.values(states).some(state => state.status === 'error')
+      ? t('workbench.git_hosting_cli_detection_failed', 'CLI 状态检测失败')
+      : null
+  const [copyReceipt, setCopyReceipt] = useState<{
+    provider: GitHostingCliProvider
+    deadline: number
+  } | null>(null)
+  const copyExpired = useDeadlineExpired(copyReceipt?.deadline)
+  const copiedProvider = copyReceipt && !copyExpired ? copyReceipt.provider : null
+  const detect = useCallback(
+    () => Promise.all([resources.github.reload(), resources.gitlab.reload()]),
+    [resources]
+  )
+  useWindowEvent('focus', () => {
+    void detect()
+  })
+  useDOMEvent('window', LOCAL_CONNECTOR_AUTH_CHANGED_EVENT, () => {
+    void detect()
+  })
 
   const updateEnabled = async (nextEnabled: boolean) => {
     setSaving(true)
-    setError(null)
+    setSaveFailed(false)
     try {
       await updateAppPreferences({ changeRequestStatusEnabled: nextEnabled })
     } catch (updateError) {
       console.error('Failed to save change request status preference:', updateError)
-      setError(t('workbench.git_hosting_settings_save_failed', '代码托管设置保存失败'))
+      setSaveFailed(true)
     } finally {
       setSaving(false)
     }
-  }
-
-  const copyLoginCommand = async (provider: GitHostingCliProvider) => {
-    await copyTextToClipboard(PROVIDER_CONFIG[provider].loginCommand)
-    setCopiedProvider(provider)
-    window.setTimeout(
-      () => setCopiedProvider(current => (current === provider ? null : current)),
-      1500
-    )
   }
 
   return (
@@ -112,7 +121,8 @@ export function GitHostingSettingsPage() {
           '检测当前设备上的 GitHub CLI 或 GitLab CLI，并配置 PR / MR 状态显示。'
         )}
         actions={
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             data-testid="git-hosting-cli-refresh"
             onClick={() => void detect()}
@@ -125,7 +135,7 @@ export function GitHostingSettingsPage() {
               <RefreshCw className="h-4 w-4" />
             )}
             {t('workbench.git_hosting_cli_refresh', '重新检测')}
-          </button>
+          </ControlButton>
         }
       />
 
@@ -135,9 +145,9 @@ export function GitHostingSettingsPage() {
           label={t('workbench.git_hosting_status_switch', '显示 PR / MR 状态')}
           description={t(
             'workbench.git_hosting_status_switch_description',
-            '开启后，Wework 会通过当前设备上的 gh 或 glab 查询当前分支状态。关闭后不会执行这些查询。'
+            '开启后，任务与 Issue 列表会自动更新 PR / MR 状态。关闭后不再为这些视图更新状态；本页仍会检测 CLI 的可用性，AI 已设置的事件等待不受影响。'
           )}
-          control={
+          children={
             <SettingsSwitch
               data-testid="change-request-status-switch"
               checked={enabled}
@@ -151,8 +161,11 @@ export function GitHostingSettingsPage() {
       <div className="mt-6 space-y-3">
         {PROVIDERS.map(provider => {
           const config = PROVIDER_CONFIG[provider]
-          const status = statuses[provider]
-          const ready = !status?.detectionError && status?.installed && status.authenticated
+          const state = states[provider]
+          const status = state.data
+          const providerLoading = state.status === 'idle' || state.status === 'loading'
+          const failed = state.status === 'error' || Boolean(status?.detectionError)
+          const ready = !failed && status?.installed && status.authenticated
           return (
             <section
               key={provider}
@@ -168,9 +181,9 @@ export function GitHostingSettingsPage() {
                     </h2>
                     <span
                       data-testid={`git-hosting-cli-${provider}-status`}
-                      className={`text-xs ${ready ? 'text-green-500' : 'text-text-muted'}`}
+                      className={`text-xs ${ready ? 'text-success wework:text-green-500' : 'text-text-muted'}`}
                     >
-                      {statusLabel(t, status, loading)}
+                      {statusLabel(t, failed ? undefined : status, providerLoading)}
                     </span>
                   </div>
                   <p className="mt-1 text-xs leading-4 text-text-secondary">
@@ -180,18 +193,38 @@ export function GitHostingSettingsPage() {
                         defaultValue: `命令：${config.tool}`,
                       })}
                   </p>
+                  {!providerLoading && status?.detectionError ? (
+                    <p
+                      data-testid={`git-hosting-cli-${provider}-error-help`}
+                      className="mt-1 text-xs leading-4 text-text-secondary"
+                    >
+                      {status.detectionError === 'timeout'
+                        ? t(
+                            'workbench.git_hosting_cli_timeout_help',
+                            'CLI 响应超时。请检查当前设备的网络或代理后重新检测。'
+                          )
+                        : t('workbench.git_hosting_cli_error_help', {
+                            tool: config.tool,
+                            defaultValue: `请在当前设备确认 ${config.tool} 命令可运行，并检查网络或代理后重新检测。`,
+                          })}
+                    </p>
+                  ) : null}
                   {status?.executablePath ? (
-                    <p className="mt-1 truncate text-code text-text-muted">
+                    <p
+                      title={status.executablePath}
+                      className="mt-1 truncate text-code text-text-muted"
+                    >
                       {status.executablePath}
                     </p>
                   ) : null}
                 </div>
               </div>
 
-              {!loading && status && !status.detectionError && !ready ? (
+              {!providerLoading && status && !failed && !ready ? (
                 <div className="mt-4 flex flex-wrap gap-2 pl-8">
                   {!status.installed ? (
-                    <button
+                    <ControlButton
+                      variant="unstyled"
                       type="button"
                       data-testid={`git-hosting-cli-${provider}-install`}
                       onClick={() => void openExternalUrl(config.installUrl)}
@@ -199,17 +232,21 @@ export function GitHostingSettingsPage() {
                     >
                       <ExternalLink className="h-4 w-4" />
                       {t('workbench.git_hosting_cli_install', '安装指引')}
-                    </button>
+                    </ControlButton>
                   ) : null}
                   {status.installed && !status.authenticated ? (
-                    <button
+                    <ControlButton
+                      variant="unstyled"
                       type="button"
                       data-testid={`git-hosting-cli-${provider}-copy-login`}
-                      onClick={() => void copyLoginCommand(provider)}
+                      onClick={async () => {
+                        await copyTextToClipboard(config.loginCommand)
+                        setCopyReceipt({ provider, deadline: Date.now() + 1500 })
+                      }}
                       className="inline-flex h-8 items-center gap-2 rounded-lg bg-muted px-3 text-sm text-text-primary hover:bg-hover"
                     >
                       {copiedProvider === provider ? (
-                        <Check className="h-4 w-4 text-green-500" />
+                        <Check className="h-4 w-4 text-success wework:text-green-500" />
                       ) : (
                         <Copy className="h-4 w-4" />
                       )}
@@ -219,7 +256,7 @@ export function GitHostingSettingsPage() {
                             command: config.loginCommand,
                             defaultValue: `复制 ${config.loginCommand}`,
                           })}
-                    </button>
+                    </ControlButton>
                   ) : null}
                 </div>
               ) : null}
@@ -229,7 +266,10 @@ export function GitHostingSettingsPage() {
       </div>
 
       {error ? (
-        <p data-testid="git-hosting-settings-error" className="mt-4 text-xs text-red-500">
+        <p
+          data-testid="git-hosting-settings-error"
+          className="mt-4 text-xs text-destructive wework:text-red-500"
+        >
           {error}
         </p>
       ) : null}

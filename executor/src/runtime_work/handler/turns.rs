@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::agents::CODEX_APP_SERVER_EXECUTOR_SHUTDOWN;
+use crate::agents::{CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN};
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
@@ -15,6 +15,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Mutex as StdMutex, OnceLock,
 };
+use wegent_protocol::chat_errors::error_info;
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -26,10 +27,71 @@ const WORKTREE_PREPARATION_STOP_WAIT_MS: u64 = 50;
 static RUNTIME_TURN_QUEUE_WRITE_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
 static RUNTIME_TURN_QUEUE_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-fn interrupted_by_executor_shutdown(
-    result: &Result<crate::agents::CodexAppServerTurn, String>,
-) -> bool {
-    matches!(result, Err(error) if error == CODEX_APP_SERVER_EXECUTOR_SHUTDOWN)
+fn personal_runtime_scope(request: &ExecutionRequest, runtime_handle: &Value) -> bool {
+    let is_empty_origin = |origin: &Value| {
+        origin.is_null() || origin.as_object().is_some_and(|object| object.is_empty())
+    };
+    request.extra.get("origin").map_or(true, is_empty_origin)
+        && cloud_project_id(request).is_none()
+        && !request.extra.contains_key("standInDelegation")
+        && !request.extra.contains_key("standInSchedule")
+        && super::super::util::runtime_origin(runtime_handle).map_or(true, is_empty_origin)
+        && ["cloudProjectId", "cloud_project_id", "wegentTeam"]
+            .iter()
+            .all(|key| runtime_handle[*key].is_null())
+        && ["standInDelegation", "standInSchedule"]
+            .iter()
+            .all(|key| runtime_handle["executionRequest"][*key].is_null())
+}
+
+fn interrupted_by_runtime_stop(result: &Result<crate::agents::CodexAppServerTurn, String>) -> bool {
+    matches!(result, Err(error) if error == CODEX_APP_SERVER_EXECUTOR_SHUTDOWN
+        || error == CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED)
+}
+
+fn record_preparation_failure(
+    link: &mut RuntimeTaskLink,
+    request: &ExecutionRequest,
+    error: &AppIpcError,
+    failure_info: &Value,
+    timestamp: i64,
+) {
+    let mut diagnostic = link.runtime_handle["startupFailure"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let message = crate::agents::redact_diagnostic_text(&error.message);
+    diagnostic.insert("code".into(), json!(error.code));
+    diagnostic.insert("message".into(), json!(message));
+    diagnostic.insert("subtaskId".into(), json!(request.subtask_id));
+    diagnostic.insert("createdAt".into(), json!(timestamp));
+    diagnostic.insert("failedAt".into(), json!(timestamp));
+    diagnostic.insert("errorInfo".into(), failure_info.clone());
+    link.runtime_handle["startupFailure"] = Value::Object(diagnostic);
+    link.runtime_handle["lastError"] = json!(message);
+    link.runtime_handle["lastErrorCode"] = json!(error.code);
+}
+
+fn initial_turn_presentation(request: &ExecutionRequest) -> Option<(String, Option<String>)> {
+    // A recovered Goal continues autonomously; it does not submit the persisted user message again.
+    if request.extra.contains_key(quota_recovery::MARKER)
+        || request
+            .extra
+            .get(RESUME_GOAL_ONLY_MARKER)
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return None;
+    }
+    let client_user_message_id = request
+        .extra
+        .get("client_user_message_id")
+        .or_else(|| request.extra.get("clientUserMessageId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    Some((request.subtask_id.clone(), client_user_message_id))
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -47,12 +109,15 @@ struct RuntimeTurnQueuePayload {
     turns: VecDeque<SpawnTurnRequest>,
     #[serde(default)]
     active_goal_turns: HashMap<String, SpawnTurnRequest>,
+    #[serde(default)]
+    commands: command_journal::CommandJournal,
 }
 
 #[derive(Default)]
 pub(super) struct RuntimeTurnQueueState {
     pub(super) queued_turns: VecDeque<SpawnTurnRequest>,
     pub(super) active_goal_turns: HashMap<String, SpawnTurnRequest>,
+    pub(super) commands: command_journal::CommandJournal,
 }
 
 pub(super) fn runtime_turn_queue_path() -> PathBuf {
@@ -71,8 +136,12 @@ pub(super) fn read_runtime_turn_queue(
 }
 
 pub(super) fn read_runtime_turn_state(queue_path: &Path) -> Result<RuntimeTurnQueueState, String> {
-    let Ok(envelope_bytes) = fs::read(queue_path) else {
-        return Ok(RuntimeTurnQueueState::default());
+    let envelope_bytes = match fs::read(queue_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RuntimeTurnQueueState::default());
+        }
+        Err(error) => return Err(format!("Failed to read {}: {error}", queue_path.display())),
     };
     let envelope = serde_json::from_slice::<EncryptedRuntimeTurnQueue>(&envelope_bytes)
         .map_err(|error| format!("Failed to parse {}: {error}", queue_path.display()))?;
@@ -114,6 +183,7 @@ pub(super) fn read_runtime_turn_state(queue_path: &Path) -> Result<RuntimeTurnQu
     Ok(RuntimeTurnQueueState {
         queued_turns: payload.turns,
         active_goal_turns: payload.active_goal_turns,
+        commands: payload.commands,
     })
 }
 
@@ -122,13 +192,14 @@ pub(super) fn write_runtime_turn_queue(
     queue_path: &Path,
     turns: &VecDeque<SpawnTurnRequest>,
 ) -> Result<(), String> {
-    write_runtime_turn_state(queue_path, turns, &HashMap::new())
+    write_runtime_turn_state(queue_path, turns, &HashMap::new(), &Default::default())
 }
 
-fn write_runtime_turn_state(
+pub(super) fn write_runtime_turn_state(
     queue_path: &Path,
     turns: &VecDeque<SpawnTurnRequest>,
     active_goal_turns: &HashMap<String, SpawnTurnRequest>,
+    commands: &command_journal::CommandJournal,
 ) -> Result<(), String> {
     let _write_guard = RUNTIME_TURN_QUEUE_WRITE_LOCK
         .get_or_init(|| StdMutex::new(()))
@@ -140,12 +211,27 @@ fn write_runtime_turn_state(
     fs::create_dir_all(parent)
         .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
     let key = load_or_create_runtime_turn_queue_key(queue_path)?;
-    let plaintext = serde_json::to_vec(&RuntimeTurnQueuePayload {
+    let mut payload = RuntimeTurnQueuePayload {
         version: RUNTIME_TURN_QUEUE_VERSION,
         turns: turns.clone(),
         active_goal_turns: active_goal_turns.clone(),
-    })
-    .map_err(|error| format!("Failed to serialize runtime turn queue: {error}"))?;
+        commands: commands.clone(),
+    };
+    for turn in payload
+        .turns
+        .iter_mut()
+        .chain(payload.active_goal_turns.values_mut())
+        .chain(
+            payload
+                .commands
+                .values_mut()
+                .map(|command| &mut command.turn),
+        )
+    {
+        submitted_model::redact_persisted_submitted_interface(turn);
+    }
+    let plaintext = serde_json::to_vec(&payload)
+        .map_err(|error| format!("Failed to serialize runtime turn queue: {error}"))?;
     let mut nonce = [0_u8; 12];
     getrandom::fill(&mut nonce)
         .map_err(|error| format!("Failed to generate runtime turn queue nonce: {error}"))?;
@@ -175,12 +261,13 @@ pub(super) fn remove_worktree_turns_after_restart(
 ) -> usize {
     let initial_count = turns.len();
     turns.retain(|turn| {
-        if turn
-            .request
-            .extra
-            .get(RESUME_GOAL_ONLY_MARKER)
-            .and_then(Value::as_bool)
-            == Some(true)
+        if turn.request.extra.contains_key(quota_recovery::MARKER)
+            || turn
+                .request
+                .extra
+                .get(RESUME_GOAL_ONLY_MARKER)
+                .and_then(Value::as_bool)
+                == Some(true)
         {
             return true;
         }
@@ -248,7 +335,7 @@ fn write_private_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
     })
 }
 
-fn hook_user(request: &ExecutionRequest) -> HookUser {
+pub(super) fn hook_user(request: &ExecutionRequest) -> HookUser {
     let nested_user = request.extra.get("user").and_then(Value::as_object);
     let id = request
         .extra
@@ -285,11 +372,63 @@ fn hook_user_id(value: &Value) -> Option<String> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TurnAdmission {
+    Normal,
+    Forced,
+    Queue,
+    Continuation,
+}
+
+const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn persist_turn_queue(
         &self,
         turns: VecDeque<SpawnTurnRequest>,
+        previous: Option<&RuntimeTurnScheduler>,
+        starting: &[SpawnTurnRequest],
     ) -> Result<(), AppIpcError> {
+        let quota_turns = turns.clone();
+        let admissions = previous.map(|previous| {
+            (
+                previous
+                    .queued_turns
+                    .iter()
+                    .map(|turn| turn.local_task_id.clone())
+                    .collect(),
+                turns
+                    .iter()
+                    .map(|turn| {
+                        (
+                            turn.local_task_id.clone(),
+                            turn.request
+                                .extra
+                                .get(RESUME_GOAL_ONLY_MARKER)
+                                .and_then(Value::as_bool)
+                                == Some(true),
+                        )
+                    })
+                    .collect(),
+            )
+        });
+        let mut commands = self
+            .command_journal
+            .lock()
+            .expect("command journal lock should not be poisoned")
+            .clone();
+        command_journal::project_queue(&mut commands, &turns, starting)?;
+        let committed_commands = commands.clone();
+        let owner_admissions: Vec<_> = turns
+            .iter()
+            .chain(starting)
+            .filter_map(|turn| {
+                turn.request
+                    .extra
+                    .get("standInOwnerRequest")
+                    .map(|owner| (turn.local_task_id.clone(), owner.clone()))
+            })
+            .collect();
         let queue_path = Arc::clone(&self.turn_queue_path);
         let active_goal_turns = self
             .active_goal_turns
@@ -297,7 +436,7 @@ impl RuntimeWorkRpcHandler {
             .expect("active Goal turn map lock should not be poisoned")
             .clone();
         tokio::task::spawn_blocking(move || {
-            write_runtime_turn_state(&queue_path, &turns, &active_goal_turns)
+            write_runtime_turn_state(&queue_path, &turns, &active_goal_turns, &commands)
         })
         .await
         .map_err(|error| {
@@ -306,86 +445,280 @@ impl RuntimeWorkRpcHandler {
                 format!("Runtime queue writer task failed: {error}"),
             )
         })?
-        .map_err(|error| AppIpcError::new("runtime_queue_failed", error))
+        .map_err(|error| AppIpcError::new("runtime_queue_failed", error))?;
+        *self
+            .command_journal
+            .lock()
+            .expect("command journal lock should not be poisoned") = committed_commands;
+        for (task, owner) in &owner_admissions {
+            self.record_stand_in_owner_admission(task, owner);
+        }
+        // Only admitted turns replace the current request. Queued follow-ups
+        // retain their own context without changing the active native turn.
+        for turn in starting {
+            self.store.update_task(&turn.local_task_id, |link| {
+                // Admission owns capacity before preparation or the native RPC starts.
+                crate::runtime_work::lifecycle::begin_native_request(link);
+                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+            });
+        }
+        if let Some((previous, current)) = admissions {
+            self.sync_native_queue_admissions(previous, current);
+        }
+        self.project_quota_waits(&quota_turns);
+        self.ensure_quota_waker();
+        self.quota_wake.notify_one();
+        Ok(())
     }
 
     pub(super) async fn spawn_turn(&self, turn: SpawnTurnRequest) -> Result<(), AppIpcError> {
-        self.schedule_turn(turn, false, false).await
+        self.schedule_turn(turn, TurnAdmission::Normal, false)
+            .await
+            .map(|_| ())
     }
 
     pub(super) async fn spawn_forced_turn(
         &self,
         turn: SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
-        self.schedule_turn(turn, true, false).await
+        self.schedule_turn(turn, TurnAdmission::Forced, false)
+            .await
+            .map(|_| ())
     }
 
     pub(super) async fn queue_turn(&self, turn: SpawnTurnRequest) -> Result<(), AppIpcError> {
-        self.schedule_turn(turn, false, true).await
+        self.schedule_turn(turn, TurnAdmission::Queue, false)
+            .await
+            .map(|_| ())
     }
 
-    async fn schedule_turn(
+    pub(super) async fn submit_continuation(
+        &self,
+        turn: SpawnTurnRequest,
+        use_saved_stand_in_permissions: bool,
+    ) -> Result<(), AppIpcError> {
+        self.schedule_turn(
+            turn,
+            TurnAdmission::Continuation,
+            use_saved_stand_in_permissions,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub(super) async fn schedule_turn(
         &self,
         mut turn: SpawnTurnRequest,
-        force_start: bool,
-        queue_only: bool,
-    ) -> Result<(), AppIpcError> {
+        admission: TurnAdmission,
+        use_saved_stand_in_permissions: bool,
+    ) -> Result<bool, AppIpcError> {
+        // Only native admission may opt into owner-granted permissions. The queue
+        // retains this decision for restart and re-reads the current grant at launch.
+        turn.request.extra.remove(USE_SAVED_STAND_IN_PERMISSIONS);
+        if use_saved_stand_in_permissions {
+            turn.request
+                .extra
+                .insert(USE_SAVED_STAND_IN_PERMISSIONS.into(), Value::Bool(true));
+        }
+        turn.bind_task_kind(&self.store);
+        // Binding restores immutable origin; recompute the host's per-run manual fact
+        // before the admission snapshot drops transient confirmation metadata.
+        if turn.request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)) {
+            self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)?;
+        }
         self.apply_project_workspace_roots(&mut turn.request);
         let local_task_id = turn.local_task_id.clone();
         let _operation = self.turn_queue_operation.lock().await;
+        // Request preparation can overlap the previous turn's queue drain.
+        // Use the live ownership state while holding the admission lock.
+        let queue_only = admission == TurnAdmission::Queue
+            || (admission == TurnAdmission::Continuation
+                && (self.is_busy_local_task(&local_task_id)
+                    || self.native_task_holds_capacity(&local_task_id)));
+        if self.existing_command(&turn)?.is_some() {
+            return Ok(false);
+        }
+        let goal_resume =
+            turn.request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true));
+        if goal_resume {
+            let needs_attention = self
+                .active_goal_turns
+                .lock()
+                .expect("active Goal turn map lock should not be poisoned")
+                .get(&local_task_id)
+                .is_some_and(|turn| {
+                    turn.request.extra.get(GOAL_NEEDS_ATTENTION_MARKER) == Some(&Value::Bool(true))
+                });
+            // Check under admission so concurrent activations cannot enqueue
+            // duplicate resumes behind an already owned native continuation.
+            if !needs_attention
+                && (self.is_active_local_task(&local_task_id)
+                    || self.native_task_holds_capacity(&local_task_id)
+                    || self.queued_local_task_position(&local_task_id).is_some())
+            {
+                return Ok(false);
+            }
+        }
+        // Existing threads retain their native model, even without a per-turn selection.
+        let resolved_default = is_codex_runtime(&turn.runtime)
+            && turn.direct_thread_id.is_none()
+            && turn.fork_thread_id.is_none()
+            && turn.resume_thread_id.is_none()
+            && (turn.request.new_session
+                || !self.local_task_link(&local_task_id).is_some_and(|link| {
+                    super::super::conversation_sessions::is_identity_conversation(&link)
+                }))
+            && self
+                .resolve_retired_codex_default(&mut turn.request)
+                .await?;
+        if resolved_default {
+            self.retain_runtime_model_config(&local_task_id, &turn.request.model_config);
+            self.store.update_task(&local_task_id, |link| {
+                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+            });
+        }
+        if turn.request.extra.get("standInAutomatic") == Some(&Value::Bool(true)) {
+            let user = turn
+                .request
+                .extra
+                .get("user_id")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| {
+                    AppIpcError::new(
+                        "permission_denied",
+                        "Automatic input requires an execution identity",
+                    )
+                })?;
+            let store = LocalTaskStore::open(self.task_store_path.as_ref())
+                .map_err(super::stand_in::settings_error)?;
+            let settings = store
+                .personal_stand_in(user, &self.device_id)
+                .map_err(super::stand_in::settings_error)?;
+            turn.request.extra.insert(
+                "standInAutomaticVersion".into(),
+                json!(LocalTaskStore::coordination_configuration_version(
+                    &settings
+                )),
+            );
+        }
+        if turn.request.extra.contains_key("standInSchedule") {
+            let scheduler = self
+                .turn_scheduler
+                .lock()
+                .expect("runtime turn scheduler lock should not be poisoned");
+            if queue_only
+                || !scheduler.has_capacity(&turn)
+                || scheduler.has_ready_queued_kind(turn.task_kind())
+            {
+                return Err(AppIpcError::new("runtime_schedule_capacity", "Scheduled work cannot enter a delayed queue; retry when execution capacity is available"));
+            }
+        }
         let journaled_goal = self.turn_runs_active_goal(&turn);
-        if journaled_goal {
-            self.active_goal_turns
+        let previous_goal_status = self
+            .store
+            .read_task(&local_task_id, |link| link.goal_execution_status.clone())
+            .flatten();
+        let previous_goal = if journaled_goal {
+            let previous = self
+                .active_goal_turns
                 .lock()
                 .expect("active Goal turn map lock should not be poisoned")
                 .insert(local_task_id.clone(), turn.clone());
             self.set_goal_execution_status(
                 &local_task_id,
-                if turn
-                    .request
-                    .extra
-                    .get(RESUME_GOAL_ONLY_MARKER)
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
+                if goal_resume {
                     Some("recovering")
                 } else {
                     Some("running")
                 },
             );
-        }
-        let (previous, turn_to_start, queued_turns) = {
+            previous
+        } else {
+            None
+        };
+        let (previous, turn_to_start, queued_turns, mut admission_diagnostics) = {
             let mut scheduler = self
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
             let previous = scheduler.clone();
+            scheduler.refresh_automatic_waits(&self.store, Some(&local_task_id));
+            if !turn.request.extra.contains_key(quota_recovery::MARKER) {
+                scheduler.queued_turns.retain(|queued| {
+                    queued.local_task_id != local_task_id
+                        || !queued.request.extra.contains_key(quota_recovery::MARKER)
+                });
+            }
+            let kind = turn.task_kind();
+            let task_reserved = scheduler.active_task_ids.contains_key(&local_task_id);
+            let active_kind_count = scheduler.active(kind);
+            let kind_limit = scheduler.settings.limit(kind);
+            let ready_predecessor = scheduler.has_ready_queued_kind(kind);
+            let quota_ready = quota_recovery::is_ready(&turn, now_ms());
+            let automatic_input =
+                turn.request.extra.get("standInAutomatic") == Some(&Value::Bool(true));
             let turn_to_start = if queue_only {
                 scheduler.enqueue_queued(turn);
                 None
-            } else if force_start {
+            } else if admission == TurnAdmission::Forced {
                 Some(scheduler.enqueue_forced(turn))
             } else {
                 scheduler.enqueue(turn)
             };
+            let admission_diagnostics = turn_to_start.is_none().then(|| {
+                json!({
+                    "method": match admission {
+                        TurnAdmission::Normal => "normal",
+                        TurnAdmission::Forced => "forced",
+                        TurnAdmission::Queue => "queue",
+                        TurnAdmission::Continuation => "continuation",
+                    },
+                    "queueOnly": queue_only,
+                    "taskReserved": task_reserved,
+                    "activeKindCount": active_kind_count,
+                    "kindLimit": kind_limit,
+                    "readyPredecessor": ready_predecessor,
+                    "quotaReady": quota_ready,
+                    "automaticInput": automatic_input,
+                })
+            });
             let queued_turns = scheduler.queued_turns.clone();
-            (previous, turn_to_start, queued_turns)
+            (previous, turn_to_start, queued_turns, admission_diagnostics)
         };
-        if let Err(error) = self.persist_turn_queue(queued_turns).await {
+        if let Some(diagnostics) = admission_diagnostics.as_mut() {
+            // Read ownership without the scheduler mutex, before persistence
+            // projects the queued follow-up onto native execution state.
+            diagnostics["ownership"] = self.turn_admission_ownership(&local_task_id);
+        }
+        if let Err(error) = self
+            .persist_turn_queue(
+                queued_turns,
+                Some(&previous),
+                &turn_to_start.iter().cloned().collect::<Vec<_>>(),
+            )
+            .await
+        {
             *self
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned") = previous;
             if journaled_goal {
-                self.active_goal_turns
+                let mut goals = self
+                    .active_goal_turns
                     .lock()
-                    .expect("active Goal turn map lock should not be poisoned")
-                    .remove(&local_task_id);
+                    .expect("active Goal turn map lock should not be poisoned");
+                if let Some(previous) = previous_goal {
+                    goals.insert(local_task_id.clone(), previous);
+                } else {
+                    goals.remove(&local_task_id);
+                }
+                drop(goals);
+                self.set_goal_execution_status(&local_task_id, previous_goal_status.as_deref());
             }
             return Err(error);
         }
         if let Some(turn) = turn_to_start.as_ref() {
-            self.reserve_worktree_preparation(turn);
+            self.reserve_turn_preparation(turn);
         }
         drop(_operation);
         if let Some(turn) = turn_to_start {
@@ -403,10 +736,61 @@ impl RuntimeWorkRpcHandler {
         } else {
             log_executor_event(
                 "runtime work turn queued",
-                &[("local_task_id", local_task_id)],
+                &[
+                    ("local_task_id", local_task_id),
+                    (
+                        "admission",
+                        admission_diagnostics
+                            .expect("queued turn has admission facts")
+                            .to_string(),
+                    ),
+                ],
             );
         }
-        Ok(())
+        Ok(true)
+    }
+
+    fn turn_admission_ownership(&self, local_task_id: &str) -> Value {
+        let (native, interaction_waiting) = self
+            .store
+            .read_task(local_task_id, |link| {
+                (
+                    crate::runtime_work::lifecycle::native_execution_state(link),
+                    link.interaction_status
+                        .as_deref()
+                        .is_some_and(|status| !status.is_empty()),
+                )
+            })
+            .unwrap_or_default();
+        let preparing = self
+            .preparing_turns
+            .lock()
+            .expect("preparation map poisoned")
+            .contains_key(local_task_id);
+        json!({
+            "localExecutionActive": self.is_active_local_task(local_task_id),
+            "localPreparationActive": preparing,
+            "localCodexTurnPresent": self.active_codex_turn(local_task_id).is_some(),
+            "nativePhase": native.as_ref().map(|state| state.phase),
+            "nativeGenerationPresent": native.as_ref().is_some_and(|state| state.process_generation.is_some()),
+            "nativeOutcome": native.as_ref().and_then(|state| state.execution_outcome.as_ref().or(state.outcome.as_ref())),
+            "interactionWaiting": interaction_waiting,
+        })
+    }
+
+    fn log_turn_cleanup_stage(&self, task_id: &str, execution_id: u64, stage: &str) {
+        log_executor_event(
+            "runtime work turn cleanup",
+            &[
+                ("local_task_id", task_id.to_owned()),
+                ("stage", stage.to_owned()),
+                (
+                    "local_execution_owned",
+                    self.is_current_local_task_execution(task_id, execution_id)
+                        .to_string(),
+                ),
+            ],
+        );
     }
 
     fn turn_runs_active_goal(&self, turn: &SpawnTurnRequest) -> bool {
@@ -459,20 +843,50 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
-    fn journal_active_goal_turn(
+    pub(super) fn journal_active_goal_turn(
         &self,
         local_task_id: &str,
-        request: &ExecutionRequest,
         active_turn: Option<&ActiveCodexTurn>,
     ) {
+        let request = self
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned")
+            .get(local_task_id)
+            .and_then(|execution| execution.request.clone());
+        let Some(mut request) = request.or_else(|| {
+            let link = self.local_task_link(local_task_id)?;
+            // A paused native Goal can be reactivated after its local send
+            // has finished. Reuse its saved execution profile, never replay
+            // the old user command or invent a profile for an unowned thread.
+            execution_request(&link.runtime_handle)?;
+            let mut request = runtime_event_request_from_link(&link);
+            if let Some(config) = self.runtime_model_config(local_task_id) {
+                request.model_config = config;
+            }
+            request.subtask_id = format!("{local_task_id}-goal-recovery");
+            request.prompt = Value::String(String::new());
+            request.extra.remove("runtime_command_id");
+            request.extra.remove("runtime_command_input");
+            request
+                .extra
+                .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
+            Some(request)
+        }) else {
+            return;
+        };
+        // Event triggers belong to the first admitted input. Autonomous Goal
+        // recovery retains its command receipt without resubmitting that input.
+        request.extra.remove("resource_event_keys");
         let thread_id = active_turn.map(|turn| turn.thread_id.clone()).or_else(|| {
             self.local_task_link(local_task_id)
                 .and_then(|link| link.thread_id)
         });
         let persisted_turn = SpawnTurnRequest {
+            task_kind: None,
             local_task_id: local_task_id.to_owned(),
             runtime: "codex".to_owned(),
-            request: request.clone(),
+            request,
             send_payload: None,
             direct_thread_id: None,
             fork_thread_id: None,
@@ -480,11 +894,20 @@ impl RuntimeWorkRpcHandler {
             resume_thread_id: thread_id,
             initial_thread_goal: None,
         };
+        // Native metadata may arrive through a passive or compaction content route.
+        // Only admission owns replacement of an existing recovery request.
+        let mut inserted = false;
         self.active_goal_turns
             .lock()
             .expect("active Goal turn map lock should not be poisoned")
-            .insert(local_task_id.to_owned(), persisted_turn);
-        self.set_goal_execution_status(local_task_id, Some("running"));
+            .entry(local_task_id.to_owned())
+            .or_insert_with(|| {
+                inserted = true;
+                persisted_turn
+            });
+        if inserted {
+            self.set_goal_execution_status(local_task_id, Some("running"));
+        }
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
@@ -498,6 +921,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn clear_active_goal_turn(&self, local_task_id: &str) {
+        self.release_goal_model_routes(local_task_id);
         let removed = self
             .active_goal_turns
             .lock()
@@ -545,7 +969,9 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
-    pub(super) async fn resume_goal_needing_attention(
+    // Fixtures enqueue recovery directly to verify admission and durable failure handling.
+    #[cfg(test)]
+    pub(super) async fn resume_active_goal(
         &self,
         local_task_id: &str,
     ) -> Result<bool, AppIpcError> {
@@ -557,27 +983,20 @@ impl RuntimeWorkRpcHandler {
             let Some(turn) = active_goal_turns.get(local_task_id) else {
                 return Ok(false);
             };
-            if turn
-                .request
-                .extra
-                .get(GOAL_NEEDS_ATTENTION_MARKER)
-                .and_then(Value::as_bool)
-                != Some(true)
-            {
-                return Ok(false);
-            }
             turn.clone()
         };
         let mut turn = turn;
+        turn.request.extra.remove("resource_event_keys");
         turn.request.extra.remove(GOAL_NEEDS_ATTENTION_MARKER);
         turn.request
             .extra
             .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
-        self.spawn_turn(turn).await?;
-        Ok(true)
+        // A native Goal mutation may update only disk state when its session
+        // has unloaded. Resume it through the existing owner and admission flow.
+        self.schedule_turn(turn, TurnAdmission::Normal, false).await
     }
 
-    async fn persist_current_turn_state(&self) -> Result<(), AppIpcError> {
+    pub(super) async fn persist_current_turn_state(&self) -> Result<(), AppIpcError> {
         let _operation = self.turn_queue_operation.lock().await;
         let queued_turns = self
             .turn_scheduler
@@ -585,7 +1004,7 @@ impl RuntimeWorkRpcHandler {
             .expect("runtime turn scheduler lock should not be poisoned")
             .queued_turns
             .clone();
-        self.persist_turn_queue(queued_turns).await
+        self.persist_turn_queue(queued_turns, None, &[]).await
     }
 
     pub(super) fn set_goal_execution_status(&self, local_task_id: &str, status: Option<&str>) {
@@ -596,6 +1015,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn set_interaction_status(&self, local_task_id: &str, status: Option<&str>) {
+        let _guard = self
+            .stand_in_lifecycle_gate
+            .lock()
+            .expect("turn lifecycle gate poisoned");
         let mut changed = false;
         self.store.update_task(local_task_id, |link| {
             let next_status = status.map(ToOwned::to_owned);
@@ -675,10 +1098,22 @@ impl RuntimeWorkRpcHandler {
             .map_err(|error| AppIpcError::new(worktree_error_code(&error), error))?;
         turn.request.project_workspace_path = Some(record.path.clone());
         for root in &mut turn.request.runtime_workspace_roots {
-            if *root == previous_root {
+            if crate::runtime_work::worktrees::same_path(root, &previous_root) {
                 *root = record.path.clone();
             }
         }
+        log_executor_event(
+            "runtime worktree permission roots resolved",
+            &[
+                ("local_task_id", turn.local_task_id.clone()),
+                ("source_path", previous_root),
+                ("workspace_path", record.path.clone()),
+                (
+                    "runtime_workspace_roots",
+                    json!(turn.request.runtime_workspace_roots).to_string(),
+                ),
+            ],
+        );
         self.store.update_task(&turn.local_task_id, |link| {
             link.workspace_path = record.path.clone();
             link.updated_at = now_ms();
@@ -687,32 +1122,44 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    pub(super) fn reserve_worktree_preparation(&self, turn: &SpawnTurnRequest) {
-        if !project_preparation::needs_preparation(turn) {
+    pub(super) fn reserve_turn_preparation(&self, turn: &SpawnTurnRequest) {
+        if !project_preparation::needs_preparation(turn)
+            && !turn.request.extra.contains_key(quota_recovery::MARKER)
+        {
             return;
         }
         self.store.update_task(&turn.local_task_id, |link| {
-            link.running = true;
-            link.status = "active".to_owned();
-            link.thread_status = "active".to_owned();
+            if turn.request.extra.contains_key(quota_recovery::MARKER) {
+                // Checking quota does not start the deferred native turn.
+                crate::runtime_work::lifecycle::queue_native_execution(link, 0, false);
+            } else {
+                link.running = true;
+                link.status = "active".to_owned();
+                link.thread_status = "active".to_owned();
+            }
             link.updated_at = now_ms();
         });
-        self.preparing_worktree_turns
+        self.preparing_turns
             .lock()
-            .expect("preparing worktree turn map lock should not be poisoned")
+            .expect("preparing turn map lock should not be poisoned")
             .insert(
                 turn.local_task_id.clone(),
-                PreparingWorktreeTurn {
+                PreparingTurn {
+                    owner_request: turn
+                        .request
+                        .extra
+                        .get(stand_in_proposal_continuations::OWNER)
+                        .cloned(),
                     cancellation_requested: false,
                 },
             );
     }
 
-    pub(super) fn cancel_preparing_worktree_turn(&self, local_task_id: &str) -> bool {
+    pub(super) fn cancel_preparing_turn(&self, local_task_id: &str) -> bool {
         let mut preparing = self
-            .preparing_worktree_turns
+            .preparing_turns
             .lock()
-            .expect("preparing worktree turn map lock should not be poisoned");
+            .expect("preparing turn map lock should not be poisoned");
         let Some(preparation) = preparing.get_mut(local_task_id) else {
             return false;
         };
@@ -726,9 +1173,9 @@ impl RuntimeWorkRpcHandler {
     ) -> bool {
         for attempt in 0..=WORKTREE_PREPARATION_STOP_WAIT_ATTEMPTS {
             let preparing = self
-                .preparing_worktree_turns
+                .preparing_turns
                 .lock()
-                .expect("preparing worktree turn map lock should not be poisoned")
+                .expect("preparing turn map lock should not be poisoned")
                 .contains_key(local_task_id);
             if !preparing {
                 return true;
@@ -746,13 +1193,41 @@ impl RuntimeWorkRpcHandler {
 
     fn mark_deferred_worktree_failed(&self, turn: &SpawnTurnRequest, error: &AppIpcError) {
         let local_task_id = &turn.local_task_id;
-        self.persist_failed_assistant_message(local_task_id, &turn.request, &error.message);
-        self.store
-            .update_task(local_task_id, |link| apply_local_task_failure(link, error));
+        log_executor_event(
+            "runtime turn preparation failed",
+            &[
+                ("local_task_id", local_task_id.clone()),
+                ("code", error.code.clone()),
+                ("error", error.message.clone()),
+            ],
+        );
+        let failure_info = error_info(None, Some(&error.message));
+        let mut failed_at = None;
+        self.store.update_task(local_task_id, |link| {
+            let diagnostic = link.runtime_handle["startupFailure"].clone();
+            apply_local_task_failure(link, error);
+            link.runtime_handle["startupFailure"] = diagnostic;
+            let timestamp = link.completed_at.unwrap_or_else(now_ms);
+            record_preparation_failure(link, &turn.request, error, &failure_info, timestamp);
+            link.completed_at = Some(timestamp);
+            link.updated_at = timestamp;
+            failed_at = Some(timestamp);
+        });
+        if let Some(timestamp) = failed_at {
+            self.persist_failed_assistant_message_with_timestamp(
+                local_task_id,
+                &turn.request,
+                &error.message,
+                failure_info.clone(),
+                false,
+                timestamp,
+            );
+        }
     }
 
     fn mark_deferred_worktree_cancelled(&self, local_task_id: &str) {
         self.store.update_task(local_task_id, |link| {
+            settle_pending_native_admission(link, "cancelled");
             link.running = false;
             link.status = "cancelled".to_owned();
             link.thread_status = "cancelled".to_owned();
@@ -815,6 +1290,7 @@ impl RuntimeWorkRpcHandler {
         let preparation = async {
             self.prepare_project_environment(&mut turn).await?;
             self.prepare_deferred_worktree(&mut turn).await?;
+            self.prepare_creation_branch(&mut turn.request).await?;
             self.persist_prepared_project_workspace(&turn)?;
             self.store.update_task(&turn.local_task_id, |link| {
                 link.workspace_path = turn.request.cwd().unwrap_or_default().to_owned();
@@ -827,9 +1303,9 @@ impl RuntimeWorkRpcHandler {
         if preparation.is_ok() {
             {
                 let mut preparing = self
-                    .preparing_worktree_turns
+                    .preparing_turns
                     .lock()
-                    .expect("preparing worktree turn map lock should not be poisoned");
+                    .expect("preparing turn map lock should not be poisoned");
                 if !preparing
                     .get(&turn.local_task_id)
                     .is_some_and(|preparation| preparation.cancellation_requested)
@@ -842,14 +1318,15 @@ impl RuntimeWorkRpcHandler {
             }
             self.cleanup_cancelled_worktree(&turn).await;
             self.mark_deferred_worktree_cancelled(&turn.local_task_id);
-            self.finish_scheduled_turn(&turn.local_task_id).await;
+            self.finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
+                .await;
             return Ok(());
         }
         let cancelled = {
             let mut preparing = self
-                .preparing_worktree_turns
+                .preparing_turns
                 .lock()
-                .expect("preparing worktree turn map lock should not be poisoned");
+                .expect("preparing turn map lock should not be poisoned");
             preparing
                 .remove(&turn.local_task_id)
                 .is_some_and(|preparation| preparation.cancellation_requested)
@@ -857,16 +1334,23 @@ impl RuntimeWorkRpcHandler {
         if cancelled {
             self.cleanup_cancelled_worktree(&turn).await;
             self.mark_deferred_worktree_cancelled(&turn.local_task_id);
-            self.finish_scheduled_turn(&turn.local_task_id).await;
+            self.finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
+                .await;
             return Ok(());
         }
         let error = preparation.expect_err("failed preparation should contain an error");
         self.mark_deferred_worktree_failed(&turn, &error);
-        self.finish_scheduled_turn(&turn.local_task_id).await;
+        self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
+            .await;
         Err(error)
     }
 
     pub(super) fn start_queued_turn(&self, turn: SpawnTurnRequest) {
+        if turn.request.extra.contains_key(quota_recovery::MARKER) {
+            let handler = self.clone();
+            tokio::spawn(async move { handler.start_quota_turn(turn).await });
+            return;
+        }
         if project_preparation::needs_preparation(&turn) {
             let handler = self.clone();
             tokio::spawn(async move {
@@ -901,123 +1385,100 @@ impl RuntimeWorkRpcHandler {
         self.start_turn(turn);
     }
 
-    pub(super) async fn map_execution_codex_notification(
+    pub(super) async fn observe_execution_codex_notification(
         &self,
         local_task_id: &str,
         execution_id: u64,
         request: &ExecutionRequest,
         active_turn: Option<ActiveCodexTurn>,
-        event_mapper: &mut CodexNotificationEventMapper,
-        message: Value,
+        message: CodexNotification,
     ) {
+        if let (Some(turn), Some(thread)) =
+            (active_turn.as_ref(), codex_notification_thread_id(&message))
+        {
+            self.register_scoped_child_route(turn, &thread);
+        }
+        // Request resources do not depend on the independently owned native publication.
         if !self.is_local_task_execution_accepting_notifications(local_task_id, execution_id) {
             return;
         }
-        if self.sync_runtime_task_goal_from_notification(local_task_id, &message) {
-            self.journal_active_goal_turn(local_task_id, request, active_turn.as_ref());
-        }
-        self.persist_completed_codex_turn_from_notification(local_task_id, &message);
-
-        if let (Some(active_turn), Some(notification_turn_id)) =
-            (active_turn.as_ref(), codex_notification_turn_id(&message))
-        {
-            if notification_turn_id != active_turn.turn_id {
-                if codex_stream_debug_enabled() {
-                    log_executor_event(
-                        "runtime work execution mapper dropped non-active turn notification",
-                        &[
-                            ("local_task_id", local_task_id.to_owned()),
-                            ("active_turn_id", active_turn.turn_id.clone()),
-                            ("notification_turn_id", notification_turn_id),
-                        ],
-                    );
-                }
-                return;
-            }
-        }
-        self.record_background_terminal_notification(local_task_id, &message);
-        if codex_notification_requires_user_input(&message) {
-            self.set_interaction_status(local_task_id, Some(INTERACTION_WAITING_FOR_USER_INPUT));
-        } else if matches!(
-            message.get("method").and_then(Value::as_str),
-            Some("item/completed")
-        ) && crate::runtime_work::codex_user_input::async_question_payload_from_item(
-            &message["params"],
-        )
-        .is_some()
-        {
-            self.set_interaction_status(local_task_id, Some(INTERACTION_AWAITING_USER_REPLY));
-        }
-
-        if let (Some(active_turn), Some(cwd)) = (active_turn.as_ref(), request.cwd()) {
-            let resolved_hook_user = hook_user(request);
-            let context = CodexHookContext {
-                user: resolved_hook_user.clone(),
-                session_id: active_turn.thread_id.clone(),
-                turn_id: active_turn.turn_id.clone(),
-                cwd: PathBuf::from(cwd),
-                model: string_field(&request.model_config, "model_id"),
-                permission_mode: "workspace-write".to_owned(),
-            };
-            match post_tool_use_from_notification(&context, &message) {
-                Ok(Some(input)) => {
-                    log_executor_event(
-                        "runtime work hook identity resolved",
-                        &[
-                            (
-                                "request_user_name",
-                                request
-                                    .user_name
-                                    .clone()
-                                    .unwrap_or_else(|| "<none>".to_owned()),
-                            ),
-                            ("hook_user_name", resolved_hook_user.name.clone()),
-                        ],
-                    );
-                    self.hook_service.dispatch(input).await
-                }
-                Ok(None) => {}
-                Err(error) => log_executor_event(
-                    "runtime work hook notification mapping failed",
-                    &[("error", error.to_string())],
-                ),
-            }
-        }
-        if !self.is_local_task_execution_accepting_notifications(local_task_id, execution_id) {
+        let (Some(turn), Some(cwd)) = (active_turn, request.cwd()) else {
             return;
+        };
+        let (model, _) = super::hooks::hook_model_identity(request);
+        let context = CodexHookContext {
+            user: hook_user(request),
+            session_id: turn.thread_id,
+            turn_id: turn.turn_id,
+            cwd: PathBuf::from(cwd),
+            model,
+            permission_mode: "workspace-write".into(),
+        };
+        match post_tool_use_from_notification(&context, &message) {
+            Ok(Some(input)) => self.hook_service.dispatch(input).await,
+            Ok(None) => {}
+            Err(error) => log_executor_event(
+                "runtime work hook notification mapping failed",
+                &[("error", error.to_string())],
+            ),
         }
-        let mut event_request = request.clone();
-        if let Some(active_turn) = active_turn {
-            event_mapper.observe_root_thread_id(&active_turn.thread_id);
-            self.record_active_codex_transcript_item(local_task_id, &active_turn.turn_id, &message);
-            event_request =
-                self.request_for_codex_turn(local_task_id, request, &active_turn.turn_id);
-        }
-        event_mapper.map(
-            &self.event_tx,
-            &self.device_id,
-            local_task_id,
-            &event_request,
-            message,
-        );
     }
 
-    fn request_for_codex_turn(
+    pub(super) fn request_for_codex_event(
         &self,
         local_task_id: &str,
         request: &ExecutionRequest,
-        turn_id: &str,
+        turn_id: Option<&str>,
     ) -> ExecutionRequest {
         let mut event_request = request.clone();
-        event_request.subtask_id = turn_id.to_owned();
-        let initial_turn_id = self.local_task_link(local_task_id).and_then(|link| {
-            link.runtime_handle
-                .get("turnIdsBySubtask")
-                .and_then(|mappings| mappings.get(request.subtask_id.as_str()))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
+        event_request.extra.remove("standInGuidanceSources");
+        if let Some(turn_id) = turn_id {
+            event_request.subtask_id = turn_id.to_owned();
+            if let Some(Some(sources)) = self.store.read_task(local_task_id, |link| {
+                let replies = &link.runtime_handle["standInGuidanceReplies"];
+                (replies["turnId"] == turn_id).then(|| replies["sources"].clone())
+            }) {
+                event_request
+                    .extra
+                    .insert("standInGuidanceSources".into(), sources);
+            }
+        }
+        let client_id = request
+            .extra
+            .get("client_user_message_id")
+            .or_else(|| request.extra.get("clientUserMessageId"))
+            .and_then(Value::as_str);
+        // A new send may reuse a request subtask before turn/start returns.
+        // Only this client's native binding distinguishes an autonomous continuation.
+        let continuation = turn_id.zip(client_id).is_some_and(|(turn_id, client_id)| {
+            self.store.read_task(local_task_id, |link| {
+                link.runtime_handle["userMessagePresentations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|presentation| {
+                        presentation
+                            .get("clientUserMessageId")
+                            .or_else(|| presentation.get("client_user_message_id"))
+                            .and_then(Value::as_str)
+                            == Some(client_id)
+                    })
+                    .and_then(|presentation| {
+                        presentation
+                            .get("turnId")
+                            .or_else(|| presentation.get("turn_id"))
+                    })
+                    .and_then(Value::as_str)
+                    .is_some_and(|initial| initial != turn_id)
+            }) == Some(true)
         });
-        if initial_turn_id.is_some_and(|initial| initial != turn_id) {
+        if request
+            .extra
+            .get(RESUME_GOAL_ONLY_MARKER)
+            .and_then(Value::as_bool)
+            == Some(true)
+            || continuation
+        {
             event_request.extra.remove("client_user_message_id");
             event_request.extra.remove("clientUserMessageId");
             event_request.extra.remove("runtime_generated_user_message");
@@ -1058,10 +1519,105 @@ impl RuntimeWorkRpcHandler {
 
     fn start_turn_with_restore_permit(
         &self,
+        turn: SpawnTurnRequest,
+        restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) {
+        if self.automatic_input_waits(&turn) {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                handler.park_waiting_automatic_turn(turn).await;
+            });
+            return;
+        }
+        if turn.request.extra.get("standInAutomatic") == Some(&Value::Bool(true)) {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                handler.start_automatic_turn(turn, restore_permit).await;
+            });
+            return;
+        }
+        self.start_authorized_turn(turn, restore_permit);
+    }
+
+    pub(super) fn start_authorized_turn(
+        &self,
         mut turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) {
+        if turn
+            .request
+            .extra
+            .remove(super::runtime_rpc::REMOTE_PERSONAL_RUNTIME_IDENTITY)
+            == Some(Value::Bool(true))
+            && !self
+                .store
+                .read_task(&turn.local_task_id, |link| {
+                    personal_runtime_scope(&turn.request, &link.runtime_handle)
+                })
+                .unwrap_or(false)
+        {
+            turn.request.runtime_auth_token = None;
+        }
+        let _lifecycle_guard = self
+            .stand_in_lifecycle_gate
+            .lock()
+            .expect("stand-in lifecycle gate poisoned");
+        if let Err(error) = self.validate_stand_in_lifecycle(&turn.request, &turn.local_task_id) {
+            self.retain_failed_runtime_task(&turn.local_task_id, &error);
+            let handler = self.clone();
+            tokio::spawn(async move {
+                handler
+                    .finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                    .await;
+                handler.finish_scheduled_turn(&turn.local_task_id).await;
+            });
+            return;
+        }
+        if self.automatic_input_waits(&turn) {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                handler.park_waiting_automatic_turn(turn).await;
+            });
+            return;
+        }
+        if !self.stand_in_owner_request_matches(&turn.request, &turn.local_task_id) {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                handler
+                    .finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
+                    .await;
+                handler.finish_scheduled_turn(&turn.local_task_id).await;
+            });
+            return;
+        }
+        if let Err(error) =
+            self.validate_stand_in_schedule_start(&turn.request, &turn.local_task_id)
+        {
+            self.reject_stand_in_schedule_turn(&turn.request, &turn.local_task_id, error);
+            return;
+        }
+        let use_saved_stand_in_permissions = turn.request.extra.get(USE_SAVED_STAND_IN_PERMISSIONS)
+            == Some(&Value::Bool(true))
+            && !turn.request.extra.contains_key("resource_event_keys");
+        turn.request.stand_in_task_permissions = if use_saved_stand_in_permissions {
+            self.store
+                .read_task(
+                    &turn.local_task_id,
+                    super::stand_in_task_permissions::task_permissions,
+                )
+                .flatten()
+        } else {
+            None
+        };
         if let Some(payload) = turn.send_payload.as_ref() {
+            if !turn.request.new_session {
+                if let Some(link) = self
+                    .local_task_link(&turn.local_task_id)
+                    .filter(super::super::conversation_sessions::is_identity_conversation)
+                {
+                    turn.resume_thread_id = link.thread_id;
+                }
+            }
             let thread_id = turn
                 .resume_thread_id
                 .as_deref()
@@ -1090,17 +1646,39 @@ impl RuntimeWorkRpcHandler {
             "runtimeLocalTaskId".to_owned(),
             Value::String(turn.local_task_id.clone()),
         );
-        if is_claude_runtime(&turn.runtime) {
-            self.start_claude_turn(turn.local_task_id, turn.request, restore_startup);
-            return;
-        }
         self.apply_backend_connection(&mut turn.request);
+        let original_quota_model = turn
+            .request
+            .extra
+            .contains_key(quota_recovery::MARKER)
+            .then(|| turn.request.model_config.clone());
+        let execution_context = self
+            .resolve_local_model_reference(&mut turn.request, &turn.local_task_id)
+            .and_then(|()| {
+                original_quota_model.as_ref().map_or(Ok(()), |original| {
+                    quota_recovery::validate_model(original, &turn.request.model_config)
+                })
+            })
+            .map_err(|error| error.message)
+            .and_then(|_| self.refresh_stand_in_context(&mut turn.request));
         crate::runtime_work::api_context::inject_current_session(
             &mut turn.request,
             &self.device_id,
             &turn.local_task_id,
         );
+        if is_claude_runtime(&turn.runtime) {
+            self.start_claude_turn(turn.local_task_id, turn.request, restore_startup);
+            return;
+        }
+        let witness = crate::task_runtime::mcp::begin_stand_in_turn_witness(&mut turn.request);
+        let recovery_turn = turn.clone();
+        let recovery_account = codex_accounts::quota_account_identity(&turn.request);
+        let owner_input = turn
+            .send_payload
+            .as_ref()
+            .is_some_and(|payload| payload[super::control::connection_events::OWNER_INPUT] == true);
         let SpawnTurnRequest {
+            task_kind: _,
             local_task_id,
             runtime: _,
             request,
@@ -1139,8 +1717,37 @@ impl RuntimeWorkRpcHandler {
         ) = mpsc::channel(1);
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let (stopped_tx, stopped_rx) = oneshot::channel();
-        let execution_id =
-            self.start_local_task_execution(local_task_id.clone(), cancel_tx, stopped_rx);
+        let execution_id = if request.extra.contains_key(quota_recovery::MARKER) {
+            let mut preparing = self
+                .preparing_turns
+                .lock()
+                .expect("preparation map poisoned");
+            if preparing
+                .get(&local_task_id)
+                .map_or(true, |preparation| preparation.cancellation_requested)
+            {
+                preparing.remove(&local_task_id);
+                drop(preparing);
+                self.store.update_task(&local_task_id, |link| {
+                    crate::runtime_work::lifecycle::settle_native_execution(link, "cancelled");
+                });
+                let handler = self.clone();
+                tokio::spawn(async move { handler.finish_quota_command(&recovery_turn).await });
+                return;
+            }
+            let execution =
+                self.start_local_task_execution(local_task_id.clone(), cancel_tx, stopped_rx);
+            preparing.remove(&local_task_id);
+            execution
+        } else {
+            self.start_local_task_execution(local_task_id.clone(), cancel_tx, stopped_rx)
+        };
+        self.active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned")
+            .get_mut(&local_task_id)
+            .expect("the newly admitted execution must exist")
+            .request = Some(request.clone());
         if let Some(restore_startup) = restore_startup.as_ref() {
             self.schedule_restore_startup_timeout(
                 local_task_id.clone(),
@@ -1160,31 +1767,51 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let turn_local_task_id = local_task_id.clone();
         let turn_handle = tokio::spawn(async move {
+            let _witness = witness;
             let _stopped_turn_guard = StoppedTurnGuard::new(stopped_tx);
-            let _scheduled_turn_guard =
-                ScheduledTurnGuard::new(handler.clone(), turn_local_task_id.clone());
+            let mut scheduled_turn_guard = ScheduledTurnGuard::new(
+                handler.clone(),
+                turn_local_task_id.clone(),
+                execution_id,
+                request
+                    .extra
+                    .get("runtime_command_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            );
             handler.ensure_notification_router().await;
-            let (notification_tx, mut notification_rx) = mpsc::unbounded_channel::<Value>();
+            let (notification_tx, mut notification_rx) =
+                mpsc::unbounded_channel::<CodexNotification>();
             let mapper_handler = handler.clone();
             let mapper_local_task_id = turn_local_task_id.clone();
             let mapper_execution_id = execution_id;
-            let mapper_request = request.clone();
+            let hook_request = Arc::new(Mutex::new(Arc::new(request.clone())));
+            let mapper_hook_request = Arc::clone(&hook_request);
             let hook_turn = Arc::new(Mutex::new(None::<ActiveCodexTurn>));
             let mapper_hook_turn = Arc::clone(&hook_turn);
+            let lifecycle = Arc::new(Mutex::new(None::<crate::hooks::lifecycle::LifecycleHooks>));
+            let mapper_lifecycle = Arc::clone(&lifecycle);
             let mapper_handle = tokio::spawn(async move {
-                let mut event_mapper = CodexNotificationEventMapper::default();
                 while let Some(message) = notification_rx.recv().await {
+                    let mapper_request =
+                        Arc::clone(&mapper_hook_request.lock().expect("hook request lock"));
                     let active_turn = mapper_hook_turn
                         .lock()
                         .expect("hook turn context lock should not be poisoned")
                         .clone();
+                    if let Some(turn) = active_turn.as_ref() {
+                        if let Some(hooks) =
+                            mapper_lifecycle.lock().expect("lifecycle lock").as_mut()
+                        {
+                            hooks.observe_codex(&turn.thread_id, &message);
+                        }
+                    }
                     mapper_handler
-                        .map_execution_codex_notification(
+                        .observe_execution_codex_notification(
                             &mapper_local_task_id,
                             mapper_execution_id,
                             &mapper_request,
                             active_turn,
-                            &mut event_mapper,
                             message,
                         )
                         .await;
@@ -1194,33 +1821,64 @@ impl RuntimeWorkRpcHandler {
             let route_local_task_id = turn_local_task_id.clone();
             let route_request = request.clone();
             let is_new_thread = resume_thread_id.is_none() && direct_thread_id.is_none();
-            let thread_started: CodexThreadStartedCallback = Box::new(move |thread_id| {
-                route_handler.record_local_task_thread(&route_local_task_id, &thread_id);
-                route_handler.record_active_goal_thread(&route_local_task_id, &thread_id);
-                route_handler.register_codex_thread_workspace_root(
-                    &thread_id,
-                    &route_request,
-                    is_new_thread,
-                );
-            });
+            let route_hook_request = Arc::clone(&hook_request);
+            let thread_started: CodexThreadStartedCallback =
+                Box::new(move |thread_id, model, provider| {
+                    let native_model = model.clone();
+                    let native_provider = provider.clone();
+                    let resolved = Arc::new(super::hooks::resolved_codex_hook_request(
+                        &route_request,
+                        model,
+                        provider,
+                    ));
+                    let (hook_model, hook_provider) = super::hooks::hook_model_identity(&resolved);
+                    log_executor_event(
+                        "runtime lifecycle hook model resolved",
+                        &[
+                            ("local_task_id", route_local_task_id.clone()),
+                            ("thread_id", thread_id.clone()),
+                            (
+                                "model_kind",
+                                route_request.model_config["wework_model_kind"]
+                                    .as_str()
+                                    .unwrap_or("unspecified")
+                                    .to_owned(),
+                            ),
+                            (
+                                "request_model",
+                                super::string_field(&route_request.model_config, "model_id")
+                                    .unwrap_or_default(),
+                            ),
+                            ("native_model", native_model.unwrap_or_default()),
+                            ("native_provider", native_provider.unwrap_or_default()),
+                            ("hook_model", hook_model.unwrap_or_default()),
+                            ("hook_provider", hook_provider.unwrap_or_default()),
+                            (
+                                "compat_proxy",
+                                (route_request.model_config["codex_responses_compat_proxy"]
+                                    == true)
+                                    .to_string(),
+                            ),
+                        ],
+                    );
+                    *route_hook_request.lock().expect("hook request lock") = Arc::clone(&resolved);
+                    route_handler.record_local_task_thread(&route_local_task_id, &thread_id);
+                    route_handler.record_active_goal_thread(&route_local_task_id, &thread_id);
+                    route_handler.register_codex_thread_workspace_root(
+                        &thread_id,
+                        &resolved,
+                        is_new_thread,
+                    );
+                });
             let active_turn_handler = handler.clone();
             let active_turn_local_task_id = turn_local_task_id.clone();
             let active_turn_execution_id = execution_id;
-            let active_turn_subtask_id = request.subtask_id.to_string();
-            let active_turn_client_user_message_id = request
-                .extra
-                .get("client_user_message_id")
-                .or_else(|| request.extra.get("clientUserMessageId"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned);
-            let pending_turn_presentation = Arc::new(Mutex::new(Some((
-                active_turn_subtask_id.clone(),
-                active_turn_client_user_message_id,
-            ))));
+            let pending_turn_presentation =
+                Arc::new(Mutex::new(initial_turn_presentation(&request)));
+            let active_hook_request = Arc::clone(&hook_request);
             let active_turn_request = request.clone();
             let callback_hook_turn = Arc::clone(&hook_turn);
+            let callback_lifecycle = Arc::clone(&lifecycle);
             let callback_turn_presentation = Arc::clone(&pending_turn_presentation);
             let active_turn_restore_startup = restore_startup.clone();
             let active_turn_started: CodexActiveTurnCallback =
@@ -1240,7 +1898,12 @@ impl RuntimeWorkRpcHandler {
                     ) {
                         return;
                     }
-                    active_turn_handler.start_queue_run(&active_turn_local_task_id);
+                    crate::task_runtime::mcp::observe_stand_in_turn_boundary(
+                        &active_turn_request,
+                        Some(&turn_id),
+                    );
+                    active_turn_handler
+                        .start_queue_run(&active_turn_local_task_id, &active_turn_request);
                     *callback_hook_turn
                         .lock()
                         .expect("hook turn context lock should not be poisoned") =
@@ -1249,14 +1912,33 @@ impl RuntimeWorkRpcHandler {
                             thread_id: thread_id.clone(),
                             turn_id: turn_id.clone(),
                         });
+                    {
+                        let mut lifecycle = callback_lifecycle.lock().expect("lifecycle lock");
+                        if lifecycle.is_none() {
+                            let hook_request =
+                                Arc::clone(&active_hook_request.lock().expect("hook request lock"));
+                            *lifecycle = active_turn_handler.begin_lifecycle_hooks(
+                                &hook_request,
+                                &active_turn_local_task_id,
+                                "Codex",
+                            );
+                        }
+                        if let Some(hooks) = lifecycle.as_mut() {
+                            hooks.started(&thread_id, &turn_id);
+                        }
+                    }
                     active_turn_handler.record_active_codex_turn(
                         &active_turn_local_task_id,
                         active_turn_execution_id,
                         thread_id.clone(),
                         turn_id.clone(),
                     );
-                    active_turn_handler.begin_active_codex_transcript(
+                    active_turn_handler
+                        .event_goal_turn_started(&active_turn_local_task_id, &active_turn_request);
+                    active_turn_handler.bind_native_turn_start(
                         &active_turn_local_task_id,
+                        &active_turn_request,
+                        active_turn_execution_id,
                         &thread_id,
                         &turn_id,
                     );
@@ -1264,6 +1946,17 @@ impl RuntimeWorkRpcHandler {
                         .lock()
                         .expect("turn presentation lock should not be poisoned")
                         .clone();
+                    if owner_input && presentation.is_some() {
+                        active_turn_handler
+                            .resume_goal_after_owner_input(&active_turn_local_task_id, &thread_id);
+                    }
+                    active_turn_handler.bind_command_turn(
+                        &active_turn_local_task_id,
+                        &active_turn_request,
+                        active_turn_execution_id,
+                        &thread_id,
+                        &turn_id,
+                    );
                     active_turn_handler.record_runtime_turn_id(
                         &active_turn_local_task_id,
                         presentation
@@ -1286,9 +1979,7 @@ impl RuntimeWorkRpcHandler {
                         event_request.clone(),
                         true,
                     );
-                    emit_response_event(
-                        &active_turn_handler.event_tx,
-                        &active_turn_handler.device_id,
+                    active_turn_handler.emit_task_response(
                         "response.created",
                         &active_turn_local_task_id,
                         &event_request,
@@ -1303,7 +1994,12 @@ impl RuntimeWorkRpcHandler {
             let finished_turn_handler = handler.clone();
             let finished_turn_local_task_id = turn_local_task_id.clone();
             let finished_turn_presentation = Arc::clone(&pending_turn_presentation);
+            let finished_turn_request = request.clone();
             let active_turn_finished: CodexActiveTurnFinishedCallback = Box::new(move || {
+                crate::task_runtime::mcp::observe_stand_in_turn_boundary(
+                    &finished_turn_request,
+                    None,
+                );
                 *finished_turn_presentation
                     .lock()
                     .expect("turn presentation lock should not be poisoned") = None;
@@ -1315,13 +2011,33 @@ impl RuntimeWorkRpcHandler {
             let overload_turn_recovering: CodexActiveTurnCallback = Box::new(move |_, turn_id| {
                 recovery_handler.record_overload_recovery_turn(&recovery_local_task_id, &turn_id);
             });
-            let result = async {
+            let mut result = async {
+                execution_context?;
+                let mut request = request.clone();
+                handler.recall_stand_in_context(&mut request).await;
+                handler
+                    .validate_project_coordinator_request(&request)
+                    .await?;
                 crate::agents::runtime_capabilities::prepare_codex_runtime(&request).await?;
+                let event_goal = handler
+                    .event_goal_admission(&turn_local_task_id, &request)
+                    .await?;
+                if let Some(thread) = direct_thread_id.as_deref().or(resume_thread_id.as_deref()) {
+                    handler
+                        .append_connection_event_context(&turn_local_task_id, thread, &mut request)
+                        .await;
+                }
                 handler
                     .codex_app_server
                     .run_turn_with_cancel(
                         request.clone(),
                         CodexAppServerTurnOptions {
+                            input_admission: handler
+                                .automatic_input_admission(&turn_local_task_id, &request),
+                            event_goal,
+                            recover_usage_limits: true,
+                            quota_resume: quota_recovery::wait(&recovery_turn)
+                                .map(|wait| wait.recovery),
                             defer_interactive_forms: false,
                             direct_thread_id,
                             fork_thread_id,
@@ -1345,9 +2061,48 @@ impl RuntimeWorkRpcHandler {
                     .await
             }
             .await;
-            let interrupted_by_shutdown = interrupted_by_executor_shutdown(&result);
+            handler.log_turn_cleanup_stage(&turn_local_task_id, execution_id, "result_received");
+            let mapper_result = mapper_handle.await;
+            handler.log_turn_cleanup_stage(
+                &turn_local_task_id,
+                execution_id,
+                if mapper_result.is_ok() {
+                    "observer_drained"
+                } else {
+                    "observer_failed"
+                },
+            );
+            if matches!(result.as_ref(),Err(error) if error==crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN)
+            {
+                if let Some(startup) = restore_startup.as_ref() {
+                    startup.finish();
+                }
+                match handler
+                    .defer_automatic_input(&turn_local_task_id, &request, execution_id)
+                    .await
+                {
+                    Ok(true) => {
+                        scheduled_turn_guard.transferred = true;
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(error) => result = Err(error.message),
+                }
+            }
+            if result.is_err() {
+                handler.event_goal_admission_failed(&turn_local_task_id, &request);
+            }
+            let runtime_was_stopped = interrupted_by_runtime_stop(&result);
+            scheduled_turn_guard.command_outcome = Some(match result.as_ref() {
+                Ok(turn) => command_journal::CommandState::from_execution(&turn.outcome),
+                Err(_) if runtime_was_stopped => command_journal::CommandState::RecoveryRequired,
+                Err(error) if error == CODEX_APP_SERVER_TURN_CANCELLED => {
+                    command_journal::CommandState::Cancelled
+                }
+                Err(_) => command_journal::CommandState::Failed,
+            });
             let goal_execution_needs_attention = match result.as_ref() {
-                Err(_) if interrupted_by_shutdown => false,
+                Err(_) if runtime_was_stopped => false,
                 Err(_) => true,
                 Ok(turn) => matches!(
                     turn.outcome,
@@ -1358,7 +2113,52 @@ impl RuntimeWorkRpcHandler {
                 restore_startup.finish();
             }
 
-            let _ = mapper_handle.await;
+            if let Some(hooks) = lifecycle.lock().expect("lifecycle lock").as_mut() {
+                let status = match &result {
+                    Ok(turn) => super::hooks::lifecycle_status(&turn.outcome),
+                    Err(error) if error == CODEX_APP_SERVER_TURN_CANCELLED => "interrupted",
+                    Err(_) if runtime_was_stopped => "interrupted",
+                    Err(_) => "failed",
+                };
+                hooks.finish(status);
+            }
+            if let Some(recovery) = result
+                .as_mut()
+                .ok()
+                .and_then(|turn| turn.quota_recovery.take())
+            {
+                let deferred = match recovery_account {
+                    Ok(account) => {
+                        handler
+                            .defer_quota_turn(recovery_turn, execution_id, recovery, account)
+                            .await
+                    }
+                    Err(error) => Err(AppIpcError::new("quota_recovery_unavailable", error)),
+                };
+                match deferred {
+                    Ok(true) => {
+                        scheduled_turn_guard.command_id = None;
+                        handler.persist_and_clear_active_codex_transcript(
+                            &turn_local_task_id,
+                            "completed",
+                            hook_turn
+                                .lock()
+                                .expect("hook turn context poisoned")
+                                .as_ref()
+                                .map(|turn| turn.turn_id.as_str()),
+                        );
+                        handler.clear_active_codex_turn(&turn_local_task_id, execution_id);
+                        handler.clear_active_request_user_input(&turn_local_task_id, execution_id);
+                        handler.mark_thread_event_routes_idle_for_local_task(&turn_local_task_id);
+                        return;
+                    }
+                    Ok(false) => {
+                        result = Err("Quota recovery cancelled by newer task activity".to_owned())
+                    }
+                    Err(error) => result = Err(error.message),
+                }
+                scheduled_turn_guard.command_outcome = Some(command_journal::CommandState::Failed);
+            }
             if !handler.is_current_local_task_execution(&turn_local_task_id, execution_id) {
                 log_executor_event(
                     "runtime work stale execution result ignored",
@@ -1373,35 +2173,36 @@ impl RuntimeWorkRpcHandler {
             }
 
             if matches!(result.as_ref(), Err(error) if error == CODEX_APP_SERVER_TURN_CANCELLED) {
-                let mut event_request = request.clone();
-                if let Some(active_turn) = hook_turn
+                let active_turn = hook_turn
                     .lock()
                     .expect("hook turn context lock should not be poisoned")
-                    .as_ref()
-                {
-                    event_request = handler.request_for_codex_turn(
-                        &turn_local_task_id,
-                        &request,
-                        &active_turn.turn_id,
-                    );
-                }
-                handler.persist_and_clear_active_codex_transcript(&turn_local_task_id, "cancelled");
+                    .clone();
+                let event_request = handler.request_for_codex_event(
+                    &turn_local_task_id,
+                    &request,
+                    active_turn.as_ref().map(|turn| turn.turn_id.as_str()),
+                );
+                handler.persist_and_clear_active_codex_transcript(
+                    &turn_local_task_id,
+                    "cancelled",
+                    active_turn.as_ref().map(|turn| turn.turn_id.as_str()),
+                );
                 if handler.settle_cancelled_local_task_execution(&turn_local_task_id, execution_id)
                 {
                     handler.finish_automation_run(
                         &turn_local_task_id,
+                        &event_request,
                         AutomationRunStatus::Cancelled,
                         Some("cancelled".to_owned()),
                     );
                     handler.finish_queue_run(
                         &turn_local_task_id,
+                        &event_request,
                         AutomationRunStatus::Cancelled,
                         Some("cancelled".to_owned()),
                         None,
                     );
-                    emit_response_event(
-                        &handler.event_tx,
-                        &handler.device_id,
+                    handler.emit_task_response(
                         "response.incomplete",
                         &turn_local_task_id,
                         &event_request,
@@ -1426,15 +2227,18 @@ impl RuntimeWorkRpcHandler {
                     ExecutionOutcome::Failed { .. } => "failed",
                     ExecutionOutcome::Running => "inProgress",
                 },
-                Err(_) if interrupted_by_executor_shutdown(&result) => "inProgress",
+                Err(_) if interrupted_by_runtime_stop(&result) => "inProgress",
                 Err(_) => "failed",
             };
-            handler
-                .persist_and_clear_active_codex_transcript(&turn_local_task_id, transcript_status);
             let active_turn = hook_turn
                 .lock()
                 .expect("hook turn context lock should not be poisoned")
                 .clone();
+            handler.persist_and_clear_active_codex_transcript(
+                &turn_local_task_id,
+                transcript_status,
+                active_turn.as_ref().map(|turn| turn.turn_id.as_str()),
+            );
             handler.handle_turn_result(
                 &turn_local_task_id,
                 execution_id,
@@ -1442,22 +2246,18 @@ impl RuntimeWorkRpcHandler {
                 active_turn.as_ref(),
                 result,
             );
+            handler.log_turn_cleanup_stage(
+                &turn_local_task_id,
+                execution_id,
+                "local_result_settled",
+            );
             handler.clear_active_codex_turn(&turn_local_task_id, execution_id);
             handler.clear_active_request_user_input(&turn_local_task_id, execution_id);
-            if interrupted_by_shutdown {
+            if runtime_was_stopped {
                 return;
             }
-            if goal_execution_needs_attention
-                && handler
-                    .local_task_link(&turn_local_task_id)
-                    .and_then(|link| link.goal_status)
-                    .as_deref()
-                    == Some("active")
-            {
-                handler.mark_active_goal_turn_needs_attention(&turn_local_task_id);
-            } else {
-                handler.clear_active_goal_turn(&turn_local_task_id);
-            }
+            handler
+                .settle_native_request_journal(&turn_local_task_id, goal_execution_needs_attention);
         });
         drop(turn_handle);
     }
@@ -1475,9 +2275,10 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn is_busy_local_task(&self, local_task_id: &str) -> bool {
         self.is_active_local_task(local_task_id)
+            || self.native_task_holds_capacity(local_task_id)
             || self.is_queued_local_task(local_task_id)
             || self
-                .preparing_worktree_turns
+                .preparing_turns
                 .lock()
                 .expect("preparation map poisoned")
                 .contains_key(local_task_id)
@@ -1487,24 +2288,46 @@ impl RuntimeWorkRpcHandler {
         &self,
         local_task_id: &str,
     ) -> Result<bool, AppIpcError> {
+        self.remove_queued_turn_for_command(local_task_id, None)
+            .await
+    }
+
+    pub(super) async fn remove_queued_turn_for_command(
+        &self,
+        local_task_id: &str,
+        command_id: Option<&str>,
+    ) -> Result<bool, AppIpcError> {
         let _operation = self.turn_queue_operation.lock().await;
+        // Cancellation and queue-to-preparation admission share this transaction.
+        // A checking turn must not repark after cancellation found no queued turn.
+        if command_id.is_none() && self.cancel_preparing_turn(local_task_id) {
+            self.request_active_turn_stop(local_task_id);
+        }
         let (previous, remaining_turns) = {
             let mut scheduler = self
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
-            let Some(position) = scheduler
-                .queued_turns
-                .iter()
-                .position(|turn| turn.local_task_id == local_task_id)
-            else {
+            let Some(position) = scheduler.queued_turns.iter().position(|turn| {
+                turn.local_task_id == local_task_id
+                    && command_id.map_or(true, |id| {
+                        turn.request
+                            .extra
+                            .get("runtime_command_id")
+                            .and_then(Value::as_str)
+                            == Some(id)
+                    })
+            }) else {
                 return Ok(false);
             };
             let previous = scheduler.clone();
             scheduler.queued_turns.remove(position);
             (previous, scheduler.queued_turns.clone())
         };
-        if let Err(error) = self.persist_turn_queue(remaining_turns).await {
+        if let Err(error) = self
+            .persist_turn_queue(remaining_turns, Some(&previous), &[])
+            .await
+        {
             *self
                 .turn_scheduler
                 .lock()
@@ -1515,35 +2338,50 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn finish_scheduled_turn(&self, local_task_id: &str) {
-        let _operation = self.turn_queue_operation.lock().await;
+        let operation = self.turn_queue_operation.clone().lock_owned().await;
+        self.finish_scheduled_turn_locked(local_task_id, operation)
+            .await;
+    }
+
+    pub(super) async fn finish_scheduled_turn_locked(
+        &self,
+        local_task_id: &str,
+        _operation: tokio::sync::OwnedMutexGuard<()>,
+    ) {
+        // A native Goal can outlive the local request that admitted it. Its
+        // task keeps the reservation until native execution actually settles.
+        if self.native_task_holds_capacity(local_task_id) {
+            return;
+        }
         let (previous, turns, remaining_turns) = {
             let mut scheduler = self
                 .turn_scheduler
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
             let previous = scheduler.clone();
+            scheduler.refresh_automatic_waits(&self.store, None);
             let turns = scheduler.finish(local_task_id);
-            let remaining_turns = (!turns.is_empty()).then(|| scheduler.queued_turns.clone());
+            let remaining_turns = scheduler.queued_turns.clone();
             (previous, turns, remaining_turns)
         };
-        if let Some(remaining_turns) = remaining_turns {
-            if let Err(error) = self.persist_turn_queue(remaining_turns).await {
-                let mut scheduler = self
-                    .turn_scheduler
-                    .lock()
-                    .expect("runtime turn scheduler lock should not be poisoned");
-                *scheduler = previous;
-                scheduler.active_task_ids.remove(local_task_id);
-                scheduler.active_tasks = scheduler.active_task_ids.len();
-                log_executor_event(
-                    "runtime turn queue drain persistence failed",
-                    &[("error", error.message)],
-                );
-                return;
-            }
+        if let Err(error) = self
+            .persist_turn_queue(remaining_turns, Some(&previous), &turns)
+            .await
+        {
+            let mut scheduler = self
+                .turn_scheduler
+                .lock()
+                .expect("runtime turn scheduler lock should not be poisoned");
+            *scheduler = previous;
+            scheduler.active_task_ids.remove(local_task_id);
+            log_executor_event(
+                "runtime turn queue drain persistence failed",
+                &[("error", error.message)],
+            );
+            return;
         }
         for turn in &turns {
-            self.reserve_worktree_preparation(turn);
+            self.reserve_turn_preparation(turn);
         }
         drop(_operation);
         for turn in turns {
@@ -1551,7 +2389,7 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn update_max_concurrent_tasks(&self, max_concurrent_tasks: usize) {
+    pub(super) async fn update_concurrency_settings(&self, settings: RuntimeSettings) {
         let _operation = self.turn_queue_operation.lock().await;
         let (previous, turns, remaining_turns) = {
             let mut scheduler = self
@@ -1559,18 +2397,22 @@ impl RuntimeWorkRpcHandler {
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
             let previous = scheduler.clone();
-            let turns = scheduler.update_limit(max_concurrent_tasks);
+            scheduler.refresh_automatic_waits(&self.store, None);
+            let turns = scheduler.update_limits(settings.clone());
             let remaining_turns = (!turns.is_empty()).then(|| scheduler.queued_turns.clone());
             (previous, turns, remaining_turns)
         };
         if let Some(remaining_turns) = remaining_turns {
-            if let Err(error) = self.persist_turn_queue(remaining_turns).await {
+            if let Err(error) = self
+                .persist_turn_queue(remaining_turns, Some(&previous), &turns)
+                .await
+            {
                 let mut scheduler = self
                     .turn_scheduler
                     .lock()
                     .expect("runtime turn scheduler lock should not be poisoned");
                 *scheduler = previous;
-                scheduler.max_concurrent_tasks = max_concurrent_tasks;
+                scheduler.settings = settings;
                 log_executor_event(
                     "runtime turn queue limit persistence failed",
                     &[("error", error.message)],
@@ -1579,7 +2421,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         for turn in &turns {
-            self.reserve_worktree_preparation(turn);
+            self.reserve_turn_preparation(turn);
         }
         drop(_operation);
         for turn in turns {
@@ -1588,6 +2430,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn resume_persisted_turns(&self) {
+        self.ensure_quota_waker();
         let _operation = self.turn_queue_operation.lock().await;
         let (previous, turns, remaining_turns) = {
             let mut scheduler = self
@@ -1595,13 +2438,17 @@ impl RuntimeWorkRpcHandler {
                 .lock()
                 .expect("runtime turn scheduler lock should not be poisoned");
             let previous = scheduler.clone();
+            scheduler.refresh_automatic_waits(&self.store, None);
             let turns = scheduler.take_available();
             if turns.is_empty() {
                 return;
             }
             (previous, turns, scheduler.queued_turns.clone())
         };
-        if let Err(error) = self.persist_turn_queue(remaining_turns).await {
+        if let Err(error) = self
+            .persist_turn_queue(remaining_turns, Some(&previous), &turns)
+            .await
+        {
             *self
                 .turn_scheduler
                 .lock()
@@ -1613,7 +2460,7 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         for turn in &turns {
-            self.reserve_worktree_preparation(turn);
+            self.reserve_turn_preparation(turn);
         }
         drop(_operation);
         for turn in turns {
@@ -1629,9 +2476,9 @@ impl RuntimeWorkRpcHandler {
         active_turn: Option<&ActiveCodexTurn>,
         result: Result<crate::agents::CodexAppServerTurn, String>,
     ) {
-        if interrupted_by_executor_shutdown(&result) {
+        if interrupted_by_runtime_stop(&result) {
             log_executor_event(
-                "runtime work turn interrupted by executor shutdown",
+                "runtime work turn interrupted by runtime stop",
                 &[
                     ("local_task_id", local_task_id.to_owned()),
                     ("execution_id", execution_id.to_string()),
@@ -1639,11 +2486,11 @@ impl RuntimeWorkRpcHandler {
             );
             return;
         }
-        let mut event_request = request.clone();
-        if let Some(active_turn) = active_turn {
-            event_request =
-                self.request_for_codex_turn(local_task_id, request, &active_turn.turn_id);
-        }
+        let event_request = self.request_for_codex_event(
+            local_task_id,
+            request,
+            active_turn.map(|turn| turn.turn_id.as_str()),
+        );
         let automation_result = match &result {
             Ok(turn) => match &turn.outcome {
                 ExecutionOutcome::Completed { .. } => Some((AutomationRunStatus::Succeeded, None)),
@@ -1671,6 +2518,13 @@ impl RuntimeWorkRpcHandler {
             },
             Err(_) => None,
         };
+        self.record_project_router_assessment(
+            request,
+            result
+                .as_ref()
+                .map(|turn| &turn.outcome)
+                .map_err(String::as_str),
+        );
         match result {
             Ok(turn) => {
                 let status = match &turn.outcome {
@@ -1698,7 +2552,7 @@ impl RuntimeWorkRpcHandler {
                     return;
                 }
                 if turn.goal_status_observed {
-                    self.sync_runtime_task_goal_status(local_task_id, turn.goal_status.clone());
+                    self.observe_runtime_task_goal_status(local_task_id, turn.goal_status.clone());
                 }
                 self.register_thread_event_route(
                     &thread_id,
@@ -1710,10 +2564,26 @@ impl RuntimeWorkRpcHandler {
                 self.register_codex_thread_workspace_root(&thread_id, &event_request, false);
                 let response_item_id = turn.response_item_id;
                 let response_value_origin = turn.response_value_origin;
+                if response_value_origin == crate::agents::CodexResponseValueOrigin::Final
+                    && matches!(&turn.outcome, ExecutionOutcome::Completed {content} if !content.trim().is_empty())
+                {
+                    self.record_identity_completion(
+                        local_task_id,
+                        request,
+                        active_turn,
+                        response_item_id.as_deref(),
+                        turn.completed_at_ms,
+                    );
+                }
                 match turn.outcome {
-                    ExecutionOutcome::Completed { content } => emit_response_event(
-                        &self.event_tx,
-                        &self.device_id,
+                    ExecutionOutcome::Completed { .. }
+                    | ExecutionOutcome::Cancelled { .. }
+                    | ExecutionOutcome::Failed { .. }
+                        if self.local_task_link(local_task_id).is_some_and(|link| {
+                            crate::runtime_work::lifecycle::native_execution_state(&link)
+                                .is_some_and(|state| state.request_turn_id.is_some())
+                        }) => {}
+                    ExecutionOutcome::Completed { content } => self.emit_task_response(
                         "response.completed",
                         local_task_id,
                         &event_request,
@@ -1727,27 +2597,24 @@ impl RuntimeWorkRpcHandler {
                             "durationMs": turn.duration_ms,
                         }),
                     ),
-                    ExecutionOutcome::WaitingForUserInput { stop_reason } => emit_response_event(
-                        &self.event_tx,
-                        &self.device_id,
-                        "response.completed",
-                        local_task_id,
-                        &event_request,
-                        json!({
-                            "value": "",
-                            "valueOrigin": "empty",
-                            "turnId": active_turn.map(|turn| &turn.turn_id),
-                            "startedAt": turn.started_at_ms,
-                            "completedAt": turn.completed_at_ms,
-                            "durationMs": turn.duration_ms,
-                            "stop_reason": stop_reason,
-                            "silent_exit": true,
-                            "silent_exit_reason": "waiting_for_user_input"
-                        }),
-                    ),
-                    ExecutionOutcome::Cancelled { message } => emit_response_event(
-                        &self.event_tx,
-                        &self.device_id,
+                    ExecutionOutcome::WaitingForUserInput { stop_reason } => self
+                        .emit_task_response(
+                            "response.completed",
+                            local_task_id,
+                            &event_request,
+                            json!({
+                                "value": "",
+                                "valueOrigin": "empty",
+                                "turnId": active_turn.map(|turn| &turn.turn_id),
+                                "startedAt": turn.started_at_ms,
+                                "completedAt": turn.completed_at_ms,
+                                "durationMs": turn.duration_ms,
+                                "stop_reason": stop_reason,
+                                "silent_exit": true,
+                                "silent_exit_reason": "waiting_for_user_input"
+                            }),
+                        ),
+                    ExecutionOutcome::Cancelled { message } => self.emit_task_response(
                         "response.incomplete",
                         local_task_id,
                         &event_request,
@@ -1759,10 +2626,13 @@ impl RuntimeWorkRpcHandler {
                         }),
                     ),
                     ExecutionOutcome::Failed { message } => {
-                        self.persist_failed_assistant_message(
+                        let failure_info = error_info(turn.error_type.as_deref(), Some(&message));
+                        self.persist_failed_assistant_message_with_info(
                             local_task_id,
                             &event_request,
                             &message,
+                            failure_info.clone(),
+                            false,
                         );
                         let mut fields =
                             task_fields(&event_request.task_id, &event_request.subtask_id);
@@ -1770,14 +2640,14 @@ impl RuntimeWorkRpcHandler {
                         fields.push(("error", message.clone()));
                         fields.push(("error_len", message.len().to_string()));
                         log_executor_event("runtime work turn failed", &fields);
-                        emit_response_event(
-                            &self.event_tx,
-                            &self.device_id,
+                        self.emit_task_response(
                             "response.failed",
                             local_task_id,
                             &event_request,
                             json!({
-                                "error": {"message": message},
+                                "error": {"message": message, "code": failure_info["code"]},
+                                "error_info": failure_info,
+                                "type": failure_info["code"],
                                 "startedAt": turn.started_at_ms,
                                 "completedAt": turn.completed_at_ms,
                                 "durationMs": turn.duration_ms,
@@ -1799,25 +2669,33 @@ impl RuntimeWorkRpcHandler {
                     return;
                 }
                 self.mark_thread_event_routes_idle_for_local_task(local_task_id);
+                let failure_info = error_info(None, Some(&error));
                 self.persist_failed_assistant_message(local_task_id, &event_request, &error);
                 let mut fields = task_fields(&event_request.task_id, &event_request.subtask_id);
                 fields.push(("local_task_id", local_task_id.to_owned()));
                 fields.push(("error", error.clone()));
                 fields.push(("error_len", error.len().to_string()));
                 log_executor_event("runtime work turn failed", &fields);
-                emit_response_event(
-                    &self.event_tx,
-                    &self.device_id,
+                self.emit_task_response(
                     "response.failed",
                     local_task_id,
                     &event_request,
-                    json!({"error": {"message": error}}),
+                    json!({
+                        "error": {"message": error, "code": failure_info["code"]},
+                        "error_info": failure_info,
+                    }),
                 );
             }
         }
         if let Some((status, error)) = automation_result {
-            self.finish_automation_run(local_task_id, status, error.clone());
-            self.finish_queue_run(local_task_id, status, error, queue_result_content);
+            self.finish_automation_run(local_task_id, &event_request, status, error.clone());
+            self.finish_queue_run(
+                local_task_id,
+                &event_request,
+                status,
+                error,
+                queue_result_content,
+            );
         }
     }
 
@@ -1827,7 +2705,50 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         error: &str,
     ) {
-        let timestamp = now_ms();
+        self.persist_failed_assistant_message_with_info(
+            local_task_id,
+            request,
+            error,
+            error_info(None, Some(error)),
+            true,
+        );
+    }
+
+    fn persist_failed_assistant_message_with_info(
+        &self,
+        local_task_id: &str,
+        request: &ExecutionRequest,
+        error: &str,
+        failure_info: Value,
+        preparation: bool,
+    ) {
+        let timestamp = if preparation {
+            self.store
+                .read_task(local_task_id, |link| link.completed_at)
+                .flatten()
+                .unwrap_or_else(now_ms)
+        } else {
+            now_ms()
+        };
+        self.persist_failed_assistant_message_with_timestamp(
+            local_task_id,
+            request,
+            error,
+            failure_info,
+            preparation,
+            timestamp,
+        );
+    }
+
+    fn persist_failed_assistant_message_with_timestamp(
+        &self,
+        local_task_id: &str,
+        request: &ExecutionRequest,
+        error: &str,
+        failure_info: Value,
+        preparation: bool,
+        timestamp: i64,
+    ) {
         let message = json!({
             "id": format!("{local_task_id}:assistant:{}", request.subtask_id),
             "role": "assistant",
@@ -1835,11 +2756,26 @@ impl RuntimeWorkRpcHandler {
             "status": "failed",
             "error": error,
             "errorType": "response.failed",
+            "errorCode": failure_info["code"],
+            "errorInfo": failure_info,
             "subtaskId": request.subtask_id,
             "createdAt": timestamp,
             "completedAt": timestamp,
         });
         self.store.update_task(local_task_id, |link| {
+            if preparation {
+                let diagnostic = link.runtime_handle["startupFailure"].clone();
+                let startup_error = AppIpcError::new("runtime_start_failed", error);
+                apply_local_task_failure_at(link, &startup_error, timestamp);
+                link.runtime_handle["startupFailure"] = diagnostic;
+                record_preparation_failure(
+                    link,
+                    request,
+                    &startup_error,
+                    &message["errorInfo"],
+                    timestamp,
+                );
+            }
             if link.thread_id.is_some() {
                 return;
             }
@@ -1902,7 +2838,7 @@ impl RuntimeWorkRpcHandler {
             thread_id,
             hook_user(request),
             PathBuf::from(workspace_path),
-            string_field(&request.model_config, "model_id"),
+            super::hooks::hook_model_identity(request).0,
         ) {
             log_executor_event(
                 "runtime work codex rollout thread registration failed",
@@ -1916,8 +2852,68 @@ impl RuntimeWorkRpcHandler {
 mod tests {
     use super::*;
 
+    #[test]
+    fn remote_personal_identity_respects_the_stored_task_scope() {
+        let request = ExecutionRequest::default();
+        assert!(personal_runtime_scope(&request, &json!({})));
+        for handle in [
+            json!({"origin": {"type": "connection_work"}}),
+            json!({"executionRequest": {"origin": {"type": "issue_dispatch"}}}),
+            json!({"executionRequest": {"standInDelegation": {}}}),
+            json!({"cloudProjectId": "shared"}),
+            json!({"wegentTeam": {"id": 42}}),
+        ] {
+            assert!(!personal_runtime_scope(&request, &handle));
+        }
+    }
+
+    #[test]
+    fn recovered_goal_does_not_rebind_persisted_user_message() {
+        let mut request = ExecutionRequest {
+            subtask_id: "submitted-subtask".to_owned(),
+            extra: serde_json::from_value(json!({
+                "client_user_message_id": "original-user",
+                "clientUserMessageId": "original-user",
+                "runtime_generated_user_message": true,
+            }))
+            .unwrap(),
+            ..ExecutionRequest::default()
+        };
+        assert_eq!(
+            initial_turn_presentation(&request),
+            Some((
+                "submitted-subtask".to_owned(),
+                Some("original-user".to_owned())
+            ))
+        );
+        let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        let normal = handler.request_for_codex_event("missing-task", &request, None);
+        assert_eq!(normal.extra, request.extra);
+        request
+            .extra
+            .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), json!(true));
+        assert_eq!(initial_turn_presentation(&request), None);
+
+        for turn_id in [None, Some("recovered-turn")] {
+            let recovered = handler.request_for_codex_event("missing-task", &request, turn_id);
+            assert_eq!(recovered.subtask_id, turn_id.unwrap_or("submitted-subtask"));
+            for key in [
+                "client_user_message_id",
+                "clientUserMessageId",
+                "runtime_generated_user_message",
+            ] {
+                assert!(
+                    !recovered.extra.contains_key(key),
+                    "Recovered turn retained {key}"
+                );
+            }
+        }
+        assert_eq!(request.extra["client_user_message_id"], "original-user");
+    }
+
     fn scheduled_turn(local_task_id: &str) -> SpawnTurnRequest {
         SpawnTurnRequest {
+            task_kind: None,
             local_task_id: local_task_id.to_owned(),
             runtime: "codex".to_owned(),
             request: ExecutionRequest::default(),
@@ -1977,7 +2973,7 @@ mod tests {
 
     #[test]
     fn scheduler_queues_over_limit_and_starts_in_fifo_order() {
-        let mut scheduler = RuntimeTurnScheduler::new(2, VecDeque::new());
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), VecDeque::new());
 
         assert_eq!(
             scheduler
@@ -2010,30 +3006,30 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["task-4"]
         );
-        assert_eq!(scheduler.active_tasks, 2);
+        assert_eq!(scheduler.active_task_ids.len(), 2);
         assert!(scheduler.queued_turns.is_empty());
     }
 
     #[test]
     fn scheduler_serializes_turns_for_the_same_task() {
-        let mut scheduler = RuntimeTurnScheduler::new(2, VecDeque::new());
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), VecDeque::new());
 
         assert!(scheduler.enqueue(scheduled_turn("task-1")).is_some());
         assert!(scheduler.enqueue(scheduled_turn("task-1")).is_none());
         assert_eq!(scheduler.queued_turns.len(), 1);
-        assert_eq!(scheduler.active_tasks, 1);
+        assert_eq!(scheduler.active_task_ids.len(), 1);
 
         let started = scheduler.finish("task-1");
 
         assert_eq!(started.len(), 1);
         assert_eq!(started[0].local_task_id, "task-1");
-        assert_eq!(scheduler.active_tasks, 1);
+        assert_eq!(scheduler.active_task_ids.len(), 1);
         assert!(scheduler.queued_turns.is_empty());
     }
 
     #[test]
     fn scheduler_skips_queued_turns_for_tasks_that_are_still_active() {
-        let mut scheduler = RuntimeTurnScheduler::new(2, VecDeque::new());
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), VecDeque::new());
         assert!(scheduler.enqueue(scheduled_turn("task-1")).is_some());
         assert!(scheduler.enqueue(scheduled_turn("task-2")).is_some());
         scheduler.enqueue_queued(scheduled_turn("task-1"));
@@ -2045,13 +3041,13 @@ mod tests {
         assert_eq!(started[0].local_task_id, "task-3");
         assert_eq!(scheduler.queued_turns.len(), 1);
         assert_eq!(scheduler.queued_turns[0].local_task_id, "task-1");
-        assert!(scheduler.active_task_ids.contains("task-1"));
-        assert!(scheduler.active_task_ids.contains("task-3"));
+        assert!(scheduler.active_task_ids.contains_key("task-1"));
+        assert!(scheduler.active_task_ids.contains_key("task-3"));
     }
 
     #[test]
     fn forced_turn_overcommits_without_releasing_more_queued_work() {
-        let mut scheduler = RuntimeTurnScheduler::new(1, VecDeque::new());
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), VecDeque::new());
         assert!(scheduler.enqueue(scheduled_turn("running")).is_some());
         assert!(scheduler.enqueue(scheduled_turn("forced")).is_none());
         assert!(scheduler.enqueue(scheduled_turn("waiting")).is_none());
@@ -2062,9 +3058,9 @@ mod tests {
                 .map(|turn| turn.local_task_id),
             Some("forced".to_owned())
         );
-        assert_eq!(scheduler.active_tasks, 2);
+        assert_eq!(scheduler.active_task_ids.len(), 2);
         assert!(scheduler.finish("running").is_empty());
-        assert_eq!(scheduler.active_tasks, 1);
+        assert_eq!(scheduler.active_task_ids.len(), 1);
         assert_eq!(
             scheduler
                 .finish("forced")
@@ -2073,12 +3069,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["waiting"]
         );
-        assert_eq!(scheduler.active_tasks, 1);
+        assert_eq!(scheduler.active_task_ids.len(), 1);
     }
 
     #[test]
     fn forced_enqueue_starts_new_work_without_disturbing_the_existing_queue() {
-        let mut scheduler = RuntimeTurnScheduler::new(1, VecDeque::new());
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), VecDeque::new());
         assert!(scheduler.enqueue(scheduled_turn("running")).is_some());
         assert!(scheduler.enqueue(scheduled_turn("waiting")).is_none());
 
@@ -2088,7 +3084,7 @@ mod tests {
                 .local_task_id,
             "forced"
         );
-        assert_eq!(scheduler.active_tasks, 2);
+        assert_eq!(scheduler.active_task_ids.len(), 2);
         assert_eq!(
             scheduler
                 .queued_turns
@@ -2101,26 +3097,26 @@ mod tests {
 
     #[test]
     fn increasing_limit_starts_queued_turns_immediately() {
-        let mut scheduler = RuntimeTurnScheduler::new(1, VecDeque::new());
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), VecDeque::new());
         assert!(scheduler.enqueue(scheduled_turn("task-1")).is_some());
         assert!(scheduler.enqueue(scheduled_turn("task-2")).is_none());
         assert!(scheduler.enqueue(scheduled_turn("task-3")).is_none());
 
         let started = scheduler
-            .update_limit(3)
+            .update_limits(RuntimeSettings::uniform(3))
             .into_iter()
             .map(|turn| turn.local_task_id)
             .collect::<Vec<_>>();
 
         assert_eq!(started, vec!["task-2", "task-3"]);
-        assert_eq!(scheduler.active_tasks, 3);
+        assert_eq!(scheduler.active_task_ids.len(), 3);
         assert!(scheduler.queued_turns.is_empty());
     }
 
     #[test]
     fn scheduler_reorders_the_real_fifo_queue() {
         let scheduler = RuntimeTurnScheduler::new(
-            1,
+            RuntimeSettings::uniform(1),
             VecDeque::from([
                 scheduled_turn("task-1"),
                 scheduled_turn("task-2"),
@@ -2211,6 +3207,40 @@ mod tests {
     }
 
     #[test]
+    fn accepted_command_and_waiting_queue_share_one_encrypted_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("turn-queue.json");
+        let mut turn = scheduled_turn("task-command");
+        turn.request.prompt = json!("durable input");
+        turn.request.extra.insert("user_id".into(), json!(7));
+        turn.request.auth_token = Some("command-secret".into());
+        apply_runtime_payload_metadata(
+            &mut turn.request,
+            &json!({"commandId":"stable-command","message":"durable input"}),
+        );
+        let command = command_journal::RuntimeCommand::from_turn(
+            &turn,
+            command_journal::CommandState::Dispatching,
+        )
+        .unwrap()
+        .unwrap();
+        let journal = std::collections::BTreeMap::from([(command.key(), command)]);
+        write_runtime_turn_state(&path, &VecDeque::new(), &HashMap::new(), &journal).unwrap();
+        let restored = read_runtime_turn_state(&path).unwrap();
+        let command = restored.commands.values().next().unwrap();
+        assert_eq!(command.state, command_journal::CommandState::Dispatching);
+        assert_eq!(command.turn.request.prompt, json!("durable input"));
+        assert_eq!(
+            command.turn.request.auth_token.as_deref(),
+            Some("command-secret")
+        );
+        let disk = fs::read_to_string(&path).unwrap();
+        assert!(!disk.contains("durable input"));
+        assert!(!disk.contains("command-secret"));
+        assert!(restored.queued_turns.is_empty());
+    }
+
+    #[test]
     fn persisted_queue_retains_active_goal_turns_separately_from_waiting_turns() {
         let temp = tempfile::tempdir().expect("temporary queue directory should exist");
         let queue_path = temp.path().join("turn-queue.json");
@@ -2218,8 +3248,13 @@ mod tests {
         let active_goal_turns =
             HashMap::from([("task-goal".to_owned(), scheduled_turn("task-goal"))]);
 
-        write_runtime_turn_state(&queue_path, &queued, &active_goal_turns)
-            .expect("runtime queue state should be persisted");
+        write_runtime_turn_state(
+            &queue_path,
+            &queued,
+            &active_goal_turns,
+            &Default::default(),
+        )
+        .expect("runtime queue state should be persisted");
 
         let restored =
             read_runtime_turn_state(&queue_path).expect("runtime queue state should be restored");
@@ -2314,23 +3349,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_standard_hook_user_from_execution_request() {
-        let mut request = ExecutionRequest {
-            user_name: Some("alice".to_owned()),
-            ..ExecutionRequest::default()
-        };
-        request.extra.insert("user_id".to_owned(), json!(42));
-
-        assert_eq!(
-            hook_user(&request),
-            HookUser {
-                id: Some("42".to_owned()),
-                name: "alice".to_owned(),
-            }
-        );
-    }
-
-    #[test]
     fn resolves_anonymous_hook_user_without_private_config_fallbacks() {
         assert_eq!(
             hook_user(&ExecutionRequest::default()),
@@ -2341,3 +3359,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "preparation_terminal_tests.rs"]
+mod preparation_terminal_tests;

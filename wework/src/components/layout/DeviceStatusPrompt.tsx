@@ -1,24 +1,32 @@
-import { AlertCircle, ArrowUpCircle, Loader2, PlusCircle } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { CloudDeviceRestartProgress } from '@/features/cloud-devices/WorkbenchCloudDeviceRestarts'
+import {
+  cloudDeviceRestartKey,
+  useWorkbenchCloudDeviceRestarts,
+} from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   WEWORK_MIN_EXECUTOR_VERSION,
   canRequestDeviceUpgrade,
   hasWeWorkUpdateAvailable,
   isClaudeCodeDevice,
+  isCloudDevice,
   isDeviceBelowWeWorkVersion,
   isDeviceRunningTask,
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
+import { cn } from '@/lib/utils'
 import {
   findWorkbenchDevice,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
 } from '@/lib/workbench-device'
-import { cn } from '@/lib/utils'
 import type { DeviceInfo } from '@/types/api'
 import type { DeviceUpgradeState } from '@/types/device-events'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { AlertCircle, ArrowUpCircle, Loader2, PlusCircle, RotateCcw } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { useSidebarDeviceObservation } from './sidebarDeviceObservation'
 
 interface DeviceStatusPromptProps {
   devices: DeviceInfo[]
@@ -31,52 +39,6 @@ interface DeviceStatusPromptProps {
   presentation?: 'banner' | 'sidebar-action'
   hideAvailableUpdates?: boolean
   className?: string
-}
-
-const SIDEBAR_EMPTY_DEVICE_FALLBACK_MS = 30_000
-const SIDEBAR_TOOLTIP_MAX_WIDTH = 288
-const SIDEBAR_TOOLTIP_MARGIN = 8
-const SIDEBAR_DEVICE_CACHE_KEY = 'wework.sidebar.lastNonEmptyDevices'
-
-let sidebarDeviceMemoryCache: {
-  devices: DeviceInfo[]
-  updatedAt: number
-} | null = null
-
-function readSidebarDeviceCache() {
-  if (sidebarDeviceMemoryCache) return sidebarDeviceMemoryCache
-
-  try {
-    const value = window.sessionStorage.getItem(SIDEBAR_DEVICE_CACHE_KEY)
-    if (!value) return null
-    const parsed = JSON.parse(value)
-    if (!parsed || !Array.isArray(parsed.devices) || typeof parsed.updatedAt !== 'number') {
-      return null
-    }
-    sidebarDeviceMemoryCache = parsed
-    return parsed as { devices: DeviceInfo[]; updatedAt: number }
-  } catch {
-    return null
-  }
-}
-
-function readFreshSidebarDeviceCache(maxAgeMs: number) {
-  const cached = readSidebarDeviceCache()
-  if (!cached) return null
-
-  return Date.now() - cached.updatedAt < maxAgeMs ? cached : null
-}
-
-function writeSidebarDeviceCache(devices: DeviceInfo[], updatedAt: number) {
-  sidebarDeviceMemoryCache = { devices, updatedAt }
-  try {
-    window.sessionStorage.setItem(
-      SIDEBAR_DEVICE_CACHE_KEY,
-      JSON.stringify(sidebarDeviceMemoryCache)
-    )
-  } catch {
-    // Keep the in-memory cache when browser storage is unavailable.
-  }
 }
 
 function getDeviceName(device: DeviceInfo, t: ReturnType<typeof useTranslation>['t']): string {
@@ -99,7 +61,41 @@ function isUpgradeActive(upgradeState: DeviceUpgradeState | undefined): boolean 
   )
 }
 
-export function DeviceStatusPrompt({
+export function DeviceStatusPrompt(props: DeviceStatusPromptProps) {
+  const cloudRestarts = useWorkbenchCloudDeviceRestarts()
+  const activeDevice = findWorkbenchDevice(props.devices, props.activeDeviceId)
+  const activeKey = activeDevice ? cloudDeviceRestartKey(activeDevice) : props.activeDeviceId
+  const progress = cloudRestarts?.progress ?? {}
+  const restartProgress = Object.entries(progress)
+    .filter(([key]) => !activeKey || key === activeKey)
+    .map(([, entry]) => entry)
+  const showOtherDevices =
+    !activeKey &&
+    props.devices.some(
+      device => isClaudeCodeDevice(device) && !progress[cloudDeviceRestartKey(device)]
+    )
+
+  return (
+    <>
+      {restartProgress.length > 0 && (
+        <div data-testid="device-status-restart-progress" className={props.className}>
+          {restartProgress.map(({ device }) => (
+            <CloudDeviceRestartProgress
+              key={device.device_id}
+              device={device}
+              compact={props.presentation === 'sidebar-action'}
+            />
+          ))}
+        </div>
+      )}
+      {(restartProgress.length === 0 || showOtherDevices) && (
+        <DeviceStatusPromptContent {...props} />
+      )}
+    </>
+  )
+}
+
+function DeviceStatusPromptContent({
   devices,
   upgradingDevices,
   onUpgradeDevice,
@@ -112,31 +108,10 @@ export function DeviceStatusPrompt({
   className,
 }: DeviceStatusPromptProps) {
   const { t } = useTranslation('common')
+  const cloudRestarts = useWorkbenchCloudDeviceRestarts()
   const [manualPending, setManualPending] = useState(false)
-  const [sidebarTooltipPosition, setSidebarTooltipPosition] = useState<{
-    left: number
-    top: number
-    maxWidth: number
-  } | null>(null)
-  const [sidebarTooltipOpen, setSidebarTooltipOpen] = useState(false)
-  const sidebarActionRef = useRef<HTMLDivElement>(null)
-  const sidebarTooltipRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    if (presentation === 'sidebar-action' && devices.length > 0) {
-      writeSidebarDeviceCache(devices, Date.now())
-    }
-  }, [devices, presentation])
-
-  const sidebarDeviceCache =
-    presentation === 'sidebar-action'
-      ? readFreshSidebarDeviceCache(SIDEBAR_EMPTY_DEVICE_FALLBACK_MS)
-      : null
-  const canUseSidebarDeviceFallback =
-    presentation === 'sidebar-action' && devices.length === 0 && sidebarDeviceCache !== null
-  const effectiveDevices = canUseSidebarDeviceFallback
-    ? (sidebarDeviceCache?.devices ?? devices)
-    : devices
+  const effectiveDevices = useSidebarDeviceObservation(devices, presentation === 'sidebar-action')
   const claudeCodeDevices = useMemo(
     () => effectiveDevices.filter(isClaudeCodeDevice),
     [effectiveDevices]
@@ -173,35 +148,65 @@ export function DeviceStatusPrompt({
     }
   }
 
-  const updateSidebarTooltipPosition = () => {
-    const rect = sidebarActionRef.current?.getBoundingClientRect()
-    if (!rect) return
-
-    const viewportMaxWidth = Math.max(0, window.innerWidth - SIDEBAR_TOOLTIP_MARGIN * 2)
-    const maxWidth = Math.min(SIDEBAR_TOOLTIP_MAX_WIDTH, viewportMaxWidth)
-    const measuredWidth = sidebarTooltipRef.current?.offsetWidth ?? 0
-    const tooltipWidth = measuredWidth > 0 ? measuredWidth : maxWidth
-    const maxLeft = Math.max(
-      SIDEBAR_TOOLTIP_MARGIN,
-      window.innerWidth - tooltipWidth - SIDEBAR_TOOLTIP_MARGIN
+  const deviceActions = (deviceIds: string[], upgradeLabel: string) => {
+    const cloudTargets = claudeCodeDevices.filter(
+      device => isCloudDevice(device) && deviceIds.includes(device.device_id)
     )
-
-    setSidebarTooltipPosition({
-      left: Math.max(SIDEBAR_TOOLTIP_MARGIN, Math.min(rect.left, maxLeft)),
-      top: rect.bottom + SIDEBAR_TOOLTIP_MARGIN,
-      maxWidth,
-    })
+    const restartTargets = cloudRestarts
+      ? cloudTargets.filter(device => !cloudRestarts.isRestarting(device))
+      : []
+    const upgradeIds = deviceIds.filter(id => !cloudTargets.some(device => device.device_id === id))
+    return [
+      ...(upgradeIds.length
+        ? [{ name: 'upgrade', label: upgradeLabel, run: () => void runUpgrades(upgradeIds) }]
+        : []),
+      ...(restartTargets.length && cloudRestarts
+        ? [
+            {
+              name: 'restart',
+              label:
+                restartTargets.length === 1
+                  ? t('workbench.connection_restart_action')
+                  : t('workbench.device_status_restart_devices_action', {
+                      count: restartTargets.length,
+                    }),
+              run: () => cloudRestarts.requestRestart(restartTargets),
+            },
+          ]
+        : []),
+    ]
   }
 
-  const openSidebarTooltip = () => {
-    updateSidebarTooltipPosition()
-    setSidebarTooltipOpen(true)
-    window.requestAnimationFrame(updateSidebarTooltipPosition)
-  }
-
-  const closeSidebarTooltip = () => {
-    setSidebarTooltipOpen(false)
-  }
+  const renderDeviceActionButtons = (
+    deviceIds: string[],
+    upgradeLabel: string,
+    testId: string,
+    buttonClass: string
+  ) =>
+    deviceActions(deviceIds, upgradeLabel).map(({ name, label, run }) => (
+      <ControlButton
+        variant="unstyled"
+        key={name}
+        type="button"
+        data-testid={name === 'restart' ? 'device-status-restart-button' : testId}
+        disabled={manualPending}
+        onClick={run}
+        className={cn(
+          'inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 font-medium disabled:cursor-not-allowed disabled:opacity-60',
+          name === 'restart' && 'min-h-11 min-w-11 md:min-h-0 md:min-w-0',
+          buttonClass
+        )}
+      >
+        {manualPending ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : name === 'restart' ? (
+          <RotateCcw className="h-3.5 w-3.5" />
+        ) : (
+          <ArrowUpCircle className="h-3.5 w-3.5" />
+        )}
+        {label}
+      </ControlButton>
+    ))
 
   const renderSidebarAction = ({
     message,
@@ -218,63 +223,55 @@ export function DeviceStatusPrompt({
   }) => {
     const toneClass =
       tone === 'danger'
-        ? 'bg-red-50 text-red-600 hover:bg-red-100 disabled:hover:bg-red-50'
-        : 'bg-blue-50 text-blue-600 hover:bg-blue-100 disabled:hover:bg-blue-50'
-    const tooltip = (
-      <div
-        ref={sidebarTooltipRef}
-        data-testid="device-status-sidebar-tooltip"
-        style={
-          sidebarTooltipPosition
-            ? {
-                left: sidebarTooltipPosition.left,
-                top: sidebarTooltipPosition.top,
-                maxWidth: sidebarTooltipPosition.maxWidth,
-              }
-            : undefined
-        }
-        className={cn(
-          'pointer-events-none fixed z-system-popover w-max min-w-0 whitespace-normal break-words rounded-md border border-border bg-background px-3 py-2 text-xs leading-5 text-text-primary shadow-[0_16px_44px_rgba(0,0,0,0.16)] ring-1 ring-black/5',
-          sidebarTooltipOpen ? 'block' : 'hidden'
-        )}
-      >
-        {message}
-      </div>
-    )
+        ? 'bg-destructive/10 text-destructive hover:bg-destructive/15 disabled:hover:bg-destructive/10 wework:bg-red-50 wework:text-red-600 wework:hover:bg-red-100 wework:disabled:hover:bg-red-50'
+        : 'bg-focus/10 text-focus hover:bg-focus/15 disabled:hover:bg-focus/10 wework:bg-blue-50 wework:text-blue-600 wework:hover:bg-blue-100 wework:disabled:hover:bg-blue-50'
+    const actions = loading
+      ? [{ name: 'upgrade', label: actionLabel, run: undefined }]
+      : deviceActions(deviceIds, actionLabel)
 
     return (
-      <>
+      <Tooltip
+        label={message}
+        side="bottom"
+        align="start"
+        testId="device-status-sidebar-tooltip"
+        className="max-w-72 whitespace-normal break-words"
+      >
         <div
-          ref={sidebarActionRef}
           data-testid="device-status-prompt"
-          className={cn('relative shrink-0', className)}
-          onMouseEnter={openSidebarTooltip}
-          onMouseMove={updateSidebarTooltipPosition}
-          onMouseLeave={closeSidebarTooltip}
-          onFocusCapture={openSidebarTooltip}
-          onBlurCapture={closeSidebarTooltip}
+          className={cn('relative flex shrink-0 gap-1', className)}
         >
-          <button
-            type="button"
-            data-testid="device-status-sidebar-action-button"
-            disabled={manualPending || loading || deviceIds.length === 0}
-            onClick={() => void runUpgrades(deviceIds)}
-            aria-label={message}
-            className={cn(
-              'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
-              toneClass
-            )}
-          >
-            {manualPending || loading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <ArrowUpCircle className="h-3.5 w-3.5" />
-            )}
-            <span>{actionLabel}</span>
-          </button>
+          {actions.map(({ name, label, run }) => (
+            <ControlButton
+              variant="unstyled"
+              key={name}
+              type="button"
+              data-testid={
+                name === 'restart'
+                  ? 'device-status-sidebar-restart-button'
+                  : 'device-status-sidebar-action-button'
+              }
+              disabled={manualPending || loading || deviceIds.length === 0}
+              onClick={run}
+              aria-label={`${label}. ${message}`}
+              className={cn(
+                'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                name === 'restart' && 'min-h-11 min-w-11 md:min-h-0 md:min-w-0',
+                toneClass
+              )}
+            >
+              {manualPending || loading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : name === 'restart' ? (
+                <RotateCcw className="h-3.5 w-3.5" />
+              ) : (
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+              )}
+              <span>{label}</span>
+            </ControlButton>
+          ))}
         </div>
-        {typeof document === 'undefined' ? tooltip : createPortal(tooltip, document.body)}
-      </>
+      </Tooltip>
     )
   }
 
@@ -292,7 +289,8 @@ export function DeviceStatusPrompt({
       >
         <AlertCircle className="h-3.5 w-3.5 shrink-0 text-text-muted" />
         <span className="min-w-0 flex-1">{t('workbench.device_status_no_devices')}</span>
-        <button
+        <ControlButton
+          variant="unstyled"
           type="button"
           data-testid="device-status-create-device-button"
           onClick={onOpenCloudDeviceSettings}
@@ -300,7 +298,7 @@ export function DeviceStatusPrompt({
         >
           <PlusCircle className="h-3.5 w-3.5" />
           {t('workbench.device_status_create_device')}
-        </button>
+        </ControlButton>
       </div>
     )
   }
@@ -344,16 +342,21 @@ export function DeviceStatusPrompt({
   if (activeDevice && isDeviceBelowWeWorkVersion(activeDevice)) {
     const canUpgrade = canRequestDeviceUpgrade(activeDevice)
     const upgradeDeviceIds = canUpgrade ? [activeDevice.device_id] : []
-    const message = canUpgrade
-      ? t('workbench.device_status_active_upgrade_required', {
+    const message = isCloudDevice(activeDevice)
+      ? t('workbench.device_status_cloud_version_required', {
           device: getDeviceName(activeDevice, t),
           version: WEWORK_MIN_EXECUTOR_VERSION,
         })
-      : t('workbench.device_status_active_upgrade_waiting', {
-          device: getDeviceName(activeDevice, t),
-          reason: getBlockedReason(activeDevice, t),
-          version: WEWORK_MIN_EXECUTOR_VERSION,
-        })
+      : canUpgrade
+        ? t('workbench.device_status_active_upgrade_required', {
+            device: getDeviceName(activeDevice, t),
+            version: WEWORK_MIN_EXECUTOR_VERSION,
+          })
+        : t('workbench.device_status_active_upgrade_waiting', {
+            device: getDeviceName(activeDevice, t),
+            reason: getBlockedReason(activeDevice, t),
+            version: WEWORK_MIN_EXECUTOR_VERSION,
+          })
 
     if (presentation === 'sidebar-action') {
       if (!canUpgrade) return null
@@ -370,28 +373,18 @@ export function DeviceStatusPrompt({
       <div
         data-testid="device-status-prompt"
         className={cn(
-          'flex items-center gap-2 rounded-lg border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900',
+          'flex items-center gap-2 rounded-lg border border-warning/60 bg-warning/10 px-3 py-2 text-xs text-warning wework:border-amber-300/60 wework:bg-amber-50 wework:text-amber-900',
           compact && 'mx-0',
           className
         )}
       >
-        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-warning wework:text-amber-600" />
         <span className="min-w-0 flex-1">{message}</span>
-        {upgradeDeviceIds.length > 0 && (
-          <button
-            type="button"
-            data-testid="device-status-upgrade-button"
-            disabled={manualPending}
-            onClick={() => void runUpgrades(upgradeDeviceIds)}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 font-medium text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {manualPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <ArrowUpCircle className="h-3.5 w-3.5" />
-            )}
-            {t('workbench.device_status_upgrade_action')}
-          </button>
+        {renderDeviceActionButtons(
+          upgradeDeviceIds,
+          t('workbench.device_status_upgrade_action'),
+          'device-status-upgrade-button',
+          'text-warning hover:bg-warning/15 wework:text-amber-900 wework:hover:bg-amber-100'
         )}
       </div>
     )
@@ -435,8 +428,11 @@ export function DeviceStatusPrompt({
     const upgradeDeviceIds = upgradeDevices.map(device => device.device_id)
     const blockedDevice = lowVersionBlockedDevices[0]
     const upgradeDevice = upgradeDevices[0]
-    const message =
-      blockedDevice && upgradeDeviceIds.length === 0
+    const message = outdatedDevices.some(isCloudDevice)
+      ? t('workbench.device_status_cloud_versions_required', {
+          version: WEWORK_MIN_EXECUTOR_VERSION,
+        })
+      : blockedDevice && upgradeDeviceIds.length === 0
         ? t('workbench.device_status_upgrade_waiting', {
             device: getDeviceName(blockedDevice, t),
             reason: getBlockedReason(blockedDevice, t),
@@ -467,32 +463,20 @@ export function DeviceStatusPrompt({
       <div
         data-testid="device-status-prompt"
         className={cn(
-          'flex items-center gap-2 rounded-lg border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900',
+          'flex items-center gap-2 rounded-lg border border-warning/60 bg-warning/10 px-3 py-2 text-xs text-warning wework:border-amber-300/60 wework:bg-amber-50 wework:text-amber-900',
           compact && 'mx-0',
           className
         )}
       >
-        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-warning wework:text-amber-600" />
         <span className="min-w-0 flex-1">{message}</span>
-        {upgradeDeviceIds.length > 0 && (
-          <button
-            type="button"
-            data-testid="device-status-upgrade-button"
-            disabled={manualPending}
-            onClick={() => void runUpgrades(upgradeDeviceIds)}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 font-medium text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {manualPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <ArrowUpCircle className="h-3.5 w-3.5" />
-            )}
-            {upgradeDevices.length === 1
-              ? t('workbench.device_status_upgrade_single_action')
-              : t('workbench.device_status_upgrade_devices_action', {
-                  count: upgradeDevices.length,
-                })}
-          </button>
+        {renderDeviceActionButtons(
+          upgradeDeviceIds,
+          upgradeDevices.length === 1
+            ? t('workbench.device_status_upgrade_single_action')
+            : t('workbench.device_status_upgrade_devices_action', { count: upgradeDevices.length }),
+          'device-status-upgrade-button',
+          'text-warning hover:bg-warning/15 wework:text-amber-900 wework:hover:bg-amber-100'
         )}
       </div>
     )
@@ -556,20 +540,12 @@ export function DeviceStatusPrompt({
             count: updateCandidates.length,
           })}
         </span>
-        <button
-          type="button"
-          data-testid="device-status-update-button"
-          disabled={manualPending}
-          onClick={() => void runUpgrades(upgradeDeviceIds)}
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 font-medium text-primary hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {manualPending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <ArrowUpCircle className="h-3.5 w-3.5" />
-          )}
-          {t('workbench.device_status_update_action')}
-        </button>
+        {renderDeviceActionButtons(
+          upgradeDeviceIds,
+          t('workbench.device_status_update_action'),
+          'device-status-update-button',
+          'text-primary hover:bg-primary/10'
+        )}
       </div>
     )
   }

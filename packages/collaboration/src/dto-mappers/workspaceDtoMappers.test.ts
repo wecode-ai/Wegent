@@ -9,12 +9,59 @@ import {
   mapCollaborationExecutionEnvironmentDto,
   mapCollaborationExecutionDto,
   mapCollaborationOwnedAgentDto,
+  mapCollaborationWorkspaceDto,
   mapWorkspaceDeliveryDto,
   mapWorkspaceIssueCollaboratorDto,
   mapWorkspaceTaskBindingDto,
 } from "./workspaceDtoMappers";
 
 describe("workspace DTO mappers", () => {
+  it("preserves the explicit system-default identity without inferring it from a name", () => {
+    expect(
+      mapCollaborationWorkspaceDto({
+        id: "default",
+        name: "Renamed",
+        is_system_default: true,
+      }).is_system_default,
+    ).toBe(true);
+    expect(
+      mapCollaborationWorkspaceDto({
+        id: "business",
+        name: "默认空间",
+        is_default: true,
+      }).is_system_default,
+    ).toBeUndefined();
+    expect(
+      mapCollaborationWorkspaceDto({ id: "business", is_system_default: false })
+        .is_system_default,
+    ).toBe(false);
+  });
+  it.each(["available", "unavailable", "unchecked"])(
+    "preserves the explicit %s readiness state",
+    (status) => {
+      expect(mapCollaborationOwnedAgentDto({ id: 12, status }).status).toBe(
+        status,
+      );
+    },
+  );
+
+  it("does not treat an absent or unknown readiness state as selectable", () => {
+    for (const status of [undefined, null, "other"]) {
+      expect(mapCollaborationOwnedAgentDto({ id: 12, status }).status).toBe(
+        "unavailable",
+      );
+    }
+  });
+
+  it("maps v1 read-only roles without manufacturing ownership capabilities", () => {
+    const workspace = mapCollaborationWorkspaceDto({
+      id: "old-space",
+      access_role: "Reporter",
+      created_by_user_id: 1,
+    });
+    expect(workspace.access_role).toBe("Viewer");
+    expect(workspace.owner_user_id).toBeUndefined();
+  });
   it("uses resource identifiers instead of authorization binding identifiers", () => {
     expect(
       mapCollaborationOwnedAgentDto({
@@ -163,6 +210,7 @@ describe("workspace DTO mappers", () => {
       mapWorkspaceDeliveryDto({
         id: "delivery-1",
         loop_item_id: "issue-1",
+        created_by_user_id: 8,
         status: "delivered",
         markdown: "# Result",
         chat: { message: "done" },
@@ -184,6 +232,7 @@ describe("workspace DTO mappers", () => {
     ).toMatchObject({
       id: "delivery-1",
       issueId: "issue-1",
+      createdByUserId: 8,
       status: "delivered",
       markdown: "# Result",
       assets: [{ displayName: "report.txt", sizeBytes: 12 }],

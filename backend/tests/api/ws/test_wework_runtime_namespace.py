@@ -95,6 +95,37 @@ async def test_runtime_event_forwards_im_chunk_to_channel_callbacks(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_guided_im_message_gets_current_turn_output(monkeypatch):
+    namespace = DeviceNamespace()
+    forward = AsyncMock()
+    monkeypatch.setattr(
+        local_task_responses, "forward_event_to_channel_callbacks", forward
+    )
+    guided_source = {**_im_source(), "callback_id": "guided-message"}
+
+    result = await _relay_runtime_event(
+        namespace,
+        monkeypatch,
+        {
+            "event_type": "response.output_text.delta",
+            "taskId": "runtime-375023196",
+            "subtaskId": "active-turn",
+            "data": {"delta": "Hi!", "offset": 3},
+            "standInGuidanceSources": {"guided-message": guided_source},
+        },
+    )
+
+    assert result == {"success": True}
+    forward.assert_awaited_once()
+    assert forward.await_args.kwargs["event"].content == "Hi!"
+    assert forward.await_args.kwargs["task_id"] == (
+        local_task_responses.runtime_local_task_callback_key(
+            "local-device", "runtime-375023196", "guided-message"
+        )
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("event_type", "event_data", "expected_type"),
     [
@@ -542,21 +573,35 @@ async def test_runtime_event_projects_logical_id_but_publishes_runtime_route(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["event", "terminal"])
+@pytest.mark.parametrize(
+    "message_type,metadata",
+    [("agent_chunk", {}), ("agent_status", {}), ("text", {"kind": "task_ai_subagent"})],
+)
 async def test_device_runtime_event_persists_project_chat_before_browser_relay(
     monkeypatch,
+    message_type,
+    metadata,
+    delivery,
 ):
     namespace = DeviceNamespace()
     calls: list[str] = []
     sio = AsyncMock()
+    message = {
+        "projectId": "project-1",
+        "taskId": "task-1",
+        "type": message_type,
+        "content": "private process",
+        "metadata": {**metadata, "private_prompt": "secret"},
+        "runtimeAddress": {"deviceId": "device-1", "taskId": "private"},
+        "traceRef": "opaque",
+    }
 
     async def project_event(*args, **kwargs):
         calls.append("persist")
         return {
             "mode": "snapshot",
-            "message": {
-                "projectId": "project-1",
-                "taskId": "task-1",
-            },
+            "message": message,
         }
 
     async def emit(*args, **kwargs):
@@ -571,23 +616,37 @@ async def test_device_runtime_event_persists_project_chat_before_browser_relay(
     monkeypatch.setattr(device_namespace, "run_sync_in_executor", project_event)
     monkeypatch.setattr(device_namespace, "get_sio", lambda: sio)
 
-    result = await namespace.on_runtime_event(
-        "device-sid",
-        {
-            "event": "response.completed",
-            "payload": {
-                "taskId": "runtime-task-1",
-                "data": {"value": "done"},
+    if delivery == "event":
+        result = await namespace.on_runtime_event(
+            "device-sid",
+            {
+                "event": "response.completed",
+                "payload": {
+                    "taskId": "runtime-task-1",
+                    "data": {"value": "done"},
+                },
             },
-        },
-    )
+        )
 
-    assert result == {"success": True}
-    assert calls == ["persist", "emit", "emit"]
+        assert result == {"success": True}
+        assert calls == ["persist", "emit", "emit"]
+        assert sio.emit.await_args_list[1].args[0] == "runtime:event"
+    else:
+        result = await namespace.on_runtime_task_updated(
+            "device-sid",
+            {"localTaskId": "runtime-task-1", "status": "done", "content": "done"},
+        )
+        assert result == {"success": True, "notified": 0}
+        assert calls == ["persist", "emit"]
     assert sio.emit.await_args_list[0].args[0] == (
         "wework:project_chat:message:created"
     )
-    assert sio.emit.await_args_list[1].args[0] == "runtime:event"
+    shared = sio.emit.await_args_list[0].args[1]
+    assert shared["content"] == ""
+    assert shared["metadata"] == {}
+    assert shared["runtimeAddress"] is None
+    assert shared["traceState"] == "restricted"
+    assert message["content"] == "private process"
 
 
 @pytest.mark.asyncio
@@ -647,7 +706,21 @@ async def test_device_runtime_events_preserve_socket_order(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_runtime_request_relays_to_device_runtime_rpc(monkeypatch):
+@pytest.mark.parametrize(
+    "method,params,requested_timeout,expected_timeout",
+    [
+        ("runtime.tasks.create", {"message": "hello"}, None, 75),
+        (
+            "runtime.tasks.transcript.search",
+            {"taskId": "runtime-1", "query": "needle"},
+            120,
+            120,
+        ),
+    ],
+)
+async def test_runtime_request_relays_to_device_runtime_rpc(
+    monkeypatch, method, params, requested_timeout, expected_timeout
+):
     namespace = WeworkRuntimeNamespace()
     runtime_rpc = AsyncMock(return_value={"accepted": True})
     monkeypatch.setattr(
@@ -666,8 +739,13 @@ async def test_runtime_request_relays_to_device_runtime_rpc(monkeypatch):
         {
             "id": "req-1",
             "device_id": "cloud-device",
-            "method": "runtime.tasks.create",
-            "params": {"message": "hello"},
+            "method": method,
+            "params": params,
+            **(
+                {"timeout_seconds": requested_timeout}
+                if requested_timeout is not None
+                else {}
+            ),
         },
     )
 
@@ -675,9 +753,9 @@ async def test_runtime_request_relays_to_device_runtime_rpc(monkeypatch):
     runtime_rpc.assert_awaited_once_with(
         user_id=7,
         device_id="cloud-device",
-        method="runtime.tasks.create",
-        payload={"message": "hello"},
-        timeout_seconds=75,
+        method=method,
+        payload=params,
+        timeout_seconds=expected_timeout,
     )
 
 
@@ -724,17 +802,47 @@ async def test_runtime_request_compresses_large_result_for_wework(
 
 
 @pytest.mark.asyncio
-async def test_runtime_request_rejects_executor_failure_envelope(monkeypatch):
+@pytest.mark.parametrize(
+    "failure,expected_code,expected_message",
+    [
+        (
+            {"error": {"message": "Codex app server restart failed"}},
+            "runtime_rpc_failed",
+            "Codex app server restart failed",
+        ),
+        (
+            {
+                "code": "unsupported_method",
+                "error": "Unsupported runtime RPC method: runtime.tasks.transcript.search",
+            },
+            "unsupported_method",
+            "Unsupported runtime RPC method: runtime.tasks.transcript.search",
+        ),
+        (
+            {"code": "  ", "error": "History could not be read"},
+            "runtime_rpc_failed",
+            "History could not be read",
+        ),
+        (
+            {
+                "error": {
+                    "code": "transcript_search_failed",
+                    "message": "History could not be read",
+                }
+            },
+            "transcript_search_failed",
+            "History could not be read",
+        ),
+    ],
+)
+async def test_runtime_request_rejects_executor_failure_envelope(
+    monkeypatch, failure, expected_code, expected_message
+):
     namespace = WeworkRuntimeNamespace()
     monkeypatch.setattr(
         wework_runtime_namespace.runtime_rpc_service,
         "call",
-        AsyncMock(
-            return_value={
-                "success": False,
-                "error": {"message": "Codex app server restart failed"},
-            }
-        ),
+        AsyncMock(return_value={"success": False, **failure}),
     )
     monkeypatch.setattr(
         namespace,
@@ -756,8 +864,8 @@ async def test_runtime_request_rejects_executor_failure_envelope(monkeypatch):
         "id": "req-1",
         "ok": False,
         "error": {
-            "code": "runtime_rpc_failed",
-            "message": "Codex app server restart failed",
+            "code": expected_code,
+            "message": expected_message,
             "retryable": False,
         },
     }
@@ -993,7 +1101,12 @@ async def test_project_chat_subscribe_joins_project_room_and_returns_history(
 @pytest.mark.asyncio
 async def test_project_chat_send_broadcasts_only_its_task_room(monkeypatch):
     namespace = WeworkRuntimeNamespace()
-    message = {"sequenceNumber": 5, "messageId": "message-5"}
+    message = {
+        "sequenceNumber": 5,
+        "messageId": "message-5",
+        "content": "hello",
+        "metadata": {"mentions": [], "model": "private-model"},
+    }
     monkeypatch.setattr(
         namespace,
         "get_session",
@@ -1017,10 +1130,65 @@ async def test_project_chat_send_broadcasts_only_its_task_room(monkeypatch):
     )
 
     assert response["result"] == message
+    assert response["result"]["metadata"]["model"] == "private-model"
     assert namespace.emit.await_count == 1
+    assert namespace.emit.await_args.args[1]["metadata"] == {"mentions": []}
+    assert namespace.emit.await_args.args[1]["content"] == "hello"
     assert namespace.emit.await_args_list[0].kwargs["room"] == (
         "wework-project-chat:task:project-1:task-1"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message_type,metadata,expected_content",
+    [
+        ("agent_chunk", {}, ""),
+        ("agent_status", {}, ""),
+        ("text", {"kind": "task_ai_subagent"}, ""),
+        ("text", {"execution_dispatch": "comment_only"}, "Public conclusion"),
+    ],
+)
+async def test_project_agent_room_projection_preserves_owner_acknowledgement(
+    monkeypatch, message_type, metadata, expected_content
+):
+    namespace = WeworkRuntimeNamespace()
+    message = {
+        "messageId": "message",
+        "projectId": "project-1",
+        "type": message_type,
+        "content": "Public conclusion",
+        "metadata": {**metadata, "private_prompt": "secret"},
+        "runtimeAddress": {"deviceId": "device-1", "taskId": "private"},
+        "traceRef": "opaque",
+    }
+    monkeypatch.setattr(
+        namespace, "get_session", AsyncMock(return_value={"user_id": 7})
+    )
+    monkeypatch.setattr(namespace, "emit", AsyncMock())
+    monkeypatch.setattr(
+        wework_runtime_namespace,
+        "run_sync_in_executor",
+        AsyncMock(return_value=message),
+    )
+    response = await namespace.on_project_chat_agent_start(
+        "owner-sid",
+        {
+            "projectId": "project-1",
+            "agentId": "12",
+            "runtimeDeviceId": "device-1",
+            "runtimeTaskId": "private",
+        },
+    )
+    assert response == {"ok": True, "result": message}
+    shared = namespace.emit.await_args.args[1]
+    assert shared["content"] == expected_content
+    assert "private_prompt" not in shared["metadata"]
+    assert shared["runtimeAddress"] is None
+    assert shared["traceState"] == "restricted"
+    assert message["content"] == "Public conclusion"
+    assert message["metadata"]["private_prompt"] == "secret"
+    assert message["runtimeAddress"]["taskId"] == "private"
 
 
 @pytest.mark.asyncio
@@ -1066,8 +1234,9 @@ async def test_project_chat_agent_start_creates_one_streaming_message(monkeypatc
 @pytest.mark.parametrize(
     "outcome", ["success", "forbidden", "configuration", "unexpected"]
 )
+@pytest.mark.parametrize("human_request_id", [None, "assigned-question"])
 async def test_project_comment_execute_acknowledges_identity_and_failures(
-    monkeypatch, outcome
+    monkeypatch, outcome, human_request_id
 ):
     from fastapi import HTTPException
 
@@ -1102,6 +1271,7 @@ async def test_project_comment_execute_acknowledges_identity_and_failures(
             "triggerMessageId": "m",
             "userId": 1,
             "deviceId": "forged-device",
+            **({"humanRequestId": human_request_id} if human_request_id else {}),
         },
     )
     assert execute.call_args.kwargs["user_id"] == 7
@@ -1112,6 +1282,7 @@ async def test_project_comment_execute_acknowledges_identity_and_failures(
         "runner_selection": None,
         "trigger_message_id": "m",
         "attachment_ids": [],
+        "human_request_id": human_request_id,
     }
     if outcome == "success":
         assert result == {"ok": True, "result": []}
@@ -1127,3 +1298,44 @@ async def test_project_comment_execution_requires_authentication(monkeypatch):
     result = await namespace.on_project_chat_comment_execute("anonymous", {})
     assert result["ok"] is False
     assert result["error"]["code"] == "UNAUTHENTICATED"
+
+
+@pytest.mark.asyncio
+async def test_mcp_app_disconnect_uses_the_authenticated_owner_and_exact_instance(
+    monkeypatch,
+):
+    namespace = WeworkRuntimeNamespace()
+    rpc = AsyncMock(return_value={})
+    monkeypatch.setattr(wework_runtime_namespace, "relay_ipc_request", rpc)
+    monkeypatch.setattr(
+        namespace, "get_session", AsyncMock(return_value={"user_id": 7})
+    )
+    params = {
+        "address": {"taskId": "task"},
+        "callId": "call",
+        "sessionId": "instance",
+        "method": "retain",
+    }
+    response = await namespace.on_runtime_request(
+        "native-owner",
+        {
+            "id": "retain",
+            "device_id": "device",
+            "method": "runtime.mcp_apps.request",
+            "params": params,
+        },
+    )
+    assert response["ok"] is True
+    await namespace.on_disconnect("native-owner")
+    assert rpc.await_count == 2
+    assert rpc.await_args.kwargs == {
+        "user_id": 7,
+        "device_id": "device",
+        "method": "runtime.mcp_apps.request",
+        "params": {
+            **params,
+            "address": {"taskId": "task", "deviceId": "device"},
+            "method": "release",
+        },
+        "timeout_seconds": 75,
+    }

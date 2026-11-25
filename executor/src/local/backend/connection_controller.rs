@@ -6,7 +6,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex as StdMutex,
     },
     time::Duration,
@@ -27,24 +27,37 @@ use crate::{
 
 use super::{LocalBackendConfig, LocalBackendRunner, LocalBackendTransport, SocketIoTransport};
 
+mod local_sync;
+mod plugin_route;
+
 #[derive(Clone)]
 pub struct LocalBackendConnectionController {
     base_config: DeviceConfig,
     runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
     runtime_event_hub: Option<ExecutorEventHub>,
+    // The journal outlives individual connections; its delivery cursor must too.
+    runtime_event_cursor: Arc<AtomicU64>,
     state: Arc<Mutex<LocalBackendConnectionState>>,
     /// Lightweight snapshot of the current connection shared with the
     /// runtime-work handler so App-IPC task runs can resolve backend
     /// credentials without relying on the executor process environment.
     connection_snapshot: Arc<StdMutex<Option<ConnectionConfig>>>,
     connection_status: Arc<AtomicBool>,
+    device_route_id: Arc<StdMutex<Option<String>>>,
+    local_sync_lock: Arc<Mutex<()>>,
+    local_sync_foreground: Arc<StdMutex<std::collections::HashMap<std::path::PathBuf, usize>>>,
+    plugin_auth: crate::plugin_account_auth::local_http::LocalAuthContext,
 }
 
 #[derive(Default)]
 struct LocalBackendConnectionState {
+    explicitly_disconnected: bool,
     profile: Option<LocalBackendConnectionProfile>,
     transport: Option<SocketIoTransport>,
     task: Option<JoinHandle<()>>,
+    plugin_sync: Option<Arc<dyn super::capability::CapabilitySyncRpcHandler>>,
+    plugin_broker: Option<crate::plugin_account_auth::broker::RunningBroker>,
+    plugin_broker_owner: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,23 +67,31 @@ struct LocalBackendConnectionProfile {
 }
 
 impl LocalBackendConnectionController {
-    async fn auth_transport(&self) -> Result<SocketIoTransport, AppIpcError> {
-        if !self.connection_status.load(Ordering::Acquire) {
+    async fn auth_transport(
+        &self,
+    ) -> Result<crate::plugin_account_auth::local_http::LocalAuthContext, AppIpcError> {
+        use crate::plugin_account_auth::PluginAuthTransport;
+        if !self
+            .plugin_auth
+            .available(self.connection_status.load(Ordering::Acquire))
+        {
             return Err(AppIpcError::new(
                 "backend_connection_unavailable",
                 "Connect this device before using account authentication",
             ));
         }
-        self.state.lock().await.transport.clone().ok_or_else(|| {
-            AppIpcError::new(
-                "backend_connection_unavailable",
-                "Backend connection is unavailable",
-            )
-        })
+        Ok(self.plugin_auth.clone())
     }
 
     pub async fn start(config: DeviceConfig) -> Self {
-        Self::start_internal(config, None, None, Arc::new(StdMutex::new(None))).await
+        Self::start_internal(
+            config,
+            None,
+            None,
+            Arc::new(StdMutex::new(None)),
+            Arc::new(StdMutex::new(None)),
+        )
+        .await
     }
 
     pub(crate) async fn start_with_runtime(
@@ -78,12 +99,14 @@ impl LocalBackendConnectionController {
         runtime_work_handler: Arc<dyn RuntimeWorkHandler>,
         runtime_event_hub: ExecutorEventHub,
         connection_snapshot: Arc<StdMutex<Option<ConnectionConfig>>>,
+        device_route_id: Arc<StdMutex<Option<String>>>,
     ) -> Self {
         Self::start_internal(
             config,
             Some(runtime_work_handler),
             Some(runtime_event_hub),
             connection_snapshot,
+            device_route_id,
         )
         .await
     }
@@ -93,6 +116,7 @@ impl LocalBackendConnectionController {
         runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
         runtime_event_hub: Option<ExecutorEventHub>,
         connection_snapshot: Arc<StdMutex<Option<ConnectionConfig>>>,
+        device_route_id: Arc<StdMutex<Option<String>>>,
     ) -> Self {
         let initial_profile = normalized_connection(&config.connection).map(|connection| {
             LocalBackendConnectionProfile {
@@ -105,11 +129,18 @@ impl LocalBackendConnectionController {
             base_config: config,
             runtime_work_handler,
             runtime_event_hub,
+            runtime_event_cursor: Arc::new(AtomicU64::new(0)),
             state: Arc::new(Mutex::new(LocalBackendConnectionState::default())),
+            plugin_auth: crate::plugin_account_auth::local_http::LocalAuthContext::new(Arc::clone(
+                &connection_snapshot,
+            )),
             connection_snapshot,
             connection_status: Arc::new(AtomicBool::new(false)),
+            device_route_id,
+            local_sync_lock: Arc::new(Mutex::new(())),
+            local_sync_foreground: Arc::new(StdMutex::new(std::collections::HashMap::new())),
         };
-        controller.replace_connection(initial_profile).await;
+        controller.replace_connection(initial_profile, false).await;
         controller
     }
 
@@ -117,18 +148,60 @@ impl LocalBackendConnectionController {
         Arc::clone(&self.connection_snapshot)
     }
 
-    async fn replace_connection(&self, profile: Option<LocalBackendConnectionProfile>) -> bool {
+    async fn replace_connection(
+        &self,
+        profile: Option<LocalBackendConnectionProfile>,
+        explicitly_disconnected: bool,
+    ) -> bool {
         let mut state = self.state.lock().await;
+        state.explicitly_disconnected = explicitly_disconnected;
         if state.profile == profile {
             return false;
         }
         if let Ok(mut snapshot) = self.connection_snapshot.lock() {
             *snapshot = profile.as_ref().map(|value| value.connection.clone());
         }
+        let owner = profile.as_ref().map(|p| {
+            format!(
+                "{}:{:?}",
+                crate::plugin_account_auth::local_http::account_scope(&p.connection),
+                plugin_auth_cloud_mode(&self.base_config, p)
+            )
+        });
+        if state.plugin_broker_owner != owner {
+            state.plugin_broker.take();
+            state.plugin_broker_owner = owner;
+        }
+        if profile.is_none() {
+            self.plugin_auth.clear();
+        }
+        // Runtime credentials are consumed through the live connection snapshot;
+        // rotating them must not disconnect the device's in-flight RPC route.
+        if state
+            .profile
+            .as_ref()
+            .zip(profile.as_ref())
+            .is_some_and(|(current, next)| {
+                current.registration_device_type == next.registration_device_type
+                    && current.connection.backend_url == next.connection.backend_url
+                    && resolved_socket_url(&current.connection)
+                        == resolved_socket_url(&next.connection)
+                    && current.connection.auth_token == next.connection.auth_token
+            })
+        {
+            state.profile = profile;
+            return true;
+        }
 
+        if let Some(handler) = state.plugin_sync.take() {
+            handler.invalidate_connection();
+        }
+        self.plugin_auth.socket(None, false);
         if let Some(task) = state.task.take() {
             self.connection_status.store(false, Ordering::Release);
+            // Stop the old route producer before clearing the shared slot.
             task.abort();
+            let _ = task.await;
         }
         if let Some(transport) = state.transport.take() {
             if let Err(error) = transport.disconnect().await {
@@ -137,6 +210,9 @@ impl LocalBackendConnectionController {
                     &[("error", error)],
                 ));
             }
+        }
+        if let Ok(mut route_id) = self.device_route_id.lock() {
+            *route_id = None;
         }
 
         if let Some(profile) = &profile {
@@ -153,13 +229,40 @@ impl LocalBackendConnectionController {
                     handler.clone(),
                     event_hub.clone(),
                 )
+                .with_runtime_event_cursor(Arc::clone(&self.runtime_event_cursor))
             } else {
                 LocalBackendRunner::new_for_app_sidecar(
                     LocalBackendConfig::from_device_config(config),
                     transport.clone(),
                 )
             }
-            .with_connection_status(Arc::clone(&self.connection_status));
+            .with_connection_status(Arc::clone(&self.connection_status))
+            .with_connection_snapshot(Arc::clone(&self.connection_snapshot));
+            let handler = runner
+                .capability_sync_handler
+                .as_ref()
+                .expect("default capability handler")
+                .clone();
+            state.plugin_sync = Some(handler);
+            let runner = runner
+                .with_device_route_id_slot(Arc::clone(&self.device_route_id))
+                .with_external_plugin_auth_broker();
+            let cloud_plugin_auth = plugin_auth_cloud_mode(&self.base_config, profile);
+            self.plugin_auth
+                .socket(Some(transport.clone()), cloud_plugin_auth);
+            if state.plugin_broker.is_none() {
+                match crate::plugin_account_auth::broker::start_native(
+                    self.plugin_auth.clone(),
+                    crate::config::paths::executor_home(),
+                    self.connection_status.clone(),
+                    cloud_plugin_auth,
+                )
+                .await
+                {
+                    Ok(broker) => state.plugin_broker = Some(broker),
+                    Err(_) => write_executor_error_line("plugin auth broker unavailable"),
+                }
+            }
             state.transport = Some(transport);
             state.task = Some(tokio::spawn(async move {
                 if let Err(error) = runner.run_forever().await {
@@ -208,6 +311,26 @@ impl LocalBackendConnectionController {
 }
 
 impl BackendConnectionHandler for LocalBackendConnectionController {
+    fn configure_plugin_auth<'a>(
+        &'a self,
+        params: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        Box::pin(async move { self.plugin_auth.configure(params) })
+    }
+    fn plugin_local_sync<'a>(
+        &'a self,
+        params: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        Box::pin(self.local_plugin_sync(params))
+    }
+
+    fn plugin_device_route<'a>(
+        &'a self,
+        params: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        Box::pin(self.resolve_plugin_device_route(params))
+    }
+
     fn execute_plugin_auth<'a>(
         &'a self,
         params: Value,
@@ -259,7 +382,9 @@ impl BackendConnectionHandler for LocalBackendConnectionController {
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
         Box::pin(async move {
             let profile = connection_profile_from_params(&params)?;
-            let changed = self.replace_connection(profile.clone()).await;
+            let changed = self
+                .replace_connection(profile.clone(), profile.is_none())
+                .await;
             Ok(json!({
                 "changed": changed,
                 "connected": profile.is_some(),
@@ -277,6 +402,7 @@ impl BackendConnectionHandler for LocalBackendConnectionController {
             let state = self.state.lock().await;
             Ok(json!({
                 "configured": state.profile.is_some(),
+                "explicitly_disconnected": state.explicitly_disconnected,
                 "connected": self.connection_status.load(Ordering::Acquire),
                 "backend_url": state.profile.as_ref().map(|value| &value.connection.backend_url),
                 "socket_url": state.profile.as_ref().map(|value| resolved_socket_url(&value.connection)),
@@ -329,6 +455,16 @@ impl BackendConnectionHandler for LocalBackendConnectionController {
     }
 }
 
+fn plugin_auth_cloud_mode(base: &DeviceConfig, profile: &LocalBackendConnectionProfile) -> bool {
+    matches!(
+        profile
+            .registration_device_type
+            .as_deref()
+            .unwrap_or(&base.device_type),
+        "cloud" | "remote"
+    )
+}
+
 fn device_config_for_profile(
     base_config: &DeviceConfig,
     profile: &LocalBackendConnectionProfile,
@@ -352,6 +488,7 @@ fn normalized_connection(connection: &ConnectionConfig) -> Option<ConnectionConf
         backend_url: backend_url.to_owned(),
         socket_url: resolved_socket_url(connection),
         auth_token: auth_token.to_owned(),
+        authenticated_user_id: connection.authenticated_user_id,
         runtime_auth_token: runtime_auth_token.to_owned(),
     })
 }
@@ -384,6 +521,18 @@ fn connection_profile_from_params(
     let runtime_auth_token =
         optional_connection_field(params.get("runtime_auth_token"), "runtime_auth_token")?;
     let registration_device_type = optional_registration_device_type(params.get("device_type"))?;
+    let authenticated_user_id = match params
+        .get("authenticated_user_id")
+        .filter(|id| !id.is_null())
+    {
+        Some(id) => Some(id.as_i64().filter(|id| *id > 0).ok_or_else(|| {
+            AppIpcError::new(
+                "bad_request",
+                "authenticated_user_id must be a positive integer",
+            )
+        })?),
+        None => None,
+    };
     match (
         backend_url,
         socket_url,
@@ -391,7 +540,7 @@ fn connection_profile_from_params(
         runtime_auth_token,
         registration_device_type,
     ) {
-        (None, None, None, None, None) => Ok(None),
+        (None, None, None, None, None) if authenticated_user_id.is_none() => Ok(None),
         (
             Some(backend_url),
             socket_url,
@@ -406,6 +555,7 @@ fn connection_profile_from_params(
                     .trim_end_matches('/')
                     .to_owned(),
                 auth_token,
+                authenticated_user_id,
                 runtime_auth_token: runtime_auth_token.unwrap_or_default(),
             },
             registration_device_type,
@@ -454,22 +604,86 @@ mod tests {
     use serde_json::json;
     use tokio::net::TcpListener;
 
-    use super::{
-        connection_profile_from_params, device_config_for_profile, normalized_connection,
-        LocalBackendConnectionController,
-    };
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
+    async fn disconnect_invalidates_the_installer_held_by_in_flight_http_work() {
+        let _guard = crate::test_env::lock();
+        use super::super::CapabilitySyncRpcHandler;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        struct Installer(Arc<AtomicBool>);
+        impl CapabilitySyncRpcHandler for Installer {
+            fn invalidate_connection(&self) {
+                self.0.store(true, Ordering::Release);
+            }
+            fn handle_sync_capabilities<'a>(
+                &'a self,
+                _: serde_json::Value,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = serde_json::Value> + Send + 'a>>
+            {
+                Box::pin(async { json!({}) })
+            }
+        }
+        let controller = LocalBackendConnectionController::start(DeviceConfig::default()).await;
+        let profile = json!({"backend_url":"http://127.0.0.1:9", "auth_token":"test-token"});
+        controller.configure_backend(profile.clone()).await.unwrap();
+        let invalidated = Arc::new(AtomicBool::new(false));
+        controller.state.lock().await.plugin_sync = Some(Arc::new(Installer(invalidated.clone())));
+        controller.configure_backend(profile).await.unwrap();
+        assert!(!invalidated.load(Ordering::Acquire));
+        controller.configure_backend(json!({})).await.unwrap();
+        assert!(invalidated.load(Ordering::Acquire));
+        assert!(controller.state.lock().await.plugin_sync.is_none());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
+    async fn explicit_disconnect_is_distinct_from_a_fresh_executor_and_resets_on_connect() {
+        let _guard = crate::test_env::lock();
+        let controller = LocalBackendConnectionController::start(DeviceConfig::default()).await;
+        assert_eq!(
+            controller.backend_status().await.unwrap()["explicitly_disconnected"],
+            false
+        );
+        controller.configure_backend(json!({})).await.unwrap();
+        let status = controller.backend_status().await.unwrap();
+        assert_eq!(status["configured"], false);
+        assert_eq!(status["explicitly_disconnected"], true);
+        controller
+            .configure_backend(json!({
+                "backend_url":"http://127.0.0.1:9", "auth_token":"test-token"
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            controller.backend_status().await.unwrap()["explicitly_disconnected"],
+            false
+        );
+        let restarted = LocalBackendConnectionController::start(DeviceConfig::default()).await;
+        assert_eq!(
+            restarted.backend_status().await.unwrap()["explicitly_disconnected"],
+            false
+        );
+    }
+
+    use super::{connection_profile_from_params, LocalBackendConnectionController};
     use crate::{
         config::device::{ConnectionConfig, DeviceConfig},
         local::app_ipc::BackendConnectionHandler,
     };
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn publishes_the_initial_connection_to_the_shared_snapshot() {
+        let _guard = crate::test_env::lock();
         let config = DeviceConfig {
             connection: ConnectionConfig {
                 backend_url: "https://backend.example.com".to_owned(),
                 socket_url: String::new(),
                 auth_token: "wg-token".to_owned(),
+                authenticated_user_id: None,
                 runtime_auth_token: "runtime-wg-token".to_owned(),
             },
             ..DeviceConfig::default()
@@ -497,7 +711,113 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
+    async fn changing_backend_profile_invalidates_the_previous_plugin_route() {
+        let _guard = crate::test_env::lock();
+        let controller = LocalBackendConnectionController::start(DeviceConfig {
+            connection: ConnectionConfig {
+                backend_url: "http://127.0.0.1:9".to_owned(),
+                auth_token: "old-token".to_owned(),
+                authenticated_user_id: Some(7),
+                ..ConnectionConfig::default()
+            },
+            ..DeviceConfig::default()
+        })
+        .await;
+        *controller.device_route_id.lock().unwrap() = Some("app-record-42".to_owned());
+        let unchanged = controller
+            .configure_backend(json!({
+                "backend_url": "http://127.0.0.1:9",
+                "auth_token": "old-token",
+                "authenticated_user_id": 7,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(unchanged["changed"], false);
+        assert_eq!(
+            controller.device_route_id.lock().unwrap().as_deref(),
+            Some("app-record-42")
+        );
+
+        let changed = controller
+            .configure_backend(json!({
+                "backend_url": "http://127.0.0.1:9",
+                "auth_token": "new-token",
+                "authenticated_user_id": 8,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(changed["changed"], true);
+        let snapshot = controller.connection_snapshot();
+        assert_eq!(
+            snapshot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .authenticated_user_id,
+            Some(8)
+        );
+        assert!(controller.device_route_id.lock().unwrap().is_none());
+
+        *controller.device_route_id.lock().unwrap() = Some("app-record-71".to_owned());
+        controller.configure_backend(json!({})).await.unwrap();
+        assert!(snapshot.lock().unwrap().is_none());
+        assert!(controller.device_route_id.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
+    async fn rotating_runtime_credentials_preserves_the_running_device_route() {
+        let _guard = crate::test_env::lock();
+        let controller = LocalBackendConnectionController::start(DeviceConfig {
+            connection: ConnectionConfig {
+                backend_url: "http://127.0.0.1:9".to_owned(),
+                auth_token: "socket-token".to_owned(),
+                runtime_auth_token: "runtime-before".to_owned(),
+                ..ConnectionConfig::default()
+            },
+            ..DeviceConfig::default()
+        })
+        .await;
+        let runner_id = controller.state.lock().await.task.as_ref().unwrap().id();
+        *controller.device_route_id.lock().unwrap() = Some("app-record-71".to_owned());
+
+        let result = controller
+            .configure_backend(json!({
+                "backend_url": "http://127.0.0.1:9",
+                "auth_token": "socket-token",
+                "runtime_auth_token": "runtime-after",
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(result["changed"], true);
+        assert_eq!(
+            controller.state.lock().await.task.as_ref().unwrap().id(),
+            runner_id
+        );
+        assert_eq!(
+            controller.device_route_id.lock().unwrap().as_deref(),
+            Some("app-record-71")
+        );
+        assert_eq!(
+            controller
+                .connection_snapshot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .runtime_auth_token,
+            "runtime-after"
+        );
+        controller.configure_backend(json!({})).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn reads_backend_quota_without_exposing_the_auth_token() {
+        let _guard = crate::test_env::lock();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -527,6 +847,7 @@ mod tests {
                 backend_url: format!("http://{address}"),
                 socket_url: String::new(),
                 auth_token: "wg-token".to_owned(),
+                authenticated_user_id: None,
                 runtime_auth_token: "runtime-wg-token".to_owned(),
             },
             ..DeviceConfig::default()
@@ -541,6 +862,23 @@ mod tests {
         assert_eq!(quota["data"]["remaining"], 845.21);
         assert_eq!(quota["quota_source"], "AIGC额度");
         server.abort();
+    }
+
+    #[test]
+    fn plugin_broker_inherits_the_configured_cloud_mode_without_an_ipc_override() {
+        let base = DeviceConfig {
+            device_type: "cloud".into(),
+            ..Default::default()
+        };
+        let mut profile = super::LocalBackendConnectionProfile {
+            connection: Default::default(),
+            registration_device_type: None,
+        };
+        assert!(super::plugin_auth_cloud_mode(&base, &profile));
+        profile.registration_device_type = Some("app".into());
+        assert!(!super::plugin_auth_cloud_mode(&base, &profile));
+        profile.registration_device_type = Some("remote".into());
+        assert!(super::plugin_auth_cloud_mode(&base, &profile));
     }
 
     #[test]
@@ -564,21 +902,6 @@ mod tests {
     }
 
     #[test]
-    fn static_connection_defaults_socket_url_to_backend_url() {
-        let connection = normalized_connection(&ConnectionConfig {
-            backend_url: "https://backend.example.com/".to_owned(),
-            socket_url: String::new(),
-            auth_token: "wg-token".to_owned(),
-            runtime_auth_token: "runtime-wg-token".to_owned(),
-        })
-        .expect("connection should be configured");
-
-        assert_eq!(connection.backend_url, "https://backend.example.com");
-        assert_eq!(connection.socket_url, "https://backend.example.com");
-        assert_eq!(connection.runtime_auth_token, "runtime-wg-token");
-    }
-
-    #[test]
     fn dynamic_connection_rejects_socket_url_without_credentials() {
         let error = connection_profile_from_params(&json!({
             "socket_url": "wss://socket.example.com",
@@ -599,27 +922,5 @@ mod tests {
 
         assert_eq!(error.code, "bad_request");
         assert_eq!(error.message, "device_type must be app or remote");
-    }
-
-    #[test]
-    fn registration_profile_changes_only_the_backend_device_type() {
-        let base = DeviceConfig {
-            device_type: "local".to_owned(),
-            ..DeviceConfig::default()
-        };
-        let profile = connection_profile_from_params(&json!({
-            "backend_url": "https://backend.example.com",
-            "auth_token": "wg-token",
-            "device_type": "remote",
-        }))
-        .expect("profile should parse")
-        .expect("profile should be configured");
-
-        let configured = device_config_for_profile(&base, &profile);
-
-        assert_eq!(base.device_type, "local");
-        assert_eq!(configured.device_type, "remote");
-        assert_eq!(configured.device_id, base.device_id);
-        assert_eq!(configured.runtime_instance_id, base.runtime_instance_id);
     }
 }

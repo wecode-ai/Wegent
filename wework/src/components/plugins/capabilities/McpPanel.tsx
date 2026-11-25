@@ -1,61 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createMcpInventoryResource } from './capabilityResources'
+import { useState, useSyncExternalStore } from 'react'
 import { ChevronRight, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { useTranslation } from '@/hooks/useTranslation'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-import {
-  listMcpServers,
-  getCachedMcpServers,
-  reloadMcpServers,
-  saveMcpServer,
-  loginMcpServer,
-  type McpEntry,
-} from '@/api/local/capabilities'
+import { saveMcpServer, loginMcpServer, type McpEntry } from '@/api/local/capabilities'
 import { McpServerDialog } from './McpServerDialog'
 
 export function McpPanel() {
   const { t } = useTranslation('capabilities')
-  const cachedResult = getCachedMcpServers()
-  const [entries, setEntries] = useState<McpEntry[]>(() => cachedResult?.entries ?? [])
-  const [loading, setLoading] = useState(() => !cachedResult)
+  const [inventory] = useState(createMcpInventoryResource)
+  const snapshot = useSyncExternalStore(
+    inventory.subscribe,
+    inventory.getSnapshot,
+    inventory.getSnapshot
+  )
+  const { entries, loading } = snapshot
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [actionError, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [editing, setEditing] = useState<McpEntry | 'new' | null>(null)
   const [removing, setRemoving] = useState<McpEntry | null>(null)
   const [expandedServers, setExpandedServers] = useState<Set<string>>(() => new Set())
-  const requestId = useRef(0)
-  const refresh = useCallback(
-    async (reload = false) => {
-      const id = ++requestId.current
-      let reloadFailed = false
-      try {
-        if (reload) {
-          await reloadMcpServers().catch(() => {
-            reloadFailed = true
-          })
-        }
-        const result = await listMcpServers(progress => {
-          if (id === requestId.current) setEntries(progress.entries)
-        })
-        if (id !== requestId.current) return
-        setEntries(result.entries)
-        setError(reloadFailed ? t('reloadFailed') : result.statusError ? t('statusFailed') : '')
-      } catch {
-        if (id === requestId.current) setError(t('loadFailed'))
-      } finally {
-        if (id === requestId.current) setLoading(false)
-      }
-    },
-    [t]
-  )
-  useEffect(() => {
-    void refresh()
-    return () => {
-      requestId.current += 1
-    }
-  }, [refresh])
+  const error = actionError || (snapshot.error ? t(snapshot.error) : '')
+  const refresh = inventory.refresh
   async function update(entry: McpEntry, remove = false) {
     if (!entry.config) return
     setBusy(true)
@@ -105,7 +74,6 @@ export function McpPanel() {
             data-testid="mcp-refresh"
             aria-label={t('refresh')}
             onClick={() => {
-              setLoading(true)
               void refresh(true)
             }}
           >

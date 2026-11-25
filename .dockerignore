@@ -5,7 +5,11 @@
 **/.pytest_cache
 **/.mypy_cache
 **/.ruff_cache
+**/target
+**/.env
 .git
+.live-architecture
+**/.live-architecture
 .pids
 logs
 playwright-report

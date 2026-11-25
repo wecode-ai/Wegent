@@ -1,13 +1,26 @@
-import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { createReadStream } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { DESKTOP_CHECKPOINTS } from './checkpoints.mjs'
-import { runWithCheckpointResources } from './checkpoint-scheduler.mjs'
+import {
+  CHECKPOINT_RESOURCES,
+  SCENARIO_ONLY_CHECKPOINTS,
+  DESKTOP_CHECKPOINTS,
+  DESKTOP_CHECKPOINT_GROUPS,
+  desktopCheckpointArgs,
+  expandDesktopCheckpoints,
+} from './checkpoints.mjs'
+import {
+  isResourceExclusiveCheckpoint,
+  linuxCoreCheckpointResources,
+  runWithCheckpointResources,
+} from './checkpoint-scheduler.mjs'
+import { UPGRADE_DIAGNOSTIC_CHECKPOINTS, rejectFailedReleaseCheckpoint } from './upgrade-suite.mjs'
+import { checkpointScenarioEnv } from './checkpoint-scenario-env.mjs'
+import { rejectRecordedCheckpointFailure } from './checkpoint-result.mjs'
+import { createXvfbDisplayAllocator, prepareXvfbSocketDirectory } from './xvfb-display.mjs'
 import { resolveDesktopCodexBinary } from './modules/desktop-build-flows.mjs'
 import {
   compactInactiveDesktopE2EResults,
@@ -15,239 +28,23 @@ import {
 } from './result-retention.mjs'
 import { prepareDesktopE2EBuild } from '../../scripts/lib/desktop-e2e-build.mjs'
 import { runCommandToLog } from '../../scripts/lib/command-log.mjs'
+import { prepareBundledRuntimeCache } from './modules/bundled-runtime-cache.mjs'
 
 const HEARTBEAT_INTERVAL_MS = 30_000
 const DEFAULT_PARALLEL_CHECKPOINTS = 1
-const CHECKPOINT_RESOURCES = new Map([
-  // These macOS checkpoints move native windows and require a foreground renderer for cursor arrival.
-  ['browser-toolbar-actions', ['macos-inspector-foreground']],
-  ['tray-lifecycle', ['macos-inspector-foreground']],
-  ['browser-annotation-design', ['macos-inspector-foreground']],
-  ['project-assignment-notification', ['macos-inspector-foreground']],
-  // Fresh packaged runtime extraction contends when these cloud checkpoints share a runner.
-  ['plugin-account-auth', ['desktop-runtime-intensive']],
-  ['cloud-device-lifecycle', ['desktop-runtime-intensive']],
-  ['resilience', ['desktop-runtime-intensive']],
-  ['environment-panel-scroll', ['desktop-runtime-intensive']],
-  ['workspace-attachments', ['desktop-runtime-intensive']],
-  ['automation-lifecycle', ['desktop-runtime-intensive']],
-  ['collaboration-shared-core', ['collaboration-runtime', 'desktop-runtime-intensive']],
-  ['collaboration-issue-task-discovery', ['collaboration-runtime', 'desktop-runtime-intensive']],
-  ['collaboration-app-queue-identity', ['collaboration-runtime', 'desktop-runtime-intensive']],
-  ['collaboration-local-agent-dispatch', ['collaboration-runtime', 'desktop-runtime-intensive']],
-  ['collaboration-remote-agent-dispatch', ['collaboration-runtime', 'desktop-runtime-intensive']],
-  ['collaboration-local-group-coordinate', ['collaboration-runtime', 'desktop-runtime-intensive']],
-  ['collaboration-remote-group-coordinate', ['collaboration-runtime', 'desktop-runtime-intensive']],
-  [
-    'collaboration-remote-group-planning-details',
-    ['collaboration-runtime', 'desktop-runtime-intensive'],
-  ],
-  ['collaboration-human-round-resume', ['collaboration-runtime', 'desktop-runtime-intensive']],
-  [
-    'collaboration-local-group-cancellation',
-    ['collaboration-runtime', 'desktop-runtime-intensive'],
-  ],
-  ['collaboration-issue-comment-notification', ['collaboration-runtime']],
-  ['collaboration-issue-archive', ['collaboration-runtime', 'desktop-runtime-intensive']],
-])
-const CHECKPOINT_SCENARIO_MODULES = {
-  'goal-state-sync': './scenarios/goal-state-sync.scenario.mjs',
-  'collaboration-worktree-policy': './scenarios/collaboration-worktree-policy.scenario.mjs',
-  'cloud-model-recovery': './scenarios/cloud-model-recovery.scenario.mjs',
-  'task-model-deletion': './scenarios/task-model-deletion.scenario.mjs',
-  'cloud-model-presets': './scenarios/cloud-model-presets.scenario.mjs',
-  'plugin-account-auth': './scenarios/plugin-account-auth.scenario.mjs',
-  'plugin-capabilities': './scenarios/plugin-capabilities.scenario.mjs',
-  'plugin-uninstall-resilience': './scenarios/plugin-uninstall-resilience.scenario.mjs',
-  'plugin-composer-long-list': './scenarios/plugin-composer-long-list.scenario.mjs',
-  'codex-account-login': './scenarios/codex-account-login.scenario.mjs',
-  'cloud-space-mention': './scenarios/cloud-space-mention.scenario.mjs',
-  'conversation-state': './scenarios/conversation-mention.scenario.mjs',
-  'temporary-chat': './scenarios/temporary-chat.scenario.mjs',
-  'embedded-browser': './scenarios/embedded-browser-agent.scenario.mjs',
-  'change-request-status': './scenarios/change-request-status.scenario.mjs',
-  'claude-runtime': './scenarios/claude-runtime.scenario.mjs',
-  'local-file-preview': './scenarios/local-file-preview.scenario.mjs',
-  'local-harness': './scenarios/local-terminal.scenario.mjs',
-  'harness-apps': './scenarios/harness-apps.scenario.mjs',
-  'browser-multi-tabs': './scenarios/embedded-browser-multi-tabs.scenario.mjs',
-  'browser-toolbar-actions': './scenarios/embedded-browser-toolbar-actions.scenario.mjs',
-  'browser-annotation-core': './scenarios/embedded-browser-annotation.scenario.mjs',
-  'browser-annotation-anchors': './scenarios/embedded-browser-annotation.scenario.mjs',
-  'browser-annotation-design': './scenarios/embedded-browser-annotation.scenario.mjs',
-  'rendering-extensions': './scenarios/streaming-text.scenario.mjs',
-  'runtime-task-queue': './scenarios/runtime-task-queue.scenario.mjs',
-  'codex-invalid-launch-cwd': './scenarios/codex-invalid-launch-cwd.scenario.mjs',
-  'executor-stream-recovery': './scenarios/executor-stream-recovery.scenario.mjs',
-  'model-overload-recovery': './scenarios/model-overload-recovery.scenario.mjs',
-  'transcript-sync': './scenarios/transcript-sync.scenario.mjs',
-  'running-conversation-history': './scenarios/running-conversation-history.scenario.mjs',
-  'running-plan-history': './scenarios/running-plan-history.scenario.mjs',
-  'running-sidebar-state': './scenarios/running-sidebar-state.scenario.mjs',
-  'codex-notification-isolation': './scenarios/codex-notification-isolation.scenario.mjs',
-  'context-compaction': './scenarios/context-compaction.scenario.mjs',
-  'background-terminals': './scenarios/background-terminals.scenario.mjs',
-  'computer-use': './scenarios/computer-use.scenario.mjs',
-  'split-workbench': './scenarios/split-workbench.scenario.mjs',
-  'release-package-startup': './scenarios/release-package-startup.scenario.mjs',
-  'app-update-full': './scenarios/app-update-full.scenario.mjs',
-  'component-update': './scenarios/component-update.scenario.mjs',
-  'native-window-startup': './scenarios/native-window-startup.scenario.mjs',
-  'native-window-chrome': './scenarios/native-window-chrome.scenario.mjs',
-  'renderer-storage': './scenarios/renderer-storage.scenario.mjs',
-  'tray-lifecycle': './scenarios/tray-lifecycle.scenario.mjs',
-  'project-automation': './scenarios/project-automation.scenario.mjs',
-  'project-assignment-notification': './scenarios/project-assignment-notification.scenario.mjs',
-  'offline-local-project-space': './scenarios/offline-local-project-space.scenario.mjs',
-  'cloud-context-resilience': './scenarios/cloud-context-resilience.scenario.mjs',
-  'cloud-login-proxy': './scenarios/cloud-login-proxy.scenario.mjs',
-  'collaboration-shared-core': './scenarios/collaboration-shared-core.scenario.mjs',
-  'collaboration-issue-task-discovery':
-    './scenarios/collaboration-issue-task-discovery.scenario.mjs',
-  'collaboration-app-queue-identity': './scenarios/collaboration-app-queue-identity.scenario.mjs',
-  'collaboration-first-use': './scenarios/collaboration-first-use.scenario.mjs',
-  'collaboration-group-onboarding': './scenarios/collaboration-group-onboarding.scenario.mjs',
-  'collaboration-local-agent-dispatch':
-    './scenarios/collaboration-local-agent-dispatch.scenario.mjs',
-  'collaboration-remote-agent-dispatch':
-    './scenarios/collaboration-remote-agent-dispatch.scenario.mjs',
-  'collaboration-local-group-coordinate':
-    './scenarios/collaboration-local-group-coordinate.scenario.mjs',
-  'collaboration-remote-group-coordinate':
-    './scenarios/collaboration-remote-group-coordinate.scenario.mjs',
-  'collaboration-remote-group-planning-details':
-    './scenarios/collaboration-remote-group-planning-details.scenario.mjs',
-  'collaboration-human-round-resume': './scenarios/collaboration-human-round-resume.scenario.mjs',
-  'collaboration-local-group-cancellation':
-    './scenarios/collaboration-local-group-cancellation.scenario.mjs',
-  'collaboration-issue-comment-mention':
-    './scenarios/collaboration-issue-comment-mention.scenario.mjs',
-  'collaboration-issue-comment-notification':
-    './scenarios/collaboration-issue-comment-notification.scenario.mjs',
-  'collaboration-issue-archive': './scenarios/collaboration-issue-archive.scenario.mjs',
-  'plugin-development': './scenarios/plugin-development.scenario.mjs',
-  'task-attachments': './scenarios/task-attachments.scenario.mjs',
-  'drawing-attachment': './scenarios/drawing-attachment.scenario.mjs',
-  'external-content-import': './scenarios/external-content-import.scenario.mjs',
-  'send-key-preference': './scenarios/send-key-preference.scenario.mjs',
-  'reply-predictions': './scenarios/reply-predictions.scenario.mjs',
-  'model-settings': './scenarios/model-settings.scenario.mjs',
-  'codex-native-catalog': './scenarios/codex-native-catalog.scenario.mjs',
-  'system-proxy': './scenarios/system-proxy.scenario.mjs',
-  'system-pac': './scenarios/system-pac.scenario.mjs',
-  'workbench-mode': './scenarios/workbench-mode.scenario.mjs',
-  'task-board-bulk-actions': './scenarios/task-board-bulk-actions.scenario.mjs',
-  'dsh-owner-capture': './scenarios/dsh-owner-capture.scenario.mjs',
-}
-const SCENARIO_ONLY_CHECKPOINTS = new Set([
-  'plugin-capabilities',
-  'goal-state-sync',
-  'model-settings',
-  'codex-native-catalog',
-  'reply-predictions',
-  'collaboration-worktree-policy',
-  'cloud-model-recovery',
-  'task-model-deletion',
-  'cloud-model-presets',
-  'plugin-account-auth',
-  'plugin-uninstall-resilience',
-  'plugin-composer-long-list',
-  'codex-account-login',
-  'cloud-space-mention',
-  'change-request-status',
-  'claude-runtime',
-  'local-file-preview',
-  'local-harness',
-  'harness-apps',
-  'offline-local-project-space',
-  'cloud-context-resilience',
-  'cloud-login-proxy',
-  'collaboration-shared-core',
-  'collaboration-issue-task-discovery',
-  'collaboration-app-queue-identity',
-  'collaboration-first-use',
-  'collaboration-group-onboarding',
-  'collaboration-local-agent-dispatch',
-  'collaboration-remote-agent-dispatch',
-  'collaboration-local-group-coordinate',
-  'collaboration-remote-group-coordinate',
-  'collaboration-remote-group-planning-details',
-  'collaboration-human-round-resume',
-  'collaboration-local-group-cancellation',
-  'collaboration-issue-comment-mention',
-  'collaboration-issue-comment-notification',
-  'collaboration-issue-archive',
-  'plugin-development',
-  'task-attachments',
-  'drawing-attachment',
-  'project-assignment-notification',
-  'runtime-task-queue',
-  'codex-invalid-launch-cwd',
-  'executor-stream-recovery',
-  'model-overload-recovery',
-  'transcript-sync',
-  'running-conversation-history',
-  'running-plan-history',
-  'running-sidebar-state',
-  'codex-notification-isolation',
-  'context-compaction',
-  'background-terminals',
-  'computer-use',
-  'split-workbench',
-  'release-package-startup',
-  'app-update-full',
-  'component-update',
-  'native-window-startup',
-  'native-window-chrome',
-  'renderer-storage',
-  'tray-lifecycle',
-  'temporary-chat',
-  'browser-annotation-core',
-  'browser-annotation-anchors',
-  'browser-annotation-design',
-  'external-content-import',
-  'send-key-preference',
-  'system-proxy',
-  'system-pac',
-  'workbench-mode',
-  'task-board-bulk-actions',
-])
-const CLOUD_ONLY_CHECKPOINTS = new Set([
-  'cloud-device-lifecycle',
-  'plugin-auto-update',
-  'plugin-workspace-publication',
-  'cloud-git-worktree',
-  'cloud-worktree-capability',
-  'cloud-worktree-create',
-  'cloud-worktree-queued-cancel',
-  'cloud-worktree-tools',
-  'cloud-worktree-archive-restore',
-])
-const COMPOSITE_CHECKPOINTS = new Map([
-  [
-    'browser-annotation',
-    ['browser-annotation-core', 'browser-annotation-anchors', 'browser-annotation-design'],
-  ],
-  [
-    'cloud-git-worktree',
-    [
-      'cloud-worktree-capability',
-      'cloud-worktree-create',
-      'cloud-worktree-queued-cancel',
-      'cloud-worktree-tools',
-      'cloud-worktree-archive-restore',
-    ],
-  ],
-])
+const COMPOSITE_CHECKPOINTS = DESKTOP_CHECKPOINT_GROUPS
 const DEFAULT_DESKTOP_CHECKPOINTS = DESKTOP_CHECKPOINTS.filter(
   checkpoint => !COMPOSITE_CHECKPOINTS.has(checkpoint)
 )
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const weworkDir = resolve(scriptDir, '..', '..')
 const taskFlowPath = join(scriptDir, 'task-flow.e2e.mjs')
-const isolatedXvfbPath = join(scriptDir, 'run-with-openbox.sh')
+const isolatedXvfbPath = join(scriptDir, 'run-with-xvfb.sh')
+const openboxPath = join(scriptDir, 'run-with-openbox.sh')
+const keyringPath = join(scriptDir, 'run-with-keyring.sh')
 const cliArgs = process.argv.slice(2)
 const requestedArgs = cliArgs[0] === '--' ? cliArgs.slice(1) : cliArgs
+const allocateXvfbDisplay = createXvfbDisplayAllocator()
 
 function formatDuration(durationMs) {
   const totalSeconds = Math.max(0, Math.floor(durationMs / 1000))
@@ -256,6 +53,7 @@ function formatDuration(durationMs) {
   return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`
 }
 
+/** Run one checkpoint with an isolated display and retain fully drained failure evidence. */
 function runTaskFlow(args, env, label) {
   return new Promise((resolvePromise, reject) => {
     const startedAt = Date.now()
@@ -264,20 +62,25 @@ function runTaskFlow(args, env, label) {
     let outputTail = ''
     let stderrTail = ''
     const isolateDisplay = process.platform === 'linux' && env.WEWORK_E2E_ISOLATED_XVFB === 'true'
-    const command = isolateDisplay ? 'xvfb-run' : process.execPath
+    const command = isolateDisplay ? 'sh' : process.execPath
     const commandArgs = isolateDisplay
       ? [
-          '-a',
-          '--server-args=-screen 0 1280x720x24',
-          'sh',
           isolatedXvfbPath,
+          'dbus-run-session',
+          '--',
+          'sh',
+          keyringPath,
+          'sh',
+          openboxPath,
           process.execPath,
           taskFlowPath,
           ...args,
         ]
       : [taskFlowPath, ...args]
     const child = spawn(command, commandArgs, {
-      env,
+      env: isolateDisplay
+        ? { ...env, WEWORK_E2E_XVFB_SERVER_NUM: String(allocateXvfbDisplay()) }
+        : env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
 
@@ -304,15 +107,16 @@ function runTaskFlow(args, env, label) {
       clearInterval(heartbeat)
       reject(error)
     })
-    child.once('exit', (code, signal) => {
+    // Drain startup stderr before capturing failure details; exit can precede it.
+    child.once('close', (code, signal) => {
       clearInterval(heartbeat)
-      resolvePromise({
+      rejectRecordedCheckpointFailure({
         code: code ?? 1,
         durationMs: Date.now() - startedAt,
         resultDir,
         signal,
         stderrTail,
-      })
+      }).then(resolvePromise, reject)
     })
   })
 }
@@ -336,56 +140,37 @@ async function readFailureSummary(result) {
   )
 }
 
-function checkpointScenarioEnv(env, checkpoint) {
-  const nextEnv = { ...env }
-  if (checkpoint === 'collaboration-shared-core') {
-    // Exercise timezone-less UTC API timestamps outside the UTC timezone.
-    nextEnv.TZ = 'Asia/Shanghai'
-  }
-  if (
-    checkpoint === 'native-window-chrome' ||
-    checkpoint === 'browser-multi-tabs' ||
-    checkpoint === 'core-task-flow' ||
-    checkpoint === 'project-assignment-notification'
-  ) {
-    // Core task flow verifies the native drag-to-popout window. macOS background
-    // mode prohibits activation and hides the app when that window is presented.
-    // Assignment notification also verifies tag commits through native focus loss.
-    nextEnv.WEWORK_E2E_BACKGROUND_WINDOW = '0'
-  }
-  const module = CHECKPOINT_SCENARIO_MODULES[checkpoint]
-  if (module) {
-    nextEnv.WEWORK_E2E_DESKTOP_SCENARIO_MODULE = module
-  } else {
-    delete nextEnv.WEWORK_E2E_DESKTOP_SCENARIO_MODULE
-  }
-  if (SCENARIO_ONLY_CHECKPOINTS.has(checkpoint)) {
-    nextEnv.WEWORK_E2E_DESKTOP_SCENARIO_ONLY = 'true'
-  } else {
-    delete nextEnv.WEWORK_E2E_DESKTOP_SCENARIO_ONLY
-  }
-  return nextEnv
+function annotateCheckpointFailure(checkpoint, failure) {
+  if (process.env.GITHUB_ACTIONS !== 'true') return
+  const message = `[${checkpoint}] ${failure}`
+    .replaceAll('%', '%25')
+    .replaceAll('\r', '%0D')
+    .replaceAll('\n', '%0A')
+  console.error(`::error title=Desktop checkpoint failed::${message}`)
 }
 
-async function runDesktopBuild() {
+async function runDesktopBuild({
+  command = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
+  args = ['run', 'ai:verify:electron:build'],
+  environment = process.env,
+  label = 'Desktop build',
+  logPath = join(weworkDir, 'test-results', 'desktop-e2e', `desktop-build-${process.pid}.log`),
+} = {}) {
   const startedAt = Date.now()
-  const logPath = join(weworkDir, 'test-results', 'desktop-e2e', `desktop-build-${process.pid}.log`)
-  console.log(
-    `[desktop-e2e] Building the shared Electron application and executor. Full log: ${logPath}`
-  )
+  console.log(`[desktop-e2e] ${label} started. Full log: ${logPath}`)
   const heartbeat = setInterval(() => {
     console.log(
-      `[desktop-e2e] Desktop build still running: elapsed=${formatDuration(Date.now() - startedAt)}`
+      `[desktop-e2e] ${label} still running: elapsed=${formatDuration(Date.now() - startedAt)}`
     )
   }, HEARTBEAT_INTERVAL_MS)
 
   let result
   try {
     result = await runCommandToLog({
-      args: ['run', 'ai:verify:electron:build'],
-      command: process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
+      args,
+      command,
       cwd: weworkDir,
-      env: process.env,
+      env: environment,
       logPath,
     })
   } finally {
@@ -394,130 +179,92 @@ async function runDesktopBuild() {
 
   if (result.code !== 0) {
     console.error(
-      `[desktop-e2e] Desktop build failed: ${result.signal ? `signal=${result.signal}` : `exit=${result.code}`}. Full log: ${logPath}`
+      `[desktop-e2e] ${label} failed: ${result.signal ? `signal=${result.signal}` : `exit=${result.code}`}. Full log: ${logPath}`
     )
     if (result.tail.trim()) {
-      console.error(`[desktop-e2e] Desktop build output tail:\n${result.tail.trimEnd()}`)
+      console.error(`[desktop-e2e] ${label} output tail:\n${result.tail.trimEnd()}`)
     }
-    throw new Error(`Desktop E2E build exited with code ${result.code}`)
+    throw new Error(`${label} exited with code ${result.code}`)
   }
   console.log(
-    `[desktop-e2e] Desktop build passed: duration=${formatDuration(Date.now() - startedAt)}. Full log: ${logPath}`
+    `[desktop-e2e] ${label} passed: duration=${formatDuration(Date.now() - startedAt)}. Full log: ${logPath}`
   )
 }
 
-async function sharedBuildEnvironment(environment = process.env) {
+function requirePrebuiltUpgradePair(checkpoints, environment) {
+  if (
+    checkpoints.some(value => UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(value)) &&
+    !environment.WEWORK_E2E_UPGRADE_PAIR
+  )
+    throw new Error(
+      'Upgrade checkpoints require a prebuilt source/target pair; this test task never builds packages'
+    )
+}
+
+async function sharedBuildEnvironment(environment = process.env, selectedCheckpoints) {
+  if (process.platform === 'linux' && environment.WEWORK_E2E_ISOLATED_XVFB === 'true') {
+    await prepareXvfbSocketDirectory()
+  }
+  let nextEnvironment = environment
+  const selected =
+    selectedCheckpoints ??
+    requestedParallelCheckpoints(requestedArgs) ??
+    requestedCheckpointRange(requestedArgs) ??
+    []
+  const upgradeRequested = selected.some(value => UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(value))
+  requirePrebuiltUpgradePair(selected, environment)
+  if (upgradeRequested) {
+    const pairPath = resolve(environment.WEWORK_E2E_UPGRADE_PAIR)
+    const pair = JSON.parse(await readFile(pairPath, 'utf8'))
+    nextEnvironment = {
+      ...environment,
+      ...(selected.every(value => UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(value))
+        ? {
+            WEWORK_E2E_APP_BIN: pair.from.executable,
+            WEWORK_E2E_EXECUTOR_BIN: pair.from.executor,
+            WEWORK_E2E_CODEX_BIN: pair.from.codex,
+          }
+        : {}),
+      WEWORK_E2E_UPGRADE_SOURCE_APP_BIN: pair.from.executable,
+      WEWORK_E2E_UPGRADE_SOURCE_EXECUTOR_BIN: pair.from.executor,
+      WEWORK_E2E_UPGRADE_PAIR: pairPath,
+    }
+  }
   const [build, codexBinary] = await Promise.all([
     prepareDesktopE2EBuild({
-      environment,
-      runBuild: runDesktopBuild,
+      environment: nextEnvironment,
+      runBuild: upgradeRequested
+        ? () => {
+            throw new Error('Upgrade checkpoints require prebuilt desktop binaries')
+          }
+        : runDesktopBuild,
       weworkDir,
     }),
-    resolveDesktopCodexBinary(),
+    resolveDesktopCodexBinary(nextEnvironment),
   ])
   console.log(
     `[desktop-e2e] shared build ready: app=${build.appBinary}, executor=${build.executorBinary}, codex=${codexBinary}`
   )
   return {
-    ...environment,
+    ...nextEnvironment,
     WEWORK_E2E_APP_BIN: build.appBinary,
     WEWORK_E2E_CODEX_BIN: codexBinary,
     WEWORK_E2E_EXECUTOR_BIN: build.executorBinary,
   }
 }
 
-async function fileSha256(path) {
-  const hash = createHash('sha256')
-  await new Promise((resolvePromise, reject) => {
-    const stream = createReadStream(path)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.once('end', resolvePromise)
-    stream.once('error', reject)
-  })
-  return hash.digest('hex')
-}
-
-async function extractArchive(archivePath, destination) {
-  await new Promise((resolvePromise, reject) => {
-    const child = spawn('tar', ['-xzf', archivePath, '-C', destination], {
-      stdio: ['ignore', 'inherit', 'inherit'],
-    })
-    child.once('error', reject)
-    child.once('exit', (code, signal) => {
-      if (code === 0) {
-        resolvePromise()
-        return
-      }
-      reject(
-        new Error(
-          `Core DSH runtime extraction failed: ${signal ? `signal=${signal}` : `exit=${code}`}`
-        )
-      )
-    })
-  })
-}
-
 async function prepareSharedHarnessRuntime(appBinary, parentDirectory) {
-  const resourcesRoot = resolve(
+  const resources = resolve(
     dirname(appBinary),
     ...(process.platform === 'darwin' ? ['..', 'Resources'] : ['resources'])
   )
-  const resourceRoot = join(resourcesRoot, 'harness-runtime')
-  const catalog = JSON.parse(await readFile(join(resourceRoot, 'runtimes.json'), 'utf8'))
-  const runtimes =
-    catalog.runtimes?.filter(runtime => ['core', 'workbench'].includes(runtime.role)) ?? []
-  const roles = new Set(runtimes.map(runtime => runtime.role))
-  if (!roles.has('core') || !roles.has('workbench')) {
-    throw new Error('Bundled Electron runtime catalog must contain Core and Workbench runtimes')
-  }
-
-  const runtimeRoot = join(parentDirectory, 'harness-runtime')
-  const startedAt = Date.now()
-  await mkdir(runtimeRoot, { recursive: true })
-  for (const runtime of runtimes) {
-    if (
-      !/^[0-9a-f]{64}$/.test(runtime.sourceFingerprint) ||
-      !/^[0-9a-f]{64}$/.test(runtime.archiveSha256) ||
-      !Number.isSafeInteger(runtime.archiveBytes) ||
-      runtime.archiveBytes <= 0 ||
-      typeof runtime.assetName !== 'string' ||
-      !runtime.assetName.endsWith('.tar.gz')
-    ) {
-      throw new Error('Bundled Electron runtime descriptor is invalid')
-    }
-
-    const archivePath = join(resourceRoot, runtime.assetName)
-    const archiveMetadata = await stat(archivePath)
-    if (archiveMetadata.size !== runtime.archiveBytes) {
-      throw new Error(`Bundled DSH runtime size mismatch: ${runtime.assetName}`)
-    }
-    if ((await fileSha256(archivePath)) !== runtime.archiveSha256) {
-      throw new Error(`Bundled DSH runtime checksum mismatch: ${runtime.assetName}`)
-    }
-
-    const extractedRoot = join(runtimeRoot, runtime.sourceFingerprint)
-    await mkdir(extractedRoot, { recursive: true })
-    await extractArchive(archivePath, extractedRoot)
-    const identity = JSON.parse(await readFile(join(extractedRoot, 'runtime.json'), 'utf8'))
-    if (
-      identity.dshVersion !== runtime.dshVersion ||
-      identity.role !== runtime.role ||
-      identity.sourceFingerprint !== runtime.sourceFingerprint
-    ) {
-      throw new Error(`Bundled DSH runtime identity is invalid: ${runtime.assetName}`)
-    }
-  }
-  await writeFile(join(runtimeRoot, 'runtimes.json'), `${JSON.stringify({ runtimes }, null, 2)}\n`)
-  console.log(
-    `[desktop-e2e] shared harness runtimes ready: duration=${formatDuration(Date.now() - startedAt)}, root=${runtimeRoot}`
-  )
-  return runtimeRoot
+  return prepareBundledRuntimeCache(resources, join(parentDirectory, 'harness-runtime'))
 }
 
 function requestedCheckpointRange(args) {
   if (args.length !== 2) return null
   const [flag, checkpoint] = args
-  if (flag === '--segment') return expandCompositeCheckpoints([checkpoint])
+  if (flag === '--segment') return expandDesktopCheckpoints([checkpoint])
   if (flag === '--from-segment') {
     const startCheckpoint = COMPOSITE_CHECKPOINTS.get(checkpoint)?.[0] ?? checkpoint
     const startIndex = DEFAULT_DESKTOP_CHECKPOINTS.indexOf(startCheckpoint)
@@ -525,20 +272,6 @@ function requestedCheckpointRange(args) {
     return DEFAULT_DESKTOP_CHECKPOINTS.slice(startIndex)
   }
   return null
-}
-
-function expandCompositeCheckpoints(checkpoints) {
-  const expanded = []
-  const seen = new Set()
-  for (const checkpoint of checkpoints) {
-    const members = COMPOSITE_CHECKPOINTS.get(checkpoint) ?? [checkpoint]
-    for (const member of members) {
-      if (seen.has(member)) continue
-      seen.add(member)
-      expanded.push(member)
-    }
-  }
-  return expanded
 }
 
 function requestedParallelCheckpoints(args) {
@@ -550,12 +283,13 @@ function requestedParallelCheckpoints(args) {
   if (checkpoints.length === 0) {
     throw new Error('--parallel-segments requires at least one checkpoint')
   }
-  for (const checkpoint of checkpoints) {
+  const expanded = expandDesktopCheckpoints(checkpoints)
+  for (const checkpoint of expanded) {
     if (!DESKTOP_CHECKPOINTS.includes(checkpoint)) {
       throw new Error(`Unknown desktop E2E checkpoint: ${checkpoint}`)
     }
   }
-  return expandCompositeCheckpoints(checkpoints)
+  return expanded
 }
 
 function parallelCheckpointLimit() {
@@ -567,13 +301,8 @@ function parallelCheckpointLimit() {
 }
 
 function parallelCheckpointArgs(checkpoint) {
-  // Scenario modules declare their own cloud prerequisites. Cloud is a shard
-  // scope here, not a second mutually exclusive task-flow execution mode.
-  if (SCENARIO_ONLY_CHECKPOINTS.has(checkpoint)) return ['--segment', checkpoint]
   const scope = process.env.WEWORK_E2E_PARALLEL_SCOPE ?? 'cloud'
-  if (scope === 'cloud') return ['--cloud-only', '--segment', checkpoint]
-  if (scope === 'core') return ['--segment', checkpoint]
-  throw new Error('WEWORK_E2E_PARALLEL_SCOPE must be "cloud" or "core"')
+  return desktopCheckpointArgs(checkpoint, scope)
 }
 
 async function runRequestedArgs() {
@@ -600,6 +329,7 @@ async function runRequestedArgs() {
     return
   }
   const failure = await readFailureSummary(result)
+  annotateCheckpointFailure(label, failure)
   console.error(
     `[desktop-e2e] FAIL ${label}: duration=${formatDuration(result.durationMs)}, ${result.signal ? `signal=${result.signal}` : `exit=${result.code}`}, error=${failure}${result.resultDir ? `, evidence=${result.resultDir}` : ''}`
   )
@@ -609,34 +339,64 @@ async function runRequestedArgs() {
 async function runParallelCheckpoints(checkpoints) {
   const sharedRuntimeDirectory = await mkdtemp(join(tmpdir(), 'wework-e2e-shared-'))
   try {
-    const baseEnvironment = await sharedBuildEnvironment()
-    const sharedHarnessRuntime =
-      baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
-      (await prepareSharedHarnessRuntime(
-        baseEnvironment.WEWORK_E2E_APP_BIN,
-        sharedRuntimeDirectory
-      ))
+    const baseEnvironment = await sharedBuildEnvironment(process.env, checkpoints)
+    const sharedHarnessRuntime = checkpoints.every(checkpoint =>
+      UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint)
+    )
+      ? null
+      : baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
+        (await prepareSharedHarnessRuntime(
+          baseEnvironment.WEWORK_E2E_APP_BIN,
+          sharedRuntimeDirectory
+        ))
     const sharedEnv = {
       ...baseEnvironment,
-      WEWORK_E2E_HARNESS_RUNTIME_ROOT: sharedHarnessRuntime,
+      ...(sharedHarnessRuntime ? { WEWORK_E2E_HARNESS_RUNTIME_ROOT: sharedHarnessRuntime } : {}),
       WEWORK_E2E_PORT_REGISTRY_DIR: sharedRuntimeDirectory,
     }
     const failures = []
+    const activeCheckpoints = new Set()
     const workerCount = Math.min(parallelCheckpointLimit(), checkpoints.length)
+    const logActivity = (event, checkpoint) => {
+      console.log(
+        `[desktop-e2e-schedule] ${JSON.stringify({
+          timestamp: new Date().toISOString(),
+          event,
+          checkpoint,
+          workerCount,
+          activeCount: activeCheckpoints.size,
+          activeCheckpoints: [...activeCheckpoints],
+        })}`
+      )
+    }
     console.log(
       `[desktop-e2e] Running ${checkpoints.length} checkpoints with ${workerCount} parallel workers`
     )
 
+    const linuxCore =
+      process.platform === 'linux' && process.env.WEWORK_E2E_PARALLEL_SCOPE === 'core'
     await runWithCheckpointResources({
       checkpoints,
       workerCount,
-      resourceFor: checkpoint => CHECKPOINT_RESOURCES.get(checkpoint),
+      resourceFor: checkpoint => {
+        if (linuxCore) return linuxCoreCheckpointResources(checkpoint)
+        return process.platform === 'darwin' ? CHECKPOINT_RESOURCES.get(checkpoint) : []
+      },
+      exclusiveFor: checkpoint => isResourceExclusiveCheckpoint(checkpoint, linuxCore),
       run: async checkpoint => {
         const env = checkpointScenarioEnv({ ...sharedEnv }, checkpoint)
         delete env.WEWORK_E2E_CONTROL_SERVER_PORT
         delete env.WEWORK_E2E_MODEL_SERVER_PORT
         console.log(`\n[desktop-e2e] START ${checkpoint}`)
-        const result = await runTaskFlow(parallelCheckpointArgs(checkpoint), env, checkpoint)
+        activeCheckpoints.add(checkpoint)
+        logActivity('start', checkpoint)
+        let result
+        try {
+          result = await runTaskFlow(parallelCheckpointArgs(checkpoint), env, checkpoint)
+        } finally {
+          activeCheckpoints.delete(checkpoint)
+          logActivity('end', checkpoint)
+        }
         if (result.code === 0) {
           console.log(
             `[desktop-e2e] PASS ${checkpoint}: duration=${formatDuration(result.durationMs)}, assertion-errors=none${result.resultDir ? `, evidence=${result.resultDir}` : ''}`
@@ -644,10 +404,13 @@ async function runParallelCheckpoints(checkpoints) {
           return
         }
         const failure = await readFailureSummary(result)
+        annotateCheckpointFailure(checkpoint, failure)
         failures.push({ checkpoint, failure, ...result })
         console.error(
           `[desktop-e2e] FAIL ${checkpoint}: duration=${formatDuration(result.durationMs)}, ${result.signal ? `signal=${result.signal}` : `exit=${result.code}`}, error=${failure}${result.resultDir ? `, evidence=${result.resultDir}` : ''}`
         )
+        // A failed pair cannot authorize an edge; retain diagnostics and try the next source.
+        if (workerCount === 1) rejectFailedReleaseCheckpoint(checkpoint, result)
       },
     })
     if (failures.length === 0) {
@@ -668,15 +431,13 @@ async function runParallelCheckpoints(checkpoints) {
 }
 
 async function runCheckpoints(checkpoints) {
-  const sharedEnv = await sharedBuildEnvironment()
+  const sharedEnv = await sharedBuildEnvironment(process.env, checkpoints)
   const failures = []
 
   for (const checkpoint of checkpoints) {
     const env = checkpointScenarioEnv({ ...sharedEnv }, checkpoint)
     console.log(`\n[desktop-e2e] START ${checkpoint}`)
-    const args = CLOUD_ONLY_CHECKPOINTS.has(checkpoint)
-      ? ['--cloud-only', '--segment', checkpoint]
-      : ['--segment', checkpoint]
+    const args = desktopCheckpointArgs(checkpoint)
     const result = await runTaskFlow(args, env, checkpoint)
 
     if (result.code === 0) {
@@ -687,6 +448,7 @@ async function runCheckpoints(checkpoints) {
     }
 
     const failure = await readFailureSummary(result)
+    annotateCheckpointFailure(checkpoint, failure)
     failures.push({ checkpoint, failure, ...result })
     console.error(
       `[desktop-e2e] FAIL ${checkpoint}: duration=${formatDuration(result.durationMs)}, ${result.signal ? `signal=${result.signal}` : `exit=${result.code}`}, error=${failure}${result.resultDir ? `, evidence=${result.resultDir}` : ''}`
@@ -711,6 +473,10 @@ async function runAllCheckpoints() {
   await runCheckpoints(DEFAULT_DESKTOP_CHECKPOINTS)
 }
 
+requirePrebuiltUpgradePair(
+  requestedParallelCheckpoints(requestedArgs) ?? requestedCheckpointRange(requestedArgs) ?? [],
+  process.env
+)
 const previousResults = await compactInactiveDesktopE2EResults(
   resolveDesktopE2EResultRoot(weworkDir)
 )

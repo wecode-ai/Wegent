@@ -1,23 +1,15 @@
-import {
-  chmod,
-  cp,
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import semver from 'semver'
 import { hashComponentPath } from './component-update-manager.js'
+import { copyManagedPlugin } from './managed-plugin-files.js'
 import { runtimeNodeArgs } from './electron-node-runtime.js'
+import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
-export const CORE_DSH_VERSION = '0.1.1-rc.2'
+export const CORE_DSH_VERSION = '0.2.0-rc.2'
 const PROFILE_NAME = 'wework-core'
 const PROFILE_STAMP = '.wework-runtime.json'
+const MANAGED_PLUGIN_COPY_BATCH_SIZE = 4
 const CORE_PLUGIN_PACKAGES = [
   ['@wegent/dsh-app-wework', 'wework-app'],
   ['@wegent/dsh-electron-host', 'wework-electron-host'],
@@ -27,6 +19,11 @@ const CORE_PLUGIN_PACKAGES = [
   ['@wegent/dsh-terminal-runtime', 'wework-terminal-runtime'],
   ['@wegent/dsh-transcript-sync', 'wework-transcript-sync'],
   ['@wegent/dsh-plugin-runtime', 'wework-plugin-runtime'],
+  ['@wegent/dsh-connection-host', 'wework-connection-host'],
+  ['@wegent/dsh-connection-runtime', 'wework-connection-runtime'],
+  ['@wegent/dsh-coordination-runtime', 'wework-coordination-runtime'],
+  ['@wegent/dsh-connection-dingtalk', 'wework-connection-dingtalk'],
+  ['@wegent/dsh-connection-git', 'wework-connection-git'],
   ['@wegent/dsh-conversation-export', 'wework-conversation-export'],
   ['@wegent/dsh-ui-core-apps', 'wework-ui-core-apps'],
   ['@wegent/dsh-ui-core-settings', 'wework-ui-core-settings'],
@@ -39,22 +36,29 @@ const CORE_PLUGIN_PACKAGES = [
   ['@wegent/dsh-ui-home-developer', 'wework-ui-home-developer'],
   ['@wegent/dsh-ui-git', 'wework-ui-git'],
   ['@wegent/dsh-ui-outputs', 'wework-ui-outputs'],
+  ['@wegent/dsh-voice-input', 'wework-voice-input'],
 ] as const
-const CORE_UI_DEPENDENCIES = CORE_PLUGIN_PACKAGES.slice(8).map(([packageName]) => packageName)
 const REMOVED_CORE_DEPENDENCIES = ['@wegent/dsh-sidebar-example'] as const
 const CORE_HOST_BUNDLES = [
+  '@wework/dsh-browser-auth',
   '@deepseek-ai/dsh-base',
   '@wegent/dsh-electron-host',
   '@wegent/dsh-browser-runtime',
   '@wegent/dsh-secure-storage',
   '@wegent/dsh-terminal-runtime',
   '@wegent/dsh-plugin-runtime',
+  '@wegent/dsh-connection-host',
+  '@wegent/dsh-connection-runtime',
+  '@wegent/dsh-coordination-runtime',
+  '@wegent/dsh-connection-dingtalk',
+  '@wegent/dsh-connection-git',
   '@wegent/dsh-app-wework',
   '@deepseek-ai/dsh-web-app',
   '@wegent/dsh-executor-runtime',
   '@wegent/dsh-transcript-sync',
 ] as const
 const CORE_UI_BUNDLES = [
+  '@deepseek-ai/dsh-experimental-voice-input-bundle',
   '@wegent/dsh-conversation-export',
   '@wegent/dsh-ui-core-apps',
   '@wegent/dsh-ui-core-settings',
@@ -67,8 +71,15 @@ const CORE_UI_BUNDLES = [
   '@wegent/dsh-ui-home-developer',
   '@wegent/dsh-ui-git',
   '@wegent/dsh-ui-outputs',
+  '@wegent/dsh-voice-input',
 ] as const
 const CORE_BUNDLES = [...CORE_HOST_BUNDLES, ...CORE_UI_BUNDLES] as const
+const CORE_UI_DEPENDENCIES: readonly string[] = CORE_UI_BUNDLES
+const OPTIONAL_CORE_BUNDLES = new Set([
+  '@wegent/dsh-connection-runtime',
+  '@wegent/dsh-connection-dingtalk',
+  '@wegent/dsh-connection-git',
+])
 
 // User plugin packages and their manifests must survive a runtime-only reset.
 export async function resetCoreDshRuntime(dataDirectory: string): Promise<void> {
@@ -82,13 +93,17 @@ export async function resetCoreDshRuntime(dataDirectory: string): Promise<void> 
 
 interface RuntimeIdentity {
   dshVersion: string
-  role: string
+  role?: string
+  roles?: string[]
   sourceFingerprint: string
 }
 
 interface ProfileStamp extends RuntimeIdentity {
+  managedPluginCopyVersion: number
   managedUiPlugins: boolean
   corePluginsFingerprint: string
+  managedBundles: readonly string[]
+  managedDependencyNames: readonly string[]
 }
 
 export interface BundledDshRuntime {
@@ -152,19 +167,24 @@ export async function prepareCoreDshRuntime(
   if (!pluginsRoot) {
     throw new Error('WEWORK_CORE_PLUGIN_ROOT is required for the packaged Core DSH runtime')
   }
+  recordReleaseDiagnostic('core-preparation', { phase: 'runtime-select-start' }, true)
   const runtime = await selectCoreDshRuntime(options.runtimeRoot, pluginsRoot)
+  recordReleaseDiagnostic('core-preparation', { phase: 'runtime-select-finish' }, true)
   const nodeCommand = options.environment.WEWORK_NODE_PATH?.trim() || 'node'
   const dshHome = resolve(options.dataDirectory, 'dsh-core')
   const managedUiPlugins = !usesEmptyUiPluginProfile(options.environment)
+  recordReleaseDiagnostic('core-preparation', { phase: 'plugins-hash-start' }, true)
   const corePluginsFingerprint =
     options.environment.WEWORK_CORE_PLUGINS_SHA256?.trim() ||
     (await hashComponentPath(resolve(pluginsRoot)))
+  recordReleaseDiagnostic('core-preparation', { phase: 'profile-prepare-start' }, true)
   await prepareProfile({
     runtime,
     dshHome,
     managedUiPlugins,
     corePluginsFingerprint,
   })
+  recordReleaseDiagnostic('core-preparation', { phase: 'profile-prepare-finish' }, true)
   return {
     command: nodeCommand,
     entry: runtime.entry,
@@ -177,6 +197,7 @@ export async function prepareCoreDshRuntime(
         options.environment.WEWORK_APP_WEB_ROOT?.trim() ||
         join(runtime.pluginRoots['@wegent/dsh-app-wework'], 'web'),
       WEWORK_HARNESS_API_KEY: 'wework-local-router',
+      WEWORK_DSH_BROWSER_AUTH: '1',
     },
     profile: PROFILE_NAME,
     version: runtime.version,
@@ -211,6 +232,7 @@ export async function selectCoreDshRuntime(
       join(pluginsRoot, directory),
     ])
   )
+  pluginRoots['@wework/dsh-browser-auth'] = join(runtime.pluginsRoot, 'wework-browser-auth')
   for (const plugin of internalPlugins) {
     if (plugin.name in pluginRoots) {
       throw new Error(`Duplicate core DSH plugin: ${plugin.name}`)
@@ -268,10 +290,11 @@ export async function selectBundledDshRuntimeMatching(
 ): Promise<BundledDshRuntime> {
   const absoluteRoot = resolve(root)
   const roots = await runtimeDirectories(absoluteRoot)
-  const candidates = (await Promise.all(roots.map(candidate => readRuntime(candidate)))).filter(
+  const candidates = (
+    await Promise.all(roots.map(candidate => readRuntime(candidate, role)))
+  ).filter(
     (runtime): runtime is BundledDshRuntime =>
       runtime !== null &&
-      runtime.role === role &&
       semver.satisfies(runtime.version, versionRequirement, { includePrerelease: true })
   )
   const selected = candidates.sort((left, right) => semver.rcompare(left.version, right.version))[0]
@@ -291,25 +314,39 @@ async function prepareProfile(options: {
 }): Promise<void> {
   const profileRoot = join(options.dshHome, 'profiles', PROFILE_NAME)
   const workspacePath = join(profileRoot, 'pnpm-workspace.yaml')
+  const pluginState = objectRecord(
+    await readJsonFile(join(profileRoot, '.wework-core-plugins.json'))
+  )
+  const disabled = new Set(stringArray(pluginState.disabled))
+  const managedBundles: string[] = (
+    options.managedUiPlugins
+      ? [...CORE_BUNDLES, ...(options.runtime.internalUiBundles ?? [])]
+      : [...CORE_HOST_BUNDLES]
+  ).filter(name => !OPTIONAL_CORE_BUNDLES.has(name) || !disabled.has(name))
+  const managedDependencies = managedCoreDependencies(options.runtime, options.managedUiPlugins)
+  const managedDependencyNames = Object.keys(managedDependencies)
   const expectedStamp: ProfileStamp = {
+    managedPluginCopyVersion: 1,
     dshVersion: options.runtime.version,
     role: 'core',
     sourceFingerprint: options.runtime.sourceFingerprint,
     managedUiPlugins: options.managedUiPlugins,
     corePluginsFingerprint: options.corePluginsFingerprint,
+    managedBundles,
+    managedDependencyNames,
   }
-  const managedDependencies = managedCoreDependencies(options.runtime, options.managedUiPlugins)
-  const managedDependencyNames = Object.keys(managedDependencies)
-  const managedBundles: string[] = options.managedUiPlugins
-    ? [...CORE_BUNDLES, ...(options.runtime.internalUiBundles ?? [])]
-    : [...CORE_HOST_BUNDLES]
+  const previousStamp = objectRecord(await readJsonFile(join(profileRoot, PROFILE_STAMP)))
+  const previouslyManaged = [
+    ...stringArray(previousStamp.managedDependencyNames),
+    ...stringArray(previousStamp.managedBundles),
+  ].filter(name => !managedDependencyNames.includes(name) && !managedBundles.includes(name))
   const currentManifest = await readJsonFile(join(profileRoot, 'package.json'))
   const currentManifestRoot = objectRecord(currentManifest)
   const currentDependencies = stringRecord(currentManifestRoot.dependencies)
   const currentProfile = objectRecord(objectRecord(currentManifestRoot.dsh).profile)
   const currentBundles = stringArray(currentProfile.bundles)
   const removedDependencies = new Set<string>(
-    REMOVED_CORE_DEPENDENCIES.filter(
+    [...REMOVED_CORE_DEPENDENCIES, ...previouslyManaged].filter(
       name => Object.hasOwn(currentDependencies, name) || currentBundles.includes(name)
     )
   )
@@ -318,8 +355,24 @@ async function prepareProfile(options: {
     currentManifest,
     managedDependencies
   )
+  const installationBundlesAreCurrent = managedBundles
+    .filter(name => !managedDependencyNames.includes(name))
+    .every(name => currentBundles.includes(name))
   await ensureNodePtySpawnHelpersExecutable(profileRoot)
-  if (stampIsCurrent && removedDependencies.size === 0 && coreDependenciesAreCurrent) {
+  await mkdir(profileRoot, { recursive: true, mode: 0o700 })
+  // Package operations temporarily unlink dependencies. Production changes take
+  // effect on explicit restart; neither profile nor client HMR may reload mid-install.
+  await writeFile(
+    join(profileRoot, 'cordis.patch.yml'),
+    '- id: client-hmr\n  disabled: true\n- id: hmr\n  disabled: true\n',
+    { mode: 0o600 }
+  )
+  if (
+    stampIsCurrent &&
+    removedDependencies.size === 0 &&
+    coreDependenciesAreCurrent &&
+    installationBundlesAreCurrent
+  ) {
     return
   }
 
@@ -327,9 +380,8 @@ async function prepareProfile(options: {
     profileRoot,
     currentDependencies,
     currentBundles,
-    new Set([...managedDependencyNames, ...REMOVED_CORE_DEPENDENCIES])
+    new Set([...managedDependencyNames, ...REMOVED_CORE_DEPENDENCIES, ...previouslyManaged])
   )
-  await mkdir(profileRoot, { recursive: true, mode: 0o700 })
   if (
     currentManifest &&
     (!coreDependenciesAreCurrent ||
@@ -350,7 +402,10 @@ async function prepareProfile(options: {
     )
   )
   const userBundles = recoveredUserPlugins.bundles.filter(
-    bundle => !managedBundles.includes(bundle as never) && !removedDependencies.has(bundle)
+    bundle =>
+      !managedBundles.includes(bundle) &&
+      !managedDependencyNames.includes(bundle) &&
+      !removedDependencies.has(bundle)
   )
   await writeFile(
     join(profileRoot, 'package.json'),
@@ -375,61 +430,28 @@ async function prepareProfile(options: {
     { mode: 0o600 }
   )
   await writeFile(join(profileRoot, 'cordis.yml'), '[]\n', { mode: 0o600 })
-  await writeFile(join(profileRoot, 'cordis.patch.yml'), '[]\n', { mode: 0o600 })
   await ensureCoreWorkspace(workspacePath)
-  for (const packageName of managedDependencyNames) {
-    const source = options.runtime.pluginRoots[packageName]
-    const destination = join(profileRoot, 'node_modules', ...packageName.split('/'))
-    await rm(destination, { recursive: true, force: true })
-    await copyManagedPlugin(source, destination)
+  for (
+    let start = 0;
+    start < managedDependencyNames.length;
+    start += MANAGED_PLUGIN_COPY_BATCH_SIZE
+  ) {
+    const results = await Promise.allSettled(
+      managedDependencyNames
+        .slice(start, start + MANAGED_PLUGIN_COPY_BATCH_SIZE)
+        .map(async name => {
+          const destination = join(profileRoot, 'node_modules', ...name.split('/'))
+          await rm(destination, { recursive: true, force: true })
+          await copyManagedPlugin(options.runtime.pluginRoots[name], destination)
+        })
+    )
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure) throw failure.reason
   }
   await ensureNodePtySpawnHelpersExecutable(profileRoot)
   await writeFile(join(profileRoot, PROFILE_STAMP), `${JSON.stringify(expectedStamp, null, 2)}\n`, {
     mode: 0o600,
   })
-}
-
-export async function copyManagedPlugin(
-  source: string,
-  destination: string,
-  options: {
-    platform?: NodeJS.Platform
-    linkDirectory?: typeof symlink
-  } = {}
-): Promise<void> {
-  const platform = options.platform ?? process.platform
-  if (platform !== 'win32') {
-    await cp(source, destination, { recursive: true })
-    return
-  }
-  await copyWindowsEntry(source, destination, options.linkDirectory ?? symlink)
-}
-
-async function copyWindowsEntry(
-  source: string,
-  destination: string,
-  linkDirectory: typeof symlink
-): Promise<void> {
-  const metadata = await lstat(source)
-  if (metadata.isSymbolicLink()) {
-    const target = await realpath(source)
-    const targetMetadata = await lstat(target)
-    if (targetMetadata.isDirectory()) {
-      await linkDirectory(target, destination, 'junction')
-    } else {
-      await cp(target, destination)
-    }
-    return
-  }
-  if (!metadata.isDirectory()) {
-    await cp(source, destination)
-    return
-  }
-  await mkdir(destination, { recursive: true, mode: 0o700 })
-  const entries = await readdir(source)
-  for (const entry of entries) {
-    await copyWindowsEntry(join(source, entry), join(destination, entry), linkDirectory)
-  }
 }
 
 async function ensureCoreWorkspace(workspacePath: string): Promise<void> {
@@ -583,7 +605,7 @@ function managedCoreDependencies(
       .filter(
         ([packageName]) =>
           includeUiPlugins ||
-          (!CORE_UI_DEPENDENCIES.includes(packageName as never) &&
+          (!CORE_UI_DEPENDENCIES.includes(packageName) &&
             !(runtime.internalUiPackages ?? []).includes(packageName))
       )
       .map(([packageName, root]) => [packageName, `file:${root}`])
@@ -602,7 +624,7 @@ async function runtimeDirectories(root: string): Promise<string[]> {
         fingerprint => typeof fingerprint === 'string' && /^[0-9a-f]{64}$/i.test(fingerprint)
       )
     ) {
-      return fingerprints.map(fingerprint => join(root, fingerprint as string))
+      return [...new Set(fingerprints)].map(fingerprint => join(root, fingerprint as string))
     }
   } catch {
     // Fall back to direct-runtime metadata or directory discovery.
@@ -621,14 +643,17 @@ async function isRuntimeRoot(root: string): Promise<boolean> {
   }
 }
 
-async function readRuntime(root: string): Promise<BundledDshRuntime | null> {
+async function readRuntime(root: string, role: string): Promise<BundledDshRuntime | null> {
   try {
     const identity = JSON.parse(
       await readFile(join(root, 'runtime.json'), 'utf8')
     ) as RuntimeIdentity
     if (
       typeof identity.dshVersion !== 'string' ||
-      typeof identity.role !== 'string' ||
+      !(
+        identity.role === role ||
+        (Array.isArray(identity.roles) && identity.roles.includes(role))
+      ) ||
       typeof identity.sourceFingerprint !== 'string' ||
       !/^[0-9a-f]{64}$/i.test(identity.sourceFingerprint)
     ) {
@@ -644,7 +669,7 @@ async function readRuntime(root: string): Promise<BundledDshRuntime | null> {
     return {
       root,
       version: identity.dshVersion,
-      role: identity.role,
+      role,
       sourceFingerprint: identity.sourceFingerprint,
       entry,
       pluginsRoot: join(root, 'plugins'),
@@ -658,10 +683,14 @@ async function stampMatches(path: string, expected: ProfileStamp): Promise<boole
   try {
     const current = JSON.parse(await readFile(path, 'utf8')) as ProfileStamp
     return (
+      current.managedPluginCopyVersion === expected.managedPluginCopyVersion &&
       current.dshVersion === expected.dshVersion &&
       current.sourceFingerprint === expected.sourceFingerprint &&
       current.managedUiPlugins === expected.managedUiPlugins &&
-      current.corePluginsFingerprint === expected.corePluginsFingerprint
+      current.corePluginsFingerprint === expected.corePluginsFingerprint &&
+      JSON.stringify(current.managedBundles) === JSON.stringify(expected.managedBundles) &&
+      JSON.stringify(current.managedDependencyNames) ===
+        JSON.stringify(expected.managedDependencyNames)
     )
   } catch {
     return false

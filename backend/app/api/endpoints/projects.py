@@ -26,17 +26,20 @@ from app.schemas.project import (
     ProjectCreate,
     ProjectDeviceSessionCreate,
     ProjectDeviceSessionResponse,
-    ProjectListResponse,
     ProjectResponse,
     ProjectTaskCreate,
-    ProjectUpdate,
+    ProjectTaskListResponse,
     ProjectWithTasksResponse,
     ProjectWorktreeDeleteResponse,
     ProjectWorktreeListResponse,
     RemoveTaskFromProjectResponse,
 )
 from app.schemas.task import TaskArchiveBatchResponse
-from app.services import project_device_session_service, project_service
+from app.services import (
+    project_device_session_service,
+    project_service,
+    project_task_queries,
+)
 
 router = APIRouter()
 
@@ -47,27 +50,6 @@ ClientOriginQuery = Annotated[
         description="Client surface to scope projects and project chats",
     ),
 ]
-
-
-@router.get("", response_model=ProjectListResponse)
-def list_projects(
-    include_tasks: bool = Query(
-        True, description="Whether to include tasks in response"
-    ),
-    client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """
-    List all projects for the current user.
-    Returns projects with optional task lists.
-    """
-    return project_service.list_projects(
-        db=db,
-        user_id=current_user.id,
-        include_tasks=include_tasks,
-        client_origin=client_origin,
-    )
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -222,34 +204,6 @@ def get_project_endpoint(
     return project
 
 
-@router.put("/{project_id}", response_model=ProjectResponse)
-def update_project_endpoint(
-    project_id: int = Path(..., description="Project ID"),
-    project_update: ProjectUpdate = Body(...),
-    client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Update project information.
-    """
-    try:
-        return project_service.update_project(
-            db=db,
-            project_id=project_id,
-            update_data=project_update,
-            user_id=current_user.id,
-            client_origin=client_origin,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update project: {str(e)}",
-        )
-
-
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
@@ -390,6 +344,34 @@ async def start_project_code_server_session_endpoint(
 # ============================================================================
 # Project-Task association routes
 # ============================================================================
+
+
+@router.get("/{project_id}/tasks", response_model=ProjectTaskListResponse)
+def list_project_tasks_endpoint(
+    project_id: int = Path(..., description="Project ID"),
+    page: int = Query(1, ge=1, description="Page number"),
+    limit: int = Query(50, ge=1, le=100, description="Tasks per page"),
+    cursor: str | None = Query(None, max_length=512, description="Next-page cursor"),
+    title: str | None = Query(None, min_length=1, description="Task title keywords"),
+    include_total: bool = Query(
+        True, description="Whether to count all matching tasks"
+    ),
+    client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List one page of active tasks in an accessible project."""
+    return project_task_queries.list_project_tasks(
+        db=db,
+        project_id=project_id,
+        user_id=current_user.id,
+        page=page,
+        limit=limit,
+        cursor=cursor,
+        title=title,
+        client_origin=client_origin,
+        include_total=include_total,
+    )
 
 
 @router.post(

@@ -1,9 +1,11 @@
+import type { HarnessAppLaunchRequest } from '@/features/harness-apps/harnessAppLaunchActor'
 import type { EnvironmentDiffMode, EnvironmentInfoLoadOptions } from '@/api/environment'
+import type { PersonalHomeTaskDraftStore } from '../todo/personalHomeTaskDrafts'
 import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
+import type { ModelSelectionDiagnostics } from './modelSelectionDiagnostics'
 import type {
   Attachment,
-  BindRuntimeTaskIMSessionsResponse,
   CloneGitRepositoryInput,
   CreatedRuntimeProject,
   CreateGitWorkspaceProjectRequest,
@@ -39,6 +41,8 @@ import type {
   RuntimeSendResponse,
   RuntimeSupervisorCreateInput,
   RuntimeTaskAddress,
+  RuntimeTaskSummary,
+  RuntimeTranscriptSearchResponse,
   RuntimeTaskQueueReorderRequest,
   RuntimeTaskCreateRequest,
   RuntimeTaskForkTarget,
@@ -62,7 +66,6 @@ import type {
 } from '@/types/api'
 import type { WorkbenchWorkspaceLaunchOptions } from './workspaceLaunchRequest'
 import type { DeviceUpgradeState } from '@/types/device-events'
-import type { DockerRemoteDeviceCommandResponse } from '@/types/devices'
 import type { EnvironmentInfo } from '@/types/environment'
 import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
 import type {
@@ -80,6 +83,10 @@ export type ProjectMutationOptions = {
   refreshWorkLists?: boolean
 }
 
+export interface WorkbenchSelectionOptions {
+  navigate?: boolean
+}
+
 export type ArchiveRuntimeTaskOptions = {
   force?: boolean
 }
@@ -90,6 +97,7 @@ export type ArchiveRuntimeTaskResult = {
 
 export type RefreshWorkLists = (options?: {
   syncCloud?: boolean
+  refreshDevices?: boolean
   unarchivedTasks?: RuntimeTaskAddress[]
 }) => Promise<void>
 
@@ -182,8 +190,12 @@ export interface CreateProjectRuntimeTaskOptions {
 }
 
 export interface RuntimePaneActionOptions {
+  pendingClientUserMessageId?: string
+  isCurrent?: () => boolean
   onError?: (error: string) => void
   onQueued?: (response: RuntimeSendResponse) => void
+  onAccepted?: (response: RuntimeSendResponse) => void
+  onGuided?: () => void
   silentBusyRetry?: boolean
   optimisticUserMessage?: WorkbenchMessage & { role: 'user' }
 }
@@ -196,9 +208,14 @@ export interface RuntimePaneGuidanceResult {
 }
 
 export interface RuntimeTaskModelSelectionControls {
+  /** Whether the conversation's persisted selection has been loaded, even when it has none. */
+  selectionResolved: boolean
+  /** Whether the resolved selection can be used to send, i.e. its model is available. */
+  selectionReady: boolean
   taskSelection: ModelSelectionConfig | null
   selectedModel: UnifiedModel | null
   activeModel: UnifiedModel | null
+  supportsModelProviderSwitch?: boolean
   selectedModelOptions: ModelOptions
 }
 
@@ -212,15 +229,21 @@ export interface WorkbenchContextValue {
   cloudWorkStatus: CloudWorkStatus
   projectChat: {
     scopeKey: string
-    inputByScope: Readonly<Record<string, string>>
+    draftStore: import('./scopedDraftStore').ScopedDraftStore
+    goalDraftActiveByScope: Readonly<Record<string, boolean>>
+    personalHomeTaskDraftStore: PersonalHomeTaskDraftStore
+    setGoalDraftActiveForScope: (scopeKey: string, active: boolean) => void
     models: UnifiedModel[]
     skills: UnifiedSkill[]
     selectedModel: UnifiedModel | null
     activeModel?: UnifiedModel | null
+    supportsModelProviderSwitch?: boolean
     selectedModelOptions: ModelOptions
+    selectionRevision?: number
+    modelSelectionDiagnostics?: ModelSelectionDiagnostics
+    isModelCatalogReady: boolean
     isModelSelectionReady: boolean
     onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
-    input: string
     composerError?: string | null
     composerErrorByScope?: Readonly<Record<string, string>>
     trialTemplates: PluginPathComponent[]
@@ -239,19 +262,12 @@ export interface WorkbenchContextValue {
     isAttachmentReadyToSend: boolean
     setSelectedModel: (model: UnifiedModel | null) => void
     setSelectedModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
-    continueInNewConversation?: (
-      model: UnifiedModel,
-      options?: ModelOptions,
-      source?: {
-        address?: RuntimeTaskAddress
-        draft?: string
-      }
-    ) => void
     setSelectedModelOption: (optionId: string, value: string) => void
     getSelectedModel?: () => UnifiedModel | null
     getSelectedModelOptions?: () => ModelOptions
     resolveRuntimeTaskModelSelection: (
-      address: RuntimeTaskAddress
+      address: RuntimeTaskAddress,
+      task?: RuntimeTaskSummary | null
     ) => RuntimeTaskModelSelectionControls
     setRuntimeTaskSelectedModel: (address: RuntimeTaskAddress, model: UnifiedModel | null) => void
     setRuntimeTaskSelectedModelAndOptions: (
@@ -267,16 +283,31 @@ export interface WorkbenchContextValue {
     onBlockedModelSelect: (model: UnifiedModel, message?: string) => void
     setInput: (value: string) => void
     setInputForScope: (scopeKey: string, value: string) => void
+    replaceInputForScope: (scopeKey: string, value: string) => void
     setComposerError?: (error: string | null) => void
     setComposerErrorForScope?: (scopeKey: string, error: string | null) => void
     setSelectedSkills: (skills: SkillRef[]) => void
     toggleSkill: (skill: SkillRef) => void
+    captureAttachmentsForScope: (scope: string) => Attachment[]
     handleFileSelect: (files: File | File[]) => Promise<void>
     handleFileSelectForScope: (scopeKey: string, files: File | File[]) => Promise<void>
     addExistingAttachment: (attachment: Attachment) => void
     addExistingAttachmentForScope: (scopeKey: string, attachment: Attachment) => void
+    replaceImageAttachmentForScope: (
+      scopeKey: string,
+      attachmentId: number,
+      file: File,
+      comments: NonNullable<Attachment['image_markup_comments']>,
+      signal: AbortSignal
+    ) => Promise<Attachment | null>
+    getAttachment: (attachmentId: number) => Attachment | undefined
+    getAttachmentForScope: (scopeKey: string, attachmentId: number) => Attachment | undefined
     removeAttachment: (attachmentId: number) => Promise<void>
     removeAttachmentForScope: (scopeKey: string, attachmentId: number) => Promise<void>
+    releaseAttachment: (attachmentId: number) => void
+    releaseAttachmentForScope: (scopeKey: string, attachmentId: number) => void
+    dismissAttachmentError: (filename: string) => void
+    dismissAttachmentErrorForScope: (scopeKey: string, filename: string) => void
     resetAttachments: () => void
     resetAttachmentsForScope: (scopeKey: string) => void
     listLocalSkills: () => Promise<LocalDeviceSkill[]>
@@ -290,9 +321,13 @@ export interface WorkbenchContextValue {
   setWorkbenchError: (error: string | null) => void
   projectWorktreeBranch: string | null
   setProjectWorktreeBranch: (branchName: string | null) => void
-  selectProject: (projectId: number | null) => void
-  selectProjectWorkspace: (projectId: number, deviceWorkspaceId: number | null) => void
-  selectStandaloneDevice: (deviceId: string | null) => void
+  selectProject: (projectId: number | null, options?: WorkbenchSelectionOptions) => void
+  selectProjectWorkspace: (
+    projectId: number,
+    deviceWorkspaceId: number | null,
+    options?: WorkbenchSelectionOptions
+  ) => void
+  selectStandaloneDevice: (deviceId: string | null, options?: WorkbenchSelectionOptions) => void
   openStandaloneWorkspace: (
     deviceId: string,
     workspacePath: string,
@@ -313,6 +348,10 @@ export interface WorkbenchContextValue {
   reorderQueuedRuntimeTask: (data: RuntimeTaskQueueReorderRequest) => Promise<void>
   searchRuntimeWork: (request: RuntimeWorkSearchRequest) => Promise<RuntimeWorkSearchResponse>
   loadRuntimeTranscriptForPane: RuntimeTranscriptLoader
+  searchRuntimeTranscriptForPane: (
+    address: RuntimeTaskAddress,
+    query: string
+  ) => Promise<RuntimeTranscriptSearchResponse>
   subscribeRuntimeTaskStream: (
     address: RuntimeTaskAddress,
     handlers: RuntimeTaskStreamHandlers
@@ -347,10 +386,6 @@ export interface WorkbenchContextValue {
   setRuntimeGoal: (request: RuntimeGoalSetRequest) => Promise<RuntimeGoalSetResponse>
   clearRuntimeGoal: (address: RuntimeTaskAddress) => Promise<RuntimeGoalClearResponse>
   listImPrivateSessions: () => Promise<IMPrivateSessionListResponse>
-  bindRuntimeTaskToImSessions: (
-    address: RuntimeTaskAddress,
-    sessionKeys: string[]
-  ) => Promise<BindRuntimeTaskIMSessionsResponse>
   getImNotificationSettings: () => Promise<RuntimeIMNotificationSettingsResponse>
   updateGlobalImNotification: (
     data: RuntimeGlobalIMNotificationUpdateRequest
@@ -363,7 +398,6 @@ export interface WorkbenchContextValue {
   ) => Promise<RuntimeTaskIMNotificationSubscriptionResponse>
   refreshWorkLists: RefreshWorkLists
   refreshDevices: () => Promise<void>
-  getRemoteDeviceStartupCommand: () => Promise<DockerRemoteDeviceCommandResponse>
   upgradeDevice: (deviceId: string) => Promise<void>
   createProject: (
     data: CreateProjectRequest,
@@ -388,8 +422,8 @@ export interface WorkbenchContextValue {
     projectKey: string
     name: string
     roots: string[]
-    defaultProjectSpace: RuntimeProjectSpaceRef | null
-    aiSettings: RuntimeProjectAiSettings | null
+    defaultProjectSpace?: RuntimeProjectSpaceRef | null
+    aiSettings?: RuntimeProjectAiSettings | null
   }) => Promise<void>
   removeProject: (projectId: number) => Promise<void>
   reorderRuntimeProjects: (data: RuntimeProjectReorderRequest) => Promise<void>
@@ -495,6 +529,7 @@ export type WorkbenchPaneState = Pick<
   | 'projects'
   | 'devices'
   | 'runtimeWork'
+  | 'runtimeWorkLoad'
   | 'standaloneDeviceId'
   | 'standaloneWorkspacePath'
   | 'selectedDeviceWorkspaceId'
@@ -505,12 +540,15 @@ export type WorkbenchPaneState = Pick<
 
 export type WorkbenchPaneContextValue = Omit<
   WorkbenchContextValue,
-  'state' | 'cloudWorkStatus' | 'updateUserPreferences'
+  'state' | 'cloudWorkStatus' | 'runtimeTaskReminders' | 'updateUserPreferences'
 > & {
   state: WorkbenchPaneState
 }
 
 export interface WorkbenchProviderProps {
+  appshotReceiver?: { onOpenWework(): void }
+  taskRouteActive?: boolean
+  harnessAppLaunch?: HarnessAppLaunchRequest
   children: ReactNode
   user: User
   services?: WorkbenchServices

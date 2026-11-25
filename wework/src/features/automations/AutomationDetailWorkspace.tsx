@@ -1,17 +1,6 @@
-import { useState } from 'react'
-import {
-  Check,
-  ChevronDown,
-  CirclePause,
-  CirclePlay,
-  Info,
-  Loader2,
-  MoreHorizontal,
-  Play,
-  Settings,
-  Trash2,
-  X,
-} from 'lucide-react'
+import { ActionMenu } from '@/components/common/ActionMenu'
+import { MenuSelect, TimeMenu, WeekdayMenu, type MenuOption } from '@/components/common/MenuSelect'
+import { SectionTitle, SettingsGroup, SettingsRow } from '@/components/common/SettingsGroup'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isCurrentAppDevice } from '@/lib/app-device-registration'
@@ -22,15 +11,7 @@ import {
   isRemoteDevice,
   WEWORK_MIN_EXECUTOR_VERSION,
 } from '@/lib/device-capabilities'
-import { findWorkbenchDevice } from '@/lib/workbench-device'
-import {
-  MenuSelect,
-  PopupMenu,
-  TimeMenu,
-  WeekdayMenu,
-  type MenuOption,
-} from '@/components/common/MenuSelect'
-import { SectionTitle, SettingsGroup, SettingsRow } from '@/components/common/SettingsGroup'
+import { findWorkbenchDevice, resolveWorkbenchDeviceId } from '@/lib/workbench-device'
 import type {
   DeviceInfo,
   RuntimeProjectWork,
@@ -44,17 +25,36 @@ import type {
   AutomationRun,
   AutomationSource,
 } from '@/types/automation'
+import { SearchableSelect } from '@wegent/collaboration/controls/SearchableSelect'
+import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
+import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { WorkdayOnlyField } from '@wegent/collaboration/project-manage'
+import { CirclePause, CirclePlay, Info, Loader2, Play, Settings, Trash2, X } from 'lucide-react'
+import { useRef, useState } from 'react'
 import {
+  automationProjectTargetForPath,
+  automationTaskKey,
   buildAutomationProjectOptions,
   buildAutomationTaskOptions,
-  automationTaskKey,
+  findAutomationProjectOption,
+  scheduleFromAutomationDraft,
   type AutomationDraft,
   type CronPreset,
   type CustomFrequency,
 } from './automationDraft'
 
+function RunningAutomationIcon({ className }: { className?: string }) {
+  return <Loader2 className={[className, 'animate-spin'].filter(Boolean).join(' ')} />
+}
+
 interface AutomationDetailWorkspaceProps {
   draft: AutomationDraft
+  inheritStandIn?: boolean
+  calendarMode?: boolean
+  compact?: boolean
+  dialogMode?: boolean
   automation: Automation | null
   runs: AutomationRun[]
   locale: string
@@ -76,10 +76,16 @@ interface AutomationDetailWorkspaceProps {
   onRun: () => void
   onToggle: () => void
   onDelete: () => void
+  onOpenRun?: (run: AutomationRun) => void
+  validationError?: string | null
 }
 
 export function AutomationDetailWorkspace({
   draft,
+  inheritStandIn = false,
+  calendarMode = false,
+  compact = false,
+  dialogMode = false,
   automation,
   runs,
   locale,
@@ -101,9 +107,18 @@ export function AutomationDetailWorkspace({
   onRun,
   onToggle,
   onDelete,
+  onOpenRun,
+  validationError,
 }: AutomationDetailWorkspaceProps) {
   const { t } = useTranslation('common')
-  const [actionsOpen, setActionsOpen] = useState(false)
+  const [frequencySettingsOpen, setFrequencySettingsOpen] = useState(false)
+  const nameRef = useRef<HTMLInputElement>(null)
+  const promptRef = useRef<HTMLTextAreaElement>(null)
+  useFocusRequest(
+    !draft.name.trim() ? nameRef : promptRef,
+    JSON.stringify([validationError, draft.name, draft.prompt]),
+    { enabled: Boolean(validationError && (!draft.name.trim() || !draft.prompt.trim())) }
+  )
   const localDeviceIdSet = new Set(localDeviceIds)
   const taskOptions: AutomationTaskMenuOption[] = buildAutomationTaskOptions(runtimeWork).map(
     option => {
@@ -125,14 +140,54 @@ export function AutomationDetailWorkspace({
       : !isCloudDevice(device) && !isRemoteDevice(device)
   )
   const reasoning = draft.modelOptions.reasoningEffort ?? 'medium'
-  const selectedModel = models.find(
+  const catalogModel = models.find(
     model =>
       model.type === draft.modelType &&
       (model.name === draft.modelId || (model.modelId ?? model.name) === draft.modelId)
   )
-  const projectOptions = buildAutomationProjectOptions(projects, draft.deviceId)
-  const selectedProject =
-    projectOptions.find(option => option.workspacePath === draft.workspacePath) ?? null
+  // A saved automation keeps its model reference after the admin hides that
+  // model from new selections. Show the persisted identity instead of
+  // pretending the automation is on "automatic".
+  const selectedModel =
+    catalogModel ??
+    (draft.modelId
+      ? ({
+          name: draft.modelId,
+          modelId: draft.modelId,
+          displayName: draft.modelId,
+          type: draft.modelType as UnifiedModel['type'],
+        } as UnifiedModel)
+      : undefined)
+  const selectedModelValue = selectedModel
+    ? `${selectedModel.type}:${selectedModel.modelId ?? selectedModel.name}`
+    : ''
+  const modelSelectOptions = models.map(model => {
+    const modelId = model.modelId ?? model.name
+    return {
+      value: `${model.type}:${modelId}`,
+      label: model.displayName ?? model.name,
+    }
+  })
+  if (!catalogModel && selectedModel) {
+    modelSelectOptions.unshift({
+      value: selectedModelValue,
+      label: selectedModel.displayName ?? selectedModel.name,
+    })
+  }
+  const selectedDeviceId = resolveWorkbenchDeviceId(devices, draft.deviceId) ?? ''
+  const projectOptions = buildAutomationProjectOptions(projects, selectedDeviceId)
+  const selectedProject = findAutomationProjectOption(projectOptions, draft.projectTarget)
+  const savedProjectOption =
+    draft.projectTarget && !selectedProject
+      ? {
+          value: 'saved-project',
+          label:
+            draft.projectTarget.runtimeProjectName ??
+            draft.projectTarget.workspacePath ??
+            t('todo.automation_saved_project', '已保存的项目'),
+          disabled: true,
+        }
+      : null
   const projectOptionLabel = (option: (typeof projectOptions)[number]) => {
     if (option.workspaceKind !== 'worktree') return option.name
     const worktreeLabel = t('workbench.project_workspace_kind_worktree', 'Worktree')
@@ -140,333 +195,393 @@ export function AutomationDetailWorkspace({
       ? `${option.name} · ${worktreeLabel} · ${option.workspaceLabel}`
       : `${option.name} · ${worktreeLabel}`
   }
+  const selectContinuation = (address: RuntimeTaskAddress | null) => {
+    onChange('continuationAddress', address)
+    if (!address) return
+    onChange('source', localDeviceIdSet.has(address.deviceId) ? 'local' : 'cloud')
+    onChange('deviceId', address.deviceId)
+    onChange(
+      'projectTarget',
+      automationProjectTargetForPath(
+        projects,
+        resolveWorkbenchDeviceId(devices, address.deviceId) ?? address.deviceId,
+        address.workspacePath
+      )
+    )
+  }
 
   return (
     <section
       data-testid="automation-detail-panel"
-      className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
     >
-      <header className="flex min-h-16 shrink-0 items-start justify-between gap-4 px-6 pt-4">
+      <header
+        className={`flex shrink-0 items-start justify-between gap-3 ${compact ? 'pb-3' : 'min-h-16 px-6 pt-4'}`}
+      >
         <div className="min-w-0 flex-1">
-          <span className="block text-sm font-medium text-blue-500">
+          <span
+            className={`block text-sm font-medium ${compact ? 'text-text-secondary' : 'text-focus wework:text-blue-500'}`}
+          >
             {automation
               ? automation.enabled
-                ? t('workbench.automation_status_active', '活跃')
-                : t('workbench.automation_status_paused', '已暂停')
-              : t('workbench.automation_status_new', '新建')}
+                ? t('todo.automation_status_active', '活跃')
+                : t('todo.automation_status_paused', '已暂停')
+              : t('todo.automation_status_new', '新建')}
           </span>
-          <input
+          <ControlInput
+            appearance={compact ? 'outline' : 'plain'}
+            ref={nameRef}
+            aria-label={t('todo.automation_name', '名称')}
+            aria-invalid={Boolean(validationError && !draft.name.trim())}
             data-testid="automation-name-input"
             value={draft.name}
             onChange={event => onChange('name', event.target.value)}
-            className="mt-2 w-full border-0 bg-transparent p-0 text-heading-md font-medium tracking-[-0.02em] text-text-primary outline-none placeholder:text-text-tertiary"
-            placeholder={t('workbench.automation_name', '名称')}
+            className={
+              compact
+                ? 'mt-2 w-full border-solid placeholder:text-text-tertiary focus:border-text-tertiary'
+                : 'mt-2 w-full text-heading-md font-medium tracking-[-0.02em] placeholder:text-text-tertiary'
+            }
+            placeholder={t('todo.automation_name', '名称')}
             autoFocus={!automation}
           />
         </div>
-        <div className="relative flex shrink-0 items-center gap-1">
-          {automation ? (
-            <>
-              <button
-                type="button"
-                data-testid={`automation-detail-actions-${automation.id}`}
-                onClick={() => setActionsOpen(open => !open)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface"
-                aria-label={t('workbench.automation_actions', '自动化操作')}
-              >
-                <MoreHorizontal className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                data-testid={`automation-detail-toggle-${automation.id}`}
-                onClick={onToggle}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface"
-                aria-label={
-                  automation.enabled
-                    ? t('workbench.automation_pause', '暂停')
-                    : t('workbench.automation_resume', '恢复')
-                }
-              >
-                {automation.enabled ? (
-                  <CirclePause className="h-4 w-4" />
-                ) : (
-                  <CirclePlay className="h-4 w-4" />
-                )}
-              </button>
-              {actionsOpen ? (
-                <div className="absolute right-16 top-9 z-popover w-36 rounded-xl border border-border bg-background p-1 shadow-lg">
-                  <button
-                    type="button"
-                    data-testid="automation-run-now-button"
-                    onClick={() => {
-                      setActionsOpen(false)
-                      onRun()
-                    }}
-                    disabled={running}
-                    className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-sm hover:bg-surface disabled:opacity-50"
-                  >
-                    {running ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Play className="h-4 w-4" />
-                    )}
-                    {t('workbench.automation_run_now', '立即运行')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActionsOpen(false)
-                      onDelete()
-                    }}
-                    className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-sm text-red-600 hover:bg-red-500/5"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                    {t('workbench.delete', '删除')}
-                  </button>
-                </div>
-              ) : null}
-            </>
-          ) : null}
-          <button
-            type="button"
-            data-testid="automation-detail-close"
-            onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface"
-            aria-label={t('workbench.close', '关闭')}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      </header>
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-28 pt-3">
-        <textarea
-          data-testid="automation-prompt-input"
-          value={draft.prompt}
-          onChange={event => onChange('prompt', event.target.value)}
-          className="min-h-24 w-full resize-y rounded-2xl border border-border bg-background px-4 py-3 text-sm leading-6 text-text-primary outline-none transition-colors placeholder:text-text-tertiary focus:border-text-tertiary"
-          placeholder={t('workbench.automation_prompt', '任务说明')}
-        />
-
-        <SectionTitle
-          title={t('workbench.automation_details', '详情')}
-          action={<Info className="h-4 w-4" />}
-        />
-        <SettingsGroup>
-          <SettingsRow
-            label={t('workbench.automation_goal_mode', '持续完成目标')}
-            description={t(
-              'workbench.automation_goal_description',
-              '将任务说明作为目标持续推进，直到目标完成'
-            )}
-          >
-            <SettingsSwitch
-              data-testid="automation-goal-switch"
-              checked={draft.goalEnabled}
-              onCheckedChange={checked => onChange('goalEnabled', checked)}
-              aria-label={t('workbench.automation_goal_mode', '持续完成目标')}
-            />
-          </SettingsRow>
-          <SettingsRow label={t('workbench.automation_run_in', '运行于')}>
-            <InlineSelect
-              dataTestId="automation-conversation-mode"
-              value={draft.conversationMode}
-              onChange={value => {
-                const mode = value as AutomationConversationMode
-                onChange('conversationMode', mode)
-                if (mode === 'continue_thread' && !draft.continuationAddress) {
-                  const currentKey = automationTaskKey(currentRuntimeTask)
-                  const target =
-                    taskOptions.find(option => option.key === currentKey && !option.disabled) ??
-                    taskOptions.find(option => !option.disabled) ??
-                    null
-                  onChange('continuationAddress', target?.address ?? null)
-                  if (target) {
-                    onChange(
-                      'source',
-                      localDeviceIdSet.has(target.address.deviceId) ? 'local' : 'cloud'
-                    )
-                    onChange('deviceId', target.address.deviceId)
-                    onChange('workspacePath', target.address.workspacePath ?? '')
-                  }
-                }
-              }}
-              options={[
-                {
-                  value: 'independent',
-                  label: t('workbench.automation_new_task', '新任务'),
-                },
-                {
-                  value: 'continue_thread',
-                  label: t('workbench.automation_continue_conversation', '现有任务'),
-                },
-              ]}
-            />
-          </SettingsRow>
-          {draft.conversationMode === 'continue_thread' ? (
-            <SettingsRow label={t('workbench.task', '任务')}>
-              <AutomationTaskSelect
-                value={automationTaskKey(draft.continuationAddress)}
-                onChange={value => {
-                  const target = taskOptions.find(
-                    option => option.key === value && !option.disabled
-                  )
-                  onChange('continuationAddress', target?.address ?? null)
-                  if (target) {
-                    onChange(
-                      'source',
-                      localDeviceIdSet.has(target.address.deviceId) ? 'local' : 'cloud'
-                    )
-                    onChange('deviceId', target.address.deviceId)
-                    onChange('workspacePath', target.address.workspacePath ?? '')
-                  }
-                }}
-                options={taskOptions}
-              />
-            </SettingsRow>
-          ) : (
-            <>
-              <SettingsRow label={t('workbench.automation_location', '运行位置')}>
-                <InlineSelect
-                  dataTestId="automation-source-select"
-                  value={draft.source}
-                  disabled={Boolean(automation)}
-                  onChange={value => onSourceChange(value as AutomationSource)}
-                  options={[
-                    { value: 'local', label: t('workbench.automation_local', '本地') },
+        {!dialogMode && (
+          <div className="relative flex shrink-0 items-center gap-1">
+            {automation ? (
+              <>
+                <ActionMenu
+                  ariaLabel={t('todo.automation_actions', '自动化操作')}
+                  testId={`automation-detail-actions-${automation.id}`}
+                  items={[
                     {
-                      value: 'cloud',
-                      label: t('workbench.automation_cloud', '云端'),
-                      disabled: !cloudAvailable,
+                      testId: 'automation-run-now-button',
+                      label: t('todo.automation_run_now', '立即运行'),
+                      icon: running ? RunningAutomationIcon : Play,
+                      disabled: running,
+                      onSelect: onRun,
+                    },
+                    {
+                      testId: 'automation-detail-delete',
+                      label: t('workbench.delete', '删除'),
+                      icon: Trash2,
+                      danger: true,
+                      onSelect: onDelete,
                     },
                   ]}
                 />
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={`automation-detail-toggle-${automation.id}`}
+                  onClick={onToggle}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface"
+                  aria-label={
+                    automation.enabled
+                      ? t('todo.automation_pause', '暂停')
+                      : t('todo.automation_resume', '恢复')
+                  }
+                >
+                  {automation.enabled ? (
+                    <CirclePause className="h-4 w-4" />
+                  ) : (
+                    <CirclePlay className="h-4 w-4" />
+                  )}
+                </ControlButton>
+              </>
+            ) : null}
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="automation-detail-close"
+              onClick={onClose}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-surface"
+              aria-label={t('workbench.close', '关闭')}
+            >
+              <X className="h-4 w-4" />
+            </ControlButton>
+          </div>
+        )}
+      </header>
+
+      <div className={`min-h-0 flex-1 overflow-y-auto ${compact ? 'pb-4' : 'px-6 pb-28 pt-3'}`}>
+        <ControlTextarea
+          ref={promptRef}
+          aria-label={t(
+            calendarMode ? 'standIn.workspace.calendar_event' : 'todo.automation_prompt',
+            '任务说明'
+          )}
+          aria-invalid={Boolean(validationError && !draft.prompt.trim())}
+          data-testid="automation-prompt-input"
+          value={draft.prompt}
+          onChange={event => onChange('prompt', event.target.value)}
+          className={`min-h-24 w-full resize-y appearance-none border border-solid border-border bg-background px-3 py-3 text-sm leading-6 text-text-primary outline-none transition-colors placeholder:text-text-tertiary focus:border-text-tertiary ${compact ? 'rounded-lg' : 'rounded-2xl'}`}
+          placeholder={t(
+            calendarMode ? 'standIn.workspace.calendar_event' : 'todo.automation_prompt',
+            '任务说明'
+          )}
+        />
+
+        {validationError && (
+          <p role="alert" data-testid="automation-draft-error" className="mt-2 text-sm text-error">
+            {validationError}
+          </p>
+        )}
+
+        {!calendarMode && (
+          <>
+            <SectionTitle
+              title={t('todo.automation_details', '详情')}
+              action={<Info className="h-4 w-4" />}
+            />
+            <SettingsGroup>
+              <SettingsRow
+                label={t('todo.automation_goal_mode', '持续完成目标')}
+                description={t(
+                  'todo.automation_goal_description',
+                  '将任务说明作为目标持续推进，直到目标完成'
+                )}
+              >
+                <SettingsSwitch
+                  data-testid="automation-goal-switch"
+                  checked={draft.goalEnabled}
+                  onCheckedChange={checked => onChange('goalEnabled', checked)}
+                  aria-label={t('todo.automation_goal_mode', '持续完成目标')}
+                />
               </SettingsRow>
-              <SettingsRow label={t('workbench.device', '设备')}>
+              <SettingsRow label={t('todo.automation_run_in', '运行于')}>
                 <InlineSelect
-                  dataTestId="automation-device-select"
-                  value={draft.deviceId}
+                  dataTestId="automation-conversation-mode"
+                  accessibleLabel={t('todo.automation_run_in', '运行于')}
+                  value={draft.conversationMode}
                   onChange={value => {
-                    onChange('deviceId', value)
-                    onChange(
-                      'workspacePath',
-                      currentRuntimeTask?.deviceId === value
-                        ? (currentRuntimeTask.workspacePath ?? '')
-                        : ''
-                    )
-                    if (currentRuntimeTask?.deviceId !== value) {
-                      onChange('conversationMode', 'independent')
+                    const mode = value as AutomationConversationMode
+                    onChange('conversationMode', mode)
+                    if (mode === 'continue_thread' && !draft.continuationAddress) {
+                      const currentKey = automationTaskKey(currentRuntimeTask)
+                      const target =
+                        taskOptions.find(option => option.key === currentKey && !option.disabled) ??
+                        taskOptions.find(option => !option.disabled) ??
+                        null
+                      selectContinuation(target?.address ?? null)
                     }
                   }}
                   options={[
                     {
-                      value: '',
-                      label: t('workbench.automation_select_device', '选择设备'),
+                      value: 'independent',
+                      label: t('todo.automation_new_task', '新任务'),
                     },
-                    ...sourceDevices.map(device => ({
-                      value: device.device_id,
-                      label: deviceOptionLabel(device, localDeviceIds, t),
-                      disabled: !canUseForProjectCreation(device),
-                    })),
+                    {
+                      value: 'continue_thread',
+                      label: t('todo.automation_continue_conversation', '现有任务'),
+                    },
                   ]}
                 />
               </SettingsRow>
-              <SettingsRow label={t('workbench.project', '项目')}>
-                <InlineSelect
-                  dataTestId="automation-project-select"
-                  value={selectedProject?.key ?? ''}
-                  onChange={value => {
-                    const project = projectOptions.find(option => option.key === value)
-                    onChange('workspacePath', project?.workspacePath ?? '')
-                  }}
-                  options={[
-                    { value: '', label: t('workbench.none', '无') },
-                    ...projectOptions.map(project => ({
-                      value: project.key,
-                      label: projectOptionLabel(project),
-                    })),
-                  ]}
-                />
-              </SettingsRow>
-              <SettingsRow label={t('workbench.model', '模型')}>
-                <InlineSelect
-                  dataTestId="automation-model-select"
-                  value={
-                    selectedModel
-                      ? `${selectedModel.type}:${selectedModel.modelId ?? selectedModel.name}`
-                      : ''
-                  }
-                  onChange={value => {
-                    const [modelType, ...modelIdParts] = value.split(':')
-                    const modelId = modelIdParts.join(':')
-                    onModelChange(
-                      models.find(
-                        model =>
-                          model.type === modelType && (model.modelId ?? model.name) === modelId
-                      ) ?? null
-                    )
-                  }}
-                  options={[
-                    { value: '', label: t('workbench.automatic', '自动') },
-                    ...models.map(model => {
-                      const modelId = model.modelId ?? model.name
-                      return {
-                        value: `${model.type}:${modelId}`,
-                        label: model.displayName ?? model.name,
+              {draft.conversationMode === 'continue_thread' ? (
+                <SettingsRow label={t('workbench.task', '任务')}>
+                  <AutomationTaskSelect
+                    value={automationTaskKey(draft.continuationAddress)}
+                    onChange={value => {
+                      const target = taskOptions.find(
+                        option => option.key === value && !option.disabled
+                      )
+                      selectContinuation(target?.address ?? null)
+                    }}
+                    options={taskOptions}
+                  />
+                </SettingsRow>
+              ) : inheritStandIn ? (
+                <p className="px-3 py-2 text-xs text-text-muted">
+                  {t('standIn.workspace.schedule_inherits_settings')}
+                </p>
+              ) : (
+                <>
+                  <SettingsRow label={t('todo.automation_location', '运行位置')}>
+                    <InlineSelect
+                      dataTestId="automation-source-select"
+                      accessibleLabel={t('todo.automation_location', '运行位置')}
+                      value={draft.source}
+                      disabled={Boolean(automation)}
+                      onChange={value => onSourceChange(value as AutomationSource)}
+                      options={[
+                        { value: 'local', label: t('todo.automation_local', '本地') },
+                        {
+                          value: 'cloud',
+                          label: t('todo.automation_cloud', '云端'),
+                          disabled: !cloudAvailable,
+                        },
+                      ]}
+                    />
+                  </SettingsRow>
+                  <SettingsRow label={t('workbench.device', '设备')}>
+                    <InlineSelect
+                      dataTestId="automation-device-select"
+                      accessibleLabel={t('workbench.device', '设备')}
+                      value={selectedDeviceId}
+                      onChange={value => {
+                        onChange('deviceId', value)
+                        onChange(
+                          'projectTarget',
+                          currentRuntimeTask?.deviceId === value
+                            ? automationProjectTargetForPath(
+                                projects,
+                                value,
+                                currentRuntimeTask.workspacePath
+                              )
+                            : null
+                        )
+                        if (currentRuntimeTask?.deviceId !== value) {
+                          onChange('conversationMode', 'independent')
+                        }
+                      }}
+                      options={[
+                        {
+                          value: '',
+                          label: t('todo.automation_select_device', '选择设备'),
+                        },
+                        ...sourceDevices.map(device => ({
+                          value: device.device_id,
+                          label: deviceOptionLabel(device, localDeviceIds, t),
+                          disabled: !canUseForProjectCreation(device),
+                        })),
+                      ]}
+                    />
+                  </SettingsRow>
+                  <SettingsRow label={t('workbench.project', '项目')}>
+                    <InlineSelect
+                      dataTestId="automation-project-select"
+                      accessibleLabel={t('workbench.project', '项目')}
+                      value={selectedProject?.key ?? savedProjectOption?.value ?? ''}
+                      onChange={value => {
+                        if (!value) {
+                          onChange('projectTarget', null)
+                          return
+                        }
+                        const project = projectOptions.find(option => option.key === value)
+                        if (project) onChange('projectTarget', project.target)
+                      }}
+                      options={[
+                        { value: '', label: t('todo.none', '无') },
+                        ...(savedProjectOption ? [savedProjectOption] : []),
+                        ...projectOptions.map(project => ({
+                          value: project.key,
+                          label: projectOptionLabel(project),
+                        })),
+                      ]}
+                    />
+                  </SettingsRow>
+                  <SettingsRow label={t('workbench.model', '模型')}>
+                    <InlineSelect
+                      dataTestId="automation-model-select"
+                      accessibleLabel={t('workbench.model', '模型')}
+                      value={selectedModelValue}
+                      onChange={value => {
+                        if (!catalogModel && selectedModel && value === selectedModelValue) return
+                        const [modelType, ...modelIdParts] = value.split(':')
+                        const modelId = modelIdParts.join(':')
+                        const nextModel =
+                          models.find(
+                            model =>
+                              model.type === modelType && (model.modelId ?? model.name) === modelId
+                          ) ?? (value === selectedModelValue ? selectedModel : undefined)
+                        onModelChange(nextModel ?? null)
+                      }}
+                      options={[
+                        { value: '', label: t('todo.automatic', '自动') },
+                        ...modelSelectOptions,
+                      ]}
+                    />
+                  </SettingsRow>
+                  <SettingsRow label={t('todo.reasoning', '推理')}>
+                    <InlineSelect
+                      dataTestId="automation-reasoning-select"
+                      accessibleLabel={t('todo.reasoning', '推理')}
+                      value={reasoning}
+                      onChange={value =>
+                        onChange('modelOptions', { ...draft.modelOptions, reasoningEffort: value })
                       }
-                    }),
-                  ]}
-                />
-              </SettingsRow>
-              <SettingsRow label={t('workbench.reasoning', '推理')}>
-                <InlineSelect
-                  dataTestId="automation-reasoning-select"
-                  value={reasoning}
-                  onChange={value =>
-                    onChange('modelOptions', { ...draft.modelOptions, reasoningEffort: value })
-                  }
-                  options={[
-                    { value: 'low', label: t('workbench.reasoning_low', '低') },
-                    { value: 'medium', label: t('workbench.reasoning_medium', '中') },
-                    { value: 'high', label: t('workbench.reasoning_high', '高') },
-                    { value: 'xhigh', label: t('workbench.reasoning_xhigh', '极高') },
-                  ]}
-                />
-              </SettingsRow>
-            </>
-          )}
-        </SettingsGroup>
+                      options={[
+                        { value: 'low', label: t('todo.reasoning_low', '低') },
+                        { value: 'medium', label: t('todo.reasoning_medium', '中') },
+                        { value: 'high', label: t('todo.reasoning_high', '高') },
+                        { value: 'xhigh', label: t('todo.reasoning_xhigh', '极高') },
+                      ]}
+                    />
+                  </SettingsRow>
+                </>
+              )}
+            </SettingsGroup>
+          </>
+        )}
 
         <SectionTitle
-          title={t('workbench.automation_frequency', '频率')}
-          action={<Settings className="h-4 w-4" />}
+          title={t('todo.automation_frequency', '频率')}
+          action={
+            draft.scheduleType !== 'one_time' ? (
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="automation-frequency-settings"
+                aria-label={t('todo.automation_frequency_settings')}
+                aria-expanded={frequencySettingsOpen}
+                onClick={() => setFrequencySettingsOpen(open => !open)}
+                className="flex h-11 w-11 items-center justify-center rounded-md hover:bg-surface md:h-7 md:w-7"
+              >
+                <Settings className="h-4 w-4" />
+              </ControlButton>
+            ) : undefined
+          }
         />
-        <FrequencySettings draft={draft} onChange={onChange} />
+        <FrequencySettings draft={draft} showAdvanced={frequencySettingsOpen} onChange={onChange} />
+        {calendarMode && (
+          <p className="mt-2 text-xs text-text-muted">
+            {t('standIn.workspace.schedule_inherits_settings')}
+          </p>
+        )}
 
-        {automation ? <RunHistory runs={runs} locale={locale} /> : null}
+        {automation && !dialogMode ? (
+          <RunHistory runs={runs} locale={locale} onOpenRun={onOpenRun} />
+        ) : null}
       </div>
 
-      {!automation || dirty ? (
-        <footer className="absolute bottom-0 right-0 flex w-full min-w-0 justify-end gap-2 border-t border-border bg-background/95 px-6 py-3 backdrop-blur">
+      {dialogMode || !automation || dirty ? (
+        <footer
+          className={`flex w-full min-w-0 justify-end gap-2 border-t border-border py-3 ${compact ? 'shrink-0 bg-background' : 'absolute bottom-0 right-0 bg-background/95 px-6 backdrop-blur'}`}
+        >
+          {dialogMode && automation && (
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid={`automation-detail-toggle-${automation.id}`}
+              disabled={saving}
+              onClick={onToggle}
+              className="h-8 rounded-lg px-3 text-sm hover:bg-surface"
+            >
+              {t(automation.enabled ? 'todo.automation_pause' : 'todo.automation_resume')}
+            </ControlButton>
+          )}
           {!automation ? (
-            <button
+            <ControlButton
+              variant="unstyled"
               type="button"
               onClick={onClose}
               className="h-8 rounded-lg px-3 text-sm hover:bg-surface"
             >
               {t('workbench.cancel', '取消')}
-            </button>
+            </ControlButton>
           ) : null}
-          <button
+          <ControlButton
+            variant="primary"
+            size="sm"
             type="button"
             data-testid="automation-save-button"
             onClick={onSave}
-            disabled={saving}
+            disabled={saving || (dialogMode && !dirty)}
             className="inline-flex h-8 items-center gap-2 rounded-lg bg-text-primary px-3.5 text-sm font-medium text-background disabled:opacity-50"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             {t('workbench.save', '保存')}
-          </button>
+          </ControlButton>
         </footer>
       ) : null}
     </section>
@@ -479,7 +594,7 @@ function deviceDisplayName(
   t: (key: string, fallback: string) => string
 ): string {
   const name = isCurrentAppDevice(device, localDeviceIds)
-    ? t('workbench.automation_this_computer', '此电脑')
+    ? t('todo.automation_this_computer', '此电脑')
     : device.name?.trim() || t('workbench.environment_device_unknown', '未知设备')
   return isRemoteDevice(device)
     ? `${name} · ${t('workbench.remote_host_docker_group', '远程 Docker 设备')}`
@@ -497,8 +612,12 @@ function deviceOptionLabel(
   }
   if (isDeviceBelowWeWorkVersion(device)) {
     return `${name} · ${t(
-      'workbench.remote_host_upgrade_required',
-      `需升级到 v${WEWORK_MIN_EXECUTOR_VERSION}`,
+      isCloudDevice(device)
+        ? 'workbench.cloud_host_version_required'
+        : 'workbench.remote_host_upgrade_required',
+      isCloudDevice(device)
+        ? `需要 v${WEWORK_MIN_EXECUTOR_VERSION} 或以上`
+        : `需升级到 v${WEWORK_MIN_EXECUTOR_VERSION}`,
       { version: WEWORK_MIN_EXECUTOR_VERSION }
     )}`
   }
@@ -510,33 +629,37 @@ function deviceOptionLabel(
 
 function FrequencySettings({
   draft,
+  showAdvanced,
   onChange,
 }: {
   draft: AutomationDraft
+  showAdvanced: boolean
   onChange: <K extends keyof AutomationDraft>(key: K, value: AutomationDraft[K]) => void
 }) {
   const { t } = useTranslation('common')
   const repeatOptions = [
-    { value: 'weekdays', label: t('workbench.weekdays', '工作日') },
-    { value: 'daily', label: t('workbench.daily', '每天') },
-    { value: 'weekly', label: t('workbench.weekly', '每周') },
-    { value: 'custom', label: t('workbench.custom', '自定义') },
-    { value: 'one_time', label: t('workbench.automation_schedule_once', '仅一次') },
+    { value: 'weekdays', label: t('todo.weekdays', '周一至周五') },
+    { value: 'daily', label: t('todo.daily', '每天') },
+    { value: 'weekly', label: t('todo.weekly', '每周') },
+    { value: 'custom', label: t('todo.custom', '自定义') },
+    { value: 'one_time', label: t('todo.automation_schedule_once', '仅一次') },
   ]
   const customFrequencyOptions = [
-    { value: 'hourly', label: t('workbench.automation_every_hour', '每小时') },
-    { value: 'daily', label: t('workbench.daily', '每天') },
-    { value: 'weekly', label: t('workbench.weekly', '每周') },
-    { value: 'monthly', label: t('workbench.automation_monthly', '每月') },
-    { value: 'yearly', label: t('workbench.automation_yearly', '每年') },
+    { value: 'hourly', label: t('todo.automation_every_hour', '每小时') },
+    { value: 'daily', label: t('todo.daily', '每天') },
+    { value: 'weekly', label: t('todo.weekly', '每周') },
+    { value: 'monthly', label: t('todo.automation_monthly', '每月') },
+    { value: 'yearly', label: t('todo.automation_yearly', '每年') },
+    { value: 'cron', label: t('todo.automation_cron_expression') },
   ]
   const repeatValue = draft.scheduleType === 'one_time' ? 'one_time' : draft.cronPreset
   const intervalUnitLabel = {
-    hourly: t('workbench.automation_hour_unit', '小时'),
-    daily: t('workbench.automation_day_unit', '天'),
-    weekly: t('workbench.automation_week_unit', '周'),
-    monthly: t('workbench.automation_month_unit', '月'),
-    yearly: t('workbench.automation_year_unit', '年'),
+    hourly: t('todo.automation_hour_unit', '小时'),
+    daily: t('todo.automation_day_unit', '天'),
+    weekly: t('todo.automation_week_unit', '周'),
+    monthly: t('todo.automation_month_unit', '月'),
+    yearly: t('todo.automation_year_unit', '年'),
+    cron: '',
   }[draft.customFrequency]
 
   const setRepeat = (value: string) => {
@@ -550,52 +673,69 @@ function FrequencySettings({
 
   return (
     <SettingsGroup>
-      <SettingsRow label={t('workbench.automation_repeat', '重复')}>
+      <SettingsRow label={t('todo.automation_repeat', '重复')}>
         <MenuSelect
           testId="automation-repeat-menu"
+          accessibleLabel={t('todo.automation_repeat', '重复')}
           value={repeatValue}
           options={repeatOptions}
           onChange={setRepeat}
         />
       </SettingsRow>
       {draft.scheduleType === 'one_time' ? (
-        <SettingsRow label={t('workbench.automation_execute_at', '执行时间')}>
-          <input
+        <SettingsRow label={t('todo.automation_execute_at', '执行时间')}>
+          <ControlInput
+            appearance="plain"
             data-testid="automation-execute-at-input"
             type="datetime-local"
             step="1"
             value={draft.executeAt}
             onChange={event => onChange('executeAt', event.target.value)}
-            className="bg-transparent text-right text-sm outline-none"
+            className="text-right"
           />
         </SettingsRow>
       ) : null}
       {draft.scheduleType === 'cron' && draft.cronPreset === 'custom' ? (
         <>
-          <SettingsRow label={t('workbench.automation_repeat', '重复')}>
+          <SettingsRow label={t('todo.automation_repeat', '重复')}>
             <MenuSelect
               testId="automation-custom-frequency-menu"
+              accessibleLabel={t('todo.automation_repeat', '重复')}
               value={draft.customFrequency}
               options={customFrequencyOptions}
               onChange={value => onChange('customFrequency', value as CustomFrequency)}
               pill
             />
           </SettingsRow>
-          <SettingsRow label={t('workbench.automation_every', '每隔')}>
-            <span className="flex items-center gap-2 text-sm">
-              <input
-                data-testid="automation-custom-interval"
-                type="number"
-                min="1"
-                value={draft.customInterval}
-                onChange={event => onChange('customInterval', event.target.value)}
-                className="w-10 bg-transparent text-right outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+          {draft.customFrequency === 'cron' ? (
+            <SettingsRow label={t('todo.automation_cron_expression')}>
+              <ControlInput
+                appearance="plain"
+                data-testid="automation-cron-expression"
+                aria-label={t('todo.automation_cron_expression')}
+                value={draft.cronExpression}
+                onChange={event => onChange('cronExpression', event.target.value)}
+                className="w-40 text-right"
               />
-              <span className="text-text-secondary">{intervalUnitLabel}</span>
-            </span>
-          </SettingsRow>
+            </SettingsRow>
+          ) : (
+            <SettingsRow label={t('todo.automation_every', '每隔')}>
+              <span className="flex items-center gap-2 text-sm">
+                <ControlInput
+                  appearance="plain"
+                  data-testid="automation-custom-interval"
+                  type="number"
+                  min="1"
+                  value={draft.customInterval}
+                  onChange={event => onChange('customInterval', event.target.value)}
+                  className="w-10 text-right [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                />
+                <span className="text-text-secondary">{intervalUnitLabel}</span>
+              </span>
+            </SettingsRow>
+          )}
           {draft.customFrequency === 'weekly' ? (
-            <SettingsRow label={t('workbench.automation_on', '开启')}>
+            <SettingsRow label={t('todo.automation_on', '开启')}>
               <WeekdayMenu
                 testId="automation-custom-weekdays"
                 value={draft.customWeekdays}
@@ -606,7 +746,7 @@ function FrequencySettings({
         </>
       ) : null}
       {draft.scheduleType === 'cron' && draft.cronPreset === 'weekly' ? (
-        <SettingsRow label={t('workbench.automation_on', '开启')}>
+        <SettingsRow label={t('todo.automation_on', '开启')}>
           <WeekdayMenu
             testId="automation-weekly-day"
             value={[draft.weeklyDay]}
@@ -616,8 +756,8 @@ function FrequencySettings({
         </SettingsRow>
       ) : null}
       {draft.scheduleType === 'cron' &&
-      !(draft.cronPreset === 'custom' && draft.customFrequency === 'hourly') ? (
-        <SettingsRow label={t('workbench.automation_time', '时间')}>
+      !(draft.cronPreset === 'custom' && ['hourly', 'cron'].includes(draft.customFrequency)) ? (
+        <SettingsRow label={t('todo.automation_time', '时间')}>
           <TimeMenu
             testId="automation-cron-time"
             value={draft.cronTime}
@@ -625,17 +765,45 @@ function FrequencySettings({
           />
         </SettingsRow>
       ) : null}
-      <SettingsRow label={t('workbench.automation_notifications', '通知')}>
+      {draft.scheduleType === 'cron' && scheduleFromAutomationDraft(draft).type === 'cron' ? (
+        <WorkdayOnlyField
+          checked={draft.workdayOnly}
+          onChange={value => onChange('workdayOnly', value)}
+          label={t('todo.automation_workday_only')}
+          description={t('todo.automation_workday_only_hint')}
+          testId="automation-workday-only"
+        />
+      ) : null}
+      {showAdvanced && draft.scheduleType !== 'one_time' ? (
+        <SettingsRow
+          label={t('todo.automation_timezone')}
+          description={t('todo.automation_timezone_hint')}
+        >
+          <ControlInput
+            appearance="plain"
+            data-testid="automation-timezone-input"
+            aria-label={t('todo.automation_timezone')}
+            value={draft.timezone}
+            onChange={event => onChange('timezone', event.target.value)}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            className="w-full text-right"
+          />
+        </SettingsRow>
+      ) : null}
+      <SettingsRow label={t('todo.automation_notifications', '通知')}>
         <MenuSelect
           testId="automation-notification-menu"
+          accessibleLabel={t('todo.automation_notifications', '通知')}
           value={draft.notificationPolicy}
           options={[
-            { value: 'all_runs', label: t('workbench.automation_all_runs', '所有运行') },
+            { value: 'all_runs', label: t('todo.automation_all_runs', '所有运行') },
             {
               value: 'attention_only',
-              label: t('workbench.automation_attention_only', '仅需要关注时'),
+              label: t('todo.automation_attention_only', '仅需要关注时'),
             },
-            { value: 'never', label: t('workbench.automation_notifications_never', '不通知') },
+            { value: 'never', label: t('todo.automation_notifications_never', '不通知') },
           ]}
           onChange={value =>
             onChange('notificationPolicy', value as AutomationDraft['notificationPolicy'])
@@ -648,12 +816,14 @@ function FrequencySettings({
 
 function InlineSelect({
   dataTestId,
+  accessibleLabel,
   value,
   disabled,
   onChange,
   options,
 }: {
   dataTestId: string
+  accessibleLabel: string
   value: string
   disabled?: boolean
   onChange: (value: string) => void
@@ -662,6 +832,7 @@ function InlineSelect({
   return (
     <MenuSelect
       testId={dataTestId}
+      accessibleLabel={accessibleLabel}
       value={value}
       options={options}
       onChange={onChange}
@@ -682,52 +853,37 @@ function AutomationTaskSelect({
   const { t } = useTranslation('common')
   const selected = options.find(option => option.key === value)
   return (
-    <PopupMenu
+    <SearchableSelect
       testId="automation-target-task-select"
-      menuWidth={352}
-      trigger={
-        <span className="inline-flex h-8 max-w-72 items-center justify-end gap-1.5 rounded-full bg-surface px-2 text-sm font-medium">
-          <span className="truncate">
-            {selected?.label ?? t('workbench.automation_select_pinned_task', '选择一个已固定任务')}
-          </span>
-          <ChevronDown className="h-4 w-4 shrink-0 text-text-secondary" />
+      value={value}
+      onChange={onChange}
+      options={options.map(option => ({
+        value: option.key,
+        label: option.label,
+        disabled: option.disabled,
+        testId: 'automation-target-task-select-option-' + option.key,
+      }))}
+      accessibleLabel={t('todo.automation_target_task', '目标任务')}
+      searchPlaceholder={t('todo.search_tasks', '搜索任务')}
+      emptyLabel={t(
+        'todo.automation_pin_local_task_first',
+        '请先置顶一个可用设备上的任务，再使用已安排任务'
+      )}
+      density="dense"
+      appearance="plain"
+      className="max-w-72"
+      contentClassName="w-[352px]"
+      header={
+        <div className="px-3 pb-2 pt-1 text-sm font-medium text-text-tertiary">
+          {t('todo.automation_target_task', '目标任务')}
+        </div>
+      }
+      triggerContent={
+        <span className="truncate">
+          {selected?.label ?? t('todo.automation_select_pinned_task', '选择一个已固定任务')}
         </span>
       }
-    >
-      {close => (
-        <div className="w-full min-w-0">
-          <div className="px-3 pb-2 pt-1 text-sm font-medium text-text-tertiary">
-            {t('workbench.automation_target_task', '目标任务')}
-          </div>
-          {options.length ? (
-            options.map(option => (
-              <button
-                key={option.key}
-                type="button"
-                data-testid={`automation-target-task-select-option-${option.key}`}
-                disabled={option.disabled}
-                onClick={() => {
-                  if (option.disabled) return
-                  onChange(option.key)
-                  close()
-                }}
-                className="flex h-10 w-full items-center rounded-xl px-3 text-left text-sm font-medium hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-              >
-                <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                {option.key === value ? <Check className="h-4 w-4 shrink-0" /> : null}
-              </button>
-            ))
-          ) : (
-            <p className="whitespace-normal px-3 pb-2 text-sm font-medium leading-6 text-text-primary">
-              {t(
-                'workbench.automation_pin_local_task_first',
-                '请先置顶一个可用设备上的任务，再使用已安排任务'
-              )}
-            </p>
-          )}
-        </div>
-      )}
-    </PopupMenu>
+    />
   )
 }
 
@@ -735,17 +891,25 @@ type AutomationTaskMenuOption = ReturnType<typeof buildAutomationTaskOptions>[nu
   disabled: boolean
 }
 
-function RunHistory({ runs, locale }: { runs: AutomationRun[]; locale: string }) {
+function RunHistory({
+  runs,
+  locale,
+  onOpenRun,
+}: {
+  runs: AutomationRun[]
+  locale: string
+  onOpenRun?(run: AutomationRun): void
+}) {
   const { t } = useTranslation('common')
   return (
     <div className="mt-8" data-testid="automation-run-history">
       <h3 className="mb-2 px-1 text-sm font-medium text-text-tertiary">
-        {t('workbench.automation_run_history', '运行记录')}
+        {t('todo.automation_run_history', '运行记录')}
       </h3>
       <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border px-4">
         {runs.length === 0 ? (
           <p className="py-4 text-sm text-text-secondary">
-            {t('workbench.automation_no_runs', '尚无运行记录')}
+            {t('todo.automation_no_runs', '尚无运行记录')}
           </p>
         ) : (
           runs.slice(0, 20).map(run => (
@@ -761,10 +925,24 @@ function RunHistory({ runs, locale }: { runs: AutomationRun[]; locale: string })
                 {formatDate(run.scheduledFor, locale)}
               </span>
               {run.error ? (
-                <span className="max-w-48 truncate text-red-600" title={run.error}>
+                <span
+                  className="max-w-48 truncate text-destructive wework:text-red-600"
+                  title={run.error}
+                >
                   {run.error}
                 </span>
               ) : null}
+              {run.taskId && run.deviceId && onOpenRun && (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={`automation-run-open-${run.id}`}
+                  onClick={() => onOpenRun(run)}
+                  className="min-h-8 shrink-0 rounded-md px-2 text-sm underline hover:bg-surface"
+                >
+                  {t('standIn.workspace.open_work')}
+                </ControlButton>
+              )}
             </div>
           ))
         )}
@@ -778,13 +956,13 @@ function runStatusLabel(
   t: (key: string, fallback: string) => string
 ) {
   const labels: Record<AutomationRun['status'], string> = {
-    pending: t('workbench.automation_status_pending', '等待中'),
-    running: t('workbench.automation_status_running', '运行中'),
-    succeeded: t('workbench.automation_status_succeeded', '已完成'),
-    failed: t('workbench.automation_status_failed', '失败'),
-    skipped: t('workbench.automation_status_skipped', '已跳过'),
-    needs_attention: t('workbench.automation_status_attention', '需要关注'),
-    cancelled: t('workbench.automation_status_cancelled', '已取消'),
+    pending: t('todo.automation_status_pending', '等待中'),
+    running: t('todo.automation_status_running', '运行中'),
+    succeeded: t('todo.automation_status_succeeded', '已完成'),
+    failed: t('todo.automation_status_failed', '失败'),
+    skipped: t('todo.automation_status_skipped', '已跳过'),
+    needs_attention: t('todo.automation_status_attention', '需要关注'),
+    cancelled: t('todo.automation_status_cancelled', '已取消'),
   }
   return labels[status] ?? status
 }

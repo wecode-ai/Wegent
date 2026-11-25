@@ -3,30 +3,38 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test, type APIRequestContext, type Page, type TestInfo } from '@playwright/test'
+import type { DeviceInfo, DeviceListResponse } from '../../../src/apis/devices'
 import {
   configureIssueDispatchModelScenario,
   createCollaborationGroup,
   createIssueDispatchMockModel,
   createProjectAgent,
   createProjectFixture,
+  initializeProjectExecutionEnvironment,
   deleteIssueDispatchMockModel,
   type IssueDispatchMockModel,
 } from '../../utils/issue-dispatch-test-support'
 import {
   authHeaders,
+  configureHeldStreamResponse,
   getScenarioModelBodies,
   getScenarioRequestHeaders,
   getToolScenarioState,
   modelRequestText,
   modelToolNames,
   PROVIDER_NATIVE_API_URL,
+  releaseHeldStreamResponse,
+  waitForHeldStreamResponse,
 } from '../../utils/provider-native-test-support'
 
 const suiteSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+const DEVICE_ID = process.env.E2E_DEVICE_ID || 'e2e-claudecode-device'
+
 interface CollaborationIssue {
   id: string
   status: string
   assignee_group_id: string | null
+  assignee_agent_id: string | null
   execution_state: string | null
 }
 
@@ -43,8 +51,9 @@ interface CollaborationExecution {
   runtimeDeviceId: string | null
 }
 
-function expectCanonicalAppRoute(execution: CollaborationExecution): void {
+function expectCanonicalAppRoute(execution: CollaborationExecution, device: DeviceInfo): void {
   expect(execution.executionDeviceId).toMatch(/^app-record-\d+$/)
+  expect(execution.executionDeviceId).toBe(device.execution_target_id)
   expect(execution.runtimeDeviceId).toBe(execution.executionDeviceId)
 }
 
@@ -52,14 +61,130 @@ test.describe.configure({ mode: 'serial' })
 
 test.describe('Collaboration group Executor coordination', () => {
   let model: IssueDispatchMockModel | undefined
+  let appDevice: DeviceInfo
 
   test.beforeAll(async ({ request }) => {
     model = await createIssueDispatchMockModel(request, suiteSuffix)
+    const response = await request.get(`${PROVIDER_NATIVE_API_URL}/api/devices`, {
+      headers: authHeaders(model.token),
+    })
+    expect(response.status(), await response.text()).toBe(200)
+    const devices = (await response.json()) as DeviceListResponse
+    const device = devices.items.find(item => item.device_id === DEVICE_ID)
+    expect(device, `Configured Executor device ${DEVICE_ID} must be registered`).toBeDefined()
+    expect(device).toMatchObject({ device_type: 'app', status: 'online' })
+    expect(device!.execution_target_id).toMatch(/^app-record-\d+$/)
+    appDevice = device!
   })
 
   test.afterAll(async ({ request }) => {
     if (model) await deleteIssueDispatchMockModel(request, model)
   })
+
+  for (const deviceSetup of ['authorized', 'configure'] as const) {
+    test(`applies a marketplace template with an ${deviceSetup} project APP device and preserves edits across refresh`, async ({
+      page,
+      request,
+    }) => {
+      if (!model) throw new Error('Issue Dispatch mock model was not provisioned')
+      const fixture = await createProjectFixture(
+        page,
+        `template-${Date.now()}`,
+        'Template fixture issue'
+      )
+      try {
+        const originalAgents = await apiRequest<Array<{ id: string }>>(
+          request,
+          model.token,
+          `/api/v1/cloud-projects/${fixture.projectId}/chat-agents`
+        )
+        if (deviceSetup === 'configure') {
+          const removed = await request.delete(
+            `${PROVIDER_NATIVE_API_URL}/api/v1/cloud-projects/${fixture.projectId}/execution-environments/${appDevice.id}`,
+            {
+              headers: authHeaders(model.token),
+            }
+          )
+          expect(removed.status(), await removed.text()).toBe(204)
+        }
+        await page.goto('/resource-library?type=template')
+        await page.getByTestId('template-details-product-lifecycle').click()
+        await page.getByTestId('template-use').click()
+        await page.getByTestId(`template-project-${fixture.projectId}`).click()
+        await page.getByTestId('template-bindings-toggle').click()
+        const environment = page.getByTestId('template-project-environment-select')
+        const environmentValue = environment.locator('[data-value]')
+        await expect(environment).toBeEnabled()
+        await expect(environmentValue).toHaveAttribute(
+          'data-value',
+          deviceSetup === 'authorized' ? String(appDevice.id) : ''
+        )
+        const groupName = `Imported project team ${Date.now()}`
+        const name = page.locator('[data-testid^="template-group-name-"]')
+        await name.fill(groupName)
+        if (deviceSetup === 'configure') {
+          const popup = page.waitForEvent('popup')
+          await page.getByTestId('template-project-environment-settings').click()
+          const settings = await popup
+          await expect(settings).toHaveURL(
+            `${fixture.projectPath}?view=manage&section=environments`
+          )
+          await initializeProjectExecutionEnvironment(settings)
+          await settings.close()
+        }
+        await page.getByTestId('template-project-environment-refresh').click()
+        await expect(environment).toBeEnabled()
+        await expect(environmentValue).toHaveAttribute('data-value', String(appDevice.id))
+        await expect(name).toHaveValue(groupName)
+        await expect(page.getByTestId('template-project-environment-settings')).toHaveAttribute(
+          'href',
+          `${fixture.projectPath}?view=manage&section=environments`
+        )
+        // Web imports retain user-selected model routing until actual execution.
+        await expect(page.getByTestId('template-model-codex')).toHaveCount(0)
+        await page.getByTestId('template-bindings-apply').click()
+        await expect(page).toHaveURL(new RegExp(`${fixture.projectPath}$`))
+        await page.reload()
+        await expect(page.getByTestId('collaboration-board')).toBeVisible()
+        const agents = await apiRequest<
+          Array<{
+            id: string
+            executionPolicy: { mode: string; environment_id: string }
+            modelPolicy: { mode: string }
+          }>
+        >(request, model.token, `/api/v1/cloud-projects/${fixture.projectId}/chat-agents`)
+        const imported = agents.filter(
+          agent => !originalAgents.some(original => original.id === agent.id)
+        )
+        expect(imported).toHaveLength(6)
+        for (const agent of imported) {
+          expect(agent.executionPolicy).toEqual({
+            mode: 'fixed',
+            environment_id: String(appDevice.id),
+          })
+          expect(agent.modelPolicy.mode).toBe('user_select')
+        }
+        const groups = await apiRequest<{ items: Array<{ name: string }> }>(
+          request,
+          model.token,
+          `/api/v1/cloud-projects/${fixture.projectId}/collaboration-groups`
+        )
+        expect(groups.items.map(group => group.name)).toContain(groupName)
+      } finally {
+        for (const path of [
+          `/api/v1/cloud-projects/${fixture.projectId}`,
+          `/api/v1/workspaces/${fixture.workspaceId}`,
+        ]) {
+          const current = await apiRequest<{ version: number }>(request, model.token, path)
+          const removed = await request.delete(
+            `${PROVIDER_NATIVE_API_URL}${path}?version=${current.version}`,
+            { headers: authHeaders(model.token) }
+          )
+          expect(removed.status(), await removed.text()).toBe(204)
+        }
+      }
+    })
+  }
 
   test('dispatches a directly assigned agent and moves only to review', async ({
     page,
@@ -80,6 +205,12 @@ test.describe('Collaboration group Executor coordination', () => {
           {
             toolName: 'wework_space__get_current_context',
             arguments: {},
+            inspectToolNames: [
+              'submit_workflow_plan',
+              'update_issue_status',
+              'spawn_agent',
+              'wait_agent',
+            ],
           },
         ],
       },
@@ -102,7 +233,6 @@ test.describe('Collaboration group Executor coordination', () => {
       await expect(page.getByTestId('collaboration-issue-detail')).toBeVisible()
       await page.getByTestId('cloud-todo-detail-assignee').click()
       await page.getByTestId(`cloud-todo-detail-assignee-option-agent:${agent.id}`).click()
-      await page.getByTestId('cloud-todo-save').click()
       await expect(page.getByTestId('cloud-todo-save')).toHaveCount(0)
       await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
         'data-value',
@@ -122,7 +252,7 @@ test.describe('Collaboration group Executor coordination', () => {
       expect(executions[0].backendTaskId).toBeNull()
       expect(executions[0].runtimeTaskId).toMatch(/^codex-queue-\d+$/)
       expect(executions[0].executionEnvironment).toBe('local')
-      expectCanonicalAppRoute(executions[0])
+      expectCanonicalAppRoute(executions[0], appDevice)
 
       const completed = await waitForIssueStatus(request, model.token, fixture.issueId, 'in_review')
       expect(completed.execution_state).not.toBe('failed')
@@ -130,12 +260,16 @@ test.describe('Collaboration group Executor coordination', () => {
       const modelBodies = await getScenarioModelBodies(request, scenarioMatch)
       expect(modelBodies.length).toBeGreaterThan(2)
       expect(modelRequestText(modelBodies.slice(1))).toContain(issueTitle)
+      expect(modelRequestText(modelBodies)).toContain('ALL_TOOLS.filter')
       expect(modelToolNames(modelBodies).some(isSubmitWorkflowPlan)).toBe(false)
       expect(modelToolNames(modelBodies).some(isUpdateIssueStatus)).toBe(false)
       expect(modelToolNames(modelBodies).some(isNativeSubagentTool)).toBe(false)
 
       await page.reload()
-      await expect(page.getByTestId('cloud-todo-detail-status')).toHaveValue('in_review')
+      await expect(page.getByTestId('cloud-todo-detail-status')).toHaveAttribute(
+        'data-value',
+        'in_review'
+      )
       await expect(page.getByText(result, { exact: false }).first()).toBeVisible()
       await captureEvidence(page, testInfo, '02-direct-agent-in-review')
     } finally {
@@ -143,7 +277,154 @@ test.describe('Collaboration group Executor coordination', () => {
     }
   })
 
-  test('runs two collaboration rounds with parallel members and fresh manager tasks', async ({
+  test('registers an assistant and creates an idempotent risk-scoped dispatch', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000)
+    if (!model) throw new Error('Issue Dispatch mock model was not provisioned')
+
+    const suffix = `${Date.now()}`
+    const fixture = await createProjectFixture(
+      page,
+      `assistant-${suffix}`,
+      `Assistant dispatch fixture ${suffix}`
+    )
+    try {
+      const me = await apiRequest<{ id: number }>(request, model.token, '/api/users/me')
+      const roster = await apiJson<{ id: string; endpointRef: string }>(
+        request,
+        model.token,
+        'POST',
+        `/api/v1/cloud-projects/${fixture.projectId}/assistant-roster`,
+        {
+          userId: me.id,
+          roleId: 'review',
+          endpointRef: `local_wework:${me.id}:review`,
+          displayName: `Dispatch reviewer ${suffix}`,
+          enabled: true,
+          capabilityTags: ['review'],
+          autonomyPolicy: {
+            automatic: true,
+            askBeforeAct: false,
+            riskCeiling: 'low',
+          },
+          availability: 'online',
+          version: 0,
+        }
+      )
+      const inaccessibleAgent = await request.fetch(
+        `${PROVIDER_NATIVE_API_URL}/api/v1/cloud-projects/${fixture.projectId}/assistant-roster`,
+        {
+          method: 'POST',
+          headers: authHeaders(model.token),
+          data: {
+            userId: me.id,
+            roleId: 'review',
+            endpointRef: `wegent_agent:${me.id}:missing-${suffix}:review`,
+            displayName: `Inaccessible agent ${suffix}`,
+            enabled: true,
+            capabilityTags: ['review'],
+            autonomyPolicy: { automatic: false, askBeforeAct: true },
+            availability: 'online',
+            version: 0,
+          },
+        }
+      )
+      expect(inaccessibleAgent.status(), await inaccessibleAgent.text()).toBe(403)
+      const input = {
+        intentId: `assistant-intent-${suffix}`,
+        goal: `Assistant dispatch ${suffix}`,
+        riskLevel: 'high' as const,
+        description: 'Review the high-risk request before execution.',
+        managerUserId: me.id,
+        confirmationState: 'confirmed' as const,
+        assignments: [
+          {
+            rosterEntryId: roster.id,
+            userId: me.id,
+            brief: 'Review the high-risk request before execution.',
+          },
+        ],
+      }
+      const dispatched = await apiJson<{
+        dispatchId: string
+        rootIssueId: string
+        children: Array<{ issueId: string; status: string; rosterEntryId: string }>
+        replayed: boolean
+      }>(
+        request,
+        model.token,
+        'POST',
+        `/api/v1/cloud-projects/${fixture.projectId}/assistant-dispatches`,
+        input
+      )
+      expect(dispatched.replayed).toBe(false)
+      expect(dispatched.children).toHaveLength(1)
+      expect(dispatched.children[0]).toMatchObject({
+        rosterEntryId: roster.id,
+        status: 'waiting_confirmation',
+      })
+
+      const replayed = await apiJson<typeof dispatched>(
+        request,
+        model.token,
+        'POST',
+        `/api/v1/cloud-projects/${fixture.projectId}/assistant-dispatches`,
+        input
+      )
+      expect(replayed).toMatchObject({
+        dispatchId: dispatched.dispatchId,
+        rootIssueId: dispatched.rootIssueId,
+        replayed: true,
+      })
+
+      const automatic = await apiJson<typeof dispatched>(
+        request,
+        model.token,
+        'POST',
+        `/api/v1/cloud-projects/${fixture.projectId}/assistant-dispatches`,
+        {
+          ...input,
+          intentId: `assistant-low-risk-${suffix}`,
+          goal: `Automatic assistant dispatch ${suffix}`,
+          riskLevel: 'low',
+          description: 'Use the explicitly authorized low-risk assistant policy.',
+        }
+      )
+      expect(automatic.children[0].status).toBe('queued')
+
+      const root = await apiRequest<{
+        id: string
+        status: string
+        automation: { assistant_dispatch?: boolean }
+      }>(request, model.token, `/api/v1/loop-items/${dispatched.rootIssueId}`)
+      const child = await apiRequest<{
+        id: string
+        parent_id: string | null
+        automation: { risk_level?: string }
+      }>(request, model.token, `/api/v1/loop-items/${dispatched.children[0].issueId}`)
+      expect(root.automation.assistant_dispatch).toBe(true)
+      expect(child).toMatchObject({
+        parent_id: root.id,
+        automation: { risk_level: 'high' },
+      })
+    } finally {
+      for (const path of [
+        `/api/v1/cloud-projects/${fixture.projectId}`,
+        `/api/v1/workspaces/${fixture.workspaceId}`,
+      ]) {
+        const current = await apiRequest<{ version: number }>(request, model.token, path)
+        const removed = await request.delete(
+          `${PROVIDER_NATIVE_API_URL}${path}?version=${current.version}`,
+          { headers: authHeaders(model.token) }
+        )
+        expect(removed.status(), await removed.text()).toBe(204)
+      }
+    }
+  })
+
+  test('runs two collaboration rounds with parallel members in one manager session', async ({
     page,
     request,
   }, testInfo) => {
@@ -176,9 +457,9 @@ test.describe('Collaboration group Executor coordination', () => {
     )
     const groupName = `Coordinate Group ${suffix}`
     const groupId = await createCollaborationGroup(page, groupName, {
-      agentIds: [leader.id, collector.id, reviewer.id],
+      agentIds: [leader, collector, reviewer].map(agent => String(agent.wegentTeamId)),
       humanId: '',
-      leader: { id: leader.id, type: 'agent' },
+      leader: { id: String(leader.wegentTeamId), type: 'agent' },
     })
 
     const clearManagerScenario = await configureIssueDispatchModelScenario(request, issueTitle, [
@@ -260,11 +541,21 @@ test.describe('Collaboration group Executor coordination', () => {
     const clearCollectorScenario = await configureIssueDispatchModelScenario(
       request,
       collectorTask,
-      [{ responseContent: collectorEvidence, doneDelayMs: 15_000 }]
+      [{ responseContent: collectorEvidence }]
     )
     const clearReviewerScenario = await configureIssueDispatchModelScenario(request, reviewerTask, [
-      { responseContent: reviewerEvidence, doneDelayMs: 15_000 },
+      { responseContent: reviewerEvidence },
     ])
+    const clearCollectorGate = await configureHeldStreamResponse(
+      request,
+      collectorTask,
+      collectorEvidence
+    )
+    const clearReviewerGate = await configureHeldStreamResponse(
+      request,
+      reviewerTask,
+      reviewerEvidence
+    )
     const clearSynthesisScenario = await configureIssueDispatchModelScenario(
       request,
       synthesisTask,
@@ -275,30 +566,47 @@ test.describe('Collaboration group Executor coordination', () => {
       await page.goto(`${fixture.projectPath}/issues/${encodeURIComponent(fixture.issueId)}`)
       await expect(page.getByTestId('collaboration-issue-detail')).toBeVisible()
       await page.getByTestId('cloud-todo-detail-assignee').click()
+      const groupAssigned = page.waitForResponse(
+        response =>
+          response.request().method() === 'PATCH' &&
+          new URL(response.url()).pathname === `/api/v1/loop-items/${fixture.issueId}` &&
+          response.request().postDataJSON()?.assignee_group_id === groupId
+      )
       await page.getByTestId(`cloud-todo-detail-assignee-option-group:${groupId}`).click()
-      await page.getByTestId('cloud-todo-save').click()
-      await expect(page.getByTestId('cloud-todo-save')).toHaveCount(0)
       await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
         'data-value',
         `group:${groupId}`
       )
+      // The manager can reassign the Issue before a subsequent read reaches the server.
+      const assignmentResponse = await groupAssigned
+      expect(assignmentResponse.ok()).toBe(true)
+      const assigned: CollaborationIssue = await assignmentResponse.json()
+      expect(assigned.id).toBe(fixture.issueId)
+      expect(assigned.assignee_group_id).toBe(groupId)
+      await expect(page.getByTestId('cloud-todo-save')).toHaveCount(0)
       await captureEvidence(page, testInfo, '01-group-assigned')
 
-      const assigned = await apiRequest<CollaborationIssue>(
-        request,
-        model.token,
-        `/api/v1/loop-items/${fixture.issueId}`
-      )
-      expect(assigned.assignee_group_id).toBe(groupId)
-
-      const collectorCard = page
+      const memberExecutionCard = (agentName: string) =>
+        page
+          .locator('[data-testid^="cloud-task-activity-card-"]')
+          .filter({ hasText: agentName })
+          .filter({
+            has: page.locator('[data-testid^="cloud-task-activity-execution-badge-"]'),
+          })
+      const collectorCard = memberExecutionCard(`Coordinate Collector ${suffix}`)
+      const reviewerCard = memberExecutionCard(`Coordinate Reviewer ${suffix}`)
+      const managerAssignment = page
         .locator('[data-testid^="cloud-task-activity-card-"]')
         .filter({ hasText: collectorTask })
-      const reviewerCard = page
-        .locator('[data-testid^="cloud-task-activity-card-"]')
-        .filter({ hasText: reviewerTask })
+        .filter({
+          has: page.locator('[data-testid^="cloud-task-manager-execution-"]'),
+        })
+      await expect(managerAssignment).toBeVisible({ timeout: 60_000 })
+      await expect(managerAssignment).toContainText(reviewerTask)
       await expect(collectorCard).toBeVisible({ timeout: 60_000 })
       await expect(reviewerCard).toBeVisible({ timeout: 60_000 })
+      await waitForHeldStreamResponse(request, collectorTask)
+      await waitForHeldStreamResponse(request, reviewerTask)
       await expect(
         collectorCard.locator('[data-testid^="cloud-task-activity-execution-badge-"]')
       ).toHaveAttribute('data-status', 'running')
@@ -306,6 +614,8 @@ test.describe('Collaboration group Executor coordination', () => {
         reviewerCard.locator('[data-testid^="cloud-task-activity-execution-badge-"]')
       ).toHaveAttribute('data-status', 'running')
       await captureEvidence(page, testInfo, '02-first-round-members-running-in-parallel')
+      await releaseHeldStreamResponse(request, collectorTask)
+      await releaseHeldStreamResponse(request, reviewerTask)
 
       const executions = await waitForCollaborationExecutions(
         request,
@@ -318,12 +628,22 @@ test.describe('Collaboration group Executor coordination', () => {
       expect(executions[0].backendTaskId).toBeNull()
       expect(executions[0].runtimeTaskId).toMatch(/^codex-queue-\d+$/)
       expect(executions[0].executionEnvironment).toBe('local')
-      expectCanonicalAppRoute(executions[0])
+      expectCanonicalAppRoute(executions[0], appDevice)
       expect(executions[0].status).toBe('completed')
 
       const completed = await waitForIssueStatus(request, model.token, fixture.issueId, 'in_review')
       expect(completed.execution_state).not.toBe('failed')
+      expect(completed.assignee_group_id).toBeNull()
+      // The manager takes ownership again after evaluating the delivered rounds.
+      expect(completed.assignee_agent_id).toBe(leader.id)
 
+      // The status tool commits before the manager's final model response.
+      await expect
+        .poll(async () => (await getToolScenarioState(request, issueTitle)).nextStep, {
+          timeout: 60_000,
+          message: 'The final manager model step should finish before capturing its evidence',
+        })
+        .toBe(6)
       const managerBodies = await getScenarioModelBodies(request, issueTitle)
       const managerHeaders = await getScenarioRequestHeaders(request, issueTitle)
       const managerScenario = await getToolScenarioState(request, issueTitle)
@@ -331,9 +651,7 @@ test.describe('Collaboration group Executor coordination', () => {
       const managerToolNames = modelToolNames(managerBodies)
       expect(managerBodies.length).toBeGreaterThanOrEqual(6)
       expect(managerScenario.nextStep).toBe(6)
-      expect(managerSessionIds).toHaveLength(3)
-      expect(managerSessionIds.some(id => id.endsWith(`manager-after-${firstRoundId}`))).toBe(true)
-      expect(managerSessionIds.some(id => id.endsWith(`manager-after-${secondRoundId}`))).toBe(true)
+      expect(managerSessionIds).toEqual([`${executions[0].runtimeTaskId}-manager-initial`])
       expect(managerToolNames.some(isSubmitWorkflowPlan)).toBe(true)
       expect(managerToolNames.some(isUpdateIssueStatus)).toBe(true)
       expect(managerToolNames.some(isNativeSubagentTool)).toBe(false)
@@ -382,13 +700,22 @@ test.describe('Collaboration group Executor coordination', () => {
       )
 
       await page.reload()
-      await expect(page.getByTestId('cloud-todo-detail-status')).toHaveValue('in_review')
+      await expect(page.getByTestId('cloud-todo-detail-status')).toHaveAttribute(
+        'data-value',
+        'in_review'
+      )
       await expect(page.getByText(collectorTask, { exact: false }).first()).toBeVisible()
       await expect(page.getByText(reviewerTask, { exact: false }).first()).toBeVisible()
       await expect(page.getByText(synthesisTask, { exact: false }).first()).toBeVisible()
+      await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
+        'data-value',
+        `agent:${leader.id}`
+      )
       await expect(page.getByText(finalComment, { exact: false }).first()).toBeVisible()
       await captureEvidence(page, testInfo, '03-manager-reviewed-two-rounds')
     } finally {
+      await clearReviewerGate()
+      await clearCollectorGate()
       await clearSynthesisScenario()
       await clearReviewerScenario()
       await clearCollectorScenario()
@@ -485,6 +812,22 @@ async function apiRequest<T>(
 ): Promise<T> {
   const response = await request.get(`${PROVIDER_NATIVE_API_URL}${pathname}`, {
     headers: authHeaders(token),
+  })
+  expect(response.status(), await response.text()).toBe(200)
+  return (await response.json()) as T
+}
+
+async function apiJson<T>(
+  request: APIRequestContext,
+  token: string,
+  method: 'POST',
+  pathname: string,
+  data: unknown
+): Promise<T> {
+  const response = await request.fetch(`${PROVIDER_NATIVE_API_URL}${pathname}`, {
+    method,
+    headers: authHeaders(token),
+    data,
   })
   expect(response.status(), await response.text()).toBe(200)
   return (await response.json()) as T

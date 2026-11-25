@@ -53,6 +53,8 @@ struct EnvLockGuard {
     _guard: MutexGuard<'static, ()>,
 }
 
+// Default runner construction reads the home overrides and replaces the active
+// plugin connection binding, so readers must share this guard with writers.
 async fn env_lock() -> EnvLockGuard {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     EnvLockGuard {
@@ -245,6 +247,7 @@ async fn http_capability_provider_supports_signed_external_package_urls_without_
                 namespace: "team a&x=y#z".to_owned(),
                 is_public: false,
                 content_hash: None,
+                bind_shells: Vec::new(),
             },
             &target,
         )
@@ -294,6 +297,7 @@ async fn http_capability_provider_supports_signed_external_package_urls_without_
 
 #[tokio::test]
 async fn default_session_handler_uses_configured_workspace_root_for_relative_paths() {
+    let _lock = env_lock().await;
     let workspace_root = std::env::temp_dir().join(format!(
         "wegent-configured-session-root-{}",
         std::process::id()
@@ -328,6 +332,7 @@ async fn default_session_handler_uses_configured_workspace_root_for_relative_pat
 
 #[tokio::test]
 async fn default_session_handler_uses_configured_workspace_root_for_blank_path() {
+    let _lock = env_lock().await;
     let workspace_root = std::env::temp_dir().join(format!(
         "wegent-default-session-root-{}",
         std::process::id()
@@ -359,6 +364,7 @@ async fn default_session_handler_uses_configured_workspace_root_for_blank_path()
 
 #[tokio::test]
 async fn default_session_handler_uses_configured_workspace_root_when_path_is_omitted() {
+    let _lock = env_lock().await;
     let workspace_root = std::env::temp_dir().join(format!(
         "wegent-omitted-session-root-{}",
         std::process::id()
@@ -848,6 +854,7 @@ fn write_agent_binding(home: &std::path::Path, shell: &str) {
 #[cfg(unix)]
 #[tokio::test]
 async fn extension_event_runs_agent_home_skill_script_with_payload_environment() {
+    let _lock = env_lock().await;
     let temp = tempfile::tempdir().unwrap();
     let agent_home = temp.path().join("agents/user7/default/design");
     let script_dir = agent_home.join("skills/sample-extension");
@@ -1003,6 +1010,7 @@ async fn task_extension_cannot_self_assert_user_identity() {
 #[cfg(unix)]
 #[tokio::test]
 async fn default_extension_event_rejects_script_path_escape() {
+    let _lock = env_lock().await;
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -1026,6 +1034,7 @@ async fn default_extension_event_rejects_script_path_escape() {
 
 #[tokio::test]
 async fn default_extension_event_rejects_path_meta_extension_names() {
+    let _lock = env_lock().await;
     let transport = RecordingTransport::default();
     let runner = LocalBackendRunner::new(local_backend_config(), transport.clone());
     runner.register_handlers();
@@ -1068,7 +1077,6 @@ async fn managed_local_task_runner_tracks_running_tasks_and_cancel_aborts_child_
         ),
     )
     .unwrap();
-    make_executable(&script);
 
     let tracker = LocalRunningTaskTracker::default();
     let sink = RecordingEventSink::default();
@@ -1092,8 +1100,11 @@ async fn managed_local_task_runner_tracks_running_tasks_and_cancel_aborts_child_
     );
     let runner = ManagedLocalTaskRunner::new(
         StreamProcessEngine::new(
-            CommandSpec::new(script.display().to_string()),
+            // Execute the installed interpreter so macOS does not scan a fresh executable.
+            CommandSpec::new("/bin/sh").arg(script.display().to_string()),
             TEST_PROCESS_TIMEOUT_SECONDS,
+            std::sync::Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+            env!("CARGO_PKG_VERSION"),
         ),
         sink.clone(),
         tracker.clone(),
@@ -1107,7 +1118,18 @@ async fn managed_local_task_runner_tracks_running_tasks_and_cancel_aborts_child_
     let result = runner.submit(request).await;
 
     assert_eq!(result.status, TaskStatus::Running);
-    wait_until(|| pid_file.exists()).await;
+    wait_until_with_diagnostics(
+        || pid_file.exists(),
+        || {
+            format!(
+                "Child did not write {}: running={:?}, events={:?}",
+                pid_file.display(),
+                tracker.running_task_ids(),
+                sink.events()
+            )
+        },
+    )
+    .await;
     assert_eq!(tracker.running_task_ids(), vec!["501".to_owned()]);
     assert!(heartbeat_client
         .send_heartbeat(Duration::from_secs(1))
@@ -1710,6 +1732,13 @@ fn process_is_alive(pid: u32) -> bool {
 }
 
 async fn wait_until(condition: impl Fn() -> bool) {
+    wait_until_with_diagnostics(condition, String::new).await;
+}
+
+async fn wait_until_with_diagnostics(
+    condition: impl Fn() -> bool,
+    diagnostics: impl Fn() -> String,
+) {
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
         if condition() {
@@ -1717,5 +1746,5 @@ async fn wait_until(condition: impl Fn() -> bool) {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(condition());
+    assert!(condition(), "{}", diagnostics());
 }

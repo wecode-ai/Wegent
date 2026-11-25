@@ -16,6 +16,33 @@ function createClient() {
 }
 
 describe('workspace resource configuration adapter', () => {
+  it('forwards the observed content revision with an Issue read receipt', async () => {
+    const client = createClient()
+    client.post.mockResolvedValue({ id: 'issue-1', is_unread: true })
+    const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
+    await api.issues.markRead('issue-1', 4, 7)
+    expect(client.post).toHaveBeenCalledWith('/v1/loop-items/issue-1/read', {
+      activity_sequence: 4,
+      content_revision: 7,
+    })
+  })
+
+  it('preserves opaque view extensions and lane sort IDs in project updates', async () => {
+    const client = createClient()
+    client.patch.mockResolvedValue({})
+    const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
+    const boardViews = {
+      schema_version: 1,
+      views: [],
+      futureExtension: { keepCase: true },
+      sorts: { 'Lane-ABC': ['created-asc'] },
+    }
+    await api.projects.update('project/1', { version: 3, boardViews })
+    expect(client.patch).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1', {
+      version: 3,
+      board_views: boardViews,
+    })
+  })
   it('uses canonical member, agent, and execution environment endpoints', async () => {
     const client = createClient()
     client.post
@@ -52,7 +79,7 @@ describe('workspace resource configuration adapter', () => {
       user_id: 8,
       user_name: '王芳',
       email: 'wangfang@example.com',
-      role: 'Reporter',
+      role: 'Viewer',
     })
     client.delete.mockResolvedValue(undefined)
     const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
@@ -62,7 +89,7 @@ describe('workspace resource configuration adapter', () => {
       role: 'Developer',
     })
     await api.workspaces!.updateMember('workspace/1', 8, {
-      role: 'Reporter',
+      role: 'Viewer',
     })
     await api.workspaces!.removeMember('workspace/1', 8)
     await api.workspaces!.addAgent('workspace/1', { teamId: 12 })
@@ -79,7 +106,7 @@ describe('workspace resource configuration adapter', () => {
       role: 'Developer',
     })
     expect(client.patch).toHaveBeenNthCalledWith(1, '/v1/workspaces/workspace%2F1/members/8', {
-      role: 'Reporter',
+      role: 'Viewer',
     })
     expect(client.delete).toHaveBeenNthCalledWith(1, '/v1/workspaces/workspace%2F1/members/8')
     expect(client.post).toHaveBeenNthCalledWith(2, '/v1/workspaces/workspace%2F1/agents', {

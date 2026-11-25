@@ -11,6 +11,14 @@ use serde_json::{json, Value};
 
 use crate::protocol::ExecutionRequest;
 
+pub(crate) fn is_codex_runtime(runtime: &str) -> bool {
+    runtime.eq_ignore_ascii_case("codex")
+}
+
+pub(crate) fn model_provider_routing(runtime: &str) -> Option<&'static str> {
+    is_codex_runtime(runtime).then_some("thread")
+}
+
 pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
     payload
         .get("executionRequest")
@@ -20,6 +28,76 @@ pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
 }
 
 pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, payload: &Value) {
+    request.extra.remove("resource_event_keys");
+    if let Some(keys) = payload.get("resourceEventKeys") {
+        request
+            .extra
+            .insert("resource_event_keys".into(), keys.clone());
+    }
+    if let Some(mode) = payload
+        .pointer("/modelOptions/commandApproval")
+        .or_else(|| payload.pointer("/modelSelection/options/commandApproval"))
+    {
+        request
+            .extra
+            .insert("runtime_command_approval".into(), mode.clone());
+    }
+    // Conversation privacy belongs to this send, never to the task's immutable origin.
+    request.extra.remove("conversationContext");
+    if payload["conversationContext"] == "private_discussion" {
+        request.extra.insert(
+            "conversationContext".to_owned(),
+            Value::String("private_discussion".to_owned()),
+        );
+    }
+    if payload["manualStandInConfirmation"] == true {
+        request
+            .extra
+            .insert("standInManualConfirmation".into(), json!(true));
+    } else {
+        request.extra.remove("standInManualConfirmation");
+    }
+    if payload["automaticStandIn"] == true {
+        request.extra.insert("standInAutomatic".into(), json!(true));
+    } else {
+        request.extra.remove("standInAutomatic");
+        request.extra.remove("standInAutomaticVersion");
+    }
+    if let Some(command_id) = payload.get("commandId") {
+        request
+            .extra
+            .insert("runtime_command_id".to_owned(), command_id.clone());
+    } else {
+        request.extra.remove("runtime_command_id");
+    }
+    if payload.get("commandId").is_some() {
+        let mut model = request.model_config.clone();
+        if let Some(values) = model.as_object_mut() {
+            values.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "model_id" | "model_provider" | "model" | "reasoning_effort"
+                )
+            });
+        }
+        let origin = payload
+            .get("origin")
+            .or_else(|| request.extra.get("origin"))
+            .cloned();
+        let mut input = json!({"userId":request.extra.get("user_id"), "prompt":request.prompt,
+            "message":payload.get("message"), "attachments":payload.get("attachments"),
+            "workspace":payload.get("workspacePath"), "model":model,
+            "origin":origin, "permissionProfile":request.extra.get("runtime_permission_profile"),
+            "threadId":payload.get("threadId"), "runtimeSessionId":payload.get("runtimeSessionId")});
+        if let Some(keys) = payload.get("resourceEventKeys") {
+            input["resourceEventKeys"] = keys.clone();
+        }
+        request
+            .extra
+            .insert("runtime_command_input".to_owned(), input);
+    } else {
+        request.extra.remove("runtime_command_input");
+    }
     if let Some(title) = string_field(payload, "title") {
         set_runtime_task_title(request, &title);
     }
@@ -164,6 +242,12 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             payload
                 .get("modelOptions")
                 .or_else(|| payload.get("model_options"))
+                .or_else(|| {
+                    payload
+                        .get("modelSelection")
+                        .or_else(|| payload.get("model_selection"))
+                        .and_then(|selection| selection.get("options"))
+                })
                 .and_then(|options| {
                     options
                         .get("collaborationMode")
@@ -181,6 +265,14 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
     if let Some(turn_id) = id_field(payload, "turn_id") {
         request.subtask_id = turn_id;
     }
+}
+
+pub(crate) fn is_private_discussion(request: &ExecutionRequest) -> bool {
+    request
+        .extra
+        .get("conversationContext")
+        .and_then(Value::as_str)
+        == Some("private_discussion")
 }
 
 pub(crate) fn set_runtime_task_title(request: &mut ExecutionRequest, title: &str) {
@@ -207,7 +299,10 @@ pub(crate) fn runtime_task_title(request: &ExecutionRequest) -> Option<String> {
 
 fn runtime_generated_user_message(payload: &Value) -> Option<Value> {
     let source = payload.get("source").filter(|value| value.is_object())?;
-    if string_field(source, "source").as_deref() != Some("im") {
+    if !matches!(
+        string_field(source, "source").as_deref(),
+        Some("im" | "connection_event" | "connection_work")
+    ) {
         return None;
     }
     let id = string_field(payload, "clientUserMessageId")
@@ -236,7 +331,7 @@ pub(crate) fn cloud_project_id(request: &ExecutionRequest) -> Option<Value> {
 }
 
 pub(crate) fn restore_cloud_project_id(request: &mut ExecutionRequest, runtime_handle: &Value) {
-    if cloud_project_id(request).is_some() {
+    if !immutable_execution_origin(runtime_handle) && cloud_project_id(request).is_some() {
         return;
     }
     if let Some(project_id) = runtime_handle
@@ -251,17 +346,159 @@ pub(crate) fn restore_cloud_project_id(request: &mut ExecutionRequest, runtime_h
     }
 }
 
-pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
-    if request.extra.contains_key("origin") {
-        return;
-    }
-    if let Some(origin) = runtime_handle
+pub(crate) fn runtime_origin(runtime_handle: &Value) -> Option<&Value> {
+    runtime_handle
         .get("origin")
         .filter(|value| value.is_object())
-        .cloned()
-    {
-        request.extra.insert("origin".to_owned(), origin);
+        .or_else(|| {
+            runtime_handle
+                .pointer("/executionRequest/origin")
+                .filter(|value| value.is_object())
+        })
+}
+
+pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Value) {
+    if let Some(delegation) = runtime_handle.pointer("/executionRequest/standInDelegation") {
+        request
+            .extra
+            .insert("standInDelegation".into(), delegation.clone());
     }
+    let Some(stored_origin) = runtime_origin(runtime_handle) else {
+        return;
+    };
+    if matches!(
+        stored_origin["type"].as_str(),
+        Some("dingtalk_work" | "connection_work")
+    ) {
+        // Continuations retain the host-recorded source set. The caller cannot
+        // select different records, and live authorization is checked afterward.
+        match runtime_handle.pointer("/executionRequest/standInSourceBindings") {
+            Some(bindings) => {
+                request
+                    .extra
+                    .insert("standInSourceBindings".into(), bindings.clone());
+            }
+            None => {
+                request.extra.remove("standInSourceBindings");
+            }
+        }
+    }
+    if immutable_execution_origin(runtime_handle) {
+        let mut origin = stored_origin.clone();
+        if request
+            .extra
+            .get("origin")
+            .is_some_and(|value| value["askBeforeAct"] == true)
+        {
+            origin["askBeforeAct"] = json!(true);
+        }
+        request.extra.insert("origin".into(), origin);
+        // Origin-bound project identity cannot be replaced by a follow-up either.
+        if let Some(project) = stored_origin
+            .get("cloudProjectId")
+            .or_else(|| stored_origin.get("cloud_project_id"))
+        {
+            request.extra.remove("cloud_project_id");
+            request
+                .extra
+                .insert("cloudProjectId".into(), project.clone());
+        }
+    } else if !request.extra.contains_key("origin") {
+        request.extra.insert("origin".into(), stored_origin.clone());
+    }
+}
+
+fn immutable_execution_origin(runtime_handle: &Value) -> bool {
+    let Some(origin) = runtime_origin(runtime_handle) else {
+        return false;
+    };
+    origin["initiatedBy"] == "stand_in"
+        || origin["initiatedBy"] == "stand_in_identity"
+        || origin["type"] == "issue_dispatch"
+        || matches!(
+            origin["type"].as_str(),
+            Some(
+                "stand_in_identity" | "dingtalk_work" | "connection_work" | "stand_in_coordinator"
+            )
+        )
+        || ["dispatchRole", "dispatch_role", "dispatchId", "dispatch_id"]
+            .iter()
+            .any(|key| origin.get(key).is_some_and(|value| !value.is_null()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExternalWorkKind {
+    Message,
+    Project,
+}
+
+pub(crate) fn external_work_kind(request: &ExecutionRequest) -> Option<ExternalWorkKind> {
+    if request.extra.contains_key("standInDelegation") || scheduled_continuation(request).is_some()
+    {
+        return Some(ExternalWorkKind::Message);
+    }
+    let origin = request.extra.get("origin")?;
+    if matches!(
+        origin["type"].as_str(),
+        Some("dingtalk_work" | "connection_work" | "stand_in_coordinator" | "stand_in_task")
+    ) || uses_calendar_connection_policy(origin)
+    {
+        Some(ExternalWorkKind::Message)
+    } else if origin["type"] == "issue_dispatch" {
+        Some(ExternalWorkKind::Project)
+    } else {
+        None
+    }
+}
+
+fn scheduled_continuation(request: &ExecutionRequest) -> Option<&Value> {
+    request
+        .extra
+        .get("standInSchedule")
+        .filter(|schedule| schedule["continuation"] == true)
+}
+
+fn uses_calendar_connection_policy(origin: &Value) -> bool {
+    origin["type"] == "stand_in_schedule"
+        && origin["weeklyReview"] != true
+        && origin["memoryReview"] != true
+}
+
+pub(crate) fn stand_in_requires_confirmation(request: &ExecutionRequest) -> bool {
+    if request
+        .extra
+        .get("origin")
+        .and_then(|o| o["sourceProvider"].as_str())
+        .is_some_and(|id| {
+            matches!(
+                id,
+                "@wegent/dsh-connection-git/github" | "@wegent/dsh-connection-git/gitlab"
+            )
+        })
+    {
+        return true;
+    }
+    if request
+        .extra
+        .get("standInDelegation")
+        .is_some_and(|value| value["askBeforeAct"] == true)
+    {
+        return true;
+    }
+    let continuation = scheduled_continuation(request);
+    if continuation.is_some_and(|schedule| schedule["askBeforeAct"] != false) {
+        return true;
+    }
+    request.extra.get("origin").is_some_and(|origin| {
+        // The previous calendar run's policy is superseded by this trigger.
+        if continuation.is_some() && uses_calendar_connection_policy(origin) {
+            return false;
+        }
+        matches!(
+            origin["initiatedBy"].as_str(),
+            Some("stand_in" | "stand_in_identity" | "stand_in_coordinator")
+        ) && origin["askBeforeAct"] == true
+    })
 }
 
 pub(crate) fn runtime_task_id(payload: &Value) -> Option<String> {
@@ -272,6 +509,25 @@ pub(crate) fn runtime_task_id(payload: &Value) -> Option<String> {
                 id_field(address, "taskId").or_else(|| id_field(address, "task_id"))
             })
         })
+}
+
+pub(crate) fn replace_runtime_task_id(payload: &mut Value, task_id: &str) {
+    let Some(object) = payload.as_object_mut() else {
+        return;
+    };
+    for key in ["taskId", "task_id"] {
+        if object.contains_key(key) {
+            object.insert(key.to_owned(), Value::String(task_id.to_owned()));
+        }
+    }
+    let Some(address) = object.get_mut("address").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for key in ["taskId", "task_id"] {
+        if address.contains_key(key) {
+            address.insert(key.to_owned(), Value::String(task_id.to_owned()));
+        }
+    }
 }
 
 pub(crate) fn workspace_path(payload: &Value) -> Option<String> {
@@ -483,6 +739,7 @@ pub(crate) fn is_codex_tool_item_type(item_type: &str) -> bool {
     matches!(
         item_type,
         "commandexecution"
+            | "autoapprovalreview"
             | "shellcall"
             | "localshellcall"
             | "functioncall"
@@ -534,14 +791,10 @@ pub(crate) fn item_id(item: &Value, prefix: &str) -> String {
 }
 
 pub(crate) fn extract_text(item: &Value) -> Option<String> {
-    if let Some(text) = string_field(item, "text") {
-        return Some(text);
-    }
-    if let Some(content) = string_field(item, "content") {
-        return Some(content);
-    }
-    if let Some(message) = string_field(item, "message") {
-        return Some(message);
+    for key in ["text", "content", "message"] {
+        if let Some(text) = raw_string_field(item, key).filter(|text| !text.is_empty()) {
+            return Some(text);
+        }
     }
     let text = item
         .get("content")
@@ -600,6 +853,9 @@ pub(crate) fn workspace_label(path: &str) -> String {
 
 pub(crate) fn workspace_group_path(path: &str) -> String {
     let normalized = normalize_workspace_path(path);
+    if let Some(root) = super::restored_workspaces::workspace_root(&normalized) {
+        return root;
+    }
     git_common_workspace_root(&normalized)
         .or_else(|| codex_worktree_fallback_root(&normalized))
         .unwrap_or(normalized)
@@ -607,6 +863,9 @@ pub(crate) fn workspace_group_path(path: &str) -> String {
 
 pub(crate) fn workspace_task_path(path: &str, group_path: &str) -> String {
     let normalized = normalize_workspace_path(path);
+    if let Some(root) = super::restored_workspaces::workspace_root(&normalized) {
+        return root;
+    }
     if infer_workspace_kind(&normalized) == "chat" {
         return normalized;
     }
@@ -621,6 +880,9 @@ pub(crate) fn workspace_task_path(path: &str, group_path: &str) -> String {
 }
 
 pub(crate) fn infer_workspace_kind(path: &str) -> &'static str {
+    if super::restored_workspaces::workspace_root(path).is_some() {
+        return "workspace";
+    }
     if path.contains("/Codex/") || path.contains("\\Codex\\") {
         "chat"
     } else if infer_worktree_id(path).is_some() {
@@ -688,47 +950,59 @@ pub(crate) fn path_is_within(root: &str, path: &str) -> bool {
 }
 
 fn git_common_workspace_root(path: &str) -> Option<String> {
-    let mut current = PathBuf::from(path);
+    let (workspace, _, common_dir) = git_metadata_directories(Path::new(path))?;
+    let root = if common_dir.file_name().and_then(|name| name.to_str()) == Some(".git") {
+        common_dir.parent()?
+    } else {
+        &workspace
+    };
+    Some(root.to_string_lossy().into_owned())
+}
+
+pub(crate) fn git_metadata_directories(path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let restore_root =
+        super::restored_workspaces::workspace_root(&path.to_string_lossy()).map(PathBuf::from);
+    git_metadata_directories_with_boundary(path, restore_root.as_deref())
+}
+
+fn git_metadata_directories_with_boundary(
+    path: &Path,
+    boundary: Option<&Path>,
+) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let mut current = PathBuf::from(normalize_workspace_path(&path.to_string_lossy()));
     loop {
         let git_marker = current.join(".git");
         if git_marker.is_dir() {
-            return Some(current.to_string_lossy().into_owned());
+            return Some((current, git_marker.clone(), git_marker));
         }
         if git_marker.is_file() {
             let git_dir = parse_gitdir_file(&git_marker, &current)?;
-            let common_dir = read_common_git_dir(&git_dir).unwrap_or(git_dir);
-            if common_dir.file_name().and_then(|name| name.to_str()) == Some(".git") {
-                return common_dir
-                    .parent()
-                    .map(|root| root.to_string_lossy().into_owned());
-            }
-            return Some(current.to_string_lossy().into_owned());
+            let common_dir = read_common_git_dir(&git_dir).unwrap_or_else(|| git_dir.clone());
+            return Some((current, git_dir, common_dir));
         }
-        if !current.pop() {
+        if boundary == Some(current.as_path()) || !current.pop() {
             return None;
         }
     }
 }
 
+#[cfg(test)]
+#[path = "util/restored_boundaries_tests.rs"]
+mod restored_boundaries_tests;
+
 fn git_worktree_root_and_id(path: &str) -> Option<(String, String)> {
-    let mut current = PathBuf::from(path);
-    loop {
-        let git_marker = current.join(".git");
-        if git_marker.is_file() {
-            let git_dir = parse_gitdir_file(&git_marker, &current)?;
-            let worktree_id = worktree_id_from_git_dir(&git_dir)?;
-            return Some((current.to_string_lossy().into_owned(), worktree_id));
-        }
-        if git_marker.is_dir() {
-            return None;
-        }
-        if !current.pop() {
-            return None;
-        }
+    let (workspace, git_dir, _) = git_metadata_directories(Path::new(path))?;
+    if workspace.join(".git").is_dir() {
+        return None;
     }
+    let worktree_id = worktree_id_from_git_dir(&git_dir)?;
+    Some((workspace.to_string_lossy().into_owned(), worktree_id))
 }
 
 fn resolved_worktree_root_and_id(path: &str) -> Option<(String, String)> {
+    if super::restored_workspaces::workspace_root(path).is_some() {
+        return None;
+    }
     if !Path::new(path).exists() {
         return path_worktree_root_and_id(path);
     }
@@ -852,24 +1126,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copies_cloud_project_id_from_runtime_payload() {
-        let mut request = ExecutionRequest::default();
-
-        apply_runtime_payload_metadata(&mut request, &json!({"cloudProjectId": 9001}));
-
-        assert_eq!(cloud_project_id(&request), Some(json!(9001)));
+    fn connection_event_streams_the_public_message_with_its_source() {
+        let mut request = ExecutionRequest {
+            prompt: json!("Internal event delivery payload"),
+            ..Default::default()
+        };
+        let source = json!({"source": "connection_event", "sourceName": "Release document"});
+        apply_runtime_payload_metadata(
+            &mut request,
+            &json!({
+                "clientUserMessageId": "event-operation",
+                "message": "Release document · Review the update",
+                "createdAt": 123,
+                "source": source,
+            }),
+        );
+        assert_eq!(
+            request.extra["runtime_generated_user_message"],
+            json!({
+                "id": "event-operation",
+                "message": "Release document · Review the update",
+                "createdAt": 123,
+                "source": source,
+            })
+        );
+        assert_eq!(request.prompt, "Internal event delivery payload");
     }
 
     #[test]
-    fn copies_runtime_task_title_from_runtime_payload() {
+    fn private_discussion_context_belongs_to_one_send_and_preserves_origin() {
+        let origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","userId":7});
         let mut request = ExecutionRequest::default();
-
-        apply_runtime_payload_metadata(&mut request, &json!({"title": " Analyze issue "}));
-
-        assert_eq!(
-            runtime_task_title(&request).as_deref(),
-            Some("Analyze issue")
+        request.extra.insert("origin".into(), origin.clone());
+        apply_runtime_payload_metadata(
+            &mut request,
+            &json!({"conversationContext":"private_discussion"}),
         );
+        assert!(is_private_discussion(&request));
+        assert_eq!(request.extra["origin"], origin);
+        assert!(!request.ephemeral);
+        apply_runtime_payload_metadata(&mut request, &json!({"message":"Public follow-up"}));
+        assert!(!is_private_discussion(&request));
+        assert_eq!(request.extra["origin"], origin);
     }
 
     #[test]
@@ -884,31 +1182,6 @@ mod tests {
         assert_eq!(
             request.extra.get("origin"),
             Some(&json!({"type": "project_automation", "run_id": "run-1"}))
-        );
-    }
-
-    #[test]
-    fn copies_runtime_model_selection_from_runtime_payload() {
-        let mut request = ExecutionRequest::default();
-
-        apply_runtime_payload_metadata(
-            &mut request,
-            &json!({
-                "modelSelection": {
-                    "modelName": "deepseek-v4-pro-responses(public)",
-                    "modelType": "public",
-                    "options": {"reasoning": "medium"}
-                }
-            }),
-        );
-
-        assert_eq!(
-            request.extra.get("modelSelection"),
-            Some(&json!({
-                "modelName": "deepseek-v4-pro-responses(public)",
-                "modelType": "public",
-                "options": {"reasoning": "medium"}
-            }))
         );
     }
 
@@ -940,94 +1213,16 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_runtime_additional_skills_for_agent_consumers() {
+    fn explicit_backend_single_mode_precedes_saved_native_model_selection() {
         let mut request = ExecutionRequest::default();
-
         apply_runtime_payload_metadata(
             &mut request,
             &json!({
-                "additionalSkills": [
-                    {
-                        "name": "wework-plugin-creator",
-                        "namespace": "codex",
-                        "is_public": false
-                    },
-                    "review",
-                    {"name": "wework-plugin-creator", "namespace": "codex"}
-                ]
+                "collaboration_model":"single",
+                "modelSelection":{"options":{"collaborationMode":"default"}}
             }),
         );
-
-        assert_eq!(
-            request.extra.get("additional_skills"),
-            Some(&json!([
-                {
-                    "name": "wework-plugin-creator",
-                    "namespace": "codex",
-                    "is_public": false
-                },
-                "review",
-                {"name": "wework-plugin-creator", "namespace": "codex"}
-            ]))
-        );
-        assert_eq!(
-            request.extra.get("preload_skills"),
-            Some(&json!(["wework-plugin-creator", "review"]))
-        );
-        assert_eq!(
-            request.extra.get("user_selected_skills"),
-            Some(&json!(["wework-plugin-creator", "review"]))
-        );
-    }
-
-    #[test]
-    fn generates_visible_user_message_for_external_im_runtime_send() {
-        let mut request = ExecutionRequest::default();
-
-        apply_runtime_payload_metadata(
-            &mut request,
-            &json!({
-                "message": "continue from dingtalk",
-                "clientUserMessageId": "im:dingtalk:77:dingtalk-message-1",
-                "createdAt": 1_780_000_000_000_i64,
-                "source": {
-                    "source": "im",
-                    "channel_type": "dingtalk",
-                    "channel_id": 77,
-                    "message_id": "dingtalk-message-1"
-                }
-            }),
-        );
-
-        assert_eq!(
-            request.extra.get("runtime_generated_user_message"),
-            Some(&json!({
-                "id": "im:dingtalk:77:dingtalk-message-1",
-                "message": "continue from dingtalk",
-                "createdAt": 1_780_000_000_000_i64,
-                "source": {
-                    "source": "im",
-                    "channel_type": "dingtalk",
-                    "channel_id": 77,
-                    "message_id": "dingtalk-message-1"
-                }
-            }))
-        );
-    }
-
-    #[test]
-    fn does_not_generate_external_user_message_without_im_source() {
-        let mut request = ExecutionRequest::default();
-
-        apply_runtime_payload_metadata(
-            &mut request,
-            &json!({
-                "message": "continue from wework",
-                "clientUserMessageId": "runtime-local-pane-1"
-            }),
-        );
-
-        assert!(!request.extra.contains_key("runtime_generated_user_message"));
+        assert_eq!(request.extra["collaborationMode"], "single");
     }
 
     #[test]
@@ -1052,6 +1247,74 @@ mod tests {
             request.extra.get("origin"),
             Some(&json!({"type": "project_automation", "run_id": "run-1"}))
         );
+    }
+
+    #[test]
+    fn stand_in_project_coordinator_retains_host_refreshed_leader_versions() {
+        let old = json!({"origin":{"type":"project_coordinator","initiatedBy":"project_coordinator","userId":7,"cloudProjectId":"project","projectStore":"local","groupId":"group","leaderId":"old","agentVersion":1}});
+        let mut request = ExecutionRequest::default();
+        let mut current = old["origin"].clone();
+        current["leaderId"] = json!("new");
+        current["agentVersion"] = json!(2);
+        request.extra.insert("origin".into(), current.clone());
+        restore_origin(&mut request, &old);
+        assert_eq!(request.extra["origin"], current);
+    }
+
+    #[test]
+    fn stand_in_confirmation_cannot_be_removed_or_rebound_by_a_follow_up() {
+        let persisted = json!({"origin":{"type":"dingtalk_work","initiatedBy":"stand_in","userId":7,"standInId":"review","askBeforeAct":true}});
+        let mut request = ExecutionRequest::default();
+        request.extra.insert(
+            "origin".into(),
+            json!({"initiatedBy":"user","userId":8,"askBeforeAct":false}),
+        );
+        restore_origin(&mut request, &persisted);
+        assert!(stand_in_requires_confirmation(&request));
+        assert_eq!(request.extra["origin"]["userId"], 7);
+        let mut old = persisted.clone();
+        old["origin"]["askBeforeAct"] = json!(false);
+        restore_origin(&mut request, &old);
+        assert!(stand_in_requires_confirmation(&request));
+    }
+
+    #[test]
+    fn delegated_board_continuation_cannot_remove_or_rebind_its_execution_scope() {
+        for role_key in ["dispatchRole", "dispatch_role"] {
+            let origin = json!({"type":"board_task",role_key:"executor","cloudProjectId":"project-1","loopItemId":"issue-1"});
+            for persisted in [
+                json!({"origin":origin,"cloudProjectId":"project-1"}),
+                json!({"executionRequest":{"origin":origin},"cloudProjectId":"project-1"}),
+            ] {
+                for incoming in [
+                    Value::Null,
+                    json!({"type":"board_task"}),
+                    json!({role_key:"manager","cloudProjectId":"project-2","loopItemId":"issue-2"}),
+                ] {
+                    let mut request = ExecutionRequest::default();
+                    crate::runtime_work::api_context::inject_current_session(
+                        &mut request,
+                        "target-device",
+                        "target-task",
+                    );
+                    assert!(
+                        crate::workbench_control::ControlContext::from_request(&request).is_some()
+                    );
+                    request.extra.insert("origin".into(), incoming);
+                    request
+                        .extra
+                        .insert("cloudProjectId".into(), json!("project-2"));
+                    restore_cloud_project_id(&mut request, &persisted);
+                    restore_origin(&mut request, &persisted);
+                    assert_eq!(request.extra["origin"], origin);
+                    assert_eq!(cloud_project_id(&request), Some(json!("project-1")));
+                    assert!(crate::task_runtime::mcp::has_bound_issue_context(&request).unwrap());
+                    assert!(
+                        crate::workbench_control::ControlContext::from_request(&request).is_none()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1179,36 +1442,6 @@ mod tests {
         assert_eq!(
             workspace_task_path(&planned_path, &checkout.path().display().to_string()),
             planned_path
-        );
-    }
-
-    #[test]
-    fn normalizes_runtime_goal_seconds_to_milliseconds() {
-        assert_eq!(
-            normalize_runtime_goal_timestamps(json!({
-                "threadId": "thread-1",
-                "createdAt": 1_787_636_000,
-                "updatedAt": 1_787_636_001,
-            })),
-            json!({
-                "threadId": "thread-1",
-                "createdAt": 1_787_636_000_000_i64,
-                "updatedAt": 1_787_636_001_000_i64,
-            })
-        );
-    }
-
-    #[test]
-    fn preserves_runtime_goal_millisecond_timestamps() {
-        assert_eq!(
-            normalize_runtime_goal_timestamps(json!({
-                "createdAt": 1_787_636_000_123_i64,
-                "updatedAt": 1_787_636_001_456_i64,
-            })),
-            json!({
-                "createdAt": 1_787_636_000_123_i64,
-                "updatedAt": 1_787_636_001_456_i64,
-            })
         );
     }
 }

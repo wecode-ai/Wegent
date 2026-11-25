@@ -6,24 +6,43 @@ import type { ReactNode } from "react";
 
 export type ProjectAgentMode = "existing" | "create";
 
-export interface ProjectAgentModeOption {
-  description: string;
-  label: string;
-  testId: string;
-  value: ProjectAgentMode;
-}
-
-export interface ProjectAgentSelectOption {
-  label: string;
-  value: string;
-}
-
 export interface ProjectAgentOwnerOption {
   label: string;
   namespace: string;
 }
 
 export interface ProjectAgentConfigurationHost {
+  listTemplateAgentModels?(
+    runtime: "codex" | "claude_code",
+    context?: {
+      projectId?: string;
+      environmentId?: string;
+      location?: "local" | "cloud";
+    },
+  ): Promise<{
+    models: import("../agent-form/runnerRouting").RunnerModel[];
+  }>;
+  listTemplateCloudAgentModels?(
+    runtime: "codex" | "claude_code",
+    projectId?: string,
+  ): Promise<import("../agent-form/runnerRouting").RunnerModel[]>;
+  listTemplateAgentEnvironments?(
+    projectId: string,
+    location?: "local" | "cloud",
+  ): Promise<import("../types").CollaborationExecutionEnvironment[]>;
+  templateAgentEnvironmentSettingsHref?(
+    project: import("../types").CollaborationProject,
+  ): string;
+
+  createTemplateAgent?(
+    agent: import("../templates/types").TemplateAgent,
+    namespace: string,
+    routing: import("../templates/types").TemplateAgentRouting,
+  ): Promise<{ id: string; name: string }>;
+  readTemplateAgent?(
+    teamId: number,
+  ): Promise<Omit<import("../templates/types").TemplateAgent, "key">>;
+
   /**
    * Whether the host lets the user pick an already existing Agent resource.
    * Defaults to true; hosts that only manage Agents through their own resource
@@ -55,7 +74,8 @@ export interface ProjectAgentConfigurationHost {
     onSaved(agent: { name: string; teamId: number }): Promise<void>;
     workspaceName: string;
   }): ReactNode;
-  renderLocalAgentEditor?(props: {
+  /** Edits a project-owned definition through its local or cloud storage API. */
+  renderProjectAgentEditor?(props: {
     projectId?: string;
     resourceId: string;
     onClose(): void;
@@ -73,24 +93,5 @@ export interface ProjectAgentConfigurationHost {
       dialog: string;
     };
     title: string;
-  }): ReactNode;
-  renderModePicker(props: {
-    onChange(value: ProjectAgentMode): void;
-    options: ProjectAgentModeOption[];
-    value: ProjectAgentMode;
-  }): ReactNode;
-  renderSelect(props: {
-    ariaLabel: string;
-    onChange(value: string): void;
-    options: ProjectAgentSelectOption[];
-    placeholder: string;
-    testId: string;
-    value: string;
-  }): ReactNode;
-  renderPrimaryAction(props: {
-    children: ReactNode;
-    disabled: boolean;
-    onClick(): void;
-    testId: string;
   }): ReactNode;
 }

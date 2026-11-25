@@ -7,3 +7,9 @@ mod core;
 
 #[path = "tests_stream.rs"]
 mod stream;
+
+#[path = "tests_positions.rs"]
+mod positions;
+
+#[path = "tests_artifacts.rs"]
+mod artifacts;

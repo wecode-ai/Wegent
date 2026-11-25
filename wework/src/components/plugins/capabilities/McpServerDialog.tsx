@@ -227,7 +227,7 @@ export function McpServerDialog({
           >
             {t('cancel')}
           </Button>
-          <Button size="sm" disabled={busy} data-testid="mcp-save">
+          <Button type="submit" size="sm" disabled={busy} data-testid="mcp-save">
             {t(busy ? 'saving' : 'saveConnect')}
           </Button>
         </footer>

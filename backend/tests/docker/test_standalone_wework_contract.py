@@ -64,6 +64,16 @@ def test_standalone_wework_builder_installs_postinstall_dependencies() -> None:
     assert "apt-get install -y --no-install-recommends unzip" in wework_builder
 
 
+def test_standalone_image_removes_mysql_sys_nice_file_capability() -> None:
+    """MySQL must remain executable with Docker's default capability set."""
+    dockerfile = STANDALONE_DOCKERFILE.read_text(encoding="utf-8")
+
+    assert "libcap" in dockerfile
+    assert "setcap -r /usr/libexec/mysqld" in dockerfile
+    assert 'test -z "$(getcap /usr/libexec/mysqld)"' in dockerfile
+    assert "/usr/sbin/mysqld --version" in dockerfile
+
+
 def test_standalone_builders_use_workspace_pnpm_version() -> None:
     """Standalone image builds should not download a second pnpm version."""
     dockerfile = STANDALONE_DOCKERFILE.read_text(encoding="utf-8")
@@ -180,6 +190,16 @@ def test_standalone_nginx_routes_frontend_backend_and_wework() -> None:
     assert "try_files $uri $uri/ /wework/index.html;" in nginx_config
     assert "location / {" in nginx_config
     assert "proxy_pass http://wegent_frontend;" in nginx_config
+
+
+def test_standalone_nginx_redirects_keep_the_published_port() -> None:
+    """Redirects must stay relative so a remapped host port is not replaced."""
+    nginx_config = STANDALONE_NGINX_CONFIG.read_text(encoding="utf-8")
+    server_block = nginx_config.split("server {", maxsplit=1)[1]
+    server_directives = server_block.split("location ", maxsplit=1)[0]
+
+    assert "return 308 /wework/;" in server_block
+    assert "absolute_redirect off;" in server_directives
 
 
 def test_standalone_start_serves_wework_without_public_ttyd() -> None:

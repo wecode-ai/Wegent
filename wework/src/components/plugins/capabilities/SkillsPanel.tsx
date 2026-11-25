@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { FileText, FolderOpen, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
@@ -16,41 +17,49 @@ import {
 import { SkillInstallDialog } from './SkillInstallDialog'
 import { fieldClass } from './CapabilityDialog'
 
+const EMPTY_SKILLS: StandaloneSkill[] = []
+
 export function SkillsPanel({ onManagePlugin }: { onManagePlugin: () => void }) {
   const { t } = useTranslation('capabilities')
-  const [skills, setSkills] = useState<StandaloneSkill[]>([])
-  const [home, setHome] = useState('')
   const [projectPath, setProjectPath] = useState('')
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
-  const [loading, setLoading] = useState(true)
   const [pending, setPending] = useState('')
-  const [error, setError] = useState('')
+  const [actionError, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [kind, setKind] = useState<'git' | 'local' | null>(null)
   const [removing, setRemoving] = useState<StandaloneSkill | null>(null)
-  const requestId = useRef(0)
-  const refresh = useCallback(() => {
-    const id = ++requestId.current
-    return Promise.all([listStandaloneSkills(projectPath || undefined), readCapabilityHome()])
-      .then(([result, codexHome]) => {
-        if (id !== requestId.current) return
-        setSkills(result.skills)
-        setHome(codexHome)
-        setError(
-          result.errors.length ? t('skillDiscoveryErrors', { count: result.errors.length }) : ''
-        )
-      })
-      .catch(() => {
-        if (id === requestId.current) setError(t('loadFailed'))
-      })
-      .finally(() => {
-        if (id === requestId.current) setLoading(false)
-      })
-  }, [projectPath, t])
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
+  const skillResource = useMemo(
+    () =>
+      createAsyncResource(JSON.stringify(['standalone-skills', projectPath]), () =>
+        listStandaloneSkills(projectPath || undefined)
+      ),
+    [projectPath]
+  )
+  const [homeResource] = useState(() => createAsyncResource('capability-home', readCapabilityHome))
+  const snapshot = useSyncExternalStore(
+    skillResource.subscribe,
+    skillResource.getSnapshot,
+    skillResource.getSnapshot
+  )
+  const homeSnapshot = useSyncExternalStore(
+    homeResource.subscribe,
+    homeResource.getSnapshot,
+    homeResource.getSnapshot
+  )
+  const skills = snapshot.data?.skills ?? EMPTY_SKILLS
+  const home = homeSnapshot.data ?? ''
+  const loading = !snapshot.settled && snapshot.status !== 'error'
+  const error =
+    actionError ||
+    (snapshot.status === 'error' || homeSnapshot.status === 'error'
+      ? t('loadFailed')
+      : snapshot.data?.errors.length
+        ? t('skillDiscoveryErrors', { count: snapshot.data.errors.length })
+        : '')
+  const refresh = useCallback(async () => {
+    await Promise.all([skillResource.reload(), homeResource.reload()])
+  }, [skillResource, homeResource])
   const visible = useMemo(
     () =>
       skills.filter(skill => {
@@ -107,10 +116,7 @@ export function SkillsPanel({ onManagePlugin }: { onManagePlugin: () => void }) 
             disabled={loading}
             data-testid="skills-refresh"
             aria-label={t('refresh')}
-            onClick={() => {
-              setLoading(true)
-              void refresh()
-            }}
+            onClick={() => void refresh()}
           >
             <RefreshCw className={loading ? 'animate-spin' : ''} />
           </Button>
@@ -144,7 +150,7 @@ export function SkillsPanel({ onManagePlugin }: { onManagePlugin: () => void }) 
             try {
               const path = await openNativeDirectoryPicker(projectPath || undefined)
               if (path && path !== projectPath) {
-                setLoading(true)
+                setError('')
                 setProjectPath(path)
                 setNotice('')
               }

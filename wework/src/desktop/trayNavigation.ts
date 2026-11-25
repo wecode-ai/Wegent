@@ -1,9 +1,12 @@
 import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
 import i18n from '@/i18n'
-import { buildRuntimeTaskRoute, navigateTo } from '@/lib/navigation'
+import { navigateTo } from '@/lib/navigation'
+import { weworkTaskScheme } from '@/features/notifications/scheme'
+import { openWeworkScheme } from '@/features/notifications/schemeEvents'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import { EMPTY_TRAY_MENU_TASK_GROUPS, type TrayMenuTaskGroups } from './trayMenuState'
 import { parseTrayTaskMenuId } from './trayTaskMenuId'
+import { dequal } from 'dequal'
 
 export const WEWORK_TRAY_OPEN_SETTINGS_EVENT = 'wework-tray-open-settings'
 export const WEWORK_TRAY_OPEN_TASK_EVENT = 'wework-tray-open-task'
@@ -15,6 +18,7 @@ let latestTrayTaskGroups = EMPTY_TRAY_MENU_TASK_GROUPS
 let latestUsageTitle: string | null = null
 let latestUsageTooltip: string | null = null
 let latestNotificationUnreadCount = 0
+let lastRequestedState: ReturnType<typeof getTrayMenuState> | null = null
 
 function getTrayLanguage(language?: string): string {
   return language?.toLowerCase().startsWith('en') ? 'en' : 'zh-CN'
@@ -47,9 +51,13 @@ export function syncTrayMenuState(
     latestUsageTooltip = usage.tooltip
   }
 
+  const state = getTrayMenuState(language)
+  if (dequal(lastRequestedState, state)) return
+  lastRequestedState = state
   void invokeDesktopHost('tray.setState', {
-    state: getTrayMenuState(language),
+    state,
   }).catch(error => {
+    if (lastRequestedState === state) lastRequestedState = null
     console.error('[Wework] Failed to sync tray menu state', error)
   })
 }
@@ -66,7 +74,7 @@ export function installTraySettingsNavigation() {
         navigateTo('/settings')
       } else if (action.type === 'open-task' && typeof action.taskId === 'string') {
         const address = parseTrayTaskMenuId(action.taskId)
-        if (address) navigateTo(buildRuntimeTaskRoute(address))
+        if (address) openWeworkScheme(weworkTaskScheme(address))
       }
     })
   }

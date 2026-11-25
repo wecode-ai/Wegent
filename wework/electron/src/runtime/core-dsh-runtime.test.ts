@@ -1,19 +1,8 @@
-import {
-  chmod,
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, test, vi } from 'vitest'
 import {
   CORE_DSH_VERSION,
-  copyManagedPlugin,
   createCoreDshLaunch,
   prepareCoreDshRuntime,
   resetCoreDshRuntime,
@@ -21,6 +10,7 @@ import {
   selectCoreDshRuntime,
 } from './core-dsh-runtime.js'
 import { temporaryDirectory } from './test-helpers.js'
+import { writeRuntime } from './core-dsh-runtime-fixture.js'
 
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
@@ -35,37 +25,36 @@ async function prepareCoreDshLaunch(
 }
 
 describe('core DSH runtime', () => {
-  test('preserves linked plugin directories as Windows junctions', async () => {
-    const root = await temporaryDirectory('core-dsh-windows-links-')
+  test('selects the same materialized runtime for both declared roles', async () => {
+    const root = await temporaryDirectory('shared-dsh-selection-')
     try {
-      const source = join(root.path, 'source')
-      const assets = join(root.path, 'assets')
-      const destination = join(root.path, 'destination')
-      await mkdir(join(source, 'web'), { recursive: true })
-      await mkdir(assets)
-      await writeFile(join(assets, 'index.js'), 'window.wework = true\n')
-      await symlink(
-        assets,
-        join(source, 'web', 'assets'),
-        process.platform === 'win32' ? 'junction' : 'dir'
+      const runtime = await writeRuntime(root.path, CORE_DSH_VERSION, 'a')
+      await writeFile(
+        join(runtime.root, 'runtime.json'),
+        JSON.stringify({
+          dshVersion: CORE_DSH_VERSION,
+          roles: ['core', 'workbench'],
+          sourceFingerprint: runtime.fingerprint,
+        })
       )
-      const directoryLinkTypes: Array<string | null | undefined> = []
-
-      await copyManagedPlugin(source, destination, {
-        platform: 'win32',
-        linkDirectory: async (target, path, type) => {
-          directoryLinkTypes.push(type)
-          await symlink(target, path, type)
-        },
-      })
-
-      const copiedAssets = join(destination, 'web', 'assets')
-      expect(directoryLinkTypes).toEqual(['junction'])
-      expect((await lstat(copiedAssets)).isSymbolicLink()).toBe(true)
-      expect(await realpath(copiedAssets)).toBe(await realpath(assets))
-      await expect(readFile(join(copiedAssets, 'index.js'), 'utf8')).resolves.toBe(
-        'window.wework = true\n'
+      await writeFile(
+        join(root.path, 'runtimes.json'),
+        JSON.stringify({
+          runtimes: ['core', 'workbench'].map(role => ({
+            role,
+            sourceFingerprint: runtime.fingerprint,
+          })),
+        })
       )
+
+      for (const role of ['core', 'workbench']) {
+        await expect(
+          selectBundledDshRuntimeMatching(root.path, role, CORE_DSH_VERSION)
+        ).resolves.toMatchObject({ root: runtime.root, role, version: CORE_DSH_VERSION })
+      }
+      await expect(
+        selectBundledDshRuntimeMatching(root.path, 'other', CORE_DSH_VERSION)
+      ).rejects.toThrow('Bundled other DSH runtime')
     } finally {
       await root.remove()
     }
@@ -214,16 +203,23 @@ describe('core DSH runtime', () => {
       dsh: {
         profile: {
           bundles: [
+            '@wework/dsh-browser-auth',
             '@deepseek-ai/dsh-base',
             '@wegent/dsh-electron-host',
             '@wegent/dsh-browser-runtime',
             '@wegent/dsh-secure-storage',
             '@wegent/dsh-terminal-runtime',
             '@wegent/dsh-plugin-runtime',
+            '@wegent/dsh-connection-host',
+            '@wegent/dsh-connection-runtime',
+            '@wegent/dsh-coordination-runtime',
+            '@wegent/dsh-connection-dingtalk',
+            '@wegent/dsh-connection-git',
             '@wegent/dsh-app-wework',
             '@deepseek-ai/dsh-web-app',
             '@wegent/dsh-executor-runtime',
             '@wegent/dsh-transcript-sync',
+            '@deepseek-ai/dsh-experimental-voice-input-bundle',
             '@wegent/dsh-conversation-export',
             '@wegent/dsh-ui-core-apps',
             '@wegent/dsh-ui-core-settings',
@@ -236,6 +232,7 @@ describe('core DSH runtime', () => {
             '@wegent/dsh-ui-home-developer',
             '@wegent/dsh-ui-git',
             '@wegent/dsh-ui-outputs',
+            '@wegent/dsh-voice-input',
           ],
         },
       },
@@ -248,11 +245,14 @@ describe('core DSH runtime', () => {
         )
       )
     ).toEqual({
+      managedPluginCopyVersion: 1,
       dshVersion: CORE_DSH_VERSION,
       managedUiPlugins: true,
       role: 'core',
       sourceFingerprint: 'a'.repeat(64),
       corePluginsFingerprint: 'f'.repeat(64),
+      managedDependencyNames: expect.arrayContaining(['@wegent/dsh-app-wework']),
+      managedBundles: expect.arrayContaining(['@deepseek-ai/dsh-experimental-voice-input-bundle']),
     })
     const profileModules = join(
       dataDirectory,
@@ -373,6 +373,9 @@ describe('core DSH runtime', () => {
     })
 
     const profileRoot = join(second.dshHome, 'profiles', 'wework-core')
+    expect(await readFile(join(profileRoot, 'cordis.patch.yml'), 'utf8')).toBe(
+      '- id: client-hmr\n  disabled: true\n- id: hmr\n  disabled: true\n'
+    )
     const manifest = JSON.parse(await readFile(join(profileRoot, 'package.json'), 'utf8'))
     expect(manifest.dependencies['@wegent/dsh-app-wework']).toBe(
       `file:${secondRuntime.pluginRoots['@wegent/dsh-app-wework']}`
@@ -382,6 +385,7 @@ describe('core DSH runtime', () => {
     ).toMatchObject({
       sourceFingerprint: 'b'.repeat(64),
       corePluginsFingerprint: 'f'.repeat(64),
+      managedBundles: expect.arrayContaining(['@deepseek-ai/dsh-experimental-voice-input-bundle']),
     })
     await root.remove()
   })
@@ -411,6 +415,11 @@ describe('core DSH runtime', () => {
       'dsh-app-wework'
     )
     await writeFile(join(pluginCopyRoot, 'local-helper.js'), 'local')
+    const patchPath = join(launch.dshHome, 'profiles', 'wework-core', 'cordis.patch.yml')
+    await writeFile(
+      patchPath,
+      '- id: client-hmr\n  disabled: false\n- id: hmr\n  disabled: false\n'
+    )
 
     await prepareCoreDshLaunch({
       runtimeRoot: runtime.root,
@@ -420,6 +429,9 @@ describe('core DSH runtime', () => {
     })
 
     await expect(readFile(join(pluginCopyRoot, 'local-helper.js'), 'utf8')).resolves.toBe('local')
+    await expect(readFile(patchPath, 'utf8')).resolves.toBe(
+      '- id: client-hmr\n  disabled: true\n- id: hmr\n  disabled: true\n'
+    )
     await root.remove()
   })
 
@@ -476,7 +488,12 @@ describe('core DSH runtime', () => {
     await root.remove()
   })
 
-  test('upgrades a legacy stamp without the plugin fingerprint', async () => {
+  test.each([
+    'corePluginsFingerprint',
+    'managedPluginCopyVersion',
+    'managedBundles',
+    'managedDependencyNames',
+  ])('upgrades a legacy stamp without %s', async field => {
     const root = await temporaryDirectory('core-dsh-legacy-stamp-')
     const runtime = await writeRuntime(root.path, CORE_DSH_VERSION, 'a')
     const dataDirectory = join(root.path, 'data')
@@ -494,7 +511,7 @@ describe('core DSH runtime', () => {
     })
     const stampPath = join(launch.dshHome, 'profiles', 'wework-core', '.wework-runtime.json')
     const legacy = JSON.parse(await readFile(stampPath, 'utf8')) as Record<string, unknown>
-    delete legacy.corePluginsFingerprint
+    delete legacy[field]
     await writeFile(stampPath, JSON.stringify(legacy))
 
     await prepareCoreDshLaunch({
@@ -505,14 +522,53 @@ describe('core DSH runtime', () => {
     })
 
     expect(JSON.parse(await readFile(stampPath, 'utf8'))).toEqual({
+      managedPluginCopyVersion: 1,
       dshVersion: CORE_DSH_VERSION,
       managedUiPlugins: true,
       role: 'core',
       sourceFingerprint: 'a'.repeat(64),
       corePluginsFingerprint: 'f'.repeat(64),
+      managedDependencyNames: expect.arrayContaining(['@wegent/dsh-app-wework']),
+      managedBundles: expect.arrayContaining(['@deepseek-ai/dsh-experimental-voice-input-bundle']),
     })
     await root.remove()
   })
+
+  test.each([false, true])(
+    'restores an official bundle with current stamp: %s',
+    async currentStamp => {
+      const root = await temporaryDirectory('core-dsh-bundle-upgrade-')
+      const runtime = await writeRuntime(root.path, CORE_DSH_VERSION, 'a')
+      const options = {
+        runtimeRoot: runtime.root,
+        dataDirectory: join(root.path, 'data'),
+        environment: {
+          WEWORK_CORE_PLUGIN_ROOT: runtime.pluginsRoot,
+          WEWORK_CORE_PLUGINS_SHA256: 'f'.repeat(64),
+        },
+      }
+      const launch = await prepareCoreDshRuntime(options)
+      const profileRoot = join(launch.dshHome, 'profiles', 'wework-core')
+      const manifestPath = join(profileRoot, 'package.json')
+      const stampPath = join(profileRoot, '.wework-runtime.json')
+      const bundle = '@deepseek-ai/dsh-experimental-voice-input-bundle'
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+      manifest.dsh.profile.bundles = manifest.dsh.profile.bundles.filter(
+        (name: string) => name !== bundle
+      )
+      const stamp = JSON.parse(await readFile(stampPath, 'utf8'))
+      if (!currentStamp) stamp.managedBundles = manifest.dsh.profile.bundles
+      await writeFile(manifestPath, JSON.stringify(manifest))
+      await writeFile(stampPath, JSON.stringify(stamp))
+
+      await prepareCoreDshRuntime(options)
+
+      const updated = JSON.parse(await readFile(manifestPath, 'utf8'))
+      expect(updated.dsh.profile.bundles).toContain(bundle)
+      expect(JSON.parse(await readFile(stampPath, 'utf8')).managedBundles).toContain(bundle)
+      await root.remove()
+    }
+  )
 
   test('removes stale managed files when refreshing the profile', async () => {
     const root = await temporaryDirectory('core-dsh-stale-managed-file-')
@@ -628,14 +684,26 @@ describe('core DSH runtime', () => {
       '@wegent/dsh-terminal-runtime',
       '@wegent/dsh-transcript-sync',
       '@wegent/dsh-plugin-runtime',
+      '@wegent/dsh-connection-host',
+      '@wegent/dsh-connection-runtime',
+      '@wegent/dsh-coordination-runtime',
+      '@wegent/dsh-connection-dingtalk',
+      '@wegent/dsh-connection-git',
+      '@wework/dsh-browser-auth',
     ])
     expect(manifest.dsh.profile.bundles).toEqual([
+      '@wework/dsh-browser-auth',
       '@deepseek-ai/dsh-base',
       '@wegent/dsh-electron-host',
       '@wegent/dsh-browser-runtime',
       '@wegent/dsh-secure-storage',
       '@wegent/dsh-terminal-runtime',
       '@wegent/dsh-plugin-runtime',
+      '@wegent/dsh-connection-host',
+      '@wegent/dsh-connection-runtime',
+      '@wegent/dsh-coordination-runtime',
+      '@wegent/dsh-connection-dingtalk',
+      '@wegent/dsh-connection-git',
       '@wegent/dsh-app-wework',
       '@deepseek-ai/dsh-web-app',
       '@wegent/dsh-executor-runtime',
@@ -672,6 +740,45 @@ describe('core DSH runtime', () => {
       join(runtime.root, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
     )
     await root.remove()
+  })
+
+  test('removes newer managed plugins on rollback while retaining user plugins', async () => {
+    const root = await temporaryDirectory('core-dsh-rollback-profile-')
+    try {
+      const runtime = await writeRuntime(root.path, CORE_DSH_VERSION, 'a')
+      const options = {
+        runtimeRoot: runtime.root,
+        dataDirectory: join(root.path, 'data'),
+        environment: { WEWORK_CORE_PLUGIN_ROOT: runtime.pluginsRoot },
+      }
+      const launch = await prepareCoreDshRuntime(options)
+      const profile = join(launch.dshHome, 'profiles', 'wework-core')
+      const manifestPath = join(profile, 'package.json')
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+      for (const name of ['future-managed-plugin', 'user-plugin']) {
+        manifest.dependencies[name] = '1.0.0'
+        manifest.dsh.profile.bundles.push(name)
+        await mkdir(join(profile, 'node_modules', name), { recursive: true })
+        await writeFile(
+          join(profile, 'node_modules', name, 'package.json'),
+          JSON.stringify({ name, version: '1.0.0' })
+        )
+      }
+      await writeFile(manifestPath, JSON.stringify(manifest))
+      const stampPath = join(profile, '.wework-runtime.json')
+      const stamp = JSON.parse(await readFile(stampPath, 'utf8'))
+      stamp.managedDependencyNames.push('future-managed-plugin')
+      stamp.managedBundles.push('future-managed-plugin')
+      await writeFile(stampPath, JSON.stringify(stamp))
+      await prepareCoreDshRuntime(options)
+      const restored = JSON.parse(await readFile(manifestPath, 'utf8'))
+      expect(restored.dependencies['future-managed-plugin']).toBeUndefined()
+      expect(restored.dsh.profile.bundles).not.toContain('future-managed-plugin')
+      expect(restored.dependencies['user-plugin']).toBe('1.0.0')
+      expect(restored.dsh.profile.bundles).toContain('user-plugin')
+    } finally {
+      await root.remove()
+    }
   })
 
   test('preserves manually installed plugins and their build permissions', async () => {
@@ -863,64 +970,3 @@ describe('core DSH runtime', () => {
     await root.remove()
   })
 })
-
-async function writeRuntime(
-  root: string,
-  version: string,
-  fingerprintCharacter: string
-): Promise<{
-  root: string
-  fingerprint: string
-  pluginsRoot: string
-  pluginRoots: Record<string, string>
-}> {
-  const fingerprint = fingerprintCharacter.repeat(64)
-  const runtime = join(root, fingerprint)
-  const packageRoot = join(runtime, 'node_modules', '@deepseek-ai', 'dsh')
-  const pluginsRoot = join(root, 'core-plugins', fingerprint)
-  const pluginRoots = Object.fromEntries(
-    [
-      ['@wegent/dsh-app-wework', 'wework-app'],
-      ['@wegent/dsh-conversation-export', 'wework-conversation-export'],
-      ['@wegent/dsh-electron-host', 'wework-electron-host'],
-      ['@wegent/dsh-browser-runtime', 'wework-browser-runtime'],
-      ['@wegent/dsh-secure-storage', 'wework-secure-storage'],
-      ['@wegent/dsh-executor-runtime', 'wework-executor-runtime'],
-      ['@wegent/dsh-terminal-runtime', 'wework-terminal-runtime'],
-      ['@wegent/dsh-transcript-sync', 'wework-transcript-sync'],
-      ['@wegent/dsh-plugin-runtime', 'wework-plugin-runtime'],
-      ['@wegent/dsh-ui-core-apps', 'wework-ui-core-apps'],
-      ['@wegent/dsh-ui-core-settings', 'wework-ui-core-settings'],
-      ['@wegent/dsh-ui-plugin-center', 'wework-ui-plugin-center'],
-      ['@wegent/dsh-ui-applications', 'wework-ui-applications'],
-      ['@wegent/dsh-ui-automations', 'wework-ui-automations'],
-      ['@wegent/dsh-ui-cloud-work', 'wework-ui-cloud-work'],
-      ['@wegent/dsh-wework-plugin-developer', 'wework-plugin-developer'],
-      ['@wegent/dsh-ui-home-focus', 'wework-ui-home-focus'],
-      ['@wegent/dsh-ui-home-developer', 'wework-ui-home-developer'],
-      ['@wegent/dsh-ui-git', 'wework-ui-git'],
-      ['@wegent/dsh-ui-outputs', 'wework-ui-outputs'],
-    ].map(([packageName, directory]) => [packageName, join(pluginsRoot, directory)])
-  )
-  await mkdir(join(packageRoot, 'lib'), { recursive: true })
-  await Promise.all(Object.values(pluginRoots).map(root => mkdir(root, { recursive: true })))
-  await writeFile(
-    join(runtime, 'runtime.json'),
-    JSON.stringify({
-      dshVersion: version,
-      role: version === CORE_DSH_VERSION ? 'core' : 'workbench',
-      sourceFingerprint: fingerprint,
-    })
-  )
-  await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ version }))
-  await writeFile(join(packageRoot, 'lib', 'bin.js'), '')
-  await Promise.all(
-    Object.values(pluginRoots).map(root => writeFile(join(root, 'package.json'), '{}'))
-  )
-  return {
-    root: runtime,
-    fingerprint,
-    pluginsRoot,
-    pluginRoots,
-  }
-}

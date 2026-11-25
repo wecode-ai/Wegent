@@ -80,14 +80,13 @@ def test_member_selection_preserves_shared_skill_identity(
     shared_skill, test_client, test_db, test_admin_user, test_admin_token
 ):
     source, _, _ = shared_skill
-    response = test_client.get(
-        "/api/v1/kinds/skills/unified?scope=all",
-        headers={"Authorization": f"Bearer {test_admin_token}"},
+    assert (
+        source.id
+        in skill_binding_service.list_group_skill_ids_for_authorized_namespaces(
+            test_db, [shared_skill[1].namespace]
+        )
     )
-    assert response.status_code == 200
-    listed = next(item for item in response.json() if item["id"] == source.id)
-    assert listed["is_group_shared"] is True
-    assert listed["namespace"] == "default"
+    assert source.namespace == "default"
 
     selection = SkillRef(
         name=source.name, namespace="default", is_public=False, skill_id=source.id

@@ -1,8 +1,10 @@
-import { Check, Copy, Loader2, TriangleAlert, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { createPortal } from 'react-dom'
-import { useEscapeKey } from '@/hooks/useEscapeKey'
 import { useTranslation } from '@/hooks/useTranslation'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { Check, Copy, Loader2, TriangleAlert, X } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { AppUpdateError } from './app-update-error'
 import {
   formatAppUpdateErrorFeature,
@@ -17,15 +19,6 @@ interface AppUpdateErrorDetailsDialogProps {
   onRetry: () => Promise<void>
 }
 
-const FOCUSABLE_SELECTOR = [
-  'button:not([disabled])',
-  '[href]',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ')
-
 export function AppUpdateErrorDetailsDialog({
   open,
   error,
@@ -35,7 +28,7 @@ export function AppUpdateErrorDetailsDialog({
   const { t } = useTranslation('common')
   const dialogRef = useRef<HTMLDivElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const [copyState, setCopyState] = useState<'idle' | 'copied'>('idle')
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle')
   const [retrying, setRetrying] = useState(false)
   const summary = formatAppUpdateErrorSummary(error, t)
   const errorType = formatAppUpdateErrorType(error.kind, t)
@@ -64,65 +57,47 @@ export function AppUpdateErrorDetailsDialog({
     [affectedFeature, error.code, error.detail, errorType, occurredAt, t]
   )
 
-  useEscapeKey(onClose, open && !retrying)
-
-  useEffect(() => {
-    if (!open) return
-
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const frame = window.requestAnimationFrame(() => closeButtonRef.current?.focus())
-
-    return () => {
-      window.cancelAnimationFrame(frame)
-      if (previouslyFocused?.isConnected) previouslyFocused.focus()
-    }
-  }, [error, open])
-
   if (!open) return null
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Tab') return
-    const focusable = Array.from(
-      dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? []
-    )
-    if (focusable.length === 0) return
-    const currentIndex = focusable.indexOf(document.activeElement as HTMLElement)
-    const nextIndex = event.shiftKey
-      ? currentIndex <= 0
-        ? focusable.length - 1
-        : currentIndex - 1
-      : currentIndex === focusable.length - 1
-        ? 0
-        : currentIndex + 1
-    event.preventDefault()
-    focusable[nextIndex]?.focus()
-  }
 
   const retryLabel =
     error.kind === 'network'
       ? t('workbench.app_update_error_reconnect', '重新连接')
       : t('common.retry', '重试')
+  const copyLabel = {
+    idle: t('workbench.app_update_error_copy', '复制诊断信息'),
+    copying: t('workbench.app_update_error_copying', '复制中'),
+    copied: t('workbench.app_update_error_copied', '已复制'),
+    failed: t('workbench.app_update_error_copy_failed', '复制失败，请重试'),
+  }[copyState]
 
   return createPortal(
     <div
       data-testid="app-update-error-dialog-overlay"
       className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 px-4"
+      // Keep the owning menu mounted until portaled dialog actions receive their click.
+      onPointerDown={event => event.stopPropagation()}
+      onMouseDown={event => event.stopPropagation()}
       onClick={event => {
         if (event.target === event.currentTarget && !retrying) onClose()
       }}
     >
-      <div
-        ref={dialogRef}
-        data-testid="app-update-error-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="app-update-error-dialog-title"
-        tabIndex={-1}
-        onKeyDown={handleKeyDown}
-        className="relative w-full max-w-[420px] rounded-[20px] border border-border bg-popover p-5 text-text-primary shadow-lg"
+      <DialogSurface
+        initialFocus={() => closeButtonRef.current}
+        onClose={() => {
+          if (open && !retrying) onClose()
+        }}
+        render={
+          <div
+            ref={dialogRef}
+            data-testid="app-update-error-dialog"
+            aria-labelledby="app-update-error-dialog-title"
+            tabIndex={-1}
+            className="relative w-full max-w-[420px] rounded-[20px] border border-border bg-popover p-5 text-text-primary shadow-lg"
+          />
+        }
       >
-        <button
+        <ControlButton
+          variant="unstyled"
           ref={closeButtonRef}
           type="button"
           data-testid="app-update-error-dialog-close"
@@ -132,10 +107,10 @@ export function AppUpdateErrorDetailsDialog({
           className="absolute right-4 top-4 flex h-8 w-8 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-45"
         >
           <X className="h-4 w-4" aria-hidden="true" />
-        </button>
+        </ControlButton>
 
         <div className="flex items-start gap-3 pr-10">
-          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-500/10 text-orange-600 dark:text-orange-400">
+          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning wework:bg-orange-500/10 wework:text-orange-600 wework:dark:text-orange-400">
             <TriangleAlert className="h-4 w-4" aria-hidden="true" />
           </span>
           <div className="min-w-0">
@@ -174,41 +149,50 @@ export function AppUpdateErrorDetailsDialog({
         </dl>
 
         <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <button
+          <ControlButton
+            variant="outline"
+            size="sm"
             type="button"
             data-testid="app-update-error-copy"
+            disabled={copyState === 'copying'}
+            aria-busy={copyState === 'copying'}
+            aria-live="polite"
             onClick={() => {
-              void navigator.clipboard
-                ?.writeText(diagnostics)
+              setCopyState('copying')
+              void copyTextToClipboard(diagnostics)
                 .then(() => setCopyState('copied'))
-                .catch(() => undefined)
+                .catch(() => setCopyState('failed'))
             }}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-3 text-sm text-text-primary hover:bg-muted"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-3 text-sm text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-45"
           >
-            {copyState === 'copied' ? (
+            {copyState === 'copying' ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : copyState === 'copied' ? (
               <Check className="h-4 w-4" aria-hidden="true" />
             ) : (
               <Copy className="h-4 w-4" aria-hidden="true" />
             )}
-            {copyState === 'copied'
-              ? t('workbench.app_update_error_copied', '已复制')
-              : t('workbench.app_update_error_copy', '复制诊断信息')}
-          </button>
-          <button
-            type="button"
-            data-testid="app-update-error-retry"
-            disabled={retrying}
-            onClick={() => {
-              setRetrying(true)
-              void onRetry().finally(() => setRetrying(false))
-            }}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-text-primary px-3 text-sm text-background hover:bg-text-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            {retrying ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
-            {retryLabel}
-          </button>
+            {copyLabel}
+          </ControlButton>
+          {error.retryable !== false ? (
+            <ControlButton
+              variant="primary"
+              size="sm"
+              type="button"
+              data-testid="app-update-error-retry"
+              disabled={retrying}
+              onClick={() => {
+                setRetrying(true)
+                void onRetry().finally(() => setRetrying(false))
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-text-primary px-3 text-sm text-background hover:bg-text-primary/90 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {retrying ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+              {retryLabel}
+            </ControlButton>
+          ) : null}
         </div>
-      </div>
+      </DialogSurface>
     </div>,
     document.body
   )

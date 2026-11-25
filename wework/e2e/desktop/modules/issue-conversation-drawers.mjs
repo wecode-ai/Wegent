@@ -1,13 +1,80 @@
 import assert from 'node:assert/strict'
+import { createDevtoolsClient } from '../../../scripts/ai-verify-devtools.mjs'
 import { getSingleElementMetrics } from './conversation-layout.mjs'
 import { join, resultDir, writeFile } from './shared.mjs'
 
-async function sampleDrawerMotion(control, scope, action, direction, timeoutMs) {
+async function sampleDrawerMotion(control, scope, action, direction, timeoutMs, reduced = false) {
+  try {
+    await captureDrawerMotion(control, scope, action, direction, timeoutMs, reduced)
+  } catch (error) {
+    await captureDrawerFailure(direction, timeoutMs)
+    throw error
+  }
+}
+
+async function captureDrawerFailure(direction, timeoutMs) {
+  let client
+  let target
+  try {
+    client = await createDevtoolsClient(resultDir, timeoutMs)
+    target = (await client({ action: 'targets' })).find(
+      entry =>
+        entry.type === 'window' &&
+        !entry.url.startsWith('devtools:') &&
+        !entry.url.includes('startup-splash')
+    )?.id
+    if (!target) throw new Error('The main renderer is unavailable')
+    // Buffered browser timings survive the missed frame without profiling the
+    // transition itself or changing its scheduling and acceptance assertions.
+    const result = await client({
+      action: 'command',
+      target,
+      method: 'Runtime.evaluate',
+      params: {
+        awaitPromise: true,
+        returnByValue: true,
+        expression: `new Promise(resolve => {
+        const supported = PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')
+        if (!supported) { resolve({ supported }); return }
+        const frames = []
+        const observer = new PerformanceObserver(list => frames.push(...list.getEntries()))
+        observer.observe({ type: 'long-animation-frame', buffered: true })
+        setTimeout(() => {
+          frames.push(...observer.takeRecords())
+          observer.disconnect()
+          resolve({ supported, timeOrigin: performance.timeOrigin, frames: frames.map(frame => ({
+            startTime: frame.startTime, duration: frame.duration,
+            blockingDuration: frame.blockingDuration,
+            renderStart: frame.renderStart, styleAndLayoutStart: frame.styleAndLayoutStart,
+            scripts: frame.scripts.map(script => ({
+              duration: script.duration, invoker: script.invoker, invokerType: script.invokerType,
+              sourceFunctionName: script.sourceFunctionName,
+              sourceURL: script.sourceURL ? new URL(script.sourceURL).origin + new URL(script.sourceURL).pathname : '',
+              sourceCharPosition: script.sourceCharPosition,
+              forcedStyleAndLayoutDuration: script.forcedStyleAndLayoutDuration
+            }))
+          })) })
+        }, 0)
+      })`,
+      },
+    })
+    await writeFile(
+      join(resultDir, `issue-drawers-${direction}-long-frames.json`),
+      JSON.stringify(result, null, 2)
+    )
+  } catch {
+    console.info('[issue-drawers] Browser timing diagnostics unavailable')
+  } finally {
+    if (target) await client({ action: 'detach', target }).catch(() => {})
+  }
+}
+
+async function captureDrawerMotion(control, scope, action, direction, timeoutMs, reduced = false) {
   await control.command(
     'startElementMetricsSampling',
     scope('[data-testid="issue-drawer-workspace"]'),
     {
-      value: '800',
+      value: String(timeoutMs),
       target: '.issue-drawer-surface',
     }
   )
@@ -17,11 +84,29 @@ async function sampleDrawerMotion(control, scope, action, direction, timeoutMs) 
   do {
     sample = JSON.parse(await control.command('getElementMetricsSample', 'body'))
     if (sample.done) break
+    const firstDetail = sample.frames[0]?.elements.find(element =>
+      element.className.includes('issue-drawer-detail')
+    )
+    const lastDetail = sample.frames
+      .at(-1)
+      ?.elements.find(element => element.className.includes('issue-drawer-detail'))
+    // Transport and render delays must not consume the animation's capture window.
+    if (
+      firstDetail &&
+      lastDetail &&
+      firstDetail.left !== lastDetail.left &&
+      lastDetail.trackAnimations.every(
+        animation => animation.state === 'finished' || animation.state === 'idle'
+      )
+    ) {
+      sample = JSON.parse(await control.command('stopElementMetricsSampling', 'body'))
+      break
+    }
     assert.ok(Date.now() < deadline, 'Drawer frame sampling timed out')
     await new Promise(resolve => setTimeout(resolve, 30))
   } while (!sample.done)
   await writeFile(
-    join(resultDir, `issue-drawers-${direction}-frames.json`),
+    join(resultDir, `issue-drawers-${direction}${reduced ? '-reduced' : ''}-frames.json`),
     JSON.stringify(sample, null, 2)
   )
   const frames = sample.frames.map(frame => ({
@@ -39,6 +124,7 @@ async function sampleDrawerMotion(control, scope, action, direction, timeoutMs) 
   for (const [index, frame] of frames.entries()) {
     const { detail, conversation } = frame
     assert.ok(detail && conversation, 'Both track surfaces must remain mounted')
+    assert.equal(detail.reducedMotion, reduced, 'Drawer motion must use the requested preference')
     assert.equal(detail.identity, first.identity, 'The Issue surface must not remount')
     assert.ok(
       Math.abs(detail.width - first.width) <= 1,
@@ -74,19 +160,30 @@ async function sampleDrawerMotion(control, scope, action, direction, timeoutMs) 
     )
     const elapsed = frame.time - previous.time
     assert.ok(elapsed >= 0, 'Drawer frame timestamps must be monotonic')
+    if (reduced) {
+      assert.equal(detail.trackTransition, 'none', 'Reduced motion must disable track transitions')
+      assert.equal(detail.trackAnimations.length, 0, 'Reduced motion must not run animations')
+    } else {
+      assert.ok(
+        Math.abs(movement) <= ((detail.width + 8) * 4 * elapsed) / 220 + 2,
+        'The shared track jumped instead of sliding'
+      )
+    }
+  }
+  assert.notEqual(first.left, last.left, 'Opening and closing must move the drawer track')
+  if (reduced) {
+    assert.equal(intermediateFrames, 0, 'Reduced motion must move directly to the final layout')
+  } else {
     assert.ok(
-      Math.abs(movement) <= ((detail.width + 8) * 4 * elapsed) / 220 + 2,
-      'The shared track jumped instead of sliding'
+      intermediateFrames > 0,
+      `The ${direction} transition must include visible intermediate frames`
     )
   }
-  assert.ok(
-    intermediateFrames > 0,
-    `The ${direction} transition must include visible intermediate frames`
-  )
 }
 
 // The caller owns a real Issue with at least one completed comment execution.
 export async function verifyIssueConversationDrawers(control, scope, timeoutMs) {
+  await control.command('setReducedMotion', 'body', { value: 'no-preference' })
   const detail = scope('[data-testid="cloud-todo-detail"]')
   const chat = scope('[data-testid="ai-chat-modal"]')
   const detailSurface = scope('.issue-drawer-detail')
@@ -196,4 +293,24 @@ export async function verifyIssueConversationDrawers(control, scope, timeoutMs) 
   await control.command('press', scope('[data-testid="ai-chat-modal-close"]'), { key: 'Escape' })
   await control.command('waitFor', chat, { visible: false, timeoutMs })
   await control.command('waitFor', detail, { timeoutMs })
+  await control.command('setReducedMotion', 'body', { value: 'reduce' })
+  await sampleDrawerMotion(
+    control,
+    scope,
+    () => control.command('click', executionBadge),
+    'open',
+    timeoutMs,
+    true
+  )
+  await control.command('waitFor', chat, { timeoutMs })
+  await sampleDrawerMotion(
+    control,
+    scope,
+    () => control.command('click', scope('[data-testid="ai-chat-modal-back"]')),
+    'close',
+    timeoutMs,
+    true
+  )
+  await control.command('waitFor', chat, { visible: false, timeoutMs })
+  await control.command('setReducedMotion', 'body', { value: 'system' })
 }

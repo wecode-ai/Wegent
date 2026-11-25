@@ -5,6 +5,7 @@ import time
 
 from sqlalchemy.orm import Session
 
+from app.models.kind import Kind
 from app.schemas.plugin_account_auth import PluginRevocationFinish
 from app.services.plugin_account_connections import (
     PluginAccountAuthError,
@@ -20,10 +21,19 @@ class PluginOAuthRevocations:
         self.connections = connections
 
     @trace_sync("plugin_auth.oauth.revocations", "backend.plugin_auth")
-    def pending(self, db: Session, *, user_id: int, device_id: str) -> list[str]:
+    def pending(
+        self, db: Session, *, user_id: int, device_id: str, after_id: int = 0
+    ) -> dict:
         logical_id, binding = self.connections._device_binding(db, user_id, device_id)
         result = []
-        for row in self.connections._query(db, user_id).order_by("id").all():
+        cursor = None
+        rows = (
+            self.connections._query(db, user_id)
+            .filter(Kind.id > after_id)
+            .order_by(Kind.id)
+            .all()
+        )
+        for row in rows:
             spec = row.json["spec"]
             job = spec.get("oauthRevocation") or {}
             if (
@@ -32,10 +42,22 @@ class PluginOAuthRevocations:
             ):
                 continue
             if job.get("state") in {"pending", "in_flight"} and self._due(job):
-                result.append(row.name)
+                try:
+                    self.connections._validate_current_plugin(db, user_id, spec)
+                    plugin, definition = self.connections._plugin(
+                        db, user_id, spec["installedPluginId"], spec["connectorSlug"]
+                    )
+                    package = package_metadata(
+                        plugin, spec["connectorSlug"], definition
+                    )
+                except PluginAccountAuthError:
+                    # begin still owns the transition to attention for stale packages.
+                    package = None
+                result.append({"connection_id": row.name, "package": package})
             if len(result) >= 10:
+                cursor = row.id
                 break
-        return result
+        return {"revocations": result, "next_cursor": cursor}
 
     @staticmethod
     def _due(job: dict) -> bool:
@@ -46,15 +68,11 @@ class PluginOAuthRevocations:
             return job["leaseExpiresAt"] <= now
         return job.get("nextAttemptAt", 0) <= now
 
-    def _locked(self, db: Session, user_id: int, connection_id: str):
-        row = (
-            self.connections._query(db, user_id, connection_id)
-            .with_for_update()
-            .populate_existing()
-            .first()
-        )
-        if row is None:
-            raise PluginAccountAuthError("plugin_auth_connection_not_found", 404)
+    def _coordinated_connection(
+        self, db: Session, user_id: int, connection_id: str
+    ) -> Kind:
+        self.connections._coordinate_owner(db, user_id, connection_id=connection_id)
+        row = self.connections._get(db, user_id, connection_id)
         if row.json["spec"]["status"] != "disconnected":
             raise PluginAccountAuthError("plugin_auth_operation_mismatch", 409)
         return row
@@ -63,7 +81,7 @@ class PluginOAuthRevocations:
     def begin(
         self, db: Session, *, user_id: int, device_id: str, connection_id: str
     ) -> dict:
-        row = self._locked(db, user_id, connection_id)
+        row = self._coordinated_connection(db, user_id, connection_id)
         spec = dict(row.json["spec"])
         job = dict(spec.get("oauthRevocation") or {})
         logical_id, binding = self.connections._device_binding(db, user_id, device_id)
@@ -120,7 +138,7 @@ class PluginOAuthRevocations:
         device_id: str,
         request: PluginRevocationFinish,
     ) -> dict:
-        row = self._locked(db, user_id, request.connection_id)
+        row = self._coordinated_connection(db, user_id, request.connection_id)
         spec = dict(row.json["spec"])
         job = dict(spec.get("oauthRevocation") or {})
         logical_id, binding = self.connections._device_binding(db, user_id, device_id)
@@ -159,7 +177,7 @@ class PluginOAuthRevocations:
         device_id: str,
         expected_revision: int,
     ):
-        row = self._locked(db, user_id, connection_id)
+        row = self._coordinated_connection(db, user_id, connection_id)
         spec = dict(row.json["spec"])
         job = dict(spec.get("oauthRevocation") or {})
         if job.get("state") not in {"pending", "attention", "in_flight"}:
@@ -186,7 +204,7 @@ class PluginOAuthRevocations:
     def confirm_external(
         self, db: Session, *, user_id: int, connection_id: str, expected_revision: int
     ):
-        row = self._locked(db, user_id, connection_id)
+        row = self._coordinated_connection(db, user_id, connection_id)
         spec = dict(row.json["spec"])
         if (spec.get("oauthRevocation") or {}).get("state") not in {
             "attention",

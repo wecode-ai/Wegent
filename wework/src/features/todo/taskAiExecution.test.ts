@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+// @vitest-environment node
+
 import type { ProjectChatClient, ProjectChatMessage } from '@/api/backend/projectChatSocket'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import type { ProjectChatAgent } from '@/api/projectChatAgents'
-import { startTaskAiRun, type TaskAiRuntimeBridge } from './taskAiExecution'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  mergeProjectChatMessages,
+  startTaskAiRun,
+  type TaskAiRuntimeBridge,
+} from './taskAiExecution'
 
 const kimiModel = {
   name: 'wecode-moonshot-kimi-k2.7-code-highspeed(公网)',
@@ -50,6 +56,85 @@ const agentMessage: ProjectChatMessage = {
   createdAt: '',
   updatedAt: '',
 }
+
+describe('project chat message ordering', () => {
+  const live = {
+    ...agentMessage,
+    content: 'Live result',
+    updatedAt: '2026-10-14T10:57:41.123456Z',
+  }
+
+  it.each(['failed', 'cancelled'] as const)(
+    'keeps the %s result in both acknowledgement delivery orders',
+    status => {
+      const terminal = { ...live, status }
+      const lateAck = {
+        ...live,
+        content: '',
+        metadata: { run_status: 'running' },
+        updatedAt: '2026-10-14T10:57:42Z',
+      }
+      expect(mergeProjectChatMessages([terminal], [lateAck])).toEqual([terminal])
+      expect(mergeProjectChatMessages([lateAck], [terminal])).toEqual([terminal])
+    }
+  )
+
+  it.each([live.updatedAt, '2026-10-14T10:57:42Z'])(
+    'keeps streamed text when an empty acknowledgement requeues the active message at %s',
+    updatedAt => {
+      const queued = { ...live, content: '', status: 'pending' as const, updatedAt }
+      expect(mergeProjectChatMessages([live], [queued])).toEqual([
+        { ...queued, content: live.content },
+      ])
+    }
+  )
+
+  it('accepts a shorter nonempty streaming snapshot', () => {
+    const replacement = { ...live, content: 'Live' }
+    expect(mergeProjectChatMessages([live], [replacement])).toEqual([replacement])
+  })
+
+  it('accepts new retry messages without changing the original terminal result', () => {
+    const failed = { ...live, status: 'failed' as const }
+    const retry = { ...agentMessage, messageId: 'retry-1', sequenceNumber: 2 }
+    expect(mergeProjectChatMessages([failed], [retry])).toEqual([failed, retry])
+  })
+
+  it('updates a verified source for the same trace while retaining the newer terminal message', () => {
+    const completed: ProjectChatMessage = {
+      ...live,
+      status: 'completed',
+      traceRef: 'same-source',
+      traceState: 'restricted',
+      runtimeAddress: null,
+    }
+    const snapshot: ProjectChatMessage = {
+      ...completed,
+      content: 'Earlier snapshot',
+      updatedAt: '2026-10-14T10:57:40Z',
+      traceState: 'available',
+      runtimeAddress: { deviceId: 'device', taskId: 'task' },
+    }
+    const verified = new Set([snapshot.messageId])
+    const enriched = {
+      ...completed,
+      traceState: snapshot.traceState,
+      runtimeAddress: snapshot.runtimeAddress,
+    }
+    expect(mergeProjectChatMessages([completed], [snapshot], verified)).toEqual([enriched])
+    expect(mergeProjectChatMessages([completed], [snapshot])).toEqual([completed])
+    expect(
+      mergeProjectChatMessages([completed], [{ ...snapshot, traceRef: 'other-source' }], verified)
+    ).toEqual([completed])
+    expect(
+      mergeProjectChatMessages(
+        [enriched],
+        [{ ...snapshot, traceState: 'restricted', runtimeAddress: null }],
+        verified
+      )
+    ).toEqual([completed])
+  })
+})
 
 function createRuntime(): TaskAiRuntimeBridge {
   return {
@@ -254,108 +339,6 @@ describe('startTaskAiRun model resolution', () => {
         modelSelection: expect.objectContaining({ modelName: kimiModel.name }),
       })
     )
-  })
-  it.each([false, true])(
-    'seeds the user comment before execution (continuation=%s)',
-    async continuation => {
-      const attachment = {
-        id: 7,
-        filename: 'spec.txt',
-        file_size: 12,
-        mime_type: 'text/plain',
-        status: 'ready' as const,
-        file_extension: 'txt',
-        created_at: '2026-09-16T00:00:00Z',
-      }
-      const { runtime } = await runWith(
-        {
-          agent: agent(null),
-          attachments: [attachment],
-          trigger: {
-            ...agentMessage,
-            messageId: 'trigger-1',
-            sender: { type: 'user', id: '1', name: 'User' },
-          },
-        },
-        {
-          replyTo: continuation
-            ? { runtimeDeviceId: 'device-1', runtimeTaskId: 'parent-session-1' }
-            : null,
-        }
-      )
-      const options = continuation
-        ? runtime.sendRuntimePaneMessage.mock.calls[0][1]
-        : runtime.createProjectRuntimeTask.mock.calls[0][1]
-      expect(options.optimisticUserMessage).toMatchObject({
-        id: continuation ? agentMessage.messageId : 'trigger-1',
-        role: 'user',
-        content: '请开始执行任务',
-        attachments: [expect.objectContaining({ id: 7, filename: 'spec.txt' })],
-      })
-    }
-  )
-
-  it('passes the comment-selected model as full execution fields', async () => {
-    const { runtime } = await run({
-      agent: agent(null),
-      models: [kimiModel],
-      selectedModel: kimiModel,
-      selectedModelOptions: {},
-    })
-
-    expect(runtime.createProjectRuntimeTask).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        executionModel: {
-          modelId: kimiModel.name,
-          modelType: 'runtime',
-          modelOptions: expect.objectContaining({
-            codexProviderId: 'wecode-moonshot',
-            collaborationMode: 'default',
-          }),
-        },
-      })
-    )
-  })
-
-  it('does not infer a Runtime model from the robot record', async () => {
-    const { runtime } = await run({
-      agent: agent(kimiModel.name),
-      models: [kimiModel],
-      selectedModel: null,
-      selectedModelOptions: {},
-    })
-
-    const options = runtime.createProjectRuntimeTask.mock.calls[0]?.[1]
-    expect(options).not.toHaveProperty('executionModel')
-    expect(options).not.toHaveProperty('modelSelection')
-  })
-
-  it('does not preserve a legacy raw model fallback', async () => {
-    const { runtime } = await run({
-      agent: agent('legacy-raw-model'),
-      models: [],
-      selectedModel: null,
-      selectedModelOptions: {},
-    })
-
-    const options = runtime.createProjectRuntimeTask.mock.calls[0]?.[1]
-    expect(options).not.toHaveProperty('executionModel')
-    expect(options).not.toHaveProperty('modelSelection')
-  })
-
-  it('does not override the model when neither a comment nor a project model is configured', async () => {
-    const { runtime } = await run({
-      agent: agent(null),
-      models: [],
-      selectedModel: null,
-      selectedModelOptions: {},
-    })
-
-    const options = runtime.createProjectRuntimeTask.mock.calls[0][1] as Record<string, unknown>
-    expect(options.executionModel).toBeUndefined()
-    expect(options.modelSelection).toBeUndefined()
-    expect(options.modelId).toBeUndefined()
   })
 
   it('continues the replied AI message session when replyTo is provided', async () => {

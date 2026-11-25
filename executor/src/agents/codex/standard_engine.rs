@@ -8,13 +8,20 @@ use std::{
     future::{ready, Future, Ready},
     pin::Pin,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use serde_json::{json, Map, Value};
-use tokio::sync::{broadcast, mpsc};
+use tokio::{
+    sync::{broadcast, mpsc, oneshot},
+    time::{sleep_until, Instant},
+};
 
 use crate::{
     agent_session,
+    agents::completed_file_changes::{
+        finish_file_change_capture, start_file_change_capture, FileChangeCapture,
+    },
     emitter::{EventEnvelope, ResponsesEventBuilder},
     logging::{log_executor_event, task_fields},
     protocol::ExecutionRequest,
@@ -23,10 +30,13 @@ use crate::{
 };
 
 use super::{
+    elicitation::native_user_input_timeout,
     mcp_form::{deferred_form, form_item},
     resolve_codex_binary, run_codex_app_server_turn_with_cancel, CodexAppServerTurn,
-    CodexAppServerTurnOptions,
+    CodexAppServerTurnOptions, CodexNotification,
 };
+
+const INTERACTION_CLOCK_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 
 type TurnFuture = Pin<Box<dyn Future<Output = Result<CodexAppServerTurn, String>> + Send>>;
 
@@ -51,12 +61,14 @@ impl fmt::Debug for CodexAppServerEngine {
 
 struct LiveTurn {
     future: TurnFuture,
-    notifications: mpsc::UnboundedReceiver<Value>,
+    notifications: mpsc::UnboundedReceiver<CodexNotification>,
     answers: mpsc::Sender<Value>,
     mapper: CodexNotificationEventMapper,
     projection: StandardEventProjection,
     root_thread_id: Option<String>,
     deferred_tool_use_id: Option<String>,
+    // The original snapshot belongs to the logical turn across every form pause.
+    file_changes: Option<FileChangeCapture>,
 }
 
 enum PendingTurn {
@@ -65,6 +77,7 @@ enum PendingTurn {
         request: ExecutionRequest,
         builder: ResponsesEventBuilder,
         tool_use_id: String,
+        file_changes: Option<FileChangeCapture>,
     },
 }
 
@@ -76,6 +89,7 @@ impl PendingTurn {
                 request,
                 builder,
                 tool_use_id,
+                ..
             } => (request, builder, tool_use_id),
         }
     }
@@ -86,12 +100,15 @@ struct SuspendedTurn {
     request: ExecutionRequest,
     builder: ResponsesEventBuilder,
     interaction: Interaction,
+    _expiry_guard: oneshot::Sender<()>,
 }
 
 struct Interaction {
     tool_use_id: String,
     question_ids: Vec<String>,
     request_id: Value,
+    deadline: Instant,
+    expires_at_unix_ms: u64,
 }
 
 enum TurnProgress {
@@ -122,6 +139,10 @@ impl CodexAppServerEngine {
         builder: ResponsesEventBuilder,
     ) -> Result<ExecutionOutcome, String> {
         let mut turn = self.start_or_resume(&mut request)?;
+        if turn.file_changes.is_none() {
+            turn.file_changes =
+                Some(start_file_change_capture(&request, request.cwd().map(Into::into)).await);
+        }
         let callbacks = StreamingCallbacks(StreamingEventDispatcher::with_live_compaction(sink));
         let dispatcher = &callbacks.0;
         let progress = tokio::select! {
@@ -152,8 +173,13 @@ impl CodexAppServerEngine {
                                 request,
                                 builder,
                                 tool_use_id,
+                                file_changes: turn.file_changes.take(),
                             },
                         );
+                } else if matches!(outcome, ExecutionOutcome::Completed { .. }) {
+                    if let Some(capture) = turn.file_changes.take() {
+                        finish_file_change_capture(capture, &request, &builder).await;
+                    }
                 }
                 Ok(outcome)
             }
@@ -162,18 +188,7 @@ impl CodexAppServerEngine {
                     "codex task waiting for user input",
                     &task_fields(&request.task_id, &request.subtask_id),
                 );
-                self.pending
-                    .lock()
-                    .map_err(|_| "Codex interaction state unavailable")?
-                    .insert(
-                        request.task_id.clone(),
-                        PendingTurn::Native(SuspendedTurn {
-                            turn: Box::new(turn),
-                            request,
-                            builder,
-                            interaction,
-                        }),
-                    );
+                self.suspend(turn, request, builder, interaction)?;
                 Ok(ExecutionOutcome::WaitingForUserInput {
                     stop_reason: "tool_deferred".to_owned(),
                 })
@@ -181,7 +196,69 @@ impl CodexAppServerEngine {
         }
     }
 
+    fn suspend(
+        &self,
+        turn: LiveTurn,
+        request: ExecutionRequest,
+        builder: ResponsesEventBuilder,
+        interaction: Interaction,
+    ) -> Result<(), String> {
+        let task_id = request.task_id.clone();
+        let subtask_id = request.subtask_id.clone();
+        let tool_use_id = interaction.tool_use_id.clone();
+        let deadline = interaction.deadline;
+        let expires_at_unix_ms = interaction.expires_at_unix_ms;
+        let (expiry_guard, finished) = oneshot::channel();
+        self.pending
+            .lock()
+            .map_err(|_| "Codex interaction state unavailable")?
+            .insert(
+                task_id.clone(),
+                PendingTurn::Native(SuspendedTurn {
+                    turn: Box::new(turn),
+                    request,
+                    builder,
+                    interaction,
+                    _expiry_guard: expiry_guard,
+                }),
+            );
+
+        // A suspended future is not polled, so its own RPC timeouts cannot
+        // release the process or Home lease when nobody answers.
+        let pending = Arc::downgrade(&self.pending);
+        tokio::spawn(async move {
+            let mut finished = finished;
+            while !interaction_expired(deadline, expires_at_unix_ms) {
+                // On hosts where the monotonic clock stops during sleep,
+                // periodically check the deadline displayed to the user.
+                let next_check = deadline.min(Instant::now() + INTERACTION_CLOCK_CHECK_INTERVAL);
+                tokio::select! {
+                    _ = &mut finished => return,
+                    _ = sleep_until(next_check) => {}
+                }
+            }
+            let Some(pending) = pending.upgrade() else {
+                return;
+            };
+            let Ok(mut pending) = pending.lock() else {
+                return;
+            };
+            if matches!(pending.get(&task_id), Some(PendingTurn::Native(turn))
+                if turn.interaction.tool_use_id == tool_use_id)
+            {
+                pending.remove(&task_id);
+                drop(pending);
+                log_executor_event(
+                    "codex task user input expired",
+                    &task_fields(&task_id, &subtask_id),
+                );
+            }
+        });
+        Ok(())
+    }
+
     fn start_or_resume(&self, request: &mut ExecutionRequest) -> Result<LiveTurn, String> {
+        let mut file_changes = None;
         let answer = request
             .extra
             .get("interactive_form_answer")
@@ -190,6 +267,11 @@ impl CodexAppServerEngine {
             .pending
             .lock()
             .map_err(|_| "Codex interaction state unavailable")?;
+        if matches!(pending.get(&request.task_id), Some(PendingTurn::Native(turn))
+            if interaction_expired(turn.interaction.deadline, turn.interaction.expires_at_unix_ms))
+        {
+            pending.remove(&request.task_id);
+        }
         if let Some(answer) = answer {
             let suspended = pending
                 .get(&request.task_id)
@@ -198,14 +280,14 @@ impl CodexAppServerEngine {
             validate_answer_scope(original, tool_use_id, request, answer)?;
             if let PendingTurn::Native(suspended) = suspended {
                 let response = suspended.interaction.answer(answer)?;
+                let Some(PendingTurn::Native(suspended)) = pending.remove(&request.task_id) else {
+                    unreachable!("validated native interaction")
+                };
                 suspended
                     .turn
                     .answers
                     .try_send(response)
                     .map_err(|_| "Codex interaction response channel is unavailable")?;
-                let Some(PendingTurn::Native(suspended)) = pending.remove(&request.task_id) else {
-                    unreachable!("validated native interaction")
-                };
                 return Ok(*suspended.turn);
             }
             // MCP forms finish the native turn; the answer resumes its saved thread.
@@ -216,7 +298,13 @@ impl CodexAppServerEngine {
             request.prompt = json!(format!(
                 "User response to interactive_form_question:\n{payload}"
             ));
-            pending.remove(&request.task_id);
+            if let Some(PendingTurn::Mcp {
+                file_changes: saved,
+                ..
+            }) = pending.remove(&request.task_id)
+            {
+                file_changes = saved;
+            }
         } else if pending.contains_key(&request.task_id) {
             if !request.new_session {
                 return Err("A pending Codex form must be answered or cancelled first".to_owned());
@@ -245,8 +333,13 @@ impl CodexAppServerEngine {
             projection: StandardEventProjection::default(),
             root_thread_id: None,
             deferred_tool_use_id: None,
+            file_changes,
         })
     }
+}
+
+fn interaction_expired(deadline: Instant, expires_at_unix_ms: u64) -> bool {
+    Instant::now() >= deadline || super::current_epoch_millis() as u64 >= expires_at_unix_ms
 }
 
 impl AgentEngine for CodexAppServerEngine {
@@ -296,7 +389,7 @@ impl LiveTurn {
                 biased;
                 notification = self.notifications.recv() => {
                     if let Some(notification) = notification {
-                        if let Some(interaction) = self.project(request, sink, builder, notification).await? {
+                        if let Some(interaction) = self.project(request, sink, builder, notification.into_value()).await? {
                             return Ok(TurnProgress::Waiting(interaction));
                         }
                     } else {
@@ -309,7 +402,7 @@ impl LiveTurn {
                     let turn = result?;
                     // The protocol future can finish while its final notifications remain queued.
                     while let Ok(notification) = self.notifications.try_recv() {
-                        self.project(request, sink, builder, notification).await?;
+                        self.project(request, sink, builder, notification.into_value()).await?;
                     }
                     agent_session::save_codex_thread_id(request, &turn.thread_id);
                     return Ok(TurnProgress::Finished(turn.outcome));
@@ -405,10 +498,24 @@ impl LiveTurn {
                         &input,
                     ))
                     .await?;
-                    sink.send(builder.response_function_call_done(
-                        &pending.tool_use_id, "interactive_form_question", &input,
-                        Some(r#"{"__deferred_user_input__":true,"success":true,"status":"waiting_for_user_response"}"#), false,
-                    )).await?;
+                    sink.send(
+                        builder.response_function_call_done(
+                            &pending.tool_use_id,
+                            "interactive_form_question",
+                            &input,
+                            Some(
+                                &json!({
+                                    "__deferred_user_input__": true,
+                                    "success": true,
+                                    "status": "waiting_for_user_response",
+                                    "expires_at_unix_ms": pending.expires_at_unix_ms,
+                                })
+                                .to_string(),
+                            ),
+                            false,
+                        ),
+                    )
+                    .await?;
                     interaction = Some(pending);
                     continue;
                 }
@@ -481,11 +588,21 @@ impl Interaction {
             }));
             question_ids.push(id.to_owned());
         }
+        let now_ms = super::current_epoch_millis() as u64;
+        let expires_at_unix_ms = payload["expiresAtUnixMs"].as_u64().unwrap_or_else(|| {
+            now_ms.saturating_add(native_user_input_timeout().as_millis() as u64)
+        });
+        let remaining = Duration::from_millis(expires_at_unix_ms.saturating_sub(now_ms));
+        let deadline = Instant::now()
+            .checked_add(remaining)
+            .ok_or("Codex interaction deadline is out of range")?;
         Ok((
             Self {
                 tool_use_id: format!("codex-interaction-{}", uuid::Uuid::new_v4()),
                 question_ids,
                 request_id,
+                deadline,
+                expires_at_unix_ms,
             },
             json!({"questions": questions}),
         ))

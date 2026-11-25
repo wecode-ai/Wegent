@@ -1,5 +1,3 @@
-import { createServer } from 'node:net'
-import { resolve } from 'node:path'
 import { assertExecutorWorkbenchCompatibility } from './workbench-executor-schema.js'
 import type { HostPipeServer } from '../host/host-pipe.js'
 import {
@@ -13,11 +11,11 @@ import {
   CoreDshPluginManager,
   type CoreDshDevelopmentPlugin,
   type CoreDshPlugin,
+  type CoreDshPluginInstallRequest,
 } from './core-dsh-plugin-manager.js'
 import { DshRuntime, type DshRuntimeOptions } from './dsh-runtime.js'
 import {
   ManagedExecutorRuntime,
-  managedExecutorHome,
   type ManagedExecutorRuntimeOptions,
 } from './managed-executor-runtime.js'
 import {
@@ -26,16 +24,23 @@ import {
   type WorkbenchRuntimeSnapshot,
 } from './workbench-runtime.js'
 import { applyWorkbenchModeToCorePlugins, type WorkbenchMode } from './workbench-mode.js'
+import { recordReleaseDiagnostic } from './release-diagnostics.js'
+import type { ModelConfigurationStore } from '../host/model-configuration-store.js'
+import { modelInterfaceRunnerModels } from '../host/model-interface-runtime.js'
 
 const CORE_APP_PATH = '/'
 const CORE_DSH_START_TIMEOUT_MS = 120_000
 
 export interface DesktopRuntimeOptions {
+  applicationId: string
   environment: NodeJS.ProcessEnv
+  requireExecutor?: boolean
   dataDirectory: string
   logDirectory: string
   hostPipe: HostPipeServer
+  modelConfiguration?: ModelConfigurationStore
   readWorkbenchMode?: () => Promise<WorkbenchMode>
+  confirmPluginInstall?: (request: CoreDshPluginInstallRequest) => Promise<boolean>
   createWorkbenchHostPipe?: (tabId: string) => {
     hostPipe: HostPipeServer
     principal: string
@@ -67,19 +72,18 @@ export interface ManagedExecutorHandle {
 
 interface PreparedCoreDshLaunch {
   plugins: CoreDshPluginManager | null
-  port: number | null
   runtimeOptions: DshRuntimeOptions
 }
 
 interface PreparedCoreDsh {
   plugins: CoreDshPluginManager | null
-  port: number | null
   runtime: CoreDshHandle
 }
 
 export interface DesktopRuntimeState {
   coreDshUrl: string | null
   executorConfigured: boolean
+  executorUnavailable?: boolean
   workbenchRuntimeCount: number
   ready: boolean
 }
@@ -93,16 +97,17 @@ export interface DesktopRuntimeDiagnostics {
 
 export class DesktopRuntime {
   private executor: ManagedExecutorHandle | null = null
+  private executorUnavailable = false
   private coreDsh: CoreDshHandle | null = null
   private desktopDeviceId: Promise<string> | null = null
   private coreDshPlugins: CoreDshPluginManager | null = null
-  private coreDshPort: number | null = null
   private developmentPlugin: CoreDshDevelopmentPlugin | null = null
   private readonly workbench = new WorkbenchRuntimeManager()
   private started = false
   private lifecycleGeneration = 0
   private startOperation: { generation: number; promise: Promise<void> } | null = null
   private restartOperation: { generation: number; promise: Promise<void> } | null = null
+  private localModelSync: Promise<void> = Promise.resolve()
 
   constructor(private readonly options: DesktopRuntimeOptions) {}
 
@@ -120,12 +125,8 @@ export class DesktopRuntime {
 
   private async performStart(generation: number): Promise<void> {
     try {
-      const executorPreparation = this.prepareExecutor()
-      const executorReady = executorPreparation.then(async executor => {
-        await this.startPreparedExecutor(executor, generation)
-        return executor
-      })
-      const coreDshPreparation = this.prepareCoreDshLaunch(executorReady)
+      const executorReady = this.startExecutor(generation)
+      const coreDshPreparation = this.prepareCoreDshLaunch()
       const [launch, executor] = await Promise.all([coreDshPreparation, executorReady])
       if (this.lifecycleGeneration !== generation || !launch) return
       const preparedCoreDsh = this.createPreparedCoreDsh(launch, executor)
@@ -142,6 +143,7 @@ export class DesktopRuntime {
     return {
       coreDshUrl: this.coreDsh ? this.coreDshUrl() : null,
       executorConfigured: this.executor !== null,
+      ...(this.executorUnavailable ? { executorUnavailable: true } : {}),
       workbenchRuntimeCount: this.workbench.list().length,
       ready: this.started && this.coreDsh !== null,
     }
@@ -173,6 +175,28 @@ export class DesktopRuntime {
     return this.executor.request<Result>(method, params)
   }
 
+  /** Rebuild the Executor's in-memory view from the native model configuration owner. */
+  async syncLocalModels(): Promise<void> {
+    const store = this.options.modelConfiguration
+    const executor = this.executor
+    const generation = this.lifecycleGeneration
+    if (!store || !executor) return
+    const current = () => this.lifecycleGeneration === generation && this.executor === executor
+    const sync = this.localModelSync
+      .catch(() => {})
+      .then(async () => {
+        if (!current()) return
+        const snapshot = await store.read()
+        if (!current()) return
+        const models = snapshot.error
+          ? []
+          : modelInterfaceRunnerModels((await store.runtime()).models)
+        if (current()) await executor.request('runtime.runner.local_models.replace', { models })
+      })
+    this.localModelSync = sync
+    await sync
+  }
+
   openWorkbenchRuntime(launch: WorkbenchRuntimeLaunch): Promise<WorkbenchRuntimeSnapshot> {
     if (!this.started) {
       return Promise.reject(new Error('Core desktop runtime is not ready'))
@@ -184,6 +208,7 @@ export class DesktopRuntime {
 
   private enrichWorkbenchLaunch(launch: WorkbenchRuntimeLaunch): WorkbenchRuntimeLaunch {
     if (launch.hostPipe) return launch
+    if (launch.environment?.WEWORK_DSH_BROWSER_AUTH !== '1') return launch
     const host = this.options.createWorkbenchHostPipe?.(launch.tabId)
     if (!host) return launch
     return {
@@ -239,6 +264,7 @@ export class DesktopRuntime {
     await previous?.stop()
     if (this.lifecycleGeneration !== generation) return
     try {
+      if (this.executorUnavailable) await this.startExecutor(generation)
       await this.startCoreDsh()
     } catch (error) {
       if (this.lifecycleGeneration === generation) this.coreDsh = null
@@ -248,20 +274,39 @@ export class DesktopRuntime {
 
   async stop(): Promise<void> {
     this.lifecycleGeneration += 1
+    this.localModelSync = Promise.resolve()
     this.started = false
     const coreDsh = this.coreDsh
     const executor = this.executor
     this.coreDsh = null
     this.coreDshPlugins = null
     this.executor = null
+    this.executorUnavailable = false
     await Promise.allSettled([this.workbench.stop(), coreDsh?.stop(), executor?.stop()])
+  }
+
+  private async startExecutor(generation: number): Promise<ManagedExecutorHandle | null> {
+    try {
+      const executor = await this.prepareExecutor()
+      if (this.lifecycleGeneration !== generation) return null
+      if (!executor && this.options.requireExecutor)
+        throw new Error('The selected release requires a managed Executor')
+      await this.startPreparedExecutor(executor, generation)
+      if (this.lifecycleGeneration === generation) this.executorUnavailable = false
+      return executor
+    } catch (error) {
+      if (this.lifecycleGeneration !== generation) return null
+      if (this.options.requireExecutor) throw error
+      this.executorUnavailable = true
+      console.error('[executor] Local execution is unavailable', error)
+      return null
+    }
   }
 
   private async prepareExecutor(): Promise<ManagedExecutorHandle | null> {
     const executorPath = this.options.environment.WEWORK_EXECUTOR_PATH?.trim()
     if (!executorPath) return null
     const generation = this.lifecycleGeneration
-    // Device identity and managed auth preparation may write Homes. Gate both first.
     await assertExecutorWorkbenchCompatibility(this.options.environment)
     if (this.lifecycleGeneration !== generation) return null
     const deviceId = await this.resolveDesktopDeviceId()
@@ -299,6 +344,9 @@ export class DesktopRuntime {
         if (this.executor === executor) this.executor = null
         return
       }
+      void this.syncLocalModels().catch(error => {
+        console.warn('[runtime] initial local model synchronization failed', error)
+      })
       this.startupStep('executor-start', 'completed')
     } catch (error) {
       if (this.executor === executor) this.executor = null
@@ -309,15 +357,13 @@ export class DesktopRuntime {
 
   private async startCoreDsh(): Promise<void> {
     const generation = this.lifecycleGeneration
-    const launch = await this.prepareCoreDshLaunch(Promise.resolve())
+    const launch = await this.prepareCoreDshLaunch()
     if (this.lifecycleGeneration !== generation || !launch) return
     const prepared = this.createPreparedCoreDsh(launch, this.executor)
     await this.startPreparedCoreDsh(prepared, generation)
   }
 
-  private async prepareCoreDshLaunch(
-    executorPrerequisite: Promise<unknown>
-  ): Promise<PreparedCoreDshLaunch | null> {
+  private async prepareCoreDshLaunch(): Promise<PreparedCoreDshLaunch | null> {
     this.startupStep('core-dsh-prepare', 'started')
     const generation = this.lifecycleGeneration
     const externalDshUrl = this.options.environment.WEWORK_CORE_DSH_URL?.trim()
@@ -351,38 +397,29 @@ export class DesktopRuntime {
         dshEntry: managedRuntime.entry,
         nodeCommand: managedRuntime.command,
         environment: managedRuntime.environment,
+        confirmInstall: this.options.confirmPluginInstall,
       })
       if (this.options.readWorkbenchMode) {
-        await applyWorkbenchModeToCorePlugins(await this.options.readWorkbenchMode(), plugins)
+        recordReleaseDiagnostic('core-preparation', { phase: 'mode-read-start' }, true)
+        const mode = await this.options.readWorkbenchMode()
+        recordReleaseDiagnostic('core-preparation', { phase: 'mode-apply-start' }, true)
+        await applyWorkbenchModeToCorePlugins(mode, plugins)
+        recordReleaseDiagnostic('core-preparation', { phase: 'mode-apply-finish' }, true)
         if (this.lifecycleGeneration !== generation) return null
       }
       const developmentRoot = this.options.environment.WEWORK_PLUGIN_DEVELOPMENT_ROOT?.trim()
-      if (developmentRoot && this.developmentPlugin?.sourceRoot !== resolve(developmentRoot)) {
+      if (developmentRoot) {
         const developmentPlugin = await plugins.ensureDevelopmentPlugin(developmentRoot)
         if (this.lifecycleGeneration !== generation) return null
         this.developmentPlugin = developmentPlugin
       }
     }
-    // External DSH also resolves device identity, so it must wait for the Home compatibility gate.
-    await executorPrerequisite
     if (this.lifecycleGeneration !== generation) return null
-    let port: number | null = null
-    if (!externalDshUrl) {
-      this.startupStep('core-dsh-port-allocation', 'started')
-      try {
-        port = await freePort(this.coreDshPort)
-        if (this.lifecycleGeneration !== generation) return null
-        this.startupStep('core-dsh-port-allocation', 'completed')
-      } catch (error) {
-        this.startupStep('core-dsh-port-allocation', 'failed')
-        throw error
-      }
-    }
-    const dshUrl = externalDshUrl || `http://127.0.0.1:${port as number}`
+    const dshUrl = externalDshUrl || 'http://127.0.0.1:0'
     const deviceId = await this.resolveDesktopDeviceId()
     if (this.lifecycleGeneration !== generation) return null
     if (managedRuntime) {
-      const launch = createCoreDshLaunch(managedRuntime, port as number)
+      const launch = createCoreDshLaunch(managedRuntime, 0)
       command = launch.command
       args = launch.args
     }
@@ -411,14 +448,14 @@ export class DesktopRuntime {
     }
     if (this.lifecycleGeneration !== generation) return null
     this.startupStep('core-dsh-prepare', 'completed')
-    return { plugins, port, runtimeOptions }
+    return { plugins, runtimeOptions }
   }
 
   private resolveDesktopDeviceId(): Promise<string> {
     this.desktopDeviceId ??= resolveDesktopDeviceId({
+      applicationId: this.options.applicationId,
       environment: this.options.environment,
       dataDirectory: this.options.dataDirectory,
-      executorHome: managedExecutorHome(this.options),
     })
     return this.desktopDeviceId
   }
@@ -427,21 +464,29 @@ export class DesktopRuntime {
     launch: PreparedCoreDshLaunch,
     executor: ManagedExecutorHandle | null
   ): PreparedCoreDsh {
+    const env: NodeJS.ProcessEnv = {
+      ...launch.runtimeOptions.env,
+      ...executor?.environment(),
+      WEWORK_MANAGED_EXECUTOR_UNAVAILABLE: this.executorUnavailable ? '1' : undefined,
+    }
+    if (this.executorUnavailable) {
+      delete env.WEWORK_EXECUTOR_ENDPOINT
+      delete env.WEWORK_EXECUTOR_TOKEN
+    }
     return {
       plugins: launch.plugins,
-      port: launch.port,
       runtime: this.createCoreDsh({
         ...launch.runtimeOptions,
-        env: {
-          ...launch.runtimeOptions.env,
-          ...executor?.environment(),
-        },
+        probeUrls: this.executorUnavailable
+          ? launch.runtimeOptions.probeUrls?.filter(url => !url.endsWith('/wework/executor/v1'))
+          : launch.runtimeOptions.probeUrls,
+        env,
       }),
     }
   }
 
   private async startPreparedCoreDsh(prepared: PreparedCoreDsh, generation: number): Promise<void> {
-    const { plugins, port, runtime } = prepared
+    const { plugins, runtime } = prepared
     this.coreDsh = runtime
     if (plugins) this.coreDshPlugins = plugins
     this.startupStep('core-dsh-process-start', 'started')
@@ -453,7 +498,6 @@ export class DesktopRuntime {
         if (this.coreDshPlugins === plugins) this.coreDshPlugins = null
         return
       }
-      this.coreDshPort = port
       this.startupStep('core-dsh-process-start', 'completed')
     } catch (error) {
       if (this.coreDsh === runtime) this.coreDsh = null
@@ -484,30 +528,6 @@ export class DesktopRuntime {
     }
     return this.coreDshPlugins
   }
-}
-
-function freePort(excludedPort: number | null = null): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      if (!address || typeof address === 'string') {
-        server.close()
-        reject(new Error('Failed to allocate a DSH port'))
-        return
-      }
-      server.close(error => {
-        if (error) {
-          reject(error)
-        } else if (address.port === excludedPort) {
-          void freePort(excludedPort).then(resolve, reject)
-        } else {
-          resolve(address.port)
-        }
-      })
-    })
-  })
 }
 
 function jsonArrayEnvironment(environment: NodeJS.ProcessEnv, name: string): string[] {

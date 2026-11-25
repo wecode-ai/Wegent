@@ -1,80 +1,69 @@
-import { useEffect, useRef, useState } from 'react'
-import { beginPluginDeviceSync } from '@/features/plugins/pluginDeviceAutoSync'
-import { reconcilePluginRefresh } from '@/features/plugins/pluginRefreshReconciliation'
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  createPluginRefreshReconciliationModel,
+  type PluginRefreshReconciliationOptions,
+} from './pluginRefreshReconciliationModel'
 
-type ReconciliationOptions = Parameters<typeof reconcilePluginRefresh>[0]
-
-export function usePluginRefreshReconciliation(options: {
-  request: number
-  accountKey: string
-  deviceId: string
-  available: boolean
-  busy: boolean
-  operations: Omit<ReconciliationOptions, 'isCurrent'>
-  onComplete: () => void
-  onError: (error: unknown) => void
-}) {
+export function usePluginRefreshReconciliation(options: PluginRefreshReconciliationOptions) {
+  const [model] = useState(createPluginRefreshReconciliationModel)
   const latest = useRef(options)
-  useEffect(() => {
-    latest.current = options
-  })
-  const handled = useRef(0)
+  const scopeEpoch = useRef(0)
   const mounted = useRef(true)
-  const [active, setActive] = useState(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const previous = latest.current
+    if (
+      previous.accountKey !== options.accountKey ||
+      previous.deviceId !== options.deviceId ||
+      previous.request !== options.request
+    )
+      scopeEpoch.current += 1
+    latest.current = options
+    model.bindOwnership({
+      readLatest: () => latest.current,
+      readEpoch: () => scopeEpoch.current,
+      isMounted: () => mounted.current,
+    })
+  })
+
+  useLayoutEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
     }
   }, [])
-  useEffect(() => {
-    const options = latest.current
-    if (!options.request || handled.current === options.request || options.busy) return
-    if (!options.available || !options.deviceId) {
-      handled.current = options.request
-      options.onError(new Error('Current device is offline; plugin state was not changed'))
-      return
-    }
-    const { accountKey, deviceId, request } = options
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let cancelled = false
-    const deadline = Date.now() + 30_000
-    const isCurrent = () =>
-      mounted.current &&
-      latest.current.accountKey === accountKey &&
-      latest.current.deviceId === deviceId
-    const start = () => {
-      if (cancelled || !isCurrent()) return
-      const release = beginPluginDeviceSync(deviceId)
-      if (!release) {
-        if (Date.now() >= deadline) {
-          handled.current = request
-          latest.current.onError(new Error('Plugin synchronization is busy; refresh again'))
-          return
-        }
-        timer = setTimeout(start, 250)
-        return
-      }
-      handled.current = request
-      setActive(true)
-      const current = latest.current
-      void reconcilePluginRefresh({ ...current.operations, isCurrent })
-        .then(() => {
-          if (isCurrent()) latest.current.onComplete()
-        })
-        .catch(error => {
-          if (isCurrent()) latest.current.onError(error)
-        })
-        .finally(() => {
-          release()
-          if (mounted.current) setActive(false)
-        })
-    }
-    start()
-    return () => {
-      cancelled = true
-      if (timer) clearTimeout(timer)
-    }
-  }, [options.request, options.accountKey, options.deviceId, options.available, options.busy])
-  return active
+
+  const source = useMemo(
+    () =>
+      model.reader({
+        request: options.request,
+        accountKey: options.accountKey,
+        deviceId: options.deviceId,
+        available: options.available,
+        busy: options.busy,
+        localSync: options.localSync,
+      }),
+    [
+      model,
+      options.request,
+      options.accountKey,
+      options.deviceId,
+      options.available,
+      options.busy,
+      options.localSync,
+    ]
+  )
+  const { active, stage, nativeDeferred } = useSyncExternalStore(
+    source.subscribe,
+    source.getSnapshot,
+    source.getSnapshot
+  )
+  const isActive = Boolean(
+    active && active.accountKey === options.accountKey && active.deviceId === options.deviceId
+  )
+  return {
+    active: isActive,
+    waitingOnNative: isActive && nativeDeferred && stage === 'waiting',
+    stage,
+    startedAt: active?.startedAt ?? null,
+  }
 }

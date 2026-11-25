@@ -1,12 +1,20 @@
+import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
 import {
   processingBlocks,
   assistantTextContent,
   preserveProcessingBlockTiming,
+  completeRuntimeTurnTiming,
 } from "./runtime-turn-helpers";
 import { preserveRequestUserInputResponse } from "./runtime-user-input";
-import { preserveCommandExecutionOutput } from "./command-execution";
+import {
+  commandExecutionPayload,
+  mergeCommandExecutionPayload,
+} from "./command-execution";
 
-import { getLatestThinkingContent } from "./workbench-message-reducer";
+import {
+  getLatestThinkingContent,
+  nestWorkbenchProcessingBlocks,
+} from "./workbench-message-reducer";
 
 import type {
   ProcessingBlock,
@@ -18,10 +26,18 @@ export function mergeRuntimeConversationTurn(
   local: RuntimeConversationTurn,
   snapshot: RuntimeConversationTurn,
 ): RuntimeConversationTurn {
+  // A user-only read can finish after turn/start. It cannot retract the native
+  // identity or lifecycle already observed by the live stream.
+  if (snapshot.id === null && local.id !== null) {
+    return {
+      ...local,
+      items: mergeRuntimeConversationItems(snapshot.items, local.items),
+    };
+  }
   const preserveLocalTerminal =
     isTerminalTurnStatus(local.status) &&
     isUnsettledTurnStatus(snapshot.status);
-  const items =
+  let items =
     snapshot.itemMerge === "prepend"
       ? prependRuntimeConversationItems(
           local.items,
@@ -33,11 +49,36 @@ export function mergeRuntimeConversationTurn(
           snapshot.items,
           preserveLocalTerminal,
         );
+  if (local.id !== null && local.id === snapshot.id) {
+    const previousById = new Map(local.items.map((item) => [item.id, item]));
+    items = items.map((item) =>
+      preserveCompletedImageArtifact(previousById.get(item.id), item),
+    );
+  }
   const preserveLocalFailure =
     local.status === "failed" && Boolean(local.error) && !snapshot.error;
   const preserveStreamingThinking =
     snapshot.status === "streaming" &&
     assistantTextContent(local.items) === assistantTextContent(snapshot.items);
+  const snapshotIsTerminal = isTerminalTurnStatus(snapshot.status);
+  const localIsTerminal = isTerminalTurnStatus(local.status);
+  const hasLongerRecordedDuration =
+    snapshotIsTerminal && (snapshot.durationMs ?? 0) > (local.durationMs ?? 0);
+  const preserveLocalTiming = localIsTerminal && !hasLongerRecordedDuration;
+  const timing =
+    !localIsTerminal && snapshotIsTerminal && local.startedAt !== undefined
+      ? completeRuntimeTurnTiming(local, snapshot)
+      : {
+          startedAt: hasLongerRecordedDuration
+            ? (snapshot.startedAt ?? local.startedAt)
+            : (local.startedAt ?? snapshot.startedAt),
+          durationMs: preserveLocalTiming
+            ? (local.durationMs ?? snapshot.durationMs)
+            : snapshot.durationMs,
+          completedAt: preserveLocalTiming
+            ? (local.completedAt ?? snapshot.completedAt)
+            : snapshot.completedAt,
+        };
   return {
     ...local,
     ...snapshot,
@@ -45,7 +86,12 @@ export function mergeRuntimeConversationTurn(
       snapshot.clientUserMessageId ?? local.clientUserMessageId,
     runtimeMessageIndex: earliestRuntimeMessageIndex(local, snapshot),
     itemMerge: undefined,
-    items,
+    items: orderRuntimeConversationItems(items),
+    position:
+      Math.min(local.position ?? Infinity, snapshot.position ?? Infinity) ===
+      Infinity
+        ? undefined
+        : Math.min(local.position ?? Infinity, snapshot.position ?? Infinity),
     fileChanges:
       local.fileChanges &&
       snapshot.fileChanges &&
@@ -61,20 +107,7 @@ export function mergeRuntimeConversationTurn(
       preserveLocalTerminal || preserveLocalFailure
         ? local.status
         : snapshot.status,
-    // Preserve higher-precision live timestamps when reading native history.
-    startedAt: local.startedAt ?? snapshot.startedAt,
-    durationMs:
-      preserveLocalTerminal || preserveLocalFailure
-        ? local.durationMs
-        : isTerminalTurnStatus(local.status) && local.status === snapshot.status
-          ? (local.durationMs ?? snapshot.durationMs)
-          : snapshot.durationMs,
-    completedAt:
-      preserveLocalTerminal || preserveLocalFailure
-        ? local.completedAt
-        : isTerminalTurnStatus(local.status) && local.status === snapshot.status
-          ? (local.completedAt ?? snapshot.completedAt)
-          : snapshot.completedAt,
+    ...timing,
     error:
       preserveLocalTerminal || preserveLocalFailure
         ? local.error
@@ -83,6 +116,10 @@ export function mergeRuntimeConversationTurn(
       preserveLocalTerminal || preserveLocalFailure
         ? local.errorType
         : snapshot.errorType,
+    errorInfo:
+      preserveLocalTerminal || preserveLocalFailure
+        ? local.errorInfo
+        : snapshot.errorInfo,
     stoppedNotice: preserveLocalTerminal
       ? local.stoppedNotice
       : snapshot.stoppedNotice,
@@ -92,6 +129,67 @@ export function mergeRuntimeConversationTurn(
         ? getLatestThinkingContent(processingBlocks(items))
         : snapshot.streamingThinkingContent,
   };
+}
+
+/** Optional artifact references omitted by a snapshot cannot retract a completed image. */
+function preserveCompletedImageArtifact(
+  previous: RuntimeConversationItem | undefined,
+  incoming: RuntimeConversationItem,
+): RuntimeConversationItem {
+  if (previous?.type !== "block" || incoming.type !== "block") return incoming;
+  const local = previous.block;
+  const snapshot = incoming.block;
+  if (
+    local.type !== "tool" ||
+    snapshot.type !== "tool" ||
+    local.toolName !== "image_generation" ||
+    snapshot.toolName !== local.toolName ||
+    local.status !== "done" ||
+    snapshot.status !== "done"
+  )
+    return incoming;
+  const artifact = local.renderPayload;
+  const payload = snapshot.renderPayload;
+  if (
+    !artifact ||
+    typeof artifact !== "object" ||
+    Array.isArray(artifact) ||
+    Reflect.get(artifact, "kind") !== "image_generation"
+  )
+    return incoming;
+  if (
+    payload !== undefined &&
+    (!payload ||
+      typeof payload !== "object" ||
+      Array.isArray(payload) ||
+      Reflect.get(payload, "kind") !== "image_generation" ||
+      Object.hasOwn(payload, "source") ||
+      Object.hasOwn(payload, "imageBase64"))
+  )
+    return incoming;
+  if (!hasGeneratedImageArtifact(artifact)) return incoming;
+  return {
+    ...incoming,
+    block: { ...snapshot, renderPayload: { ...artifact, ...payload } },
+  };
+}
+
+function hasGeneratedImageArtifact(payload: object): boolean {
+  const source = Reflect.get(payload, "source");
+  const inline = Reflect.get(payload, "imageBase64");
+  return (
+    (typeof inline === "string" && inline.trim().length > 0) ||
+    Boolean(
+      source &&
+      typeof source === "object" &&
+      !Array.isArray(source) &&
+      Reflect.get(source, "type") === "workspace_file" &&
+      ["deviceId", "workspacePath", "path"].every((key) => {
+        const value = Reflect.get(source, key);
+        return typeof value === "string" && value.trim().length > 0;
+      }),
+    )
+  );
 }
 
 export function prependRuntimeConversationItems(
@@ -153,6 +251,7 @@ export function earliestRuntimeMessageIndex(
 
 export function orderRuntimeConversationTurns(
   turns: RuntimeConversationTurn[],
+  sources: RuntimeConversationTurn[][] = [turns],
 ): RuntimeConversationTurn[] {
   const pendingOptimisticTurns = turns.filter((turn) => turn.id === null);
   const indexedTurns = turns
@@ -163,7 +262,12 @@ export function orderRuntimeConversationTurns(
       timestamp: runtimeConversationTurnTimestamp(turn),
     }));
   let orderedTurns: RuntimeConversationTurn[];
-  if (
+  if (indexedTurns.some(({ turn }) => turn.position !== undefined)) {
+    orderedTurns = orderNativePositionEntries(
+      indexedTurns.map(({ turn }) => turn),
+      observedNativePositionAnchors(turns, sources),
+    );
+  } else if (
     indexedTurns.every(({ turn }) => turn.runtimeMessageIndex !== undefined)
   ) {
     orderedTurns = indexedTurns
@@ -189,13 +293,15 @@ export function orderRuntimeConversationTurns(
 export function runtimeConversationTurnTimestamp(
   turn: RuntimeConversationTurn,
 ): number | undefined {
-  for (const item of turn.items) {
-    const value =
-      item.type === "user_message"
-        ? item.message.createdAt
-        : item.type === "assistant_text"
-          ? item.createdAt
-          : item.block.createdAt;
+  const itemTimestamps = turn.items.map((item) =>
+    item.type === "user_message"
+      ? item.message.createdAt
+      : item.type === "assistant_text"
+        ? item.createdAt
+        : item.block.createdAt,
+  );
+  // Failed turns can have no items while retaining their lifecycle timestamps.
+  for (const value of [...itemTimestamps, turn.startedAt, turn.completedAt]) {
     const timestamp =
       typeof value === "number" ? value : Date.parse(value ?? "");
     if (Number.isFinite(timestamp)) return timestamp;
@@ -208,16 +314,37 @@ export function mergeRuntimeConversationItems(
   snapshotItems: RuntimeConversationItem[],
   preserveLocalTerminal = false,
 ): RuntimeConversationItem[] {
+  snapshotItems = removeEquivalentAssistantTextItems(
+    snapshotItems,
+    localItems.filter((item) => item.position !== undefined),
+  );
+  const snapshotUserIds = new Map(
+    snapshotItems.flatMap((item) =>
+      item.type === "user_message" ? [[item.message.id, item.id] as const] : [],
+    ),
+  );
+  const localUsers = new Map(
+    localItems.flatMap((item) =>
+      item.type === "user_message" ? [[item.message.id, item] as const] : [],
+    ),
+  );
   const reconciledLocalItems = removeEquivalentAssistantTextItems(
     localItems,
     snapshotItems,
   );
-  const localById = new Map(
-    reconciledLocalItems.map((item) => [item.id, item]),
+  const canonicalLocalItems = reconciledLocalItems.filter(
+    (item) =>
+      item.type !== "user_message" ||
+      !snapshotUserIds.has(item.message.id) ||
+      snapshotUserIds.get(item.message.id) === item.id,
   );
+  const localById = new Map(canonicalLocalItems.map((item) => [item.id, item]));
   const mergedSnapshotItems = snapshotItems.map((item) =>
     mergeRuntimeConversationItem(
-      localById.get(item.id),
+      localById.get(item.id) ??
+        (item.type === "user_message"
+          ? localUsers.get(item.message.id)
+          : undefined),
       item,
       preserveLocalTerminal,
     ),
@@ -225,18 +352,113 @@ export function mergeRuntimeConversationItems(
   const snapshotById = new Map(
     mergedSnapshotItems.map((item) => [item.id, item]),
   );
-  const mergedLocalItems = reconciledLocalItems.map(
+  const mergedLocalItems = canonicalLocalItems.map(
     (item) => snapshotById.get(item.id) ?? item,
   );
-  return insertMissingSnapshotItems(mergedLocalItems, mergedSnapshotItems);
+  const items = insertMissingOrderedEntries(
+    mergedLocalItems,
+    mergedSnapshotItems,
+  );
+  const anchors = observedNativePositionAnchors(items, [
+    canonicalLocalItems,
+    snapshotItems,
+  ]);
+  return orderRuntimeConversationItems(items, anchors);
+}
+
+function observedNativePositionAnchors<
+  T extends { id: string | null; position?: number },
+>(entries: T[], sources: T[][]): Map<string, number> {
+  const positions = new Map(
+    entries.flatMap((entry) =>
+      entry.id === null || entry.position === undefined
+        ? []
+        : [[entry.id, entry.position] as const],
+    ),
+  );
+  const anchors = new Map<string, number>();
+  // Only original source sequences witness adjacency, never the merged union.
+  for (const source of sources) {
+    const hasNativeBoundary = source.some(
+      (entry) => entry.id !== null && positions.has(entry.id),
+    );
+    let nextPosition = Infinity;
+    for (let index = source.length - 1; index >= 0; index--) {
+      const id = source[index].id;
+      if (id === null) continue;
+      const position = positions.get(id);
+      if (position !== undefined) nextPosition = position;
+      // A later source can explicitly observe output after its last native
+      // boundary. Preserve that trailing placement instead of an older gap.
+      else if (hasNativeBoundary || !anchors.has(id))
+        anchors.set(id, nextPosition);
+    }
+  }
+  return anchors;
+}
+
+/** Persisted positions are authoritative; items still in flight remain provisional. */
+export function orderRuntimeConversationItems(
+  items: RuntimeConversationItem[],
+  observedAnchors?: ReadonlyMap<string, number>,
+): RuntimeConversationItem[] {
+  const anchors = new Map(
+    observedAnchors ?? observedNativePositionAnchors(items, [items]),
+  );
+  for (const item of items) {
+    if (
+      item.type === "user_message" &&
+      !item.message.runtimeGuidance &&
+      item.position === undefined
+    )
+      anchors.set(item.id, -Infinity);
+  }
+  return orderNativePositionEntries(items, anchors);
+}
+
+function orderNativePositionEntries<
+  T extends { id: string | null; position?: number },
+>(entries: T[], anchors: ReadonlyMap<string, number>): T[] {
+  let nextPosition = Infinity;
+  const ordered = entries.map((entry, index) => ({
+    entry,
+    index,
+    anchor: Infinity,
+  }));
+  for (let index = ordered.length - 1; index >= 0; index -= 1) {
+    const item = ordered[index];
+    if (item.entry.position !== undefined) nextPosition = item.entry.position;
+    item.anchor =
+      item.entry.position ??
+      (item.entry.id === null ? undefined : anchors.get(item.entry.id)) ??
+      nextPosition;
+  }
+  return ordered
+    .sort(
+      (left, right) =>
+        left.anchor - right.anchor ||
+        Number(left.entry.position !== undefined) -
+          Number(right.entry.position !== undefined) ||
+        left.index - right.index,
+    )
+    .map(({ entry }) => entry);
 }
 
 export function removeEquivalentAssistantTextItems(
   localItems: RuntimeConversationItem[],
   snapshotItems: RuntimeConversationItem[],
 ): RuntimeConversationItem[] {
+  const localById = new Map(localItems.map((item) => [item.id, item]));
   const candidateGroups = new Map<string, AssistantTextCandidateGroup>();
   snapshotItems.forEach((item, index) => {
+    // Exact provisional identities receive their native positions before text alias matching.
+    if (
+      item.position !== undefined &&
+      localById.has(item.id) &&
+      localById.get(item.id)?.position === undefined
+    ) {
+      return;
+    }
     const content = assistantTextRepresentationContent(item);
     if (content === undefined) return;
     const group =
@@ -345,106 +567,13 @@ export function consumeAssistantTextCandidate(
   while (queue.consumedIndexes.has(queue.cursor)) queue.cursor += 1;
 }
 
-export interface RuntimeConversationItemNode {
-  item: RuntimeConversationItem;
-  previous: RuntimeConversationItemNode | null;
-  next: RuntimeConversationItemNode | null;
-}
-
-export function insertMissingSnapshotItems(
-  localItems: RuntimeConversationItem[],
-  snapshotItems: RuntimeConversationItem[],
-): RuntimeConversationItem[] {
-  const list = runtimeConversationItemList(localItems);
-  const initialIds = new Set(list.firstById.keys());
-  const nextInitialId = nextInitialSnapshotItemIds(snapshotItems, initialIds);
-  let previousSnapshotNode: RuntimeConversationItemNode | null = null;
-  snapshotItems.forEach((item, index) => {
-    const existing = list.firstById.get(item.id);
-    if (existing) {
-      previousSnapshotNode = existing;
-      return;
-    }
-    const nextNode = list.firstById.get(nextInitialId[index] ?? "");
-    const node = insertRuntimeConversationItemNode(
-      list,
-      item,
-      nextNode ?? null,
-      nextNode ? null : (previousSnapshotNode ?? list.tail),
-    );
-    list.firstById.set(item.id, node);
-    previousSnapshotNode = node;
-  });
-  return runtimeConversationItemsFromList(list.head);
-}
-
-export function nextInitialSnapshotItemIds(
-  snapshotItems: RuntimeConversationItem[],
-  initialIds: Set<string>,
-): Array<string | null> {
-  const nextIds = Array<string | null>(snapshotItems.length).fill(null);
-  let nextId: string | null = null;
-  for (let index = snapshotItems.length - 1; index >= 0; index -= 1) {
-    nextIds[index] = nextId;
-    const id = snapshotItems[index]?.id;
-    if (id && initialIds.has(id)) nextId = id;
-  }
-  return nextIds;
-}
-
-export function runtimeConversationItemList(items: RuntimeConversationItem[]): {
-  head: RuntimeConversationItemNode | null;
-  tail: RuntimeConversationItemNode | null;
-  firstById: Map<string, RuntimeConversationItemNode>;
-} {
-  const list = {
-    head: null as RuntimeConversationItemNode | null,
-    tail: null as RuntimeConversationItemNode | null,
-    firstById: new Map<string, RuntimeConversationItemNode>(),
-  };
-  items.forEach((item) => {
-    const node = insertRuntimeConversationItemNode(list, item, null, list.tail);
-    if (!list.firstById.has(item.id)) list.firstById.set(item.id, node);
-  });
-  return list;
-}
-
-export function insertRuntimeConversationItemNode(
-  list: {
-    head: RuntimeConversationItemNode | null;
-    tail: RuntimeConversationItemNode | null;
-  },
-  item: RuntimeConversationItem,
-  before: RuntimeConversationItemNode | null,
-  after: RuntimeConversationItemNode | null,
-): RuntimeConversationItemNode {
-  const previous = before?.previous ?? after;
-  const next = before ?? after?.next ?? null;
-  const node = { item, previous, next };
-  if (previous) previous.next = node;
-  else list.head = node;
-  if (next) next.previous = node;
-  else list.tail = node;
-  return node;
-}
-
-export function runtimeConversationItemsFromList(
-  head: RuntimeConversationItemNode | null,
-): RuntimeConversationItem[] {
-  const items: RuntimeConversationItem[] = [];
-  let node = head;
-  while (node) {
-    items.push(node.item);
-    node = node.next;
-  }
-  return items;
-}
-
 export function isEquivalentAssistantTextRepresentation(
   local: RuntimeConversationItem,
   snapshot: RuntimeConversationItem,
 ): boolean {
   if (local.id === snapshot.id) return false;
+  // Native positions identify distinct output; only provisional items can be aliases.
+  if (local.position !== undefined) return false;
   if (local.type === "assistant_text" && snapshot.type === "assistant_text") {
     return local.content === snapshot.content;
   }
@@ -465,17 +594,55 @@ export function assistantTextRepresentationContent(
 
 export function mergeRuntimeConversationItem(
   local: RuntimeConversationItem | undefined,
+  snapshot: Extract<RuntimeConversationItem, { type: "block" }>,
+  preserveLocalTerminal: boolean,
+): Extract<RuntimeConversationItem, { type: "block" }>;
+export function mergeRuntimeConversationItem(
+  local: RuntimeConversationItem | undefined,
+  snapshot: RuntimeConversationItem,
+  preserveLocalTerminal: boolean,
+): RuntimeConversationItem;
+export function mergeRuntimeConversationItem(
+  local: RuntimeConversationItem | undefined,
   snapshot: RuntimeConversationItem,
   preserveLocalTerminal: boolean,
 ): RuntimeConversationItem {
+  snapshot = { ...snapshot, position: snapshot.position ?? local?.position };
+  if (local?.type === "user_message" && snapshot.type === "user_message") {
+    return {
+      ...snapshot,
+      message: {
+        ...local.message,
+        ...snapshot.message,
+        source: snapshot.message.source ?? local.message.source,
+      },
+    };
+  }
   if (local?.type !== "block" || snapshot.type !== "block") return snapshot;
-  const snapshotBlock = preserveCommandExecutionOutput(
+  let snapshotBlock = preserveProcessingBlockOutput(
     local.block,
     preserveRequestUserInputResponse(local.block, snapshot.block),
   );
 
   if (
-    preserveLocalTerminal &&
+    local.block.type === "subagent" &&
+    snapshotBlock.type === "subagent" &&
+    !(
+      local.block.agentThreadId &&
+      snapshotBlock.agentThreadId &&
+      local.block.agentThreadId !== snapshotBlock.agentThreadId
+    )
+  ) {
+    snapshotBlock = nestWorkbenchProcessingBlocks([
+      local.block,
+      snapshotBlock,
+    ])[0];
+  }
+
+  // A command can exit while its containing model turn is still streaming.
+  const localCommand = commandExecutionPayload(local.block);
+  if (
+    (preserveLocalTerminal || localCommand) &&
     isTerminalProcessingBlockStatus(local.block.status) &&
     !isTerminalProcessingBlockStatus(snapshotBlock.status)
   ) {
@@ -483,6 +650,13 @@ export function mergeRuntimeConversationItem(
       ...snapshot,
       block: {
         ...snapshotBlock,
+        ...(localCommand &&
+          snapshotBlock.type === "tool" && {
+            renderPayload: mergeCommandExecutionPayload(
+              snapshotBlock.renderPayload,
+              localCommand,
+            ),
+          }),
         status: local.block.status,
         completedAt: local.block.completedAt,
         durationMs: local.block.durationMs,
@@ -493,6 +667,48 @@ export function mergeRuntimeConversationItem(
   return {
     ...snapshot,
     block: preserveProcessingBlockTiming(local.block, snapshotBlock),
+  };
+}
+
+function preserveProcessingBlockOutput(
+  local: ProcessingBlock,
+  snapshot: ProcessingBlock,
+): ProcessingBlock {
+  // Active plan snapshots can predate observed deltas; completed plans may rewrite them.
+  if (
+    local.type === "plan" &&
+    snapshot.type === "plan" &&
+    !isTerminalProcessingBlockStatus(snapshot.status) &&
+    local.content &&
+    local.content.startsWith(snapshot.content ?? "")
+  )
+    return { ...snapshot, content: local.content };
+  if (
+    local.type !== "tool" ||
+    snapshot.type !== "tool" ||
+    local.toolName !== snapshot.toolName
+  )
+    return snapshot;
+  const previous = local.toolOutput;
+  const incoming = snapshot.toolOutput;
+  if (previous === undefined || previous === null || previous === "")
+    return snapshot;
+  const missingOutput =
+    incoming === undefined || incoming === null || incoming === "";
+  const partialCommandOutput =
+    commandExecutionPayload(local) &&
+    commandExecutionPayload(snapshot)?.status === "inProgress" &&
+    typeof previous === "string" &&
+    typeof incoming === "string" &&
+    previous.startsWith(incoming);
+  if (!missingOutput && !partialCommandOutput) return snapshot;
+  return {
+    ...snapshot,
+    toolOutput: previous,
+    toolOutputTruncated: local.toolOutputTruncated,
+    toolOutputOriginalBytes: local.toolOutputOriginalBytes,
+    toolOutputOriginalChars: local.toolOutputOriginalChars,
+    toolOutputLoadRef: local.toolOutputLoadRef,
   };
 }
 

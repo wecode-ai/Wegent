@@ -1,22 +1,31 @@
+import type { Attachment } from '@wegent/chat-core/runtime'
+import { hasSelectedTextDragData } from '@wegent/chat-core/selected-text-drag'
+import { Eye } from 'lucide-react'
 import {
   forwardRef,
   useCallback,
-  useEffect,
   useImperativeHandle,
   useRef,
   useState,
   type DragEvent,
   type ReactNode,
 } from 'react'
-import { Eye } from 'lucide-react'
-import type { Attachment } from '@wegent/chat-core/runtime'
-import { hasSelectedTextDragData } from '@wegent/chat-core/selected-text-drag'
 import type { CollaborationTranslate } from '../i18n'
+import { Button as ControlButton } from '../markdown/Button'
+import { ComposerErrorBanner } from './ComposerErrorBanner'
 import type { ComposerTextInputProps } from './ComposerTextInput'
+import {
+  DOCUMENT_EDITOR_CLASS,
+  PROJECT_CHAT_EDITOR_CLASS,
+  PROJECT_CHAT_SCROLL_CONTAINER_CLASS,
+  PROJECT_CHAT_TOOLBAR_CLASS,
+  ProjectChatComposerSurface,
+} from './ProjectChatComposerSurface'
+import { recordComposerDiagnostic } from './composerDiagnostics'
 import type {
+  ComposerFollowUpBehavior,
   ComposerInputHandle,
   ComposerSubmitOptions,
-  ComposerFollowUpBehavior,
 } from './composerInputTypes'
 import { primaryComposerSubmitOptions } from './composerInputTypes'
 import {
@@ -24,17 +33,9 @@ import {
   workspacePathReferenceText,
   type ComposerTransferServices,
 } from './useComposerTransfers'
-import {
-  ProjectChatComposerSurface,
-  PROJECT_CHAT_EDITOR_CLASS,
-  PROJECT_CHAT_TOOLBAR_CLASS,
-  PROJECT_CHAT_SCROLL_CONTAINER_CLASS,
-  DOCUMENT_EDITOR_CLASS,
-} from './ProjectChatComposerSurface'
-import { ComposerErrorBanner } from './ComposerErrorBanner'
 
 export interface ProjectComposerBodyProps {
-  presentation?: 'chat' | 'document'
+  presentation?: 'chat' | 'document' | 'configuration'
   value: string
   onChange(value: string): void
   onSubmit(value: string, options?: ComposerSubmitOptions): void
@@ -44,6 +45,7 @@ export interface ProjectComposerBodyProps {
   disabled: boolean
   submitDisabled?: boolean
   requireText?: boolean
+  allowEmptySubmit?: boolean
   isModelSelectionReady: boolean
   placeholder: string
   inputTestId?: string
@@ -56,6 +58,7 @@ export interface ProjectComposerBodyProps {
   supervisorPending?: boolean
   onConfigureSupervisor?(): void
   inputLeadingContext?: ReactNode
+  contextHeader?: ReactNode
   onDismissInputLeadingContext?(): void
   hasToolbarLeadingContext?: boolean
   planModeActive?: boolean
@@ -94,6 +97,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       disabled,
       submitDisabled,
       requireText = false,
+      allowEmptySubmit = false,
       isModelSelectionReady,
       placeholder,
       inputTestId = 'chat-message-input',
@@ -106,6 +110,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       supervisorPending,
       onConfigureSupervisor,
       inputLeadingContext,
+      contextHeader,
       onDismissInputLeadingContext,
       hasToolbarLeadingContext,
       planModeActive,
@@ -139,12 +144,15 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       },
       focus: () => editorRef.current?.focus(),
       getValue: getLiveValue,
+      captureInsertion: () => editorRef.current?.captureInsertion?.() ?? null,
       insertReference: reference => editorRef.current?.insertReference(reference),
       setValue: (nextValue, cursor) => editorRef.current?.setValue(nextValue, cursor),
     }))
-    useEffect(() => {
+    const [renderedValue, setRenderedValue] = useState(value)
+    if (renderedValue !== value) {
+      setRenderedValue(value)
       setHasText(Boolean(value.trim()))
-    }, [value])
+    }
     const handleChange = useCallback(
       (nextValue: string) => {
         setHasText(Boolean(nextValue.trim()))
@@ -153,7 +161,9 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       [onChange]
     )
     const canSend =
-      (hasText || (!requireText && (attachments.length > 0 || codeCommentCount > 0))) &&
+      (allowEmptySubmit ||
+        hasText ||
+        (!requireText && (attachments.length > 0 || codeCommentCount > 0))) &&
       isModelSelectionReady &&
       !disabled &&
       !submitDisabled
@@ -165,12 +175,22 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       !disabledReason &&
       !supervisorPending &&
       !inputLeadingContext &&
+      !contextHeader &&
       !hasToolbarLeadingContext &&
       !planModeActive &&
       !goalDraftActive
     const submitValue = (current: string, options?: ComposerSubmitOptions) => {
       const hasContent =
-        current.trim() || (!requireText && (attachments.length || codeCommentCount))
+        allowEmptySubmit ||
+        current.trim() ||
+        (!requireText && (attachments.length || codeCommentCount))
+      recordComposerDiagnostic('submit-policy', {
+        hasContent: Boolean(hasContent),
+        isModelSelectionReady,
+        disabled,
+        submitDisabled: Boolean(submitDisabled),
+        valueLength: current.length,
+      })
       if (hasContent && isModelSelectionReady && !disabled && !submitDisabled)
         onSubmit(current, options)
     }
@@ -208,6 +228,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
           presentation={presentation}
           embeddedInForm={embeddedInForm}
           workBar={workBar}
+          contextHeader={contextHeader}
           canCollapseInShortPane={canCollapse && !alwaysShowComposerToolbar}
           collapseWhenIdle={collapseWhenIdle && !alwaysShowComposerToolbar}
           isDraggingFiles={isDraggingFiles}
@@ -229,8 +250,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
                 if (text) appendText(text)
                 return
               }
-              void transferServices
-                .resolveTransfer(event.dataTransfer, 'drop')
+              void Promise.resolve(transferServices.resolveTransfer(event.dataTransfer, 'drop'))
                 .then(async ({ referenceEntries, attachmentFiles }) => {
                   const references = workspacePathReferenceText(referenceEntries)
                   if (references) appendText(references)
@@ -256,7 +276,8 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
             </div>
           )}
           {supervisorPending && onConfigureSupervisor && (
-            <button
+            <ControlButton
+              variant="unstyled"
               type="button"
               data-testid="pending-supervisor-indicator"
               disabled={disabled}
@@ -266,7 +287,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
               <Eye className="h-3.5 w-3.5 text-text-muted" />
               <span>{t('workbench.supervisor_pending')}</span>
               <span className="text-text-muted">· {t('workbench.supervisor_pending_edit')}</span>
-            </button>
+            </ControlButton>
           )}
           {inputLeadingContext && (
             <div

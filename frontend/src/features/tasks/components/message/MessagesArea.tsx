@@ -70,15 +70,35 @@ import { SaveToKnowledgeDialog } from './SaveToKnowledgeDialog'
 import { DocumentDetailDialog } from '@/features/knowledge/document/components/DocumentDetailDialog'
 import { ToastAction } from '@/components/ui/toast'
 import { documentViewOf } from '@/types/knowledge'
-import type { KnowledgeBaseWithGroupInfo, KnowledgeDocument } from '@/types/knowledge'
+import type {
+  DocumentProtection,
+  KnowledgeBaseWithGroupInfo,
+  KnowledgeDocument,
+} from '@/types/knowledge'
+import { getDocumentProtection } from '@/apis/knowledge'
 
 type SendMessageOptions = {
   interactiveFormAnswer?: InteractiveFormAnswerPayload
+  conversationRefs?: Array<{
+    task_id: number
+    name: string
+    task_updated_at?: string
+  }>
 }
 
 interface KnowledgeDocumentViewTarget {
   document: KnowledgeDocument
   knowledgeBase: KnowledgeBaseWithGroupInfo
+}
+
+const failClosedDocumentProtection: DocumentProtection = {
+  original_download_allowed: false,
+  watermark_text: '',
+}
+
+interface DocumentProtectionState {
+  knowledgeBaseId: number | null
+  protection: DocumentProtection
 }
 
 export function deriveSaveToKnowledgeTitle(
@@ -251,6 +271,12 @@ interface MessagesAreaProps {
   waitingMessage?: string
   /** Writable current knowledge base to preselect in notebook mode. */
   defaultSaveKnowledgeBaseId?: number
+  /** Previous tasks available from the @ menu for context handoff while editing. */
+  mentionTasks?: import('@/types/api').Task[]
+  /** Current task ID, excluded from the @ menu. */
+  currentTaskId?: number | null
+  /** Whether message editing supports @ references to previous tasks. */
+  enableTaskMentions?: boolean
 }
 
 function MessagesArea({
@@ -275,6 +301,9 @@ function MessagesArea({
   onReEdit,
   waitingMessage,
   defaultSaveKnowledgeBaseId,
+  mentionTasks,
+  currentTaskId,
+  enableTaskMentions = false,
 }: MessagesAreaProps) {
   const { t } = useTranslation()
   const { toast } = useToast()
@@ -332,6 +361,42 @@ function MessagesArea({
   } | null>(null)
   const [knowledgeDocumentToView, setKnowledgeDocumentToView] =
     useState<KnowledgeDocumentViewTarget | null>(null)
+  const viewedKnowledgeBaseId = knowledgeDocumentToView?.knowledgeBase.id ?? null
+  const [documentProtectionState, setDocumentProtectionState] = useState<DocumentProtectionState>({
+    knowledgeBaseId: null,
+    protection: failClosedDocumentProtection,
+  })
+  const documentProtection =
+    documentProtectionState.knowledgeBaseId === viewedKnowledgeBaseId
+      ? documentProtectionState.protection
+      : failClosedDocumentProtection
+
+  useEffect(() => {
+    setDocumentProtectionState({
+      knowledgeBaseId: null,
+      protection: failClosedDocumentProtection,
+    })
+    if (!viewedKnowledgeBaseId) return
+
+    let cancelled = false
+    void getDocumentProtection(viewedKnowledgeBaseId)
+      .then(protection => {
+        if (!cancelled) {
+          setDocumentProtectionState({ knowledgeBaseId: viewedKnowledgeBaseId, protection })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDocumentProtectionState({
+            knowledgeBaseId: null,
+            protection: failClosedDocumentProtection,
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [viewedKnowledgeBaseId])
 
   // Correction mode state
   const [correctionResults, setCorrectionResults] = useState<Map<number, CorrectionResponse>>(
@@ -767,7 +832,10 @@ function MessagesArea({
 
   // Handle save edit - call API to edit message, then resend to trigger AI response
   const handleEditSave = useCallback(
-    async (newContent: string) => {
+    async (
+      newContent: string,
+      conversationRefs?: import('./InlineMessageEdit').InlineConversationRef[]
+    ) => {
       if (!editingMessageId) return
 
       const subtaskId = parseInt(editingMessageId, 10)
@@ -793,7 +861,7 @@ function MessagesArea({
           // Automatically resend the edited message to trigger AI response
           // This is the ChatGPT-style behavior: edit message -> delete all from edited -> resend as new
           if (onSendMessage) {
-            onSendMessage(newContent)
+            onSendMessage(newContent, { conversationRefs })
           }
         }
       } catch (error) {
@@ -945,6 +1013,7 @@ function MessagesArea({
               variant="outline"
               size="sm"
               className="flex items-center justify-center h-8 w-8 p-0 rounded-[7px]"
+              aria-label={t('common:actions.more_actions')}
             >
               <MoreHorizontal className="h-4 w-4" />
             </Button>
@@ -1100,6 +1169,7 @@ function MessagesArea({
     if (onShareButtonRender) {
       onShareButtonRender(shareButton)
     }
+    return () => onShareButtonRender?.(null)
   }, [onShareButtonRender, shareButton])
 
   // Convert DisplayMessage to Message format for MessageBubble
@@ -1399,6 +1469,9 @@ function MessagesArea({
                   onEdit={handleEditMessage}
                   onEditSave={handleEditSave}
                   onEditCancel={handleEditCancel}
+                  mentionTasks={mentionTasks}
+                  currentTaskId={currentTaskId}
+                  enableTaskMentions={enableTaskMentions}
                   isLastAiMessage={isLastAiMessage}
                   onRegenerate={!isGroupChat ? handleRegenerate : undefined}
                   isRegenerating={isRegenerating}
@@ -1465,6 +1538,8 @@ function MessagesArea({
           knowledgeBaseName={knowledgeDocumentToView.knowledgeBase.name}
           knowledgeBaseNamespace={knowledgeDocumentToView.knowledgeBase.namespace}
           isOrganization={knowledgeDocumentToView.knowledgeBase.group_type === 'organization'}
+          allowDownload={documentProtection.original_download_allowed}
+          watermarkText={documentProtection.watermark_text}
         />
       )}
 

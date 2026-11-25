@@ -1,5 +1,10 @@
+import { readRequestBody as readJson } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
+import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { createInterruptedCompactionScenario } from './interrupted-context-compaction.mjs'
+import { handleEmptyReplyPrediction } from '../modules/response-protocol.mjs'
+import { createCatalogAutoCompactionVerification } from './catalog-auto-compaction.mjs'
+import { createLoadedCompactionProfileVerification } from './loaded-compaction-profile.mjs'
 
 const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
@@ -70,12 +75,6 @@ function requestKind(body) {
   }
 }
 
-async function readJson(request) {
-  const chunks = []
-  for await (const chunk of request) chunks.push(chunk)
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-}
-
 export function currentSessionContext(body) {
   const texts = (body?.input ?? []).flatMap(item =>
     Array.isArray(item.content) ? item.content.map(part => part.text ?? '') : [item.content ?? '']
@@ -92,12 +91,14 @@ export function currentSessionContext(body) {
   assert.ok(jsonStart >= 0, 'The current session context is missing its JSON payload')
   const context = JSON.parse(content.slice(jsonStart).trim())
   assert.match(context.conversation_id, /^conv_/)
-  assert.match(context.response_id, /^resp_/)
+  assert.equal(
+    Object.hasOwn(context, 'response_id'),
+    false,
+    'The model received a Wework response ID'
+  )
   const conversation = JSON.parse(Buffer.from(context.conversation_id.slice(5), 'base64url'))
-  const response = JSON.parse(Buffer.from(context.response_id.slice(5), 'base64url'))
-  assert.deepEqual(response.slice(0, 2), conversation)
-  assert.equal(response.length, 3)
-  assert.ok(response[2])
+  assert.equal(conversation.length, 2)
+  assert.ok(conversation[1])
   assert.equal(context.execution.type, 'wework')
   assert.equal(context.execution.device_id, conversation[0])
   assert.ok(context.model_name)
@@ -154,14 +155,17 @@ async function waitForRuntimePaneIdle(control, timeoutMs) {
   )
 }
 
-export function createDesktopScenario({
-  captureScreenshot,
-  modelResponseTimeoutMs,
-  uiTimeoutMs,
-  workbenchReadyTimeoutMs,
-  workspacePath,
-}) {
+export function createDesktopScenario(options) {
+  const {
+    captureScreenshot,
+    modelResponseTimeoutMs,
+    uiTimeoutMs,
+    workbenchReadyTimeoutMs,
+    workspacePath,
+  } = options
   const interrupted = createInterruptedCompactionScenario({ uiTimeoutMs, modelResponseTimeoutMs })
+  const catalogAuto = createCatalogAutoCompactionVerification(options)
+  const loadedProfile = createLoadedCompactionProfileVerification(options)
   let active = false
   let compactionRequests = 0
   let rejectedCompactionRequests = 0
@@ -180,7 +184,13 @@ export function createDesktopScenario({
   })
 
   return {
+    async prepareApp(context) {
+      await catalogAuto.prepareApp(context)
+      loadedProfile.prepareApp(context)
+    },
     async handleHttp(request, response, url) {
+      if (await loadedProfile.handleHttp(request, response, url)) return true
+      if (await catalogAuto.handleHttp(request, response, url)) return true
       if (await interrupted.handleHttp(request, response, url)) return true
       if (
         !active ||
@@ -191,6 +201,7 @@ export function createDesktopScenario({
       }
 
       const body = await readJson(request)
+      if (handleEmptyReplyPrediction(body, response)) return true
       const kind = requestKind(body)
       const serialized = JSON.stringify(body)
       const responseId = `wework-context-compaction-${Date.now()}`
@@ -265,6 +276,12 @@ export function createDesktopScenario({
       active = true
       try {
         await createLocalProject(control, workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs)
+        await waitForValue(
+          async () => JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')),
+          snapshot => snapshot.workbench?.runtimeWorkSummary?.projectWorkspaceCount === 1,
+          'The new local project must register its workspace before the initial turn',
+          uiTimeoutMs
+        )
         await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
         await control.command('fill', COMPOSER_SELECTOR, { value: INITIAL_PROMPT })
         await control.command(
@@ -371,7 +388,6 @@ export function createDesktopScenario({
         )
         const followUpSession = currentSessionContext(followUpRequest)
         assert.equal(followUpSession.conversation_id, initialSession.conversation_id)
-        assert.notEqual(followUpSession.response_id, initialSession.response_id)
         await captureScreenshot(control, 'context-compaction-05-follow-up-verified.png', 'body')
         await waitForRuntimePaneIdle(control, modelResponseTimeoutMs)
         // Run the interrupted-compaction coverage first: it asserts on the
@@ -410,6 +426,8 @@ export function createDesktopScenario({
         )
         await captureScreenshot(control, 'context-compaction-06-rejected.png', 'body')
         rejectCompaction = false
+        await catalogAuto.verify(control)
+        await loadedProfile.verify(control)
       } finally {
         releaseCompaction()
       }
@@ -422,6 +440,7 @@ export function createDesktopScenario({
         rejectedCompactionRequests,
         followUpSawCompactedContext,
         interrupted: interrupted.diagnostics(),
+        catalogAuto: catalogAuto.diagnostics(),
       }
     },
   }

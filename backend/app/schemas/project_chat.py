@@ -15,7 +15,7 @@ def _to_camel(value: str) -> str:
     return head + "".join(part.capitalize() for part in tail)
 
 
-BotVisibility = Literal["private", "creator_admin", "public"]
+BotVisibility = Literal["public", "creator_admin", "private"]
 BotExecutionEnvironment = Literal["local", "cloud"]
 BotExecutionMode = Literal["auto", "manual_approval"]
 BotCapabilityMode = Literal["follow_device", "manual"]
@@ -23,6 +23,7 @@ BotRuntime = Literal["codex", "claude_code", "wegent"]
 BotWorkspacePolicy = Literal["project", "git_worktree"]
 WorkspaceBindingType = Literal["backend_project", "device_project", "standalone"]
 
+from app.schemas.loop_item_position import LoopItemPosition
 from app.schemas.runner_routing import ExecutionPolicy, ModelPolicy, RunnerSelection
 
 
@@ -122,7 +123,8 @@ class ProjectChatAgentCreate(ProjectChatSchema):
     execution_policy: ExecutionPolicy | None = None
     model_policy: ModelPolicy | None = None
 
-    visibility: BotVisibility = "creator_admin"
+    visibility: BotVisibility = "public"
+    share_with_workspace: bool = False
     execution_environment: BotExecutionEnvironment = "local"
     execution_mode: BotExecutionMode = "auto"
     execution_device_id: str | None = Field(default=None, max_length=100)
@@ -156,6 +158,7 @@ class ProjectChatAgentUpdate(ProjectChatSchema):
 
     status: Literal["active", "archived"] | None = None
     visibility: BotVisibility | None = None
+    share_with_workspace: bool = False
     execution_environment: BotExecutionEnvironment | None = None
     execution_mode: BotExecutionMode | None = None
     execution_device_id: str | None = Field(default=None, max_length=100)
@@ -202,6 +205,9 @@ class ProjectChatAgentView(ProjectChatSchema):
     mcp_servers: dict[str, Any]
     created_by_user_id: int | None
     created_by_user_name: str | None = None
+    can_edit: bool = False
+    can_use: bool = False
+    unavailable_reason: str | None = None
     version: int
     created_at: str
     updated_at: str
@@ -213,6 +219,7 @@ class LoopItemAssign(ProjectChatSchema):
     runner_selection: RunnerSelection | None = None
     notify_assignee: bool = True
     notify_self: bool = False
+    position: LoopItemPosition | None = None
 
     version: int = Field(ge=1)
     assignee_type: Literal["user", "agent", "team", "group"]
@@ -339,6 +346,18 @@ class LoopItemExecutionAssignmentStatus(ProjectChatSchema):
     error: str = Field(default="", max_length=2_000)
 
 
+class LoopItemExecutionManagerStatus(ProjectChatSchema):
+    """An Executor resuming the recorded manager after a completed round."""
+
+    role: Literal["manager"]
+    loop_item_id: str = Field(min_length=1, max_length=64)
+    dispatch_id: str = Field(min_length=1, max_length=255)
+    round_id: str = Field(min_length=1, max_length=128)
+    runtime_device_id: str = Field(min_length=1, max_length=255)
+    runtime_task_id: str = Field(min_length=1, max_length=255)
+    refresh_runtime_profiles: bool = False
+
+
 class LoopItemExecutionView(ProjectChatSchema):
     runner_routing: dict[str, Any] | None = None
     id: int
@@ -458,9 +477,21 @@ class ProjectChatCommentExecution(ProjectChatSchema):
     runner_selection: RunnerSelection | None = None
     trigger_message_id: str = Field(min_length=1, max_length=64)
     attachment_ids: list[int] = Field(default_factory=list, max_length=64)
+    human_request_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class ProjectChatMessageView(ProjectChatSchema):
+    actor_user_id: str | None = None
+    actor_display_name: str | None = None
+    generation_source: Literal["human", "ai", "system"] = "human"
+    publication_source: Literal["human", "ai", "system"] = "human"
+    confirmation_state: Literal["pending", "not_required", "authorized", "unknown"] = (
+        "unknown"
+    )
+    trace_ref: str | None = None
+    trace_state: Literal["available", "restricted", "history-unavailable"] = (
+        "history-unavailable"
+    )
     sequence_number: int
     message_id: str
     client_message_id: str | None

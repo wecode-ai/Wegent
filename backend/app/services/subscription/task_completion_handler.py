@@ -21,6 +21,7 @@ Usage:
 """
 
 import logging
+from itertools import chain
 from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
@@ -38,11 +39,15 @@ from app.services.adapters.executor_kinds import executor_kinds_service
 from app.services.execution import get_executor_runtime_client
 from app.services.subscription.execution import background_execution_manager
 from app.services.subscription.helpers import validate_subscription_for_read
+from app.services.subscription.notification_directives import (
+    strip_notification_directives,
+)
 from app.services.subscription.notification_dispatcher import (
     subscription_notification_dispatcher,
 )
 from app.services.subscription.state_machine import is_terminal_state
 from app.stores.tasks import subtask_store, task_store
+from app.stores.tasks.runtime_reads import RUNTIME_READ_BATCH_SIZE
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +104,11 @@ class SubscriptionTaskCompletionHandler:
 
                 # Extract result summary from event
                 result_summary = self._extract_result_summary(event)
+                stored_result_summary = (
+                    strip_notification_directives(result_summary)
+                    if result_summary
+                    else result_summary
+                )
 
                 # Check if this is a silent exit BEFORE mapping status
                 is_silent_exit = self._is_silent_exit(event)
@@ -121,7 +131,7 @@ class SubscriptionTaskCompletionHandler:
                     db,
                     execution_id=execution.id,
                     status=status,
-                    result_summary=result_summary,
+                    result_summary=stored_result_summary,
                     error_message=event.error,
                     skip_notifications=True,  # We'll handle notifications separately
                 )
@@ -138,7 +148,7 @@ class SubscriptionTaskCompletionHandler:
                             db,
                             inbox_message_id=execution.inbox_message_id,
                             status=event.status,
-                            result_summary=result_summary,
+                            result_summary=stored_result_summary,
                             error_message=event.error,
                             task_id=event.task_id,
                         )
@@ -154,9 +164,17 @@ class SubscriptionTaskCompletionHandler:
                     BackgroundExecutionStatus.COMPLETED,
                     BackgroundExecutionStatus.COMPLETED_SILENT,
                 ):
-                    await self._cleanup_completed_managed_subscription_executor(
-                        db, execution, event.task_id
-                    )
+                    try:
+                        await self._cleanup_completed_managed_subscription_executor(
+                            db, execution, event.task_id
+                        )
+                    except Exception as cleanup_error:
+                        db.rollback()
+                        logger.error(
+                            f"[TaskCompletionHandler] Failed to clean runtime for "
+                            f"task_id={event.task_id}: {cleanup_error}",
+                            exc_info=True,
+                        )
 
                 # Skip notifications for silent exits
                 if is_silent_exit:
@@ -391,12 +409,13 @@ class SubscriptionTaskCompletionHandler:
             )
             return
 
-        subtasks = subtask_store.list_not_executor_deleted_by_task(
+        subtasks = subtask_store.iter_runtime_cleanup_rows(
             db,
             task_id=task_id,
             owner_user_id=task.user_id,
         )
-        if not subtasks:
+        first = next(subtasks, None)
+        if first is None:
             logger.info(
                 "[TaskCompletionHandler] No undeleted subtasks found for %s task_id=%s",
                 cleanup_source,
@@ -404,7 +423,7 @@ class SubscriptionTaskCompletionHandler:
             )
             return
 
-        executor_subtasks = [subtask for subtask in subtasks if subtask.executor_name]
+        executor_subtasks = chain([first], subtasks)
         successful_keys = set()
         unique_executors = {
             ((subtask.executor_namespace or ""), subtask.executor_name)
@@ -486,7 +505,12 @@ class SubscriptionTaskCompletionHandler:
             )
             return
 
-        for subtask in subtasks:
+        for index, subtask in enumerate(
+            subtask_store.iter_runtime_cleanup_rows(
+                db, task_id=task_id, owner_user_id=task.user_id
+            ),
+            start=1,
+        ):
             executor_key = ((subtask.executor_namespace or ""), subtask.executor_name)
             if sandbox_deleted or executor_key in successful_keys:
                 subtask_store.update_fields(
@@ -494,6 +518,8 @@ class SubscriptionTaskCompletionHandler:
                     subtask=subtask,
                     executor_deleted_at=True,
                 )
+            if index % RUNTIME_READ_BATCH_SIZE == 0:
+                db.flush()
 
         db.commit()
         logger.info(

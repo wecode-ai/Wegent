@@ -10,6 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
+from app.stores.tasks.history_window import HistoryTaskWindow
+
+RecentTeamMode = Literal["chat", "code", "knowledge", "task", "video", "image"]
 
 
 @dataclass(frozen=True)
@@ -40,11 +43,35 @@ class ExecutorReference:
 
 
 @dataclass(frozen=True)
+class StalledRunningSubtask:
+    """Running subtask that may have stopped reporting progress."""
+
+    task_id: int
+    subtask_id: int
+    owner_user_id: int
+    executor_name: str
+    executor_namespace: str
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
 class RecentTaskTeamRef:
     """Raw JSON values; validation belongs to the team service."""
 
     task_type: Any
     team_ref: Any
+
+
+@dataclass(frozen=True)
+class ProjectTaskSummary:
+    """Task list fields with only the required JSON leaves."""
+
+    id: int
+    name: str
+    project_id: int
+    created_at: datetime
+    updated_at: datetime
+    json: dict[str, Any]
 
 
 class TaskIdAllocationError(RuntimeError):
@@ -309,6 +336,7 @@ class TaskStore(Protocol):
         *,
         user_id: int,
         limit: int,
+        mode: RecentTeamMode | None = None,
     ) -> list[RecentTaskTeamRef]: ...
 
     def list_recent_owner_only_used_tasks(
@@ -391,7 +419,14 @@ class TaskStore(Protocol):
     ) -> tuple[list[int], int]: ...
 
     def list_owned_task_ids(
-        self, db: Session, *, user_id: int, skip: int, limit: int, extra_limit: int
+        self,
+        db: Session,
+        *,
+        user_id: int,
+        skip: int,
+        limit: int,
+        extra_limit: int,
+        title: Optional[str] = None,
     ) -> tuple[list[int], int]: ...
 
     def list_personal_task_ids(
@@ -432,6 +467,7 @@ class TaskStore(Protocol):
         project_id: int,
         owner_user_id: Optional[int] = None,
         client_origin: Optional[str] = None,
+        title: Optional[str] = None,
     ) -> int: ...
 
     def list_active_project_tasks(
@@ -441,7 +477,20 @@ class TaskStore(Protocol):
         project_id: int,
         owner_user_id: Optional[int] = None,
         client_origin: Optional[str] = None,
-    ) -> list[TaskResource]: ...
+        skip: int = 0,
+        limit: Optional[int] = None,
+        before: Optional[tuple[datetime, int]] = None,
+        title: Optional[str] = None,
+        sort_by: Literal["updated_at", "created_at"] = "updated_at",
+    ) -> list[ProjectTaskSummary]: ...
+
+    def count_active_tasks_by_project(
+        self,
+        db: Session,
+        *,
+        project_owners: dict[int, int],
+        client_origin: Optional[str] = None,
+    ) -> dict[int, int]: ...
 
     def get_active_project_task(
         self,
@@ -712,6 +761,7 @@ class SubtaskStore(Protocol):
         task_id: int,
         statuses: Sequence[SubtaskStatus],
         owner_user_id: Optional[int] = None,
+        for_update: bool = False,
     ) -> Optional[Subtask]: ...
 
     def get_latest_running_assistant_by_task(
@@ -730,6 +780,34 @@ class SubtaskStore(Protocol):
         user_id: Optional[int] = None,
         owner_user_id: Optional[int] = None,
     ) -> list[int]: ...
+
+    def ids_query_by_task(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: Optional[int] = None,
+        user_id: Optional[int] = None,
+    ) -> Any: ...
+
+    def list_visible_history_page(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: int,
+        limit: Optional[int],
+        offset: int,
+        bounded_payload_sort: bool = False,
+    ) -> tuple[list[Subtask], int]: ...
+
+    def iter_runtime_cleanup_rows(
+        self, db: Session, *, task_id: int, owner_user_id: int
+    ) -> Any: ...
+
+    def iter_pending_form_candidates(
+        self, db: Session, *, task_id: int, owner_user_id: int
+    ) -> Any: ...
 
     def list_by_task_desc(
         self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
@@ -803,8 +881,26 @@ class SubtaskStore(Protocol):
     ) -> Optional[Subtask]: ...
 
     def list_assistant_by_task(
-        self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: Optional[int] = None,
+        include_contexts: bool = True,
     ) -> list[Subtask]: ...
+
+    def list_recent_executor_sessions_by_task(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: int,
+        bot_ids: Optional[Sequence[int]] = None,
+    ) -> list[dict[str, Any]]: ...
+
+    def has_executor_session_by_task(
+        self, db: Session, *, task_id: int, owner_user_id: int
+    ) -> bool: ...
 
     def list_after_message_id(
         self,
@@ -838,6 +934,23 @@ class SubtaskStore(Protocol):
         exclude_deleted: bool = False,
         order_by: Literal["id", "message_id", "created_at"] = "message_id",
         owner_user_id: Optional[int] = None,
+        recent_limit: Optional[int] = None,
+        statuses: Optional[Sequence[SubtaskStatus]] = None,
+        roles: Optional[Sequence[SubtaskRole]] = None,
+        before_message_id: Optional[int] = None,
+        summary_checkpoint_only: bool = False,
+    ) -> list[Subtask]: ...
+
+    def list_history_window(
+        self,
+        db: Session,
+        *,
+        tasks: Sequence[HistoryTaskWindow],
+        limit: int,
+        statuses: Optional[Sequence[SubtaskStatus]] = None,
+        roles: Optional[Sequence[SubtaskRole]] = None,
+        after_message_id: Optional[int] = None,
+        summary_checkpoint_only: bool = False,
     ) -> list[Subtask]: ...
 
     def list_recent_by_task_ids(
@@ -882,6 +995,7 @@ class SubtaskStore(Protocol):
         task_id: int,
         statuses: Sequence[SubtaskStatus],
         owner_user_id: Optional[int] = None,
+        limit: Optional[int] = None,
     ) -> list[Subtask]: ...
 
     def list_not_executor_deleted_by_task(
@@ -926,6 +1040,17 @@ class SubtaskStore(Protocol):
     def list_running_since(
         self, db: Session, *, created_after: datetime
     ) -> list[Subtask]: ...
+
+    def list_stalled_running_assistant_subtasks(
+        self,
+        db: Session,
+        *,
+        cutoff: datetime,
+        max_age_cutoff: datetime,
+        limit: int,
+        after_updated_at: datetime | None = None,
+        after_subtask_id: int | None = None,
+    ) -> list[StalledRunningSubtask]: ...
 
     def list_session_task_ids(
         self, db: Session, *, skip: int, limit: int
@@ -993,6 +1118,15 @@ class SubtaskStore(Protocol):
     def update_fields(
         self, db: Session, *, subtask: Subtask, **fields: Any
     ) -> Subtask: ...
+
+    def update_fields_if_status(
+        self,
+        db: Session,
+        *,
+        subtask: Subtask,
+        from_status: SubtaskStatus | tuple[SubtaskStatus, ...],
+        **fields: Any,
+    ) -> bool: ...
 
     def transition_status(
         self,

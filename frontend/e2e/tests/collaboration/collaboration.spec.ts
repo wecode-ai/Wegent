@@ -3,7 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test, type APIRequestContext, type Page, type TestInfo } from '@playwright/test'
-import { writeSharedComposer } from '../../utils/collaboration-test-support'
+import {
+  chooseCollaborationOption,
+  openBlankProjectCreation,
+  selectCollaborationProjectView,
+  writeSharedComposer,
+} from '../../utils/collaboration-test-support'
 import { initializeProjectExecutionEnvironment } from '../../utils/issue-dispatch-test-support'
 
 const API_BASE_URL = process.env.E2E_API_URL || 'http://localhost:8000'
@@ -104,7 +109,7 @@ test.describe('Collaboration module', () => {
     await page.goto('/collaboration')
     await expect(page).toHaveURL(/\/collaboration$/)
     await expect(page.getByTestId('collaboration-platform-root')).toBeVisible()
-    await expect(page.getByTestId('collaboration-workspaces-section-toggle')).toBeVisible()
+    await expect(page.getByTestId('collaboration-project-tree')).toBeVisible()
     await expect(page.getByTestId('collaboration-workspace-sidebar-create')).toBeVisible()
 
     await page.getByTestId('collaboration-workspace-create').click()
@@ -147,8 +152,7 @@ test.describe('Collaboration module', () => {
       new RegExp(`/collaboration/workspaces/${escaped(encodeURIComponent(workspaceId))}$`)
     )
 
-    await page.getByTestId('collaboration-workspace-project-create').click()
-    await page.getByTestId('collaboration-workspace-project-create-blank').click()
+    await openBlankProjectCreation(page)
     await page.getByTestId('collaboration-project-name-input').fill(projectName)
     await page.getByTestId('collaboration-project-create-advanced').click()
     await page
@@ -195,8 +199,18 @@ test.describe('Collaboration module', () => {
 
     await page.getByTestId('cloud-todo-detail-title').click()
     await page.getByTestId('cloud-todo-detail-title').fill(updatedIssueTitle)
-    await page.getByTestId('cloud-todo-detail-status').selectOption('pending')
-    await page.getByTestId('cloud-todo-save').click()
+    await page.getByTestId('cloud-todo-detail-title').press('Enter')
+    const statusSaved = page.waitForResponse(
+      response =>
+        response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname === `/api/v1/loop-items/${issueId}` &&
+        response.request().postDataJSON()?.status === 'pending' &&
+        response.ok()
+    )
+    await chooseCollaborationOption(page, page.getByTestId('cloud-todo-detail-status'), {
+      value: 'pending',
+    })
+    expect((await (await statusSaved).json()).status).toBe('pending')
     await expect(page.getByTestId('cloud-todo-save')).toHaveCount(0)
 
     await writeSharedComposer(page.getByTestId('collaboration-issue-comment'), comment)
@@ -259,7 +273,7 @@ test.describe('Collaboration module', () => {
       updatedIssueTitle
     )
 
-    await page.getByTestId('collaboration-tab-board').click()
+    await selectCollaborationProjectView(page, 'board')
     await expect(page).toHaveURL(new RegExp(`${escaped(projectPath)}$`))
     await expect(page.getByTestId('cloud-todo-column-pending')).toContainText(updatedIssueTitle)
 

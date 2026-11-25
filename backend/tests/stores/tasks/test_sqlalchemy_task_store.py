@@ -4,6 +4,7 @@
 
 from datetime import datetime, timedelta
 
+import pytest
 from sqlalchemy.orm import Session
 
 from app.core.constants import CLIENT_ORIGIN_FRONTEND, CLIENT_ORIGIN_WEWORK
@@ -28,6 +29,38 @@ def test_task_store_protocol_declares_all_public_implementation_methods() -> Non
     }
 
     assert implementation_methods <= protocol_methods
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected_ids"),
+    [(CLIENT_ORIGIN_FRONTEND, {1}), (CLIENT_ORIGIN_WEWORK, {2}), (None, {1, 2})],
+)
+def test_project_detachment_preserves_owner_project_and_origin_scope(
+    test_db: Session, origin: str | None, expected_ids: set[int]
+) -> None:
+    """Point updates retain the same project detachment ownership filters."""
+    rows = [
+        _task(task_id=1, user_id=10),
+        _task(task_id=2, user_id=10, client_origin=CLIENT_ORIGIN_WEWORK),
+        _task(task_id=3, user_id=20),
+        _task(task_id=4, user_id=10),
+    ]
+    for row in rows:
+        row.project_id = 8 if row.id == 4 else 7
+    test_db.add_all(rows)
+    test_db.commit()
+
+    changed = SqlAlchemyTaskStore().clear_project_for_owned_tasks(
+        test_db, project_id=7, user_id=10, client_origin=origin
+    )
+    test_db.commit()
+    test_db.expire_all()
+
+    assert changed == len(expected_ids)
+    for row in rows:
+        assert row.project_id == (
+            0 if row.id in expected_ids else 8 if row.id == 4 else 7
+        )
 
 
 def _task(
@@ -203,7 +236,11 @@ def test_task_store_project_and_workspace_helpers(test_db: Session) -> None:
         workspace_ids=[workspace.id, inactive_workspace.id],
     ) == [workspace]
     assert store.count_active_project_tasks(test_db, project_id=500) == 1
-    assert store.list_active_project_tasks(test_db, project_id=500) == [task]
+    summaries = store.list_active_project_tasks(test_db, project_id=500)
+    assert len(summaries) == 1
+    assert summaries[0].id == task.id
+    assert summaries[0].project_id == 500
+    assert summaries[0].json == {"spec": {}, "status": {"status": "PENDING"}}
 
 
 def test_create_task_resource_persists_task_without_preallocated_id(

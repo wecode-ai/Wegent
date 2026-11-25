@@ -8,7 +8,13 @@ Wework 默认就是一个完整的本地应用。本机 Codex、本地模型配�
 
 打包时可通过 `VITE_WEGENT_BACKEND_URL` 设置“连接云端”中的默认 Backend 地址。该值仅用于预填，用户仍可修改；本机已有的连接地址优先于打包默认值。配置该变量后，桌面端左下角账户区在未连接时显示“Wegent 账户 / 未登录”，点击后仍打开完整账户菜单；用户从菜单顶部的“登录 Wegent”进入云端授权。连接成功后，账户区显示云端用户名和邮箱；账户菜单中的“退出登录”只会断开云端连接。
 
+云端连接兼容 HTTP 和 HTTPS 服务，包括内网 IP 或内网域名。授权页可以与 Backend 使用不同主机或端口；通过服务端的 WEWORK_AUTHORIZE_BASE_URL 或 FRONTEND_URL 配置实际可访问的 Web 地址。HTTP 传输没有加密，部署方应按所在网络的安全要求选择协议。
+
+云端登录保持原有方式，在系统浏览器中打开授权页。Connector 授权继续使用应用内的一次性隔离窗口，并只接受 HTTPS 或本机回环地址的 HTTP；它的窗口和校验规则不用于云端登录。
+
 ## 状态归属
+
+桌面端配置 Executor 的云连接时，会把登录时确认的账号 ID 与连接凭据一起传给 Executor。分身的本机账号归属检查读取这份连接状态。退出或切换连接时，原账号身份随连接一起清除或替换。
 
 云端连接状态由 `cloud-connection` 前端层管理，和网页版登录使用的全局 `auth_token` 分开存储。它持久化以下信息：
 
@@ -29,13 +35,13 @@ Wework 默认就是一个完整的本地应用。本机 Codex、本地模型配�
 `renderer-local-storage-origins.json`，同 origin 的 renderer 重建不会重复清理。
 首次还没有权威快照时保留浏览器存储，避免在建立持久化副本前丢失迁移数据。
 
-用户可以输入 Backend 根地址，也可以直接输入 `/api` 地址。前端会把地址归一化为 HTTP API 地址和 Socket.IO 连接信息。连接时先请求 `/health`，再调用 `/auth/wework/sessions` 创建短生命周期授权会话。Backend 返回完整 `authorize_url`，本地 Wework 在内置授权窗打开该云端授权页，并携带 `poll_token` 轮询会话结果。
-
-桌面端授权窗默认尺寸为 `1000 × 640`，最小尺寸为 `960 × 620`，以完整容纳没有响应式布局的企业登录页。窗口完成定位前保持隐藏，显示后置顶于普通窗口，并在 Wework 主窗口移动或显示器缩放比例变化时重新定位。位置以 Wework 当前显示器的可用区域为边界；macOS 直接使用 AppKit 的统一逻辑桌面坐标，因此在 Retina 与非 Retina 显示器之间移动时不会因物理像素和逻辑像素换算而漂移到屏幕外。
+用户可以输入 Backend 根地址，也可以直接输入 `/api` 地址。前端会把地址归一化为 HTTP API 地址和 Socket.IO 连接信息。连接时先请求 `/health`，再调用 `/auth/wework/sessions` 创建短生命周期授权会话。Backend 返回完整 `authorize_url`，本地 Wework 在系统浏览器中打开该云端授权页，并携带 `poll_token` 轮询会话结果。
 
 Socket.IO 地址按以下优先级解析：用户在连接窗口显式输入的地址、与当前 Backend 匹配的打包 Socket 地址、Backend `/auth/wework/config` 返回的 `socket_url`、Backend 同源默认地址。Backend 通过 `WEGENT_SOCKET_URL` 声明公开 Socket.IO origin；HTTPS 部署应配置 `wss://` 地址。如果桌面端连接的是本机 loopback Backend，而 Backend 返回的 Socket 地址仅把同一端口和路径换成另一主机名，则桌面端继续使用 loopback 地址；用户显式指定的 Socket 地址和独立端口的部署不受影响。启动时也会按同一优先级刷新并迁移已保存连接。Wework 会把最终解析出的地址通过 Electron IPC 传给本机 executor；executor 使用该地址建立 Backend Socket.IO 连接，而 HTTP API 仍使用 Backend 地址，因此分离部署不需要用户再次手工配置 WSS 地址。
 
 本地 Wework 不渲染云端账号密码表单，也不调用 `/auth/login` 或 `/auth/admin-password/setup`。云端登录、OIDC 和管理员初始化都发生在云端 Wegent Web 授权页中。用户登录后必须明确点击“授权 Wework”，Backend 才会把一次性可领取的云端 JWT 写入授权会话；本地 Wework 领取成功后继续读取 `/users/me` 校验用户并保存云端连接状态。
+
+授权成功页显示 3 秒倒计时，结束后自动关闭页面；授权失败或取消时不启动倒计时。如果浏览器限制自动关闭，页面会提示手动关闭并返回 Wework。
 
 Backend 使用 `WEWORK_AUTHORIZE_BASE_URL` 生成授权页地址；未配置时复用 `FRONTEND_URL`。因此 API/Web 分离部署时必须显式配置 Web 根地址，Wework 客户端只打开 Backend 返回的完整 `authorize_url`，不自行推断网页版地址。
 
@@ -82,6 +88,8 @@ Wework 云端 runtime 执行使用和本地模式一致的 app IPC 协议。前�
 `device.execute_command` 的中继超时必须使用请求中的 `timeout_seconds`，并在前端确认等待上增加固定宽限时间。普通 runtime 请求继续使用默认 75 秒。这样 Git Clone 等长命令不会被外层 IPC 在命令自身超时之前提前判定失败，同时仍受 executor 的 600 秒上限约束。
 
 多实例 Backend 通过 Socket.IO Redis manager 把 RPC 转发到持有 executor 连接的 worker。Redis 中带 `socket_id` 的设备在线记录是转发入口；不能用当前 worker 的进程内连接表预判 executor 已断线，否则会把连接在其他 worker 上的设备误标为离线。
+
+连接断开时，客户端立即结束该连接上尚未收到确认的 RPC，并移除对应计时器和断线监听；不等待原来的确认超时，也不自动重发可能已经执行的写请求。这样远端发现请求的失联回执不会一直占用“待你处理”的刷新流程；后续刷新通过新连接重新读取。已经收到的确认结果不受随后断线影响。注册断线监听后还要核对连接状态，覆盖连接在 `ensureConnected()` 的异步返回与监听注册之间关闭的情况。
 
 ## 云端终端兼容与发布
 
@@ -154,11 +162,13 @@ Wework 管理的 Agent 环境和 macOS 用户级入口使用同一套分发规�
 ## 模型身份与执行传输
 
 任务输入框始终显示模型选择框，包括首次加载、目录刷新失败、没有可用模型、
-云端模型下线或本地配置删除后的任务恢复。模型不可用时禁止发送，但仍可打开
-选择框、添加本地模型或连接云端；手动选择可用模型后，可在原任务继续追问。
-不得把发送所需的模型就绪条件用于隐藏选择框，也不得擅自替换任务原有模型。
-桌面和紧凑输入布局遵循相同规则。`task-model-deletion` 桌面 E2E 检查点覆盖
-本地配置删除后重新进入任务、云端模型删除后冷启动，以及更换模型继续原会话。
+云端模型被管理员下线（`spec.isVisible=false`）、模型被删除或本地配置删除后的
+任务恢复。被下线的云端模型仍按任务记录的身份继续发送；模型被删除或本地配置
+被删除时，模型不可用，禁止发送，但仍可打开选择框、添加本地模型或连接云端；
+手动选择可用模型后，可在原任务继续追问。不得把发送所需的模型就绪条件用于
+隐藏选择框，也不得擅自替换任务原有模型。桌面和紧凑输入布局遵循相同规则。
+`task-model-deletion` 桌面 E2E 检查点覆盖本地配置删除后重新进入任务、云端模型
+删除后冷启动，以及更换模型继续原会话。
 
 模型在 UI、任务状态和执行请求中始终使用同一份规范身份：`name`、`type`、`namespace` 和 `resourceUserId`。前端不得为了区分本机与远程执行而添加 `local:`、`cloud:` 前缀，也不得在模型配置中保存额外的 transport source。模型目录合并时，如果 Backend 合成的 runtime Codex 模型与 Executor 实时目录具有相同 `modelId`，保留 Executor 实时模型。
 

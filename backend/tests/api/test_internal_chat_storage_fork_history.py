@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.models.subtask import SubtaskRole, SubtaskStatus
 from app.services.chat import compaction_checkpoint
 from app.services.task_fork_history import ForkHistoryItem
+from tests.retained_python_handlers import component_client
 
 
 def _subtask(message_id: int, role: SubtaskRole):
@@ -32,10 +33,28 @@ def _subtask(message_id: int, role: SubtaskRole):
 
 
 def _patch_internal_history(monkeypatch, items, *, resolver_applies_limit=False):
-    def resolve_for_task(db, *, task_id, user_id, before_message_id=None, limit=None):
+    def resolve_for_task(
+        db,
+        *,
+        task_id,
+        user_id,
+        before_message_id=None,
+        limit=None,
+        statuses=None,
+        summary_checkpoint_only=False,
+    ):
+        eligible = [
+            item
+            for item in items
+            if (not statuses or item.subtask.status in statuses)
+            and (
+                not summary_checkpoint_only
+                or compaction_checkpoint.subtask_has_summary_checkpoint(item.subtask)
+            )
+        ]
         if resolver_applies_limit and limit:
-            return items[-limit:]
-        return items
+            return eligible[-limit:]
+        return eligible
 
     monkeypatch.setattr(
         chat_storage,
@@ -80,10 +99,11 @@ def internal_chat_client(monkeypatch):
     app = FastAPI()
     app.include_router(chat_storage.router, prefix="/internal")
     app.dependency_overrides[get_db] = lambda: SimpleNamespace()
-    return TestClient(
-        app,
-        headers={"Authorization": "Bearer test-internal-token"},
-    )
+    with TestClient(
+        app, headers={"Authorization": "Bearer test-internal-token"}
+    ) as production:
+        with component_client(production, ("chat_history",), api_prefix="") as client:
+            yield client
 
 
 def test_internal_history_uses_fork_resolver(internal_chat_client, monkeypatch):

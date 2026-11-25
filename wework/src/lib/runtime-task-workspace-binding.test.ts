@@ -1,10 +1,11 @@
-import { describe, expect, test } from 'vitest'
+// @vitest-environment node
+
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import type { RuntimeWorkListResponse } from '@/types/api'
+import { describe, expect, test } from 'vitest'
 import {
   resolveRuntimeTaskWorkspaceBinding,
   runtimeTaskProjectUiId,
-  withoutRuntimeTaskWorkspaceBinding,
 } from './runtime-task-workspace-binding'
 
 const runtimeWork: RuntimeWorkListResponse = {
@@ -53,19 +54,6 @@ const runtimeWork: RuntimeWorkListResponse = {
 }
 
 describe('runtime task workspace binding', () => {
-  test('builds a Backend project binding from a mapped workspace', () => {
-    expect(
-      resolveRuntimeTaskWorkspaceBinding({
-        runtimeWork,
-        projectUiId: 91,
-        deviceWorkspaceId: 191,
-      })
-    ).toEqual({
-      projectId: 91,
-      deviceWorkspaceId: 191,
-    })
-  })
-
   test('builds a device project binding without persisting workspacePath', () => {
     const projectUiId = runtimeProjectUiId(runtimeWork.projects[1].project)
 
@@ -102,24 +90,5 @@ describe('runtime task workspace binding', () => {
         workspacePath: '/srv/docs/',
       })
     ).toBe(runtimeProjectUiId(runtimeWork.projects[1].project))
-  })
-
-  test('removes an old binding before rebuilding a task request', () => {
-    expect(
-      withoutRuntimeTaskWorkspaceBinding({
-        runtime: 'codex',
-        message: 'task',
-        projectId: 91,
-        deviceWorkspaceId: 191,
-        deviceId: 'stale-device',
-        workspacePath: '/stale',
-        runtimeProjectKey: 'stale',
-        runtimeProjectName: 'Stale',
-        runtimeWorkspaceRoots: ['/stale'],
-      })
-    ).toEqual({
-      runtime: 'codex',
-      message: 'task',
-    })
   })
 })

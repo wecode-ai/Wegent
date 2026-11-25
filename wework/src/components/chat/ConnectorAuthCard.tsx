@@ -1,21 +1,188 @@
-import { ExternalLink, Loader2, QrCode } from 'lucide-react'
-import { useState } from 'react'
-import { Button } from '@/components/ui/button'
-import { openExternalUrl } from '@/lib/external-links'
+import {
+  authorizeWegentConnector,
+  connectorAuthorizationErrorMessage,
+  waitForConnectorToolCatalog,
+} from '@/api/cloud/connectorApps'
 import { githubVerificationUrl, isGithubCliTarget } from '@/api/local/githubCli'
-import { useTranslation } from '@/hooks/useTranslation'
+import { gitlabVerificationUrl, isGitlabCliTarget } from '@/api/local/gitlabCli'
 import type {
   LocalConnectorAuthResult,
   LocalConnectorAuthTarget,
+  LocalConnectorAuthTransport,
 } from '@/api/local/localConnectorAuth'
+import { connectorDisplayName } from '@/components/plugins/connectorDisplayName'
+import { Button } from '@/components/ui/button'
+import {
+  ConnectorSyncAbortedError,
+  waitForLocalConnectorSync,
+} from '@/features/cloud-connection/connectorAppSync'
 import { useLocalConnectorAuthSession } from '@/features/plugins/useLocalConnectorAuthSession'
+import { useTranslation } from '@/hooks/useTranslation'
+import { openConnectorAuthorizationWindow } from '@/lib/connector-authorization-window'
+import { openExternalUrl } from '@/lib/external-links'
+import { isLocalFirstAppRuntime } from '@/lib/runtime-mode'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { ExternalLink, Loader2, QrCode } from 'lucide-react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 interface ConnectorAuthCardProps {
+  transport?: LocalConnectorAuthTransport
   target: LocalConnectorAuthTarget
   title?: string
   description?: string
   onSuccess: (result: LocalConnectorAuthResult) => void
   onCancel?: () => void
+}
+
+interface CloudConnectorAuthCardProps {
+  slug: string
+  apiBaseUrl?: string | null
+  token?: string | null
+  onSuccess: () => void
+  onCancel?: () => void
+}
+
+/**
+ * Authorization card for an administrator-published Wegent connector app.
+ *
+ * These apps are authorized through the Wegent cloud OAuth flow instead of the
+ * executor's local plugin login, so they get their own card.
+ */
+export function CloudConnectorAuthCard({
+  slug,
+  apiBaseUrl,
+  token,
+  onSuccess,
+  onCancel,
+}: CloudConnectorAuthCardProps) {
+  const { t } = useTranslation('common')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [identity, setIdentity] = useState({ apiBaseUrl, token, slug })
+  if (identity.apiBaseUrl !== apiBaseUrl || identity.token !== token || identity.slug !== slug) {
+    setIdentity({ apiBaseUrl, token, slug })
+    setBusy(false)
+    setError(null)
+  }
+  // One attempt owns one account/backend identity. Changing any of them, or
+  // unmounting the card, ends the attempt: its pending poll, catalog wait and
+  // local sync must not configure or resume against the next identity.
+  const attemptGenerationRef = useRef(0)
+  useLayoutEffect(() => {
+    attemptGenerationRef.current += 1
+    return () => {
+      attemptGenerationRef.current += 1
+    }
+  }, [apiBaseUrl, token, slug])
+
+  const authorize = async () => {
+    if (!apiBaseUrl || !token) {
+      setError(t('workbench.plugins_connector_cloud_required'))
+      return
+    }
+    const generation = attemptGenerationRef.current
+    const isCurrentAttempt = () => attemptGenerationRef.current === generation
+    setBusy(true)
+    setError(null)
+    try {
+      const connection = await authorizeWegentConnector(
+        apiBaseUrl,
+        token,
+        slug,
+        openConnectorAuthorizationWindow,
+        { isCurrent: isCurrentAttempt }
+      )
+      if (!isCurrentAttempt()) return
+      if (connection.status !== 'connected') {
+        setError(t('workbench.plugins_connector_auth_failed', { name: slug }))
+        return
+      }
+      // Resume only once the cloud catalog lists this app's tools *and* the
+      // local executor has applied them: the continuation runs on the local
+      // runtime, so a cloud-only confirmation would still start it without the
+      // connector. A timeout keeps the card retryable instead of resuming.
+      const catalogReady = await waitForConnectorToolCatalog(apiBaseUrl, token, slug)
+      if (!isCurrentAttempt()) return
+      if (!catalogReady) {
+        setError(t('workbench.plugins_connector_sync_timeout', { name: slug }))
+        return
+      }
+      if (isLocalFirstAppRuntime()) {
+        const synced = await waitForLocalConnectorSync({
+          apiBaseUrl,
+          token,
+          slug,
+          isCurrent: isCurrentAttempt,
+        })
+        if (!isCurrentAttempt()) return
+        if (!synced) {
+          setError(t('workbench.plugins_connector_sync_timeout', { name: slug }))
+          return
+        }
+      }
+      onSuccess()
+    } catch (cause) {
+      // A cancelled attempt is not an error: the card is gone or now belongs
+      // to another identity.
+      if (!isCurrentAttempt() || cause instanceof ConnectorSyncAbortedError) return
+      if ((cause as { name?: unknown } | null)?.name === 'AbortError') return
+      setError(connectorAuthorizationErrorMessage(cause, connectorDisplayName(slug), t))
+    } finally {
+      if (isCurrentAttempt()) setBusy(false)
+    }
+  }
+
+  return (
+    <div
+      className="mb-3 max-w-md rounded-2xl border bg-background p-4 shadow-sm"
+      data-testid="cloud-connector-auth-card"
+    >
+      <div className="mb-3">
+        <h3 className="text-sm font-semibold">
+          {t('workbench.plugins_connector_auth_title', { name: slug })}
+        </h3>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t('workbench.connector_auth_description')}
+        </p>
+      </div>
+      <div className="flex flex-col items-center gap-3 rounded-xl bg-muted/30 p-4">
+        <Button
+          data-testid="cloud-connector-auth-authorize"
+          onClick={() => void authorize()}
+          disabled={busy}
+        >
+          {busy ? (
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          ) : (
+            <ExternalLink className="mr-2 h-4 w-4" />
+          )}
+          {t('workbench.plugins_connector_auth_action')}
+        </Button>
+        {error ? (
+          <p
+            className="text-xs text-destructive"
+            role="alert"
+            data-testid="cloud-connector-auth-error"
+          >
+            {error}
+          </p>
+        ) : null}
+      </div>
+      {onCancel ? (
+        <div className="mt-3 flex justify-end">
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted"
+            data-testid="cloud-connector-auth-cancel"
+            onClick={onCancel}
+          >
+            {t('workbench.cancel', '取消')}
+          </ControlButton>
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 export function ConnectorAuthCard(props: ConnectorAuthCardProps) {
@@ -33,10 +200,13 @@ function ConnectorAuthCardSession({
   description,
   onSuccess,
   onCancel,
+  transport,
 }: ConnectorAuthCardProps) {
   const { t } = useTranslation('common')
   const githubCli = isGithubCliTarget(target)
-  const [loginRequested, setLoginRequested] = useState(!githubCli)
+  const deviceCli = githubCli || isGitlabCliTarget(target)
+  const prefix = githubCli ? 'github-cli' : 'gitlab-cli'
+  const [loginRequested, setLoginRequested] = useState(!deviceCli)
   const [openFailed, setOpenFailed] = useState(false)
   const {
     status,
@@ -53,8 +223,14 @@ function ConnectorAuthCardSession({
     target,
     t,
     onSuccess,
+    transport,
   })
-  const verificationUrl = githubVerificationUrl(status?.verificationUrl)
+  const verificationUrl =
+    !error && status?.status === 'waiting_browser'
+      ? githubCli
+        ? githubVerificationUrl(status.verificationUrl, status.userCode)
+        : gitlabVerificationUrl(target, status.verificationUrl)
+      : null
 
   const handleCancel = () => {
     cancelActiveSession()
@@ -82,24 +258,30 @@ function ConnectorAuthCardSession({
         </p>
       </div>
       <div className="flex flex-col items-center gap-3 rounded-xl bg-muted/30 p-4">
-        {githubCli ? (
+        {deviceCli ? (
           <div
             className="flex flex-col items-center gap-3 text-center"
-            data-testid="github-cli-auth"
+            data-testid={`${prefix}-auth`}
           >
-            <p className="text-sm">{t('workbench.github_cli_login_description')}</p>
+            <p className="text-sm">
+              {t(
+                githubCli
+                  ? 'workbench.github_cli_login_description'
+                  : 'standIn.git.gitlab_login_description'
+              )}
+            </p>
             {status?.userCode ? (
-              <code className="select-text text-code" data-testid="github-cli-device-code">
+              <code className="select-text text-code" data-testid={`${prefix}-device-code`}>
                 {status.userCode}
               </code>
             ) : null}
             {!loginRequested ? (
-              <Button data-testid="github-cli-login" onClick={() => setLoginRequested(true)}>
-                {t('workbench.github_cli_login')}
+              <Button data-testid={`${prefix}-login`} onClick={() => setLoginRequested(true)}>
+                {t(githubCli ? 'workbench.github_cli_login' : 'standIn.git.login')}
               </Button>
             ) : verificationUrl ? (
               <Button
-                data-testid="github-cli-open-browser"
+                data-testid={`${prefix}-open-browser`}
                 onClick={async () => {
                   setOpenFailed(false)
                   try {
@@ -153,7 +335,7 @@ function ConnectorAuthCardSession({
             <Loader2 className="h-7 w-7 animate-spin text-muted-foreground" />
           </div>
         )}
-        {!githubCli || loginRequested ? (
+        {!deviceCli || loginRequested ? (
           <div className="flex items-center gap-2 text-sm" role="status">
             {usesBrowser ? (
               <ExternalLink className="h-4 w-4 text-muted-foreground" />
@@ -172,7 +354,8 @@ function ConnectorAuthCardSession({
       </div>
       <div className="mt-3 flex justify-end gap-2">
         {canRetry ? (
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted"
             data-testid="connector-auth-retry"
@@ -181,17 +364,18 @@ function ConnectorAuthCardSession({
             {usesBrowser
               ? t('workbench.plugins_local_browser_retry', '重新授权')
               : t('workbench.retry', '重试')}
-          </button>
+          </ControlButton>
         ) : null}
         {onCancel ? (
-          <button
+          <ControlButton
+            variant="unstyled"
             type="button"
             className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted"
             data-testid="connector-auth-cancel"
             onClick={handleCancel}
           >
             {t('common.cancel', '取消')}
-          </button>
+          </ControlButton>
         ) : null}
       </div>
     </div>

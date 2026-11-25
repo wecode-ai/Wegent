@@ -21,6 +21,7 @@ from app.mcp_server.server import (
 from app.mcp_server.tools import wework_space
 from app.models.delivery import CloudProject
 from app.models.user import User
+from tests.utils.collaboration import authorize_project
 
 MCP_HEADERS = {
     "Accept": "application/json, text/event-stream",
@@ -37,6 +38,7 @@ def _rpc(
     params: dict[str, object],
     token: str | None = None,
 ) -> dict[str, object]:
+    """Send one MCP JSON-RPC request and require a successful HTTP response."""
     headers = dict(MCP_HEADERS)
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -65,6 +67,7 @@ def _create_project(db: Session, user: User) -> CloudProject:
         storage_prefix=f"projects/{public_id}",
         metadata_json={"task_provider": "local"},
     )
+    authorize_project(db, project)
     db.add(project)
     db.commit()
     db.refresh(project)
@@ -77,6 +80,7 @@ def test_mounted_wework_space_streamable_http_uses_parent_asgi_lifespan(
     test_task_token: str,
     monkeypatch,
 ) -> None:
+    """Mount MCP apps with their shared ASGI lifecycle and exercise transports."""
     project = _create_project(test_db, test_user)
     tool_session_factory = sessionmaker(bind=test_db.get_bind())
     monkeypatch.setattr(wework_space, "SessionLocal", tool_session_factory)
@@ -89,6 +93,7 @@ def test_mounted_wework_space_streamable_http_uses_parent_asgi_lifespan(
 
     app = FastAPI(lifespan=lifespan)
     register_mcp_apps(app)
+    register_mcp_apps(app, "/api")
 
     with TestClient(app) as client:
         for request_id, spec in enumerate(MCP_APP_SPECS, start=1):
@@ -110,6 +115,57 @@ def test_mounted_wework_space_streamable_http_uses_parent_asgi_lifespan(
                 token=test_task_token,
             )
             assert initialized["result"]["serverInfo"]["name"] == spec.service_name
+
+        for name in ("interactive-form-question", "subscription"):
+            path = f"/mcp/{name}/sse"
+            tools = _rpc(
+                client,
+                request_id=30,
+                path=path,
+                method="tools/list",
+                params={},
+            )["result"]["tools"]
+            assert tools
+            if name == "interactive-form-question":
+                assert {tool["name"] for tool in tools} == {"interactive_form_question"}
+            api_response = client.post(
+                f"/api{path}",
+                headers=MCP_HEADERS,
+                json={"jsonrpc": "2.0", "id": 31, "method": "tools/list"},
+            )
+            if name == "subscription":
+                assert api_response.status_code == 200
+                assert api_response.json()["result"]["tools"] == tools
+                assert {tool["name"] for tool in tools} == {
+                    "preview_subscription",
+                    "create_subscription",
+                    "list_subscriptions",
+                    "get_subscription",
+                }
+                for tool in tools:
+                    arguments = {
+                        "display_name": "Authentication regression",
+                        "trigger_type": "one_time",
+                        "prompt_template": "Reminder",
+                    }
+                    if tool["name"] == "create_subscription":
+                        arguments["preview_id"] = "unused-unauthenticated-preview"
+                    elif tool["name"] == "list_subscriptions":
+                        arguments = {}
+                    elif tool["name"] == "get_subscription":
+                        arguments = {"subscription_id": 1}
+                    result = _rpc(
+                        client,
+                        request_id=32,
+                        path=f"/api{path}",
+                        method="tools/call",
+                        params={"name": tool["name"], "arguments": arguments},
+                    )
+                    assert json.loads(result["result"]["content"][0]["text"]) == {
+                        "error": "Authentication required"
+                    }
+            else:
+                assert api_response.status_code == 405
 
         listed = _rpc(
             client,
@@ -150,12 +206,23 @@ def test_mounted_wework_space_streamable_http_uses_parent_asgi_lifespan(
         "update_space",
         "list_board_items",
         "search_board_items",
+        "describe_space_board",
+        "aggregate_board_items",
+        "batch_get_board_items",
+        "batch_list_board_item_comments",
+        "batch_get_assignment_candidates",
+        "batch_update_board_items",
+        "batch_assign_board_items",
+        "get_board_operation",
+        "batch_add_board_item_comments",
+        "batch_create_board_items",
         "create_board_item",
         "get_board_item",
         "get_assignment_candidates",
         "assign_board_item",
         "update_board_item",
         "add_board_item_comment",
+        "list_board_item_comments",
         "list_space_files",
         "read_space_file",
         "list_item_attachments",

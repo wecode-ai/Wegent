@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react'
 import { ChevronRight, MessageCircle } from 'lucide-react'
+import type { ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
+import { Button as ControlButton } from '../markdown/Button'
 import { DESKTOP_CHAT_CONTENT_WIDTH_CLASS } from './conversationLayout'
 
 /** Native side-conversation layout. Hosts supply the shared message and composer adapters. */
@@ -14,6 +15,7 @@ export function TemporaryConversationLayout({
   onRetry,
   expanded = false,
   wideComposer = false,
+  showWorkbenchBackground = false,
   onRestoreConversation,
   translate: t,
   children,
@@ -27,13 +29,18 @@ export function TemporaryConversationLayout({
   onRetry?(): void
   expanded?: boolean
   wideComposer?: boolean
+  showWorkbenchBackground?: boolean
   onRestoreConversation?(): void
   translate: CollaborationTranslate
   children: ReactNode
   composer: ReactNode
 }) {
   return (
-    <section data-testid={testId} className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <section
+      data-testid={testId}
+      aria-busy={loading}
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+    >
       {messageCount > 0 ? (
         children
       ) : loading ? (
@@ -49,7 +56,7 @@ export function TemporaryConversationLayout({
       ) : loadError ? (
         <div
           role="alert"
-          className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-sm text-text-muted"
+          className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-sm text-text-secondary"
         >
           <p>{t('activity.task_activity_transcript_unavailable')}</p>
           <p>
@@ -58,18 +65,19 @@ export function TemporaryConversationLayout({
               : loadError}
           </p>
           {onRetry ? (
-            <button
+            <ControlButton
+              variant="unstyled"
               type="button"
               data-testid="temporary-conversation-retry"
               onClick={onRetry}
-              className="rounded-md px-3 py-2 hover:bg-muted"
+              className="min-h-11 rounded-md px-3 py-2 hover:bg-muted md:min-h-8"
             >
               {t('activity.retry')}
-            </button>
+            </ControlButton>
           ) : null}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-sm text-text-muted">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-sm text-text-secondary">
           <MessageCircle className="h-5 w-5 text-text-secondary" />
           <p>{emptyStateText}</p>
         </div>
@@ -80,16 +88,20 @@ export function TemporaryConversationLayout({
           'shrink-0',
           expanded
             ? cn(
-                'relative z-critical mx-auto max-w-[calc(100%_-_2rem)] bg-transparent pb-2 pt-6',
+                'relative z-popover mx-auto max-w-[calc(100%_-_2rem)] bg-transparent pb-2 pt-6',
                 wideComposer
                   ? 'w-[min(68rem,calc(100%_-_2rem))]'
                   : 'w-[min(46rem,calc(100%_-_2rem))]'
               )
-            : 'bg-background py-3'
+            : showWorkbenchBackground
+              ? 'bg-transparent pb-2 pt-3'
+              : 'bg-background pb-2 pt-3'
         )}
       >
         {expanded && onRestoreConversation ? (
-          <button
+          <ControlButton
+            variant="outline"
+            size="sm"
             type="button"
             data-testid="restore-conversation-from-expanded-workspace-button"
             className="mb-1 flex h-8 w-full items-center justify-between rounded-xl border border-border/45 bg-background/95 px-4 text-xs text-text-secondary shadow-sm hover:bg-muted hover:text-text-primary"
@@ -97,7 +109,7 @@ export function TemporaryConversationLayout({
           >
             <span>{t('workbench.latest_conversation_turn')}</span>
             <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          </button>
+          </ControlButton>
         ) : null}
         <div
           data-testid="side-chat-composer-layout"

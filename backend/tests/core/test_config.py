@@ -95,6 +95,7 @@ class TestSettings:
             "SOCKETIO_REDIS_SOCKET_TIMEOUT",
             "SOCKETIO_REDIS_CONNECT_TIMEOUT",
             "SOCKETIO_REDIS_HEALTH_CHECK_INTERVAL",
+            "SOCKETIO_REDIS_ACK_PROBE_INTERVAL_SECONDS",
         ],
     )
     @pytest.mark.parametrize("invalid_value", [0, -1, float("inf")])
@@ -117,6 +118,34 @@ class TestSettings:
         assert s.API_PREFIX == "/test-api"
         assert s.ACCESS_TOKEN_EXPIRE_MINUTES == 120
         assert s.ENABLE_API_DOCS is False
+
+    def test_task_source_group_names_load_from_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(
+            "TASK_SOURCE_GROUP_NAMES",
+            '{"api":" API jobs ","dingtalk":" DingTalk conversations "}',
+        )
+
+        assert build_settings_from_env().TASK_SOURCE_GROUP_NAMES == {
+            "api": "API jobs",
+            "dingtalk": "DingTalk conversations",
+        }
+
+    @pytest.mark.parametrize(
+        "group_names",
+        [
+            {"api": "API jobs"},
+            {"dingtalk": "DingTalk conversations"},
+            {"api": "   ", "dingtalk": "DingTalk"},
+            {"api": "API", "dingtalk": "x" * 101},
+        ],
+    )
+    def test_task_source_group_names_reject_invalid_configuration(
+        self, group_names: dict[str, str]
+    ) -> None:
+        with pytest.raises(ValidationError, match="TASK_SOURCE_GROUP_NAMES"):
+            build_settings(TASK_SOURCE_GROUP_NAMES=group_names)
 
     def test_scheduled_tasks_switch_defaults_to_enabled_and_reads_environment(
         self, monkeypatch
@@ -283,14 +312,12 @@ class TestSettings:
         with pytest.raises(ValidationError, match="ISSUE_PAGE_CACHE_SECONDS"):
             build_settings_from_env()
 
-    def test_settings_share_token_encryption(self):
-        """Test share token encryption configuration"""
+    def test_settings_do_not_expose_share_token_crypto(self):
+        """Share tokens use random opaque values rather than shared AES keys."""
         s = build_settings()
 
-        assert s.SHARE_TOKEN_AES_KEY is not None
-        assert len(s.SHARE_TOKEN_AES_KEY) == 32  # AES-256 requires 32 bytes
-        assert s.SHARE_TOKEN_AES_IV is not None
-        assert len(s.SHARE_TOKEN_AES_IV) == 16  # AES IV requires 16 bytes
+        assert not hasattr(s, "SHARE_TOKEN_AES_KEY")
+        assert not hasattr(s, "SHARE_TOKEN_AES_IV")
 
     def test_global_settings_instance(self):
         """Test global settings instance"""

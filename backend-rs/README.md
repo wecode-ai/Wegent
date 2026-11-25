@@ -1,9 +1,12 @@
 # Wegent backend-rs
 
 `backend-rs` contains the open-source Wegent Rust APIs and the hybrid listener.
-It is a library plus a small executable built from `AppState`, `Application`,
-and the reusable hybrid runtime. Generic streaming proxy and upgrade behavior
-live in `brz-http-gateway`.
+Its Cargo workspace contains `be-server` and sibling domain libraries.
+`be-server` assembles `AppState`, `Application`, and the hybrid runtime.
+Each domain library owns its service dependencies and route registration.
+Generic streaming proxy and upgrade behavior live in `brz-http-gateway`.
+The root `Cargo.toml` pins dependency versions in `[workspace.dependencies]`.
+Member manifests inherit those versions and select the features they need.
 
 The route configuration selects the migrated public APIs. Requests without a
 matching method and path continue to the Python backend. The checked-in
@@ -60,7 +63,22 @@ path prefixes, or templates with `:parameter` and terminal `*path` segments.
 Named parameters match one nonempty path segment, so unrelated Python paths
 under the same prefix remain with Python.
 
+Set `WEGENT_RS_UNIQUE_APP_DEVICE_NAMES=1` if a legacy MySQL schema enforces
+uniqueness on `kinds (user_id, kind, name, namespace)`. Rust App device
+registration then returns an identity conflict before attempting an insert.
+An installation with the exact stored Runtime and App IDs can also restore
+a legacy Local or Remote record as an App record.
+The default preserves separate record-scoped routes for installations that
+share a logical device ID.
+
 ## Observability foundation
+
+MySQL migration and default-data initialization run from the Rust executable
+before HTTP and background consumers start. The hybrid launcher then starts
+Python with initialization owned by Rust. Historical Alembic revision IDs and
+`alembic_version` remain compatible; migration execution uses embedded SQL and
+native Rust data transformations. See the [database migration guide](../docs/en/wegent/developer-guide/rust-database-migrations.md)
+for commands, configuration and verification.
 
 The Rust binary initializes `brz-logs`, writing its `info.log`, `warn.log`, and
 `error.log` files to a `rust` subdirectory of the Backend `LOG_DIR` supplied by
@@ -68,6 +86,65 @@ the repository launcher. The hybrid launcher nests it under `logs/backend/rust`
 when the Backend `LOG_DIR` is absent; `BREEZE_LOG_DIR` can override it.
 `brz-metrics` is pinned to the process-global-registry release used by the
 registered Rust APIs.
+
+API 响应码与服务器超时统一导出到带 `status_code` 的 `brz_req_total`；每个请求仅计一次，不再输出无状态码的 API 总数或 `brz_api_resp_total`、`brz_api_timeout_total`。错误、慢请求及耗时仍按路由累计，超时仅在达到慢请求阈值时计为慢请求。
+
+`GET /metrics` streams the process registry in Prometheus text format. The
+default route configuration selects this handler for Rust. Request, error,
+slow-request and duration counters are cumulative. API request counts now use
+`brz_req_total{type="API",name="...",status_code="200"}` and
+`status_code="timeout"` for server deadline expiry; each request increments one
+result counter. There is no unlabeled API total or separate `brz_api_resp_total` /
+`brz_api_timeout_total`. Sum across `status_code` for total request rates. Error,
+slow-request and duration sums remain route-level totals; a timeout is always
+an error and is slow only when it reaches the configured threshold.
+Connection metrics expose the current count (`brz_conn`)
+and successful establishments (`brz_conn_total`), from which Prometheus computes
+CPS with `rate(brz_conn_total[1m])`. Scrapes do not reset metrics or write a
+`profile.log`. Durations export seconds with two decimal places.
+
+A binary composing `Application` inherits the handler, and including this
+crate's route configuration activates it on the public gateway.
+
+Redis 指标把业务资源名称与地址分开：`name` 统一读取 `REDIS_RESOURCE_NAME`，默认 `backend`，`endpoint` 保留配置中的 `host:port`（包括 DNS 名称）。请求的 `access` 为 `read` / `write`；读请求回退到 master 时仍计为读，混合 pipeline 按每条命令分别计数。连接使用独立的 `role=read` / `write` 标签，复用和 clone 不增加连接累计值。MySQL 使用 `read` / `write` / `other`（完整事务），不采集连接数。
+
+主 Redis 和 MySQL 服务分别读取 `REDIS_RESOURCE_NAME`、`MYSQL_RESOURCE_NAME`，未设置或留空时均使用 `backend`。支持进程环境变量和已有 `.env` 配置规则，仅在启动时读取；独立缓存客户端、workspace、models 和 runtime check 的 Redis 客户端也使用同一个名称配置。
+
+Set `REDIS_RESOURCE_NAME` and `MYSQL_RESOURCE_NAME` to name the shared Redis
+and MySQL services. Both default to `backend` when unset or blank. Values follow
+the existing process-environment / `.env` configuration rules and are read only
+during startup. All Redis startup clients, including independent caches, workspace, models and
+runtime checks, use the same configured name.
+
+Resource labels separate the business `name` from the configured `endpoint`.
+All Redis startup clients default to `name="backend"` and read
+`REDIS_RESOURCE_NAME`; their endpoints and access labels distinguish resources.
+Redis preserves DNS hostnames in `endpoint="host:port"`. Request `access` is
+`read` or `write`, independent of connection `role`. Reads falling back to the
+master remain reads, and mixed pipelines count each command's direction.
+MySQL uses `access="other"` for whole transactions and exports no connection
+counts. Aggregate directions with `sum by (type, name) (rate(brz_req_total[1m]))`;
+retain `endpoint` or `access` in the grouping to inspect servers or directions.
+
+资源初始化或拓扑重建时注册指标，请求记录使用缓存句柄、计时和原子操作，不拼接标签或查注册表。计时 slot 保持 64 字节，标量 slot 保持 8 字节。SDK 的协议编码和缓冲区仍可能分配内存。
+
+Handles are registered during resource construction or topology rebuilding.
+Metric updates use cached Copy handles, clocks and atomics without label
+allocation or registry lookup, including the first update. Timing slots remain
+64 bytes and scalar slots 8 bytes. Protocol encoding and buffering may still
+allocate independently of metric recording.
+
+## Background jobs
+
+Rust 后台任务复用 `SCHEDULED_TASKS_ENABLED`（本进程调度）和 `EMBEDDED_CELERY_ENABLED`（本进程原生 worker），默认均为 `true`。`WEGENT_RS_JOB_ALLOWLIST` 未配置时应用只启用原生设备注册清理 `device_registration_retention`；显式设置为空可禁用全部 Rust 任务，显式列表需包含该名称才启用清理。迁移任务族仍须逐项启用。Python 保留全部 Celery 行为，不转投任务，Rust 不消费 Celery 队列；部署时避免同一执行族并行调度。通用调度框架与 Redis provider 独立发布，业务适配留在 Wegent；配置与验证步骤见[中文指南](docs/zh/background-jobs.md)。
+
+Rust background jobs reuse `SCHEDULED_TASKS_ENABLED` for this process's scheduler
+and `EMBEDDED_CELERY_ENABLED` for its native worker, both defaulting to `true`.
+`WEGENT_RS_JOB_ALLOWLIST` enables only native device registration retention when unset. An explicit empty value disables all Rust jobs. Explicit lists must include `device_registration_retention` to enable retention. Migrated Python job families remain opt-in. Python retains all Celery behavior without task
+forwarding, and Rust does not consume Celery queues. Avoid scheduling the same
+family concurrently in both processes. The scheduling core and Redis provider
+are separate packages; Wegent owns its business adapters. See the
+[English guide](docs/en/background-jobs.md) for configuration and verification.
 
 ## Library boundary
 
@@ -88,3 +165,16 @@ CORS to match FastAPI's outer exception handler; ordinary business errors,
 including other 500 responses, retain the public CORS policy. The gateway
 consumes the internal metadata before public delivery. Python fallback origins
 cannot choose this policy through response metadata.
+
+## 网关测试依赖
+
+知识接口回迁测试通过真实本地 Python HTTP 上游验证网关转发，并检查正常结束和启动超时后的进程清理。运行这些常规 Cargo 测试前，需要安装 `uv`、Python 3.11 或符合 Backend 项目要求的 Python，并准备 Backend 虚拟环境：
+
+```bash
+# Run from the repository root; an existing Backend environment can be reused.
+uv venv --python 3.11 backend/.venv
+cd backend-rs
+cargo test --locked --test knowledge_python_rollback
+```
+
+测试上游只使用 Python 标准库；不需要安装 Backend 业务依赖，不连接生产服务。测试通过 `uv run --no-sync --offline` 启动上游，因此环境应在测试前准备好。Rust CI 使用现有 Python/uv 安装 action 创建该环境。上述命令属于本地网关集成测试，不是产品 E2E 或 `ai:verify`。

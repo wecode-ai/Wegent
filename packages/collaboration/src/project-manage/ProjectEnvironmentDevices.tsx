@@ -1,12 +1,16 @@
+import { ActionMenu } from '../controls/ActionMenu'
+import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
+import { normalizeSelectValue } from '../controls/selectValue'
+import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { CollaborationTranslate } from '../i18n'
 import {
   executionEnvironmentStatuses,
   executionEnvironmentStatusLabel,
 } from '../execution-environment/status'
+import type { CollaborationTranslate } from '../i18n'
 import type {
   CollaborationExecutionEnvironment,
   CollaborationExecutionEnvironmentDeviceState,
@@ -72,7 +76,10 @@ export function ProjectEnvironmentDevices({
   createEnvironmentOnDevice,
 }: Props) {
   return (
-    <div className="space-y-3" data-testid={`${testIdPrefix}-environments`}>
+    <div
+      className="collaboration-environment-devices space-y-3"
+      data-testid={`${testIdPrefix}-environments`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -90,25 +97,30 @@ export function ProjectEnvironmentDevices({
           {assignedItems.length > 1 ? (
             <label className="flex items-center gap-2 text-xs text-text-secondary">
               {translate('todo.execution_environment_status_filter', '状态')}
-              <select
-                className="h-8 rounded-lg border border-border bg-background px-2 text-sm text-text-primary"
-                data-testid={`${testIdPrefix}-status-filter`}
-                value={statusFilter}
-                onChange={event => onStatusFilterChange(event.target.value as typeof statusFilter)}
+              <SelectRoot
+                value={normalizeSelectValue(statusFilter)}
+                onValueChange={selectedValue => {
+                  if (selectedValue !== null)
+                    return onStatusFilterChange(selectedValue as typeof statusFilter)
+                }}
               >
-                <option value="all">
-                  {translate('todo.execution_environment_all_statuses', '全部')}
-                </option>
-                {executionEnvironmentStatuses.map(status => (
-                  <option key={status} value={status}>
-                    {executionEnvironmentStatusLabel(status, translate)}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger density="compact" data-testid={`${testIdPrefix}-status-filter`} />
+                <SelectContent>
+                  <SelectItem value="all">
+                    {translate('todo.execution_environment_all_statuses', '全部')}
+                  </SelectItem>
+                  {executionEnvironmentStatuses.map(status => (
+                    <SelectItem key={status} value={String(status)}>
+                      {executionEnvironmentStatusLabel(status, translate)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </SelectRoot>
             </label>
           ) : null}
           {canManage ? (
-            <button
+            <ControlButton
+              variant="unstyled"
               type="button"
               className={
                 assignedItems.length === 0
@@ -122,7 +134,7 @@ export function ProjectEnvironmentDevices({
               {pickerOpen
                 ? translate('common.cancel', '取消')
                 : `＋ ${translate('todo.add_execution_device', '添加设备')}`}
-            </button>
+            </ControlButton>
           ) : null}
         </div>
       </div>
@@ -135,7 +147,8 @@ export function ProjectEnvironmentDevices({
             role="alert"
           >
             <span>{error}</span>
-            <button
+            <ControlButton
+              variant="unstyled"
               type="button"
               className="collaboration-link-button"
               data-testid={`${testIdPrefix}-retry`}
@@ -143,7 +156,7 @@ export function ProjectEnvironmentDevices({
               disabled={loading}
             >
               {translate('common.retry', '重试')}
-            </button>
+            </ControlButton>
           </div>
         ) : null}
         {loading ? (
@@ -158,7 +171,7 @@ export function ProjectEnvironmentDevices({
                 '尚未添加运行设备'
               )}
             </p>
-            <p className="mt-0.5 text-xs text-text-muted">
+            <p className="mt-0.5 text-xs text-text-secondary">
               {translate(
                 'todo.execution_environment_empty_hint',
                 '通过「添加设备」选择可以运行任务的设备。'
@@ -170,18 +183,19 @@ export function ProjectEnvironmentDevices({
             candidates.length === 0 &&
             canManage &&
             onManageDevices ? (
-              <button
+              <ControlButton
+                variant="unstyled"
                 className="collaboration-secondary-button mt-3"
                 data-testid={`${testIdPrefix}-manage-devices`}
                 type="button"
                 onClick={onManageDevices}
               >
                 {translate('todo.manage_execution_devices', '添加或启动设备')}
-              </button>
+              </ControlButton>
             ) : null}
           </div>
         ) : visibleAssignedItems.length === 0 ? (
-          <p className="text-sm text-text-muted" role="status">
+          <p className="text-sm text-text-secondary" role="status">
             {translate('todo.execution_environment_no_matches', '没有符合当前状态的执行环境')}
           </p>
         ) : (
@@ -208,7 +222,7 @@ export function ProjectEnvironmentDevices({
                 >
                   <span className="min-w-40 flex-1">
                     <span className="block truncate text-sm font-medium">{environment.name}</span>
-                    <span className="block text-xs text-text-muted">
+                    <span className="block text-xs text-text-secondary">
                       {environment.kind === 'cloud_host'
                         ? translate('todo.cloud_host', '云主机')
                         : translate('todo.local_device', '本地设备')}
@@ -218,7 +232,7 @@ export function ProjectEnvironmentDevices({
                           {isWorkspaceScope ||
                           (environment.device_id != null &&
                             workspaceDeviceIds?.has(environment.device_id))
-                            ? translate('todo.workspace_shared', '空间共享')
+                            ? translate('todo.workspace_shared', '分组共享')
                             : translate('todo.project_direct', '项目直接添加')}
                         </>
                       ) : null}
@@ -226,53 +240,49 @@ export function ProjectEnvironmentDevices({
                       {executionEnvironmentStatusLabel(environment.status, translate)}
                     </span>
                   </span>
-                  {instanceStatus === 'preparing' || instanceStatus === 'error' ? (
+                  {instanceStatus !== 'uninitialized' ? (
                     <span className="text-xs text-text-secondary" role="status">
                       {instanceStatus === 'preparing'
                         ? translate('todo.execution_environment_preparing', '正在准备项目目录')
-                        : translate(
-                            'todo.execution_environment_initialization_error',
-                            '项目准备失败'
-                          )}
+                        : instanceStatus === 'ready'
+                          ? translate('todo.execution_environment_ready', '项目目录已准备好')
+                          : translate(
+                              'todo.execution_environment_initialization_error',
+                              '项目准备失败'
+                            )}
                     </span>
                   ) : null}
                   {canManage && environment.status === 'online' ? (
-                    <details
-                      className="relative"
-                      data-testid={`${testIdPrefix}-actions-${environment.device_id}`}
-                    >
-                      <summary
-                        className="collaboration-link-button flex cursor-pointer list-none items-center [&::-webkit-details-marker]:hidden"
-                        data-testid={`${testIdPrefix}-actions-toggle-${environment.device_id}`}
-                      >
-                        {translate('common.more', '更多')}
-                      </summary>
-                      <div className="absolute right-0 z-10 mt-1 whitespace-nowrap rounded-lg border border-border bg-background p-2 shadow-sm">
-                        <button
-                          type="button"
-                          className="collaboration-link-button px-2"
-                          data-testid={`${testIdPrefix}-initialize-${environment.device_id}`}
-                          disabled={saving || configurationDirty}
-                          onClick={() => void createEnvironmentOnDevice(environment)}
-                        >
-                          {translate(
-                            'todo.execution_environment_prepare_ahead',
-                            '提前准备项目目录'
-                          )}
-                        </button>
-                      </div>
-                    </details>
+                    <span data-testid={testIdPrefix + '-actions-' + environment.device_id}>
+                      <ActionMenu
+                        ariaLabel={translate('common.more', '更多')}
+                        testId={testIdPrefix + '-actions-toggle-' + environment.device_id}
+                        triggerLabel={translate('common.more', '更多')}
+                        items={[
+                          {
+                            label: translate(
+                              'todo.execution_environment_prepare_ahead',
+                              '提前准备项目目录'
+                            ),
+                            testId: testIdPrefix + '-initialize-' + environment.device_id,
+                            disabled: saving || configurationDirty,
+                            onSelect: () => createEnvironmentOnDevice(environment),
+                          },
+                        ]}
+                      />
+                    </span>
                   ) : null}
                   {canManage ? (
-                    <button
+                    <ControlButton
+                      variant="unstyled"
                       type="button"
-                      className="text-sm text-text-secondary hover:text-text-primary"
+                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-sm text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-8 md:min-w-8"
                       data-testid={`${testIdPrefix}-remove-${environment.device_id}`}
                       disabled={saving}
                       onClick={() => void removeEnvironment(environment)}
                     >
                       {translate('common.remove', '移除')}
-                    </button>
+                    </ControlButton>
                   ) : null}
                 </div>
               )
@@ -292,15 +302,15 @@ export function ProjectEnvironmentDevices({
                 <h3 className="text-sm font-medium">
                   {translate('todo.select_execution_device', '选择在线设备')}
                 </h3>
-                <p className="mt-0.5 text-xs text-text-muted">
+                <p className="mt-0.5 text-xs text-text-secondary">
                   {isWorkspaceScope
                     ? translate(
                         'todo.select_workspace_environment',
-                        '从我的资源中选择设备，授权给这个空间共享使用。'
+                        '从我的资源中选择设备，授权给这个分组共享使用。'
                       )
                     : translate(
                         'todo.select_project_environment',
-                        '从我的资源或空间共享资源中选择设备，授权给这个项目使用。'
+                        '从我的资源或分组共享资源中选择设备，授权给这个项目使用。'
                       )}
                 </p>
               </div>
@@ -311,14 +321,15 @@ export function ProjectEnvironmentDevices({
                   role="alert"
                 >
                   <span>{pickerError}</span>
-                  <button
+                  <ControlButton
+                    variant="unstyled"
                     type="button"
                     className="collaboration-link-button"
                     data-testid={`${testIdPrefix}-picker-retry`}
                     onClick={onRetryPicker}
                   >
                     {translate('common.retry', '重试')}
-                  </button>
+                  </ControlButton>
                 </div>
               ) : null}
               {pickerLoading && candidates.length === 0 ? (
@@ -328,21 +339,22 @@ export function ProjectEnvironmentDevices({
                 />
               ) : candidates.length === 0 && pickerError ? null : candidates.length === 0 ? (
                 <div className="px-4 py-5">
-                  <p className="text-sm text-text-muted" role="status">
+                  <p className="text-sm text-text-secondary" role="status">
                     {translate(
                       'todo.no_available_execution_environments',
                       '没有可添加的在线执行环境'
                     )}
                   </p>
                   {canManage && onManageDevices ? (
-                    <button
+                    <ControlButton
+                      variant="unstyled"
                       className="collaboration-secondary-button mt-3"
                       data-testid={`${testIdPrefix}-manage-devices-picker`}
                       type="button"
                       onClick={onManageDevices}
                     >
                       {translate('todo.manage_execution_devices', '添加或启动设备')}
-                    </button>
+                    </ControlButton>
                   ) : null}
                 </div>
               ) : (
@@ -360,7 +372,7 @@ export function ProjectEnvironmentDevices({
                           <span className="block truncate text-sm font-medium">
                             {environment.name}
                           </span>
-                          <span className="block text-xs text-text-muted">
+                          <span className="block text-xs text-text-secondary">
                             {environment.kind === 'cloud_host'
                               ? translate('todo.cloud_host', '云主机')
                               : translate('todo.local_device', '本地设备')}
@@ -368,23 +380,24 @@ export function ProjectEnvironmentDevices({
                             {executionEnvironmentStatusLabel(environment.status, translate)}
                             {' · '}
                             {isShared
-                              ? translate('todo.workspace_shared', '空间共享')
+                              ? translate('todo.workspace_shared', '分组共享')
                               : translate('todo.personal_resource', '我的资源')}
                           </span>
                           {needsSharing ? (
                             <span
-                              className="mt-1 block text-xs text-text-muted"
+                              className="mt-1 block text-xs text-text-secondary"
                               id={sharingHintId}
                               data-testid={sharingHintId}
                             >
                               {translate(
                                 'todo.execution_environment_share_scope_hint',
-                                '共享后，空间成员可为其他项目授权使用；仍使用此环境的账号和额度。'
+                                '共享后，分组成员可为其他项目授权使用；仍使用此环境的账号和额度。'
                               )}
                             </span>
                           ) : null}
                         </span>
-                        <button
+                        <ControlButton
+                          variant="unstyled"
                           type="button"
                           className="collaboration-link-button"
                           data-testid={`${testIdPrefix}-candidate-${environment.device_id}`}
@@ -405,7 +418,7 @@ export function ProjectEnvironmentDevices({
                             : needsSharing
                               ? translate('todo.execution_environment_share_and_add', '共享并添加')
                               : `＋ ${translate('common.add', '添加')}`}
-                        </button>
+                        </ControlButton>
                       </div>
                     )
                   })}

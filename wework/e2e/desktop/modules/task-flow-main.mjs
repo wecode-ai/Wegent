@@ -4,10 +4,24 @@ import {
 } from './cloud-environment.mjs'
 
 import { tmpdir } from 'node:os'
+import { startAsyncResourceDiagnostics } from '../../../../.github/scripts/node-async-resource-diagnostics.mjs'
+import { closeExitedProcessOutput, flushProcessOutput } from '../process-output.mjs'
+import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
+import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
+import { UPGRADE_DIAGNOSTIC_CHECKPOINTS } from '../upgrade-suite.mjs'
+import { waitForColdPackageStartup } from './cold-package-startup.mjs'
+import { nativeCloudAuthorizationFixture } from './native-cloud-authorization-client.mjs'
+import { readInspectorEndpoint } from './inspect-before-start.mjs'
 
 import { verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
+import { createCloudHistorySearchVerification } from './cloud-history-search.mjs'
 import { verifyLocalBoardUnread } from './local-board-unread.mjs'
+import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
+import { verifyMcpElicitationInFullAccess } from './mcp-elicitation-flow.mjs'
+import { MCP_URL_TIMEOUT_MS, MCP_FORM_TIMEOUT_MS } from './mcp-elicitation-evidence.mjs'
 import { verifyPendingTaskAcrossTabs } from './pending-task-tab-flow.mjs'
+import { verifyProjectMenuPointerInput } from './sidebar-hover.mjs'
+import { prepareStandInOnboardingFixture } from './stand-in-onboarding-fixture.mjs'
 
 import {
   createCheckpointTaskFixture,
@@ -33,11 +47,9 @@ import {
   verifyBackgroundTaskPlanRestoration,
   verifyFollowUpMessageRestoration,
   verifyForegroundGuidanceScroll,
-  verifyEnvironmentPanelScrollStability,
   verifyLastUserMessageEdit,
   verifyPausedQueueLifecycle,
   verifyQueuedFollowUpNavigation,
-  verifyStandaloneViewImageTask,
   verifyTurnNavigationTracksVisibleTurnMessages,
   verifyUserMessageNavigation,
   verifyVisionSidecar,
@@ -47,11 +59,12 @@ import {
 import {
   buildDesktopApp,
   buildExecutor,
-  codexUpstreamApiFormat,
   mcpElicitationConfigToml,
   prepareHarnessRuntimeRoots,
+  prepareRemoteDeviceConversationModel,
   resolveDesktopCodexBinary,
   toolDetailsMcpConfigToml,
+  setMatrixUpstreamProtocol,
   verifyCloudProjectFlow,
   verifyConnectedModelsOnLocalExecution,
   verifyDisabledRemoteSessionCapabilities,
@@ -65,6 +78,9 @@ import {
 import { verifyCoreDshUiPluginComposition } from './core-dsh-ui-plugin-flows.mjs'
 
 import { DesktopE2EServer } from './desktop-server.mjs'
+import { upgradeUserEnvironment } from './upgrade-user-environment.mjs'
+import { prepareNativeKeychainPreferences } from './native-keychain-preferences.mjs'
+import { desktopApplicationDataDirectory, resolveUpgradeUserHome } from './upgrade-user-home.mjs'
 
 import { resolveElectronLaunchArguments } from './electron-launch-arguments.mjs'
 
@@ -85,9 +101,7 @@ import {
 import {
   ensureTaskRowVisible,
   verifyConcurrentTaskMemory,
-  verifyLocalMarkdownImage,
   verifyMemoryGrowth,
-  verifyToolBlockChronologicalOrder,
 } from './memory-tool-flows.mjs'
 
 import {
@@ -99,29 +113,20 @@ import {
 } from './path-attachment-flows.mjs'
 
 import {
-  createCoreDshPluginFixture,
   initializeBlankCodexHome,
   installOfficialPluginFixture,
   uninstallOfficialPlugin,
   verifyCloudWorkPage,
   verifyComposerPluginNetworkIsolation,
-  verifyCoreDshPluginManagement,
   verifyMarketplacePluginLifecycle,
   verifyPluginLifecycle,
-  verifySkillMentionRendering,
   verifyStartupIgnoresBlockedCodexNetwork,
-  waitForBundledMarketplaceRegistration,
 } from './plugin-flows.mjs'
 
 import {
   declineInitialTelemetryConsent,
   ensureExperimentalFeaturesEnabled,
-  verifyAutomationLifecycle,
-  verifyCodexCatalogOverride,
   verifyInitialTelemetryConsent,
-  verifySitesPluginAutoInstall,
-  verifyTelemetryPreference,
-  verifyTelemetryRemainsDisabled,
 } from './preferences-automation-flows.mjs'
 
 import {
@@ -133,7 +138,14 @@ import {
 } from './resilience-flows.mjs'
 
 import { matrixCaseId } from './response-protocol.mjs'
-
+import {
+  collectWindowsNetworkDiagnostics,
+  observeWindowsSocketExhaustion,
+} from './windows-network-diagnostics.mjs'
+import { collectCodexSqliteDiagnostics } from './codex-sqlite-diagnostics.mjs'
+import { collectPluginRuntimeDiagnostics } from './plugin-runtime-diagnostics.mjs'
+import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
+import { startRendererCpuProfile } from './renderer-cpu-profile.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SWITCH_MODEL_RETRY_SELECTOR,
@@ -141,15 +153,16 @@ import {
   ARTIFACT_CONTENT,
   ARTIFACT_NAME,
   ATTACHMENT_ONLY,
-  AUTOMATION_ONLY,
   BLOCKED_CLOUD_MODEL_PATH,
   BlockingNetworkProxy,
   CANCELLATION_COMPLETION_TEXT,
   CANCELLATION_PROMPT,
+  CANCELLATION_RUNNING_PROMPT,
   CHECKPOINT_TASK_COMPLETION_TEXT,
   CHECKPOINT_TASK_PROMPT,
   CLOUD_FEATURES_ONLY,
   CLOUD_ONLY,
+  CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_VISION_ONLY,
   COMPLETED_FORK_ONLY,
@@ -168,8 +181,6 @@ import {
   FILE_PANEL_ANCHOR_PROMPT,
   FILE_PANEL_LINK_NAME,
   FILE_PREVIEW_RESTORE_MARKER,
-  FOLLOW_UP_COMPLETION_TEXT,
-  FOLLOW_UP_PROMPT,
   GIT_SEED_CONTENT,
   GIT_SEED_NAME,
   GOAL_BUSY_ONLY,
@@ -199,8 +210,8 @@ import {
   MIXED_TOOL_TURN_MODEL_PROTOCOL_MATRIX_CASES,
   MODEL_API_KEY,
   MODEL_SWITCH_ONLY,
-  MCP_ELICITATION_COMPLETION_TEXT,
-  MCP_ELICITATION_PROMPT,
+  PROVIDER_SWITCH_SUBSCRIPTION_ACCOUNT_ID,
+  PROVIDER_SWITCH_SUBSCRIPTION_ACCESS_TOKEN,
   PASTED_WORKSPACE_PATHS_ONLY,
   PLUGIN_DISPLAY_NAME,
   PLUGIN_MARKETPLACE_NAME,
@@ -227,11 +238,11 @@ import {
   TASK_PLAN_ONLY,
   TASK_PROMPT,
   TELEMETRY_TEST_PROJECT_KEY,
-  TOOL_BLOCK_ORDER_ONLY,
   TURN_NAVIGATION_ONLY,
   TURN_NAVIGATION_ONLY_TURN_COUNT,
   TURN_NAVIGATION_REGRESSION_COMPLETION_PREFIX,
   TURN_NAVIGATION_REGRESSION_PROMPT_PREFIX,
+  UNANSWERED_MCP_APPROVAL_SERVER,
   UNSENT_BLANK_TASK_DRAFT,
   UNSENT_FIRST_TASK_DRAFT,
   UNSENT_SECOND_TASK_DRAFT,
@@ -275,15 +286,11 @@ import {
 } from './shared.mjs'
 
 import {
-  verifyAsyncRequestUserInput,
-  verifyAsyncQuestionWaitingIndicator,
   verifyBackgroundCompletionRestore,
   verifyCompletedTurnFork,
-  verifyForkProviderModelPreservation,
-  verifyPriorityFilter,
-  verifyRuntimeTaskOrderAndUnreadVisibility,
   verifyRunningFollowUpFork,
 } from './task-state-flows.mjs'
+import { verifyRuntimeWorkSilentRefresh } from './runtime-work-silent-refresh.mjs'
 
 import {
   verifyAttachmentComposerClearsOnSubmit,
@@ -299,13 +306,8 @@ import {
   verifyDefaultTaskBoardAssociation,
   verifyExistingTaskBoardAssociation,
   verifyExplicitlyTrackedTask,
-  verifyTrackedTaskBoardRunningStatus,
   verifyTrackedTaskRunningStatus,
-  verifyTrackedTaskSettledStatus,
-  verifyDefaultWorkspaceStartupTab,
-  verifyWorkspaceIssueCreation,
   verifyWorkspaceDocumentTabs,
-  verifyWorkspaceTabIsolation,
   waitForControlSelectionOffset,
   waitForControlValue,
   waitForFolderPathReady,
@@ -332,6 +334,17 @@ const PROJECT_QUICK_PHRASE_CONTENT = 'Review the project constraints before impl
 const DEFAULT_ISSUE_ADDITIONAL_CONTEXT =
   'WEWORK_DESKTOP_E2E_DEFAULT_ISSUE_CONTEXT: preserve this acceptance criterion.'
 
+async function waitForLocalExecutorRequestCompletion(control, completedCount, message) {
+  const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
+  let last
+  while (Date.now() < deadline) {
+    last = JSON.parse(await control.command('getLocalExecutorRequestHoldSnapshot', 'body'))
+    if ((last?.completedCount ?? 0) >= completedCount) return last
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
+  }
+  assert.fail(`${message}: ${JSON.stringify(last)}`)
+}
+
 function assertDefaultIssueContextAbsent(request) {
   const serializedRequest = JSON.stringify(request.body)
   assert.ok(
@@ -348,15 +361,20 @@ function assertDefaultIssueContextAbsent(request) {
   )
 }
 
-function assertDefaultIssueContextInjected(request) {
+function assertDefaultIssueReferenceIncluded(request) {
   const serializedRequest = JSON.stringify(request.body)
   assert.ok(
-    serializedRequest.includes(DEFAULT_ISSUE_ADDITIONAL_CONTEXT),
-    'The follow-up request did not include the enriched default Issue title'
+    !serializedRequest.includes(DEFAULT_ISSUE_ADDITIONAL_CONTEXT),
+    'The follow-up request eagerly included the default Issue title'
   )
   assert.match(
     serializedRequest,
-    /cloud:\/\/projects\/default-work-items\/todos\/WORK-\d+/,
+    /space_id\\?":\\?"default-work-items\\?"/,
+    'The follow-up request did not identify the default Issue project'
+  )
+  assert.match(
+    serializedRequest,
+    /item_id\\?":\\?"WORK-\d+\\?"/,
     'The follow-up request did not include the bound default Issue reference'
   )
 }
@@ -582,7 +600,7 @@ async function verifyProjectAiSettings({
   await control.command('fill', '[data-testid="local-project-instructions-input"]', {
     value: PROJECT_AI_INITIAL_INSTRUCTIONS,
   })
-  await control.command('fill', '[data-testid="local-project-model-select"]', {
+  await control.command('select', '[data-testid="local-project-model-select"]', {
     value: PROJECT_AI_MODEL_VALUE,
   })
   await waitForControlValue(
@@ -591,7 +609,7 @@ async function verifyProjectAiSettings({
     PROJECT_AI_MODEL_VALUE,
     'The project default model selection did not update'
   )
-  await control.command('fill', '[data-testid="local-project-reasoning-select"]', {
+  await control.command('select', '[data-testid="local-project-reasoning-select"]', {
     value: 'low',
   })
   await waitForControlValue(
@@ -724,7 +742,7 @@ async function verifyProjectAiSettings({
   await control.command('fill', '[data-testid="local-project-instructions-input"]', {
     value: PROJECT_AI_UPDATED_INSTRUCTIONS,
   })
-  await control.command('fill', '[data-testid="local-project-reasoning-select"]', {
+  await control.command('select', '[data-testid="local-project-reasoning-select"]', {
     value: 'high',
   })
   await waitForControlValue(
@@ -828,7 +846,8 @@ async function verifyLocalModelRouting({
     control,
     composerSelector,
     CHECKPOINT_TASK_PROMPT,
-    'checkpoint_task'
+    'checkpoint_task',
+    WORKBENCH_READY_TIMEOUT_MS
   )
   await control.command('waitFor', '[data-testid="message-assistant"]', {
     text: CHECKPOINT_TASK_COMPLETION_TEXT,
@@ -841,6 +860,8 @@ async function verifyLocalModelRouting({
     enabled: true,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  // The compact panel requires a model whose catalog declares reasoning levels.
+  await selectE2EModel(control, REMEMBERED_TASK_MODEL_ID, REMEMBERED_TASK_MODEL_LABEL)
   const selectedModelLabel = await control.command('getText', modelSelector)
   assert.ok(
     selectedModelLabel,
@@ -1069,17 +1090,35 @@ async function verifyLocalModelRouting({
   })
 }
 
+async function writeLocalHarnessDiagnostics(control, resultDir) {
+  await writeFile(
+    join(resultDir, 'local-harness-diagnostics.json'),
+    `${await control.command('getLocalHarnessDiagnostics', 'body', { timeoutMs: 5000 })}\n`,
+    'utf8'
+  )
+}
+
 async function main() {
+  const releaseAssetToken = process.env.WEWORK_E2E_RELEASE_ASSET_TOKEN
+  delete process.env.WEWORK_E2E_RELEASE_ASSET_TOKEN
   validateDesktopSegmentOptions()
   const runsProjectPluginE2E = DESKTOP_SEGMENT === 'project-ai-settings'
   await mkdir(resultDir, { recursive: true })
   await markDesktopE2EResultActive(resultDir, { ownerProcessId: process.pid })
   console.log(`[desktop-e2e] result directory: ${resultDir}`)
   const workspacePath = join(resultDir, 'workspace')
-  const secondaryProjectPath = join(resultDir, 'secondary-project-root')
+  const secondaryProjectPath = join(resultDir, 'Codex', 'secondary-project-root')
   const composerProjectPath = join(resultDir, 'composer-project')
-  const homePath = join(resultDir, 'home')
-  const executorHome = join(resultDir, 'executor-home')
+  const usesDefaultUserData = UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(DESKTOP_SEGMENT)
+  const nativeApplicationData = usesDefaultUserData ? desktopApplicationDataDirectory() : null
+  if (nativeApplicationData) await mkdir(nativeApplicationData, { recursive: true })
+  const upgradeHome = nativeApplicationData
+    ? await resolveUpgradeUserHome(resultDir, nativeApplicationData)
+    : null
+  const homePath = upgradeHome?.homePath ?? join(resultDir, 'home')
+  const executorHome = usesDefaultUserData
+    ? join(homePath, '.wegent/workbench/wework/default')
+    : join(resultDir, 'executor-home')
   const codexHome = join(executorHome, 'codex')
   const codexSqliteHome = join(tmpdir(), 'wework-desktop-e2e', String(process.pid), 'codex-sqlite')
   const nativeCodexHome = join(resultDir, 'native-codex')
@@ -1087,7 +1126,11 @@ async function main() {
   const pluginMarketplacePath = join(resultDir, 'plugin-marketplace')
   const marketplacePluginPath = join(resultDir, 'marketplace-plugin')
   const officialPluginRepositoryPath = join(resultDir, 'openai-plugins')
-  const electronUserDataDirectory = join(resultDir, 'electron-user-data')
+  // Cover the production path resolver in the existing upgrade flow. Other
+  // checkpoints retain explicit userData isolation, including rollback coverage.
+  const electronUserDataDirectory = usesDefaultUserData
+    ? join(homePath, '.wegent/workbench/wework/default/user-data')
+    : join(resultDir, 'electron-user-data')
   const appLogPath = join(resultDir, 'app.log')
   const executorLogPath = join(resultDir, 'executor.log')
   await Promise.all([
@@ -1098,10 +1141,30 @@ async function main() {
     mkdir(codexSqliteHome, { recursive: true }),
     mkdir(electronUserDataDirectory, { recursive: true, mode: 0o700 }),
   ])
+  await prepareNativeKeychainPreferences(homePath)
+  // Desktop scenarios own their viewport instead of inheriting first-launch defaults.
+  // The host clamps these bounds to each runner's available display, as before.
   // Exercise consent explicitly; the product default already marks it as asked.
   await writeFile(
     join(electronUserDataDirectory, 'app-preferences.json'),
-    `${JSON.stringify({ telemetryConsentAsked: false, telemetryEnabled: false })}\n`,
+    `${JSON.stringify({
+      telemetryConsentAsked: false,
+      telemetryEnabled: false,
+      mainWindowState: {
+        bounds: { x: 0, y: 0, width: 1440, height: 960 },
+        maximized: true,
+      },
+    })}\n`,
+    { flag: 'wx', mode: 0o600 }
+  )
+  // Background update dialogs steal focus from unrelated keyboard scenarios.
+  // Update scenarios still exercise explicit checks and downloads.
+  await writeFile(
+    join(electronUserDataDirectory, 'renderer-local-storage.json'),
+    `${JSON.stringify({
+      version: 1,
+      entries: { 'wework:autoDownloadUpdates': 'false' },
+    })}\n`,
     { flag: 'wx', mode: 0o600 }
   )
   await writeFile(join(homePath, '.zshrc'), '# Wework desktop E2E shell\n')
@@ -1123,19 +1186,13 @@ async function main() {
       false,
       'The isolated Wework Codex home was not blank before application startup'
     )
-    if (
-      shouldRunPluginSegment('plugin-lifecycle') ||
-      shouldRunPluginSegment('skill-mention-rendering')
-    ) {
+    if (shouldRunPluginSegment('plugin-lifecycle')) {
       await createOfficialPluginMarketplaceFixture({
         marketplaceRoot: pluginMarketplacePath,
         repositoryRoot: officialPluginRepositoryPath,
       })
     }
     await createPluginMarketplaceFixture(marketplacePluginPath)
-    if (shouldRunPluginSegment('core-dsh-plugin-management')) {
-      await createCoreDshPluginFixture(resultDir)
-    }
     await mkdir(nativeCodexHome, { recursive: true })
     await mkdir(join(staleBundledMarketplacePath, '.agents', 'plugins'), { recursive: true })
     await writeFile(
@@ -1150,6 +1207,8 @@ async function main() {
     await createPluginMarketplaceFixture(marketplacePluginPath)
   }
   await runChecked('git', ['init'], { cwd: workspacePath })
+  // Fixture assertions compare exact bytes after Git snapshot restoration.
+  await runChecked('git', ['config', 'core.autocrlf', 'false'], { cwd: workspacePath })
   await runChecked('git', ['config', 'user.name', 'Wework Desktop E2E'], { cwd: workspacePath })
   await runChecked('git', ['config', 'user.email', 'desktop-e2e@wework.local'], {
     cwd: workspacePath,
@@ -1170,14 +1229,21 @@ async function main() {
   const control = new DesktopE2EServer(workspacePath, workspacePath, null, {
     enableMarketplaceConnectorAppsStub: RUNS_PLUGIN_E2E || runsProjectPluginE2E,
   })
+  control.matrixEvidenceDirectory = resultDir
   const modelSwitchVerification = []
   let app
+  const applicationProcessHistory = []
   let appBundlePath
   let blockingNetworkProxy
   let cloudEnvironment
+  let cloudHistorySearch
+  let nativeCloudLogin
   let phase = 'startup'
   let desktopScenarioVerified = false
   let testFailed = false
+  const stopAsyncDiagnostics = startAsyncResourceDiagnostics(
+    join(resultDir, 'node-async-resource-diagnostics.jsonl')
+  )
   try {
     await control.start()
     // Publish bound ports for scenarios without releasing the listening sockets.
@@ -1185,16 +1251,24 @@ async function main() {
     process.env.WEWORK_E2E_CONTROL_SERVER_PORT = new URL(control.controlUrl).port
     desktopScenario = await loadDesktopScenario(process.env.WEWORK_E2E_DESKTOP_SCENARIO_MODULE, {
       appIdentifier,
-      captureScreenshot: (control, name, selector) =>
-        captureVerificationScreenshot(control, name, selector),
+      checkpoint: SELECTED_DESKTOP_SEGMENT,
+      captureScreenshot: (control, name, selector, options) =>
+        captureVerificationScreenshot(control, name, selector, options),
       codexSqliteHome,
+      codexHome,
       executorHome,
       electronUserDataDirectory,
+      usesDefaultUserData,
       homePath,
+      upgradeHome,
       resultDir,
+      releaseAssetToken,
       standalone: DESKTOP_SCENARIO_ONLY,
       uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       modelResponseTimeoutMs: Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000),
+      recordScenarioRequest: (scenario, request) =>
+        control.recordScenarioRequest(scenario, request),
+      restartDesktopApp: options => restartDesktopApp(options),
       workbenchReadyTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
       workspacePath,
     })
@@ -1223,18 +1297,29 @@ async function main() {
         backendEnv: desktopScenario?.backendEnv,
         claudeBinary: desktopScenario?.claudeBinary,
         codexBinary,
+        initialExecutorLatestVersion:
+          SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
+            ? CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION
+            : undefined,
         managedCloudIdentity: CLOUD_ONLY,
         modelServerUrl: control.url,
-        scenarioConfigToml:
-          SELECTED_DESKTOP_SEGMENT === 'rendering-extensions' ? toolDetailsMcpConfigToml() : '',
+        modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
+        remoteExecutorType: desktopScenario?.remoteExecutorType,
+        scenarioConfigToml: shouldConfigureToolDetailsMcp() ? toolDetailsMcpConfigToml() : '',
         workspacePath: desktopScenario?.remoteWorkspacePath ?? workspacePath,
       })
       const [builtExecutor] = await Promise.all([buildExecutor(), cloudEnvironment.startBackend()])
       executorBinary = builtExecutor
+      if (CLOUD_ONLY && SELECTED_DESKTOP_SEGMENT === 'conversation-state') {
+        cloudHistorySearch = createCloudHistorySearchVerification()
+        await cloudHistorySearch.prepareCloud(cloudEnvironment)
+      }
       await desktopScenario?.prepareCloud?.({
         authToken: cloudEnvironment.authToken,
         backendUrl: cloudEnvironment.backendUrl,
         executeDatabase: (sql, params) => cloudEnvironment.executeDatabase(sql, params),
+        executeDatabaseTransaction: statements =>
+          cloudEnvironment.executeDatabaseTransaction(statements),
         queryDatabase: (sql, params) => cloudEnvironment.queryDatabase(sql, params),
         publishPluginRelease: options => cloudEnvironment.publishPluginRelease(options),
         publishOfficialSmartApp: sourcePath => cloudEnvironment.publishOfficialSmartApp(sourcePath),
@@ -1245,23 +1330,29 @@ async function main() {
     }
     desktopScenario?.setExecutorBinary?.(executorBinary)
     const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary)
-    const desktopApp = cloudEnvironment
-      ? (
-          await Promise.all([
-            desktopAppPromise,
-            cloudEnvironment.startRemoteExecutor(executorBinary),
-          ])
-        )[0]
-      : await desktopAppPromise
+    const desktopApp =
+      cloudEnvironment && desktopScenario?.requiresRemoteExecutor !== false
+        ? (
+            await Promise.all([
+              desktopAppPromise,
+              cloudEnvironment.startRemoteExecutor(executorBinary),
+            ])
+          )[0]
+        : await desktopAppPromise
     desktopScenario?.setCloudEnvironment?.(cloudEnvironment)
     const appBinary = desktopApp.binaryPath
     appBundlePath = desktopApp.appBundlePath
     const resolvedAppCodexBinary = desktopApp.codexBinaryPath ?? codexBinary
     if (!RUNS_PLUGIN_E2E) {
+      const codexFixtureHome = desktopScenario?.codexFixtureHome ?? codexHome
+      const usesModelRoutingSubscription = DESKTOP_SEGMENT === 'model-routing' || MODEL_SWITCH_ONLY
+      const modelRoutingConfigToml = usesModelRoutingSubscription
+        ? `openai_base_url = "${control.url}/backend-api/codex"\nchatgpt_base_url = "${control.url}/backend-api/"`
+        : ''
       await writeCodexConfig(
-        codexHome,
+        codexFixtureHome,
         desktopScenario?.modelServerUrl ?? control.url,
-        `${desktopScenario?.codexConfigToml ?? ''}\n${
+        `${desktopScenario?.codexConfigToml ?? ''}\n${modelRoutingConfigToml}\n${
           shouldConfigureToolDetailsMcp() ? toolDetailsMcpConfigToml() : ''
         }\n${
           DESKTOP_SEGMENT === 'permission-modes'
@@ -1274,15 +1365,42 @@ async function main() {
         desktopScenario?.modelProviderId,
         desktopScenario?.modelId
       )
-      await writeFile(
-        join(codexHome, 'auth.json'),
-        `${JSON.stringify({ OPENAI_API_KEY: MODEL_API_KEY })}\n`,
-        'utf8'
-      )
+      if (usesModelRoutingSubscription) {
+        const claims = Buffer.from(
+          JSON.stringify({
+            exp: Math.floor(Date.now() / 1000) + 3600,
+            'https://api.openai.com/auth': {
+              chatgpt_account_id: PROVIDER_SWITCH_SUBSCRIPTION_ACCOUNT_ID,
+              chatgpt_plan_type: 'pro',
+            },
+          })
+        ).toString('base64url')
+        await writeFile(
+          join(codexFixtureHome, 'auth.json'),
+          `${JSON.stringify({
+            auth_mode: 'chatgpt',
+            tokens: {
+              account_id: PROVIDER_SWITCH_SUBSCRIPTION_ACCOUNT_ID,
+              access_token: PROVIDER_SWITCH_SUBSCRIPTION_ACCESS_TOKEN,
+              refresh_token: 'wework-model-switch-e2e-refresh',
+              id_token: `header.${claims}.signature`,
+            },
+            last_refresh: new Date().toISOString(),
+          })}\n`,
+          'utf8'
+        )
+      } else {
+        await writeFile(
+          join(codexFixtureHome, 'auth.json'),
+          `${JSON.stringify({ OPENAI_API_KEY: MODEL_API_KEY })}\n`,
+          'utf8'
+        )
+      }
     }
 
     const needsPackagedHarnessRuntime =
-      SELECTED_DESKTOP_SEGMENT === 'harness-apps' ||
+      desktopScenario?.requiresPackagedHarnessRuntime === true ||
+      SELECTED_DESKTOP_SEGMENT?.startsWith('harness-app-') ||
       (RUNS_PLUGIN_E2E && shouldRunPluginSegment('core-dsh-ui-plugin-composition'))
     const usesReleasePackageRuntimeAssets =
       desktopScenario?.usesReleasePackageRuntimeAssets === true
@@ -1308,9 +1426,17 @@ async function main() {
       CODEX_BIN: resolvedAppCodexBinary,
       CODEX_SQLITE_HOME: codexSqliteHome,
       HOME: homePath,
+      WORKSPACE_ROOT: join(homePath, '.wegent', 'workspace'),
       WEGENT_STANDALONE_WORKSPACE_ROOT: join(homePath, 'Documents', 'Codex'),
       WEGENT_CODEX_HOME: codexHome,
       WEGENT_EXECUTOR_HOME: executorHome,
+      ...(DESKTOP_SEGMENT === 'permission-modes'
+        ? {
+            WEGENT_CODEX_MCP_URL_TIMEOUT_MS: String(MCP_URL_TIMEOUT_MS),
+            WEGENT_CODEX_MCP_FORM_TIMEOUT_MS: String(MCP_FORM_TIMEOUT_MS),
+            WEWORK_E2E_UNANSWERED_MCP_APPROVAL_SERVER: UNANSWERED_MCP_APPROVAL_SERVER,
+          }
+        : {}),
       WEWORK_EXECUTOR_ISOLATION_OVERRIDE: 'false',
       WEGENT_EXECUTOR_LOG_DIR: resultDir,
       WEGENT_EXECUTOR_LOG_FILE: 'executor.log',
@@ -1319,9 +1445,7 @@ async function main() {
       VITE_WEWORK_E2E: 'true',
       WEWORK_E2E_BACKGROUND_WINDOW: process.env.WEWORK_E2E_BACKGROUND_WINDOW ?? '1',
       WEWORK_E2E_DISABLE_COMPONENT_UPDATES: '1',
-      ...(DESKTOP_SEGMENT === 'local-file-preview'
-        ? { WEWORK_E2E_LOCAL_FILE_READ_DELAY_MS: '1500' }
-        : {}),
+      WEWORK_E2E_DISABLE_PYTHON_BOOTSTRAP: '1',
       WEWORK_APP_CONFIG_DIR: join(homePath, 'app-config'),
       WEWORK_E2E_CLOUD_BACKEND_URL: cloudEnvironment?.backendUrl ?? control.url,
       WEWORK_E2E_CLOUD_TOKEN:
@@ -1329,6 +1453,7 @@ async function main() {
         desktopScenario?.authToken ??
         'wework-desktop-e2e-cloud-token',
       WEWORK_E2E_CONTROL_URL: control.controlUrl,
+      WEWORK_DESKTOP_CONTROL_REGISTRY_DIR: join(resultDir, 'desktop-control'),
       WEWORK_E2E_MODEL_API_KEY: MODEL_API_KEY,
       WEWORK_E2E_MODEL_SERVER_URL: control.url,
       WEWORK_E2E_CODEX_HOME_INITIALIZATION: RUNS_PLUGIN_E2E ? 'true' : 'false',
@@ -1369,6 +1494,9 @@ async function main() {
       'WEGENT_RUNTIME_AUTH_TOKEN',
       'WEGENT_TASK_ID',
       'WEGENT_TASK_WORKSPACE',
+      'WEGENT_WORKSPACE_ROOT',
+      'LOCAL_WORKSPACE_ROOT',
+      'WEGENT_EXECUTOR_PROJECTS_DIR',
       'WEGENT_WORKBENCH_HOME',
       'WEGENT_CAPABILITIES_HOME',
       'WEGENT_CLAUDE_HOME',
@@ -1379,52 +1507,145 @@ async function main() {
       'WEWORK_CORE_PLUGINS_SHA256',
       'WEWORK_HARNESS_RESOURCE_ROOT',
       'WEWORK_HARNESS_RUNTIME_ROOT',
+      'WEWORK_RELEASE_SUPERVISED',
+      'WEWORK_RELEASE_ROOT',
+      'WEWORK_ACTIVE_RELEASE_ID',
+      'WEWORK_COMPONENT_DATA_DIRECTORY',
+      'WEWORK_E2E_RELEASE_FAILURE_VERSION',
+      'WEWORK_E2E_ROLLBACK_FAILURE',
       'WEWORK_NODE_BIN',
       'WEWORK_NODE_PATH',
       'WEWORK_NODE_RUNTIME_ROOT',
     ]) {
       delete appEnvironment[key]
     }
+    if (shouldRunDesktopCheckpoint('cloud-project-creation')) {
+      // New Backend clone coverage shares the fixture's existing native root.
+      appEnvironment.WEGENT_EXECUTOR_PROJECTS_DIR = appEnvironment.WORKSPACE_ROOT
+    }
     if (electronCoreRuntimeRoot) {
       appEnvironment.WEWORK_HARNESS_RUNTIME_ROOT = electronCoreRuntimeRoot
     }
-    Object.assign(appEnvironment, desktopScenario?.appEnvironment ?? {})
+    Object.assign(
+      appEnvironment,
+      desktopScenario?.appEnvironment ?? {},
+      cloudHistorySearch?.appEnvironment ?? {}
+    )
     if (DESKTOP_SEGMENT === 'running-conversation-history') {
       appEnvironment.WEWORK_E2E_RUNTIME_TRANSCRIPT_DELAY_MS = '1500'
     } else {
       delete appEnvironment.WEWORK_E2E_RUNTIME_TRANSCRIPT_DELAY_MS
     }
     appEnvironment.WEWORK_APP_IDENTIFIER = appIdentifier
+    if (usesDefaultUserData) {
+      const cleanEnvironment = upgradeUserEnvironment(appEnvironment, homePath)
+      for (const key of Object.keys(appEnvironment)) delete appEnvironment[key]
+      Object.assign(appEnvironment, cleanEnvironment)
+    }
+    if (DESKTOP_SEGMENT === 'remote-device-onboarding') {
+      await prepareRemoteDeviceConversationModel(electronUserDataDirectory, control.url)
+    }
     await desktopScenario?.prepareApp?.({ appBinary, appEnvironment, codexHome, control })
+    await desktopScenario?.prepareUserDataLaunch?.()
+    const usesNativeCloudInspector =
+      cloudEnvironment && (!desktopScenario || desktopScenario.requiresNativeCloudAuthorization)
     const electronLaunchArguments = resolveElectronLaunchArguments({
-      extraArguments: desktopScenario?.electronLaunchArguments ?? [],
+      extraArguments: [
+        ...(usesNativeCloudInspector ? ['--inspect=127.0.0.1:0'] : []),
+        ...(process.platform === 'win32'
+          ? ['--enable-logging=file', `--log-file=${join(resultDir, 'electron.log')}`]
+          : []),
+        ...(desktopScenario?.electronLaunchArguments ?? []),
+      ],
     })
     const launchWorkingDirectory = desktopScenario?.launchWorkingDirectory ?? weworkDir
     if (desktopScenario?.launchWorkingDirectory) {
       await mkdir(launchWorkingDirectory, { recursive: true })
     }
     let activeAppEnvironment = appEnvironment
-    const startDesktopAppProcess = async () => {
-      const child = spawn(appBinary, electronLaunchArguments, {
+    let ownedApplicationStartupDeadline = null
+    const startDesktopAppProcess = async (timeoutMs = DESKTOP_READY_TIMEOUT_MS) => {
+      const ownsApplication =
+        process.platform === 'win32' && !desktopScenario?.usesReleasePackageRuntimeAssets
+      ownedApplicationStartupDeadline = ownsApplication ? Date.now() + timeoutMs : null
+      const launchOptions = {
         cwd: launchWorkingDirectory,
         env: activeAppEnvironment,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
+      }
+      // Delivered launchers own their upgrade handoffs; source apps own one test lifetime.
+      const owned = ownsApplication
+        ? await launchWindowsOwnedApplication(
+            appBinary,
+            electronLaunchArguments,
+            launchOptions,
+            resultDir,
+            Math.max(0, ownedApplicationStartupDeadline - Date.now())
+          )
+        : null
+      const child = owned?.launcher ?? spawn(appBinary, electronLaunchArguments, launchOptions)
+      const nativeInspector = usesNativeCloudInspector ? readInspectorEndpoint(child) : null
+      nativeInspector?.catch(() => undefined)
+      const processState = { pid: child.pid, launchedAt: new Date().toISOString() }
+      applicationProcessHistory.push(processState)
+      child.once('error', error => {
+        processState.error = error.message
+        control.fail(error)
       })
-      await markDesktopE2EResultActive(resultDir, {
-        applicationProcessId: child.pid,
-        ownerProcessId: process.pid,
+      child.once('exit', (code, signal) => {
+        Object.assign(processState, { code, signal, exitedAt: new Date().toISOString() })
       })
       await Promise.all([
-        appendProcessOutput(child.stdout, appLogPath),
-        appendProcessOutput(child.stderr, appLogPath),
+        appendProcessOutput(child.stdout, appLogPath, child),
+        appendProcessOutput(child.stderr, appLogPath, child),
       ])
-      return child
+      const application = owned ? await owned.application : child
+      processState.pid = application.pid
+      try {
+        const scenarioStartup = desktopScenario?.appProcessStarted?.(application)
+        // Install inspector listeners while the owned Windows process is suspended.
+        scenarioStartup?.catch(() => undefined)
+        await markDesktopE2EResultActive(resultDir, {
+          applicationProcessId: application.pid,
+          ownerProcessId: process.pid,
+        })
+        if (process.platform === 'win32') {
+          const stopObserving = observeWindowsSocketExhaustion([child.stdout, child.stderr], () => {
+            void Promise.resolve()
+              .then(() => {
+                const snapshot = collectWindowsNetworkDiagnostics()
+                return writeFile(
+                  join(resultDir, 'windows-network-exhaustion-at-error.json'),
+                  JSON.stringify(snapshot, null, 2),
+                  { flag: 'wx' }
+                )
+              })
+              .catch(error => {
+                if (error.code !== 'EEXIST') {
+                  console.error('[desktop-e2e] Immediate network diagnostics failed:', error.code)
+                }
+              })
+          })
+          child.once('exit', stopObserving)
+        }
+        await owned?.resume()
+        await scenarioStartup
+        if (nativeInspector) {
+          control.nativeInspectorPort = Number(new URL(await nativeInspector).port)
+        }
+      } catch (error) {
+        await stopDesktopAppProcess(application)
+        throw error
+      }
+      control.applicationProcessId = application.pid
+      return application
     }
     app = await startDesktopAppProcess()
     const restartDesktopApp = async (options = null) => {
       const beforeStart = typeof options === 'function' ? options : options?.afterStop
-      const previousUserDataDirectory = activeAppEnvironment.WEWORK_USER_DATA_DIR
+      const previousUserDataDirectory =
+        activeAppEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory
       const desktopDeviceIdPath = join(previousUserDataDirectory, 'desktop-device-id')
       const desktopDeviceIdBeforeRestart = (await readFile(desktopDeviceIdPath, 'utf8')).trim()
       assert.match(
@@ -1433,7 +1654,16 @@ async function main() {
         'Wework did not persist a valid Electron device identity before restart'
       )
       const readyCountBeforeRestart = control.readyCount
-      await stopDesktopAppProcess(app)
+      const forceSnapshot = options?.forceStop
+        ? JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
+        : null
+      if (forceSnapshot) {
+        await writeFile(
+          join(resultDir, 'forced-restart-process-tree.json'),
+          JSON.stringify(forceSnapshot, null, 2)
+        )
+      }
+      await stopDesktopAppProcess(app, { forceSnapshot })
       await beforeStart?.()
       if (typeof options === 'object' && options?.appEnvironmentOverrides) {
         activeAppEnvironment = {
@@ -1441,13 +1671,29 @@ async function main() {
           ...options.appEnvironmentOverrides,
         }
       }
-      app = await startDesktopAppProcess()
+      if (
+        options?.expectNewDeviceIdentity === true &&
+        !options.appEnvironmentOverrides?.WEWORK_APP_IDENTIFIER
+      ) {
+        // A profile is not hardware identity. Give each simulated device its own
+        // application namespace, and reuse it when returning to that device.
+        const profile = activeAppEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory
+        activeAppEnvironment.WEWORK_APP_IDENTIFIER = simulatedDeviceApplicationId({
+          applicationId: appEnvironment.WEWORK_APP_IDENTIFIER,
+          originalProfile: appEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory,
+          profile,
+        })
+      }
+      app = await startDesktopAppProcess(WORKBENCH_READY_TIMEOUT_MS)
       await withTimeout(
         control.awaitReadyAfter(readyCountBeforeRestart),
-        WORKBENCH_READY_TIMEOUT_MS,
+        ownedApplicationStartupDeadline === null
+          ? WORKBENCH_READY_TIMEOUT_MS
+          : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
         'The restarted Wework application did not reconnect to the desktop controller'
       )
-      const nextUserDataDirectory = activeAppEnvironment.WEWORK_USER_DATA_DIR
+      const nextUserDataDirectory =
+        activeAppEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory
       const nextDeviceIdPath = join(nextUserDataDirectory, 'desktop-device-id')
       const desktopDeviceIdAfterRestart = (await readFile(nextDeviceIdPath, 'utf8')).trim()
       assert.match(
@@ -1468,11 +1714,6 @@ async function main() {
         )
       } else {
         assert.equal(
-          nextUserDataDirectory,
-          previousUserDataDirectory,
-          'Restarting Wework unexpectedly changed the Electron user data directory'
-        )
-        assert.equal(
           desktopDeviceIdAfterRestart,
           desktopDeviceIdBeforeRestart,
           'Restarting Wework changed the persisted Electron device identity'
@@ -1482,16 +1723,37 @@ async function main() {
     }
     desktopScenario?.setRestartDesktopApp?.(restartDesktopApp)
 
-    const ready = await withTimeout(
-      control.awaitReady(),
-      DESKTOP_READY_TIMEOUT_MS,
-      'Timed out waiting for the real Electron application to connect to the Desktop E2E controller'
-    )
+    const readiness = control.awaitReady()
+    // Release-pair diagnostics retain their previously certified startup deadline.
+    const ready =
+      usesReleasePackageRuntimeAssets && !usesDefaultUserData
+        ? await waitForColdPackageStartup(readiness, appLogPath, {
+            phaseTimeoutMs: DESKTOP_READY_TIMEOUT_MS,
+          })
+        : await withTimeout(
+            readiness,
+            ownedApplicationStartupDeadline === null
+              ? DESKTOP_READY_TIMEOUT_MS
+              : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
+            'Timed out waiting for the real Electron application to connect to the Desktop E2E controller'
+          )
     assert.match(
       String(ready.location ?? ''),
       /^https?:/,
       'The Electron desktop controller did not connect from its local renderer origin'
     )
+    if (usesNativeCloudInspector) {
+      assert.ok(cloudEnvironment, 'Native desktop login requires the real Backend environment')
+      nativeCloudLogin = nativeCloudAuthorizationFixture(
+        {
+          backendUrl: appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL,
+          authToken: cloudEnvironment.authToken,
+        },
+        electronUserDataDirectory,
+        control
+      )
+      await nativeCloudLogin.authorize()
+    }
     if (VERIFIES_INITIAL_TELEMETRY_CONSENT) {
       await verifyInitialTelemetryConsent(control, [
         workspacePath,
@@ -1547,14 +1809,17 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         )
       await verifyStartupIgnoresBlockedCodexNetwork({
         blockingNetworkProxy,
+        bundledMarketplacePath: join(
+          executorHome,
+          'capabilities',
+          'bundled-marketplaces',
+          'wework-personal'
+        ),
+        codexHome,
         configureCodex,
         control,
         restartDesktopApp,
       })
-      await waitForBundledMarketplaceRegistration(
-        codexHome,
-        join(executorHome, 'capabilities', 'bundled-marketplaces', 'wework-personal')
-      )
     }
     if (SYSTEM_DRAG_PANEL_ONLY) {
       phase = 'system-drag-panel-layout'
@@ -1565,7 +1830,18 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
 
     if (desktopScenario && DESKTOP_SCENARIO_ONLY) {
       phase = 'desktop-extension-scenario'
+      if (
+        !desktopScenario.verifiesStandInOnboarding &&
+        (DESKTOP_SEGMENT.startsWith('stand-in') ||
+          DESKTOP_SEGMENT === 'application-menu' ||
+          DESKTOP_SEGMENT.startsWith('coordination-'))
+      ) {
+        await prepareStandInOnboardingFixture(control, cloudEnvironment, WORKBENCH_READY_TIMEOUT_MS)
+      }
       await desktopScenario.verify(control)
+      if (DESKTOP_SEGMENT === 'local-harness') {
+        await writeLocalHarnessDiagnostics(control, resultDir)
+      }
       await writeFile(
         join(resultDir, 'model-requests.json'),
         `${JSON.stringify(control.modelRequests, null, 2)}\n`,
@@ -1657,6 +1933,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           appBundlePath,
           appIdentifier,
           cloudEnvironment,
+          cloudHistorySearch,
           codexHome,
           control,
           desktopScenario,
@@ -1685,12 +1962,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           control,
           cloudEnvironment,
           setCodexUpstreamProtocol: protocol =>
-            writeCodexConfig(
-              join(executorHome, 'codex'),
-              control.url,
-              '',
-              codexUpstreamApiFormat(protocol)
-            ),
+            setMatrixUpstreamProtocol(join(executorHome, 'codex'), protocol),
           workspacePath,
         })
       }
@@ -1722,6 +1994,13 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await triggerModelReloadUntilCloudFailure(control)
     control.restoreCloudModels()
     await control.command('dispatchLocalModelSettingsChanged', '')
+    // The composer mounts before native Codex initialization finishes. Establish
+    // the configured local catalog prerequisite before inspecting model options.
+    await control.command(
+      'waitFor',
+      '[data-testid="model-selector-button"][data-model-provider-id]:not([data-model-provider-id=""])',
+      { timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
+    )
     const canonicalModelOption = `model-option-${DEFAULT_MODEL_ID}`
     const synthesizedModelOption = `model-option-codex-${DEFAULT_MODEL_ID}`
     const publicModelOption = `model-option-${CLOUD_PUBLIC_MODEL_NAME}`
@@ -1745,16 +2024,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     )
     await captureVerificationScreenshot(control, '00-canonical-model-catalog.png')
     await control.command('press', 'body', { key: 'Escape' })
-
-    if (TOOL_BLOCK_ORDER_ONLY) {
-      phase = 'tool-block-chronological-order'
-      await verifyToolBlockChronologicalOrder({
-        composerSelector: ACTIVE_COMPOSER_SELECTOR,
-        control,
-      })
-      console.log(`Wework desktop tool-block-order E2E passed. Evidence: ${resultDir}`)
-      return
-    }
 
     if (RETRY_ONLY) {
       phase = 'retry-failure-restoration'
@@ -1846,6 +2115,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           control,
           ACTIVE_COMPOSER_SELECTOR,
           `${TURN_NAVIGATION_REGRESSION_PROMPT_PREFIX}_${turnNumber}`
+        )
+        await control.awaitScenarioRequestCount(
+          'turn_navigation',
+          turnNumber,
+          Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
         )
         await control.command(
           'waitFor',
@@ -1960,19 +2234,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       await verifyLastUserMessageEdit({
         composerSelector: ACTIVE_COMPOSER_SELECTOR,
         control,
+        restartDesktopApp,
       })
       console.log(`Wework desktop message-edit E2E passed. Evidence: ${resultDir}`)
-      return
-    }
-
-    if (DESKTOP_SEGMENT === 'automation-lifecycle' || AUTOMATION_ONLY) {
-      phase = 'automation-lifecycle'
-      await verifyAutomationLifecycle(control, executorHome, homePath)
-      console.log(
-        AUTOMATION_ONLY
-          ? `Wework desktop automation E2E passed. Evidence: ${resultDir}`
-          : `Wework desktop automation-lifecycle checkpoint passed. Evidence: ${resultDir}`
-      )
       return
     }
 
@@ -2004,22 +2268,13 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         })
         return officialPluginFixture
       }
-
-      if (shouldRunPluginSegment('core-dsh-plugin-management')) {
-        phase = 'core-dsh-plugin-management'
-        await verifyCoreDshPluginManagement({
-          control,
-          pluginRoot: join(resultDir, 'core-dsh-e2e-plugin'),
-          restartDesktopApp,
-          userDataDirectory: electronUserDataDirectory,
-        })
-      }
       if (shouldRunPluginSegment('plugin-composer-network-isolation')) {
         phase = 'plugin-composer-network-isolation'
         await verifyComposerPluginNetworkIsolation({
           blockingNetworkProxy,
           codexHome,
           control,
+          electronUserDataDirectory,
           marketplacePath: marketplacePluginPath,
           restartDesktopApp,
           workspacePath,
@@ -2042,17 +2297,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           control,
           fixture: await ensureOfficialPluginFixture(),
         })
-      }
-      if (shouldRunPluginSegment('skill-mention-rendering')) {
-        phase = 'skill-mention-rendering'
-        await verifySkillMentionRendering({
-          control,
-          fixture: await ensureOfficialPluginFixture(),
-        })
-      }
-      if (shouldRunPluginSegment('sites-plugin-auto-install')) {
-        phase = 'sites-plugin-auto-install'
-        await verifySitesPluginAutoInstall(control, executorHome)
       }
       if (officialPluginFixture) {
         phase = 'plugin-uninstall'
@@ -2183,11 +2427,14 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           testId.startsWith('project-menu-') && !projectMenusBeforeProjectAiSettings.has(testId)
       )
       assert.ok(projectMenuTestId, 'The project AI settings fixture identity was not found')
+      const projectId = projectMenuTestId.slice('project-menu-'.length)
+      phase = 'project-menu-pointer-input'
+      await verifyProjectMenuPointerInput(control, projectId, DEFAULT_STEP_TIMEOUT_MS)
       await verifyProjectAiSettings({
         codexHome,
         composerSelector: ACTIVE_COMPOSER_SELECTOR,
         control,
-        projectId: projectMenuTestId.slice('project-menu-'.length),
+        projectId,
         setPhase: value => {
           phase = value
         },
@@ -2204,87 +2451,15 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     if (DESKTOP_SEGMENT === 'permission-modes') {
       phase = 'permission-modes'
       await verifyPermissionModes(control)
+      await verifyRiskyCommandApproval(control, workspacePath)
       console.log(`Wework desktop permission-modes checkpoint passed. Evidence: ${resultDir}`)
       return
-    }
-
-    if (shouldRunDesktopCheckpoint('workspace-tabs')) {
-      phase = 'workspace-startup-tab'
-      await verifyDefaultWorkspaceStartupTab(control)
-      phase = 'workspace-issue-creation'
-      await verifyWorkspaceIssueCreation(control)
-      phase = 'workspace-tab-isolation'
-      await verifyWorkspaceTabIsolation(control, restartDesktopApp)
-      if (shouldStopAfterDesktopCheckpoint('workspace-tabs')) {
-        console.log(`Wework desktop workspace-tabs checkpoint passed. Evidence: ${resultDir}`)
-        return
-      }
-    }
-
-    if (shouldRunDesktopCheckpoint('priority-filter')) {
-      phase = 'priority-filter'
-      await verifyPriorityFilter({ composerSelector: ACTIVE_COMPOSER_SELECTOR, control })
-      phase = 'request-user-input-async'
-      await verifyAsyncRequestUserInput({
-        composerSelector: ACTIVE_COMPOSER_SELECTOR,
-        control,
-        executorHome,
-      })
-      phase = 'async-question-waiting-indicator'
-      await verifyAsyncQuestionWaitingIndicator({
-        composerSelector: ACTIVE_COMPOSER_SELECTOR,
-        control,
-        executorHome,
-      })
-      phase = 'runtime-task-order-unread'
-      await verifyRuntimeTaskOrderAndUnreadVisibility({
-        composerSelector: ACTIVE_COMPOSER_SELECTOR,
-        control,
-        executorHome,
-      })
-      if (shouldStopAfterDesktopCheckpoint('priority-filter')) {
-        console.log(`Wework desktop priority-filter checkpoint passed. Evidence: ${resultDir}`)
-        return
-      }
-    }
-
-    if (shouldRunDesktopCheckpoint('telemetry-consent')) {
-      phase = 'telemetry-preference'
-      await verifyTelemetryPreference(control)
-      phase = 'codex-catalog-override'
-      await verifyCodexCatalogOverride(control, DEFAULT_MODEL_ID)
-      verifyTelemetryRemainsDisabled(control)
-      if (shouldStopAfterDesktopCheckpoint('telemetry-consent')) {
-        console.log(`Wework desktop telemetry checkpoint passed. Evidence: ${resultDir}`)
-        return
-      }
-    }
-
-    if (shouldRunDesktopCheckpoint('fork-provider-preservation')) {
-      phase = 'fork-provider-model-preservation'
-      await verifyForkProviderModelPreservation({
-        composerSelector: ACTIVE_COMPOSER_SELECTOR,
-        control,
-        executorHome,
-        newConversationSelector: '[data-testid="new-chat-button"]',
-      })
-      if (shouldStopAfterDesktopCheckpoint('fork-provider-preservation')) {
-        console.log(
-          `Wework desktop fork-provider-preservation checkpoint passed. Evidence: ${resultDir}`
-        )
-        return
-      }
     }
 
     if (shouldRunDesktopCheckpoint('core-task-flow')) {
       if (!GUIDANCE_SCROLL_ONLY && !GUIDANCE_BACKGROUND_ONLY && !SIDE_CHAT_ONLY) {
         phase = 'workspace-document-tabs'
         await verifyWorkspaceDocumentTabs(control)
-
-        if (shouldRunDesktopCheckpoint('automation-lifecycle')) {
-          phase = 'automation-lifecycle'
-          await verifyAutomationLifecycle(control, executorHome, homePath)
-        }
 
         phase = 'cloud-work-page'
         await verifyCloudWorkPage(control)
@@ -2387,6 +2562,23 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await control.command('waitFor', secondaryProjectRowSelector, {
       text: 'secondary-project',
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+
+    phase = 'codex-directory-project-reload'
+    const readyCountBeforeProjectReload = control.readyCount
+    await control.command('reloadMainWindow', 'body')
+    await withTimeout(
+      control.awaitReadyAfter(readyCountBeforeProjectReload),
+      WORKBENCH_READY_TIMEOUT_MS,
+      'The workbench did not reconnect after reloading the Codex-directory project'
+    )
+    await control.command('waitFor', secondaryProjectRowSelector, {
+      text: 'secondary-project',
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+    await control.command('waitFor', '[data-testid="project-work-button"]', {
+      text: 'secondary-project',
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     })
 
     phase = 'composer-project-folder-select'
@@ -2636,7 +2828,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     let associatedTaskTabTestId = null
     if (
       shouldRunDesktopCheckpoint('core-task-flow') ||
-      shouldRunDesktopCheckpoint('task-status-sync') ||
       shouldRunDesktopCheckpoint('task-board-association')
     ) {
       phase = 'project-space-default-association-setup'
@@ -2708,7 +2899,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     let taskRowCompletionText = COMPLETION_TEXT
     if (
       shouldRunDesktopCheckpoint('core-task-flow') ||
-      shouldRunDesktopCheckpoint('task-status-sync') ||
       shouldRunDesktopCheckpoint('task-board-association')
     ) {
       const activeModelSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="model-selector-button"]`
@@ -2722,12 +2912,41 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           testId.startsWith('runtime-local-task-row-')
         )
       )
+      const [viewport] = JSON.parse(
+        await control.command(
+          'getElementMetrics',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-content"]`
+        )
+      )
+      const [dock] = JSON.parse(
+        await control.command(
+          'getElementMetrics',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-empty-composer-dock"]`
+        )
+      )
+      const [environmentSpacer] = JSON.parse(
+        await control.command(
+          'getElementMetrics',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="environment-info-panel-spacer"]`
+        )
+      )
+      const usableCenter = viewport.left + (viewport.width - environmentSpacer.width) / 2
+      const dockCenter = dock.left + dock.width / 2
+      assert.ok(
+        Math.abs(dockCenter - usableCenter) <= 2,
+        `The new-task composer must be centered in its workbench. Center offset: ${dockCenter - usableCenter}px`
+      )
+      const bottomGap = viewport.bottom - dock.bottom
+      assert.ok(
+        bottomGap >= 0 && bottomGap <= 16,
+        `The new-task composer must stay at the bottom of its workbench. Bottom gap: ${bottomGap}px`
+      )
       phase = 'initial-task'
-      await sendPrompt(control, composerSelector, TASK_PROMPT)
-      const initialTaskRequest = await withTimeout(
-        control.awaitScenarioRequest('initial'),
-        DEFAULT_STEP_TIMEOUT_MS,
-        'The model service did not receive the initial task request'
+      const initialTaskRequest = await sendPromptUntilScenarioRequest(
+        control,
+        composerSelector,
+        TASK_PROMPT,
+        'initial'
       )
       const runningTaskSnapshot = await waitForSnapshot(
         control,
@@ -2747,43 +2966,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         phase = 'project-space-running-task-synchronized'
         await verifyTrackedTaskRunningStatus(control, associatedTaskTabTestId)
       }
-      if (shouldRunDesktopCheckpoint('task-status-sync')) {
-        phase = 'project-space-settled-task-synchronized'
-        control.releaseInitialToolExecution()
-        await control.command('waitFor', '[data-testid="message-assistant"]', {
-          text: COMPLETION_TEXT,
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
-        await verifyTrackedTaskSettledStatus(control)
-        await control.command('click', `[data-testid="${associatedTaskTabTestId}"]`)
-        await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
-        control.setScenario('follow_up')
-        await sendPromptUntilScenarioRequest(
-          control,
-          composerSelector,
-          FOLLOW_UP_PROMPT,
-          'follow_up'
-        )
-        try {
-          await verifyTrackedTaskBoardRunningStatus(control, null)
-        } finally {
-          control.releaseFollowUpResponse()
-        }
-        await control.command('click', `[data-testid="${associatedTaskTabTestId}"]`)
-        await control.command('waitFor', '[data-testid="message-assistant"]', {
-          text: FOLLOW_UP_COMPLETION_TEXT,
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
-        await writeFile(
-          join(resultDir, 'model-requests.json'),
-          `${JSON.stringify(control.modelRequests, null, 2)}\n`,
-          'utf8'
-        )
-        console.log(`Wework desktop task-status-sync checkpoint passed. Evidence: ${resultDir}`)
-        return
-      }
       if (shouldRunDesktopCheckpoint('task-board-association')) {
         phase = 'project-space-task-board-association'
         assertDefaultIssueContextAbsent(initialTaskRequest)
@@ -2801,7 +2983,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         )
         control.setScenario('checkpoint_task')
         const enrichedIssueRequest = await sendProjectAiCheckpointPrompt(control, composerSelector)
-        assertDefaultIssueContextInjected(enrichedIssueRequest)
+        assertDefaultIssueReferenceIncluded(enrichedIssueRequest)
         phase = 'cloud-issue-task-sidebar-restored'
         await reloadMainWindow(
           control,
@@ -2836,7 +3018,15 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         control.setScenario('late_bound_project_space')
         const lateBoundRequestCount =
           control.scenarioRequests.get('late_bound_project_space')?.length ?? 0
-        await sendPrompt(control, composerSelector, LATE_BOUND_PROJECT_SPACE_PROMPT)
+        // Native admission precedes this four-request tool loop. Reuse its
+        // model-request readiness boundary instead of spending the loop budget
+        // on UI submission and native thread initialization.
+        await sendPromptUntilScenarioRequest(
+          control,
+          composerSelector,
+          LATE_BOUND_PROJECT_SPACE_PROMPT,
+          'late_bound_project_space'
+        )
         await control.awaitScenarioRequestCount(
           'late_bound_project_space',
           lateBoundRequestCount + 4
@@ -2845,6 +3035,12 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           text: LATE_BOUND_PROJECT_SPACE_COMPLETION_TEXT,
           timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         })
+        await control.command('click', '[data-testid="work-item-guide-open-summary"]')
+        await control.command('waitFor', '[data-testid="work-item-context-panel"]', {
+          visible: true,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        await captureVerificationScreenshot(control, 'task-board-association-context-pill-open.png')
         await writeFile(
           join(resultDir, 'model-requests.json'),
           `${JSON.stringify(control.modelRequests, null, 2)}\n`,
@@ -2968,35 +3164,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         taskRowTestId,
         userText: TASK_PROMPT,
       })
-      phase = 'private-im-model-binding'
-      await control.command('click', '[data-testid="continue-in-im-button"]')
-      await withTimeout(
-        (async () => {
-          while (control.runtimeImBindingRequests.length === 0) {
-            await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
-          }
-        })(),
-        DEFAULT_STEP_TIMEOUT_MS,
-        'The runtime task was not bound to the private IM session'
-      )
-      await withTimeout(
-        (async () => {
-          while (
-            Number(
-              await control.command('getElementCount', '[data-testid="continue-im-dialog-overlay"]')
-            ) !== 0
-          ) {
-            await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
-          }
-        })(),
-        DEFAULT_STEP_TIMEOUT_MS,
-        'The single private IM session dialog did not close after automatic binding'
-      )
-      const runtimeImBinding = control.runtimeImBindingRequests.at(-1)
+      phase = 'private-im-stand-in-entry'
       assert.equal(
-        runtimeImBinding?.modelSelection?.modelName,
-        DEFAULT_MODEL_ID,
-        'The private IM binding did not preserve the active runtime model'
+        await control.command('getElementCount', '[data-testid="continue-in-im-button"]'),
+        '0',
+        'Private IM connects through stand-in settings instead of a task binding'
       )
       if (associatedTaskTabTestId) {
         phase = 'project-space-selected-task-tracked'
@@ -3289,6 +3461,10 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         'The request-user-input task did not expose its runtime task ID'
       )
       const requestInputTaskRowTestId = `runtime-local-task-row-${requestInputTaskId}`
+      await verifyRuntimeWorkSilentRefresh(
+        control,
+        requestInputDebugSnapshot.workbench.currentRuntimeTask
+      )
       await control.command('waitFor', `[data-testid="${requestInputTaskRowTestId}"]`, {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
@@ -3440,6 +3616,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         composerSelector,
         control,
         executorLogPath,
+        nativeCompletionRace: true,
       })
 
       phase = 'goal-restart-recovery'
@@ -3471,39 +3648,91 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       phase = 'queue-management'
       await verifyPausedQueueLifecycle({ composerSelector, control })
 
-      phase = 'cancellation'
+      phase = 'early-cancellation'
       control.setScenario('cancellation')
-      await sendPrompt(control, composerSelector, CANCELLATION_PROMPT)
-      await withTimeout(
-        control.awaitScenarioRequest('cancellation'),
-        DEFAULT_STEP_TIMEOUT_MS,
-        'The model service did not receive the cancellation request'
-      )
-      await control.command('waitFor', '[data-testid="pause-response-button"]', {
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      await control.command('holdLocalExecutorRequests', 'body', {
+        value: JSON.stringify({ method: 'runtime.tasks.send', phase: 'before-dispatch' }),
       })
-      const cancellationTaskSnapshot = JSON.parse(
-        await control.command('getWorkbenchDebugSnapshot', 'body')
-      )
-      const cancelledTaskId = cancellationTaskSnapshot.workbench?.currentRuntimeTask?.taskId
-      assert.ok(cancelledTaskId, 'The running cancellation task did not expose its runtime task ID')
-      const cancellationExecutorLogOffset = (
-        await readFile(executorLogPath, 'utf8').catch(() => '')
-      ).length
-      await control.command('click', '[data-testid="pause-response-button"]')
-      await waitForLogPattern(
-        executorLogPath,
-        /app IPC request finished .* method=runtime\.tasks\.cancel .* ok=true/,
-        { fromOffset: cancellationExecutorLogOffset }
-      )
-      await waitForWorkbenchDebugState(
-        control,
-        snapshot =>
-          snapshot.workbench?.currentRuntimeTask?.taskId === cancelledTaskId &&
-          snapshot.workbench?.lifecycleCurrentTaskRunning === false &&
-          snapshot.pane?.status?.taskExecution?.status === 'cancelled',
-        'The current cancellation did not settle before releasing the upstream response'
-      )
+      let cancelledTaskId
+      let cancellationRequestCountBeforeStop
+      let earlyPromptVisibleBeforeCancel = false
+      let unboundCancellationTurn
+      try {
+        await sendPrompt(control, composerSelector, CANCELLATION_PROMPT)
+        const heldSend = JSON.parse(
+          await withTimeout(
+            control.command('awaitLocalExecutorRequestHold', 'body'),
+            DEFAULT_STEP_TIMEOUT_MS,
+            'The cancellation fixture did not reach the pre-dispatch send gate'
+          )
+        )
+        assert.equal(
+          heldSend?.method,
+          'runtime.tasks.send',
+          'The cancellation fixture held an unexpected local executor request'
+        )
+        await control.command('waitFor', '[data-testid="pause-response-button"]', {
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        const cancellationTaskSnapshot = await waitForWorkbenchDebugState(
+          control,
+          snapshot =>
+            Boolean(snapshot.workbench?.currentRuntimeTask?.taskId) &&
+            snapshot.workbench?.activeLifecycle?.turn?.active === true &&
+            snapshot.workbench.activeLifecycle.turn.id === null,
+          'The early cancellation did not run against an unbound turn'
+        )
+        cancelledTaskId = cancellationTaskSnapshot.workbench.currentRuntimeTask.taskId
+        unboundCancellationTurn = cancellationTaskSnapshot.workbench.activeLifecycle.turn
+        assert.equal(
+          cancellationTaskSnapshot.pane?.messageSummary?.activeAssistantMessage,
+          null,
+          'Cancellation was delayed until an assistant turn was already streaming'
+        )
+        cancellationRequestCountBeforeStop =
+          control.scenarioRequests.get('cancellation')?.length ?? 0
+        assert.equal(
+          cancellationRequestCountBeforeStop,
+          0,
+          'The pre-bind cancellation fixture reached the model before stopping'
+        )
+        const cancellationTextBeforeStop = await control.command('getText', 'body')
+        earlyPromptVisibleBeforeCancel = cancellationTextBeforeStop.includes(CANCELLATION_PROMPT)
+        assert.equal(
+          earlyPromptVisibleBeforeCancel,
+          true,
+          'The unbound cancellation fixture did not render its optimistic prompt'
+        )
+        const cancellationExecutorLogOffset = (
+          await readFile(executorLogPath, 'utf8').catch(() => '')
+        ).length
+        await control.command('click', '[data-testid="pause-response-button"]')
+        await waitForLogPattern(
+          executorLogPath,
+          /app IPC request finished .* method=runtime\.tasks\.cancel .* ok=true/,
+          { fromOffset: cancellationExecutorLogOffset }
+        )
+        assert.equal(
+          await control.command('releaseLocalExecutorRequestHold', 'body'),
+          'true',
+          'The held send was not released after the cancellation acknowledgement'
+        )
+        await waitForLocalExecutorRequestCompletion(
+          control,
+          1,
+          'The cancelled pre-dispatch send did not settle'
+        )
+        await waitForWorkbenchDebugState(
+          control,
+          snapshot =>
+            snapshot.workbench?.currentRuntimeTask?.taskId === cancelledTaskId &&
+            snapshot.workbench?.lifecycleCurrentTaskRunning === false &&
+            snapshot.pane?.status?.taskExecution?.status === 'cancelled',
+          'The current cancellation did not settle after releasing the held send'
+        )
+      } finally {
+        await control.command('releaseLocalExecutorRequestHold', 'body').catch(() => undefined)
+      }
       const cancelledTaskUnreadTestId = `runtime-local-task-unread-dot-${cancelledTaskId}`
       await waitForSnapshot(
         control,
@@ -3516,8 +3745,77 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         false,
         'The cancelled task unexpectedly rendered a completion response'
       )
+      assert.equal(
+        cancellationText.includes(CANCELLATION_PROMPT),
+        false,
+        'The unbound cancelled prompt remained visible after cancellation'
+      )
+
+      phase = 'running-cancellation'
+      control.setScenario('cancellation')
+      await sendPrompt(control, composerSelector, CANCELLATION_RUNNING_PROMPT)
+      await withTimeout(
+        control.awaitNextScenarioRequest('cancellation_running'),
+        DEFAULT_STEP_TIMEOUT_MS,
+        'The model service did not receive the running cancellation request'
+      )
+      await control.command('waitFor', '[data-testid="pause-response-button"]', {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      const runningCancellationSnapshot = JSON.parse(
+        await control.command('getWorkbenchDebugSnapshot', 'body')
+      )
+      assert.equal(
+        runningCancellationSnapshot.workbench?.currentRuntimeTask?.taskId,
+        cancelledTaskId,
+        'The running cancellation unexpectedly switched runtime tasks'
+      )
+      const runningCancellationLogOffset = (await readFile(executorLogPath, 'utf8').catch(() => ''))
+        .length
+      await control.command('click', '[data-testid="pause-response-button"]')
+      await waitForLogPattern(
+        executorLogPath,
+        /app IPC request finished .* method=runtime\.tasks\.cancel .* ok=true/,
+        { fromOffset: runningCancellationLogOffset }
+      )
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          snapshot.workbench?.currentRuntimeTask?.taskId === cancelledTaskId &&
+          snapshot.workbench?.lifecycleCurrentTaskRunning === false &&
+          snapshot.pane?.status?.taskExecution?.status === 'cancelled',
+        'The running cancellation did not settle before releasing the stale response'
+      )
+      const runningCancellationText = await control.command('getText', 'body')
+      assert.equal(
+        runningCancellationText.includes(CANCELLATION_COMPLETION_TEXT),
+        false,
+        'The running task rendered its completion after cancellation'
+      )
+
+      phase = 'cancellation-replacement'
+      const replacementRequestCountBefore =
+        control.scenarioRequests.get('cancellation_replacement')?.length ?? 0
+      await sendPrompt(control, composerSelector, CHECKPOINT_TASK_PROMPT)
+      await control.awaitScenarioRequestCount(
+        'cancellation_replacement',
+        replacementRequestCountBefore + 1
+      )
+      await control.command('waitFor', '[data-testid="message-assistant"]', {
+        text: CHECKPOINT_TASK_COMPLETION_TEXT,
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+
+      phase = 'cancellation-late-old-response'
+      const cancellationRequestCountBeforeRelease =
+        control.scenarioRequests.get('cancellation')?.length ?? 0
       control.releaseCancellationResponse()
+      // Keep a bounded negative observation window after releasing the stale stream;
+      // a passing absence check must span the event-delivery turn.
       await new Promise(resolvePromise => setTimeout(resolvePromise, 1_000))
+      const cancellationRequestCountAfterRelease =
+        control.scenarioRequests.get('cancellation')?.length ?? 0
       const cancellationTextAfterUpstreamCompletion = await control.command('getText', 'body')
       assert.equal(
         cancellationTextAfterUpstreamCompletion.includes(CANCELLATION_COMPLETION_TEXT),
@@ -3537,6 +3835,16 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         false,
         'The cancelled task made the composer busy after the upstream completion response'
       )
+      assert.equal(
+        cancellationTextAfterUpstreamCompletion.includes(CHECKPOINT_TASK_COMPLETION_TEXT),
+        true,
+        'The replacement response disappeared after releasing the cancelled stream'
+      )
+      assert.equal(
+        cancellationTextAfterUpstreamCompletion.includes(CANCELLATION_PROMPT),
+        false,
+        'The unbound cancelled prompt reappeared after the replacement response'
+      )
       const cancellationUiAfterUpstreamCompletion = JSON.parse(
         await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR)
       )
@@ -3544,6 +3852,69 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         cancellationUiAfterUpstreamCompletion.testIds.includes('pause-response-button'),
         false,
         'The cancelled task restored the stop control after the upstream completion response'
+      )
+
+      phase = 'cancellation-reopen'
+      await reloadMainWindow(
+        control,
+        'The cancelled conversation did not reconnect for stale-response verification'
+      )
+      const cancelledTaskRowTestId = `runtime-local-task-row-${cancelledTaskId}`
+      await ensureTaskRowVisible(control, cancelledTaskRowTestId)
+      const cancelledTaskRowSelector = `[data-testid="${cancelledTaskRowTestId}"]`
+      await control.command('clickWhenEnabled', cancelledTaskRowSelector, {
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
+      await waitForWorkbenchTask(
+        control,
+        cancelledTaskId,
+        'The cancelled conversation did not reopen after the stale response was released'
+      )
+      await control.command('waitFor', '[data-testid="message-assistant"]', {
+        text: CHECKPOINT_TASK_COMPLETION_TEXT,
+        visible: true,
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
+      const reopenedCancellationText = await control.command('getText', 'body')
+      assert.equal(
+        reopenedCancellationText.includes(CANCELLATION_COMPLETION_TEXT),
+        false,
+        'Reopening the conversation restored the cancelled completion at the end'
+      )
+      assert.equal(
+        reopenedCancellationText.includes(CANCELLATION_PROMPT),
+        false,
+        'Reopening the conversation restored the unbound cancelled prompt'
+      )
+      await writeFile(
+        join(resultDir, 'cancellation-race-evidence.json'),
+        JSON.stringify(
+          {
+            cancellationRequestCountAfterRelease,
+            cancellationRequestCountBeforeRelease,
+            cancellationRequestCountBeforeStop,
+            cancelledTaskId,
+            earlyPromptVisibleBeforeCancel,
+            earlyPromptVisibleAfterCancel: cancellationText.includes(CANCELLATION_PROMPT),
+            earlyPromptVisibleAfterReopen: reopenedCancellationText.includes(CANCELLATION_PROMPT),
+            earlyPromptVisibleAfterReplacement:
+              cancellationTextAfterUpstreamCompletion.includes(CANCELLATION_PROMPT),
+            runningCancellationRequestObserved: true,
+            unboundTurnAtStop: unboundCancellationTurn,
+            replacementVisibleAfterRelease: cancellationTextAfterUpstreamCompletion.includes(
+              CHECKPOINT_TASK_COMPLETION_TEXT
+            ),
+            staleCompletionVisibleAfterRelease: cancellationTextAfterUpstreamCompletion.includes(
+              CANCELLATION_COMPLETION_TEXT
+            ),
+            staleCompletionVisibleAfterReopen: reopenedCancellationText.includes(
+              CANCELLATION_COMPLETION_TEXT
+            ),
+          },
+          null,
+          2
+        ) + '\n',
+        'utf8'
       )
 
       phase = 'retry'
@@ -3567,38 +3938,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       await verifyReconnectRecovery({ composerSelector, control })
       if (shouldStopAfterDesktopCheckpoint('resilience')) {
         console.log(`Wework desktop resilience checkpoint passed. Evidence: ${resultDir}`)
-        return
-      }
-    }
-
-    if (shouldRunDesktopCheckpoint('environment-panel-scroll')) {
-      phase = 'environment-panel-scroll'
-      await control.command('click', '[data-testid="new-chat-button"]')
-      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
-        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-      })
-      await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
-      control.setScenario('turn_navigation')
-      const environmentPanelTurnCount = E2E_TRANSCRIPT_PAGE_SIZE + 4
-      for (let index = 0; index < environmentPanelTurnCount; index += 1) {
-        const turnNumber = index + 1
-        await sendPrompt(
-          control,
-          ACTIVE_COMPOSER_SELECTOR,
-          `${TURN_NAVIGATION_REGRESSION_PROMPT_PREFIX}_${turnNumber}`
-        )
-        await control.command(
-          'waitFor',
-          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-          {
-            text: `${TURN_NAVIGATION_REGRESSION_COMPLETION_PREFIX}_${turnNumber}`,
-            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-          }
-        )
-      }
-      await verifyEnvironmentPanelScrollStability(control)
-      if (shouldStopAfterDesktopCheckpoint('environment-panel-scroll')) {
-        console.log(`Wework desktop environment-panel-scroll E2E passed. Evidence: ${resultDir}`)
         return
       }
     }
@@ -3629,7 +3968,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       })
 
       phase = 'edit-last-user-message'
-      await verifyLastUserMessageEdit({ composerSelector, control })
+      await verifyLastUserMessageEdit({ composerSelector, control, restartDesktopApp })
       await ensureTaskRowVisible(control, secondTaskRowTestId)
       await control.command('clickWhenEnabled', `[data-testid="${secondTaskRowTestId}"]`, {
         timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -3709,16 +4048,27 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       await captureVerificationScreenshot(control, 'file-panel-anchor-01-before-open.png')
 
       await control.command('click', filePanelLinkSelector)
-      await control.command('waitFor', '[data-testid="right-workspace-file-tab"]', {
+      const linkedFileWorkspaceSelector = '[data-workspace-tab-content][aria-hidden="false"]'
+      const activeLinkedFileTabSelector = `${linkedFileWorkspaceSelector} [data-testid^="right-workspace-file-tab-"][role="tab"][aria-selected="true"]`
+      await control.command('waitFor', activeLinkedFileTabSelector, {
+        text: FILE_PANEL_LINK_NAME,
+        visible: true,
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
+      const linkedFileTabId = await control.command('getAttribute', activeLinkedFileTabSelector, {
+        value: 'data-testid',
+        text: FILE_PANEL_LINK_NAME,
+        visible: true,
+      })
+      assert.ok(linkedFileTabId, 'The linked file did not activate its workspace tab')
+      const linkedFileTabSelector = `${linkedFileWorkspaceSelector} [data-testid=${JSON.stringify(linkedFileTabId)}]`
+      const linkedFileTabCloseSelector = `${linkedFileWorkspaceSelector} [data-testid=${JSON.stringify(`${linkedFileTabId}-close-button`)}]`
       assert.equal(
         await control.command('getText', '[data-testid="workspace-file-path"]'),
         join(workspacePath, FILE_PANEL_LINK_NAME).replaceAll('\\', '/'),
         'The encoded Markdown file link did not resolve to the workspace file path'
       )
       await control.command('finishAnimations', 'body')
-      await new Promise(resolvePromise => setTimeout(resolvePromise, 500))
       const filePanelScrollerAfterOpen = await waitForElementWidth(
         control,
         conversationScrollerSelector,
@@ -3772,16 +4122,15 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           }
         )}`
       )
-      await control.command('click', '[data-testid="right-workspace-file-tab-close-button"]')
+      await control.command('click', linkedFileTabCloseSelector)
       await waitForSnapshot(
         control,
-        snapshot => !snapshot.testIds.includes('right-workspace-file-tab'),
+        snapshot => !snapshot.testIds.includes(linkedFileTabId),
         'The file panel remained open after the anchor regression check',
         DEFAULT_STEP_TIMEOUT_MS,
-        ACTIVE_WORKBENCH_SELECTOR
+        linkedFileWorkspaceSelector
       )
       await control.command('finishAnimations', 'body')
-      await new Promise(resolvePromise => setTimeout(resolvePromise, 500))
       const filePanelScrollerAfterClose = await waitForElementWidth(
         control,
         conversationScrollerSelector,
@@ -3805,10 +4154,13 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         `Closing the file panel moved the linked paragraph from ${filePanelAnchorBeforeOpen.top}px to ${filePanelAnchorAfterClose.top}px`
       )
       await control.command('click', filePanelLinkSelector)
-      await control.command('waitFor', '[data-testid="right-workspace-file-tab"]', {
+      await control.command('waitFor', linkedFileTabSelector, {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
       await control.command('finishAnimations', 'body')
+      await control.command('pointerLeave', filePanelLinkSelector, {
+        target: rightWorkspacePanelSelector,
+      })
       await control.command('hover', filePanelLinkSelector)
       await control.command('waitFor', filePanelLinkTooltipSelector, {
         visible: true,
@@ -3847,14 +4199,14 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       )
       await captureVerificationScreenshot(control, 'file-panel-anchor-03-link-tooltip.png')
       await control.command('press', filePanelLinkSelector, { key: 'Escape' })
-      await waitForSnapshot(
-        control,
-        snapshot =>
-          snapshot.testIds.includes('right-workspace-file-tab') &&
-          !snapshot.testIds.includes('assistant-markdown-link-tooltip'),
-        'The assistant file-link tooltip did not dismiss above the open file panel',
-        DEFAULT_STEP_TIMEOUT_MS
-      )
+      await control.command('waitFor', filePanelLinkTooltipSelector, {
+        visible: false,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      await control.command('waitFor', linkedFileTabSelector, {
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
 
       phase = 'workspace-resources-across-conversation-switch'
       await writeFile(
@@ -3895,14 +4247,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       const rightBrowserTabCloseSelector =
         '[data-testid="right-workspace-browser-tab-1-close-button"]'
       const retainedBrowserUrl = 'https://example.com/session-state'
-      await control.command(
-        'waitFor',
-        `${activeTaskWorkbenchSelector} [data-testid="workspace-file-editor"] .cm-content`,
-        {
-          text: FILE_PREVIEW_RESTORE_MARKER,
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        }
-      )
+      await control.command('waitFor', '[data-testid="workspace-markdown-preview"]', {
+        target: activeTaskWorkbenchSelector,
+        text: FILE_PREVIEW_RESTORE_MARKER,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
       assert.equal(
         await control.command(
           'getText',
@@ -4067,15 +4416,12 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         'true',
         'The review tab was not active after switching back to the first task'
       )
-      await control.command('click', '[data-testid="right-workspace-file-tab"]')
-      await control.command(
-        'waitFor',
-        `${activeTaskWorkbenchSelector} [data-testid="workspace-file-editor"] .cm-content`,
-        {
-          text: FILE_PREVIEW_RESTORE_MARKER,
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        }
-      )
+      await control.command('click', linkedFileTabSelector)
+      await control.command('waitFor', '[data-testid="workspace-markdown-preview"]', {
+        target: activeTaskWorkbenchSelector,
+        text: FILE_PREVIEW_RESTORE_MARKER,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
       assert.equal(
         await control.command(
           'getText',
@@ -4099,7 +4445,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         'The browser tab was not restored after switching conversations'
       )
       assert.ok(
-        restoredWorkspaceSnapshot.testIds.includes('right-workspace-file-tab'),
+        restoredWorkspaceSnapshot.testIds.includes(linkedFileTabId),
         'The file tab was not restored after switching conversations'
       )
       assert.ok(
@@ -4186,8 +4532,15 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         Math.abs(sidebarHiddenPanelMetrics.left - collapsedWorkbenchMetrics.left) <= 1,
         `The expanded right workspace panel was not aligned with the collapsed workbench: ${sidebarHiddenPanelMetrics.left}px versus ${collapsedWorkbenchMetrics.left}px`
       )
-      await control.command('pointerLeave', '[data-testid="desktop-sidebar-hover-edge"]')
-      await new Promise(resolvePromise => setTimeout(resolvePromise, 350))
+      await control.command('pointerLeave', '[data-testid="desktop-sidebar-preview"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="desktop-sidebar-preview"][aria-hidden="true"]',
+        {
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        }
+      )
+      await control.command('finishAnimations', 'body')
       await captureVerificationScreenshot(control, 'workspace-panel-03-expanded-sidebar-hidden.png')
 
       await control.command('toggleSidebar', '')
@@ -4207,7 +4560,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       await control.command('click', bottomWorkspaceTabCloseSelector)
       await control.command('hover', rightBrowserTabSelector)
       await control.command('click', rightBrowserTabCloseSelector)
-      await control.command('click', '[data-testid="right-workspace-file-tab-close-button"]')
+      await control.command('click', linkedFileTabCloseSelector)
       await control.command('click', '[data-testid="right-workspace-review-tab-close-button"]')
 
       await control.command('fill', composerSelector, { value: '' })
@@ -4394,33 +4747,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       }
     }
 
-    if (shouldRunDesktopCheckpoint('rendering-extensions')) {
-      phase = 'tool-block-chronological-order'
-      await verifyToolBlockChronologicalOrder({
-        composerSelector,
-        control,
-      })
-
-      phase = 'standalone-view-image'
-      await verifyStandaloneViewImageTask({ composerSelector, control, projectRowSelector })
-
-      phase = 'local-markdown-image'
-      await verifyLocalMarkdownImage({
-        composerSelector,
-        control,
-      })
-
-      if (desktopScenario) {
-        phase = 'desktop-extension-scenario'
-        desktopScenarioVerified = true
-        await desktopScenario.verify(control)
-      }
-      if (shouldStopAfterDesktopCheckpoint('rendering-extensions')) {
-        console.log(`Wework desktop rendering-extensions checkpoint passed. Evidence: ${resultDir}`)
-        return
-      }
-    }
-
     if (shouldRunDesktopCheckpoint('local-harness')) {
       phase = 'local-harness-scenario'
       assert.ok(
@@ -4431,6 +4757,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         desktopScenarioVerified = true
         await desktopScenario.verify(control)
       }
+      await writeLocalHarnessDiagnostics(control, resultDir)
       if (shouldStopAfterDesktopCheckpoint('local-harness')) {
         console.log(`Wework desktop local-harness checkpoint passed. Evidence: ${resultDir}`)
         return
@@ -4461,6 +4788,41 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     console.log(`Wework desktop task-flow E2E passed. Diagnostics: ${resultDir}`)
   } catch (error) {
     testFailed = true
+    // Anchor the follow-up measurement to the failure itself; the diagnostic
+    // captures below can consume several seconds of wall-clock time.
+    const failedAt = Date.now()
+    if (String(error).includes('Timed out delivering UI action')) {
+      // Sample the stalled renderer without retrying or relaxing the failed command.
+      const stopProfile = await startRendererCpuProfile(
+        resultDir,
+        'command-delivery-timeout.cpuprofile',
+        3000,
+        { captureControlDiagnostics: true }
+      )
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1000))
+      } finally {
+        await stopProfile()
+      }
+    }
+    const networkDiagnostics = collectWindowsNetworkDiagnostics()
+    await writeFile(
+      join(resultDir, 'plugin-runtime-diagnostics.json'),
+      `${JSON.stringify(await collectPluginRuntimeDiagnostics(homePath, executorHome, cloudEnvironment), null, 2)}\n`,
+      'utf8'
+    )
+    await writeFile(
+      join(resultDir, 'codex-sqlite-diagnostics.json'),
+      `${JSON.stringify(await collectCodexSqliteDiagnostics(codexSqliteHome), null, 2)}\n`,
+      'utf8'
+    )
+    if (networkDiagnostics) {
+      await writeFile(
+        join(resultDir, 'windows-network-diagnostics.json'),
+        `${JSON.stringify(networkDiagnostics, null, 2)}\n`,
+        'utf8'
+      )
+    }
     await writeFile(
       join(resultDir, 'model-requests.json'),
       `${JSON.stringify(control.modelRequests, null, 2)}\n`,
@@ -4471,6 +4833,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       `${JSON.stringify(
         {
           phase,
+          applicationProcessHistory,
           scenario: control.scenario,
           modelStage: control.modelStage,
           localProtocolStates: Object.fromEntries(
@@ -4506,41 +4869,113 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       'utf8'
     )
     try {
-      const [snapshot, composerDiagnostics, composerFocus, workbenchDebug] = await Promise.all([
+      const [
+        snapshot,
+        composerDiagnostics,
+        composerFocus,
+        workbenchDebug,
+        conversationDiagnostics,
+        localHarnessDiagnostics,
+      ] = await Promise.all([
         control.command('snapshot', 'body', { timeoutMs: 5000 }),
         control.command('getComposerDiagnosticsSnapshot', 'body', { timeoutMs: 5000 }),
         control.command('getComposerFocusSnapshot', 'body', { timeoutMs: 5000 }),
         control.command('getWorkbenchDebugSnapshot', 'body', { timeoutMs: 5000 }),
+        control.command('getConversationDiagnosticsSnapshot', 'body', { timeoutMs: 5000 }),
+        control.command('getLocalHarnessDiagnostics', 'body', { timeoutMs: 5000 }),
       ])
       await Promise.all([
         writeFile(join(resultDir, 'ui-snapshot.json'), `${snapshot}\n`, 'utf8'),
         writeFile(join(resultDir, 'composer-diagnostics.json'), `${composerDiagnostics}\n`, 'utf8'),
         writeFile(join(resultDir, 'composer-focus.json'), `${composerFocus}\n`, 'utf8'),
         writeFile(join(resultDir, 'workbench-debug.json'), `${workbenchDebug}\n`, 'utf8'),
+        writeFile(
+          join(resultDir, 'local-harness-diagnostics.json'),
+          `${localHarnessDiagnostics}\n`,
+          'utf8'
+        ),
+        writeFile(
+          join(resultDir, 'conversation-diagnostics.json'),
+          `${conversationDiagnostics}\n`,
+          'utf8'
+        ),
       ])
     } catch {
       // Preserve the original test failure when the WebView can no longer answer diagnostics.
     }
     await writeFile(
       join(resultDir, 'failure.txt'),
-      `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+      `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n${JSON.stringify(
+        {
+          code: error?.code,
+          errno: error?.errno,
+          syscall: error?.syscall,
+          errcode: error?.errcode,
+          errstr: error?.errstr,
+        }
+      )}\n`,
       'utf8'
     )
+    try {
+      // Observe the failed condition itself: record the measured convergence
+      // time or that no change happened within the budget, so slow
+      // asynchronous updates are distinguishable from stuck states (#4293).
+      // failedAt anchors the measurement to the actual step failure, before
+      // the diagnostic captures above have consumed wall-clock time.
+      await captureFailureFollowup(control, resultDir, {
+        condition: failedWaitCondition(error, control.commandHistory),
+        failedAt,
+      })
+    } catch {
+      // The follow-up is best-effort evidence; never mask the original failure.
+    }
     throw error
   } finally {
+    stopAsyncDiagnostics()
     const teardownFailures = []
     const runTeardownStep = async (label, action) => {
+      const startedAt = Date.now()
+      console.log('[desktop-e2e-teardown]', { label, status: 'started' })
       try {
         await action()
+        console.log('[desktop-e2e-teardown]', {
+          label,
+          status: 'completed',
+          elapsedMs: Date.now() - startedAt,
+        })
       } catch (error) {
         teardownFailures.push({ error, label })
+        console.error('[desktop-e2e-teardown]', {
+          label,
+          status: 'failed',
+          elapsedMs: Date.now() - startedAt,
+        })
       }
     }
-    await runTeardownStep('cloud environment', async () => cloudEnvironment?.stop())
-    await runTeardownStep('blocking network proxy', async () => blockingNetworkProxy?.stop())
     await runTeardownStep('desktop application', async () => stopDesktopAppProcess(app))
-    await runTeardownStep('desktop controller', async () => control.close())
+    await runTeardownStep('native cloud authorization', async () => nativeCloudLogin?.restore())
+    // Scenario fixtures can still need the controller, proxies, and backend during cleanup.
     await runTeardownStep('desktop scenario', async () => desktopScenario?.cleanup?.())
+    await runTeardownStep('default upgrade Home', async () => {
+      if (upgradeHome?.external && teardownFailures.length === 0) {
+        await rm(upgradeHome.homePath, {
+          recursive: true,
+          force: true,
+          maxRetries: 20,
+          retryDelay: 100,
+        })
+      }
+    })
+    await runTeardownStep('desktop controller', async () => control.close())
+    await runTeardownStep('blocking network proxy', async () => blockingNetworkProxy?.stop())
+    await runTeardownStep('cloud history search proxy', async () => cloudHistorySearch?.cleanup())
+    await runTeardownStep('cloud environment', async () => cloudEnvironment?.stop())
+    await runTeardownStep('process output', async () => {
+      if (process.platform === 'win32' && desktopScenario?.usesReleasePackageRuntimeAssets) {
+        await closeExitedProcessOutput(appLogPath)
+      }
+      await flushProcessOutput()
+    })
     await runTeardownStep('Codex SQLite home', async () =>
       rm(codexSqliteHome, {
         recursive: true,
@@ -4570,10 +5005,10 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         cleanupError ??= error
       }
     }
+    for (const failure of teardownFailures) {
+      console.error(`[desktop-e2e] ${failure.label} teardown failed:`, failure.error)
+    }
     if (testFailed) {
-      for (const failure of teardownFailures) {
-        console.error(`[desktop-e2e] ${failure.label} teardown failed: ${String(failure.error)}`)
-      }
       if (cleanupError) {
         console.error(`[desktop-e2e] result cleanup failed: ${String(cleanupError)}`)
       }
@@ -4704,110 +5139,6 @@ async function verifyPermissionModes(control) {
     /Workspace|工作区/,
     'Restoring workspace mode did not update the permission mode'
   )
-}
-
-async function verifyMcpElicitationInFullAccess(control) {
-  const evidencePath = join(resultDir, 'mcp-elicitation-result.jsonl')
-  assert.equal(
-    await pathExists(evidencePath),
-    false,
-    'The MCP elicitation fixture produced evidence before the scenario started'
-  )
-
-  control.setScenario('mcp_elicitation')
-  await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL, ACTIVE_WORKBENCH_SELECTOR)
-  await sendPromptUntilScenarioRequest(
-    control,
-    ACTIVE_COMPOSER_SELECTOR,
-    MCP_ELICITATION_PROMPT,
-    'mcp_elicitation'
-  )
-  await control.command('waitFor', '[data-testid="mcp-url-authorization-card"]', {
-    text: 'example.com',
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  assert.equal(
-    await pathExists(evidencePath),
-    false,
-    'The URL elicitation was acknowledged without user consent'
-  )
-  await control.command('click', '[data-testid="mcp-url-authorization-cancel"]')
-  await control.command('waitFor', '[data-testid="request-user-input-card"]', {
-    text: '访问范围',
-    visible: true,
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  const formText = await control.command('getText', '[data-testid="request-user-input-card"]')
-  for (const expectedText of ['访问范围', '所有人', '仅自己']) {
-    assert.ok(formText.includes(expectedText), `The MCP elicitation form omitted ${expectedText}`)
-  }
-  const formSnapshot = JSON.parse(await control.command('snapshot', 'body'))
-  assert.equal(
-    formSnapshot.testIds.includes('request-user-input-option-__codex_approval-0'),
-    false,
-    'The MCP tool call displayed an execution approval card instead of the business form'
-  )
-  const urlRecords = (await readFile(evidencePath, 'utf8'))
-    .trim()
-    .split('\n')
-    .map(line => JSON.parse(line))
-  assert.deepEqual(
-    urlRecords,
-    [{ event: 'url_elicitation_result', result: { action: 'cancel' } }],
-    'The real MCP server must receive only cancellation before the business form is answered'
-  )
-  await captureVerificationScreenshot(control, 'permission-07-mcp-elicitation-form.png')
-
-  const runningSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-  const taskId = runningSnapshot.workbench?.currentRuntimeTask?.taskId
-  assert.ok(taskId, 'The MCP elicitation form was not attached to a runtime task')
-
-  await control.command('click', '[data-testid="request-user-input-option-audience-1"]')
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: MCP_ELICITATION_COMPLETION_TEXT,
-    visible: true,
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await waitForWorkbenchDebugState(
-    control,
-    snapshot =>
-      snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
-      snapshot.pane?.status?.isBusy === false,
-    'The MCP elicitation task did not settle after the accepted form response'
-  )
-  await control.command('click', '[data-testid="final-processing-toggle"]')
-  await control.command('waitFor', '[data-testid="request-user-input-summary"]', {
-    text: '仅自己',
-    visible: true,
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-
-  const startedAt = Date.now()
-  let evidence = null
-  while (Date.now() - startedAt < DEFAULT_STEP_TIMEOUT_MS) {
-    if (await pathExists(evidencePath)) {
-      const records = (await readFile(evidencePath, 'utf8'))
-        .split('\n')
-        .filter(Boolean)
-        .map(line => JSON.parse(line))
-      evidence = records.find(record => record.event === 'elicitation_result') ?? null
-      if (evidence) break
-    }
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
-  }
-  assert.deepEqual(
-    evidence?.result,
-    {
-      action: 'accept',
-      content: { audience: 'owner' },
-    },
-    'The MCP fixture did not receive the accepted stable audience value'
-  )
-  await captureVerificationScreenshot(control, 'permission-08-mcp-elicitation-complete.png')
 }
 
 export { main }

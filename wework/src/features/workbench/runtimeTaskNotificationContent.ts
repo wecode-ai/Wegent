@@ -8,6 +8,24 @@ export interface RuntimeTaskNotificationText {
   body: string
 }
 
+export function isPersonalStandInTask(item: Pick<RuntimeTaskReminderItem, 'task'>): boolean {
+  const origin = item.task.runtimeHandle?.origin as { type?: unknown } | undefined
+  return [
+    'stand_in_identity',
+    'stand_in_task',
+    'stand_in_coordinator',
+    'stand_in_schedule',
+    'connection_work',
+    'dingtalk_work',
+  ].includes(String(origin?.type))
+}
+
+export function runtimeTaskNotificationCategory(
+  item: Pick<RuntimeTaskReminderItem, 'task'>
+): 'tasks' | 'stand_in' {
+  return isPersonalStandInTask(item) ? 'stand_in' : 'tasks'
+}
+
 const NOTIFICATION_TEXT_MAX_CHARS = 160
 
 function normalizedPreview(value: string | null | undefined): string {
@@ -54,8 +72,11 @@ export function notificationTextFromMessages(
     const reply = assistant ? truncatePreview(textFromMessage(assistant)) : ''
 
     return {
-      title: prompt,
-      body: reply || fallbackNotificationBody(),
+      title:
+        userMessage.source?.source === 'stand_in_activity'
+          ? i18n.t('common:standIn.title')
+          : prompt,
+      body: reply,
     }
   }
 
@@ -70,7 +91,7 @@ export function fallbackNotificationText(
 
   return {
     title: taskTitle,
-    body: context || fallbackNotificationBody(),
+    body: context,
   }
 }
 
@@ -86,7 +107,12 @@ export async function getRuntimeTaskNotificationText(
         refresh: true,
       }
     )
-    return notificationTextFromMessages(transcript.messages) ?? fallbackNotificationText(item)
+    const text = notificationTextFromMessages(transcript.messages)
+    const fallback = fallbackNotificationText(item)
+    const notification = text ? { ...text, body: text.body || fallback.body } : fallback
+    return isPersonalStandInTask(item)
+      ? { ...notification, title: i18n.t('common:standIn.title') }
+      : notification
   } catch (error) {
     console.error('[Wework] Failed to load task completion notification content', error)
     return fallbackNotificationText(item)
@@ -96,9 +122,4 @@ export async function getRuntimeTaskNotificationText(
 function fallbackNotificationTitle(): string {
   const language = i18n.resolvedLanguage || i18n.language
   return language?.toLowerCase().startsWith('en') ? 'Task completed' : '任务已完成'
-}
-
-function fallbackNotificationBody(): string {
-  const language = i18n.resolvedLanguage || i18n.language
-  return language?.toLowerCase().startsWith('en') ? 'Model reply is ready' : '模型回复已完成'
 }

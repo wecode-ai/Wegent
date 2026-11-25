@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
+import { waitForTerminalOutput } from './terminal-compatibility-flows.mjs'
 
 const BOTTOM_PANEL_SELECTOR = '[data-testid="bottom-workspace-panel"]'
 const BOTTOM_PANEL_TOGGLE_SELECTOR = '[data-testid="toggle-bottom-workspace-panel-button"]'
@@ -67,8 +68,13 @@ export async function verifyLocalBoardUnread(control, taskTabTestId) {
   })
   assert.ok(terminalSessionId, 'The local task terminal did not expose its session ID')
   await control.command('terminalInput', LOCAL_TERMINAL_SELECTOR, {
-    value: `printf '${TERMINAL_PRESERVATION_MARKER}\\n'\r`,
+    value: `echo ${TERMINAL_PRESERVATION_MARKER}\r`,
   })
+  await waitForTerminalOutput(
+    () => control.command('getTerminalText', LOCAL_TERMINAL_SELECTOR),
+    TERMINAL_PRESERVATION_MARKER,
+    'The local shell did not print the terminal preservation fixture'
+  )
   await control.command(
     'waitFor',
     `${LOCAL_TERMINAL_SELECTOR} .xterm-accessibility-tree [role="listitem"]`,
@@ -80,6 +86,11 @@ export async function verifyLocalBoardUnread(control, taskTabTestId) {
   await control.command('waitFor', boardSurfaceSelector, {
     visible: true,
   })
+  await control.command('waitFor', 'body[data-board-cursor-policy="arrow"]')
+  await control.command(
+    'scrollIntoView',
+    `${boardSurfaceSelector} [data-testid="cloud-todo-column-in_review"]`
+  )
   const cardId = await control.command(
     'markElementWithText',
     `${boardSurfaceSelector} [data-testid^="cloud-todo-card-drop-"]`,
@@ -116,6 +127,7 @@ export async function verifyLocalBoardUnread(control, taskTabTestId) {
   await control.command('waitFor', boardSurfaceSelector, {
     visible: false,
   })
+  await control.command('waitFor', 'body:not([data-board-cursor-policy])')
   await control.command('waitFor', '[data-testid="work-item-guide-summary-title"]', {
     text: 'WEWORK_DESKTOP_E2E_TASK',
     visible: true,
@@ -131,6 +143,7 @@ export async function verifyLocalBoardUnread(control, taskTabTestId) {
     visible: true,
   })
   await control.command('waitFor', cardSelector)
+  await control.command('waitFor', 'body[data-board-cursor-policy="arrow"]')
   await waitForElementCount(control, unreadSelector, 0)
   const readClasses = await control.command('getAttribute', cardSelector, { value: 'class' })
   assert.ok(readClasses.split(' ').includes('bg-background'))
@@ -142,5 +155,6 @@ export async function verifyLocalBoardUnread(control, taskTabTestId) {
     text: 'WEWORK_DESKTOP_E2E_TASK',
     visible: true,
   })
+  await control.command('waitFor', 'body:not([data-board-cursor-policy])')
   await assertLocalTerminalPreserved(control, terminalSessionId, 'after toggling back from board')
 }

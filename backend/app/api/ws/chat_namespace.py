@@ -687,6 +687,13 @@ class ChatNamespace(socketio.AsyncNamespace):
             f"[WS] User {user_id} joined task room {payload.task_id} (room={task_room}, sid={sid})"
         )
 
+        # Resolve streaming before reading messages. Completion can persist the
+        # final response and clear Redis while this join is in flight.
+        logger.info(
+            f"[WS] task:join checking for active streaming, task_id={payload.task_id}"
+        )
+        streaming_info = await get_active_streaming(payload.task_id)
+
         # Get subtasks for immediate message sync
         # If after_message_id is provided, only fetch messages after that ID (incremental sync)
         # Otherwise, fetch all messages (initial join)
@@ -711,11 +718,6 @@ class ChatNamespace(socketio.AsyncNamespace):
         except Exception as e:
             logger.exception(f"[WS] task:join error fetching subtasks: {e}")
 
-        # Check for active streaming
-        logger.info(
-            f"[WS] task:join checking for active streaming, task_id={payload.task_id}"
-        )
-        streaming_info = await get_active_streaming(payload.task_id)
         logger.info(f"[WS] task:join get_active_streaming returned: {streaming_info}")
 
         if streaming_info:
@@ -931,11 +933,19 @@ class ChatNamespace(socketio.AsyncNamespace):
                 from app.services.chat.interactive_forms import (
                     validate_interactive_form_answer,
                 )
+                from app.services.subscription.history_window import (
+                    is_subscription_task,
+                )
 
                 form_validation = validate_interactive_form_answer(
                     db,
                     task_id=payload.task_id,
                     answer=payload.interactive_form_answer,
+                    subscription_owner_user_id=(
+                        existing_task.user_id
+                        if existing_task and is_subscription_task(existing_task)
+                        else None
+                    ),
                 )
                 if not form_validation.ok:
                     logger.warning(
@@ -979,6 +989,26 @@ class ChatNamespace(socketio.AsyncNamespace):
                 f"team_name={team_name}, "
                 f"should_trigger_ai={should_trigger_ai}"
             )
+
+            from fastapi import HTTPException
+
+            from app.services.chat.preprocessing.conversation_references import (
+                validate_conversation_references,
+            )
+
+            try:
+                validate_conversation_references(
+                    db,
+                    contexts=payload.contexts,
+                    user_id=user_id,
+                    current_task_id=existing_task.id if existing_task else None,
+                )
+            except HTTPException as exc:
+                logger.warning(
+                    "[WS] chat:send rejected invalid conversation reference: %s",
+                    exc.detail,
+                )
+                return {"error": str(exc.detail), "message": str(exc.detail)}
 
             # Process context metadata and RAG based on chat version
             # Uses service module for RAG processing
@@ -1247,6 +1277,8 @@ class ChatNamespace(socketio.AsyncNamespace):
                             user_subtask_id=user_subtask_id_for_context,  # Pass user subtask ID for unified context processing
                             auth_token=auth_token,  # Pass original JWT token from WebSocket session
                             previous_bot_id=previous_bot_id,  # Pipeline mode: previous stage's bot_id for session management
+                            allow_new_session_fallback=bool(payload.task_id)
+                            and payload.action != "pipeline:confirm",
                         )
                     except Exception as e:
                         logger.exception(
@@ -1349,10 +1381,16 @@ class ChatNamespace(socketio.AsyncNamespace):
             skip_sid: Socket ID to skip (sender)
         """
         from app.api.ws.events import ServerEvents
+        from app.models.subtask_context import ContextType
         from app.services.context import context_service
 
         # Build contexts list for the subtask
-        contexts_briefs = context_service.get_briefs_by_subtask(db, user_subtask.id)
+        contexts_briefs = [
+            context
+            for context in context_service.get_briefs_by_subtask(db, user_subtask.id)
+            # Conversation references may point at tasks the recipient cannot access.
+            if context.context_type != ContextType.CONVERSATION.value
+        ]
         # Use Pydantic's model_dump to ensure all fields are serialized correctly
         contexts_list = [ctx.model_dump(mode="json") for ctx in contexts_briefs]
 
@@ -1705,6 +1743,7 @@ class ChatNamespace(socketio.AsyncNamespace):
             await trigger_ai_response_unified(
                 namespace=self,
                 **dispatch_args_or_error,
+                allow_new_session_fallback=True,
             )
         except Exception as e:
             from sqlalchemy.exc import SQLAlchemyError
@@ -2216,6 +2255,13 @@ def _fetch_subtasks_for_task_join(
 
                 subtasks_dict.append(subtask_dict)
 
+            from app.services.adapters.task_kinds.task_detail_helpers import (
+                filter_conversation_contexts_for_viewer,
+            )
+
+            filter_conversation_contexts_for_viewer(
+                db, subtasks=subtasks_dict, user_id=user_id
+            )
             return subtasks_dict
         else:
             # Full sync: fetch all messages using existing service

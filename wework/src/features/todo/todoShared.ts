@@ -1,8 +1,5 @@
 import type { CloudLoopItem, CloudProjectMember } from '@/api/deliveries'
-export {
-  collaborationIssueCardPriorityClasses as priorityBadgeClasses,
-  reorderLaneItems,
-} from '@wegent/collaboration'
+export { collaborationIssueCardPriorityClasses as priorityBadgeClasses } from '@wegent/collaboration'
 
 export const columns: Array<{ status: CloudLoopItem['status']; label: string }> = [
   { status: 'inbox', label: '收集箱' },
@@ -13,11 +10,11 @@ export const columns: Array<{ status: CloudLoopItem['status']; label: string }> 
 ]
 
 export const columnDotClasses: Record<string, string> = {
-  inbox: 'bg-zinc-400',
-  pending: 'bg-indigo-500',
-  in_progress: 'bg-amber-500',
-  in_review: 'bg-violet-500',
-  completed: 'bg-emerald-500',
+  inbox: 'bg-text-muted wework:bg-zinc-400',
+  pending: 'bg-info wework:bg-indigo-500',
+  in_progress: 'bg-warning wework:bg-amber-500',
+  in_review: 'bg-primary wework:bg-violet-500',
+  completed: 'bg-success wework:bg-emerald-500',
 }
 
 export const boardStatusColorClasses: Record<string, string> = {

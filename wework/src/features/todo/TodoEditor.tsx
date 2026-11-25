@@ -1,38 +1,56 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
-import { LockKeyhole, Send } from 'lucide-react'
-import {
-  TodoEditor as SharedIssueDetailEditor,
-  type CollaborationAssignment,
-  createCollaborationTranslator,
-  createSharedIssueDetailPort,
-  formatIssueAttachmentSize,
-  type SharedEditorIssue,
-  type SharedEditorProject,
-  type SharedIssueDetailCreateInput,
-  type SharedIssueDetailExtensions,
-  type SharedIssueDetailTaskBinding,
-  type SharedIssueDetailTaskExecutionState,
-  type SharedIssueDetailWorkspaceApi,
-} from '@wegent/collaboration'
-import type { ProjectChatClient } from '@/api/backend/projectChatSocket'
-import type { createProjectChatAgentApi } from '@/api/projectChatAgents'
 import type { AITableApi } from '@/api/aitable'
+import type { ProjectChatClient } from '@/api/backend/projectChatSocket'
 import type { CloudLoopItem, CloudProject, LoopItemTaskBinding } from '@/api/deliveries'
-import type { ProjectWithTasks } from '@/types/api'
+import type { createProjectChatAgentApi } from '@/api/projectChatAgents'
+import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
+import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration/weworkSharedWorkspaceApi'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
-import { AssignmentChainPopover } from './AssignmentChainPopover'
-import { isLoopItemExecutionActive } from './cloudMyWorkModel'
-import { StatusHistoryPopover } from './StatusHistoryPopover'
-import { TaskDescriptionEditor } from './TaskDescriptionEditor'
-import { normalizeTaskDescription } from './taskDescription'
+import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
+import type { WorkspaceAttachmentPreviewSource } from '@/types/workspace-files'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import type {
+  CollaborationAssignment,
+  CollaborationAttachment,
+  SharedEditorIssue,
+  SharedEditorProject,
+  SharedIssueDetailCreateInput,
+  SharedIssueDetailExtensions,
+  SharedIssueDetailTaskBinding,
+  SharedIssueDetailTaskExecutionState,
+  SharedIssueDetailWorkspaceApi,
+} from '@wegent/collaboration'
+import {
+  createCollaborationTranslator,
+  createSharedIssueDetailPort,
+  formatIssueAttachmentSize,
+  IssueMarkdownProvider,
+  TodoEditor as SharedIssueDetailEditor,
+} from '@wegent/collaboration'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { Send } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { AITableTaskFields } from './AITableTaskFields'
-import { TaskActivityView } from './TaskActivityView'
-import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration/weworkSharedWorkspaceApi'
-import { canEditProjectSpaceIssue } from './projectSpaceSelection'
-import { HumanIssueWorkPanel } from './HumanIssueWorkPanel'
+import { AssignmentChainPopover } from './AssignmentChainPopover'
 import { CloudFilePreviewDialog } from './CloudFilePreviewDialog'
+import { isLoopItemExecutionActive } from './cloudMyWorkModel'
+import {
+  createIssueAssignmentReceiptObservation,
+  getEmptyAssignmentReceiptSnapshot,
+} from './issueAssignmentReceiptObservation'
+import { IssueAssignmentReceipts } from './IssueAssignmentReceipts'
+import { issueAssignmentRevision } from './issueAssignmentReceiptScope'
+import type { ExistingIssueTaskSource } from './IssueExistingTaskAction'
+import { IssueExistingTaskAction } from './IssueExistingTaskAction'
+import { IssueWebLinkButton } from './IssueWebLinkButton'
+import { canEditProjectSpaceIssue } from './projectSpaceSelection'
+import { StatusHistoryPopover } from './StatusHistoryPopover'
+import type { StartHumanTaskFromReplyInput } from './TaskActivityView'
+import { TaskActivityView } from './TaskActivityView'
+import { normalizeTaskDescription } from './taskDescription'
+import { TaskDescriptionEditor } from './TaskDescriptionEditor'
 
 type DeliveryApi = NonNullable<WorkbenchServices['deliveryApi']>
 
@@ -55,6 +73,7 @@ export interface TodoEditorEditProps {
   item: CloudLoopItem
   project?: CloudProject
   onUpdated: (item: CloudLoopItem) => void
+  onRead?: (item: CloudLoopItem) => void
   onAddChild?: () => void
 }
 
@@ -69,14 +88,7 @@ type TodoEditorApiProps =
     }
 
 export type TodoEditorProps = TodoEditorApiProps & {
-  humanWorkApi?: Pick<
-    DeliveryApi,
-    | 'getLoopItem'
-    | 'getDelivery'
-    | 'startHumanIssueWork'
-    | 'submitHumanIssueWork'
-    | 'reviewHumanIssueWork'
-  >
+  commentBoard?: import('@wegent/collaboration').IssueCommentBoardContext
   aitableApi?: AITableApi
   projectChatAgentApi?: ReturnType<typeof createProjectChatAgentApi>
   teamApi?: WorkbenchServices['teamApi']
@@ -100,6 +112,7 @@ export type TodoEditorProps = TodoEditorApiProps & {
   showCurrentTaskOnly?: boolean
   defaultAssistant?: import('@wegent/collaboration').CollaborationDefaultAssistant
   taskRefreshKey?: string | number
+  getRuntimeTranscript?: NonNullable<WorkbenchServices['runtimeWorkApi']>['getRuntimeTranscript']
   initialTaskBindings?: LoopItemTaskBinding[]
   taskExecutionStates?: Readonly<Record<string, SharedIssueDetailTaskExecutionState>>
   deviceNamesById?: Readonly<Record<string, string>>
@@ -110,9 +123,14 @@ export type TodoEditorProps = TodoEditorApiProps & {
   /** Delete this Issue; rendered in the header overflow menu in edit mode. */
   onDelete?: () => void
   deleteLabel?: string
+  existingTaskSource?: ExistingIssueTaskSource
   onCreateTask?: () => void
   onOpenTaskConversation?: (task: LoopItemTaskBinding) => void
+  onOpenRuntimeTask?: (address: RuntimeTaskAddress) => void
   onOpenChildTask?: (task: CloudLoopItem) => void
+  onOpenRelatedIssue?: (issue: CloudLoopItem) => void
+  /** Starts the work item a manager assigned this member, from a reply. */
+  onStartHumanTaskFromReply?: (input: StartHumanTaskFromReplyInput) => void | Promise<void>
 } & (TodoEditorCreateProps | TodoEditorEditProps)
 
 function canCreatePersonalTask(props: TodoEditorProps): boolean {
@@ -120,7 +138,7 @@ function canCreatePersonalTask(props: TodoEditorProps): boolean {
     return false
   }
 
-  if (props.item.assignee_user_id !== null) {
+  if (props.item.assignee_user_id != null) {
     return String(props.item.assignee_user_id) === String(props.currentUserId)
   }
   if (props.item.assignee_agent_id || props.item.assignee_group_id || props.item.assignee_team_id) {
@@ -139,12 +157,16 @@ function canCreatePersonalTask(props: TodoEditorProps): boolean {
 
 export function TodoEditor(props: TodoEditorProps) {
   const { t, i18n } = useTranslation('common')
+  const [taskLinkRevision, setTaskLinkRevision] = useState(0)
+  const taskOwnerUserId = props.project?.project_store === 'local' ? 0 : props.currentUserId
+  const collaboratorEditingSupported = props.project?.project_store !== 'local'
   const showPersonalTaskAction = canCreatePersonalTask(props)
   const [previewAttachment, setPreviewAttachment] = useState<{
-    id: string
     filename: string
     contentType: string | null
     sizeBytes: number
+    loadFile: () => Promise<Blob>
+    download: () => Promise<void>
   } | null>(null)
   const collaborationTranslate = useMemo(
     () => createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en'),
@@ -163,14 +185,102 @@ export function TodoEditor(props: TodoEditorProps) {
       },
     }
   }, [props.api, props.projectChatAgentApi, props.sharedApi])
-  const humanWorkApi = props.humanWorkApi ?? props.api
-  const port = useMemo(
+  const receiptApi = useMemo(
     () =>
-      createSharedIssueDetailPort(workspaceApi, async (blob, filename) => {
-        await saveBlobToDownloads(blob, filename)
-      }),
+      workspaceApi.assignmentReceipts
+        ? {
+            getIssueAssignmentReceipts: workspaceApi.assignmentReceipts.list,
+            acknowledgeIssueAssignment: workspaceApi.assignmentReceipts.acknowledge,
+            getLoopItem: workspaceApi.issues.get,
+          }
+        : undefined,
     [workspaceApi]
   )
+  const receiptObservation = useMemo(
+    () => (receiptApi ? createIssueAssignmentReceiptObservation(receiptApi) : null),
+    [receiptApi]
+  )
+  const assignmentReceipts = useSyncExternalStore(
+    receiptObservation?.subscribe ?? subscribeIdleResource,
+    receiptObservation?.getSnapshot ?? getEmptyAssignmentReceiptSnapshot,
+    getEmptyAssignmentReceiptSnapshot
+  )
+  const attachmentProjectId = props.project ? String(props.project.id) : undefined
+  const attachmentIssueId = props.mode === 'edit' ? props.item.id : undefined
+  const attachmentContext = useMemo(
+    () =>
+      attachmentProjectId && attachmentIssueId
+        ? { projectId: attachmentProjectId, issueId: attachmentIssueId }
+        : undefined,
+    [attachmentProjectId, attachmentIssueId]
+  )
+  const port = useMemo(() => {
+    const detailPort = createSharedIssueDetailPort(
+      workspaceApi,
+      async (blob, filename) => {
+        await saveBlobToDownloads(blob, filename)
+      },
+      props.getRuntimeTranscript,
+      attachmentContext
+    )
+    return {
+      ...detailPort,
+      collaborators: {
+        ...detailPort.collaborators,
+        editingSupported: collaboratorEditingSupported,
+      },
+      taskBindings: {
+        async list(...args: Parameters<typeof detailPort.taskBindings.list>) {
+          const tasks = await detailPort.taskBindings.list(...args)
+          return tasks.filter(
+            task =>
+              taskOwnerUserId !== undefined && String(task.task_user_id) === String(taskOwnerUserId)
+          )
+        },
+      },
+    }
+  }, [
+    workspaceApi,
+    taskOwnerUserId,
+    props.getRuntimeTranscript,
+    attachmentContext,
+    collaboratorEditingSupported,
+  ])
+  const openIssueAttachment = useCallback(
+    (id: string, filename: string, contentType: string | null, sizeBytes: number) => {
+      setPreviewAttachment({
+        filename,
+        contentType,
+        sizeBytes,
+        loadFile: () =>
+          attachmentContext
+            ? workspaceApi.attachments.read(id, attachmentContext)
+            : workspaceApi.attachments.read(id),
+        download: () => port.attachments.download(id, filename),
+      })
+    },
+    [workspaceApi.attachments, attachmentContext, port.attachments]
+  )
+  const openResourceAttachment = useCallback(
+    (attachment: CollaborationAttachment) => {
+      openIssueAttachment(
+        attachment.id,
+        attachment.display_name,
+        attachment.content_type,
+        attachment.size_bytes
+      )
+    },
+    [openIssueAttachment]
+  )
+  const openStagedAttachment = useCallback((source: WorkspaceAttachmentPreviewSource) => {
+    setPreviewAttachment({
+      ...source,
+      sizeBytes: 0,
+      download: async () => {
+        await saveBlobToDownloads(await source.loadFile(), source.filename)
+      },
+    })
+  }, [])
   const loadTeams = useCallback(
     () => props.teamApi?.listTeams() ?? Promise.resolve([]),
     [props.teamApi]
@@ -178,23 +288,15 @@ export function TodoEditor(props: TodoEditorProps) {
 
   const extensions: SharedIssueDetailExtensions = {
     normalizeDescription: normalizeTaskDescription,
-    renderHumanWork: context =>
-      humanWorkApi && props.mode === 'edit' && context.item.human_work ? (
-        <HumanIssueWorkPanel
-          key={`${context.item.id}:${context.item.human_work.result}`}
-          item={context.item as CloudLoopItem}
-          api={humanWorkApi}
-          onUpdated={item => context.onItemChange(item as SharedEditorIssue)}
-          onAiAssist={context.onCreateTask}
-        />
-      ) : null,
     isExecutionActive: item => isLoopItemExecutionActive(item as CloudLoopItem),
     openAttachment: async (id, filename, contentType, sizeBytes) => {
-      setPreviewAttachment({ id, filename, contentType, sizeBytes })
+      openIssueAttachment(id, filename, contentType, sizeBytes)
     },
     renderDescriptionEditor: context => (
       <TaskDescriptionEditor
         value={context.value}
+        ariaLabel={t('todo.issue_description_label')}
+        placeholder={context.placeholder}
         onChange={context.onChange}
         onPasteFiles={context.onPasteFiles}
         readAttachment={context.readAttachment}
@@ -203,13 +305,17 @@ export function TodoEditor(props: TodoEditorProps) {
       />
     ),
     renderActivity: context =>
-      props.projectChatClient ? (
+      props.projectChatClient && context.project ? (
         <TaskActivityView
+          assignmentReceipts={assignmentReceipts}
+          commentAssignment={context.commentAssignment}
+          commentActions={context.commentActions}
           key={context.item.id}
           client={props.projectChatClient}
           project={context.project as CloudProject}
           task={context.item as CloudLoopItem}
           currentUserId={props.currentUserId}
+          onTaskRead={props.mode === 'edit' ? props.onRead : undefined}
           onTaskUpdated={item => context.onItemChange(item as SharedEditorIssue)}
           projectChatAgentApi={props.projectChatAgentApi}
           localProjects={props.localProjects}
@@ -222,6 +328,8 @@ export function TodoEditor(props: TodoEditorProps) {
           projectMembers={context.members as import('@/api/deliveries').CloudProjectMember[]}
           issueTimeline={props.presentation === 'workspace-panel'}
           onOpenTask={props.onOpenTaskConversation}
+          onOpenRuntimeTask={props.onOpenRuntimeTask}
+          onStartHumanTaskFromReply={props.onStartHumanTaskFromReply}
           onRefreshExecutionArtifacts={context.onExecutionArtifactsChange}
           members={context.members}
           agents={context.agents}
@@ -236,6 +344,19 @@ export function TodoEditor(props: TodoEditorProps) {
           api={props.aitableApi}
           project={context.project as CloudProject}
           item={context.item as CloudLoopItem}
+        />
+      ) : null,
+    renderAssignmentReceipts: item =>
+      receiptApi ? (
+        <IssueAssignmentReceipts
+          key={item.id}
+          api={receiptApi}
+          issueId={item.id}
+          version={item.version}
+          assignmentRevision={issueAssignmentRevision(item)}
+          currentUserId={props.currentUserId}
+          assigneeUserId={item.assignee_user_id}
+          observation={receiptObservation ?? undefined}
         />
       ) : null,
     renderAssignmentHistory: context => (
@@ -258,36 +379,29 @@ export function TodoEditor(props: TodoEditorProps) {
       props.mode === 'create' && props.createOptions ? () => props.createOptions : undefined,
     renderPersonalTaskAction:
       showPersonalTaskAction && props.onCreateTask
-        ? ({ tasks, onCreateTask }) => {
-            const hasCurrentUserTask = tasks.some(
-              task =>
-                task.task_user_id == null ||
-                String(task.task_user_id) === String(props.currentUserId)
-            )
-            if (hasCurrentUserTask) return null
-
+        ? ({ onCreateTask }) => {
             return (
-              <section
+              <span
                 className="task-detail-personal-task"
                 data-testid="cloud-todo-personal-task-action"
               >
-                <span className="task-detail-personal-task-icon" aria-hidden="true">
-                  <LockKeyhole size={14} />
-                </span>
-                <span className="task-detail-personal-task-copy">
-                  <strong>{t('todo.personal_task_title')}</strong>
-                  <small>{t('todo.personal_task_description')}</small>
-                </span>
-                <button type="button" data-testid="cloud-todo-create-task" onClick={onCreateTask}>
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="cloud-todo-personal-task-start"
+                  title={`${t('todo.personal_task_title')} · ${t('todo.personal_task_description')}`}
+                  onClick={onCreateTask}
+                >
                   <Send aria-hidden="true" size={14} />
                   {t('todo.create_personal_task')}
-                </button>
-              </section>
+                </ControlButton>
+              </span>
             )
           }
         : undefined,
   }
 
+  const existingTaskSource = props.existingTaskSource
   const commonProps = {
     port,
     extensions,
@@ -301,6 +415,7 @@ export function TodoEditor(props: TodoEditorProps) {
     onClose: props.onClose,
     onEscape: props.onEscape,
     presentation: props.presentation,
+    commentBoard: props.commentBoard,
     workspacePanelFill: props.workspacePanelFill,
     readFirst: props.readFirst,
     showPanelControls: props.showPanelControls,
@@ -308,14 +423,40 @@ export function TodoEditor(props: TodoEditorProps) {
     showChildren: props.showChildren,
     showCurrentTaskOnly: props.showCurrentTaskOnly,
     defaultAssistant: props.defaultAssistant,
-    taskRefreshKey: props.taskRefreshKey,
-    initialTaskBindings: props.initialTaskBindings as SharedIssueDetailTaskBinding[] | undefined,
+    taskRefreshKey: `${props.taskRefreshKey ?? ''}:${taskLinkRevision}`,
+    initialTaskBindings: props.initialTaskBindings?.filter(
+      task => taskOwnerUserId !== undefined && String(task.task_user_id) === String(taskOwnerUserId)
+    ) as SharedIssueDetailTaskBinding[] | undefined,
     taskExecutionStates: props.taskExecutionStates,
     deviceNamesById: props.deviceNamesById,
-    headerActions: props.headerActions,
+    headerActions: (
+      <>
+        {props.mode === 'edit' ? (
+          <IssueWebLinkButton key={props.item.id} project={props.project} issueId={props.item.id} />
+        ) : null}
+        {props.headerActions}
+      </>
+    ),
     canStartWork: false,
     selectedTaskId: props.selectedTaskId,
     currentAssignment: props.currentAssignment,
+    linkedTaskAction:
+      props.mode === 'edit' && canEditProjectSpaceIssue(props.item) && existingTaskSource
+        ? (bindings: SharedIssueDetailTaskBinding[]) => (
+            <IssueExistingTaskAction
+              deviceNamesById={props.deviceNamesById}
+              key={props.item.id}
+              source={existingTaskSource}
+              issue={props.item}
+              project={{
+                projectStore: props.project?.project_store ?? 'backend',
+                projectId: props.project?.id ?? props.item.cloud_project_id,
+              }}
+              bindings={bindings}
+              onLinked={() => setTaskLinkRevision(value => value + 1)}
+            />
+          )
+        : undefined,
     onCreateTask: props.onCreateTask,
     onAddAssigneeMember: props.onAddAssigneeMember,
     onAddAssigneeAgent: props.onAddAssigneeAgent,
@@ -363,28 +504,38 @@ export function TodoEditor(props: TodoEditorProps) {
         onOpenChildTask={
           props.onOpenChildTask ? item => props.onOpenChildTask?.(item as CloudLoopItem) : undefined
         }
+        onOpenRelatedIssue={
+          props.onOpenRelatedIssue
+            ? item => props.onOpenRelatedIssue?.(item as CloudLoopItem)
+            : undefined
+        }
       />
     )
 
   return (
-    <>
-      {editor}
-      {previewAttachment ? (
-        <CloudFilePreviewDialog
-          filename={previewAttachment.filename}
-          contentType={previewAttachment.contentType}
-          sizeLabel={
-            previewAttachment.sizeBytes > 0
-              ? formatIssueAttachmentSize(previewAttachment.sizeBytes)
-              : null
-          }
-          loadFile={() => port.attachments.read(previewAttachment.id)}
-          onDownload={() =>
-            port.attachments.download(previewAttachment.id, previewAttachment.filename)
-          }
-          onClose={() => setPreviewAttachment(null)}
-        />
-      ) : null}
-    </>
+    <AttachmentPreviewContext.Provider value={openStagedAttachment}>
+      <IssueMarkdownProvider
+        attachments={workspaceApi.attachments}
+        issueId={attachmentIssueId}
+        projectId={attachmentProjectId}
+        onOpenAttachment={openResourceAttachment}
+      >
+        {editor}
+        {previewAttachment ? (
+          <CloudFilePreviewDialog
+            filename={previewAttachment.filename}
+            contentType={previewAttachment.contentType}
+            sizeLabel={
+              previewAttachment.sizeBytes > 0
+                ? formatIssueAttachmentSize(previewAttachment.sizeBytes)
+                : null
+            }
+            loadFile={previewAttachment.loadFile}
+            onDownload={previewAttachment.download}
+            onClose={() => setPreviewAttachment(null)}
+          />
+        ) : null}
+      </IssueMarkdownProvider>
+    </AttachmentPreviewContext.Provider>
   )
 }

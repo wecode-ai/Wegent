@@ -1,99 +1,123 @@
 use super::*;
 use std::future::ready;
 
-fn task() -> RuntimeTaskLink {
-    let mut task = RuntimeTaskLink::new_pending(
-        "side-task".to_owned(),
-        "/side-workspace".to_owned(),
-        "Side task".to_owned(),
-    );
-    task.project_plugin_ids = vec!["project-tool@local".to_owned()];
-    task
+fn task() -> ComposerCatalogScope {
+    ComposerCatalogScope {
+        task_id: Some("side-task".to_owned()),
+        workspace_path: Some("/side-workspace".to_owned()),
+        project_plugin_ids: vec!["project-tool@local".to_owned()],
+    }
 }
 
 fn empty_store() -> Value {
     json!({"storePath": "/executor/store", "plugins": []})
 }
 
+const TEST_INSTALLED_TIMEOUT: Duration = Duration::from_secs(1);
+
 #[tokio::test]
-async fn composer_catalog_reads_all_pages_and_uses_the_bound_workspace() {
+async fn composer_catalog_reads_installed_membership_without_discovering_global_apps() {
     let mut calls = Vec::new();
     let mut replies = VecDeque::from([
-        json!({"data": [{"id": "first"}], "nextCursor": "next"}),
-        json!({"data": [{"id": "second", "isAccessible": false}], "nextCursor": null}),
-        json!({"marketplaces": [{"name": "local", "plugins": [{"name": "tool", "enabled": false}]}]}),
         json!({"data": [{"cwd": "/side-workspace", "skills": []}]}),
+        json!({"marketplaces": [{"name": "local", "plugins": [{"name": "tool", "enabled": false}]}]}),
     ]);
     let snapshot = read_catalog_snapshot(
         &task(),
         true,
         |method, params| {
+            assert_ne!(
+                method, "app/list",
+                "Chat must not paginate the global directory"
+            );
+            assert_ne!(
+                method, "plugin/list",
+                "Chat must not reconcile marketplaces"
+            );
             calls.push((method, params));
             ready(Ok(replies.pop_front().expect("unexpected catalog request")))
         },
         ready(Ok(empty_store())),
+        TEST_INSTALLED_TIMEOUT,
     )
     .await
     .unwrap();
     assert_eq!(snapshot["taskId"], "side-task");
     assert_eq!(snapshot["workspacePath"], "/side-workspace");
     assert_eq!(snapshot["projectPluginIds"], json!(["project-tool@local"]));
-    assert_eq!(snapshot["apps"].as_array().unwrap().len(), 2);
-    assert_eq!(snapshot["apps"][1]["isAccessible"], false);
-    assert_eq!(calls[1].1["cursor"], "next");
-    assert_eq!(calls[0].1["forceRefetch"], true);
-    assert_eq!(calls[2].0, "plugin/installed");
-    assert_eq!(calls[2].1["cwds"], json!(["/side-workspace"]));
-    assert_eq!(calls[3].0, "skills/list");
-    assert_eq!(calls[3].1["forceReload"], true);
+    assert_eq!(snapshot["apps"], json!([]));
+    assert_eq!(snapshot["marketplaces"][0]["plugins"][0]["name"], "tool");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "skills/list");
+    assert_eq!(calls[0].1["forceReload"], true);
+    assert_eq!(calls[1].0, "plugin/installed");
+    assert_eq!(calls[1].1["cwds"], json!(["/side-workspace"]));
+    assert_eq!(snapshot["partial"], false);
     assert!(replies.is_empty());
 }
 
 #[tokio::test]
-async fn composer_catalog_rejects_repeated_cursors_without_retries() {
+async fn composer_catalog_keeps_local_results_when_remote_sources_fail() {
     let mut calls = 0;
-    let error = read_catalog_snapshot(
-        &task(),
-        false,
-        |_, _| {
-            calls += 1;
-            ready(Ok(json!({"data": [], "nextCursor": "same"})))
-        },
-        ready(Ok(empty_store())),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(calls, 2);
-    assert_eq!(error.code, "invalid_composer_catalog");
-}
-
-#[tokio::test]
-async fn composer_catalog_does_not_publish_partial_results_on_source_failure() {
-    let mut calls = 0;
-    let error = read_catalog_snapshot(
+    let snapshot = read_catalog_snapshot(
         &task(),
         false,
         |_, _| {
             calls += 1;
             ready(if calls == 1 {
-                Ok(json!({"data": [{"id": "app"}], "nextCursor": null}))
+                Ok(json!({"data": [{"cwd": "/side-workspace", "skills": [{"name": "pdf"}]}]}))
             } else {
                 Err(AppIpcError::new("offline", "Installed catalog unavailable"))
             })
         },
         ready(Ok(empty_store())),
+        TEST_INSTALLED_TIMEOUT,
     )
     .await
-    .unwrap_err();
-    assert_eq!(error.code, "offline");
+    .unwrap();
     assert_eq!(calls, 2);
+    assert_eq!(snapshot["apps"], json!([]));
+    assert_eq!(snapshot["marketplaces"], json!([]));
+    assert_eq!(snapshot["skills"][0]["skills"][0]["name"], "pdf");
+    assert_eq!(snapshot["partial"], true);
+    assert_eq!(
+        snapshot["unavailableSources"],
+        json!(["codex-marketplaces"])
+    );
+}
+
+#[tokio::test]
+async fn composer_catalog_stops_waiting_for_a_hung_remote_catalog() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    tokio::time::pause();
+    let calls = AtomicUsize::new(0);
+    let snapshot = read_catalog_snapshot(
+        &task(),
+        false,
+        |_, _| async {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(json!({"data": []}))
+            } else {
+                std::future::pending().await
+            }
+        },
+        ready(Ok(empty_store())),
+        Duration::from_secs(8),
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(snapshot["partial"], true);
+    assert_eq!(
+        snapshot["unavailableSources"],
+        json!(["codex-marketplaces"])
+    );
 }
 
 #[tokio::test]
 async fn composer_catalog_surfaces_skill_read_errors() {
     let mut replies = VecDeque::from([
-        json!({"data": [], "nextCursor": null}),
-        json!({"marketplaces": []}),
         json!({"data": [{"skills": [], "errors": [{"path": "/bad", "message": "unreadable"}]}]}),
     ]);
     let error = read_catalog_snapshot(
@@ -101,6 +125,7 @@ async fn composer_catalog_surfaces_skill_read_errors() {
         false,
         |_, _| ready(Ok(replies.pop_front().unwrap())),
         ready(Ok(empty_store())),
+        TEST_INSTALLED_TIMEOUT,
     )
     .await
     .unwrap_err();
@@ -114,6 +139,8 @@ async fn composer_catalog_rejects_missing_task_before_starting_the_app_server() 
         "device",
         "/bin/false",
         events,
+        None,
+        None,
     );
     let missing_id = handler
         .dispatch(
@@ -138,16 +165,13 @@ async fn composer_catalog_rejects_missing_task_before_starting_the_app_server() 
 
 #[tokio::test]
 async fn composer_catalog_preserves_authoritative_empty_catalogs() {
-    let mut replies = VecDeque::from([
-        json!({"data": [], "nextCursor": null}),
-        json!({"marketplaces": []}),
-        json!({"data": []}),
-    ]);
+    let mut replies = VecDeque::from([json!({"data": []}), json!({"marketplaces": []})]);
     let result = read_catalog_snapshot(
         &task(),
         false,
         |_, _| ready(Ok(replies.pop_front().unwrap())),
         ready(Ok(empty_store())),
+        TEST_INSTALLED_TIMEOUT,
     )
     .await
     .unwrap();
@@ -157,21 +181,29 @@ async fn composer_catalog_preserves_authoritative_empty_catalogs() {
 }
 
 #[tokio::test]
-async fn composer_catalog_rejects_malformed_lists_and_store_failure() {
-    let error = read_catalog_snapshot(
+async fn composer_catalog_degrades_malformed_remote_lists() {
+    let snapshot = read_catalog_snapshot(
         &task(),
         false,
-        |_, _| ready(Ok(json!({"data": {}}))),
+        |method, _| {
+            ready(Ok(if method == "skills/list" {
+                json!({"data": []})
+            } else {
+                json!({"data": {}})
+            }))
+        },
         ready(Ok(empty_store())),
+        TEST_INSTALLED_TIMEOUT,
     )
     .await
-    .unwrap_err();
-    assert_eq!(error.code, "invalid_composer_catalog");
-    let mut replies = VecDeque::from([
-        json!({"data": [], "nextCursor": null}),
-        json!({"marketplaces": []}),
-        json!({"data": []}),
-    ]);
+    .unwrap();
+    assert_eq!(snapshot["apps"], json!([]));
+    assert_eq!(snapshot["partial"], true);
+}
+
+#[tokio::test]
+async fn composer_catalog_rejects_store_failure() {
+    let mut replies = VecDeque::from([json!({"data": []}), json!({"marketplaces": []})]);
     let error = read_catalog_snapshot(
         &task(),
         false,
@@ -180,8 +212,27 @@ async fn composer_catalog_rejects_malformed_lists_and_store_failure() {
             "store_unreadable",
             "Unreadable store",
         ))),
+        TEST_INSTALLED_TIMEOUT,
     )
     .await
     .unwrap_err();
     assert_eq!(error.code, "store_unreadable");
+}
+
+#[test]
+fn workspace_composer_catalog_rejects_mixed_scope_and_unavailable_paths() {
+    let error = workspace_catalog_scope(&json!({"scope": "workspace", "taskId": "task"}))
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "bad_request");
+    for path in [
+        json!(""),
+        json!("/nonexistent-wework-composer-workspace"),
+        json!(1),
+    ] {
+        let error = workspace_catalog_scope(&json!({"scope": "workspace", "workspacePath": path}))
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "missing_workspace");
+    }
 }

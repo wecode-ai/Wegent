@@ -14,8 +14,11 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
+    StrictInt,
     ValidationError,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -109,6 +112,32 @@ class RuntimeInteractiveSessionFeatures(BaseModel):
     terminal: bool = True
 
 
+class RuntimeProjectEditingFeatures(BaseModel):
+    """Independent project editing capabilities; unknown flags grant no writes."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    multi_roots: Optional[bool] = Field(None, alias="multiRoots")
+    ai_settings: Optional[bool] = Field(None, alias="aiSettings")
+    default_project_space: Optional[bool] = Field(None, alias="defaultProjectSpace")
+    plugins: Optional[bool] = None
+
+    @field_validator(
+        "multi_roots", "ai_settings", "default_project_space", "plugins", mode="before"
+    )
+    @classmethod
+    def normalize_flag(cls, value: Any) -> Optional[bool]:
+        return value if isinstance(value, bool) else None
+
+
+class RuntimeProtocolFeatures(BaseModel):
+    """An explicitly advertised optional Runtime wire protocol."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    protocol_version: StrictInt = Field(..., ge=1, alias="protocolVersion")
+
+
 _runtime_feature_normalizers: dict[str, Callable[[Any], Any | None]] = {}
 
 
@@ -119,6 +148,21 @@ def register_runtime_feature_normalizer(
     if not name or name in _runtime_feature_normalizers:
         raise ValueError(f"Runtime feature '{name}' is already registered")
     _runtime_feature_normalizers[name] = normalizer
+
+
+class RuntimeRemoteTaskAccessFeatures(BaseModel):
+    """Target-local consent; missing or malformed metadata grants no access."""
+
+    version: Literal[1]
+    enabled: StrictBool
+    task_creation: StrictBool = Field(default=False, alias="taskCreation")
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def validate_version(cls, value: Any) -> int:
+        if type(value) is not int or value != 1:
+            raise ValueError("Unsupported remote task access version")
+        return value
 
 
 class RuntimeFeatures(BaseModel):
@@ -136,6 +180,60 @@ class RuntimeFeatures(BaseModel):
         alias="interactiveSessions",
     )
     worktrees: Optional[RuntimeWorktreeFeatures] = None
+    project_editing: Optional[RuntimeProjectEditingFeatures] = Field(
+        default=None, alias="projectEditing"
+    )
+    plugin_sync: Optional[RuntimeProtocolFeatures] = Field(
+        default=None, alias="pluginSync"
+    )
+    connection_events: Optional[RuntimeProtocolFeatures] = Field(
+        default=None, alias="connectionEvents"
+    )
+    remote_task_access: Optional[RuntimeRemoteTaskAccessFeatures] = Field(
+        default=None, alias="remoteTaskAccess"
+    )
+
+    @field_validator("remote_task_access", mode="before")
+    @classmethod
+    def normalize_remote_task_access(cls, value: Any) -> Any:
+        try:
+            return RuntimeRemoteTaskAccessFeatures.model_validate(value)
+        except ValidationError:
+            return None
+
+    @field_validator("plugin_sync", "connection_events", mode="before")
+    @classmethod
+    def normalize_protocol_feature(
+        cls, value: Any
+    ) -> Optional[RuntimeProtocolFeatures]:
+        # A malformed optional feature must not erase unrelated capabilities.
+        try:
+            return RuntimeProtocolFeatures.model_validate(value)
+        except ValidationError:
+            return None
+
+    @field_validator("project_editing", mode="before")
+    @classmethod
+    def normalize_project_editing(cls, value: Any) -> Any:
+        # Retain malformed advertisements conservatively instead of inferring a legacy contract.
+        return value if isinstance(value, (dict, RuntimeProjectEditingFeatures)) else {}
+
+    @model_serializer(mode="wrap")
+    def serialize_features(self, handler: Any) -> Dict[str, Any]:
+        result = handler(self)
+        if self.project_editing is None:
+            result.pop("projectEditing", None)
+            result.pop("project_editing", None)
+        if self.plugin_sync is None:
+            result.pop("pluginSync", None)
+            result.pop("plugin_sync", None)
+        if self.connection_events is None:
+            result.pop("connectionEvents", None)
+            result.pop("connection_events", None)
+        if self.remote_task_access is None:
+            result.pop("remoteTaskAccess", None)
+            result.pop("remote_task_access", None)
+        return result
 
     @model_validator(mode="before")
     @classmethod
@@ -159,14 +257,40 @@ class RuntimeFeatures(BaseModel):
 
 
 def _normalize_runtime_features(value: Any) -> Optional[RuntimeFeatures]:
-    """Treat malformed optional Runtime feature metadata as absent."""
+    """Drop malformed metadata without erasing explicit project write denials."""
 
     if value is None:
         return None
     try:
         return RuntimeFeatures.model_validate(value)
     except ValidationError:
-        return None
+        if not isinstance(value, dict):
+            return None
+        editing_key = next(
+            (key for key in ("projectEditing", "project_editing") if key in value), None
+        )
+        if editing_key is None:
+            return None
+        editing = value[editing_key]
+        denied_flags = (
+            {key: False for key, flag in editing.items() if flag is False}
+            if isinstance(editing, dict)
+            else {}
+        )
+        try:
+            header = RuntimeFeatures.model_validate(
+                {
+                    "schemaVersion": value.get(
+                        "schemaVersion", value.get("schema_version")
+                    )
+                }
+            )
+            schema_version = header.schema_version
+        except ValidationError:
+            schema_version = 1
+        return RuntimeFeatures.model_validate(
+            {"schemaVersion": schema_version, "projectEditing": denied_flags}
+        )
 
 
 class DeviceInfo(BaseModel):
@@ -344,12 +468,36 @@ class DeviceCapabilityItemResult(BaseModel):
     error_code: Optional[str] = None
     retryable: Optional[bool] = None
     error: Optional[str] = None
+    generation: Optional[StrictInt] = Field(None, ge=1)
+    version: Optional[str] = None
+    checksum: Optional[str] = None
+    operation: Optional[Literal["upsert", "remove"]] = None
+
+    @model_serializer(mode="wrap")
+    def serialize_item(self, handler: Any) -> Dict[str, Any]:
+        result = handler(self)
+        for field in ("generation", "version", "checksum", "operation"):
+            if getattr(self, field) is None:
+                result.pop(field, None)
+        return result
+
+
+class PluginSyncMetadata(BaseModel):
+    """Snapshot identity echoed by a versioned plugin sync acknowledgement."""
+
+    version: Literal[2]
+    generation: StrictInt = Field(..., ge=1)
+    complete: bool
 
 
 class DeviceCapabilitySyncResult(BaseModel):
     """Per-device capability sync result."""
 
     scope: Optional[str] = None
+    plugin_sync: Optional[PluginSyncMetadata] = None
+    desired_plugin_snapshot: Optional[Dict[str, Any]] = Field(
+        default=None, exclude=True
+    )
 
     device_id: str
     success: bool
@@ -359,6 +507,13 @@ class DeviceCapabilitySyncResult(BaseModel):
     plugins: List[DeviceCapabilityItemResult] = Field(default_factory=list)
     mcps: List[DeviceCapabilityItemResult] = Field(default_factory=list)
     errors: List[Dict[str, Any]] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def serialize_result(self, handler: Any) -> Dict[str, Any]:
+        result = handler(self)
+        if self.plugin_sync is None:
+            result.pop("plugin_sync", None)
+        return result
 
 
 class DeviceCapabilitySyncResponse(BaseModel):

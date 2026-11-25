@@ -1,11 +1,26 @@
-import { isAppDevice, isCloudDevice, isRemoteDevice } from './device-capabilities'
+import {
+  AmbiguousExecutorIdentityError,
+  createWorkbenchDeviceResolver,
+  getWorkbenchDeviceIds,
+  mergeDeviceLists,
+  type WorkbenchDeviceResolver as SharedWorkbenchDeviceResolver,
+} from '@wegent/chat-core/runtime-device-identity'
+import { getLocalRuntimeSourceIdentity } from './local-runtime-sidebar-identity'
 import type {
   DeviceInfo,
-  DeviceRuntimeRoute,
-  DeviceRuntimeRouteKind,
   ProjectWithTasks,
   RuntimeWorkListResponse,
+  RuntimeTaskAddress,
 } from '@/types/api'
+
+export {
+  AmbiguousExecutorIdentityError,
+  createWorkbenchDeviceResolver,
+  getWorkbenchDeviceIds,
+  mergeDeviceLists,
+  workbenchDevicesShareRuntimeIdentity,
+} from '@wegent/chat-core/runtime-device-identity'
+export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
 /** Logical alias used by CLI open and local IPC routing before the real executor id is known. */
 export const LOCAL_WORKBENCH_DEVICE_ALIAS = 'local-device'
@@ -59,10 +74,39 @@ export function resolveLocalWorkbenchDeviceId(
   return defaultDevice?.device_id ?? normalized
 }
 
+/** Resolve the current native IPC address only when its source proves the runtime. */
+export function findNativeLocalWorkbenchDevice(
+  devices: DeviceInfo[],
+  deviceId: string | null | undefined
+) {
+  if (!deviceId) return null
+
+  const normalized = deviceId.trim()
+  const nativeLocalDevices = devices.filter(device => {
+    const identity = getLocalRuntimeSourceIdentity(device)
+    return (
+      device.device_type === 'local' &&
+      identity?.provenance === 'local-ipc' &&
+      identity.deviceId === normalized &&
+      device.device_id === identity.deviceId &&
+      Boolean(identity.runtimeInstanceId) &&
+      device.runtime_instance_id === identity.runtimeInstanceId
+    )
+  })
+  return nativeLocalDevices.length === 1 ? nativeLocalDevices[0] : null
+}
+
 export function findWorkbenchDevice(devices: DeviceInfo[], deviceId: string | null | undefined) {
   if (!deviceId) return null
 
-  const resolved = createWorkbenchDeviceResolver(devices).resolve(deviceId)
+  let resolved: DeviceInfo | null
+  try {
+    resolved = createWorkbenchDeviceResolver(devices).resolve(deviceId.trim())
+  } catch (error) {
+    // Ambiguous addresses are unavailable in the UI; writes keep the strict resolver.
+    if (error instanceof AmbiguousExecutorIdentityError) return null
+    throw error
+  }
   if (resolved) return resolved
 
   if (!isLocalWorkbenchDeviceAlias(deviceId)) return null
@@ -99,17 +143,20 @@ export function workbenchDeviceMatchesId(device: DeviceInfo, deviceId: string): 
   return getWorkbenchDeviceIds(device).includes(normalizedDeviceId)
 }
 
-export function getWorkbenchDeviceIds(device: DeviceInfo): string[] {
-  return [
-    device.device_id,
-    device.app_device_id,
-    device.socket_device_id,
-    device.runtime_instance_id,
-    ...(device.runtime_routes?.flatMap(route => [route.device_id, route.runtime_device_id]) ?? []),
-  ].flatMap(id => {
-    const normalized = id?.trim()
-    return normalized ? [normalized] : []
-  })
+export function getUnambiguousWorkbenchDeviceAliases(devices: DeviceInfo[]): Map<string, string> {
+  const candidates = new Map<string, Set<string>>()
+  for (const device of mergeDeviceLists(devices, [])) {
+    const canonicalDeviceId = device.device_id.trim()
+    if (!canonicalDeviceId) continue
+    for (const alias of getWorkbenchDeviceIds(device)) {
+      const matches = candidates.get(alias) ?? new Set<string>()
+      matches.add(canonicalDeviceId)
+      candidates.set(alias, matches)
+    }
+  }
+  return new Map(
+    [...candidates].map(([alias, matches]) => [alias, matches.size === 1 ? [...matches][0] : alias])
+  )
 }
 
 export function getWorkbenchDeviceNamesById(
@@ -154,6 +201,7 @@ function extractNetworkHost(value?: string | null): string | null {
 }
 
 export function getWorkbenchDeviceUnavailableDisplayName(device: DeviceInfo | null): string {
+  if (device?.device_type === 'remote' && device.name?.trim()) return device.name.trim()
   return (
     extractNetworkHost(device?.client_ip) ?? extractNetworkHost(device?.runtime_transfer_host) ?? ''
   )
@@ -166,154 +214,15 @@ export function getExecutorOfflineDeviceId(error?: string | null): string | null
   return deviceId || null
 }
 
-export function mergeDeviceLists(
-  primaryDevices: DeviceInfo[],
-  secondaryDevices: DeviceInfo[]
-): DeviceInfo[] {
-  const merged: DeviceInfo[] = []
-
-  const upsertDevice = (device: DeviceInfo) => {
-    let candidate = withRuntimeRoutes(device)
-    let insertionIndex = merged.length
-    let index = 0
-    while (index < merged.length) {
-      if (!workbenchDevicesShareRuntimeIdentity(merged[index], candidate)) {
-        index += 1
-        continue
-      }
-      insertionIndex = Math.min(insertionIndex, index)
-      candidate = mergeRuntimeDeviceRecord(merged[index], candidate)
-      merged.splice(index, 1)
-      index = 0
-    }
-    merged.splice(insertionIndex, 0, candidate)
-  }
-
-  primaryDevices.forEach(upsertDevice)
-  secondaryDevices.forEach(upsertDevice)
-  return merged
-}
-
-function withRuntimeRoutes(device: DeviceInfo): DeviceInfo {
-  return {
-    ...device,
-    runtime_routes: mergeRuntimeRoutes(device.runtime_routes ?? [], [
-      runtimeRouteFromDevice(device),
-    ]),
-  }
-}
-
-function mergeRuntimeDeviceRecord(existing: DeviceInfo, incoming: DeviceInfo): DeviceInfo {
-  const preferred = preferDeviceRecord(existing, incoming)
-  const fallback = preferred === existing ? incoming : existing
-  return {
-    ...fallback,
-    ...preferred,
-    app_device_id: preferred.app_device_id ?? fallback.app_device_id ?? null,
-    socket_device_id: preferred.socket_device_id ?? fallback.socket_device_id ?? null,
-    runtime_instance_id: preferred.runtime_instance_id ?? fallback.runtime_instance_id ?? null,
-    runtime_routes: mergeRuntimeRoutes(existing.runtime_routes ?? [], [
-      ...(incoming.runtime_routes ?? []),
-      runtimeRouteFromDevice(incoming),
-    ]),
-  }
-}
-
-function preferDeviceRecord(existing: DeviceInfo, incoming: DeviceInfo): DeviceInfo {
-  return deviceRecordPriority(incoming) <= deviceRecordPriority(existing) ? incoming : existing
-}
-
-function deviceRecordPriority(device: DeviceInfo): number {
-  const routeKind = runtimeRouteKind(device)
-  if (routeKind === 'local-ipc') return 0
-  if (routeKind === 'app-ipc') return 1
-  if (routeKind === 'cloud-relay') return 2
-  return 3
-}
-
-export function workbenchDevicesShareRuntimeIdentity(left: DeviceInfo, right: DeviceInfo): boolean {
-  if (left.runtime_instance_id || right.runtime_instance_id) {
-    return Boolean(
-      left.runtime_instance_id && left.runtime_instance_id === right.runtime_instance_id
-    )
-  }
-  const leftIds = new Set(getWorkbenchDeviceIds(left))
-  if (leftIds.size === 0) return false
-  for (const candidate of getWorkbenchDeviceIds(right)) {
-    if (leftIds.has(candidate)) return true
-  }
-  return false
-}
-
-function runtimeRouteFromDevice(device: DeviceInfo): DeviceRuntimeRoute {
-  return {
-    kind: runtimeRouteKind(device),
-    device_id: device.device_id,
-    runtime_device_id: device.socket_device_id || device.device_id,
-    device_type: device.device_type ?? null,
-    name: device.name,
-    status: device.status,
-  }
-}
-
-function runtimeRouteKind(device: DeviceInfo): DeviceRuntimeRouteKind {
-  if (isCloudDevice(device)) return 'cloud-relay'
-  if (isRemoteDevice(device)) return 'remote-relay'
-  if (isAppDevice(device)) return 'app-ipc'
-  return 'local-ipc'
-}
-
-function mergeRuntimeRoutes(
-  existingRoutes: DeviceRuntimeRoute[],
-  incomingRoutes: DeviceRuntimeRoute[]
-): DeviceRuntimeRoute[] {
-  const routes = new Map<string, DeviceRuntimeRoute>()
-  ;[...existingRoutes, ...incomingRoutes].forEach(route => {
-    routes.set(`${route.kind}\0${route.device_id}\0${route.runtime_device_id}`, route)
-  })
-  return Array.from(routes.values()).sort(
-    (left, right) => runtimeRoutePriority(left.kind) - runtimeRoutePriority(right.kind)
-  )
-}
-
-function runtimeRoutePriority(kind: DeviceRuntimeRouteKind): number {
-  if (kind === 'local-ipc') return 0
-  if (kind === 'app-ipc') return 0
-  if (kind === 'cloud-relay') return 1
-  return 2
-}
-
-export interface WorkbenchDeviceResolver {
-  resolve: (deviceId: string) => DeviceInfo | null
-  identityKey: (deviceId: string) => string
-}
-
-/** Resolve transport aliases once; keep execution addresses separate from equality keys. */
-export function createWorkbenchDeviceResolver(devices: DeviceInfo[]): WorkbenchDeviceResolver {
-  const aliases = new Map<string, Set<DeviceInfo>>()
-  const canonical = mergeDeviceLists(devices, [])
-  for (const source of [...canonical, ...devices]) {
-    const device = canonical.find(candidate =>
-      workbenchDevicesShareRuntimeIdentity(candidate, source)
-    )!
-    for (const alias of getWorkbenchDeviceIds(source)) {
-      const matches = aliases.get(alias) ?? new Set<DeviceInfo>()
-      matches.add(device)
-      aliases.set(alias, matches)
-    }
-  }
-  const resolve = (deviceId: string): DeviceInfo | null => {
-    const matches = [...(aliases.get(deviceId.trim()) ?? [])]
-    if (matches.length > 1) throw new Error(`ambiguous-executor-identity:${deviceId}`)
-    return matches[0] ?? null
-  }
-  return {
-    resolve,
-    identityKey(deviceId) {
-      const device = resolve(deviceId)
-      return device?.runtime_instance_id
-        ? `runtime:${device.runtime_instance_id}`
-        : `device:${device?.device_id ?? deviceId.trim()}`
-    },
-  }
+/** Compare task owners only through an exact address or unambiguous discovery proof. */
+export function runtimeTasksShareOwner(
+  previous: RuntimeTaskAddress | null | undefined,
+  current: RuntimeTaskAddress | null | undefined,
+  devices: DeviceInfo[]
+): boolean {
+  if (!previous || !current || previous.taskId !== current.taskId) return false
+  if (previous.deviceId === current.deviceId) return true
+  const before = findWorkbenchDevice(devices, previous.deviceId)
+  const after = findWorkbenchDevice(devices, current.deviceId)
+  return Boolean(before && after && before.device_id === after.device_id)
 }

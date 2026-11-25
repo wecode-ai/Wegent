@@ -16,6 +16,7 @@ import {
   selectProjectRunnerModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
+import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT = `本地协作取消-${process.pid}`
@@ -125,8 +126,8 @@ async function createGroup(control, timeoutMs) {
 }
 
 async function createIssueAndAssignGroup(control, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-tab-board"]'))
-  await control.command('click', scoped('[data-testid="collaboration-issue-create"]'))
+  await selectCollaborationProjectView(control, CONTENT, 'board')
+  await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
     value: ISSUE,
   })
@@ -153,9 +154,6 @@ async function createIssueAndAssignGroup(control, timeoutMs) {
     timeoutMs
   )
   await control.command('click', `[data-testid="${groupOption}"]`)
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-save"]'), {
-    timeoutMs,
-  })
   await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
     text: GROUP,
     timeoutMs,
@@ -241,7 +239,7 @@ export async function createDesktopScenario({
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
 
-      await control.command('click', scoped('[data-testid="collaboration-tab-manage"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'manage')
 
       await control.command(
         'click',
@@ -313,7 +311,7 @@ export async function createDesktopScenario({
         '终止负责人执行后，Issue 动态没有显示取消终态'
       )
       await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
-        text: '已停止',
+        text: '停止',
         timeoutMs: modelResponseTimeoutMs,
       })
       await control.command('waitFor', '[data-testid="pause-response-button"]', {

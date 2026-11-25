@@ -1,11 +1,15 @@
+import { modelApplicationContextText } from './application-context-model.mjs'
 import assert from 'node:assert/strict'
+import { issueCommentFormSelector } from './issue-comment-selectors.mjs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
+import { waitForValue } from './workspace-agent-setup.mjs'
 import {
   assistantMessage,
   createSse,
+  handleEmptyReplyPrediction,
   latestModelInputText,
   readRequestBody,
   responseCompleted,
@@ -33,6 +37,14 @@ async function requestJson(cloud, path, options = {}) {
 }
 
 async function verifyMemberReply(cloud, issue, rootId) {
+  const privateAgent = await requestJson(
+    cloud,
+    `/api/v1/cloud-projects/${cloud.projectId}/chat-agents`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ name: `board-private-${process.pid}`, visibility: 'private' }),
+    }
+  )
   const userName = `board-member-${process.pid}`
   const password = 'board-member-e2e-password'
   const member = await requestJson(cloud, '/api/admin/users', {
@@ -57,9 +69,28 @@ async function verifyMemberReply(cloud, issue, rootId) {
     `/api/v1/cloud-projects/${cloud.projectId}/chat-agents`
   )
   assert.ok(
-    !agents.some(agent => agent.id === cloud.agentId),
+    !agents.some(agent => agent.id === privateAgent.id),
     'The regression member must not see the admin-only agent'
   )
+  assert.ok(
+    agents.some(agent => agent.id === cloud.agentId),
+    'The regression member must see the shared project agent'
+  )
+  const privateAssignment = await fetch(
+    `${cloud.backendUrl}/api/v1/cloud-projects/${cloud.projectId}/loop-items`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${login.access_token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: 'Private Agent assignment must be denied',
+        assignee_agent_id: privateAgent.id,
+      }),
+    }
+  )
+  assert.equal(privateAssignment.status, 403, 'A member must not use the private agent')
   const { io } = createRequire(
     new URL('../../../../packages/chat-core/package.json', import.meta.url)
   )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
@@ -193,8 +224,9 @@ async function readPersistedExecutions(
 
 async function verifyExecutionDetail(control, scope, run, expectedText, timeoutMs) {
   const badge = scope(`[data-testid="cloud-task-activity-execution-badge-${run.messageId}"]`)
-  await control.command('waitFor', badge, { timeoutMs })
-  await control.command('click', badge)
+  // Activity visibility precedes delivery of its runtime address to the renderer.
+  await control.command('scrollIntoView', badge)
+  await control.command('clickWhenEnabled', badge, { timeoutMs })
   const conversation = scope('[data-testid="ai-chat-modal"]')
   await control.command('waitFor', conversation, {
     text: expectedText,
@@ -220,25 +252,65 @@ async function verifyExecutionDetail(control, scope, run, expectedText, timeoutM
     'The removed execution overlay must not open from Collaboration'
   )
   await control.command('click', scope('[data-testid="ai-chat-modal-close"]'))
+  await control.command('scrollIntoView', badge)
   await control.command('waitFor', `${badge}[data-status="succeeded"]`, { timeoutMs })
   return badge
 }
 
-export function createBoardReplyModelRegression({ executorHome, uiTimeoutMs }) {
+export function createBoardReplyModelRegression({
+  executorHome,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+}) {
   let active = false
+  let linkedIssueTask = null
   const upstreamModels = new Map()
 
   return {
+    holdLinkedIssueTask(projectId, issue) {
+      let release
+      const held = new Promise(resolve => {
+        release = resolve
+      })
+      linkedIssueTask = { projectId, issue, held, requests: [] }
+      return { requests: linkedIssueTask.requests, release }
+    },
+
     async handleHttp(request, response, url) {
       if (
-        !active ||
+        (!active && !linkedIssueTask) ||
         request.method !== 'POST' ||
         !['/v1/responses', '/responses'].includes(url.pathname)
       ) {
         return false
       }
       const body = await readRequestBody(request)
+      if (handleEmptyReplyPrediction(body, response)) return true
       const text = latestModelInputText(body)
+      if (!active && linkedIssueTask) {
+        const { projectId, issue, held, requests } = linkedIssueTask
+        const context = modelApplicationContextText(body, 'projectSpaceIssue')
+        assert.ok(context.includes(projectId), 'The linked Task lost its project context')
+        assert.ok(context.includes(issue.id), 'The linked Task lost its Issue context')
+        assert.ok(context.includes(issue.title), 'The linked Task lost its contextual Issue title')
+        assert.ok(
+          text.includes(`wework-issue://${projectId}/${issue.id}`),
+          'The linked Task lost its Issue reference'
+        )
+        assert.ok(text.includes(issue.title), 'The linked Task lost its Issue title')
+        requests.push(body)
+        const id = 'collaboration-linked-issue-task'
+        response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        response.write(createSse([responseCreated(id)]))
+        await held
+        response.end(
+          createSse([
+            assistantMessage('COLLABORATION_LINKED_ISSUE_TASK_COMPLETE'),
+            responseCompleted(id),
+          ])
+        )
+        return true
+      }
       const marker = text.includes(MEMBER_REPLY)
         ? MEMBER_REPLY
         : text.includes(REPLY)
@@ -260,10 +332,11 @@ export function createBoardReplyModelRegression({ executorHome, uiTimeoutMs }) {
     },
 
     async verify(control, issue, scope, cloud) {
+      upstreamModels.clear()
       active = true
       try {
         const activity = scope(`[data-testid="cloud-task-activity-${issue.id}"]`)
-        const composer = `${activity} [data-testid="cloud-task-activity-composer"]`
+        const composer = `${scope(issueCommentFormSelector(issue.id))} [data-testid="cloud-task-activity-composer"]`
         const agents = await requestJson(
           cloud,
           `/api/v1/cloud-projects/${cloud.projectId}/chat-agents`
@@ -336,6 +409,14 @@ export function createBoardReplyModelRegression({ executorHome, uiTimeoutMs }) {
         await control.command('fill', composer, { value: INITIAL })
         await control.command('press', composer, { key: 'Enter' })
         const [initialRun] = await readPersistedExecutions(cloud, issue.id, [INITIAL], uiTimeoutMs)
+        // A persisted dispatch address precedes native session/MCP startup on Windows.
+        // Establish runtime readiness before applying the separate UI response budget.
+        await waitForValue(
+          () => upstreamModels.has(INITIAL),
+          Boolean,
+          'The native board execution did not reach its configured cloud model',
+          workbenchReadyTimeoutMs
+        )
         const initialBadge = await verifyExecutionDetail(
           control,
           scope,
@@ -371,6 +452,7 @@ export function createBoardReplyModelRegression({ executorHome, uiTimeoutMs }) {
         const [replyRun] = await readPersistedExecutions(cloud, issue.id, [REPLY], uiTimeoutMs)
         assert.deepEqual(replyRun.runtimeAddress, initialRun.runtimeAddress)
         await verifyExecutionDetail(control, scope, replyRun, `${REPLY}_DONE`, uiTimeoutMs)
+        await control.command('scrollIntoView', initialBadge)
         await control.command('waitFor', `${initialBadge}[data-status="succeeded"]`, {
           timeoutMs: uiTimeoutMs,
         })

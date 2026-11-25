@@ -1,6 +1,7 @@
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 
 type SmartAppsSection = 'marketplace' | 'owned'
 
@@ -42,13 +43,14 @@ export function SmartAppsSectionNav({ active, onNavigate = navigateTo }: SmartAp
             ? t('workbench.smart_apps_marketplace', '市场')
             : t('workbench.smart_apps_owned', '我的')
         return (
-          <button
+          <ControlButton
+            variant="unstyled"
             key={section.id}
             type="button"
             data-testid={section.testId}
             aria-current={selected ? 'page' : undefined}
             className={cn(
-              'flex h-full flex-1 items-center justify-center rounded-md px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/30',
+              'flex h-full flex-1 items-center justify-center rounded-md px-3 text-sm transition-colors focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30',
               selected
                 ? 'bg-background font-medium text-text-primary shadow-sm'
                 : 'text-text-secondary hover:bg-background/60 hover:text-text-primary'
@@ -59,7 +61,7 @@ export function SmartAppsSectionNav({ active, onNavigate = navigateTo }: SmartAp
             }}
           >
             {label}
-          </button>
+          </ControlButton>
         )
       })}
     </nav>

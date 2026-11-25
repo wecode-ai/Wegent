@@ -1,4 +1,7 @@
+import { open } from 'node:fs/promises'
 import { waitForElementWidth, waitForSnapshot } from './conversation-layout.mjs'
+import { runtimeTransportGates } from './runtime-transport-gates.mjs'
+import { waitForTerminalOutput } from './terminal-compatibility-flows.mjs'
 
 import {
   ACTIVE_WORKBENCH_SELECTOR,
@@ -28,6 +31,7 @@ import {
   mkdir,
   pathToFileURL,
   resultDir,
+  selectE2EModel,
   withTimeout,
   writeFile,
 } from './shared.mjs'
@@ -37,6 +41,41 @@ import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './wor
 const TERMINAL_DRAG_TEXT = 'WEWORK_TERMINAL_DRAG_E2E'
 const SELECTED_TEXT_FILE_NAME = 'selected-text-drag.ts'
 const SELECTED_TEXT_FILE_CONTENT = 'export const selectedTextDrag = true\n'
+const MARKUP_INSTRUCTIONS = 'Compare the highlighted regions before editing'
+const ORIGINAL_IMAGE_BYTES = Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64')
+const PNG_SIGNATURE_HEX = '89504e470d0a1a0a'
+const ORIGINAL_IMAGE_SIZE = {
+  width: ORIGINAL_IMAGE_BYTES.readUInt32BE(16),
+  height: ORIGINAL_IMAGE_BYTES.readUInt32BE(20),
+}
+
+function lastUserMessageParts(body) {
+  const turn = body.input?.findLast?.(item => item.role === 'user')
+  return Array.isArray(turn?.content) ? turn.content : []
+}
+
+function readModelImages(body, label) {
+  const images = lastUserMessageParts(body).filter(part => part.type === 'input_image')
+  assert.ok(images.length > 0, `${label}: the model request did not contain an image`)
+  const prefix = 'data:image/png;base64,'
+  return images.map(image => {
+    const dataUrl = image.image_url ?? ''
+    assert.ok(dataUrl.startsWith(prefix), `${label}: the image was not forwarded as PNG data`)
+    const bytes = Buffer.from(dataUrl.slice(prefix.length), 'base64')
+    assert.equal(
+      bytes.subarray(0, 8).toString('hex'),
+      PNG_SIGNATURE_HEX,
+      `${label}: the forwarded image is not a PNG`
+    )
+    return { bytes, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+  })
+}
+
+function readSingleModelImage(body, label) {
+  const images = readModelImages(body, label)
+  assert.equal(images.length, 1, `${label}: the model request must contain exactly one image`)
+  return images[0]
+}
 
 async function waitForSystemDragPanelVisibility(control, expected, message) {
   const expectedValue = String(expected)
@@ -105,11 +144,12 @@ async function verifyComposerEditorScroll({ composerSelector, control }) {
   await control.command('fill', composerSelector, { value: '' })
 }
 
-async function verifyPastedZipAttachment({ composerSelector, control }) {
+async function verifyPastedZipAttachment({ composerSelector, control, prepareConversation }) {
   control.setScenario('pasted_zip_attachment')
   await control.command('snapshot', 'body')
   await control.command('click', '[data-testid="new-chat-button"]')
   await control.command('waitFor', composerSelector, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+  await prepareConversation?.()
   const shortPaste = 'test\n'.repeat(999)
   await control.command('pasteText', composerSelector, { value: shortPaste })
   assert.equal(await control.command('getValue', composerSelector), shortPaste)
@@ -122,9 +162,17 @@ async function verifyPastedZipAttachment({ composerSelector, control }) {
   await control.command('fill', composerSelector, { value: '' })
   const oversizedPaste = 'test '.repeat(5001)
   await control.command('pasteText', composerSelector, { value: oversizedPaste })
-  await control.command('waitFor', '[data-testid="attachment-text-open-button"]', {
+  const textPreviewTrigger = '[data-testid="attachment-text-open-button"]'
+  await control.command('waitFor', textPreviewTrigger, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  assert.equal(
+    await control.command('getComputedStyleValue', textPreviewTrigger, {
+      value: 'background-color',
+    }),
+    'rgba(0, 0, 0, 0)',
+    'The preview button must leave the pasted text visible'
+  )
   assert.equal(
     JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR)).testIds.includes(
       'show-text-attachment-button'
@@ -163,7 +211,7 @@ async function verifyPastedZipAttachment({ composerSelector, control }) {
   assert.equal(
     await control.command(
       'getText',
-      '[data-testid="attachment-badge-list"] > [data-testid="attachment-badge"]:first-child'
+      `[data-testid="attachment-badge-list"] > [data-testid="attachment-badge"]:first-child [title=${JSON.stringify(PASTED_ZIP_FILENAME)}]`
     ),
     PASTED_ZIP_FILENAME,
     'A file added after pasted text must appear before the pasted-text card'
@@ -201,6 +249,30 @@ async function verifyPastedZipAttachment({ composerSelector, control }) {
   await control.command('waitFor', '[data-testid="attachment-image-lightbox"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  for (const tool of ['markup', 'comment', 'background', 'erase', 'resize']) {
+    await control.command('waitFor', `[data-testid="attachment-image-tool-${tool}"]`, {
+      visible: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
+  await control.command('click', '[data-testid="attachment-image-tool-markup"]')
+  await control.command('waitFor', '[data-testid="attachment-image-markup-shapes"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('select', '[data-testid="attachment-image-markup-shapes"]', {
+    value: 'rectangle',
+  })
+  await control.command('waitFor', '[data-testid="attachment-image-edit-surface"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', '[data-testid="attachment-image-edit-cancel"]')
+  await control.command('click', '[data-testid="attachment-image-tool-erase"]')
+  await control.command('waitFor', '[data-testid="attachment-image-edit-surface"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', '[data-testid="attachment-image-edit-cancel"]')
   await control.command('click', '[data-testid="attachment-image-lightbox-close"]')
   await verifyComposerEditorScroll({ composerSelector, control })
   await control.command('hover', imageTileSelector)
@@ -220,25 +292,328 @@ async function verifyPastedZipAttachment({ composerSelector, control }) {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'pasted-zip-attachment.png')
+  await verifyImageEditSubmissions(control, composerSelector)
+}
+
+async function verifyImageEditSubmissions(control, composerSelector) {
+  const draft = 'Preserve this unsent image-edit draft'
+  control.setScenario('image_preview_resize')
+  await control.command('fill', composerSelector, { value: draft })
+  await control.command('pasteFile', composerSelector, {
+    filename: 'test-image.png',
+    mimeType: 'image/png',
+    value: IMAGE_ARTIFACT_BASE64,
+  })
+  const thumbnail = '[data-testid="attachment-image-preview-button"]'
+  await control.command('waitFor', thumbnail, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('click', thumbnail)
+  await control.command('click', '[data-testid="attachment-image-tool-resize"]')
+  await control.command('click', '[data-testid="attachment-image-resize-16:9"]')
+  const resizeRequest = await control.awaitScenarioRequestCount('image_preview_resize', 1)
+  assert.equal(
+    readSingleModelImage(resizeRequest.body, 'Image resize control').bytes.equals(
+      ORIGINAL_IMAGE_BYTES
+    ),
+    true,
+    'The image model request must forward the original attachment bytes unchanged'
+  )
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: 'Image resize received',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), draft)
+  await control.command('waitFor', thumbnail, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  control.setScenario('image_erase')
+  const eraseRequest = control.awaitNextScenarioRequest('image_erase')
+  await control.command('click', thumbnail)
+  await control.command('click', '[data-testid="attachment-image-tool-erase"]')
+  await control.command('waitFor', '[data-testid="attachment-image-edit-surface"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('dragBy', '[data-testid="attachment-image-edit-surface"]', {
+    value: JSON.stringify({ x: 24, y: 12 }),
+  })
+  await control.command('waitFor', '[data-testid="attachment-image-edit-undo"]', {
+    enabled: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="attachment-image-edit-send"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const eraseImages = readModelImages((await eraseRequest).body, 'Image erase')
+  assert.equal(eraseImages.length, 2, 'Image erase must forward the original and selection mask')
+  assert.equal(
+    eraseImages[0].bytes.equals(ORIGINAL_IMAGE_BYTES),
+    true,
+    'Image erase must forward the original image unchanged'
+  )
+  assert.equal(
+    eraseImages[1].bytes.equals(ORIGINAL_IMAGE_BYTES),
+    false,
+    'Image erase must forward a generated selection mask'
+  )
+  assert.deepEqual(
+    eraseImages.map(image => ({ width: image.width, height: image.height })),
+    [ORIGINAL_IMAGE_SIZE, ORIGINAL_IMAGE_SIZE],
+    'Image erase must preserve both source dimensions'
+  )
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: 'Image erase received',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), draft)
+  await control.command('waitFor', thumbnail, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('click', thumbnail)
+  await control.command('click', '[data-testid="attachment-image-open-in-panel"]')
+  await control.command('waitFor', '[data-testid="composer-attachment-preview-panel"]', {
+    text: 'test-image.png',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  control.setScenario('image_preview_comment')
+  const panel = '[data-testid="attachment-image-side-viewer"]'
+  const commentTool = `${panel} [data-testid="attachment-image-tool-comment"]`
+  await control.command('waitFor', commentTool, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', commentTool)
+  await control.command('waitFor', `${panel} button[data-testid="attachment-image-edit-surface"]`, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', `${panel} button[data-testid="attachment-image-edit-surface"]`)
+  await control.command('waitFor', `${panel} [data-testid="attachment-image-comment-draft-pin"]`, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('fill', `${panel} [data-testid="attachment-image-comment-input"]`, {
+    value: 'Inspect this area',
+  })
+  await control.command('click', `${panel} [data-testid="attachment-image-comment-save"]`)
+  await control.command('waitFor', `${panel} [data-testid="attachment-image-comment-pin"]`, {
+    text: '1',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    await control.command('getValue', composerSelector),
+    draft,
+    'Saving an image comment must leave the conversation draft untouched'
+  )
+  const commentRequest = control.awaitNextScenarioRequest('image_preview_comment')
+  await control.command('click', `${panel} [data-testid="attachment-image-edit-send"]`)
+  await commentRequest
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: 'Image comment received',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const transcriptText = await control.command('waitFor', '[data-testid="user-message-content"]', {
+    text: 'Inspect this area',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.match(
+    transcriptText,
+    /[(（]x[:：]\s*50%[,，]\s*y[:：]\s*50%[)）]\s*Inspect this area/,
+    'The user message did not display the saved image comment with its coordinates'
+  )
+  assert.equal(await control.command('getValue', composerSelector), draft)
+  await control.command('waitFor', panel, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', commentTool, {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', '[data-testid="right-workspace-file-tab-close-button"]')
+  await control.command('waitFor', thumbnail, {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('pasteFile', composerSelector, {
+    filename: 'test-image.png',
+    mimeType: 'image/png',
+    value: IMAGE_ARTIFACT_BASE64,
+  })
+  await control.command('waitFor', thumbnail, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await verifyComposerMarkupSave(control, composerSelector, draft)
+}
+
+async function verifyComposerMarkupSave(control, composerSelector, draft) {
+  const thumbnail = '[data-testid="attachment-image-preview-button"]'
+  const viewer = '[data-testid="attachment-image-lightbox"]'
+  const markupSave = '[data-testid="attachment-image-edit-save"]'
+  const userMessages = '[data-testid="user-message-content"]'
+  const beforeSave = await control.command('getElementCount', userMessages)
+  control.setScenario('image_preview_markup_save')
+  await control.command('click', thumbnail)
+  await control.command('click', '[data-testid="attachment-image-tool-markup"]')
+  await control.command('click', '[data-testid="attachment-image-markup-pen"]')
+  await control.command('dragBy', '[data-testid="attachment-image-edit-surface"]', {
+    value: JSON.stringify({ x: 32, y: 18 }),
+  })
+  await control.command('waitFor', '[data-testid="attachment-image-edit-undo"]', {
+    enabled: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', '[data-testid="attachment-image-markup-text"]')
+  await control.command('dragBy', '[data-testid="attachment-image-edit-surface"]', {
+    value: JSON.stringify({ x: 0, y: 0 }),
+  })
+  await control.command('fill', '[data-testid="attachment-image-markup-text-input"]', {
+    value: 'Focus here',
+  })
+  await control.command('click', '[data-testid="attachment-image-markup-save-text"]')
+  await control.command('waitFor', '[data-testid="attachment-image-edit-surface"]', {
+    text: 'Focus here',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    await control.command(
+      'getElementCount',
+      '[data-testid="attachment-image-markup-instructions"]'
+    ),
+    '0'
+  )
+  await control.command('click', '[data-testid="attachment-image-markup-comment"]')
+  await control.command('waitFor', 'button[data-testid="attachment-image-edit-surface"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', 'button[data-testid="attachment-image-edit-surface"]')
+  await control.command('fill', '[data-testid="attachment-image-comment-input"]', {
+    value: 'Review the saved mark',
+  })
+  await control.command('click', '[data-testid="attachment-image-comment-save"]')
+  await control.command('waitFor', '[data-testid="attachment-image-comment-pin"]', {
+    text: '1',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), draft)
+  assert.equal(await control.command('getElementCount', userMessages), beforeSave)
+  await control.command('click', markupSave)
+  await control.command('waitFor', viewer, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', thumbnail, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('click', thumbnail)
+  await control.command('click', '[data-testid="attachment-image-open-in-panel"]')
+  const panel = '[data-testid="attachment-image-side-viewer"]'
+  const panelMarkupTool = `${panel} [data-testid="attachment-image-tool-markup"]`
+  await control.command('waitFor', panelMarkupTool, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', panelMarkupTool)
+  await control.command('click', `${panel} [data-testid="attachment-image-markup-comment"]`)
+  await control.command('waitFor', `${panel} button[data-testid="attachment-image-edit-surface"]`, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', `${panel} button[data-testid="attachment-image-edit-surface"]`)
+  await control.command('fill', `${panel} [data-testid="attachment-image-comment-input"]`, {
+    value: 'Review the mark saved in Files',
+  })
+  await control.command('click', `${panel} ${markupSave}`)
+  await control.command('waitFor', panelMarkupTool, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', '[data-testid="right-workspace-file-tab-close-button"]')
+  assert.equal(await control.command('getElementCount', thumbnail), '1')
+  assert.equal(await control.command('getElementCount', userMessages), beforeSave)
+  assert.equal(await control.command('getValue', composerSelector), draft)
+  await control.command('clickWhenEnabled', '[data-testid="send-message-button"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const savedMarkupRequest = await control.awaitScenarioRequestCount('image_preview_markup_save', 1)
+  const savedMarkupImage = readSingleModelImage(savedMarkupRequest.body, 'Saved markup')
+  assert.equal(
+    savedMarkupImage.bytes.equals(ORIGINAL_IMAGE_BYTES),
+    false,
+    'Saving markup must replace the draft attachment with edited image bytes'
+  )
+  assert.deepEqual(
+    { width: savedMarkupImage.width, height: savedMarkupImage.height },
+    ORIGINAL_IMAGE_SIZE,
+    'Saving markup must preserve the draft attachment dimensions'
+  )
+  await control.command('waitFor', userMessages, {
+    text: 'Review the saved mark',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: 'Saved markup received',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+}
+
+async function verifyMarkupInstructionsSubmission(control, sideChatSelector) {
+  const messageImage = `${sideChatSelector} [data-testid="message-image-preview-button"]`
+  const chatScroll = `${sideChatSelector} [data-testid="right-workspace-chat-scroll-area"]`
+  control.setScenario('image_preview_markup_instructions')
+  await control.command('scrollToRatioAsUser', chatScroll, { value: '0' })
+  await control.command('waitFor', messageImage, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', messageImage)
+  await control.command('click', '[data-testid="attachment-image-tool-markup"]')
+  await control.command('waitFor', '[data-testid="attachment-image-markup-instructions"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('fill', '[data-testid="attachment-image-markup-instructions"]', {
+    value: MARKUP_INSTRUCTIONS,
+  })
+  const request = control.awaitNextScenarioRequest('image_preview_markup_instructions')
+  await control.command('clickWhenEnabled', '[data-testid="attachment-image-edit-send"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const instructionsRequest = await request
+  await control.command('waitFor', `${sideChatSelector} [data-testid="message-assistant"]`, {
+    text: 'Markup instructions received',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const modelText = lastUserMessageParts(instructionsRequest.body)
+    .filter(part => part.type === 'input_text')
+    .map(part => part.text)
+    .join('\n')
+  assert.ok(
+    modelText.split('## My request for Codex:').at(-1)?.trim().startsWith(MARKUP_INSTRUCTIONS),
+    'The instructions-only markup did not forward its instructions'
+  )
+  const sentImage = readSingleModelImage(instructionsRequest.body, 'Instructions-only markup')
+  assert.deepEqual(
+    { width: sentImage.width, height: sentImage.height },
+    ORIGINAL_IMAGE_SIZE,
+    'Instructions-only markup must forward the original image dimensions'
+  )
 }
 
 async function verifySystemDragPanelLayout(control) {
-  await control.command('navigate', 'body', { value: '/system-drag' })
-  await control.command('waitFor', '[data-testid="system-drag-panel"]', {
+  // On macOS the inactive panel needs an active owner to return focus after the popout closes.
+  if (process.platform === 'darwin') await control.command('focusMainWindow', 'body')
+  const panelWindow = 'system-drag-panel'
+  const readyCount = control.readyCount
+  await control.command('showSystemDragPanel', 'body')
+  if (!control.controlClientsByWindow.has(panelWindow)) {
+    const ready = await control.awaitReadyAfter(readyCount, DEFAULT_STEP_TIMEOUT_MS)
+    assert.equal(ready.windowLabel, panelWindow)
+  }
+  const panel = { command: (...args) => control.commandForWindow(panelWindow, ...args) }
+  await panel.command('waitFor', '[data-testid="system-drag-panel"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     visible: true,
   })
   const [metrics] = JSON.parse(
-    await control.command('getElementMetrics', '[data-testid="system-drag-panel"]')
+    await panel.command('getElementMetrics', '[data-testid="system-drag-panel"]')
   )
   assert.deepEqual(
     { height: metrics.height, width: metrics.width },
     { height: 60, width: 440 },
     'The system drag panel did not use the compact desktop dimensions'
   )
-  const snapshot = JSON.parse(
-    await control.command('snapshot', '[data-testid="system-drag-panel"]')
-  )
+  const snapshot = JSON.parse(await panel.command('snapshot', '[data-testid="system-drag-panel"]'))
   assert.match(
     snapshot.text,
     /Create new chat|创建新对话/,
@@ -254,17 +629,16 @@ async function verifySystemDragPanelLayout(control) {
     'The system drag panel did not expose a manual close button'
   )
   await captureVerificationScreenshot(
-    control,
+    panel,
     'system-drag-panel.png',
     '[data-testid="system-drag-panel"]'
   )
-  await control.command('showSystemDragPanel', 'body')
   await waitForSystemDragPanelVisibility(
     control,
     true,
     'The native system drag panel did not become visible for manual-close verification'
   )
-  await control.command('click', '[data-testid="system-drag-close-button"]', { visible: true })
+  await panel.command('click', '[data-testid="system-drag-close-button"]', { visible: true })
   await waitForSystemDragPanelVisibility(
     control,
     false,
@@ -276,7 +650,7 @@ async function verifySystemDragPanelLayout(control) {
     true,
     'The native system drag panel did not reopen for Escape verification'
   )
-  await control.command('press', '[data-testid="system-drag-close-button"]', { key: 'Escape' })
+  await panel.command('press', '[data-testid="system-drag-close-button"]', { key: 'Escape' })
   await waitForSystemDragPanelVisibility(
     control,
     false,
@@ -286,11 +660,13 @@ async function verifySystemDragPanelLayout(control) {
   await control.command('waitFor', '[data-testid="new-chat-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  const popoutReadyCount = control.readyCount
+  const draft = 'System drag Popout Window verification'
   const focusSnapshot = JSON.parse(
     await control.command('completeSystemDragDrop', 'body', {
       value: JSON.stringify({
         action: 'new-chat',
-        text: 'System drag Popout Window verification',
+        text: draft,
         paths: [],
       }),
       timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -311,6 +687,20 @@ async function verifySystemDragPanelLayout(control) {
       focusSnapshot.popoutExists && focusSnapshot.popoutVisible,
       true,
       'Completing a system drag did not reveal the Popout Window'
+    )
+    if (!control.controlClientsByWindow.has('popout-window')) {
+      const ready = await control.awaitReadyAfter(popoutReadyCount, WORKBENCH_READY_TIMEOUT_MS)
+      assert.equal(ready.windowLabel, 'popout-window')
+    }
+    await control.commandForWindow(
+      'popout-window',
+      'waitFor',
+      '[data-testid="chat-message-input"]',
+      {
+        visible: true,
+        text: draft,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }
     )
     if (process.platform === 'darwin') {
       const dataUrl = await control.command('capturePopoutWindow', 'body', {
@@ -368,13 +758,29 @@ async function verifyPersistedWorkspacePaths(control, folderName, fileName, comp
   await verifySentWorkspacePaths(control, folderName, fileName)
 }
 
+function assertSourceAttachmentPath(control, scenario, sourcePath) {
+  const requests = control.scenarioRequests.get(scenario) ?? []
+  assert.equal(requests.length, 1, 'The source attachment did not send exactly one model request')
+  const requestText = JSON.stringify(requests[0].body).replaceAll('\\\\', '/')
+  assert.ok(
+    requestText.includes(sourcePath.replaceAll('\\', '/')),
+    'The local attachment was copied instead of referencing its source path'
+  )
+}
+
 async function verifyPastedWorkspacePaths({ composerSelector, control, workspacePath }) {
   control.setScenario('pasted_workspace_paths')
   const folderPath = join(workspacePath, PASTED_PATH_FOLDER_NAME)
   const filePath = join(workspacePath, PASTED_PATH_FILE_NAME)
   await mkdir(folderPath, { recursive: true })
   await writeFile(join(folderPath, 'nested.txt'), 'nested path context\n')
-  await writeFile(filePath, '# Pasted path context\n')
+  const largeFile = await open(filePath, 'w')
+  try {
+    await largeFile.write('# Pasted path context\n')
+    await largeFile.truncate(100 * 1024 * 1024 + 1)
+  } finally {
+    await largeFile.close()
+  }
 
   await control.command('click', '[data-testid="new-chat-button"]')
   await control.command('waitFor', composerSelector, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
@@ -383,10 +789,43 @@ async function verifyPastedWorkspacePaths({ composerSelector, control, workspace
     mimeType: 'text/csv',
     value: Buffer.from('test,value\none,two\n').toString('base64'),
   })
-  await control.command('waitFor', '[data-testid="attachment-document-preview-button"]', {
+  const documentPreviewTrigger = '[data-testid="attachment-document-preview-button"]'
+  await control.command('waitFor', documentPreviewTrigger, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await control.command('click', '[data-testid="attachment-document-preview-button"]')
+  assert.equal(
+    await control.command('getComputedStyleValue', documentPreviewTrigger, {
+      value: 'background-color',
+    }),
+    'rgba(0, 0, 0, 0)',
+    'The preview button must leave the pasted document icon and filename visible'
+  )
+  await control.command('fill', composerSelector, { value: 'test retained attachment draft' })
+  await control.command('pasteFile', composerSelector, {
+    filename: 'test-empty-file.txt',
+    mimeType: 'text/plain',
+    value: '',
+  })
+  await control.command('waitFor', '[data-testid="attachment-error-badge"]', {
+    text: 'test-empty-file.txt',
+  })
+  await control.command('click', '[data-testid="dismiss-attachment-error-button"]')
+  assert.equal(
+    Number(await control.command('getElementCount', '[data-testid="attachment-error-badge"]')),
+    0,
+    'Dismissing a failed attachment retained its error'
+  )
+  assert.equal(
+    await control.command('getValue', composerSelector),
+    'test retained attachment draft'
+  )
+  assert.equal(
+    Number(await control.command('getElementCount', '[data-testid="attachment-badge"]')),
+    1,
+    'Dismissing a failed attachment removed the valid attachment'
+  )
+  await control.command('fill', composerSelector, { value: '' })
+  await control.command('click', documentPreviewTrigger)
   await control.command('waitFor', '[data-testid="composer-attachment-preview-panel"]', {
     text: 'test-preview.csv',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -398,7 +837,56 @@ async function verifyPastedWorkspacePaths({ composerSelector, control, workspace
   assert.equal(await control.command('getValue', composerSelector), '')
   await control.command('hover', '[data-testid="attachment-badge"]')
   await control.command('click', '[data-testid="remove-attachment-button"]')
+  const transportGates = runtimeTransportGates(control)
+  const finishGateId = 'attachment-finish-response-drop'
+  await transportGates.arm({
+    id: finishGateId,
+    kind: 'response',
+    name: 'attachment.finish',
+    drop: true,
+  })
+  try {
+    await control.command('pasteFile', composerSelector, {
+      filename: 'test-large-generated.bin',
+      mimeType: 'application/octet-stream',
+      fileSize: 100 * 1024 * 1024 + 1,
+      value: 'YQ==',
+    })
+    await waitForSnapshot(
+      control,
+      snapshot =>
+        snapshot.text.includes('test-large-generated.bin') &&
+        snapshot.testIds.includes('attachment-badge') &&
+        !snapshot.testIds.includes('uploading-attachment-badge') &&
+        !snapshot.testIds.includes('attachment-error-badge'),
+      'A generated local attachment above 100 MiB did not recover after its finish response was dropped',
+      // The host negotiates 2 MiB chunks, so this file stages in 51
+      // renderer-to-host round trips. Four parallel checkpoints can starve the
+      // renderer; the measured worst case is ~26s, so keep a wide margin.
+      120_000,
+      ACTIVE_WORKBENCH_SELECTOR
+    )
+    const droppedFinish = await transportGates.wait(finishGateId)
+    assert.equal(droppedFinish.dropped, true, 'The real attachment finish response was not dropped')
+    assert.equal(
+      droppedFinish.deliveries,
+      0,
+      'The dropped attachment finish response was delivered'
+    )
+    assert.match(
+      droppedFinish.value.result,
+      /test-large-generated\.bin$/,
+      'The dropped response did not contain the completed host attachment path'
+    )
+    await transportGates.save(resultDir, 'attachment-finish-response-recovery.json', [finishGateId])
+  } finally {
+    await transportGates.reset()
+  }
+  await control.command('hover', '[data-testid="attachment-badge"]')
+  await control.command('click', '[data-testid="remove-attachment-button"]')
   await control.command('pastePaths', composerSelector, {
+    // Transferring a real file above the cloud limit reads it through bounded host chunks.
+    timeoutMs: 60_000,
     value: JSON.stringify([
       {
         uri: pathToFileURL(folderPath).href,
@@ -423,6 +911,11 @@ async function verifyPastedWorkspacePaths({ composerSelector, control, workspace
   })
   const snapshot = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))
   assert.equal(
+    snapshot.testIds.includes('attachment-error-badge'),
+    false,
+    'A large native file was rejected by the cloud upload size limit'
+  )
+  assert.equal(
     snapshot.testIds.includes('composer-path-chip-pasted-context-md'),
     false,
     'A pasted file was incorrectly inserted into the message text'
@@ -432,7 +925,9 @@ async function verifyPastedWorkspacePaths({ composerSelector, control, workspace
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await control.awaitScenarioRequestCount('pasted_workspace_paths', 1)
+  // Runtime preparation and model dispatch use the shared model-request deadline.
+  await control.awaitScenarioRequestCount('pasted_workspace_paths', 1, MODEL_REQUEST_TIMEOUT_MS)
+  assertSourceAttachmentPath(control, 'pasted_workspace_paths', filePath)
   await control.command('waitFor', '[data-testid="message-assistant"]', {
     text: PASTED_PATH_COMPLETION_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -448,8 +943,23 @@ async function verifyPastedWorkspacePaths({ composerSelector, control, workspace
 async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
   const taskPrompt = 'WEWORK_DESKTOP_E2E_WORKSPACE_SELECTION_STREAMING'
   control.setScenario('workspace_selection_streaming')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('markElementWithText', '[data-testid^="project-row-"]', {
+    text: 'workspace',
+    value: 'dropped-paths-project',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const projectSelector = '[data-e2e-anchor-id="dropped-paths-project"]'
+  await control.command('hover', projectSelector, { visible: true })
+  await control.command(
+    'click',
+    `${projectSelector} [data-testid="project-new-conversation-button"]`
+  )
+  await control.command('waitFor', '[data-testid="project-work-button"]', {
+    text: 'workspace',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('waitFor', composerSelector, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+  await selectE2EModel(control)
   await control.command('fill', composerSelector, {
     value: taskPrompt,
   })
@@ -477,7 +987,7 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
   await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
   await control.command('click', '[data-testid="right-workspace-file-option"]')
   await control.command('waitFor', '[data-testid="workspace-file-path"]', {
-    text: workspacePath,
+    text: workspacePath.replaceAll('\\', '/'),
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.command('waitFor', `[data-item-path="${DROPPED_PATH_FILE_NAME}"]`, {
@@ -512,11 +1022,11 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
   await control.command('fill', composerSelector, { value: '' })
 
   await control.command('click', `[data-item-path="${SELECTED_TEXT_FILE_NAME}"]`)
-  await control.command('waitFor', '[data-testid="workspace-file-editor"] .cm-content', {
+  await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
     text: SELECTED_TEXT_FILE_CONTENT.trim(),
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await control.command('press', '[data-testid="workspace-file-editor"] .cm-content', {
+  await control.command('press', '[data-testid="workspace-file-editor-content"]', {
     key: process.platform === 'darwin' ? 'Meta+a' : 'Control+a',
   })
   await control.command('waitFor', '[data-testid="workspace-selection-actions"]', {
@@ -526,26 +1036,23 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
   assert.equal(
     await control.command('getSystemDragPanelVisibility', 'body'),
     'false',
-    'Selecting CodeMirror workspace text incorrectly opened the system drag panel'
+    'Selecting Pierre workspace text incorrectly opened the system drag panel'
   )
   await control.command('click', '[data-testid="add-workspace-selection-to-conversation-button"]')
   assert.equal(
     await control.command('getValue', composerSelector),
     SELECTED_TEXT_FILE_CONTENT.trim(),
-    'The CodeMirror selection action did not insert text into the composer'
+    'The Pierre selection action did not insert text into the composer'
   )
   await control.command('fill', composerSelector, { value: '' })
-  await control.command('press', '[data-testid="workspace-file-editor"] .cm-content', {
+  await control.command('press', '[data-testid="workspace-file-editor-content"]', {
     key: process.platform === 'darwin' ? 'Meta+a' : 'Control+a',
   })
-  await control.command(
-    'dragDataTransferStart',
-    '[data-testid="workspace-file-editor"] .cm-content'
-  )
+  await control.command('dragDataTransferStart', '[data-testid="workspace-file-editor-content"]')
   await waitForSystemDragPanelVisibility(
     control,
     true,
-    'Dragging CodeMirror workspace text did not show the system drag panel'
+    'Dragging Pierre workspace text did not show the system drag panel'
   )
   await control.command('dragDataTransferEnd', 'body', { target: composerSelector })
   await waitForSystemDragPanelVisibility(
@@ -559,7 +1066,7 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
     'Dragging selected workspace editor text did not insert it into the composer'
   )
   assert.equal(
-    await control.command('getValue', '[data-testid="workspace-file-editor"] .cm-content'),
+    await control.command('getValue', '[data-testid="workspace-file-editor-content"]'),
     SELECTED_TEXT_FILE_CONTENT.trim(),
     'Dragging selected workspace editor text removed it from the source editor'
   )
@@ -571,8 +1078,13 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.command('terminalInput', '[data-testid="embedded-local-terminal"]', {
-    value: `printf '${TERMINAL_DRAG_TEXT}\\n'\r`,
+    value: `echo ${TERMINAL_DRAG_TEXT}\r`,
   })
+  await waitForTerminalOutput(
+    () => control.command('getTerminalText', '[data-testid="embedded-local-terminal"]'),
+    TERMINAL_DRAG_TEXT,
+    'The local shell did not print the terminal selection fixture'
+  )
   await control.command('waitFor', '.xterm-accessibility-tree [role="listitem"]', {
     text: TERMINAL_DRAG_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -667,6 +1179,7 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.awaitScenarioRequestCount('dropped_workspace_paths', 1)
+  assertSourceAttachmentPath(control, 'dropped_workspace_paths', filePath)
   await control.command('waitFor', '[data-testid="message-assistant"]', {
     text: DROPPED_PATH_COMPLETION_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -688,6 +1201,7 @@ async function verifySideChatAttachmentIsolation({
   const rightPanelShellSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"]`
   const mainComposerSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-floating-composer-card"]`
   const sideComposerSelector = `${sideChatSelector} [data-testid="chat-message-input"]`
+  const sideSendButtonSelector = `${sideChatSelector} [data-testid="send-message-button"]`
 
   await control.command('click', '[data-testid="new-chat-button"]')
   await control.command(
@@ -805,8 +1319,10 @@ async function verifySideChatAttachmentIsolation({
     SIDE_CHAT_PROMPT,
     'The side-chat prompt did not reach the isolated composer'
   )
-  await new Promise(resolvePromise => setTimeout(resolvePromise, COMPOSER_READY_STABILITY_MS))
-  await control.command('click', `${sideChatSelector} [data-testid="send-message-button"]`)
+  await control.command('clickWhenEnabled', sideSendButtonSelector, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.awaitScenarioRequestCount('side_chat_attachment', 1)
   await control.command('waitFor', `${sideChatSelector} [data-testid="message-assistant"]`, {
     text: SIDE_CHAT_COMPLETION_TEXT,
@@ -831,10 +1347,16 @@ async function verifySideChatAttachmentIsolation({
 
   control.setScenario('side_chat_guidance')
   await control.command('fill', sideComposerSelector, { value: SIDE_CHAT_GUIDANCE_INITIAL })
-  await control.command('click', `${sideChatSelector} [data-testid="send-message-button"]`)
+  await control.command('clickWhenEnabled', sideSendButtonSelector, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.awaitScenarioRequestCount('side_chat_guidance', 1)
   await control.command('fill', sideComposerSelector, { value: SIDE_CHAT_QUEUE_FOLLOW_UP })
-  await control.command('click', `${sideChatSelector} [data-testid="send-message-button"]`)
+  await control.command('clickWhenEnabled', sideSendButtonSelector, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('waitFor', `${sideChatSelector} [data-testid="conversation-queue-panel"]`, {
     text: SIDE_CHAT_QUEUE_FOLLOW_UP,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -846,6 +1368,13 @@ async function verifySideChatAttachmentIsolation({
     'The side chat exposed a runtime busy error instead of queueing the follow-up'
   )
   await captureVerificationScreenshot(control, '04-side-chat-follow-up-queued.png')
+  await control.command('fill', sideComposerSelector, { value: SIDE_CHAT_QUEUE_FOLLOW_UP })
+  await control.command('setSelectionOffset', sideComposerSelector, { value: '0' })
+  assert.equal(
+    Number(await control.command('getSelectionOffset', sideComposerSelector)),
+    0,
+    'The same-value queued draft must start with its caret at the beginning'
+  )
   await control.command('click', `${sideChatSelector} [data-testid^="queue-more-button-"]`)
   await control.command('click', '[data-testid^="queue-edit-button-"]')
   await control.command('waitFor', sideComposerSelector, {
@@ -859,7 +1388,17 @@ async function verifySideChatAttachmentIsolation({
     DEFAULT_STEP_TIMEOUT_MS,
     sideChatSelector
   )
-  await control.command('click', `${sideChatSelector} [data-testid="send-message-button"]`)
+  await control.command('nativePress', sideComposerSelector, { key: 'Shift+Enter' })
+  assert.equal(
+    await control.command('getValue', sideComposerSelector),
+    `${SIDE_CHAT_QUEUE_FOLLOW_UP}\n`,
+    'Explicitly restoring the same queued draft must put the next line break after its text'
+  )
+  await control.command('fill', sideComposerSelector, { value: SIDE_CHAT_QUEUE_FOLLOW_UP })
+  await control.command('clickWhenEnabled', sideSendButtonSelector, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('waitFor', `${sideChatSelector} [data-testid="conversation-queue-panel"]`, {
     text: SIDE_CHAT_QUEUE_FOLLOW_UP,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -905,7 +1444,10 @@ async function verifySideChatAttachmentIsolation({
     `${SIDE_CHAT_QUEUE_FOLLOW_UP}_3`,
   ]) {
     await control.command('fill', sideComposerSelector, { value: prompt })
-    await control.command('click', `${sideChatSelector} [data-testid="send-message-button"]`)
+    await control.command('clickWhenEnabled', sideSendButtonSelector, {
+      visible: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
     await control.command(
       'waitFor',
       `${sideChatSelector} [data-testid="conversation-queue-panel"]`,
@@ -973,6 +1515,85 @@ async function verifySideChatAttachmentIsolation({
     'Restoring the split view did not restore the two independent composers'
   )
   await captureVerificationScreenshot(control, '07-side-chat-restored-two-composers.png')
+  await verifyMarkupInstructionsSubmission(control, sideChatSelector)
+  await control.command(
+    'scrollToRatioAsUser',
+    `${sideChatSelector} [data-testid="right-workspace-chat-scroll-area"]`,
+    { value: '0' }
+  )
+  const sideChatImage = `${sideChatSelector} [data-testid="message-image-preview-button"]`
+  await control.command('waitFor', sideChatImage, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', sideChatImage)
+  await control.command('click', '[data-testid="attachment-image-tool-resize"]')
+  control.setScenario('side_chat_image_preview_resize')
+  await Promise.all([
+    control.awaitNextScenarioRequest('side_chat_image_preview_resize'),
+    control.command('click', '[data-testid="attachment-image-resize-16:9"]'),
+  ])
+  await control.command('waitFor', `${sideChatSelector} [data-testid="message-assistant"]`, {
+    text: 'Image resize received',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('pasteFile', sideComposerSelector, {
+    filename: 'comment-only.png',
+    mimeType: 'image/png',
+    value: IMAGE_ARTIFACT_BASE64,
+  })
+  const draftImage = `${sideChatSelector} [data-testid="attachment-image-preview-button"]`
+  await control.command('waitFor', draftImage, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', draftImage)
+  await control.command('click', '[data-testid="attachment-image-open-in-panel"]')
+  await control.command(
+    'waitFor',
+    '[data-testid="attachment-image-side-viewer"] [data-testid="attachment-image-tool-comment"]',
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await control.command('click', '[data-testid="right-workspace-file-tab-close-button"]')
+  await control.command('waitFor', draftImage, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const sideDraft = 'Keep this unsent side-chat draft'
+  await control.command('fill', sideComposerSelector, { value: sideDraft })
+  assert.equal(
+    await control.command('getValue', sideComposerSelector),
+    sideDraft,
+    'The side-chat draft was not in place before sending the image comment'
+  )
+  await control.command('click', draftImage)
+  await control.command('click', '[data-testid="attachment-image-tool-comment"]')
+  await control.command('waitFor', 'button[data-testid="attachment-image-edit-surface"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', 'button[data-testid="attachment-image-edit-surface"]')
+  await control.command('fill', '[data-testid="attachment-image-comment-input"]', {
+    value: 'Inspect this area',
+  })
+  await control.command('click', '[data-testid="attachment-image-comment-save"]')
+  await control.command('waitFor', '[data-testid="attachment-image-comment-pin"]', {
+    text: '1',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  control.setScenario('image_preview_comment')
+  const commentRequest = control.awaitNextScenarioRequest('image_preview_comment')
+  await control.command('click', '[data-testid="attachment-image-edit-send"]')
+  await commentRequest
+  await control.command('waitFor', `${sideChatSelector} [data-testid="message-assistant"]`, {
+    text: 'Image comment received',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    await control.command('getValue', sideComposerSelector),
+    sideDraft,
+    'Sending an image comment must leave the unsent side-chat draft unchanged'
+  )
   await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
 
   const requests = control.scenarioRequests.get('side_chat_attachment') ?? []

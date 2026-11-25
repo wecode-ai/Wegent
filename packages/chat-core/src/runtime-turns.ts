@@ -1,4 +1,7 @@
-import { processingBlocks } from "./runtime-turn-helpers";
+import {
+  processingBlocks,
+  completeRuntimeTurnTiming,
+} from "./runtime-turn-helpers";
 import { commandExecutionPayload } from "./command-execution";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
 
@@ -11,13 +14,16 @@ import type {
 } from "./runtime-conversation";
 import {
   mergeRuntimeConversationTurn,
+  mergeRuntimeConversationItem,
   orderRuntimeConversationTurns,
   isTerminalProcessingBlockStatus,
+  isUnsettledTurnStatus,
 } from "./runtime-turn-merge";
 import {
   seedRuntimeConversationTurns,
   appendOptimisticUser,
   updateStartedTurn,
+  bindAssistantTurn,
   updateTurn,
   updateFailedTurn,
   upsertAssistantText,
@@ -25,6 +31,7 @@ import {
   upsertReasoningChunk,
   upsertBlocks,
   upsertRuntimeBlock,
+  replaceAssistantTextWithBlock,
   resolveRuntimeStreamingThinkingContent,
   boundVisibleRuntimeProcessingBlocks,
   settleProcessingBlocks,
@@ -34,7 +41,165 @@ import {
   mergeProcessingBlockUpdate,
   replaceAt,
 } from "./runtime-turn-updates";
-import { projectRuntimeConversationTurn } from "./runtime-turn-projection";
+export { projectRuntimeConversationTurns } from "./runtime-turn-projection";
+import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
+
+/** Materialize in-flight deltas against their observed base, then atomically publish native order.
+ * Applying append-only deltas directly to history would duplicate output already persisted there.
+ */
+export function hydrateRuntimeConversationTurns(
+  local: RuntimeConversationTurn[],
+  snapshot: RuntimeConversationTurn[],
+  actions: RuntimePaneMessageAction[],
+  actionsAlreadyApplied = false,
+  supersededTurnIds: readonly string[] = [],
+): RuntimeConversationTurn[] {
+  const superseded = new Set(supersededTurnIds);
+  local = local.filter((turn) => !turn.id || !superseded.has(turn.id));
+  const localIds = new Set(local.map((turn) => turn.id));
+  const localUserIds = new Set(
+    local.flatMap(runtimeConversationTurnClientUserMessageIds),
+  );
+  // A viewer can attach after turn/start. Native history supplies that turn's prerequisites.
+  let observed = mergeRuntimeConversationTurns(
+    local,
+    snapshot.filter(
+      (turn) =>
+        !localIds.has(turn.id) &&
+        !runtimeConversationTurnClientUserMessageIds(turn).some((id) =>
+          localUserIds.has(id),
+        ),
+    ),
+  );
+  const updatedTextIds = new Set<string>();
+  const recoveringTurnIds = new Set<string>();
+  for (const action of actions) {
+    if (!actionsAlreadyApplied)
+      observed = reduceRuntimeConversationTurns(observed, action);
+    if (
+      (action.type === "assistant_chunk" || action.type === "assistant_done") &&
+      action.itemId
+    ) {
+      updatedTextIds.add(action.itemId);
+    }
+    if (
+      action.type === "block_created" &&
+      action.subtaskId &&
+      isRuntimeReconnectingBlock(action.block)
+    ) {
+      recoveringTurnIds.add(action.subtaskId);
+    }
+  }
+  const observedByTurn = new Map(observed.map((turn) => [turn.id, turn]));
+  const classifiedSnapshot = preserveLiveClassifications(
+    snapshot,
+    observedByTurn,
+    actions,
+  );
+  const reconciledSnapshot =
+    recoveringTurnIds.size === 0
+      ? classifiedSnapshot
+      : classifiedSnapshot.map((turn) =>
+          preserveLiveRecovery(
+            turn,
+            observedByTurn.get(turn.id),
+            recoveringTurnIds,
+          ),
+        );
+  return mergeRuntimeConversationTurns(observed, reconciledSnapshot)
+    .filter((turn) => !turn.id || !superseded.has(turn.id))
+    .map((turn) => {
+      const latest = observedByTurn.get(turn.id);
+      if (!latest || updatedTextIds.size === 0) return turn;
+      const latestItems = new Map(latest.items.map((item) => [item.id, item]));
+      return {
+        ...turn,
+        items: turn.items.map((item) => {
+          const live = latestItems.get(item.id);
+          if (
+            item.type !== "assistant_text" ||
+            live?.type !== "assistant_text" ||
+            !updatedTextIds.has(item.id)
+          )
+            return item;
+          // Text deltas are append-only. A native snapshot may already include a received delta,
+          // or even a suffix whose notification has not arrived; keep that complete prefix.
+          return item.content.startsWith(live.content)
+            ? item
+            : {
+                ...item,
+                content: live.content,
+                streamTextOffset: live.streamTextOffset,
+              };
+        }),
+      };
+    });
+}
+
+function preserveLiveClassifications(
+  snapshot: RuntimeConversationTurn[],
+  observedByTurn: ReadonlyMap<string | null, RuntimeConversationTurn>,
+  actions: RuntimePaneMessageAction[],
+): RuntimeConversationTurn[] {
+  const replacements = actions.filter(
+    (
+      action,
+    ): action is Extract<RuntimePaneMessageAction, { type: "block_created" }> =>
+      action.type === "block_created" &&
+      Boolean(action.replaceAssistantTextItemId),
+  );
+  if (replacements.length === 0) return snapshot;
+  return snapshot.map((turn) => {
+    let items = turn.items;
+    for (const action of replacements) {
+      if (action.subtaskId !== turn.id) continue;
+      const previousId = action.replaceAssistantTextItemId;
+      const live = observedByTurn
+        .get(turn.id)
+        ?.items.find((item) => item.id === action.block.id);
+      if (
+        live?.type !== "block" ||
+        !items.some(
+          (item) => item.type === "assistant_text" && item.id === previousId,
+        )
+      )
+        continue;
+      // The explicit native classification arrived during this historical read.
+      // Use its latest observed block, including any subsequent live updates.
+      items =
+        live.id !== previousId && items.some((item) => item.id === live.id)
+          ? items.filter((item) => item.id !== previousId)
+          : replaceAssistantTextWithBlock(items, previousId, live.block);
+    }
+    return items === turn.items ? turn : { ...turn, items };
+  });
+}
+
+function preserveLiveRecovery(
+  snapshot: RuntimeConversationTurn,
+  latest: RuntimeConversationTurn | undefined,
+  recoveringTurnIds: ReadonlySet<string>,
+): RuntimeConversationTurn {
+  if (
+    snapshot.status !== "failed" ||
+    !snapshot.id ||
+    !recoveringTurnIds.has(snapshot.id) ||
+    !latest
+  )
+    return snapshot;
+  // Recovery observed during this read supersedes its older failure snapshot.
+  // A later live terminal event remains authoritative, including its real error.
+  return {
+    ...snapshot,
+    status: latest.status,
+    error: latest.error,
+    errorType: latest.errorType,
+    errorInfo: latest.errorInfo,
+    completedAt: latest.completedAt,
+    durationMs: latest.durationMs,
+    stoppedNotice: latest.stoppedNotice,
+  };
+}
 
 export function mergeRuntimeConversationTurns(
   localTurns: RuntimeConversationTurn[],
@@ -54,6 +219,8 @@ export function mergeRuntimeConversationTurns(
     ),
   );
   const emittedLocalIndexes = new Set<number>();
+  const retainedLocalIndexes = new Set<number>();
+  const canonicalLocalTurnIds = new Map<number, string | null>();
   const snapshotUserMessageIds = new Set(
     snapshotTurns.flatMap(runtimeConversationTurnClientUserMessageIds),
   );
@@ -69,6 +236,7 @@ export function mergeRuntimeConversationTurns(
         .find((index): index is number => index !== undefined);
     if (localIndex === undefined) return snapshotTurn;
     emittedLocalIndexes.add(localIndex);
+    canonicalLocalTurnIds.set(localIndex, snapshotTurn.id);
     return mergeRuntimeConversationTurn(localTurns[localIndex], snapshotTurn);
   });
 
@@ -85,6 +253,7 @@ export function mergeRuntimeConversationTurns(
     if (aliasSnapshotIndexes.size === 1) {
       const snapshotIndex = aliasSnapshotIndexes.values().next().value;
       if (snapshotIndex !== undefined) {
+        canonicalLocalTurnIds.set(index, merged[snapshotIndex].id);
         merged[snapshotIndex] = mergeRuntimeConversationTurn(
           turn,
           merged[snapshotIndex],
@@ -103,10 +272,37 @@ export function mergeRuntimeConversationTurns(
       turn.id === null ||
       !snapshotTurns.some((snapshotTurn) => snapshotTurn.id === turn.id)
     ) {
-      merged.push(turn);
+      retainedLocalIndexes.add(index);
     }
   });
-  return orderRuntimeConversationTurns(merged);
+  const localOrder = localTurns.map((turn, index) => {
+    const id = canonicalLocalTurnIds.get(index);
+    return id === undefined ? turn : { ...turn, id };
+  });
+  // A page may contain the live overlay but omit already loaded Goal turns.
+  // Insert those turns beside their observed neighbors instead of appending
+  // them after the page's live tail. Null-id optimistic users remain at the end.
+  const ordered = insertMissingOrderedEntries(
+    merged.filter(
+      (turn): turn is RuntimeConversationTurn & { id: string } =>
+        turn.id !== null,
+    ),
+    localOrder.filter(
+      (turn, index): turn is RuntimeConversationTurn & { id: string } =>
+        turn.id !== null &&
+        (canonicalLocalTurnIds.has(index) || retainedLocalIndexes.has(index)),
+    ),
+  );
+  const pending = [
+    ...merged.filter((turn) => turn.id === null),
+    ...localTurns.filter(
+      (turn, index) => turn.id === null && retainedLocalIndexes.has(index),
+    ),
+  ];
+  return orderRuntimeConversationTurns(
+    [...ordered, ...pending],
+    [localOrder, snapshotTurns],
+  );
 }
 
 export function uniqueSnapshotIndexByAssistantItemId(
@@ -135,7 +331,7 @@ export function runtimeConversationTurnClientUserMessageIds(
     new Set([
       ...(turn.clientUserMessageId ? [turn.clientUserMessageId] : []),
       ...turn.items.flatMap((item) =>
-        item.type === "user_message" ? [item.id] : [],
+        item.type === "user_message" ? [item.id, item.message.id] : [],
       ),
     ]),
   );
@@ -144,8 +340,16 @@ export function runtimeConversationTurnClientUserMessageIds(
 export function runtimeConversationTurnAssistantItemIds(
   turn: RuntimeConversationTurn,
 ): string[] {
+  // Interaction ids are turn-scoped; child agents can be resumed across turns.
+  // Neither identity establishes that two native/runtime turns are aliases.
   return turn.items.flatMap((item) =>
-    item.type === "user_message" ? [] : [item.id],
+    item.type === "user_message" ||
+    (item.type === "block" &&
+      (item.block.type === "subagent" ||
+        (item.block.type === "tool" &&
+          item.block.toolName === "request_user_input")))
+      ? []
+      : [item.id],
   );
 }
 
@@ -160,6 +364,8 @@ export function reduceRuntimeConversationTurns(
       return appendOptimisticUser(turns, action.message);
     case "assistant_started":
       return updateStartedTurn(turns, action);
+    case "assistant_bound":
+      return bindAssistantTurn(turns, action);
     case "assistant_chunk":
       return updateTurn(turns, action.subtaskId, (turn) => {
         let items = hasAssistantChunkProgress(action)
@@ -192,7 +398,9 @@ export function reduceRuntimeConversationTurns(
         return {
           ...turn,
           ...boundVisibleRuntimeProcessingBlocks(turn, items),
-          status: "streaming",
+          status: isUnsettledTurnStatus(turn.status)
+            ? "streaming"
+            : turn.status,
           streamingThinkingContent: resolveRuntimeStreamingThinkingContent(
             turn,
             action,
@@ -218,12 +426,11 @@ export function reduceRuntimeConversationTurns(
           ...boundVisibleRuntimeProcessingBlocks(turn, items),
           status: "done",
           streamingThinkingContent: undefined,
-          startedAt: action.startedAt ?? turn.startedAt,
-          durationMs: action.durationMs,
-          completedAt: new Date().toISOString(),
+          ...completeRuntimeTurnTiming(turn, action),
           fileChanges: action.fileChanges ?? turn.fileChanges,
           error: undefined,
           errorType: undefined,
+          errorInfo: undefined,
         };
       });
     case "assistant_cancelled":
@@ -233,9 +440,7 @@ export function reduceRuntimeConversationTurns(
           items: settleRuntimeReconnectingBlocks(turn.items),
           status: "cancelled",
           streamingThinkingContent: undefined,
-          startedAt: action.startedAt ?? turn.startedAt,
-          durationMs: action.durationMs,
-          completedAt: new Date().toISOString(),
+          ...completeRuntimeTurnTiming(turn, action),
           stoppedNotice: true,
         };
       });
@@ -246,11 +451,10 @@ export function reduceRuntimeConversationTurns(
           items: settleRuntimeReconnectingBlocks(turn.items),
           status: "failed",
           streamingThinkingContent: undefined,
-          startedAt: action.startedAt ?? turn.startedAt,
-          durationMs: action.durationMs,
-          completedAt: new Date().toISOString(),
+          ...completeRuntimeTurnTiming(turn, action),
           error: action.error,
           errorType: action.errorType,
+          errorInfo: action.errorInfo,
         };
       });
     case "file_changes_updated":
@@ -272,13 +476,16 @@ export function reduceRuntimeConversationTurns(
         return {
           ...turn,
           ...boundVisibleRuntimeProcessingBlocks(turn, items),
-          ...(!isTerminalProcessingBlockStatus(action.block.status) && {
-            status: "streaming" as const,
-            completedAt: undefined,
-            error: undefined,
-            errorType: undefined,
-            stoppedNotice: undefined,
-          }),
+          ...(!action.block.parentToolUseId &&
+            !(action.block.type === "subagent" && action.block.agentThreadId) &&
+            !isTerminalProcessingBlockStatus(action.block.status) && {
+              status: "streaming" as const,
+              completedAt: undefined,
+              error: undefined,
+              errorType: undefined,
+              errorInfo: undefined,
+              stoppedNotice: undefined,
+            }),
           streamingThinkingContent:
             action.block.type === "thinking" || action.block.type === "tool"
               ? getLatestThinkingContent(processingBlocks(items))
@@ -287,40 +494,58 @@ export function reduceRuntimeConversationTurns(
                 : turn.streamingThinkingContent,
         };
       });
-    case "block_updated":
-      return updateTurn(turns, action.subtaskId, (turn) => {
-        const currentItems = turn.items.some(
-          (item) =>
-            item.type === "block" &&
-            item.id === action.blockId &&
-            isRuntimeReconnectingBlock(item.block),
-        )
-          ? turn.items
-          : settleRuntimeReconnectingBlocks(turn.items);
+    case "block_updated": {
+      const update = (turn: RuntimeConversationTurn) => {
         const previousBlock = turn.items.find(
           (item) => item.type === "block" && item.id === action.blockId,
         );
+        const command =
+          previousBlock?.type === "block" &&
+          commandExecutionPayload(previousBlock.block);
+        const status = action.updates.status;
+        const isTerminal =
+          status !== undefined && isTerminalProcessingBlockStatus(status);
+        // A command can exit after the turn has already been cancelled.
+        if (turn.status === "cancelled" && (!command || !isTerminal))
+          return turn;
+        const currentItems =
+          turn.status === "cancelled" ||
+          (previousBlock?.type === "block" &&
+            isRuntimeReconnectingBlock(previousBlock.block))
+            ? turn.items
+            : settleRuntimeReconnectingBlocks(turn.items);
         const items = currentItems.map((item) =>
           item.type === "block" && item.id === action.blockId
-            ? {
-                ...item,
-                block: mergeProcessingBlockUpdate(item.block, action.updates),
-              }
+            ? mergeRuntimeConversationItem(
+                item,
+                {
+                  ...item,
+                  block: mergeProcessingBlockUpdate(
+                    item.block,
+                    action.updates,
+                  ),
+                },
+                false,
+              )
             : item,
         );
         return {
           ...turn,
           items,
-          ...(action.updates.status !== undefined &&
+          ...(status !== undefined &&
             !(
               previousBlock?.type === "block" &&
-              commandExecutionPayload(previousBlock.block)
+              (command ||
+                previousBlock.block.parentToolUseId ||
+                (previousBlock.block.type === "subagent" &&
+                  previousBlock.block.agentThreadId))
             ) &&
-            !isTerminalProcessingBlockStatus(action.updates.status) && {
+            !isTerminal && {
               status: "streaming" as const,
               completedAt: undefined,
               error: undefined,
               errorType: undefined,
+              errorInfo: undefined,
               stoppedNotice: undefined,
             }),
           streamingThinkingContent:
@@ -333,14 +558,10 @@ export function reduceRuntimeConversationTurns(
                 ? undefined
                 : turn.streamingThinkingContent,
         };
-      });
+      };
+      return updateTurn(turns, action.subtaskId, update, true);
+    }
   }
-}
-
-export function projectRuntimeConversationTurns(
-  turns: RuntimeConversationTurn[],
-): WorkbenchMessage[] {
-  return turns.flatMap(projectRuntimeConversationTurn);
 }
 
 export function appendRuntimeConversationGuidance(

@@ -4,6 +4,7 @@ import {
 } from '@/desktop/localExecutor'
 import { createHttpClient } from '@/api/http'
 import { isCloudConnectionUiAvailable } from './cloudConnectionAvailability'
+import { configurePluginNativeAuthorization } from '@/features/plugins/pluginNativeAuthorization'
 
 interface WegentRuntimeAuthTokenResponse {
   auth_token: string
@@ -17,11 +18,13 @@ export interface LocalExecutorCloudConnection {
   socketBaseUrl?: string
   isConnected: boolean
   token: string | null
+  user?: { id: number } | null
 }
 
 export interface LocalExecutorCloudConnectionResult {
   connected: boolean
   runtimeAuthTokenExpiresIn?: number
+  pluginAuthorization?: Promise<{ ready: boolean; expiresIn: number | null }>
 }
 
 interface LocalExecutorCloudConnectionOptions {
@@ -29,6 +32,24 @@ interface LocalExecutorCloudConnectionOptions {
 }
 
 const DEFAULT_RUNTIME_AUTH_TOKEN_EXPIRES_IN_SECONDS = 24 * 60 * 60
+let pendingConnectionWrite: Promise<void> = Promise.resolve()
+
+function commitConnection(
+  write: () => Promise<unknown>,
+  isCurrent: () => boolean
+): Promise<boolean> {
+  const committed = pendingConnectionWrite.then(async () => {
+    if (!isCurrent()) return false
+    await write()
+    return isCurrent()
+  })
+  // Keep subsequent writes ordered after failures; the caller still receives the rejection.
+  pendingConnectionWrite = committed.then(
+    () => undefined,
+    () => undefined
+  )
+  return committed
+}
 
 function normalizeExpiresIn(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -59,7 +80,7 @@ async function issueRuntimeAuthToken(
 }
 
 export async function applyLocalExecutorCloudConnection(
-  { apiBaseUrl, backendUrl, socketBaseUrl, isConnected, token }: LocalExecutorCloudConnection,
+  { apiBaseUrl, backendUrl, socketBaseUrl, isConnected, token, user }: LocalExecutorCloudConnection,
   options: LocalExecutorCloudConnectionOptions = {}
 ): Promise<LocalExecutorCloudConnectionResult> {
   if (!isCloudConnectionUiAvailable()) return { connected: false }
@@ -72,20 +93,26 @@ export async function applyLocalExecutorCloudConnection(
     }
     const runtimeToken = await issueRuntimeAuthToken(apiBaseUrl, token)
     if (!isCurrent()) return { connected: false }
-    await connectLocalExecutorToBackend({
-      backendUrl,
-      socketBaseUrl,
-      authToken: token,
-      runtimeAuthToken: runtimeToken.authToken,
-      deviceType: 'app',
-    })
+    const committed = await commitConnection(
+      () =>
+        connectLocalExecutorToBackend({
+          backendUrl,
+          socketBaseUrl,
+          authToken: token,
+          ...(user ? { authenticatedUserId: user.id } : {}),
+          runtimeAuthToken: runtimeToken.authToken,
+          deviceType: 'app',
+        }),
+      isCurrent
+    )
+    if (!committed) return { connected: false }
     return {
       connected: true,
       runtimeAuthTokenExpiresIn: runtimeToken.expiresIn,
+      pluginAuthorization: configurePluginNativeAuthorization(apiBaseUrl, token),
     }
   }
 
-  if (!isCurrent()) return { connected: false }
-  await disconnectLocalExecutorFromBackend()
+  await commitConnection(disconnectLocalExecutorFromBackend, isCurrent)
   return { connected: false }
 }

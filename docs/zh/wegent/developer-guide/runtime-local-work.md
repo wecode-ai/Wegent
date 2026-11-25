@@ -108,16 +108,16 @@ Backend 将 `deviceId + localTaskId` 转发给对应设备的 `runtime.tasks.tra
 Wework 的 Codex 本机会话只使用一条主读取路径，避免列表、打开、刷新各自实现一套 transcript 逻辑：
 
 1. 列表通过常驻 Codex app-server 调用 `thread/list`，使用 `recency_at` 降序、`archived` 过滤和 `useStateDbOnly` 参数读取 thread metadata，不扫描 JSONL transcript。executor 对短时间内的重复列表请求做小窗口缓存，线程管理操作或本地任务状态变化后会失效缓存，然后合并设备侧 LocalTask 索引。
-2. 打开或刷新先调用 `thread/read(includeTurns=false)` 获取 thread metadata，再调用 `thread/turns/list(itemsView=notLoaded, sortDirection=desc)` 获取一页回合。executor 不读取或解析 rollout JSONL，也不调用 `thread/read(includeTurns=true)`。
-3. 每个返回的回合都必须通过 `thread/items/list(sortDirection=asc)` 加载完整 item。executor 按 provider item ID 去重和更新运行中快照，再统一生成 message、tool block、thinking block 和文件变更。
-4. `nextCursor` 和 `backwardsCursor` 是 Codex 生成的不透明游标。普通打开只读取请求页；向前或向后翻页时原样传回对应游标。搜索、Supervisor、fork 等需要完整历史的消费者沿 `nextCursor` 读取到末尾。
-5. executor 不保留旧的本地 offset 分页或 `itemsView=full` 兼容路径。Codex app-server 不支持 `thread/turns/list` 或 `thread/items/list` 时，请求直接失败，不能回退到 rollout 文件或 `thread/read(includeTurns=true)`。
+2. 打开或刷新先调用 `thread/read(includeTurns=false)` 获取 thread metadata，并按明确的 `historyMode` 选择对应读取方式。`paginated` 会话通过轻量 turn metadata 和 `thread/timeline/list` 读取原生页面；正常 v2 读取同时限制条目数与页面字节，不必为长回合加载全部 item。
+3. 明确标为 `legacy` 的会话不支持 `thread/items/list`。正常 v2 读取直接从其规范 rollout 复用 legacy 投影与上下文窗口，在共享工作池中逐记录检查取消，保留 synthetic ID、回滚和终态。每页正文最多 100 条、2 MiB，单个不可分割的大条目可独占一页。该路径仍需扫描元数据至文件末尾，不积累全部历史正文。
+4. 原生页面与 legacy 页面分别返回所属读取方式的不透明游标；前端只原样回传，不推导全局消息位置。executor 按 item 身份合并运行中快照，再统一生成 message、tool block、thinking block 和文件变更。全文导出保持显式读取。
+5. 不通过捕获“不支持”错误切换读取方式。已选择的原生 API 或 legacy rollout 读取失败时直接返回错误，不回退到缓存正文或 `thread/read(includeTurns=true)`。
 
 列表、读取和线程管理共享同一个常驻 Codex app-server 连接，避免每次 RPC 都重新启动子进程。新建 thread 显式设置 `historyMode=paginated`；Wework 随包 Codex 版本必须支持 `thread/turns/list` 和 `thread/items/list`，否则属于不受支持的运行时版本。
 
 本地设备代理属于这个共享 Codex app-server 的进程级配置，而不是单次任务配置。Wework 在本地 executor 启动完成后、插件列表、模型列表、限额读取或任务 RPC 可能首次启动 app-server 之前，通过 `runtime.codex.runtime_config.update` 同步当前代理。无论哪个 RPC 首先触发进程，executor 都必须使用同一份代理环境启动唯一的 app-server，后续任务继续复用该进程。用户修改或关闭代理后，Wework 会把新配置随 app-server 重启请求一起发送；executor 不能让没有任务上下文的辅助 RPC 用默认环境提前启动一个绕过代理的共享进程。
 
-分页页面之间只按稳定消息 ID 合并。provider 游标不编码全局 message offset，因此前端不能根据游标生成 `messageIndex`、缺失区间或完整会话导航。发言导航只覆盖当前已经加载的消息；加载更早页面后再从合并结果重建导航。
+分页页面之间只按稳定消息 ID 合并。provider 游标不编码全局 message offset，因此前端不能根据游标生成 `messageIndex` 或缺失区间。完整发言导航单独通过 `thread/turns/list(itemsView=summary)` 获取轮次 ID、顺序和请求/回复摘要，不加载历史工具输出。摘要保留原始请求的 `userMessageId`，避免只加载到追问时替换原始请求标记；回放摘要优先采用标为最终回复的助手消息。导航按轮次 ID 关联已加载消息；轮次序号和页面局部消息索引不能互相匹配。仅有助手回复的页面仍按回复的轮次 ID 高亮对应标记，同轮追问按消息顺序紧随原始请求。未加载消息的标记也保留摘要供悬停预览。 加载导航目标后，先通知虚拟列表挂载目标消息行，再等待 DOM 锚点定位和结束加载状态。
 
 继续 LocalTask 时，Wework 调用：
 
@@ -127,13 +127,17 @@ POST /api/runtime-work/send
 
 Backend 转发 `runtime.tasks.send`。executor 根据本地 LocalTask 的 opaque runtime handle 继续运行时会话。Codex 任务使用保存的 `threadId` 调用 app-server `thread/resume`，再通过 `turn/start` 发送本轮输入；消息和状态以 Codex 自己的 thread transcript 为准，executor JSON 索引只保存任务链接元数据。流式 Responses 事件携带当前 LocalTask 的 `local_task_id`、本轮 `task_id` 和 `subtask_id`；Wework 入口层把本地任务映射成统一的 task 身份，把 `subtask_id` 当作本轮 turn 身份，后续消息 reducer 不再使用单独的 `message_id`。这些事件不携带 `workspacePath`。
 
-编辑最后一条已完成的用户消息沿用 replacement turn 语义。Wework 必须生成新的 `clientUserMessageId`，并把原消息的 provider turn ID 作为 `retrySourceTurnId` 发送。executor 不调用已废弃的 `thread/rollback`，因为分页 thread 不支持该操作；它先通过 `thread/resume` 恢复事件订阅，再通过 `turn/start` 发送编辑后的内容，并把旧 turn 记录到 `runtimeHandle.supersededTranscriptTurnIds`。实时 UI 会立即替换旧轮次，后续分页 transcript 也会过滤旧 turn，因此刷新或重开任务不会恢复旧问题和旧回复。
+编辑最后一条已完成的用户消息使用 provider 原生回退语义。Wework 必须生成新的 `clientUserMessageId`，并把原消息的 provider turn ID 作为 `retrySourceTurnId` 发送。executor 必须遵循已保存的 `persist_runtime_thread` 标记，使原生历史已持久化的可见临时任务也走同一套历史替换路径；同时按任务所属 Agent Home 选择 Codex app-server 客户端，在该客户端读取 history mode，并在调用 `thread/revert` 前先 resume 分页 thread，因为 Codex 要求 thread 已加载。回退时把该 turn 作为 `beforeTurnId`，从当前 thread 的持久化历史中移除它及其之后的所有 turn，同时保持 thread identity、设置和 goal 不变；随后更新 `threadPath`、`lastTurnId` 以及 transcript snapshot/pagination，再通过 `turn/start` 发送编辑后的内容。实时 UI 会立即替换旧轮次，刷新或重开任务也不会恢复旧问题和旧回复。`thread/revert` 只改变对话历史，不回退文件改动。非分页或真正临时的 thread 不支持该操作，继续使用 replacement-turn 语义并记录 superseded turn。
+
+消息编辑与普通发送、排队发送、interrupt-and-send 共用任务发送锁。用 provider thread ID 指向任务的请求会在忙碌检查、排队、调度和持久化前统一归一为本地任务 ID。空闲检查、历史回退、状态更新和替换轮次准入必须在同一个临界区内完成；并发消息要么排在已准入的替换轮次之后，要么以忙碌状态被拒绝，并发编辑也不能对同一段历史再次执行回退。
 
 executor 在 `turn/start` 前启动首个有效进展的看门狗，避免 Codex 卡在 MCP 初始化等启动阶段时让 Wework 永久显示“正在思考”。默认超时为 180 秒，可以通过 `WEGENT_CODEX_TURN_STARTUP_TIMEOUT_SECONDS` 调整。用户输入回显、声明仍会重试的错误和子 agent 事件不算有效进展；首个 assistant、reasoning 或 tool item 到达后立即关闭这个启动看门狗，因此已经开始执行的长工具调用不会被误杀。启动超时后，executor 会结束卡住的共享 app-server、让当前 turn 以明确错误结束，并在用户重试或发送下一条消息时启动新进程。Wework 必须保留原用户消息和失败卡片，重试时发送与失败 turn 绑定的同一条用户输入，不能留下空白 assistant 消息或误发更早的消息。
 
 排查“回复文本已经完整，但侧栏和 composer 仍显示运行中”时，应按同一组 `deviceId + taskId + subtaskId` 串联正式版日志。 Electron 先记录收到并转发 `response.completed`、`response.failed` 或 `response.incomplete`；本地 chat stream 随后记录终止事件命中的订阅数量；pane 层记录终止事件是被接受，还是因为 task/device 不匹配而被丢弃；最后 Workbench Provider 记录 `runtime_task_settled` 已分发。日志只记录运行时身份、事件类型和 block 数量，不记录回复正文或凭据。缺少哪一段日志，就表示终止状态停在对应边界之前。
 
 ### 前端生命周期投影
+
+侧栏任务列表同样以 `deviceId + taskId` 标识唯一条目。创建期间从项目根目录切换到托管 worktree 时，临时条目必须迁移，不能在两个工作区各留一条。如果执行器列表先于创建响应返回，后到的临时投影必须保留执行器已经确认的分组和状态。`e2e:desktop --segment sidebar-task-identity` 通过延迟真实创建响应覆盖这一时序，并验证发送完成和后续刷新后均只有一条侧栏记录。
 
 Wework 对同一个 `deviceId + taskId` 只维护一份共享的 runtime task lifecycle 状态。可见 pane 拥有 stream 事件的写权限；为了保留布局和快速切换而挂载的隐藏 Provider 可以继续订阅和读取，但不能写入 `turnStarted`、`turnSettled`、goal 状态或 executor snapshot。侧栏、composer 和任务执行遮罩都从同一个不可变 store snapshot 读取，不能再从 Provider 私有 state 或缓存 work list 生成第二份运行状态。
 
@@ -180,6 +184,10 @@ runtime.tasks.compact
 
 Wework App 只通过本机 executor IPC 调用 `runtime.tasks.compact`，不提供 Backend HTTP 接口。executor 必须先用 LocalTask 的 opaque `runtimeHandle.threadId` 调用 Codex app-server `thread/resume`，再调用 `thread/compact/start`，不能把 `/compact` 当作普通用户消息发送。手动压缩使用独立的运行时 subtask id：`<localTaskId>-context-compact`，这样 UI 可以把 `context_compaction` tool block 渲染成一条独立完成消息，并且不会结束正在回复的普通 assistant turn。
 
+压缩前必须应用当前任务的完整模型配置。已加载且仍被订阅的 Codex 会话可能忽略 `thread/resume` 的配置覆盖，因此 executor 将模型提供方及其配置摘要纳入会话配置一致性检查；配置变化或原配置未知时，先复用原生卸载流程，等待 `thread/closed`，再恢复会话。不能卸载其他正在执行的 turn 或操作。ChatGPT 账号的模型推理由 Codex 直连官方服务，本地模型目录入口不能成为其推理地址。
+
+本地模型代理先处理 HTTP 内容编码，再解析线程元数据和选择任务路由。支持 `zstd` 请求，解压后仍执行 64 MiB 大小限制与线程归属校验；损坏数据、超限数据和不支持的编码分别返回 400、413 和 415，不能统一误报为缺少线程元数据。
+
 如果当前 pane 仍在回复，Wework 应阻止手动压缩并提示用户等待当前回复结束。Codex 自动触发的上下文压缩仍然属于当前 turn 的 subtask；前端只能显示对应 `context_compaction` block，不能因为这个 block 完成就补发 `assistant_done` 或结算当前回复。
 
 继续 LocalTask 时可以携带已经上传并处于 ready 状态的 attachment id。Backend 会校验这些附件属于当前用户并转换成 executor 需要的附件元数据，executor 再在目标设备上下载、转换并交给 runtime。前端不会把本机附件路径直接发送给 Backend 或 executor。
@@ -220,7 +228,23 @@ Wework 通过设备级 RPC `runtime.worktrees.settings.get/update`、`runtime.wo
 
 项目操作菜单可以从项目当前 Git 工作区的 `HEAD` 创建永久工作树，并把新目录立即注册为独立项目。此类请求通过 `runtime.worktrees.prepare` 传递 `permanent: true`；Executor 把该标记持久化到 `worktrees.json`，自动清理候选计算必须排除永久工作树。永久只表示不会因关联任务归档或保留数量限制而被自动删除，用户仍可通过项目移除或工作树管理操作显式删除它。
 
-在打包 Wework App 的 `local-first` 模式下，粘贴或选择的文件会保存到 executor home 的附件草稿目录（配置 `WEGENT_EXECUTOR_HOME` 时为 `$WEGENT_EXECUTOR_HOME/workspace/attachments/draft`，未配置时为 `~/.wegent-executor/workspace/attachments/draft`），并作为本机 `attachments` 通过 executor IPC 发送，不使用 Backend `attachmentIds`。图片进入附件区时直接使用浏览器对象 URL 显示预览，不展示本机持久化复制的进度；后台复制完成后继续复用同一预览，直到附件发送、删除或输入框重置时释放。非图片文件仍按上传或持久化状态显示进度。图片附件会保留 `local_preview_url`，发送后的消息可以通过 desktop local-file capability 立即预览，Codex 也会收到同一路径对应的 `localImage` 输入。文本类本机附件不会全文注入上下文；executor 只注入前 10 行或 4 KiB（先到为准）的有界预览，并同时给出 `Local File Path`，需要完整内容时由 Codex 读取本机文件。Wework 会把 `text_length` 和 `text_preview` 保存在本机附件 metadata 中，刷新后仍能渲染紧凑的文本预览附件；在 Electron app 中点击该附件会通过 `open_local_file` 命令打开原始本机文件。连接 Backend 并使用上传附件时，刷新后仍以持久化附件 ID 为准。
+在打包 Wework App 的 `local-first` 模式下，选择、拖拽或粘贴已有本地文件时，附件的 `local_path` 直接引用源文件，不创建附件副本。会话后续读取的是该路径上的文件；源文件移动或删除后，读取可能失败。移除附件不会删除源文件。截图、粘贴正文等没有源路径的内容仍保存到 `$WEGENT_EXECUTOR_HOME/workspace/attachments/draft`。本机执行通过 executor IPC 传递本地 `attachments`；云端或远程执行仍在发送前上传附件，使用 Backend `attachmentIds`，并移除请求中的本机路径。
+
+本地引用和临时附件不设固定文件总大小上限。无源路径的内容以有界分块写入本机，保留大小、偏移和文件完整性校验，磁盘写入失败会直接报错。云端上传限制由云端附件接口负责。附件错误按输入作用域隔离，可单独关闭；关闭错误不清空草稿或有效附件。重选同名文件会清除旧错误，先前请求的延迟失败不能覆盖新请求状态。
+
+```mermaid
+flowchart LR
+  Source[已有本地文件] --> Path[引用源路径]
+  Generated[截图或粘贴内容] --> Draft[创建本地附件文件]
+  Path --> Target{执行设备}
+  Draft --> Target
+  Target -->|本机| Local[读取本地路径]
+  Target -->|云端或远程| Upload[上传后传递附件 ID]
+```
+
+图片进入附件区时直接使用浏览器对象 URL 显示预览，直到附件发送、删除或输入框重置时释放。图片附件会保留 `local_preview_url`，发送后的消息可以通过 desktop local-file capability 预览，Codex 收到同一路径对应的 `localImage` 输入。文本类本机附件不会全文注入上下文；executor 只注入前 10 行或 4 KiB（先到为准）的有界预览，并同时给出 `Local File Path`，需要完整内容时由 Codex 读取本机文件。Wework 会把 `text_length` 和 `text_preview` 保存在本机附件 metadata 中，刷新后仍能渲染紧凑的文本预览附件。连接 Backend 并使用上传附件时，刷新后仍以持久化附件 ID 为准。
+
+在 Electron app 中，发送前后的文本附件点击后均在应用内的只读附件预览面板中打开，读取完整原始文件，不受工作区或全局外部应用打开偏好影响；读取失败时可在面板中重试。
 
 消息渲染时，如果消息已经带有持久化图片附件，Wework 优先展示附件预览，并忽略 Codex prompt 中的本地图片文件提及，避免同时展示上传附件和临时本机路径。只有没有附件记录时，才把 Codex 本地图片提及作为本机预览兜底；如果当前环境不能通过 the desktop local-file URL converter 转换本机路径，或转换后的图片加载失败，前端不展示该本机路径。
 

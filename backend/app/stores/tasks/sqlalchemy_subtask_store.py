@@ -14,16 +14,33 @@ from app.models.subtask_context import SubtaskContext
 from app.models.task import TaskResource
 from app.models.user import User
 from app.services.task_run_metric_hooks import queue_bulk_subtask_status_metrics
+from app.stores.tasks.executor_sessions import (
+    load_recent_executor_sessions,
+    session_evidence_predicate,
+)
+from app.stores.tasks.history_checkpoint import summary_checkpoint_predicate
+from app.stores.tasks.history_window import HistoryTaskWindow, load_history_window
 from app.stores.tasks.interfaces import (
     ExecutorReference,
     FailedSubtaskDetail,
+    StalledRunningSubtask,
     TaskAccessStore,
 )
+from app.stores.tasks.runtime_reads import SubtaskRuntimeReads
 from shared.models.db.enums import ContextType
 
 
-class SqlAlchemySubtaskStore:
+class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
     """SQLAlchemy implementation for subtask message access."""
+
+    def _runtime_read_query(
+        self, db: Session, task_id: int, owner_user_id: Optional[int]
+    ) -> tuple[Any, Any]:
+        """Resolve ancillary reads with the same owner scope as history."""
+        return Subtask, self._filter_owner_user_id(
+            db.query(Subtask).filter(Subtask.task_id == task_id),
+            owner_user_id=owner_user_id,
+        )
 
     def _filter_owner_user_id(
         self,
@@ -606,6 +623,7 @@ class SqlAlchemySubtaskStore:
         task_id: int,
         statuses: Sequence[SubtaskStatus],
         owner_user_id: Optional[int] = None,
+        for_update: bool = False,
     ) -> Optional[Subtask]:
         if not statuses:
             return None
@@ -615,6 +633,8 @@ class SqlAlchemySubtaskStore:
             Subtask.status.in_(statuses),
         )
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
+        if for_update:
+            query = query.populate_existing().with_for_update()
         return query.order_by(Subtask.message_id.desc(), Subtask.id.desc()).first()
 
     def get_latest_running_assistant_by_task(
@@ -781,14 +801,52 @@ class SqlAlchemySubtaskStore:
         return query.first()
 
     def list_assistant_by_task(
-        self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: Optional[int] = None,
+        include_contexts: bool = True,
     ) -> list[Subtask]:
-        query = db.query(Subtask).filter(
+        query = db.query(Subtask.id).filter(
             Subtask.task_id == task_id,
             Subtask.role == SubtaskRole.ASSISTANT,
         )
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
-        return query.order_by(Subtask.message_id.asc()).all()
+        rows = query.order_by(Subtask.message_id.asc()).all()
+        return self._load_ordered(
+            db, [row[0] for row in rows], include_contexts=include_contexts
+        )
+
+    def list_recent_executor_sessions_by_task(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: int,
+        bot_ids: Optional[Sequence[int]] = None,
+    ) -> list[dict[str, Any]]:
+        query = self._filter_owner_user_id(
+            db.query(Subtask.id).filter(
+                Subtask.task_id == task_id,
+                Subtask.role == SubtaskRole.ASSISTANT,
+            ),
+            owner_user_id=owner_user_id,
+        )
+        return load_recent_executor_sessions(db, Subtask, query, bot_ids)
+
+    def has_executor_session_by_task(
+        self, db: Session, *, task_id: int, owner_user_id: int
+    ) -> bool:
+        query = self._filter_owner_user_id(
+            db.query(Subtask.id).filter(
+                Subtask.task_id == task_id,
+                Subtask.role == SubtaskRole.ASSISTANT,
+                session_evidence_predicate(db, Subtask),
+            ),
+            owner_user_id=owner_user_id,
+        )
+        return query.first() is not None
 
     def list_after_message_id(
         self,
@@ -826,9 +884,18 @@ class SqlAlchemySubtaskStore:
         exclude_deleted: bool = False,
         order_by: Literal["id", "message_id", "created_at"] = "message_id",
         owner_user_id: Optional[int] = None,
+        recent_limit: Optional[int] = None,
+        statuses: Optional[Sequence[SubtaskStatus]] = None,
+        roles: Optional[Sequence[SubtaskRole]] = None,
+        before_message_id: Optional[int] = None,
+        summary_checkpoint_only: bool = False,
     ) -> list[Subtask]:
-        query = db.query(Subtask).filter(Subtask.task_id == task_id)
+        query = db.query(Subtask.id).filter(Subtask.task_id == task_id)
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
+        if summary_checkpoint_only:
+            query = query.filter(summary_checkpoint_predicate(db, Subtask))
+        if before_message_id is not None:
+            query = query.filter(Subtask.message_id < before_message_id)
         if message_ids is not None:
             if not message_ids:
                 return []
@@ -837,15 +904,76 @@ class SqlAlchemySubtaskStore:
             query = query.filter(Subtask.id.notin_(exclude_subtask_ids))
         if exclude_deleted:
             query = query.filter(Subtask.status != SubtaskStatus.DELETE)
-        if order_by == "id":
-            query = query.order_by(Subtask.id.asc())
-        elif order_by == "created_at":
-            query = query.order_by(Subtask.created_at.asc(), Subtask.id.asc())
+        if statuses is not None:
+            if not statuses:
+                return []
+            query = query.filter(Subtask.status.in_(statuses))
+        if roles is not None:
+            if not roles:
+                return []
+            query = query.filter(Subtask.role.in_(roles))
+        order_columns = self._history_order_columns(Subtask, order_by)
+        if recent_limit is not None:
+            if recent_limit <= 0:
+                return []
+            rows = (
+                query.order_by(*(column.desc() for column in order_columns))
+                .limit(recent_limit)
+                .all()
+            )
+            subtask_ids = [row[0] for row in rows][::-1]
         else:
-            query = query.order_by(Subtask.message_id.asc(), Subtask.created_at.asc())
-        subtasks = query.all()
+            rows = query.order_by(*(column.asc() for column in order_columns)).all()
+            subtask_ids = [row[0] for row in rows]
+        subtasks = self._load_ordered(db, subtask_ids)
         self._attach_sender_user_names(db, subtasks)
         return subtasks
+
+    def list_history_window(
+        self,
+        db: Session,
+        *,
+        tasks: Sequence[HistoryTaskWindow],
+        limit: int,
+        statuses: Optional[Sequence[SubtaskStatus]] = None,
+        roles: Optional[Sequence[SubtaskRole]] = None,
+        after_message_id: Optional[int] = None,
+        summary_checkpoint_only: bool = False,
+    ) -> list[Subtask]:
+        if limit <= 0:
+            return []
+        queries = []
+        for task in tasks:
+            query = self._filter_owner_user_id(
+                db.query(Subtask.id).filter(Subtask.task_id == task.task_id),
+                owner_user_id=task.owner_user_id,
+            )
+            if task.before_message_id is not None:
+                query = query.filter(Subtask.message_id < task.before_message_id)
+            queries.append((Subtask, query))
+        subtasks = load_history_window(
+            db,
+            queries=queries,
+            limit=limit,
+            load_payloads=lambda session, model, ids: self._load_ordered(session, ids),
+            statuses=statuses,
+            roles=roles,
+            after_message_id=after_message_id,
+            summary_checkpoint_only=summary_checkpoint_only,
+        )
+        self._attach_sender_user_names(db, subtasks)
+        return subtasks
+
+    @staticmethod
+    def _history_order_columns(
+        model: Any, order_by: Literal["id", "message_id", "created_at"]
+    ) -> tuple[Any, ...]:
+        """Use the same deterministic ordering for full and bounded history."""
+        if order_by == "id":
+            return (model.id,)
+        if order_by == "created_at":
+            return (model.created_at, model.id)
+        return (model.message_id, model.created_at, model.id)
 
     def list_recent_by_task_ids(
         self,
@@ -923,6 +1051,7 @@ class SqlAlchemySubtaskStore:
         task_id: int,
         statuses: Sequence[SubtaskStatus],
         owner_user_id: Optional[int] = None,
+        limit: Optional[int] = None,
     ) -> list[Subtask]:
         if not statuses:
             return []
@@ -931,6 +1060,8 @@ class SqlAlchemySubtaskStore:
             Subtask.status.in_(statuses),
         )
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
+        if limit is not None:
+            query = query.limit(max(0, limit))
         return query.all()
 
     def list_not_executor_deleted_by_task(
@@ -1051,6 +1182,64 @@ class SqlAlchemySubtaskStore:
             )
             .all()
         )
+
+    def list_stalled_running_assistant_subtasks(
+        self,
+        db: Session,
+        *,
+        cutoff: datetime,
+        max_age_cutoff: datetime,
+        limit: int,
+        after_updated_at: datetime | None = None,
+        after_subtask_id: int | None = None,
+    ) -> list[StalledRunningSubtask]:
+        """Find recent RUNNING assistant subtasks silent since ``cutoff``.
+
+        ``created_at`` is indexed, so the bounded recent window keeps this a
+        range scan instead of filtering every RUNNING row.
+        """
+        query = (
+            db.query(
+                Subtask.task_id,
+                Subtask.id,
+                TaskResource.user_id,
+                Subtask.executor_name,
+                Subtask.executor_namespace,
+                Subtask.updated_at,
+            )
+            .join(TaskResource, TaskResource.id == Subtask.task_id)
+            .filter(
+                Subtask.role == SubtaskRole.ASSISTANT,
+                Subtask.status == SubtaskStatus.RUNNING,
+                Subtask.updated_at <= cutoff,
+                Subtask.created_at >= max_age_cutoff,
+                TaskResource.is_active != TaskResource.STATE_DELETED,
+            )
+        )
+        if after_updated_at is not None and after_subtask_id is not None:
+            query = query.filter(
+                or_(
+                    Subtask.updated_at > after_updated_at,
+                    (Subtask.updated_at == after_updated_at)
+                    & (Subtask.id > after_subtask_id),
+                )
+            )
+        rows = (
+            query.order_by(Subtask.updated_at.asc(), Subtask.id.asc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            StalledRunningSubtask(
+                task_id=row[0],
+                subtask_id=row[1],
+                owner_user_id=row[2],
+                executor_name=(row[3] or "").strip(),
+                executor_namespace=(row[4] or "").strip(),
+                updated_at=row[5],
+            )
+            for row in rows
+        ]
 
     def list_session_task_ids(self, db: Session, *, skip: int, limit: int) -> list[int]:
         rows = (
@@ -1227,6 +1416,32 @@ class SqlAlchemySubtaskStore:
         if "result" in fields:
             flag_modified(subtask, "result")
         return subtask
+
+    def update_fields_if_status(
+        self,
+        db: Session,
+        *,
+        subtask: Subtask,
+        from_status: SubtaskStatus | tuple[SubtaskStatus, ...],
+        **fields: Any,
+    ) -> bool:
+        """Update fields only while the subtask still has ``from_status``.
+
+        Returns True when exactly one row was updated. Callers use this to
+        avoid overwriting a concurrent completion or cancellation with a stale
+        terminal event.
+        """
+        values: dict[Any, Any] = {
+            getattr(Subtask, field): value for field, value in fields.items()
+        }
+        values[Subtask.updated_at] = datetime.now()
+        statuses = from_status if isinstance(from_status, tuple) else (from_status,)
+        updated = (
+            db.query(Subtask)
+            .filter(Subtask.id == subtask.id, Subtask.status.in_(statuses))
+            .update(values, synchronize_session=False)
+        )
+        return updated == 1
 
     def transition_status(
         self,
@@ -1412,20 +1627,19 @@ class SqlAlchemySubtaskStore:
         subtasks = query.all()
         return self._delete_subtasks(db, subtasks)
 
-    def _load_ordered(self, db: Session, subtask_ids: list[int]) -> list[Subtask]:
+    def _load_ordered(
+        self, db: Session, subtask_ids: list[int], *, include_contexts: bool = True
+    ) -> list[Subtask]:
         if not subtask_ids:
             return []
-        subtasks = (
-            db.query(Subtask)
-            .options(
-                subqueryload(Subtask.contexts),
-                undefer(Subtask.prompt),
-                undefer(Subtask.result),
-                undefer(Subtask.error_message),
-            )
-            .filter(Subtask.id.in_(subtask_ids))
-            .all()
+        query = db.query(Subtask).options(
+            undefer(Subtask.prompt),
+            undefer(Subtask.result),
+            undefer(Subtask.error_message),
         )
+        if include_contexts:
+            query = query.options(subqueryload(Subtask.contexts))
+        subtasks = query.filter(Subtask.id.in_(subtask_ids)).all()
         id_to_subtask = {subtask.id: subtask for subtask in subtasks}
         return [
             id_to_subtask[subtask_id]

@@ -1,13 +1,19 @@
-import { runnerModelKey, type RunnerEnvironment } from '@wegent/collaboration'
 import { useTranslation } from '@/hooks/useTranslation'
+import { runnerModelKey, type RunnerEnvironment } from '@wegent/collaboration'
+import {
+  SelectContent,
+  SelectItem,
+  SelectRoot,
+  SelectTrigger,
+} from '@wegent/collaboration/controls/SelectParts'
+import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { AgentEnvironmentPicker } from './AgentEnvironmentPicker'
 import type { useAgentRouting } from './useAgentRouting'
 
 type Routing = ReturnType<typeof useAgentRouting>
 const accountSources = (environment: RunnerEnvironment) =>
   [...new Set(environment.models.map(model => model.account_label).filter(Boolean))].join(', ')
-
-const selectClass =
-  'wework-native-select h-11 w-full rounded-lg border border-border bg-background px-3 text-sm text-text-primary outline-none focus:ring-2 focus:ring-focus/20 disabled:opacity-50 md:h-9'
 
 export function AgentEnvironmentFields({
   routing,
@@ -28,17 +34,21 @@ export function AgentEnvironmentFields({
       : undefined
   return (
     <div className="space-y-3">
-      <label className="block space-y-1 text-sm">
+      <div className="block space-y-1 text-sm">
         <span>{t('workbench.runner_environment')}</span>
-        <select
-          className={selectClass}
-          data-testid={`${prefix}-environment`}
+        <AgentEnvironmentPicker
+          open={routing.environmentPickerOpen}
+          onOpenChange={routing.setEnvironmentPickerOpen}
+          testId={`${prefix}-environment`}
           disabled={disabled}
+          loading={routing.environmentLoading}
+          environments={routing.environments}
+          selectionOnly={selectionOnly}
+          projectScoped={routing.hasProject}
           value={
             policy?.mode === 'fixed' ? policy.environment_id : policy ? `policy:${policy.mode}` : ''
           }
-          onChange={event => {
-            const value = event.target.value
+          onChange={value =>
             routing.setExecutionPolicy(
               value === 'policy:project_pool'
                 ? { mode: 'project_pool' }
@@ -46,35 +56,20 @@ export function AgentEnvironmentFields({
                   ? { mode: 'user_select' }
                   : { mode: 'fixed', environment_id: value }
             )
-          }}
-        >
-          <option value="">{t('workbench.runner_choose_environment')}</option>
-          {policy?.mode === 'fixed' && policy.environment_id && !environment ? (
-            <option value={policy.environment_id} disabled>
-              {policy.environment_id}
-              {!routing.environmentLoading && ` · ${t('workbench.runner_environment_unavailable')}`}
-            </option>
-          ) : null}
-          {(['user', 'workspace'] as const).map(owner => {
-            const environments = routing.environments.filter(item => item.owner_type === owner)
-            return environments.length ? (
-              <optgroup key={owner} label={t(`workbench.runner_owner_${owner}`)}>
-                {environments.map(item => (
-                  <option key={item.id} value={item.id}>
-                    {item.name} · {t(`workbench.runner_status_${item.status}`)}
-                  </option>
-                ))}
-              </optgroup>
-            ) : null
-          })}
-          <optgroup label={t('workbench.runner_other_allocation')}>
-            <option value="policy:project_pool">{t('workbench.runner_project_pool')}</option>
-            {!selectionOnly && (
-              <option value="policy:user_select">{t('workbench.runner_user_select')}</option>
-            )}
-          </optgroup>
-        </select>
-      </label>
+          }
+        />
+      </div>
+      {selectionOnly &&
+        !routing.environmentLoading &&
+        !routing.environments.some(item => item.project_authorized) && (
+          <p
+            role="status"
+            className="text-xs text-text-muted"
+            data-testid={`${prefix}-environment-empty`}
+          >
+            {t('workbench.runner_environment_setup_hint')}
+          </p>
+        )}
       {environment ? (
         <p className="text-xs text-text-muted">
           {t(`workbench.runner_owner_${environment.owner_type}`)} ·{' '}
@@ -144,26 +139,27 @@ export function AgentModelFields({
         })
       : []
 
+  const modelValue = chooseAtRuntime
+    ? 'user_select'
+    : routing.model
+      ? runnerModelKey(routing.model)
+      : ''
+
   return (
     <div className="space-y-2">
       <label className="block space-y-1 text-sm">
         <span>{t('workbench.agent_creator_model')}</span>
-        <select
-          className={selectClass}
-          data-testid={`${prefix}-model`}
+        <SelectRoot
           disabled={disabled || routing.loading || !environmentSelected}
-          value={
-            chooseAtRuntime ? 'user_select' : routing.model ? runnerModelKey(routing.model) : ''
-          }
-          onChange={event => {
-            if (event.target.value === 'user_select') {
+          value={normalizeSelectValue(modelValue)}
+          onValueChange={selectedValue => {
+            if (selectedValue === null) return
+            if (selectedValue === 'user_select') {
               routing.setModelMode('user_select')
               routing.setModel(null)
               return
             }
-            const selected = routing.models.find(
-              item => runnerModelKey(item) === event.target.value
-            )
+            const selected = routing.models.find(item => runnerModelKey(item) === selectedValue)
             routing.setModelMode('fixed')
             routing.setModel(
               selected
@@ -178,29 +174,42 @@ export function AgentModelFields({
             )
           }}
         >
-          <option value="" disabled>
-            {t('workbench.agent_creator_model_placeholder')}
-          </option>
-          {!selectionOnly && (
-            <option value="user_select">{t('workbench.runner_user_select')}</option>
-          )}
-          {routing.model && !routing.modelAvailable && (
-            <option value={runnerModelKey(routing.model)} disabled>
-              {routing.model.model_id}
-              {!routing.loading && ` · ${t('workbench.runner_model_unavailable')}`}
-            </option>
-          )}
-          {routing.models.map(model => (
-            <option key={runnerModelKey(model)} value={runnerModelKey(model)}>
-              {model.label} ·{' '}
-              {t(
-                model.source === 'cloud'
-                  ? 'workbench.runner_model_cloud'
-                  : 'workbench.runner_model_native'
-              )}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger
+            className="w-full"
+            data-testid={`${prefix}-model`}
+            data-value={modelValue}
+          />
+          <SelectContent data-testid={`${prefix}-model-menu`}>
+            <SelectItem value="" disabled>
+              {t('workbench.agent_creator_model_placeholder')}
+            </SelectItem>
+            {!selectionOnly && (
+              <SelectItem value="user_select">{t('workbench.runner_user_select')}</SelectItem>
+            )}
+            {routing.model && !routing.modelAvailable && (
+              <SelectItem
+                value={String(runnerModelKey(routing.model))}
+                disabled={!routing.persistedModelSupported}
+              >
+                {routing.model.model_id}
+                {!routing.persistedModelSupported &&
+                  !routing.loading &&
+                  !routing.nativeLoading &&
+                  ` · ${t('workbench.runner_model_unavailable')}`}
+              </SelectItem>
+            )}
+            {routing.models.map(model => (
+              <SelectItem key={runnerModelKey(model)} value={String(runnerModelKey(model))}>
+                {model.label} ·{' '}
+                {t(
+                  model.source === 'cloud'
+                    ? 'workbench.runner_model_cloud'
+                    : 'workbench.runner_model_native'
+                )}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </SelectRoot>
       </label>
       {chooseAtRuntime && (
         <p className="text-xs text-text-muted">
@@ -218,9 +227,31 @@ export function AgentModelFields({
       )}
       {environmentSelected &&
         !routing.loading &&
+        !routing.nativeLoading &&
         routing.models.length === 0 &&
         !chooseAtRuntime && (
-          <p className="text-xs text-text-muted">{t('workbench.runner_no_models')}</p>
+          <div
+            className="space-y-2 text-sm text-text-secondary"
+            role="status"
+            data-testid={`${prefix}-model-empty`}
+          >
+            <p>{t('workbench.runner_no_models')}</p>
+            {!selectionOnly && routing.executionPolicy?.mode === 'project_pool' && (
+              <>
+                <p>{t('workbench.runner_automatic_native_hint')}</p>
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={`${prefix}-choose-device`}
+                  disabled={disabled || routing.environmentLoading}
+                  className="rounded-md px-2 py-1 text-text-primary underline underline-offset-4 outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/70 hover:bg-muted disabled:opacity-40"
+                  onClick={() => routing.setEnvironmentPickerOpen(true)}
+                >
+                  {t('workbench.runner_specify_device')}
+                </ControlButton>
+              </>
+            )}
+          </div>
         )}
       {sources.length > 0 && (
         <ul
@@ -249,6 +280,8 @@ export function AgentModelFields({
         routing.modelMode === 'fixed' &&
         routing.model &&
         !routing.modelAvailable &&
+        !routing.persistedModelSupported &&
+        !(routing.nativeLoading && routing.model.source !== 'cloud') &&
         !routing.loading && (
           <p role="alert" className="text-xs text-destructive">
             {t('workbench.runner_model_conflict')}

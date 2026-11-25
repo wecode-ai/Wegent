@@ -1,18 +1,12 @@
-import type { DeviceCommandResponse } from '@/types/api'
+import type { ResourceObservation } from '@/features/workbench/resourceObservation'
+import type { ResourceEventFact } from '@/lib/runtime-connection-events'
 import type {
   ChangeRequest,
   ChangeRequestLookupState,
   ChangeRequestMergeQueueState,
   ChangeRequestProvider,
 } from '@/types/environment'
-import {
-  classifyChangeRequestCommandError,
-  type DeviceCommandApi,
-  outputAsArray,
-  outputAsRecord,
-  parseChangeRequest,
-  parseGitRemote,
-} from './environment'
+import { parseChangeRequest } from './environment'
 
 export interface TaskChangeRequestTarget {
   deviceId: string
@@ -20,6 +14,7 @@ export interface TaskChangeRequestTarget {
   workspacePath: string
   remoteUrl: string
   branch: string
+  changeRequestUrl?: string
 }
 
 export interface TaskChangeRequestSnapshot {
@@ -30,64 +25,14 @@ export interface TaskChangeRequestSnapshot {
   lookupState?: ChangeRequestLookupState
   stale?: boolean
   error?: string | null
-}
-
-interface RepositoryTargetGroup {
-  deviceId: string
-  workspacePath: string
-  remoteUrl: string
-  provider: ChangeRequestProvider
-  owner: string
-  name: string
-  targets: TaskChangeRequestTarget[]
+  observation?: ResourceObservation
+  resourceEvents?: ResourceEventFact[]
 }
 
 interface MergeQueueEvent {
   type: 'added' | 'removed'
   createdAt: string
   reason?: string | null
-}
-
-function commandError(response: DeviceCommandResponse): string {
-  return response.error || response.stderr || 'Failed to query pull requests'
-}
-
-function repositoryGroup(target: TaskChangeRequestTarget): RepositoryTargetGroup | null {
-  const remote = parseGitRemote(target.remoteUrl)
-  if (!remote) return null
-  const provider: ChangeRequestProvider | null = remote.host.includes('github')
-    ? 'github'
-    : remote.host.includes('gitlab')
-      ? 'gitlab'
-      : null
-  if (!provider) return null
-  const parts = remote.repoPath.split('/').filter(Boolean)
-  if (parts.length < 2) return null
-  return {
-    deviceId: target.deviceId,
-    workspacePath: target.workspacePath,
-    remoteUrl: target.remoteUrl,
-    provider,
-    owner: provider === 'github' ? parts[0] : parts.slice(0, -1).join('/'),
-    name: parts.at(-1)!,
-    targets: [target],
-  }
-}
-
-function groupTargets(targets: TaskChangeRequestTarget[]): RepositoryTargetGroup[] {
-  const groups = new Map<string, RepositoryTargetGroup>()
-  for (const target of targets) {
-    const candidate = repositoryGroup(target)
-    if (!candidate) continue
-    const key = `${candidate.deviceId}\0${candidate.provider}\0${candidate.remoteUrl}`
-    const current = groups.get(key)
-    if (current) {
-      current.targets.push(target)
-    } else {
-      groups.set(key, candidate)
-    }
-  }
-  return [...groups.values()]
 }
 
 function mergeQueueState(value: string): ChangeRequestMergeQueueState {
@@ -220,158 +165,45 @@ function applyGithubDetails(changeRequest: ChangeRequest, value: unknown): Chang
           checks: parsed.checks,
           mergeability: parsed.mergeability,
           updatedAt: parsed.updatedAt ?? changeRequest.updatedAt,
+          headSha: parsed.headSha ?? changeRequest.headSha,
         }
       : changeRequest,
     details
   )
 }
 
-function githubMergeQueueQuery(
-  group: RepositoryTargetGroup,
-  pullRequests: ChangeRequest[]
-): string {
-  const fields = pullRequests
-    .map(
-      (pullRequest, index) => `
-        pr${index}: pullRequest(number: ${pullRequest.number}) {
-          state
-          isDraft
-          mergedAt
-          updatedAt
-          mergeable
-          mergeStateStatus
-          statusCheckRollup { state }
-          commits(last: 1) {
-            nodes { commit { committedDate } }
-          }
-          mergeQueueEntry { state }
-          timelineItems(
-            last: 10
-            itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]
-          ) {
-            nodes {
-              __typename
-              ... on AddedToMergeQueueEvent { createdAt }
-              ... on RemovedFromMergeQueueEvent { createdAt reason }
-            }
-          }
-        }`
-    )
-    .join('\n')
-  return `query {
-    repository(owner: ${JSON.stringify(group.owner)}, name: ${JSON.stringify(group.name)}) {
-      ${fields}
+export function observedChangeRequest(
+  provider: ChangeRequestProvider,
+  data: unknown,
+  url: string
+): ChangeRequest | null {
+  const request = parseChangeRequest(provider, data)
+  if (!request || request.url !== url) return null
+  return provider === 'github' ? applyGithubDetails(request, data) : request
+}
+
+export function linkedChangeRequestTarget(
+  deviceId: string,
+  value: string
+): TaskChangeRequestTarget | null {
+  try {
+    const url = new URL(value)
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null
+    const match =
+      url.pathname.match(/^(\/[^/]+\/[^/]+)\/pull\/([1-9]\d*)(?:\/.*)?$/) ??
+      url.pathname.match(/^(\/.+?)\/-\/merge_requests\/([1-9]\d*)(?:\/.*)?$/)
+    if (!match || !Number.isSafeInteger(Number(match[2]))) return null
+    const gitlab = url.pathname.includes('/-/merge_requests/')
+    const changeRequestUrl = `${url.origin}${match[1]}${gitlab ? '/-/merge_requests/' : '/pull/'}${match[2]}`
+    return {
+      deviceId,
+      taskId: changeRequestUrl,
+      workspacePath: '',
+      remoteUrl: `${url.origin}${match[1]}`,
+      branch: '',
+      changeRequestUrl,
     }
-  }`
-}
-
-async function loadGithubMergeQueue(
-  api: DeviceCommandApi,
-  group: RepositoryTargetGroup,
-  pullRequests: ChangeRequest[]
-): Promise<ChangeRequest[]> {
-  if (pullRequests.length === 0) return pullRequests
-  const response = await api.executeCommand(group.deviceId, {
-    command_key: 'git_github_pull_request_merge_queue_batch',
-    path: group.workspacePath,
-    args: ['-f', `query=${githubMergeQueueQuery(group, pullRequests)}`],
-    timeout_seconds: 20,
-    max_output_bytes: 256 * 1024,
-  })
-  if (!response.success) return pullRequests
-  const repository = outputAsRecord(response.stdout)?.data
-  const repositoryRecord =
-    repository && typeof repository === 'object' && !Array.isArray(repository)
-      ? (repository as Record<string, unknown>).repository
-      : null
-  if (
-    !repositoryRecord ||
-    typeof repositoryRecord !== 'object' ||
-    Array.isArray(repositoryRecord)
-  ) {
-    return pullRequests
+  } catch {
+    return null
   }
-  const details = repositoryRecord as Record<string, unknown>
-  return pullRequests.map((pullRequest, index) =>
-    applyGithubDetails(pullRequest, details[`pr${index}`])
-  )
-}
-
-async function loadRepository(
-  api: DeviceCommandApi,
-  group: RepositoryTargetGroup
-): Promise<TaskChangeRequestSnapshot[]> {
-  const response = await api.executeCommand(group.deviceId, {
-    command_key:
-      group.provider === 'github'
-        ? 'git_github_pull_requests_batch'
-        : 'git_gitlab_merge_requests_batch',
-    path: group.workspacePath,
-    timeout_seconds: 20,
-    max_output_bytes: 1024 * 1024,
-  })
-  if (!response.success) {
-    const fetchedAt = new Date().toISOString()
-    const error = commandError(response)
-    const lookupState = classifyChangeRequestCommandError(response)
-    return group.targets.map(target => ({
-      target,
-      changeRequest: null,
-      fetchedAt,
-      provider: group.provider,
-      lookupState,
-      error,
-    }))
-  }
-  let pullRequests =
-    outputAsArray(response.stdout)
-      ?.map(value => parseChangeRequest(group.provider, value))
-      .filter((value): value is ChangeRequest => Boolean(value)) ?? []
-  const targetBranches = new Set(group.targets.map(target => target.branch))
-  pullRequests = pullRequests.filter(
-    pullRequest => Boolean(pullRequest.headBranch) && targetBranches.has(pullRequest.headBranch!)
-  )
-  if (group.provider === 'github') {
-    pullRequests = await loadGithubMergeQueue(api, group, pullRequests)
-  }
-  const byBranch = new Map<string, ChangeRequest[]>()
-  for (const pullRequest of pullRequests) {
-    if (!pullRequest.headBranch) continue
-    const values = byBranch.get(pullRequest.headBranch) ?? []
-    values.push(pullRequest)
-    byBranch.set(pullRequest.headBranch, values)
-  }
-  const fetchedAt = new Date().toISOString()
-  return group.targets.map(target => ({
-    target,
-    provider: group.provider,
-    lookupState: byBranch.has(target.branch) ? 'found' : 'not_found',
-    changeRequest:
-      byBranch.get(target.branch)?.sort((left, right) => {
-        if (left.state === 'open' && right.state !== 'open') return -1
-        if (right.state === 'open' && left.state !== 'open') return 1
-        return right.number - left.number
-      })[0] ?? null,
-    fetchedAt,
-  }))
-}
-
-export async function loadTaskChangeRequests(
-  api: DeviceCommandApi,
-  targets: TaskChangeRequestTarget[]
-): Promise<TaskChangeRequestSnapshot[]> {
-  const groups = groupTargets(targets)
-  const results = await Promise.allSettled(groups.map(group => loadRepository(api, group)))
-  return results.flatMap((result, index) =>
-    result.status === 'fulfilled'
-      ? result.value
-      : groups[index].targets.map(target => ({
-          target,
-          changeRequest: null,
-          fetchedAt: new Date().toISOString(),
-          provider: groups[index].provider,
-          lookupState: 'error',
-          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
-        }))
-  )
 }

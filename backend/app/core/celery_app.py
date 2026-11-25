@@ -127,6 +127,7 @@ celery_app = Celery(
         "app.tasks.robot_queue_tasks",
         "app.tasks.project_automation_tasks",
         "app.tasks.plugin_marketplace_tasks",
+        "app.tasks.collaboration_tasks",
         "app.tasks.video_tasks",
     ],
 )
@@ -230,6 +231,16 @@ def setup_celery_task_logger(logger, *args, **kwargs):
 
 
 @worker_process_init.connect
+def register_subscription_completion_handlers(*args, **kwargs):
+    """Keep subscription completion handling active in standalone workers."""
+    from app.tasks.subscription_tasks import (
+        _ensure_subscription_task_event_handlers_registered,
+    )
+
+    _ensure_subscription_task_event_handlers_registered()
+
+
+@worker_process_init.connect
 def log_worker_database_pool_configuration(*args, **kwargs):
     """Log the per-process database pool budget after a worker forks."""
     from app.db.pool_observability import log_registered_pool_configurations
@@ -266,3 +277,8 @@ def mark_celery_worker_local_shutdown(*args, **kwargs):
 # Import dead letter queue handlers to register signal handlers
 # This must be done after celery_app is created
 import app.core.dead_letter_queue  # noqa: E402, F401
+
+# Register task outcome observation without starting a sender.
+from shared.event_reporting.celery import install_task_logging  # noqa: E402
+
+install_task_logging()

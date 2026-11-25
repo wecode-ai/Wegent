@@ -2,17 +2,28 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { SharedWorkspaceApi } from "../ports/SharedWorkspaceApi";
+import type {
+  WorkspaceDeliveryUpdate,
+  SharedWorkspaceApi,
+  IssueAttachmentContext,
+} from "../ports/SharedWorkspaceApi";
 import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 import type {
   CollaborationAttachment,
   CollaborationGroup,
   CollaborationIssue,
   CollaborationMember,
+  CollaborationOwnedAgent,
 } from "../types";
 import type { ExecutionDisplayStatus } from "./executionStatus";
+import { createIssueAttachmentPort } from "./createIssueAttachmentPort";
+import {
+  createIssueAssigneeResources,
+  type IssueAssigneeResourceProject,
+} from "./issueAssigneeResources";
 
 export interface SharedIssueDetailTaskBinding {
+  stand_in_pending?: boolean | null;
   id: string;
   cloud_project_id: string;
   loop_item_id: string | null;
@@ -30,6 +41,8 @@ export interface SharedIssueDetailTaskBinding {
     worktreeId?: string | null;
   } | null;
   binding_type?: "system" | "user";
+  human_assignment_id?: string | null;
+  dispatch_id?: string | null;
   linked_at: string;
 }
 
@@ -60,6 +73,12 @@ export interface SharedIssueDetailDeliveryAsset {
 }
 
 export interface SharedIssueDetailDelivery {
+  title?: string;
+  version?: number;
+  source_task_snapshot?: Record<string, unknown> | null;
+  created_by_user_id?: number | null;
+  markdown?: string;
+  chat?: Record<string, unknown> | null;
   id: string;
   loop_item_id: string;
   status: "draft" | "delivered";
@@ -78,9 +97,12 @@ export interface SharedIssueDetailAgent {
   id: string;
   name: string;
   status?: string;
+  teamId?: number;
 }
 
 export interface SharedIssueDetailCreateInput {
+  request_id?: string;
+  milestone_id?: string | null;
   title: string;
   description?: string;
   status?: string;
@@ -92,11 +114,14 @@ export interface SharedIssueDetailCreateInput {
   local_project_id?: number | null;
   local_project_name?: string | null;
   assignee_user_id?: number | null;
+  assignee_agent_id?: string | null;
+  assignee_group_id?: string | null;
   notify_assignee?: boolean;
   creator_name?: string;
 }
 
 export interface SharedIssueDetailUpdateInput {
+  milestone_id?: string | null;
   version: number;
   security_level?: "open" | "related";
   title?: string;
@@ -108,19 +133,14 @@ export interface SharedIssueDetailUpdateInput {
   assignee_agent_id?: string | null;
   assignee_team_id?: number | null;
   assignee_group_id?: string | null;
+  notify_assignee?: boolean;
   start_at?: string | null;
   due_at?: string | null;
   tags?: string[];
 }
 
-export interface SharedIssueDetailAssignmentInput {
-  version: number;
-  assigneeType: "user" | "agent" | "team";
-  assigneeId: string;
-  notifyAssignee?: boolean;
-}
-
 export interface SharedIssueDetailPort {
+  milestones?: SharedWorkspaceApi["milestones"];
   issues: {
     get(issueId: string): Promise<CollaborationIssue>;
     create(
@@ -131,13 +151,9 @@ export interface SharedIssueDetailPort {
       issueId: string,
       input: SharedIssueDetailUpdateInput,
     ): Promise<CollaborationIssue>;
-    assign(
-      projectId: string,
-      issueId: string,
-      input: SharedIssueDetailAssignmentInput,
-    ): Promise<CollaborationIssue>;
   };
   attachments: {
+    canUpload?: boolean;
     list(issueId: string): Promise<CollaborationAttachment[]>;
     upload(issueId: string, file: File): Promise<CollaborationAttachment>;
     read(attachmentId: string): Promise<Blob>;
@@ -145,6 +161,9 @@ export interface SharedIssueDetailPort {
     remove(attachmentId: string): Promise<void>;
   };
   collaborators: {
+    editingSupported?: boolean;
+    canEdit?: boolean;
+    searchUsers?: SharedWorkspaceApi["members"]["searchUsers"];
     list(issueId: string): Promise<SharedIssueDetailCollaborator[]>;
     add(
       issueId: string,
@@ -159,10 +178,20 @@ export interface SharedIssueDetailPort {
     ): Promise<SharedIssueDetailTaskBinding[]>;
   };
   members: {
+    searchUsers?: SharedWorkspaceApi["members"]["searchUsers"];
     list(projectId: string): Promise<CollaborationMember[]>;
   };
   agents: {
     list(projectId: string): Promise<SharedIssueDetailAgent[]>;
+  };
+  agentResources?: {
+    list(
+      project: IssueAssigneeResourceProject,
+    ): Promise<CollaborationOwnedAgent[]>;
+    bind(
+      project: IssueAssigneeResourceProject,
+      resourceId: string,
+    ): Promise<string>;
   };
   collaborationGroups: {
     list(projectId: string): Promise<CollaborationGroup[]>;
@@ -170,13 +199,22 @@ export interface SharedIssueDetailPort {
   deliveries: {
     list(issueId: string): Promise<SharedIssueDetailDelivery[]>;
     get(deliveryId: string): Promise<SharedIssueDetailDeliveryDetail>;
+    update?(
+      deliveryId: string,
+      input: WorkspaceDeliveryUpdate,
+    ): Promise<SharedIssueDetailDeliveryDetail>;
+    loadSourceMessages?(
+      delivery: SharedIssueDetailDeliveryDetail,
+    ): Promise<unknown[]>;
   };
 }
 
 export type SharedIssueDetailWorkspaceApi = Omit<
   Pick<
     SharedWorkspaceApi,
+    | "milestones"
     | "issues"
+    | "assignmentReceipts"
     | "attachments"
     | "collaborators"
     | "taskBindings"
@@ -185,7 +223,10 @@ export type SharedIssueDetailWorkspaceApi = Omit<
   >,
   never
 > & {
-  agents: Pick<SharedWorkspaceApi["agents"], "list">;
+  agents: Pick<SharedWorkspaceApi["agents"], "list"> &
+    Partial<Pick<SharedWorkspaceApi["agents"], "create">>;
+  workspaces?: SharedWorkspaceApi["workspaces"];
+  runtime?: SharedWorkspaceApi["runtime"];
 };
 
 export function toSharedIssueDetailTaskBinding(
@@ -205,6 +246,9 @@ export function toSharedIssueDetailTaskBinding(
     modelSelection: binding.modelSelection,
     executionContext: binding.executionContext,
     binding_type: binding.bindingType,
+    human_assignment_id: binding.humanAssignmentId,
+    stand_in_pending: binding.standInPending,
+    dispatch_id: binding.dispatchId,
     linked_at: binding.linkedAt,
   };
 }
@@ -233,6 +277,12 @@ function toDelivery(
 ): SharedIssueDetailDelivery {
   return {
     id: delivery.id,
+    title: delivery.title,
+    version: delivery.version,
+    source_task_snapshot: delivery.sourceTaskSnapshot,
+    created_by_user_id: delivery.createdByUserId,
+    markdown: delivery.markdown,
+    chat: delivery.chat,
     loop_item_id: delivery.issueId,
     status: delivery.status,
     assets: delivery.assets.map((asset) => ({
@@ -268,6 +318,8 @@ function toDeliveryDetail(
 export function createSharedIssueDetailPort(
   api: SharedIssueDetailWorkspaceApi,
   saveFile: (blob: Blob, filename: string) => Promise<void>,
+  getTranscript = api.runtime?.getTranscript,
+  attachmentContext?: IssueAttachmentContext,
 ): SharedIssueDetailPort {
   const projects = (
     api as SharedIssueDetailWorkspaceApi & {
@@ -279,10 +331,15 @@ export function createSharedIssueDetailPort(
   ).projects;
 
   return {
+    milestones: api.milestones,
     issues: {
       get: api.issues.get,
       create: (projectId, input) =>
         api.issues.create(projectId, {
+          ...(input.request_id !== undefined
+            ? { requestId: input.request_id }
+            : {}),
+          milestoneId: input.milestone_id,
           title: input.title,
           ...(input.description !== undefined
             ? { description: input.description }
@@ -311,6 +368,9 @@ export function createSharedIssueDetailPort(
       update: (issueId, input) =>
         api.issues.update(issueId, {
           version: input.version,
+          ...(input.milestone_id !== undefined
+            ? { milestoneId: input.milestone_id }
+            : {}),
           ...(input.security_level !== undefined
             ? { securityLevel: input.security_level }
             : {}),
@@ -335,25 +395,19 @@ export function createSharedIssueDetailPort(
           ...(input.assignee_group_id !== undefined
             ? { assigneeGroupId: input.assignee_group_id }
             : {}),
+          ...(input.notify_assignee !== undefined
+            ? { notifyAssignee: input.notify_assignee }
+            : {}),
           ...(input.start_at !== undefined ? { startAt: input.start_at } : {}),
           ...(input.due_at !== undefined ? { dueAt: input.due_at } : {}),
           ...(input.tags !== undefined ? { tags: input.tags } : {}),
         }),
-      assign: api.issues.assign,
     },
-    attachments: {
-      list: api.attachments.list,
-      upload: api.attachments.upload,
-      read: api.attachments.read,
-      async download(attachmentId, filename) {
-        if (api.attachments.download) {
-          await api.attachments.download(attachmentId, filename);
-          return;
-        }
-        await saveFile(await api.attachments.read(attachmentId), filename);
-      },
-      remove: api.attachments.remove,
-    },
+    attachments: createIssueAttachmentPort({
+      api: api.attachments,
+      context: attachmentContext,
+      saveFile,
+    }),
     collaborators: {
       list: (issueId) =>
         api.collaborators
@@ -370,13 +424,22 @@ export function createSharedIssueDetailPort(
           .then((items) => items.map(toSharedIssueDetailTaskBinding)),
     },
     members: api.members,
+    agentResources: createIssueAssigneeResources(api),
     agents: {
       list: (projectId) =>
         api.agents.list(projectId).then((agents) =>
           agents.map((agent) => ({
             id: agent.id,
-            name: agent.name,
+            name: String(agent.displayName || agent.display_name || agent.name),
             status: typeof agent.status === "string" ? agent.status : undefined,
+            ...((agent.team_id ?? agent.wegentTeamId ?? agent.wegent_team_id) ==
+            null
+              ? {}
+              : {
+                  teamId: Number(
+                    agent.team_id ?? agent.wegentTeamId ?? agent.wegent_team_id,
+                  ),
+                }),
           })),
         ),
     },
@@ -385,6 +448,46 @@ export function createSharedIssueDetailPort(
         projects?.listCollaborationGroups?.(projectId) ?? Promise.resolve([]),
     },
     deliveries: {
+      ...(api.deliveries.update
+        ? {
+            update: (id: string, input: WorkspaceDeliveryUpdate) =>
+              api.deliveries.update!(id, input).then(toDeliveryDetail),
+          }
+        : {}),
+      ...(getTranscript
+        ? {
+            loadSourceMessages: async (
+              delivery: SharedIssueDetailDeliveryDetail,
+            ) => {
+              const snapshot = delivery.source_task_snapshot;
+              const deviceId = snapshot?.deviceId ?? snapshot?.device_id;
+              const taskId = snapshot?.taskId ?? snapshot?.task_id;
+              if (typeof deviceId !== "string" || typeof taskId !== "string")
+                throw new Error("Delivery source is unavailable");
+              const messages: unknown[] = [];
+              let beforeCursor: string | null = null;
+              do {
+                const result = await getTranscript({
+                  deviceId,
+                  taskId,
+                  beforeCursor,
+                  includeFullContent: true,
+                });
+                if (result.historyUnavailable)
+                  throw new Error("Delivery source is unavailable");
+                messages.unshift(...result.messages);
+                if (!result.hasMoreBefore) break;
+                if (
+                  !result.beforeCursor ||
+                  result.beforeCursor === beforeCursor
+                )
+                  throw new Error("Invalid transcript pagination");
+                beforeCursor = result.beforeCursor;
+              } while (true);
+              return messages;
+            },
+          }
+        : {}),
       list: (issueId) =>
         api.deliveries.list(issueId).then((items) => items.map(toDelivery)),
       get: (deliveryId) =>

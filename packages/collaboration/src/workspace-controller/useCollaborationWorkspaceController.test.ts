@@ -144,6 +144,20 @@ function createApi() {
 }
 
 describe("collaboration workspace controller", () => {
+  it("does not replace a newer Project version with a late settings refresh", () => {
+    const latest = { ...project, version: 3, name: "Latest configuration" };
+    const current = {
+      ...initialCollaborationWorkspaceControllerState,
+      projects: [latest],
+      project: latest,
+    };
+    const result = collaborationWorkspaceControllerReducer(current, {
+      type: "replace-project",
+      project: { ...project, version: 2 },
+    });
+    expect(result.project).toEqual(latest);
+    expect(result.projects).toEqual([latest]);
+  });
   let state: CollaborationWorkspaceControllerState;
   let actions: CollaborationWorkspaceControllerAction[];
 
@@ -161,10 +175,12 @@ describe("collaboration workspace controller", () => {
       eager: true,
     },
     myWorkEnabled = false,
+    deferDispatch = false,
   ) {
     const dispatch = (action: CollaborationWorkspaceControllerAction) => {
       actions.push(action);
-      state = collaborationWorkspaceControllerReducer(state, action);
+      if (!deferDispatch)
+        state = collaborationWorkspaceControllerReducer(state, action);
     };
     return {
       api,
@@ -212,6 +228,32 @@ describe("collaboration workspace controller", () => {
     expect(state.error).toBeNull();
   });
 
+  it.each(["cached home snapshot", "project metadata only"])(
+    "keeps initial loading for a project opened from %s",
+    async (source) => {
+      const { api, commands } = createController();
+      await commands.loadProject(project.id);
+      state =
+        source === "cached home snapshot"
+          ? { ...state, project: null }
+          : { ...state, projectItems: {} };
+      const snapshot = await api.issues.getBoardSnapshot(project.id);
+      const pending = deferred<typeof snapshot>();
+      vi.mocked(api.issues.getBoardSnapshot).mockReturnValueOnce(
+        pending.promise,
+      );
+
+      const loading = commands.loadProject(project.id);
+      try {
+        expect(state.loading).toBe(true);
+      } finally {
+        pending.resolve(snapshot);
+        await loading;
+      }
+      expect(state.loading).toBe(false);
+    },
+  );
+
   it("shares an in-flight board load with refresh requests and fetches again after completion", async () => {
     state = { ...state, projects: [project] };
     const { api, commands } = createController();
@@ -236,6 +278,107 @@ describe("collaboration workspace controller", () => {
     expect(api.issues.getBoardSnapshot).toHaveBeenCalledTimes(2);
   });
 
+  it("invalidates in-flight snapshots when reloading only project metadata", async () => {
+    const updatedIssue = { ...issue, version: 3, assignee_user_id: 1 };
+    state = {
+      ...state,
+      projects: [project],
+      project,
+      issues: [updatedIssue],
+      projectItems: { [project.id]: [updatedIssue] },
+    };
+    const { api, commands } = createController();
+    const snapshot = {
+      items: [issue],
+      members: [],
+      agents: [],
+      taskBindings: [],
+    };
+    const pending = deferred<typeof snapshot>();
+    vi.mocked(api.issues.getBoardSnapshot).mockReturnValueOnce(pending.promise);
+
+    const oldRefresh = commands.loadProjectSnapshot(project.id);
+    await commands.loadProject(project.id, false, {
+      invalidate: true,
+      loadSnapshot: false,
+    });
+
+    expect(api.issues.getBoardSnapshot).toHaveBeenCalledOnce();
+    expect(actions).toContainEqual({
+      type: "project-metadata-loaded",
+      project,
+    });
+    pending.resolve(snapshot);
+    expect(await oldRefresh).toBeNull();
+    expect(state.issues).toEqual([updatedIssue]);
+    expect(state.projectItems[project.id]).toEqual([updatedIssue]);
+    expect(
+      actions.some((action) => action.type === "project-snapshot-loaded"),
+    ).toBe(false);
+  });
+
+  it.each(["reassignment", "restore"])(
+    "invalidates an in-flight board read after %s",
+    async (change) => {
+      state = { ...state, projects: [project] };
+      const { api, commands } = createController();
+      const previous = {
+        items: change === "restore" ? [] : [issue],
+        members: [],
+        agents: [],
+        taskBindings: [],
+      };
+      const reassigned = { ...issue, version: 3, assignee_user_id: 1 };
+      const updated = { ...previous, items: [reassigned] };
+      const pending = deferred<typeof previous>();
+      vi.mocked(api.issues.getBoardSnapshot)
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(updated);
+
+      const oldRefresh = commands.loadProjectSnapshot(project.id);
+      const changedRefresh = commands.loadProjectSnapshot(project.id, {
+        invalidate: true,
+      });
+      expect(api.issues.getBoardSnapshot).toHaveBeenCalledTimes(2);
+      await changedRefresh;
+      expect(state.projectItems[project.id]).toEqual([reassigned]);
+
+      pending.resolve(previous);
+      await oldRefresh;
+      expect(state.projectItems[project.id]).toEqual([reassigned]);
+    },
+  );
+
+  it("refreshes again when an Issue change arrives during a project load", async () => {
+    state = { ...state, projects: [project], project, selectedIssue: issue };
+    const { api, commands } = createController();
+    const previous = {
+      items: [issue],
+      members: [],
+      agents: [],
+      taskBindings: [],
+    };
+    const reassigned = { ...issue, version: 3, assignee_user_id: 1 };
+    const pending = deferred<typeof previous>();
+    vi.mocked(api.issues.getBoardSnapshot)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...previous, items: [reassigned] });
+
+    const oldRefresh = commands.loadProject(project.id, false);
+    const changedRefresh = commands.loadProject(project.id, false, {
+      invalidate: true,
+    });
+    expect(api.issues.getBoardSnapshot).toHaveBeenCalledTimes(2);
+    await changedRefresh;
+    expect(state.issues).toEqual([reassigned]);
+    expect(state.selectedIssue).toEqual(reassigned);
+
+    pending.resolve(previous);
+    await oldRefresh;
+    expect(state.issues).toEqual([reassigned]);
+    expect(state.selectedIssue).toEqual(reassigned);
+  });
+
   it("keeps a successful project catalog when My Work fails", async () => {
     const api = createApi();
     api.myWork!.list = vi
@@ -258,6 +401,101 @@ describe("collaboration workspace controller", () => {
     expect(state.error).toBe("load failed");
     expect(state.errorSource).toBe("load");
     expect(notify).toHaveBeenCalledWith("load failed", "error");
+  });
+
+  it("discards a home preload invalidated by an Issue refresh", async () => {
+    state = { ...state, projects: [project], project, selectedIssue: issue };
+    const { api, commands } = createController();
+    const previous = {
+      items: [issue],
+      members: [],
+      agents: [],
+      taskBindings: [],
+    };
+    const reassigned = { ...issue, version: 3, assignee_user_id: 1 };
+    const updated = { ...previous, items: [reassigned] };
+    const pending = deferred<typeof previous>();
+    vi.mocked(api.issues.getBoardSnapshot)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(updated);
+
+    const oldHome = commands.loadProjects();
+    await vi.waitFor(() =>
+      expect(api.issues.getBoardSnapshot).toHaveBeenCalledOnce(),
+    );
+    await commands.loadProject(project.id, false, { invalidate: true });
+    pending.resolve(previous);
+    await oldHome;
+
+    expect(state.projectItems[project.id]).toEqual([reassigned]);
+    expect(state.issues).toEqual([reassigned]);
+    expect(state.selectedIssue).toEqual(reassigned);
+    await commands.loadProject(project.id, false);
+    expect(state.issues).toEqual([reassigned]);
+    expect(state.selectedIssue).toEqual(reassigned);
+    expect(api.issues.getBoardSnapshot).toHaveBeenCalledTimes(3);
+  });
+
+  it("preserves refreshed home data when React batches snapshot dispatches before refs update", async () => {
+    state = {
+      ...state,
+      projects: [project],
+      project,
+      issues: [issue],
+      selectedIssue: issue,
+      projectItems: { [project.id]: [issue] },
+      projectMembers: { [project.id]: [] },
+      projectAgents: { [project.id]: [] },
+      projectTaskBindings: { [project.id]: [] },
+    };
+    const previous = {
+      items: [issue],
+      members: [],
+      agents: [],
+      taskBindings: [],
+    };
+    const reassigned = { ...issue, version: 3, assignee_user_id: 1 };
+    const pending = deferred<typeof previous>();
+    const api = createApi();
+    vi.mocked(api.issues.getBoardSnapshot)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...previous, items: [reassigned] });
+    const { commands } = createController(api, vi.fn(), undefined, false, true);
+
+    const oldHome = commands.loadProjects();
+    await vi.waitFor(() =>
+      expect(api.issues.getBoardSnapshot).toHaveBeenCalledOnce(),
+    );
+    await commands.loadProject(project.id, false, { invalidate: true });
+    pending.resolve(previous);
+    await oldHome;
+    // React may apply both queued results before the next render updates the refs.
+    state = actions.reduce(collaborationWorkspaceControllerReducer, state);
+
+    expect(state.projectItems[project.id]).toEqual([reassigned]);
+    expect(state.issues).toEqual([reassigned]);
+    expect(state.selectedIssue).toEqual(reassigned);
+  });
+
+  it("does not preserve an old snapshot after a non-invalidated home read fails", async () => {
+    state = {
+      ...state,
+      projectItems: { [project.id]: [issue] },
+      projectMembers: { [project.id]: [] },
+      projectAgents: { [project.id]: [] },
+      projectTaskBindings: { [project.id]: [] },
+    };
+    const { api, commands } = createController();
+    vi.mocked(api.issues.getBoardSnapshot).mockRejectedValueOnce(
+      new Error("unavailable"),
+    );
+
+    await commands.loadProjects();
+
+    expect(state.projectItems).toEqual({});
+    expect(state.projectMembers).toEqual({});
+    expect(state.projectAgents).toEqual({});
+    expect(state.projectTaskBindings).toEqual({});
   });
 
   it("does not request or retain My Work when the capability is disabled", async () => {
@@ -364,7 +602,11 @@ describe("collaboration workspace controller", () => {
     expect(state.issues).toEqual([unread]);
     expect(state.projectItems[project.id]).toEqual([unread]);
     await commands.markIssueRead(unread);
-    expect(api.issues.markRead).toHaveBeenCalledExactlyOnceWith(issue.id);
+    expect(api.issues.markRead).toHaveBeenCalledExactlyOnceWith(
+      issue.id,
+      undefined,
+      unread.content_revision,
+    );
     expect(state.selectedIssue).toEqual(read);
   });
 
@@ -410,11 +652,145 @@ describe("collaboration workspace controller", () => {
       response.resolve({ ...unread, is_unread: false });
       await Promise.all([previewRead, detailRead]);
 
-      expect(api.issues.markRead).toHaveBeenCalledExactlyOnceWith(issue.id);
+      expect(api.issues.markRead).toHaveBeenCalledExactlyOnceWith(
+        issue.id,
+        undefined,
+        unread.content_revision,
+      );
       expect(state.issues).toEqual([newer]);
       expect(state.selectedIssue).toBeNull();
     },
   );
+
+  it.each(
+    (["controller", "activity"] as const).flatMap((source) =>
+      (["read", "snapshot"] as const).map((first) => ({ source, first })),
+    ),
+  )(
+    "keeps an external content refresh when $source read and $first completes first",
+    async ({ source, first }) => {
+      const unread = { ...issue, is_unread: true, content_revision: 2 };
+      const refreshed = {
+        ...unread,
+        version: 2,
+        status: "in_progress",
+        content_revision: 3,
+      };
+      const readResponse = deferred<CollaborationIssue>();
+      const snapshotResponse = deferred<{
+        items: CollaborationIssue[];
+        members: [];
+        agents: [];
+        taskBindings: [];
+      }>();
+      const snapshot = {
+        items: [refreshed],
+        members: [] as [],
+        agents: [] as [],
+        taskBindings: [] as [],
+      };
+      state = {
+        ...state,
+        projects: [project],
+        project,
+        selectedIssue: unread,
+        issues: [unread],
+        projectItems: { [project.id]: [unread] },
+      };
+      const { api, commands } = createController();
+      vi.mocked(api.issues.markRead).mockReturnValue(readResponse.promise);
+      vi.mocked(api.issues.getBoardSnapshot).mockReturnValue(
+        snapshotResponse.promise,
+      );
+
+      const reading =
+        source === "controller"
+          ? commands.markIssueRead(unread)
+          : readResponse.promise.then((updated) =>
+              commands.confirmIssueRead(updated),
+            );
+      const refreshing = commands.loadProjectSnapshot(project.id, {
+        invalidate: true,
+      });
+      const completeRead = async () => {
+        readResponse.resolve({ ...unread, is_unread: false });
+        await reading;
+      };
+      const completeSnapshot = async () => {
+        snapshotResponse.resolve(snapshot);
+        await refreshing;
+      };
+      if (first === "read") {
+        await completeRead();
+        await completeSnapshot();
+      } else {
+        await completeSnapshot();
+        await completeRead();
+      }
+
+      expect(state.selectedIssue).toMatchObject(refreshed);
+      expect(state.issues).toEqual([refreshed]);
+      expect(state.projectItems[project.id]).toEqual([refreshed]);
+      expect(api.issues.getBoardSnapshot).toHaveBeenCalledOnce();
+      expect(await reading).toMatchObject(
+        first === "read"
+          ? {
+              ...unread,
+              is_unread: false,
+            }
+          : refreshed,
+      );
+    },
+  );
+
+  it("preserves a confirmed read across stale board and detail responses while newer content stays unread", async () => {
+    const unread = {
+      ...issue,
+      content_revision: 2,
+      is_unread: true,
+      activity_read_sequence: 1,
+    };
+    const read = { ...unread, is_unread: false, activity_read_sequence: 7 };
+    const { api, commands } = createController();
+    state = {
+      ...state,
+      projects: [project],
+      project,
+      issues: [unread],
+      selectedIssue: unread,
+      projectItems: { [project.id]: [unread] },
+    };
+    vi.mocked(api.issues.markRead).mockResolvedValue(read);
+    await expect(commands.markIssueRead(unread)).resolves.toEqual(read);
+    vi.mocked(api.issues.getBoardSnapshot).mockResolvedValue({
+      items: [unread],
+      members: [],
+      agents: [],
+      taskBindings: [],
+    });
+    vi.mocked(api.issues.get).mockResolvedValue(unread);
+
+    await commands.loadProjectSnapshot(project.id);
+    await commands.loadSelectedIssue(issue.id);
+
+    expect(state.selectedIssue).toEqual(read);
+    expect(state.issues).toEqual([read]);
+    expect(state.projectItems[project.id]).toEqual([read]);
+
+    const newer = { ...unread, content_revision: 3, version: 2 };
+    vi.mocked(api.issues.getBoardSnapshot).mockResolvedValue({
+      items: [newer],
+      members: [],
+      agents: [],
+      taskBindings: [],
+    });
+    await commands.loadProjectSnapshot(project.id);
+    expect(state.selectedIssue).toMatchObject({
+      ...newer,
+      is_unread: true,
+      activity_read_sequence: 7,
+    });
+  });
 
   it("does not mark an issue read if navigation closes it before detail loads", async () => {
     const { api, commands } = createController();
@@ -522,6 +898,31 @@ describe("collaboration workspace controller", () => {
     expect(state.selectedIssue).toEqual(savedIssue);
     expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([comment]);
+  });
+
+  it("keeps an assignment saved from the board before the first detail load finishes", async () => {
+    const response = deferred<CollaborationIssue>();
+    const api = createApi();
+    api.issues.get = vi.fn().mockReturnValue(response.promise);
+    const { commands } = createController(api);
+
+    // Navigation starts detail hydration before the board has populated the catalog.
+    const load = commands.loadSelectedIssue(issue.id);
+    expect(state.selectedIssue).toBeNull();
+    state = collaborationWorkspaceControllerReducer(state, {
+      type: "project-loaded",
+      project,
+      snapshot: { items: [issue], members: [], agents: [], taskBindings: [] },
+    });
+    const saved = { ...issue, assignee_user_id: 2, version: 2 };
+    commands.replaceIssue(saved);
+    expect(state.issues).toEqual([saved]);
+    expect(state.selectedIssue).toBeNull();
+
+    response.resolve(issue);
+    expect(await load).toEqual(saved);
+    expect(state.selectedIssue).toEqual(saved);
+    expect(state.issues).toEqual([saved]);
   });
 
   it("ignores a collection mutation that belongs to another issue", () => {
@@ -758,6 +1159,61 @@ describe("collaboration workspace controller", () => {
       completedIssue,
     ]);
   });
+
+  it.each([false, true])(
+    "revalidates an external child omitted from the root board (denied=%s)",
+    async (denied) => {
+      const externalProject = { ...project, task_provider: "github" as const };
+      const child = { ...issue, parent_id: "parent" };
+      const fresh = { ...child, version: 2, title: "Fresh child" };
+      state = { ...state, projects: [externalProject] };
+      const api = createApi();
+      api.projects.get = vi.fn().mockResolvedValue(externalProject);
+      api.issues.listPage = vi
+        .fn()
+        .mockResolvedValue({ items: [], taskBindings: [], nextCursor: null });
+      api.issues.get = vi.fn().mockResolvedValue(child);
+      const { commands } = createController(api);
+      await commands.loadSelectedIssue(child.id);
+      if (denied)
+        vi.mocked(api.issues.get).mockRejectedValueOnce(
+          new Error("Issue access revoked"),
+        );
+      else vi.mocked(api.issues.get).mockResolvedValueOnce(fresh);
+      await commands.loadProject(project.id, false);
+      expect(api.issues.get).toHaveBeenCalledTimes(2);
+      expect(state.selectedIssue).toEqual(denied ? null : fresh);
+      expect(state.issues).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
+    "preserves a concurrent child edit during external revalidation (denied=%s)",
+    async (denied) => {
+      const externalProject = { ...project, task_provider: "github" as const };
+      const child = { ...issue, parent_id: "parent" };
+      const saved = { ...child, version: 3, title: "Saved child" };
+      const pending = deferred<CollaborationIssue>();
+      state = { ...state, projects: [externalProject] };
+      const api = createApi();
+      api.projects.get = vi.fn().mockResolvedValue(externalProject);
+      api.issues.listPage = vi
+        .fn()
+        .mockResolvedValue({ items: [], taskBindings: [], nextCursor: null });
+      api.issues.get = vi.fn().mockResolvedValueOnce(child);
+      api.issues.update = vi.fn().mockResolvedValue(saved);
+      const { commands } = createController(api);
+      await commands.loadSelectedIssue(child.id);
+      vi.mocked(api.issues.get).mockReturnValueOnce(pending.promise);
+      const loading = commands.loadProject(project.id, false);
+      await vi.waitFor(() => expect(api.issues.get).toHaveBeenCalledTimes(2));
+      await commands.updateIssue(child.id, { version: 1, title: saved.title });
+      if (denied) pending.reject(new Error("Old request denied"));
+      else pending.resolve(child);
+      await loading;
+      expect(state.selectedIssue).toEqual(saved);
+    },
+  );
 
   it("owns external column cursors and appends one Wework page without duplicates", async () => {
     const externalProject = {
@@ -1091,162 +1547,188 @@ describe("collaboration workspace controller", () => {
     expect(state.comments).toEqual([]);
   });
 
-  it("reloads the board and reports a conflict after a reorder version conflict", async () => {
+  it("reloads the board and reports a conflict after an atomic position conflict", async () => {
     const api = createApi();
-    api.issues.update = vi
-      .fn()
-      .mockResolvedValue({ ...issue, status: "completed", version: 2 });
-    api.issues.reorder = vi
-      .fn()
-      .mockRejectedValue({ code: "version_conflict" });
+    api.issues.update = vi.fn().mockRejectedValue({ code: "version_conflict" });
     const { commands, notify } = createController(api);
-    const optimisticIssue = { ...issue, status: "completed" };
-
-    await commands.reorderIssue({
-      issue,
+    await commands.updateIssue(issue.id, {
+      version: issue.version,
       status: "completed",
-      laneIds: [issue.id],
-      optimisticItems: [optimisticIssue],
+      position: { beforeItemId: null },
     });
-
     expect(api.issues.getBoardSnapshot).toHaveBeenCalledWith(project.id);
     expect(state.issues).toEqual([issue]);
     expect(state.error).toBe("conflict");
     expect(notify).toHaveBeenCalledWith("conflict", "error");
-    expect(actions.at(-1)).toEqual({
-      type: "error",
-      value: "conflict",
-      source: "conflict",
-    });
+    expect(api.issues.reorder).not.toHaveBeenCalled();
   });
 
-  it("moves an issue into its target status before reordering that lane", async () => {
+  it.each([undefined, { beforeItemId: null }])(
+    "leaves thrown update errors to the calling surface (position=%s)",
+    async (position) => {
+      const api = createApi();
+      const error = Object.assign(new Error("No authorized environment"), {
+        errorCode: "RUNNER_ENVIRONMENT_UNAVAILABLE",
+      });
+      api.issues.update = vi.fn().mockRejectedValue(error);
+      const { commands, notify } = createController(api);
+      await expect(
+        commands.updateIssue(
+          issue.id,
+          {
+            version: issue.version,
+            status: "in_progress",
+            position,
+          },
+          { throwOnError: true },
+        ),
+      ).rejects.toBe(error);
+      expect(state.error).toBeNull();
+      expect(notify).not.toHaveBeenCalled();
+      expect(state.issues).toEqual([]);
+    },
+  );
+
+  it.each(
+    ["update", "assign"].flatMap((kind) =>
+      [false, true].map((hidden) => ({ kind, hidden })),
+    ),
+  )(
+    "keeps committed ranks when $kind refresh fails and recovers (hidden=$hidden)",
+    async ({ kind, hidden }) => {
+      const siblings = [
+        issue,
+        { ...issue, id: "issue-2", sort_order: hidden ? 2 : 1 },
+        { ...issue, id: "issue-3", sort_order: hidden ? 4 : 2 },
+      ];
+      const saved = {
+        ...issue,
+        sort_order: hidden ? 3 : 1,
+        version: 2,
+        updated_at: "2026-10-21T00:00:00Z",
+      };
+      state = {
+        ...state,
+        project,
+        projects: [project],
+        issues: siblings,
+        projectItems: { [project.id]: siblings },
+      };
+      const api = createApi();
+      api.issues.update = vi.fn().mockResolvedValue(saved);
+      api.issues.assign = vi.fn().mockResolvedValue(saved);
+      api.issues.getBoardSnapshot = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("offline"));
+      const { commands } = createController(api);
+      if (kind === "update") {
+        await commands.updateIssue(issue.id, {
+          version: 1,
+          position: { beforeItemId: "issue-3" },
+        });
+      } else {
+        await commands.assignIssue(project.id, issue.id, {
+          version: 1,
+          assigneeType: "user",
+          assigneeId: "1",
+          notifyAssignee: false,
+          position: { beforeItemId: "issue-3" },
+        });
+      }
+      await expect(
+        commands.loadProjectSnapshot(project.id, {
+          invalidate: true,
+          throwOnError: true,
+        }),
+      ).rejects.toThrow("load failed");
+      const ranks = () =>
+        state.issues
+          .slice()
+          .sort((a, b) => a.sort_order - b.sort_order)
+          .map((item) => [item.id, item.sort_order]);
+      expect(ranks()).toEqual([
+        ["issue-2", hidden ? 1 : 0],
+        [issue.id, hidden ? 3 : 1],
+        ["issue-3", hidden ? 4 : 2],
+      ]);
+      expect(state.projectItems[project.id]).toEqual(state.issues);
+      expect(state.errorSource).toBe("load");
+      api.issues.getBoardSnapshot = vi.fn().mockResolvedValue({
+        items: state.issues.map((item) => ({ ...item, version: 2 })),
+        members: [],
+        agents: [],
+        taskBindings: [],
+      });
+      await commands.loadProjectSnapshot(project.id, { invalidate: true });
+      expect(ranks()).toEqual([
+        ["issue-2", hidden ? 1 : 0],
+        [issue.id, hidden ? 3 : 1],
+        ["issue-3", hidden ? 4 : 2],
+      ]);
+      expect(state.error).toBeNull();
+    },
+  );
+
+  it("passes fields and position through one update and reloads all sibling ranks", async () => {
     const api = createApi();
-    const movedIssue = { ...issue, status: "completed", version: 2 };
-    api.issues.update = vi.fn().mockResolvedValue(movedIssue);
-    api.issues.reorder = vi.fn().mockResolvedValue([movedIssue]);
-    const { commands } = createController(api);
-
-    await commands.reorderIssue({
-      issue,
-      status: "completed",
-      laneIds: [issue.id],
-      optimisticItems: [movedIssue],
+    const saved = { ...issue, sort_order: 1, status: "completed", version: 7 };
+    api.issues.update = vi.fn().mockResolvedValue(saved);
+    api.issues.getBoardSnapshot = vi.fn().mockResolvedValue({
+      items: [saved],
+      members: [],
+      agents: [],
+      taskBindings: [],
     });
-
-    expect(api.issues.update).toHaveBeenCalledWith(issue.id, {
+    const { commands } = createController(api);
+    const input = {
       version: issue.version,
       status: "completed",
-    });
-    expect(api.issues.update.mock.invocationCallOrder[0]).toBeLessThan(
-      api.issues.reorder.mock.invocationCallOrder[0],
-    );
-    expect(api.issues.reorder).toHaveBeenCalledWith(project.id, {
-      parentId: null,
-      status: "completed",
-      issueIds: [issue.id],
-    });
-    expect(state.issues).toEqual([movedIssue]);
+      position: { beforeItemId: null },
+    };
+    await expect(commands.updateIssue(issue.id, input)).resolves.toEqual(saved);
+    await commands.loadProjectSnapshot(project.id, { invalidate: true });
+    expect(api.issues.update).toHaveBeenCalledWith(issue.id, input);
+    expect(api.issues.reorder).not.toHaveBeenCalled();
+    expect(state.projectItems[project.id]).toEqual([saved]);
   });
 
-  it("does not let an older reorder snapshot erase fields returned by the mutation", async () => {
+  it("does not let an older refresh erase fields returned by a position mutation", async () => {
     const api = createApi();
-    const movedIssue = {
-      ...issue,
-      status: "completed",
-      version: 2,
-      workflow: {
-        version: 1,
-        definition_version: 1,
-        stage_mode: "dag" as const,
-        advancement_policy: "manual" as const,
-        nodes: [],
-      },
-    };
-    api.issues.reorder = vi.fn().mockResolvedValue([
-      {
-        ...issue,
-        status: "completed",
-        version: 1,
-      },
-    ]);
-    const { commands } = createController(api);
-
-    await commands.reorderIssue({
-      issue: movedIssue,
-      status: "completed",
-      laneIds: [issue.id],
-      optimisticItems: [movedIssue],
-    });
-
-    expect(state.issues).toEqual([movedIssue]);
-  });
-
-  it("does not let an older reorder response revert another issue moved concurrently", async () => {
-    const secondIssue: CollaborationIssue = {
-      ...issue,
-      id: "issue-2",
-      sequence_number: 2,
-      title: "Second issue",
-      sort_order: 1,
-    };
-    const movedIssue = {
-      ...issue,
-      status: "completed",
-      version: 2,
-    };
-    const concurrentlyMovedIssue = {
-      ...secondIssue,
-      status: "completed",
-      version: 2,
-    };
-    const reorderResponse = deferred<CollaborationIssue[]>();
+    const saved = { ...issue, title: "Saved", status: "completed", version: 3 };
     state = {
       ...state,
-      projects: [project],
       project,
-      issues: [issue, secondIssue],
-      projectItems: { [project.id]: [issue, secondIssue] },
+      issues: [issue],
+      projectItems: { [project.id]: [issue] },
     };
-    const api = createApi();
-    api.issues.reorder = vi.fn(() => reorderResponse.promise);
+    api.issues.update = vi.fn().mockResolvedValue(saved);
     const { commands } = createController(api);
-
-    const reorder = commands.reorderIssue({
-      issue: movedIssue,
-      status: "completed",
-      laneIds: [movedIssue.id],
-      optimisticItems: [movedIssue, secondIssue],
+    await commands.updateIssue(issue.id, {
+      version: 1,
+      position: { beforeItemId: null },
     });
-    commands.replaceIssue(concurrentlyMovedIssue);
-    reorderResponse.resolve([{ ...movedIssue, version: 3 }]);
-    await reorder;
-
-    expect(state.issues).toEqual([
-      { ...movedIssue, version: 3 },
-      concurrentlyMovedIssue,
-    ]);
-    expect(state.projectItems[project.id]).toEqual(state.issues);
+    await commands.loadProjectSnapshot(project.id, { invalidate: true });
+    expect(state.projectItems[project.id]).toEqual([saved]);
   });
 
-  it("merges queued reorder responses against reducer state", () => {
-    const secondIssue: CollaborationIssue = {
+  it("merges refreshed ranks against concurrently updated issue versions", async () => {
+    const secondIssue = {
       ...issue,
       id: "issue-2",
       sequence_number: 2,
-      title: "Second issue",
       sort_order: 1,
     };
-    const acknowledgedIssue = {
+    const acknowledged = {
       ...issue,
-      title: "Server acknowledged",
-      status: "completed",
+      title: "Saved",
+      sort_order: 1,
       version: 3,
     };
-    const staleIssue = {
-      ...issue,
+    const concurrent = {
+      ...secondIssue,
+      sort_order: 0,
       status: "completed",
-      version: 2,
+      version: 4,
     };
     state = {
       ...state,
@@ -1255,21 +1737,22 @@ describe("collaboration workspace controller", () => {
       issues: [issue, secondIssue],
       projectItems: { [project.id]: [issue, secondIssue] },
     };
-
     state = collaborationWorkspaceControllerReducer(state, {
-      type: "merge-reorder-issues",
-      issues: [acknowledgedIssue, secondIssue],
+      type: "replace-issue",
+      issue: concurrent,
     });
     state = collaborationWorkspaceControllerReducer(state, {
-      type: "merge-reorder-issues",
-      issues: [staleIssue, { ...secondIssue, status: "completed", version: 2 }],
+      type: "project-snapshot-loaded",
+      projectId: project.id,
+      snapshot: {
+        items: [acknowledged, secondIssue],
+        members: [],
+        agents: [],
+        taskBindings: [],
+      },
     });
-
-    expect(state.issues).toEqual([
-      acknowledgedIssue,
-      { ...secondIssue, status: "completed", version: 2 },
-    ]);
-    expect(state.projectItems[project.id]).toEqual(state.issues);
+    expect(state.projectItems[project.id]).toEqual([acknowledged, concurrent]);
+    expect(state.issues).toEqual(state.projectItems[project.id]);
   });
 
   it("keeps the mutated project in the catalog used by background refreshes", async () => {
@@ -1294,147 +1777,29 @@ describe("collaboration workspace controller", () => {
     api.projects.update = vi.fn().mockResolvedValue(assigneeProject);
     const { commands } = createController(api);
 
-    await commands.changeProjectGroup({
-      project: statusProject,
-      groupBy: "assignee",
-      defaultStatuses: [],
+    await commands.updateProject(statusProject.id, {
+      version: statusProject.version,
+      boardConfig: assigneeProject.board_config,
     });
     await commands.loadProject(project.id, false);
 
     expect(api.projects.get).not.toHaveBeenCalled();
     expect(state.project).toEqual(assigneeProject);
   });
-
-  it("reapplies a group change to the latest project after a version conflict", async () => {
-    const statusProject = {
-      ...project,
-      board_config: {
-        group_by: "status" as const,
-        processing_start_status_id: "processing",
-        statuses: [],
-      },
-    };
-    const latestProject = { ...statusProject, version: 2 };
-    const assigneeProject = {
-      ...latestProject,
-      board_config: {
-        ...latestProject.board_config,
-        group_by: "assignee" as const,
-      },
-      version: 3,
-    };
-    state = { ...state, projects: [statusProject], project: statusProject };
+  it("opens an invited Issue without requesting project executions or configuration", async () => {
     const api = createApi();
-    api.projects.get = vi.fn().mockResolvedValue(latestProject);
-    api.projects.update = vi
+    api.issues.get = vi
       .fn()
-      .mockRejectedValueOnce({ status: 409 })
-      .mockResolvedValueOnce(assigneeProject);
-    const { commands, notify } = createController(api);
-
-    await commands.changeProjectGroup({
-      project: statusProject,
-      groupBy: "assignee",
-      defaultStatuses: [],
-    });
-
-    expect(api.projects.get).toHaveBeenCalledWith(project.id);
-    expect(api.projects.update).toHaveBeenLastCalledWith(project.id, {
-      version: 2,
-      boardConfig: {
-        ...latestProject.board_config,
-        group_by: "assignee",
-      },
-    });
-    expect(state.project).toEqual(assigneeProject);
-    expect(notify).not.toHaveBeenCalled();
-  });
-
-  it("recognizes the local version_conflict error protocol", async () => {
-    const statusProject = {
-      ...project,
-      board_config: {
-        group_by: "status" as const,
-        processing_start_status_id: "processing",
-        statuses: [],
-      },
-    };
-    const latestProject = { ...statusProject, version: 2 };
-    const priorityProject = {
-      ...latestProject,
-      board_config: {
-        ...latestProject.board_config,
-        group_by: "priority" as const,
-      },
-      version: 3,
-    };
-    state = { ...state, projects: [statusProject], project: statusProject };
-    const api = createApi();
-    api.projects.get = vi.fn().mockResolvedValue(latestProject);
-    api.projects.update = vi
+      .mockResolvedValue({ ...issue, invited_only: true, can_edit: true });
+    api.executions!.list = vi
       .fn()
-      .mockRejectedValueOnce({ code: "version_conflict" })
-      .mockResolvedValueOnce(priorityProject);
-    const { commands, notify } = createController(api);
-
-    await commands.changeProjectGroup({
-      project: statusProject,
-      groupBy: "priority",
-      defaultStatuses: [],
-    });
-
-    expect(api.projects.get).toHaveBeenCalledWith(project.id);
-    expect(state.project).toEqual(priorityProject);
-    expect(notify).not.toHaveBeenCalled();
-  });
-
-  it("does not let an older group change overwrite the latest selection", async () => {
-    const statusProject = {
-      ...project,
-      board_config: {
-        group_by: "status" as const,
-        processing_start_status_id: "processing",
-        statuses: [],
-      },
-    };
-    const tagProject = {
-      ...statusProject,
-      board_config: {
-        ...statusProject.board_config,
-        group_by: "tag" as const,
-      },
-      version: 2,
-    };
-    let rejectOlder!: (error: unknown) => void;
-    const olderUpdate = new Promise<CollaborationProject>(
-      (_resolve, reject) => {
-        rejectOlder = reject;
-      },
-    );
-    state = { ...state, projects: [statusProject], project: statusProject };
-    const api = createApi();
-    api.projects.update = vi
-      .fn()
-      .mockReturnValueOnce(olderUpdate)
-      .mockResolvedValueOnce(tagProject);
-    const { commands, notify } = createController(api);
-
-    const olderChange = commands.changeProjectGroup({
-      project: statusProject,
-      groupBy: "priority",
-      defaultStatuses: [],
-    });
-    await commands.changeProjectGroup({
-      project: statusProject,
-      groupBy: "tag",
-      defaultStatuses: [],
-    });
-    rejectOlder({ status: 409 });
-    await olderChange;
-
+      .mockRejectedValue(new Error("Project access denied"));
+    const { commands } = createController(api);
+    const loaded = await commands.loadSelectedIssue(issue.id);
+    expect(loaded?.invited_only).toBe(true);
+    expect(state.selectedIssue?.id).toBe(issue.id);
+    expect(api.executions!.list).not.toHaveBeenCalled();
     expect(api.projects.get).not.toHaveBeenCalled();
-    expect(api.projects.update).toHaveBeenCalledTimes(2);
-    expect(state.project).toEqual(tagProject);
-    expect(notify).not.toHaveBeenCalled();
+    expect(api.members.list).not.toHaveBeenCalled();
   });
 });

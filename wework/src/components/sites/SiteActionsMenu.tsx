@@ -1,4 +1,12 @@
-import { KeyRound, Pencil, ShieldCheck, Trash2, Upload, UserRoundPlus } from 'lucide-react'
+import {
+  ChartNoAxesCombined,
+  KeyRound,
+  Pencil,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  UserRoundPlus,
+} from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Site } from '@/api/sites'
 import { ActionMenu } from '@/components/common/ActionMenu'
@@ -15,6 +23,8 @@ interface SiteActionsMenuProps {
   canConfigureEnvironment: boolean
   canDelete: boolean
   canManageCollaborators: boolean
+  canViewAnalytics: boolean
+  onViewAnalytics: (site: Site) => void
   canManageAccess: boolean
   onPublish: (site: Site) => void
   onEdit: (site: Site) => void
@@ -35,6 +45,8 @@ export function SiteActionsMenu({
   canConfigureEnvironment,
   canDelete,
   canManageCollaborators,
+  canViewAnalytics,
+  onViewAnalytics,
   canManageAccess,
   onPublish,
   onEdit,
@@ -45,6 +57,17 @@ export function SiteActionsMenu({
 }: SiteActionsMenuProps) {
   const { t } = useTranslation('sites')
   const items = [
+    ...(canViewAnalytics
+      ? [
+          {
+            label: t('view_analytics'),
+            icon: ChartNoAxesCombined,
+            testId: `site-analytics-menu-item-${site.siteid}`,
+            disabled,
+            onSelect: () => onViewAnalytics(site),
+          },
+        ]
+      : []),
     ...(canEdit
       ? [
           {
@@ -119,7 +142,8 @@ export function SiteActionsMenu({
       ariaLabel={t('more_actions', '更多操作')}
       testId={`site-more-${site.siteid}`}
       placement="bottom-end"
-      triggerClassName="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-surface hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+      density="compact"
+      triggerClassName="flex items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-surface hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
       items={items}
     />
   )

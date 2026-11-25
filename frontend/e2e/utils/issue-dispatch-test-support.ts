@@ -2,9 +2,16 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+import { expect, type APIRequestContext, type Page } from '@playwright/test'
+import type { DeviceListResponse } from '../../src/apis/devices'
 import { ADMIN_USER } from '../config/test-users'
 import { createApiClient } from './api-client'
+import {
+  openBlankProjectCreation,
+  chooseCollaborationOption,
+  selectCollaborationProjectView,
+  webApi,
+} from './collaboration-test-support'
 import {
   authHeaders,
   clearToolScenario,
@@ -33,20 +40,11 @@ export interface IssueDispatchMockModel {
 interface ProjectAgent {
   id: string
   name: string
+  wegentTeamId: number
 }
 
 function encoded(value: string): string {
   return encodeURIComponent(value)
-}
-
-async function firstVisibleOption(locator: Locator): Promise<Locator> {
-  await expect(locator.first()).toBeVisible({ timeout: 5_000 })
-  const count = await locator.count()
-  for (let index = 0; index < count; index += 1) {
-    const candidate = locator.nth(index)
-    if (await candidate.isVisible()) return candidate
-  }
-  throw new Error('Expected at least one visible option')
 }
 
 export async function createIssueDispatchMockModel(
@@ -122,8 +120,7 @@ export async function createProjectFixture(
 
   const workspaceId = decodeURIComponent(new URL(page.url()).pathname.split('/').at(-1) ?? '')
   expect(workspaceId).not.toBe('')
-  await page.getByTestId('collaboration-workspace-project-create').click()
-  await page.getByTestId('collaboration-workspace-project-create-blank').click()
+  await openBlankProjectCreation(page)
   await page.getByTestId('collaboration-project-name-input').fill(`Dispatch Project ${suffix}`)
   await expect(page.getByTestId('collaboration-project-storage-local')).toHaveCount(0)
   await expect(page.getByTestId('collaboration-project-storage-cloud')).toHaveCount(0)
@@ -153,48 +150,61 @@ export async function createProjectFixture(
 }
 
 export async function initializeProjectExecutionEnvironment(page: Page): Promise<void> {
-  await page.getByTestId('collaboration-tab-manage').click()
+  const deviceId =
+    process.env.E2E_DEVICE_ID ||
+    (process.env.E2E_SHARD_INDEX
+      ? `e2e-platform-device-${process.env.E2E_SHARD_INDEX}`
+      : 'e2e-claudecode-device')
+  const { items } = await webApi<DeviceListResponse>(page, '/api/devices')
+  const device = items.find(item => item.device_id === deviceId)
+  expect(device, `Expected collaboration App device ${deviceId}`).toBeDefined()
+  expect(device!.device_type).toBe('app')
+  expect(device!.execution_target_id).toMatch(/^app-record-\d+$/)
+
+  await selectCollaborationProjectView(page, 'manage')
   await page.getByTestId('collaboration-project-settings-environments').click()
-  const initialize = page.locator(
-    '[data-testid^="collaboration-project-execution-environment-initialize-"]'
-  )
-  if ((await initialize.count()) === 0) {
-    await page.getByTestId('collaboration-project-execution-environment-add').click()
-    const candidate = page
-      .locator('[data-testid^="collaboration-project-execution-environment-candidate-"]')
-      .first()
+  const prefix = 'collaboration-project-execution-environment'
+  const initialize = page.getByTestId(`${prefix}-initialize-${device!.id}`)
+  const actions = page.getByTestId(`${prefix}-actions-toggle-${device!.id}`)
+  await expect(actions.or(page.getByTestId(`${prefix}-add`)).first()).toBeVisible()
+  if ((await actions.count()) === 0) {
+    await page.getByTestId(`${prefix}-add`).click()
+    const candidate = page.getByTestId(`${prefix}-candidate-${device!.id}`)
     await expect(candidate).toBeVisible()
     await candidate.click()
   }
-  await expect(initialize.first()).toBeAttached()
-  const initializeId = await initialize.first().getAttribute('data-testid')
-  expect(initializeId).toBeTruthy()
-  await page.getByTestId(initializeId!.replace('-initialize-', '-actions-toggle-')).click()
-  await expect(initialize.first()).toBeVisible()
-  await initialize.first().click()
-  await expect(page.getByTestId(initializeId!.replace('-initialize-', '-'))).toHaveAttribute(
+  await actions.click()
+  await expect(initialize).toBeVisible()
+  await initialize.click()
+  await expect(page.getByTestId(`${prefix}-${device!.id}`)).toHaveAttribute(
     'data-preparation-state',
     'ready'
   )
-  await page.getByTestId('collaboration-tab-board').click()
+  await selectCollaborationProjectView(page, 'board')
 }
 
 export async function addProjectMember(page: Page, userName: string): Promise<string> {
   await page.getByTestId('cloud-todo-detail-close').click()
   await expect(page.getByTestId('collaboration-issue-detail')).toHaveCount(0)
-  await page.getByTestId('collaboration-tab-manage').click()
+  await selectCollaborationProjectView(page, 'manage')
   await page.getByTestId('collaboration-project-settings-members').click()
+  await expect(page).toHaveURL(url => url.searchParams.get('section') === 'members', {
+    timeout: 10_000,
+  })
   await page.getByTestId('cloud-project-members-toggle').click()
   await page.getByTestId('cloud-member-search').fill(userName)
-  await page.getByTestId('cloud-member-role').selectOption('Developer')
-  const result = await firstVisibleOption(page.locator('[data-testid^="cloud-member-result-"]'))
+  await chooseCollaborationOption(page, page.getByTestId('cloud-member-role'), {
+    value: 'Developer',
+  })
+  const result = page
+    .locator('[data-testid^="cloud-member-result-"]')
+    .filter({ has: page.getByText(userName, { exact: true }) })
+  await expect(result).toBeVisible()
   const resultTestId = await result.getAttribute('data-testid')
   const userId = resultTestId?.replace('cloud-member-result-', '')
   if (!userId) throw new Error(`Member search result for ${userName} did not expose a user ID`)
   await result.click()
-  await expect(
-    page.locator('[data-testid^="cloud-project-member-"]').filter({ hasText: userName })
-  ).toBeVisible()
+  await expect(page.getByTestId(`cloud-project-member-${userId}`)).toBeVisible()
   return userId
 }
 
@@ -211,17 +221,25 @@ export async function createProjectAgent(
     await expect(page).not.toHaveURL(/\/issues\//)
     await expect(issueDetail).toHaveCount(0)
   }
-  await page.getByTestId('collaboration-tab-manage').click()
+  await selectCollaborationProjectView(page, 'manage')
   await page.getByTestId('collaboration-project-settings-agents').click()
   await page.getByTestId('project-agent-add').click()
   await page.getByTestId('project-agent-mode-create').click()
   await expect(page.getByTestId('web-agent-resource-creator')).toBeVisible()
   await page.getByTestId('web-agent-display-name').fill(name)
-  await page.getByTestId('web-agent-model').selectOption({ label: modelName })
+  await chooseCollaborationOption(page, page.getByTestId('web-agent-model'), { label: modelName })
   await page
     .getByTestId('web-agent-system-prompt')
     .fill('Execute only the assigned dispatch task and submit evidence through Delivery.')
+  const projectId = new URL(page.url()).pathname.split('/projects/')[1]?.split('/')[0]
+  if (!projectId) throw new Error('Unable to determine the current project')
+  const saved = page.waitForResponse(
+    response =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === `/api/v1/cloud-projects/${projectId}/chat-agents`
+  )
   await page.getByTestId('web-agent-resource-create').click()
+  expect((await saved).status()).toBe(201)
   await expect(page.getByTestId('web-agent-resource-creator')).toHaveCount(0)
   await expect(
     page.locator('[data-testid^="project-agent-row-"]').filter({ hasText: name })

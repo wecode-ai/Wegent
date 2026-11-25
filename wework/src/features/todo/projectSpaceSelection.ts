@@ -5,6 +5,8 @@ import {
   type CloudTaskContext,
 } from '@/api/deliveries'
 import { canEditCollaborationIssue } from '@wegent/collaboration'
+import { ApiError } from '@/api/http'
+import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeProjectSpaceRef, RuntimeTaskAddress } from '@/types/api'
 
@@ -86,6 +88,89 @@ export function projectSpaceForRuntimeTask(
   task: RuntimeTaskAddress
 ): RuntimeProjectSpaceRef | undefined {
   return projectSpaceByRuntimeTask.get(runtimeTaskKey(task))
+}
+
+export function projectSpaceTaskContextApisForTask<TApi extends ProjectSpaceTaskContextApi>(
+  task: RuntimeTaskAddress | null,
+  local: TApi | undefined,
+  backend: TApi | undefined
+): TApi[] {
+  const store = task?.projectSession
+    ? 'backend'
+    : task
+      ? projectSpaceForRuntimeTask(task)?.projectStore
+      : undefined
+  const candidates =
+    store === 'local' ? [local] : store === 'backend' ? [backend] : [local, backend]
+  return candidates.filter(
+    (api, index): api is TApi => Boolean(api) && candidates.indexOf(api) === index
+  )
+}
+
+export class ProjectSpaceTaskContextUnavailableError extends Error {
+  constructor(store: RuntimeProjectSpaceRef['projectStore']) {
+    super(`Project-space task context API is unavailable for ${store}`)
+    this.name = 'ProjectSpaceTaskContextUnavailableError'
+  }
+}
+
+export class ProjectSpaceTaskContextLookupTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Project-space context lookup timed out after ${timeoutMs}ms`)
+    this.name = 'ProjectSpaceTaskContextLookupTimeoutError'
+  }
+}
+
+function isMissingProjectTaskContext(error: unknown): boolean {
+  if (error instanceof AggregateError)
+    return error.errors.length > 0 && error.errors.every(isMissingProjectTaskContext)
+  return (
+    (error instanceof ApiError && error.status === 404) ||
+    (error instanceof DshExecutorTransportError &&
+      (error.code === 'not_found' || error.code === 'http_404'))
+  )
+}
+
+export async function findProjectSpaceContextForTaskInStores<
+  TApi extends ProjectSpaceTaskContextApi,
+>(
+  task: RuntimeTaskAddress,
+  local: TApi | undefined,
+  backend: TApi | undefined
+): ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']> {
+  const expected = task.projectSession ? undefined : projectSpaceForRuntimeTask(task)
+  const store = task.projectSession ? 'backend' : expected?.projectStore
+  const apis = projectSpaceTaskContextApisForTask(task, local, backend)
+  if (store && apis.length === 0) throw new ProjectSpaceTaskContextUnavailableError(store)
+  let context: Awaited<ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']>>
+  try {
+    context = await findProjectSpaceContextForTask(apis, task, 5_000, { waitForLateResult: false })
+  } catch (error) {
+    if (
+      !expected ||
+      !isMissingProjectTaskContext(error) ||
+      !forgetProjectSpaceTaskBinding(task, expected)
+    )
+      throw error
+    return findProjectSpaceContextForTask(
+      projectSpaceTaskContextApisForTask(null, local, backend),
+      task,
+      5_000,
+      { waitForLateResult: false }
+    )
+  }
+  if (
+    !expected ||
+    sameProjectSpace(expected, projectSpaceRef(context.project)) ||
+    !forgetProjectSpaceTaskBinding(task, expected)
+  )
+    return context
+  return findProjectSpaceContextForTask(
+    projectSpaceTaskContextApisForTask(null, local, backend),
+    task,
+    5_000,
+    { waitForLateResult: false }
+  )
 }
 
 export function reconcileProjectSpaceTaskBindings(
@@ -201,7 +286,8 @@ export function projectSupportsRobotAutomation(project: CloudProject): boolean {
 export async function findProjectSpaceContextSourceForTask<TApi extends ProjectSpaceTaskContextApi>(
   apis: TApi[],
   task: RuntimeTaskAddress,
-  timeoutMs = 5_000
+  timeoutMs = 5_000,
+  { waitForLateResult = true }: { waitForLateResult?: boolean } = {}
 ): Promise<ProjectSpaceTaskContextSource<TApi>> {
   type TaskContextSource = ProjectSpaceTaskContextSource<TApi>
   const results: Array<PromiseSettledResult<TaskContextSource> | undefined> = new Array(apis.length)
@@ -222,14 +308,20 @@ export async function findProjectSpaceContextSourceForTask<TApi extends ProjectS
     )
   )
   let timeoutId: ReturnType<typeof setTimeout> | undefined
-  const outcome = await Promise.race([
+  const lookup = Promise.race([
     Promise.all(requests).then(() => ({ kind: 'settled' as const })),
     userContextFound.then(context => ({ kind: 'user-context' as const, context })),
+  ])
+  let outcome = await Promise.race([
+    lookup,
     new Promise<void>(resolve => {
       timeoutId = setTimeout(resolve, timeoutMs)
     }).then(() => ({ kind: 'timeout' as const })),
   ])
   if (timeoutId !== undefined) clearTimeout(timeoutId)
+  // A timeout without a usable result remains a transient lookup failure. The
+  // caller retries it instead of treating the task as permanently unbound.
+  if (outcome.kind === 'timeout' && waitForLateResult) outcome = await lookup
   if (outcome.kind === 'user-context') return outcome.context
   const settledResults = results.filter(result => result !== undefined)
   const sources = settledResults.flatMap(result =>
@@ -242,7 +334,7 @@ export async function findProjectSpaceContextSourceForTask<TApi extends ProjectS
     result.status === 'rejected' ? [result.reason] : []
   )
   if (settledResults.length < apis.length) {
-    errors.push(new Error(`Project-space context lookup timed out after ${timeoutMs}ms`))
+    errors.push(new ProjectSpaceTaskContextLookupTimeoutError(timeoutMs))
   }
   throw new AggregateError(errors, 'Task is not linked to a project space')
 }
@@ -250,9 +342,10 @@ export async function findProjectSpaceContextSourceForTask<TApi extends ProjectS
 export async function findProjectSpaceContextForTask(
   apis: ProjectSpaceTaskContextApi[],
   task: RuntimeTaskAddress,
-  timeoutMs = 5_000
+  timeoutMs = 5_000,
+  options?: { waitForLateResult?: boolean }
 ): ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']> {
-  return (await findProjectSpaceContextSourceForTask(apis, task, timeoutMs)).context
+  return (await findProjectSpaceContextSourceForTask(apis, task, timeoutMs, options)).context
 }
 
 export async function loadProjectSpaceOptions(

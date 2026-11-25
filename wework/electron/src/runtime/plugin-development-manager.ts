@@ -4,8 +4,10 @@ import { watch, type FSWatcher } from 'node:fs'
 import { access, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import {
+  authorizeCoreDshPluginInstall,
   validateCoreDshDevelopmentPlugin,
   type CoreDshDevelopmentPlugin,
+  type CoreDshPluginInstallRequest,
 } from './core-dsh-plugin-manager.js'
 import { RotatingLog } from './rotating-log.js'
 import { terminateProcessTree } from './runtime-supervisor.js'
@@ -69,10 +71,12 @@ const PLUGIN_DEVELOPMENT_APPEARANCE_MODES = new Set(['light', 'dark', 'system'])
 const PLUGIN_DEVELOPMENT_LANGUAGES = new Set(['system', 'zh-CN', 'en'])
 
 export interface PluginDevelopmentManagerOptions {
+  bundledComponentDirectory?: string
   command: string
   args: string[]
   environment: NodeJS.ProcessEnv
   userDataDirectory: string
+  confirmInstall?: (request: CoreDshPluginInstallRequest) => Promise<boolean>
   watch?: typeof watch
   onStateChanged?: (session: PluginDevelopmentSession) => void
   onProjectClassificationChanged?: (classification: PluginDevelopmentProjectClassification) => void
@@ -224,13 +228,13 @@ export class PluginDevelopmentManager {
           dsh: {
             bundle: { patch: './cordis.patch.yml' },
             client: {
-              inject: ['@deepseek-ai/dsh-client-runtime', '@wegent/dsh-app-wework'],
+              inject: ['@deepseek-ai/dsh-client-ui-renderer', '@wegent/dsh-app-wework'],
               platform: 'web',
             },
           },
           peerDependencies: {
-            '@deepseek-ai/cordis': '^4.0.1',
-            '@deepseek-ai/dsh-client-runtime': '0.1.1-rc.2',
+            '@deepseek-ai/cordis': '~4.0.4',
+            '@deepseek-ai/dsh-client-ui-renderer': '0.2.0-rc.2',
           },
           files: ['client.js', 'cordis.patch.yml', 'index.js'],
           scripts: { test: 'node --test' },
@@ -277,6 +281,11 @@ export class PluginDevelopmentManager {
       await this.command('focus')
       return this.session
     }
+    // The public development entry can execute linked source just like installation.
+    await authorizeCoreDshPluginInstall(
+      { action: 'install', spec: `link:${plugin.sourceRoot}` },
+      this.options.confirmInstall
+    )
     await this.stop()
 
     const id = pluginDevelopmentId(plugin.sourceRoot)
@@ -292,7 +301,8 @@ export class PluginDevelopmentManager {
       plugin,
       id,
       userDataDirectory,
-      statePath
+      statePath,
+      this.options.bundledComponentDirectory
     )
     const log = new RotatingLog({ path: join(logDirectory, 'wework-plugin-development.log') })
     const child = spawn(
@@ -377,14 +387,19 @@ export class PluginDevelopmentManager {
     await this.command('open-devtools')
   }
 
+  async resumePythonAfterLogin(): Promise<void> {
+    if (!this.session || this.isStoppingOrStopped() || !this.isRunning()) return
+    await this.command('python-login')
+  }
+
   async stop(): Promise<void> {
     const child = this.child
     if (!child) return
+    this.stopPolling()
     this.updateSession({ status: 'stopping' })
     await this.command('stop').catch(() => {})
     await terminateProcessTree(child, 5_000).catch(() => {})
     if (this.child === child) this.child = null
-    this.stopPolling()
     this.updateSession({
       status: 'stopped',
       electronPid: null,
@@ -436,6 +451,10 @@ export class PluginDevelopmentManager {
     return Boolean(this.child && this.child.exitCode === null)
   }
 
+  private isStoppingOrStopped(): boolean {
+    return this.session?.status === 'stopping' || this.session?.status === 'stopped'
+  }
+
   private startPolling(): void {
     this.stopPolling()
     const generation = this.statePollGeneration
@@ -450,7 +469,7 @@ export class PluginDevelopmentManager {
   }
 
   private async refreshChildState(generation = this.statePollGeneration): Promise<void> {
-    if (!this.session || !this.isRunning()) return
+    if (!this.session || this.isStoppingOrStopped() || !this.isRunning()) return
     const statePath = join(resolve(this.session.userDataDirectory, '..'), 'state.json')
     let state: ChildState
     try {
@@ -458,7 +477,8 @@ export class PluginDevelopmentManager {
     } catch {
       return
     }
-    if (generation !== this.statePollGeneration || !this.isRunning()) return
+    if (generation !== this.statePollGeneration || this.isStoppingOrStopped() || !this.isRunning())
+      return
     this.updateSession({
       status: state.status ?? this.session.status,
       coreDshPid: state.coreDshPid ?? null,
@@ -592,12 +612,14 @@ export function pluginDevelopmentEnvironment(
   plugin: CoreDshDevelopmentPlugin,
   id: string,
   userDataDirectory: string,
-  statePath: string
+  statePath: string,
+  bundledComponents?: string
 ): NodeJS.ProcessEnv {
   const e2eControlUrl = base.WEWORK_E2E_CONTROL_URL?.trim()
   const e2eControlToken = base.WEWORK_E2E_CONTROL_TOKEN?.trim()
   const e2eEnabled = base.WEWORK_PLUGIN_DEVELOPMENT_E2E === '1' && Boolean(e2eControlUrl)
   const environment = { ...base }
+  delete environment.WEWORK_COMPONENT_DATA_DIRECTORY
   delete environment.ELECTRON_RUN_AS_NODE
   delete environment.CODEX_HOME
   delete environment.WEGENT_CODEX_HOME
@@ -605,6 +627,9 @@ export function pluginDevelopmentEnvironment(
   delete environment.WEWORK_NODE_PATH
   delete environment.WEWORK_NODE_RUNTIME_KIND
   delete environment.WEWORK_RUNTIME_BIN
+  delete environment.WEGENT_PYTHON_PATH
+  delete environment.WEWORK_PYTHON_RUNTIME_URL
+  delete environment.WEWORK_PYTHON_RUNTIME_TOKEN
   for (const key of Object.keys(environment)) {
     if (
       key.startsWith('WEWORK_E2E_') ||
@@ -616,6 +641,16 @@ export function pluginDevelopmentEnvironment(
   }
   return {
     ...environment,
+    ...(base.WEWORK_PYTHON_RUNTIME_URL && base.WEWORK_PYTHON_RUNTIME_TOKEN
+      ? {
+          WEWORK_PARENT_PYTHON_DOWNLOADS_URL: new URL(
+            '/runtime/python/downloads',
+            base.WEWORK_PYTHON_RUNTIME_URL
+          ).href,
+          WEWORK_PARENT_PYTHON_DOWNLOADS_TOKEN: base.WEWORK_PYTHON_RUNTIME_TOKEN,
+        }
+      : {}),
+    ...(bundledComponents ? { WEWORK_BUNDLED_COMPONENT_DIRECTORY: bundledComponents } : {}),
     WEWORK_INSTANCE_MODE: 'core-dsh-plugin-development',
     ...(e2eEnabled
       ? {
@@ -623,6 +658,9 @@ export function pluginDevelopmentEnvironment(
           ...(e2eControlToken ? { WEWORK_E2E_CONTROL_TOKEN: e2eControlToken } : {}),
           WEWORK_PLUGIN_DEVELOPMENT_E2E: '1',
           WEWORK_PLUGIN_DEVELOPMENT_E2E_WINDOW_LABEL: `plugin-development-${id}`,
+          ...(base.WEWORK_E2E_DISABLE_PYTHON_BOOTSTRAP === '1'
+            ? { WEWORK_E2E_DISABLE_PYTHON_BOOTSTRAP: '1' }
+            : {}),
         }
       : {}),
     WEWORK_PLUGIN_DEVELOPMENT_ROOT: plugin.sourceRoot,

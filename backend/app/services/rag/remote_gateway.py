@@ -15,6 +15,10 @@ from app.db.session import SessionLocal
 from app.models.subtask_context import ContextType
 from app.services.context import context_service
 from app.services.rag.content_refs import build_content_ref_for_attachment
+from app.services.rag.reporting import (
+    report_index_execution,
+    report_query_execution,
+)
 from app.services.rag.runtime_specs import (
     DeleteRuntimeSpec,
     DropKnowledgeIndexRuntimeSpec,
@@ -84,12 +88,19 @@ class RemoteRagGateway:
             if timeout is not None
             else self._timeout
         )
+        request_payload = payload.model_dump(mode="json", exclude_none=True)
+        if (
+            isinstance(payload, RemoteQueryRequest)
+            and not payload.deduplicate_by_document
+        ):
+            # Default searches retain the wire contract of the previous Runtime.
+            request_payload.pop("deduplicate_by_document", None)
 
         try:
             async with httpx.AsyncClient(timeout=effective_timeout) as client:
                 response = await client.post(
                     f"{self._base_url}{path}",
-                    json=payload.model_dump(mode="json", exclude_none=True),
+                    json=request_payload,
                     headers=headers,
                 )
         except httpx.RequestError as exc:
@@ -144,7 +155,13 @@ class RemoteRagGateway:
             raise ValueError("RemoteRagGateway only supports attachment sources")
 
         payload = _build_remote_index_request(spec, db=db)
-        return await self._post_model("/internal/rag/index", payload, timeout=600.0)
+        return await report_index_execution(
+            execution_mode="remote",
+            spec=spec,
+            execute=lambda: self._post_model(
+                "/internal/rag/index", payload, timeout=600.0
+            ),
+        )
 
     async def query(
         self,
@@ -159,6 +176,7 @@ class RemoteRagGateway:
             query=spec.query,
             search_hints=spec.search_hints,
             max_results=spec.max_results,
+            deduplicate_by_document=spec.deduplicate_by_document,
             authorized_resources=spec.authorized_resources or None,
             knowledge_base_retrieval_overrides=(
                 spec.knowledge_base_retrieval_overrides or None
@@ -166,12 +184,20 @@ class RemoteRagGateway:
             scope=spec.scope,
             metadata_condition=spec.metadata_condition,
         )
-        response_payload = await self._post_model("/internal/rag/query", payload)
-        response = RemoteQueryResponse.model_validate(response_payload)
-        return {
-            "mode": "rag_retrieval",
-            **response.model_dump(),
-        }
+
+        async def execute() -> dict[str, Any]:
+            response_payload = await self._post_model("/internal/rag/query", payload)
+            response = RemoteQueryResponse.model_validate(response_payload)
+            return {
+                "mode": "rag_retrieval",
+                **response.model_dump(),
+            }
+
+        return await report_query_execution(
+            execution_mode="remote",
+            spec=spec,
+            execute=execute,
+        )
 
     async def delete_document_index(
         self,

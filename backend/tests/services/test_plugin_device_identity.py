@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.api.endpoints.installed_plugins import _ensure_installed_plugin_on_device
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
 from app.schemas.device import DeviceCapabilityItemResult, DeviceCapabilitySyncResult
@@ -18,8 +17,11 @@ from app.services.plugin_device_identity import (
 from app.services.plugin_device_installation_service import (
     plugin_device_installation_service,
 )
+from app.services.plugin_device_sync import ensure_installed_plugin_on_device
 from app.services.plugin_marketplace_service import plugin_marketplace_service
 from tests.services.test_plugin_marketplace_v2 import _device_install
+
+pytestmark = pytest.mark.usefixtures("plugin_write_sessions")
 
 
 @pytest.fixture
@@ -162,9 +164,9 @@ async def test_installed_state_without_target_release_still_syncs(
     test_db.commit()
     sync = AsyncMock(side_effect=RuntimeError("offline"))
     monkeypatch.setattr(
-        device_capability_sync_service, "sync_installed_plugin_to_device", sync
+        device_capability_sync_service, "sync_installed_plugin_to_device_result", sync
     )
-    await _ensure_installed_plugin_on_device(
+    await ensure_installed_plugin_on_device(
         test_db,
         user_id=test_user.id,
         device_id="electron-app",
@@ -178,3 +180,25 @@ async def test_installed_state_without_target_release_still_syncs(
         ].actual_release_id
         == 0
     )
+
+
+def test_alias_repair_reloads_rows_deleted_while_waiting_for_the_lease(
+    test_db, test_user, alias_install, monkeypatch
+):
+    from app.services import plugin_device_identity as module
+
+    installed, _ = alias_install
+    acquire = module.acquire_plugin_write_locks
+    user_id = test_user.id
+
+    def remove_alias(db, targets):
+        acquire(db, targets)
+        db.query(PluginDeviceInstallation).filter_by(
+            user_id=user_id, device_id="runtime-device"
+        ).delete(synchronize_session=False)
+        db.expire_all()
+
+    monkeypatch.setattr(module, "acquire_plugin_write_locks", remove_alias)
+    reconcile_plugin_device_rows(test_db, user_id, installed_ids=[installed.id])
+    test_db.commit()
+    assert test_db.query(PluginDeviceInstallation).one().device_id == "runtime-device"

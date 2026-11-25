@@ -1,3 +1,41 @@
+import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
+import {
+  handleRiskyCommandApproval,
+  RISKY_COMMAND_APPROVAL_SCENARIOS,
+} from './risky-command-approval-flow.mjs'
+import { selectedToolCall } from './model-tool-calls.mjs'
+import { completeCommandOnProcessExit } from './process-exit-command.mjs'
+import { processIsAlive } from '../process-lifecycle.mjs'
+import { nativeMatrixCatalogModel } from './model-native-catalog.mjs'
+import { wireDeclarations } from './model-wire-contract.mjs'
+import {
+  handleDirectMatrixAudit,
+  matrixSkillNames,
+  recordMatrixFailure,
+  writeMatrixReport,
+} from './model-matrix-audit.mjs'
+import { writeFileSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
+import {
+  assertProgressiveHi,
+  captureMatrixRequest,
+  countModelRequest,
+  handleProgressiveMatrixTurn,
+  matrixHiCompletion,
+  matrixDeferredCompletion,
+  matrixDeferredPrompt,
+  writeCodeModeMatrixPatch,
+  assertCodeModeMatrixPatch,
+  hasMatrixExec,
+  assertCodeModeMatrixRequest,
+} from './model-progressive-contract.mjs'
+import { visibleRuntimeUserMessage } from '../../../../packages/chat-core/src/runtime-user-message.js'
+
+import {
+  DIAGRAM_REGRESSION_MARKER,
+  DIAGRAM_REGRESSION_RESPONSE,
+} from './conversation-diagram-fixture.mjs'
+import { nativeApprovalModelResponse } from './native-approval-model.mjs'
 import {
   installedMiniProgramPlugin,
   installedSitesPlugin,
@@ -5,17 +43,22 @@ import {
   sitesMarketplacePlugin,
 } from './preferences-automation-flows.mjs'
 import { accountCommandResult } from './account-auth-command.mjs'
+import { CONCURRENT_SCENARIO, respondToConcurrentMcpInput } from './mcp-concurrent-model.mjs'
+import { createMcpElicitationModel } from './mcp-elicitation-model.mjs'
 
 import {
   assistantMessage,
   codexRequestKind,
   cors,
   createSse,
+  delegatedTaskResultEvents,
   customToolCall,
   encryptedReasoningItem,
   functionCall,
   json,
   latestModelInputText,
+  isReplyPredictionRequest,
+  isReplyPredictionVisionRequest,
   localModelSwitchCommand,
   localProtocolCase,
   localProtocolPatch,
@@ -27,18 +70,18 @@ import {
   matrixToolCompletion,
   matrixToolPreamble,
   matrixToolPrompt,
-  namespacedFunctionCall,
   parseTelemetryPayload,
+  reasoningTextItem,
   readRawRequestBody,
   readRequestBody,
   requestAdvertisesProgrammaticExec,
   requestAdvertisesShellTool,
-  requestAdvertisesViewImageTool,
   requestContainsToolOutput,
   responseCompleted,
   responseCreated,
   responseFailed,
   selectApplyPatchTool,
+  applyPatchResponseEvents,
   selectCloudApplyPatchTool,
   selectConvertedTool,
   selectMcpTool,
@@ -50,20 +93,19 @@ import {
   selectToolSearch,
   serializedOutputReportsSuccess,
   toolSearchResponseEvents,
+  toolOutputText,
   selectViewImageTool,
   streamingMarkdownReport,
   streamingTextEvents,
   telemetryEvents,
 } from './response-protocol.mjs'
-import { tmpdir } from 'node:os'
+import { posix } from 'node:path'
 
 import {
   ANTHROPIC_EMPTY_COMPLETION_TEXT,
   ANTHROPIC_EMPTY_PROMPT,
   ATTACHMENT_ONLY_COMPLETION_TEXT,
   ATTACHMENT_ONLY_FILENAME,
-  AUTOMATION_COMPLETION_TEXT,
-  AUTOMATION_PROMPT,
   BACKGROUND_COMPLETION_RESTORE_PROMPT,
   BACKGROUND_COMPLETION_RESTORE_TEXT,
   BACKGROUND_FOLLOW_UP_RESTORE_PROMPT,
@@ -73,6 +115,7 @@ import {
   BACKGROUND_GUIDANCE_CONTINUATION,
   CANCELLATION_COMPLETION_TEXT,
   CANCELLATION_PROMPT,
+  CANCELLATION_RUNNING_PROMPT,
   CHECKPOINT_TASK_COMPLETION_TEXT,
   CHECKPOINT_TASK_PROMPT,
   CLOUD_COMPLETION_TEXT,
@@ -91,7 +134,9 @@ import {
   CUSTOM_TOOL_INPUT_DESCRIPTION,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
+  SELECTED_DESKTOP_SEGMENT,
   DEFAULT_STEP_TIMEOUT_MS,
+  DESKTOP_READY_TIMEOUT_MS,
   DESKTOP_CONTROL_DELIVERY_TIMEOUT_MS,
   DESKTOP_CONTROL_RESULT_GRACE_MS,
   DESKTOP_CONTROL_SERVER_PORT,
@@ -99,7 +144,6 @@ import {
   DROPPED_PATH_COMPLETION_TEXT,
   DROPPED_PATH_FILE_NAME,
   DROPPED_PATH_FOLDER_NAME,
-  EARLIER_TOOL_BLOCK_ID,
   EMBEDDED_BROWSER_BRIDGE_COLLISION_COMPLETION_TEXT,
   EMBEDDED_BROWSER_BRIDGE_COLLISION_PROMPT,
   EMBEDDED_BROWSER_SETUP_COMPLETION_TEXT,
@@ -112,14 +156,8 @@ import {
   FORK_ENCRYPTED_CONTENT,
   FORK_FOLLOW_UP_COMPLETION_TEXT,
   FORK_FOLLOW_UP_PROMPT,
-  FORK_PROVIDER_FOLLOW_UP_COMPLETION_TEXT,
-  FORK_PROVIDER_FOLLOW_UP_PROMPT,
-  FORK_PROVIDER_SOURCE_COMPLETION_TEXT,
-  FORK_PROVIDER_SOURCE_PROMPT,
   FRESH_CHAT_COMPLETION_TEXT,
   FRESH_CHAT_PROMPT,
-  GENERIC_MCP_TOOL_BLOCK_ID,
-  GENERIC_MCP_TOOL_SEARCH_ID,
   GOAL_BUSY_COMPLETION_TEXT,
   GOAL_BUSY_OBJECTIVE,
   GOAL_BUSY_PLAN_PROMPT,
@@ -144,10 +182,6 @@ import {
   GUIDANCE_SCROLL_PRE_TOOL_TEXT,
   GUIDANCE_SCROLL_PROMPT,
   GUIDANCE_SCROLL_RESPONSE,
-  LATER_TOOL_BLOCK_ID,
-  LOCAL_MARKDOWN_IMAGE_ALT,
-  LOCAL_MARKDOWN_IMAGE_FILENAME,
-  LOCAL_MARKDOWN_IMAGE_PROMPT,
   LOCAL_MODEL_CASES,
   LOCAL_MODEL_SWITCH_COMPLETE,
   LOCAL_MODEL_SWITCH_FOLLOW_UP_PROMPT,
@@ -164,20 +198,11 @@ import {
   MODEL_PROXY_RESTART_INITIAL_PROMPT,
   MODEL_SERVICE_CONNECTION_ERROR,
   MODEL_SERVICE_CONNECTION_PROMPT,
-  MCP_ELICITATION_ACCEPTED_MARKER,
-  MCP_ELICITATION_CALL_ID,
-  MCP_ELICITATION_COMPLETION_TEXT,
-  MCP_ELICITATION_NAMESPACE,
-  MCP_ELICITATION_PROMPT,
-  MCP_ELICITATION_SEARCH_ID,
-  MCP_ELICITATION_TOOL_NAME,
   MESSAGE_EDIT_ORIGINAL_COMPLETION_TEXT,
   MESSAGE_EDIT_ORIGINAL_PROMPT,
   MESSAGE_EDIT_UPDATED_COMPLETION_TEXT,
   MESSAGE_EDIT_UPDATED_PROMPT,
   MODEL_API_KEY,
-  NODE_REPL_TOOL_BLOCK_ID,
-  NODE_REPL_TOOL_SEARCH_ID,
   OFFICIAL_PLUGIN_COMPLETION_TEXT,
   OFFICIAL_PLUGIN_DISPLAY_NAME,
   OFFICIAL_PLUGIN_MCP_SEARCH_ID,
@@ -196,6 +221,7 @@ import {
   PLUGIN_REFINEMENT_COMPLETION_TEXT,
   PLUGIN_REFINEMENT_PROMPT,
   PROVIDER_SWITCH_COMPLETION,
+  PROVIDER_SWITCH_FOREIGN_REASONING,
   PROVIDER_SWITCH_FAILURE,
   PROVIDER_SWITCH_LUNA_MODEL_ID,
   PROVIDER_SWITCH_OFFICIAL_LABEL,
@@ -203,10 +229,12 @@ import {
   PROVIDER_SWITCH_OFFICIAL_MODEL_LABEL,
   PROVIDER_SWITCH_OFFICIAL_OPTION_ID,
   PROVIDER_SWITCH_PROMPT,
+  PROVIDER_SWITCH_REASONING_COMPLETION,
+  PROVIDER_SWITCH_REASONING_PROMPT,
   PROVIDER_SWITCH_RESUME_COMPLETION,
   PROVIDER_SWITCH_RESUME_PROMPT,
-  QUALIFIED_SKILL_MENTION_COMPLETION_TEXT,
-  QUALIFIED_SKILL_MENTION_PROMPT,
+  PROVIDER_SWITCH_SUBSCRIPTION_ACCOUNT_ID,
+  PROVIDER_SWITCH_SUBSCRIPTION_ACCESS_TOKEN,
   QUEUE_CLEAR_INITIAL,
   QUEUE_CLEAR_MANUAL,
   QUEUE_DIRECT_FIRST,
@@ -229,6 +257,10 @@ import {
   REQUEST_USER_INPUT_ASYNC_COMPLETION_TEXT,
   REQUEST_USER_INPUT_ASYNC_PROMPT,
   REQUEST_USER_INPUT_ASYNC_QUESTION,
+  REQUEST_USER_INPUT_FREE_TEXT_PROMPT,
+  REQUEST_USER_INPUT_FREE_TEXT_QUESTION,
+  REQUEST_USER_INPUT_FREE_TEXT_ANSWER,
+  REQUEST_USER_INPUT_FREE_TEXT_COMPLETE,
   REQUEST_USER_INPUT_ASYNC_WAITING_TEXT,
   REQUEST_USER_INPUT_ASYNC_BUSY_CALL_ID,
   REQUEST_USER_INPUT_ASYNC_BUSY_COMPLETION_TEXT,
@@ -258,12 +290,8 @@ import {
   TASK_PLAN_STEP,
   TASK_PROMPT,
   TELEMETRY_CAPTURE_PATH,
-  TOOL_BLOCK_ORDER_COMPLETION_TEXT,
-  TOOL_BLOCK_ORDER_PROMPT,
   TURN_NAVIGATION_REGRESSION_COMPLETION_PREFIX,
   TURN_NAVIGATION_REGRESSION_PROMPT_PREFIX,
-  VIEW_IMAGE_COMPLETION_TEXT,
-  VIEW_IMAGE_PROMPT,
   VISION_SIDECAR_COMPLETION_TEXT,
   VISION_SIDECAR_DESCRIPTION,
   VISION_SIDECAR_MAIN_REQUEST_SCENARIO,
@@ -295,10 +323,21 @@ const EMBEDDED_BROWSER_BRIDGE_COLLISION_SEARCH_ID =
 const EMBEDDED_BROWSER_BRIDGE_COLLISION_OPEN_ID = 'wework-embedded-browser-bridge-collision-open'
 const ELECTRON_OBSERVATION_ACTIONS = new Set([
   'activeElement',
+  'decodeImage',
   'getAttribute',
+  'getBundledPluginUpdates',
+  'getComposerPluginInventoryDiagnostics',
+  'getConversationDiagnosticsSnapshot',
   'getElementCount',
+  'getLocalExecutorStatus',
+  'getLocalStorageItem',
+  'waitForDesktopHostEvents',
+  'getLocationOrigin',
+  'getPluginSyncDiagnostics',
   'getTerminalText',
   'getText',
+  'getValueWhenReady',
+  'getWorkbenchDebugSnapshot',
   'metrics',
   'snapshot',
   'text',
@@ -322,81 +361,80 @@ function findNestedString(value, predicate) {
   return null
 }
 
-function requestContainsSkillLocator(body, skillPath, skillName) {
-  const requestText = JSON.stringify(body)
-  if (requestText.includes(skillPath)) return true
-
-  const normalizedSkillPath = skillPath.replaceAll('\\', '/')
-  const relativeSkillPath = `${skillName}/SKILL.md`
-  const skillRoot = normalizedSkillPath.slice(0, -relativeSkillPath.length).replace(/\/$/u, '')
-  const catalog = findNestedString(
-    body,
-    value => value.includes('### Skill roots') && value.includes(relativeSkillPath)
+function requestContainsSkillLocator(body, skillPath) {
+  const normalize = value => {
+    const path = value.replaceAll('\\', '/')
+    return `${path.startsWith('//') ? '/' : ''}${posix.normalize(path)}`
+  }
+  const expectedPath = normalize(skillPath)
+  const advertisedSkillLocators = []
+  const matched = Boolean(
+    findNestedString(body, catalog => {
+      const roots = new Map()
+      let section = null
+      for (const rawLine of catalog.split(/\r?\n/u)) {
+        const line = rawLine.trim()
+        if (/^#{1,6} /u.test(line) || /^<\/?skills_instructions>/u.test(line)) {
+          section =
+            line === '### Skill roots' ? 'roots' : line === '### Available skills' ? 'skills' : null
+          if (section === 'roots' || /^#{1,2} |^<\/?skills_instructions>/u.test(line)) {
+            roots.clear()
+          }
+          continue
+        }
+        if (section === 'roots') {
+          const root = line.match(/^- `([^`]+)` = `([^`]+)`$/u)
+          if (root) roots.set(root[1], root[2])
+        }
+        if (section !== 'skills') continue
+        const entry = line.match(/^- .+ \(file: (.+)\)$/u)
+        if (!entry) continue
+        const locator = entry[1].replaceAll('\\', '/')
+        const separator = locator.indexOf('/')
+        const root = roots.get(locator.slice(0, separator))
+        const expandedPath = root ? `${root}/${locator.slice(separator + 1)}` : locator
+        advertisedSkillLocators.push(normalize(expandedPath))
+        if (normalize(expandedPath) === expectedPath) return true
+      }
+      return false
+    })
   )
-  if (!catalog) return false
-
-  for (const line of catalog.split(/\r?\n/u)) {
-    const rootMatch = line.match(/^- `([^`]+)` = `([^`]+)`$/u)
-    if (!rootMatch) continue
-    const [, alias, root] = rootMatch
-    if (
-      root.replaceAll('\\', '/') === skillRoot &&
-      catalog.includes(`(file: ${alias}/${relativeSkillPath})`)
-    ) {
-      return true
-    }
+  if (!matched) {
+    // A miss without the advertised paths cannot be attributed after the run.
+    console.error(
+      '[skill-locator] expected',
+      expectedPath,
+      'advertised',
+      JSON.stringify(advertisedSkillLocators.slice(0, 40))
+    )
   }
-  return false
+  return matched
 }
 
-function toolOutputText(request, callId) {
-  const findOutput = value => {
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const output = findOutput(item)
-        if (output != null) return output
-      }
-      return null
-    }
-    if (!value || typeof value !== 'object') return null
-    if (
-      (value.type === 'function_call_output' || value.type === 'custom_tool_call_output') &&
-      value.call_id === callId
-    ) {
-      return typeof value.output === 'string' ? value.output : JSON.stringify(value.output)
-    }
-    if (value.type === 'tool_search_output' && value.call_id === callId) {
-      return JSON.stringify(value.tools ?? [])
-    }
-    for (const item of Object.values(value)) {
-      const output = findOutput(item)
-      if (output != null) return output
-    }
-    return null
-  }
-  return findOutput(request.input ?? [])
-}
-
-/** Text of the user-authored turns codex forwarded to the model, in order. */
+/** Text of top-level user messages, excluding quoted messages inside tool output. */
 function inputUserMessageTexts(request) {
-  const texts = []
-  const visit = value => {
-    if (Array.isArray(value)) {
-      value.forEach(visit)
-      return
-    }
-    if (!value || typeof value !== 'object') return
-    if (value.type === 'message' && value.role === 'user') {
-      const content = Array.isArray(value.content) ? value.content : [value.content]
-      for (const part of content) {
-        const text = typeof part === 'string' ? part : part?.text
-        if (typeof text === 'string' && text.trim()) texts.push(text)
-      }
-    }
-    Object.values(value).forEach(visit)
-  }
-  visit(request.input)
-  return texts
+  const input = Array.isArray(request.input) ? request.input : []
+  return input
+    .filter(item => item.type === 'message' && item.role === 'user')
+    .map(item => {
+      const content = Array.isArray(item.content) ? item.content : [item.content]
+      return content.map(part => (typeof part === 'string' ? part : part?.text) ?? '').join('')
+    })
+    .filter(text => text.trim())
+}
+
+/** Match the actual reply after this question's acknowledgement, not injected context. */
+function hasUserReplyAfterToolOutput(request, callId, answer) {
+  const input = Array.isArray(request.input) ? request.input : []
+  const outputIndex = input.findIndex(
+    item =>
+      ['function_call_output', 'custom_tool_call_output'].includes(item.type) &&
+      item.call_id === callId
+  )
+  if (outputIndex === -1) return false
+  return inputUserMessageTexts({ input: input.slice(outputIndex + 1) }).some(
+    text => visibleRuntimeUserMessage(text) === answer
+  )
 }
 
 function pluginWorkspacePublishCommand(body) {
@@ -444,11 +482,54 @@ function readyPluginWorkspaceResult(body) {
 }
 
 const HELD_RESPONSE_SCENARIOS = new Set([
+  CONCURRENT_SCENARIO,
   'worktree_queue_hold',
   'worktree_restart_hold',
   'worktree_status_hold',
   'attachment_submit_cleanup',
+  'cloud_device_restart_busy',
 ])
+
+const IMAGE_EDIT_COMPLETION_TEXT = {
+  image_preview_resize: 'Image resize received',
+  side_chat_image_preview_resize: 'Image resize received',
+  image_preview_comment: 'Image comment received',
+  image_preview_markup_save: 'Saved markup received',
+  image_preview_markup_instructions: 'Markup instructions received',
+  image_erase: 'Image erase received',
+}
+
+async function verifyCloudRuntimeIdentity(endpoint, expectedUserId) {
+  const fail = message => {
+    console.error(message)
+    process.exitCode = 1
+  }
+  const token = process.env.WEGENT_RUNTIME_AUTH_TOKEN?.trim()
+  const username = process.env.WEGENT_SKILL_USER_NAME
+  if (!token) return fail('Cloud task Shell did not receive a runtime token')
+  try {
+    const response = await fetch(endpoint, {
+      headers: { Authorization: 'Bearer ' + token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    })
+    if (response.status !== 200)
+      return fail('CI Backend did not accept the task runtime token (HTTP ' + response.status + ')')
+    const { user } = await response.json()
+    if (typeof user !== 'string' || !user) return fail('CI Backend did not return a runtime user')
+    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+    if (
+      claims.type !== 'task_token' ||
+      claims.user_id !== expectedUserId ||
+      !username ||
+      claims.user_name !== username
+    )
+      return fail('CI Backend accepted a task runtime token for a different identity')
+    process.stdout.write(username)
+  } catch {
+    fail('Cloud task Shell could not verify its runtime token with the CI Backend')
+  }
+}
 
 class DesktopE2EServer {
   constructor(
@@ -491,7 +572,6 @@ class DesktopE2EServer {
     this.catalogRequests = []
     this.httpRequests = []
     this.userPreferences = {}
-    this.runtimeImBindingRequests = []
     this.telemetryRequests = []
     this.blockedCloudRequests = []
     this.blockedCloudResponses = new Set()
@@ -520,7 +600,7 @@ class DesktopE2EServer {
     this.sitesConnectionBootstrapRequests = 0
     this.scenario = 'initial'
     this.modelStage = 'initial'
-    this.viewImageStage = 'initial'
+    this.mcpElicitationModel = createMcpElicitationModel()
     this.memoryStage = 'initial'
     this.concurrentMemoryResponses = []
     this.concurrentMemoryTaskNumbers = new Set()
@@ -529,7 +609,6 @@ class DesktopE2EServer {
     this.matrixState = null
     this.toolLessPrewarmHandled = false
     this.embeddedBrowserSetupToolLessPrewarmHandled = false
-    this.viewImageToolLessPrewarmHandled = false
     this.memoryToolLessPrewarmHandled = false
     this.cloudToolLessPrewarmHandled = false
     this.officialPluginToolLessPrewarmHandled = false
@@ -568,6 +647,9 @@ class DesktopE2EServer {
     })
     this.asyncRequestUserInputKeepsRunningRelease = new Promise(resolvePromise => {
       this.releaseAsyncRequestUserInputKeepsRunning = resolvePromise
+    })
+    this.asyncRequestUserInputAnswerRelease = new Promise(resolvePromise => {
+      this.releaseAsyncRequestUserInputAnswer = resolvePromise
     })
     this.taskPlanCompletionRelease = new Promise(resolvePromise => {
       this.releaseTaskPlanCompletion = resolvePromise
@@ -657,18 +739,6 @@ class DesktopE2EServer {
     this.supervisorCorrectionRelease = new Promise(resolvePromise => {
       this.releaseSupervisorCorrection = resolvePromise
     })
-    this.toolBlockNodeOutputObserved = new Promise(resolvePromise => {
-      this.resolveToolBlockNodeOutputObserved = resolvePromise
-    })
-    this.toolBlockNodeRelease = new Promise(resolvePromise => {
-      this.releaseToolBlockNode = resolvePromise
-    })
-    this.toolBlockGenericOutputObserved = new Promise(resolvePromise => {
-      this.resolveToolBlockGenericOutputObserved = resolvePromise
-    })
-    this.toolBlockGenericRelease = new Promise(resolvePromise => {
-      this.releaseToolBlockGeneric = resolvePromise
-    })
     this.cloudInitialRelease = new Promise(resolvePromise => {
       this.releaseCloudInitial = resolvePromise
     })
@@ -682,7 +752,6 @@ class DesktopE2EServer {
     this.goalRestartScenarioByThreadId = new Map()
     this.firstResumedGoalRestartScenario = null
     this.cloudGoalRestartStage = 'initial'
-    this.automationStage = 'manual_goal'
     this.scenarioRequests = new Map()
     this.scenarioWaiters = new Map()
     this.heldScenarioResponses = new Map()
@@ -750,13 +819,22 @@ class DesktopE2EServer {
     )
   }
 
-  awaitReadyAfter(readyCount) {
+  async awaitReadyAfter(readyCount, timeoutMs = DESKTOP_READY_TIMEOUT_MS) {
     if (this.readyCount > readyCount) return this.guard(Promise.resolve(this.ready))
-    return this.guard(
-      new Promise(resolvePromise => {
-        this.readyWaiters.push({ readyCount, resolve: resolvePromise })
-      })
-    )
+    let waiter
+    const ready = new Promise(resolvePromise => {
+      waiter = { readyCount, resolve: resolvePromise }
+      this.readyWaiters.push(waiter)
+    })
+    try {
+      return await withTimeout(
+        this.guard(ready),
+        timeoutMs,
+        `Timed out waiting for desktop readiness after event ${readyCount}`
+      )
+    } finally {
+      this.readyWaiters = this.readyWaiters.filter(candidate => candidate !== waiter)
+    }
   }
 
   awaitBlockedCloudRequest(pathname) {
@@ -862,6 +940,18 @@ class DesktopE2EServer {
     )
   }
 
+  setPersonalRemoteCloudInitialScenario(backendUrl, expectedUserId) {
+    const backend = new URL(backendUrl)
+    assert.ok(
+      backend.protocol === 'http:' && backend.hostname === '127.0.0.1' && backend.port,
+      'The cloud identity probe must use the isolated CI Backend'
+    )
+    assert.ok(Number.isSafeInteger(expectedUserId) && expectedUserId > 0, 'Invalid CI user ID')
+    const endpoint = `${backend.origin}/api/users/me/wegent-runtime`
+    this.personalRemoteCloudIdentityCommand = `node -e "(${verifyCloudRuntimeIdentity})('${endpoint}', ${expectedUserId})"`
+    this.setScenario('cloud_initial')
+  }
+
   setScenario(scenario) {
     assert.ok(
       [
@@ -871,12 +961,11 @@ class DesktopE2EServer {
         'follow_up',
         'running_fork_follow_up',
         'fork_follow_up',
-        'fork_provider_source',
-        'fork_provider_follow_up',
         'task_plan',
         'request_user_input',
         'request_user_input_async',
         'mcp_elicitation',
+        ...RISKY_COMMAND_APPROVAL_SCENARIOS,
         'window_lifecycle',
         'background_completion_restore',
         'background_follow_up_restore',
@@ -905,6 +994,12 @@ class DesktopE2EServer {
         'fresh_chat',
         'attachment_only',
         'pasted_zip_attachment',
+        'image_preview_resize',
+        'side_chat_image_preview_resize',
+        'image_preview_comment',
+        'image_preview_markup_save',
+        'image_preview_markup_instructions',
+        'image_erase',
         'pasted_workspace_paths',
         'dropped_workspace_paths',
         'workspace_selection_streaming',
@@ -918,15 +1013,12 @@ class DesktopE2EServer {
         'provider_switch_retry',
         'vision_sidecar',
         'multimodal_vision',
-        'view_image',
-        'local_markdown_image',
-        'tool_block_order',
         'official_plugin',
         'plugin_development',
-        'automation',
         'skill_mention_display',
         'connector_auth_unmatched_resume',
         'supervisor',
+        'harness_app_models',
       ].includes(scenario),
       `Unknown desktop E2E scenario: ${scenario}`
     )
@@ -954,8 +1046,9 @@ class DesktopE2EServer {
   setMatrixCase(model) {
     this.matrixCase = model
     this.matrixState = {
-      stage: 'text',
+      stage: 'hi',
       requests: [],
+      failures: [],
     }
     this.setScenario('model_protocol_matrix')
   }
@@ -987,17 +1080,17 @@ class DesktopE2EServer {
   }
 
   async awaitScenarioRequestCount(scenario, count, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
-    const waitForCount = (async () => {
-      while ((this.scenarioRequests.get(scenario)?.length ?? 0) < count) {
-        await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
+    const deadline = Date.now() + timeoutMs
+    while ((this.scenarioRequests.get(scenario)?.length ?? 0) < count) {
+      const remainingMs = deadline - Date.now()
+      if (remainingMs <= 0) {
+        throw new Error(`Timed out waiting for ${count} ${scenario} scenario requests`)
       }
-      return this.scenarioRequests.get(scenario).at(-1)
-    })()
-    return withTimeout(
-      this.guard(waitForCount),
-      timeoutMs,
-      `Timed out waiting for ${count} ${scenario} scenario requests`
-    )
+      await this.guard(
+        new Promise(resolvePromise => setTimeout(resolvePromise, Math.min(50, remainingMs)))
+      )
+    }
+    return this.guard(Promise.resolve(this.scenarioRequests.get(scenario).at(-1)))
   }
 
   releaseInitialToolExecution() {
@@ -1035,6 +1128,10 @@ class DesktopE2EServer {
 
   releaseAsyncRequestUserInputHold() {
     this.releaseAsyncRequestUserInputKeepsRunning()
+  }
+
+  releaseAsyncRequestUserInputAnswerHold() {
+    this.releaseAsyncRequestUserInputAnswer()
   }
 
   releaseTaskPlanResponse() {
@@ -1190,12 +1287,28 @@ class DesktopE2EServer {
     return this.commandForClient(clientId, action, selector, options)
   }
 
-  recordControlTransport(event, clientId) {
-    this.controlTransportHistory.push({ event, clientId, at: new Date().toISOString() })
+  recordControlTransport(event, clientId, details = {}) {
+    this.controlTransportHistory.push({ event, clientId, ...details, at: new Date().toISOString() })
     if (this.controlTransportHistory.length > 200) this.controlTransportHistory.shift()
   }
 
   async commandForClient(clientId, action, selector, options = {}) {
+    const {
+      onStarted,
+      expectClientReplacement = false,
+      exitProcessId,
+      preserveResultAcrossClientReplacement = false,
+      ...commandOptions
+    } = options
+    assert.ok(
+      !expectClientReplacement || action === 'click',
+      'Only clicks may expect client replacement'
+    )
+    if (exitProcessId !== undefined) {
+      assert.equal(action, 'quitApp', 'Process exit completion is only valid for quitting')
+      assert.ok(Number.isSafeInteger(exitProcessId) && exitProcessId > 0)
+      assert.ok(processIsAlive(exitProcessId), 'The host must be running before the quit command')
+    }
     const observesElectronState = ELECTRON_OBSERVATION_ACTIONS.has(action)
     const availableAt = observesElectronState
       ? 0
@@ -1208,12 +1321,25 @@ class DesktopE2EServer {
       this.controlWindowsByClient.has(clientId),
       `Desktop control client ${clientId} is not registered`
     )
+    let usesLegacyRuntimeAcknowledgement = false
+    if (action === 'fetchLocalRuntime' && this.desktopScenario?.usesLegacyRuntimeAcknowledgement) {
+      const installed = JSON.parse(
+        await this.commandForClient(clientId, 'getInstalledAppVersion', 'body')
+      )
+      usesLegacyRuntimeAcknowledgement = this.desktopScenario.usesLegacyRuntimeAcknowledgement(
+        installed.version
+      )
+      assert.ok(
+        this.controlWindowsByClient.has(clientId),
+        `Desktop control client ${clientId} was replaced during package identification`
+      )
+    }
     const id = randomUUID()
     const command = {
       id,
       action,
       selector,
-      ...options,
+      ...commandOptions,
       timeoutMs: options.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
     }
     let resolveDelivery
@@ -1225,10 +1351,17 @@ class DesktopE2EServer {
     const result = new Promise((resolvePromise, reject) => {
       this.commandResults.set(id, {
         clientId,
+        queuedAt: new Date().toISOString(),
+        action,
+        value: command.value,
+        usesLegacyRuntimeAcknowledgement,
         resolve: resolvePromise,
         reject,
         resolveDelivery,
         started: false,
+        expectClientReplacement,
+        preserveResultAcrossClientReplacement,
+        windowLabel: this.controlWindowsByClient.get(clientId),
       })
     })
     this.commandQueue.push({ clientId, command, rejectDelivery })
@@ -1239,15 +1372,39 @@ class DesktopE2EServer {
         DESKTOP_CONTROL_DELIVERY_TIMEOUT_MS,
         `Timed out delivering UI action ${action} for ${selector}`
       )
-      return await withTimeout(
-        this.guard(result),
+      onStarted?.()
+      const completion = await withTimeout(
+        this.guard(
+          exitProcessId === undefined
+            ? result
+            : completeCommandOnProcessExit(result, exitProcessId, command.timeoutMs)
+        ),
         command.timeoutMs + DESKTOP_CONTROL_RESULT_GRACE_MS,
         `Timed out running UI action ${action} for ${selector}`
       )
+      if (exitProcessId !== undefined) {
+        this.recordControlTransport('process-exited', clientId, { commandId: id, exitProcessId })
+      }
+      return completion
     } catch (error) {
+      const diagnostic = this.commandHistory.find(command => command.id === id)
+      if (diagnostic) {
+        diagnostic.failedAt = new Date().toISOString()
+        console.error('[desktop-e2e-control] command failed', {
+          id,
+          action,
+          selector,
+          queuedAt: diagnostic.queuedAt,
+          deliveredAt: diagnostic.deliveredAt,
+          startedAt: diagnostic.startedAt ?? null,
+          resultReceivedAt: diagnostic.resultReceivedAt ?? null,
+          failedAt: diagnostic.failedAt,
+        })
+      }
       this.commandQueue = this.commandQueue.filter(item => item.command.id !== id)
-      this.commandResults.delete(id)
       throw error
+    } finally {
+      this.commandResults.delete(id)
     }
   }
 
@@ -1256,10 +1413,16 @@ class DesktopE2EServer {
     if (commandIndex < 0) return false
 
     const { command } = this.commandQueue[commandIndex]
-    this.commandHistory.push({
+    const diagnostic = {
       ...command,
+      ...(command.action === 'setCloudSessionToken' ? { value: '[redacted]' } : {}),
       clientId,
+      queuedAt: this.commandResults.get(command.id)?.queuedAt,
       deliveredAt: new Date().toISOString(),
+    }
+    this.commandHistory.push(diagnostic)
+    response.once('finish', () => {
+      diagnostic.responseFinishedAt = new Date().toISOString()
     })
     json(response, 200, command)
     return true
@@ -1298,6 +1461,8 @@ class DesktopE2EServer {
 
   async handleControl(request, response) {
     cors(response)
+    response.setHeader('X-Wework-Control-Received-At', String(Date.now()))
+    response.setHeader('Access-Control-Expose-Headers', 'X-Wework-Control-Received-At')
     if (request.method === 'OPTIONS') {
       response.writeHead(204)
       response.end()
@@ -1320,14 +1485,38 @@ class DesktopE2EServer {
     }
 
     const url = new URL(request.url ?? '/', this.url)
-    this.httpRequests.push({
+    const requestDiagnostic = {
       method: request.method ?? 'UNKNOWN',
       pathname: url.pathname,
+      startedAtUnixMs: Date.now(),
+    }
+    this.httpRequests.push(requestDiagnostic)
+    response.once('finish', () => {
+      requestDiagnostic.finishedAtUnixMs = Date.now()
+      requestDiagnostic.durationMs =
+        requestDiagnostic.finishedAtUnixMs - requestDiagnostic.startedAtUnixMs
     })
     if (await this.handleControlRoute(request, response, url)) return
+    let scenarioModelRequest
     try {
+      if (
+        this.desktopScenario &&
+        request.method === 'POST' &&
+        ['/responses', '/v1/responses'].includes(url.pathname)
+      ) {
+        const body = await readRequestBody(request)
+        scenarioModelRequest = { body, scenario: this.scenario, failed: true }
+        if (await this.writeNativeApprovalReview(response, body, 'responses')) return
+        // Prediction history carries the task's ordinary markers. Route its
+        // model request before scenario counters and held task responses.
+        if (isReplyPredictionRequest(body) && !this.desktopScenario.handlesReplyPredictions) {
+          await this.handleModelResponse(request, response, 'responses')
+          return
+        }
+      }
       if (await this.desktopScenario?.handleHttp?.(request, response, url)) return
     } catch (error) {
+      if (scenarioModelRequest) this.modelRequests.push(scenarioModelRequest)
       console.error(
         `[desktop-e2e] scenario HTTP handler failed for ${request.method} ${url.pathname}`,
         error
@@ -1343,6 +1532,24 @@ class DesktopE2EServer {
         rawBody,
       })
       json(response, 200, { status: 1 })
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/backend-api/wham/accounts/check') {
+      assert.equal(
+        request.headers.authorization,
+        `Bearer ${PROVIDER_SWITCH_SUBSCRIPTION_ACCESS_TOKEN}`,
+        'The official Codex account check did not use the synthetic subscription token'
+      )
+      json(response, 200, {
+        accounts: [
+          {
+            id: PROVIDER_SWITCH_SUBSCRIPTION_ACCOUNT_ID,
+            workspace_backend_origin: 'https://chatgpt.com',
+            account_routing_override: 'NO_CONSTRAINT',
+          },
+        ],
+      })
       return
     }
 
@@ -1373,39 +1580,6 @@ class DesktopE2EServer {
 
     if (request.method === 'GET' && url.pathname === '/api/apps/installed') {
       json(response, 200, { apps: [] })
-      return
-    }
-
-    if (request.method === 'GET' && url.pathname === '/api/im/private-sessions') {
-      json(response, 200, {
-        total: 1,
-        items: [
-          {
-            session_key: 'desktop-e2e-im-session',
-            channel_type: 'dingtalk',
-            channel_label: 'DingTalk',
-            channel_id: 77,
-            conversation_id: 'desktop-e2e-conversation',
-            sender_id: 'desktop-e2e-user',
-            display_name: 'Desktop E2E',
-            mode: 'task',
-            state: 'idle',
-            active_task_id: null,
-            last_seen_at: '2026-08-12T00:00:00.000Z',
-          },
-        ],
-      })
-      return
-    }
-
-    if (request.method === 'POST' && url.pathname === '/api/runtime-work/im-sessions') {
-      const body = await readRequestBody(request)
-      this.runtimeImBindingRequests.push(body)
-      json(response, 200, {
-        address: body.address,
-        boundSessionKeys: body.sessionKeys,
-        notifiedCount: 1,
-      })
       return
     }
 
@@ -1807,6 +1981,7 @@ class DesktopE2EServer {
                 protocol: 'openai-responses',
                 apiFormat: 'responses',
                 weworkModelKind: 'codex-official',
+                codexProviderId: 'openai',
                 ui: { family: 'codex-official', modelLabel: PROVIDER_SWITCH_OFFICIAL_MODEL_LABEL },
               },
               runtime: { family: 'openai.openai-responses' },
@@ -1913,7 +2088,10 @@ class DesktopE2EServer {
       )
       response.setHeader('ETag', '"wework-desktop-e2e-models-v1"')
       json(response, 200, {
-        models: [],
+        models:
+          SELECTED_DESKTOP_SEGMENT === 'model-routing'
+            ? [nativeMatrixCatalogModel(DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)]
+            : [],
       })
       return
     }
@@ -1934,8 +2112,12 @@ class DesktopE2EServer {
     }
 
     const cloudResponsesProxy = url.pathname === '/api/runtime-work/llm-responses-proxy/responses'
+    const officialCodexResponses = url.pathname === '/backend-api/codex/responses'
     const modelProtocol =
-      url.pathname === '/v1/responses' || url.pathname === '/responses' || cloudResponsesProxy
+      url.pathname === '/v1/responses' ||
+      url.pathname === '/responses' ||
+      url.pathname === '/backend-api/codex/responses' ||
+      cloudResponsesProxy
         ? 'responses'
         : url.pathname === '/v1/chat/completions' || url.pathname === '/chat/completions'
           ? 'chat'
@@ -1943,6 +2125,13 @@ class DesktopE2EServer {
             ? 'anthropic'
             : null
     if (request.method === 'POST' && modelProtocol) {
+      if (officialCodexResponses) {
+        assert.match(
+          String(request.headers.authorization ?? ''),
+          /^Bearer /,
+          'The official Codex request did not forward its native bearer token'
+        )
+      }
       if (cloudResponsesProxy) {
         assert.equal(
           request.headers['x-wegent-model-type'],
@@ -1964,6 +2153,7 @@ class DesktopE2EServer {
         acceptedAuthorization: cloudResponsesProxy
           ? 'Bearer wework-desktop-e2e-cloud-token'
           : undefined,
+        acceptAnyBearer: officialCodexResponses,
       })
       return
     }
@@ -1991,7 +2181,8 @@ class DesktopE2EServer {
         const previousLongPoll = this.controlLongPolls.get(previousClientId)
         if (previousLongPoll) {
           clearTimeout(previousLongPoll.timeout)
-          previousLongPoll.response.destroy()
+          previousLongPoll.response.writeHead(410)
+          previousLongPoll.response.end()
           this.controlLongPolls.delete(previousClientId)
         }
         this.controlWindowsByClient.delete(previousClientId)
@@ -2006,18 +2197,25 @@ class DesktopE2EServer {
         })
         for (const [id, pending] of this.commandResults) {
           if (pending.clientId !== previousClientId) continue
+          if (pending.preserveResultAcrossClientReplacement && pending.started) {
+            pending.clientReplacedAt = new Date().toISOString()
+            continue
+          }
           this.commandResults.delete(id)
-          pending.reject(replacementError)
+          // A started refresh click may replace its renderer before reporting its result.
+          if (pending.expectClientReplacement && pending.started) pending.resolve('')
+          else pending.reject(replacementError)
         }
       }
-      this.ready = ready
+      const admittedReady = { ...ready, receivedAtMs: performance.now() }
+      this.ready = admittedReady
       this.readyCount += 1
-      this.readyResolver?.(ready)
+      this.readyResolver?.(admittedReady)
       this.readyResolver = null
       const remainingWaiters = []
       for (const waiter of this.readyWaiters) {
         if (this.readyCount > waiter.readyCount) {
-          waiter.resolve(ready)
+          waiter.resolve(admittedReady)
         } else {
           remainingWaiters.push(waiter)
         }
@@ -2031,7 +2229,7 @@ class DesktopE2EServer {
       const clientId = url.searchParams.get('clientId')
       this.recordControlTransport('poll', clientId)
       if (!clientId || !this.controlWindowsByClient.has(clientId)) {
-        response.writeHead(204)
+        response.writeHead(410)
         response.end()
         return true
       }
@@ -2055,6 +2253,7 @@ class DesktopE2EServer {
 
     if (request.method === 'POST' && url.pathname === '/started') {
       const started = await readRequestBody(request)
+      this.recordControlTransport('started', started.clientId, { commandId: started.id })
       const pending = this.commandResults.get(started.id)
       if (!pending) {
         json(response, 404, { error: `Unknown command ${started.id}` })
@@ -2066,8 +2265,20 @@ class DesktopE2EServer {
         })
         return true
       }
+      const legacyAcknowledgement =
+        pending.usesLegacyRuntimeAcknowledgement &&
+        !Object.hasOwn(started, 'action') &&
+        !Object.hasOwn(started, 'value')
+      if (!legacyAcknowledgement && !matchesRuntimeControlCommand(pending, started)) {
+        json(response, 409, {
+          error: `Command ${started.id} does not match the queued Runtime request`,
+        })
+        return true
+      }
       if (!pending.started) {
         pending.started = true
+        const diagnostic = this.commandHistory.find(command => command.id === started.id)
+        if (diagnostic) diagnostic.startedAt = new Date().toISOString()
         this.commandQueue = this.commandQueue.filter(item => item.command.id !== started.id)
         pending.resolveDelivery()
       }
@@ -2077,27 +2288,63 @@ class DesktopE2EServer {
 
     if (request.method === 'POST' && url.pathname === '/results') {
       const result = await readRequestBody(request)
+      this.recordControlTransport('result-received', result.clientId, {
+        commandId: result.id,
+        actionSucceeded: result.ok,
+        pending: this.commandResults.has(result.id),
+      })
       const pending = this.commandResults.get(result.id)
       if (!pending) {
+        const diagnostic = this.commandHistory.find(
+          command => command.id === result.id && command.clientId === result.clientId
+        )
+        if (diagnostic) {
+          diagnostic.lateResultAt = new Date().toISOString()
+          console.error('[desktop-e2e-control] late result rejected', {
+            id: result.id,
+            action: diagnostic.action,
+            startedAt: diagnostic.startedAt ?? null,
+            failedAt: diagnostic.failedAt ?? null,
+            lateResultAt: diagnostic.lateResultAt,
+            actionSucceeded: result.ok === true,
+          })
+        }
         json(response, 404, { error: `Unknown command ${result.id}` })
         return true
       }
       const resultWindowLabel = this.controlWindowsByClient.get(result.clientId)
+      const acceptsRetiredClientResult =
+        pending.preserveResultAcrossClientReplacement &&
+        pending.started &&
+        result.clientId === pending.clientId &&
+        !resultWindowLabel
       if (
         result.clientId !== pending.clientId ||
-        !resultWindowLabel ||
-        this.controlClientsByWindow.get(resultWindowLabel) !== result.clientId
+        (!acceptsRetiredClientResult &&
+          (!resultWindowLabel ||
+            this.controlClientsByWindow.get(resultWindowLabel) !== result.clientId))
       ) {
         json(response, 409, {
           error: `Command ${result.id} belongs to a different desktop control client`,
         })
         return true
       }
+      const diagnostic = this.commandHistory.find(command => command.id === result.id)
+      if (diagnostic) {
+        diagnostic.resultReceivedAt = new Date().toISOString()
+        diagnostic.actionSucceeded = result.ok === true
+      }
       this.commandResults.delete(result.id)
-      this.controlCommandAvailableAt.set(
-        result.clientId,
-        Date.now() + DESKTOP_CONTROL_COMMAND_INTERVAL_MS
-      )
+      // Observations may check readiness during an input cooldown, but must
+      // neither extend nor shorten the interval between state-changing actions.
+      if (!ELECTRON_OBSERVATION_ACTIONS.has(pending.action)) {
+        const cooldownClientId =
+          this.controlClientsByWindow.get(pending.windowLabel) ?? result.clientId
+        this.controlCommandAvailableAt.set(
+          cooldownClientId,
+          Date.now() + DESKTOP_CONTROL_COMMAND_INTERVAL_MS
+        )
+      }
       if (result.ok) {
         pending.resolve(result.value ?? '')
       } else {
@@ -2109,6 +2356,13 @@ class DesktopE2EServer {
     return false
   }
 
+  async writeNativeApprovalReview(response, body, protocol) {
+    const review = await nativeApprovalModelResponse(body, this.desktopScenario)
+    if (review === null) return false
+    this.writeLocalAssistantMessage(response, { protocol }, review)
+    return true
+  }
+
   async handleModelResponse(request, response, protocol, options = {}) {
     const body = await readRequestBody(request)
     const authorization = request.headers.authorization ?? null
@@ -2117,23 +2371,36 @@ class DesktopE2EServer {
     const authenticated =
       authorization === `Bearer ${MODEL_API_KEY}` ||
       authorization === options.acceptedAuthorization ||
-      request.headers['x-api-key'] === MODEL_API_KEY
+      request.headers['x-api-key'] === MODEL_API_KEY ||
+      (options.acceptAnyBearer === true && authorization?.startsWith('Bearer '))
     if (!authenticated) {
       json(response, 401, { error: 'The Desktop E2E model API key was not forwarded by Codex' })
       return
     }
 
-    if (this.scenario === 'model_protocol_matrix') {
-      this.handleModelProtocolMatrixResponse(response, protocol, body, request.headers)
+    if (await this.writeNativeApprovalReview(response, body, protocol)) return
+
+    if (isReplyPredictionRequest(body)) {
+      this.writeLocalAssistantMessage(response, { protocol }, JSON.stringify({ suggestion: null }))
       return
     }
 
-    if (this.scenario === 'provider_switch_retry') {
-      this.handleProviderSwitchRetryResponse(response, protocol, body, modelRequest)
+    if (protocol === 'responses') {
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const id = `delegated-result-${this.modelRequests.length}`
+        this.writeSse(response, [responseCreated(id), ...resultEvents, responseCompleted(id)])
+        return
+      }
+    }
+
+    if (this.scenario === 'harness_app_models') {
+      this.recordScenarioRequest('harness_app_models', modelRequest)
+      this.writeLocalAssistantMessage(response, { protocol }, 'HARNESS_APP_MODEL_OK')
       return
     }
 
-    if (this.scenario === 'vision_sidecar') {
+    if (this.scenario === 'vision_sidecar' || isReplyPredictionVisionRequest(body)) {
       const serialized = JSON.stringify(body)
       const modelCase = [LOCAL_VISION_SIDECAR_CASE, CLOUD_VISION_SIDECAR_CASE].find(
         candidate => body.model === candidate.sidecarModelId || body.model === candidate.mainModelId
@@ -2143,7 +2410,10 @@ class DesktopE2EServer {
         assert.equal(protocol, 'chat', 'The vision sidecar reached the wrong protocol endpoint')
         assert.equal(body.stream, false, 'The vision sidecar request must not stream')
         assert.ok(serialized.includes('image_url'), 'The vision sidecar did not receive the image')
-        this.visionSidecarRequests.push({ kind: 'vision', body })
+        this.visionSidecarRequests.push({
+          kind: isReplyPredictionVisionRequest(body) ? 'prediction-vision' : 'vision',
+          body,
+        })
         json(response, 200, {
           id: 'desktop-e2e-vision-description',
           object: 'chat.completion',
@@ -2189,6 +2459,59 @@ class DesktopE2EServer {
       }
     }
 
+    if (this.scenario === 'model_protocol_matrix') {
+      try {
+        this.handleModelProtocolMatrixResponse(response, protocol, body, request.headers)
+      } catch (error) {
+        recordMatrixFailure(this, 'request/' + this.matrixState.stage, error)
+        if (this.matrixState.stage === 'hi') {
+          this.matrixState.stage = 'text'
+          this.writeMatrixAssistantMessage(
+            response,
+            this.matrixCase,
+            matrixHiCompletion(this.matrixCase)
+          )
+        } else if (
+          this.matrixState.progressive &&
+          !['complete', 'failed'].includes(this.matrixState.progressive)
+        ) {
+          this.matrixState.progressive = 'failed'
+          this.matrixState.deferAudit = {
+            ...this.matrixState.deferAudit,
+            status: 'failed',
+            error: error.message,
+          }
+          this.writeMatrixAssistantMessage(
+            response,
+            this.matrixCase,
+            matrixDeferredCompletion(this.matrixCase)
+          )
+        } else if (this.matrixState.stage === 'text') {
+          this.matrixState.stage = 'tool'
+          this.writeMatrixAssistantMessage(
+            response,
+            this.matrixCase,
+            matrixTextCompletion(this.matrixCase)
+          )
+        } else {
+          this.matrixState.stage = 'complete'
+          this.writeMatrixAssistantMessage(
+            response,
+            this.matrixCase,
+            matrixToolCompletion(this.matrixCase)
+          )
+        }
+      } finally {
+        writeMatrixReport(this, this.matrixCase)
+      }
+      return
+    }
+
+    if (this.scenario === 'provider_switch_retry') {
+      this.handleProviderSwitchRetryResponse(response, protocol, body, modelRequest)
+      return
+    }
+
     if (this.scenario === 'multimodal_vision') {
       const serialized = JSON.stringify(body)
       assert.equal(
@@ -2220,47 +2543,6 @@ class DesktopE2EServer {
       this.writeSse(response, [
         responseCreated(responseId),
         assistantMessage(MULTIMODAL_VISION_COMPLETION_TEXT),
-        responseCompleted(responseId),
-      ])
-      return
-    }
-
-    if (this.scenario === 'fork_provider_source' || this.scenario === 'fork_provider_follow_up') {
-      const requestKind = codexRequestKind(body)
-      if (requestKind === 'prewarm' || requestKind === 'compaction') {
-        const responseId = `fork-provider-empty-${this.modelRequests.length}`
-        this.writeSse(response, [responseCreated(responseId), responseCompleted(responseId)])
-        return
-      }
-      const expectedModel = LOCAL_MODEL_CASES.find(model => model.protocol === 'responses')
-      assert.ok(expectedModel, 'Missing the responses local model for fork provider verification')
-      assert.equal(
-        protocol,
-        expectedModel.protocol,
-        'The fork provider regression reached the wrong protocol endpoint'
-      )
-      assert.equal(
-        body.model,
-        expectedModel.modelId,
-        'The forked task did not preserve the source model route'
-      )
-      const isFollowUp = this.scenario === 'fork_provider_follow_up'
-      const expectedPrompt = isFollowUp
-        ? FORK_PROVIDER_FOLLOW_UP_PROMPT
-        : FORK_PROVIDER_SOURCE_PROMPT
-      assert.ok(
-        JSON.stringify(body).includes(expectedPrompt),
-        'The fork provider regression request did not contain its expected prompt'
-      )
-      this.recordScenarioRequest(this.scenario, modelRequest)
-      const responseId = `fork-provider-${this.modelRequests.length}`
-      this.writeSse(response, [
-        responseCreated(responseId),
-        assistantMessage(
-          isFollowUp
-            ? FORK_PROVIDER_FOLLOW_UP_COMPLETION_TEXT
-            : FORK_PROVIDER_SOURCE_COMPLETION_TEXT
-        ),
         responseCompleted(responseId),
       ])
       return
@@ -2303,7 +2585,7 @@ class DesktopE2EServer {
       })
       this.writeSse(response, [
         responseCreated(responseId),
-        ...functionCall(publishResult.pollId, tool.name, tool.arguments),
+        ...selectedToolCall(publishResult.pollId, tool),
         responseCompleted(responseId),
       ])
       return
@@ -2325,7 +2607,7 @@ class DesktopE2EServer {
       const tool = selectShellToolCommand(body, publishCommand, this.cloudWorkspacePath)
       this.writeSse(response, [
         responseCreated(responseId),
-        ...functionCall(PLUGIN_WORKSPACE_PUBLISH_CALL_ID, tool.name, tool.arguments),
+        ...selectedToolCall(PLUGIN_WORKSPACE_PUBLISH_CALL_ID, tool),
         responseCompleted(responseId),
       ])
       return
@@ -2451,17 +2733,6 @@ class DesktopE2EServer {
     }
 
     if (
-      this.scenario === 'view_image' &&
-      this.viewImageStage === 'initial' &&
-      !this.viewImageToolLessPrewarmHandled &&
-      !requestAdvertisesViewImageTool(body)
-    ) {
-      this.viewImageToolLessPrewarmHandled = true
-      this.writeSse(response, [responseCreated(responseId), responseCompleted(responseId)])
-      return
-    }
-
-    if (
       this.scenario === 'cloud_initial' &&
       this.cloudModelStage === 'initial' &&
       !this.cloudToolLessPrewarmHandled &&
@@ -2493,152 +2764,6 @@ class DesktopE2EServer {
       return
     }
 
-    if (this.scenario === 'tool_block_order' && !requestAdvertisesShellTool(body)) {
-      this.writeSse(response, [responseCreated(responseId), responseCompleted(responseId)])
-      return
-    }
-
-    if (this.scenario === 'local_markdown_image') {
-      this.recordScenarioRequest('local_markdown_image', modelRequest)
-      assert.ok(
-        JSON.stringify(body).includes(LOCAL_MARKDOWN_IMAGE_PROMPT),
-        'The real Codex request did not contain the local Markdown image prompt'
-      )
-      const imageUrl = pathToFileURL(join(tmpdir(), LOCAL_MARKDOWN_IMAGE_FILENAME)).href
-      this.writeSse(response, [
-        responseCreated(responseId),
-        assistantMessage(`![${LOCAL_MARKDOWN_IMAGE_ALT}](${imageUrl})`),
-        responseCompleted(responseId),
-      ])
-      return
-    }
-
-    if (this.scenario === 'tool_block_order') {
-      this.recordScenarioRequest('tool_block_order', modelRequest)
-      const requestNumber = this.scenarioRequests.get('tool_block_order').length
-      const requestText = JSON.stringify(body)
-
-      if (requestNumber === 1) {
-        assert.ok(
-          requestText.includes(TOOL_BLOCK_ORDER_PROMPT),
-          'The real Codex request did not contain the tool-block-order prompt'
-        )
-        const tool = selectShellToolCommand(body, 'printf earlier-created-tool', this.workspacePath)
-        this.writeSse(response, [
-          responseCreated(responseId),
-          ...functionCall(EARLIER_TOOL_BLOCK_ID, tool.name, tool.arguments),
-          responseCompleted(responseId),
-        ])
-        return
-      }
-
-      if (requestNumber === 2) {
-        assert.equal(
-          requestContainsToolOutput(body, EARLIER_TOOL_BLOCK_ID),
-          true,
-          'The earlier command output did not return through the real Codex tool loop'
-        )
-        const search = selectToolSearch(body, 'node_repl js')
-        this.writeSse(response, [
-          responseCreated(responseId),
-          ...toolSearchResponseEvents(NODE_REPL_TOOL_SEARCH_ID, search),
-          responseCompleted(responseId),
-        ])
-        return
-      }
-
-      if (requestNumber === 3) {
-        const tool = selectMcpTool(body, 'node_repl', 'js', {
-          code: "nodeRepl.write({ status: 'ready', value: 42 })",
-        })
-        this.writeSse(response, [
-          responseCreated(responseId),
-          ...namespacedFunctionCall(
-            NODE_REPL_TOOL_BLOCK_ID,
-            tool.namespace,
-            tool.name,
-            tool.arguments
-          ),
-          responseCompleted(responseId),
-        ])
-        return
-      }
-
-      if (requestNumber === 4) {
-        assert.equal(
-          requestContainsToolOutput(body, NODE_REPL_TOOL_BLOCK_ID),
-          true,
-          'The Node REPL output did not return through the real Codex tool loop'
-        )
-        assert.ok(
-          requestText.includes("{ status: 'executed', result: 84 }"),
-          'The Node REPL MCP server result was not delivered to the model service'
-        )
-        this.resolveToolBlockNodeOutputObserved()
-        await this.toolBlockNodeRelease
-        const search = selectToolSearch(body, 'github issue details')
-        this.writeSse(response, [
-          responseCreated(responseId),
-          ...toolSearchResponseEvents(GENERIC_MCP_TOOL_SEARCH_ID, search),
-          responseCompleted(responseId),
-        ])
-        return
-      }
-
-      if (requestNumber === 5) {
-        const tool = selectMcpTool(body, 'github__issues', 'get_issue_details', {
-          owner: 'wecode-ai',
-          repo: 'Wegent',
-          issue_number: 123,
-        })
-        this.writeSse(response, [
-          responseCreated(responseId),
-          ...namespacedFunctionCall(
-            GENERIC_MCP_TOOL_BLOCK_ID,
-            tool.namespace,
-            tool.name,
-            tool.arguments
-          ),
-          responseCompleted(responseId),
-        ])
-        return
-      }
-
-      if (requestNumber === 6) {
-        assert.equal(
-          requestContainsToolOutput(body, GENERIC_MCP_TOOL_BLOCK_ID),
-          true,
-          'The generic MCP output did not return through the real Codex tool loop'
-        )
-        assert.ok(
-          requestText.includes('Tool detail verification'),
-          'The generic MCP server result was not delivered to the model service'
-        )
-        this.resolveToolBlockGenericOutputObserved()
-        await this.toolBlockGenericRelease
-        const tool = selectShellToolCommand(body, 'printf later-created-tool', this.workspacePath)
-        this.writeSse(response, [
-          responseCreated(responseId),
-          ...functionCall(LATER_TOOL_BLOCK_ID, tool.name, tool.arguments),
-          responseCompleted(responseId),
-        ])
-        return
-      }
-
-      assert.equal(requestNumber, 7, `Unexpected tool-block-order request ${requestNumber}`)
-      assert.equal(
-        requestContainsToolOutput(body, LATER_TOOL_BLOCK_ID),
-        true,
-        'The later command output did not return through the real Codex tool loop'
-      )
-      this.writeSse(response, [
-        responseCreated(responseId),
-        assistantMessage(TOOL_BLOCK_ORDER_COMPLETION_TEXT),
-        responseCompleted(responseId),
-      ])
-      return
-    }
-
     if (this.scenario === 'initial' && this.modelStage === 'initial') {
       this.recordScenarioRequest('initial', modelRequest)
       assert.ok(
@@ -2652,9 +2777,9 @@ class DesktopE2EServer {
       await this.initialToolRelease
       this.writeSse(response, [
         responseCreated(responseId),
-        ...functionCall('wework-e2e-tool-call', tool.name, tool.arguments),
-        ...functionCall('wework-e2e-view-image', image.name, image.arguments, 1),
-        customToolCall('wework-e2e-apply-patch', 'apply_patch', patch),
+        ...selectedToolCall('wework-e2e-tool-call', tool),
+        ...selectedToolCall('wework-e2e-view-image', image, 1),
+        ...applyPatchResponseEvents(body, 'wework-e2e-apply-patch', patch),
         responseCompleted(responseId),
       ])
       return
@@ -2681,7 +2806,7 @@ class DesktopE2EServer {
           const exec = selectProgrammaticExec(body, program)
           this.writeSse(response, [
             responseCreated(responseId),
-            customToolCall(EMBEDDED_BROWSER_SETUP_OPEN_ID, exec.name, exec.input),
+            ...selectedToolCall(EMBEDDED_BROWSER_SETUP_OPEN_ID, { codeMode: exec }),
             responseCompleted(responseId),
           ])
           return
@@ -2736,12 +2861,7 @@ class DesktopE2EServer {
         })
         this.writeSse(response, [
           responseCreated(responseId),
-          ...namespacedFunctionCall(
-            EMBEDDED_BROWSER_SETUP_OPEN_ID,
-            browserTool.namespace,
-            browserTool.name,
-            browserTool.arguments
-          ),
+          ...selectedToolCall(EMBEDDED_BROWSER_SETUP_OPEN_ID, browserTool),
           responseCompleted(responseId),
         ])
         return
@@ -2789,7 +2909,7 @@ class DesktopE2EServer {
           const exec = selectProgrammaticExec(body, program)
           this.writeSse(response, [
             responseCreated(responseId),
-            customToolCall(EMBEDDED_BROWSER_BRIDGE_COLLISION_OPEN_ID, exec.name, exec.input),
+            ...selectedToolCall(EMBEDDED_BROWSER_BRIDGE_COLLISION_OPEN_ID, { codeMode: exec }),
             responseCompleted(responseId),
           ])
           return
@@ -2850,12 +2970,7 @@ class DesktopE2EServer {
         })
         this.writeSse(response, [
           responseCreated(responseId),
-          ...namespacedFunctionCall(
-            EMBEDDED_BROWSER_BRIDGE_COLLISION_OPEN_ID,
-            browserTool.namespace,
-            browserTool.name,
-            browserTool.arguments
-          ),
+          ...selectedToolCall(EMBEDDED_BROWSER_BRIDGE_COLLISION_OPEN_ID, browserTool),
           responseCompleted(responseId),
         ])
         return
@@ -2993,7 +3108,7 @@ class DesktopE2EServer {
         this.writeSse(response, [
           responseCreated(responseId),
           preToolMessage,
-          ...functionCall('wework-e2e-guidance-scroll-tool', tool.name, tool.arguments),
+          ...selectedToolCall('wework-e2e-guidance-scroll-tool', tool),
           responseCompleted(responseId, [preToolMessage.item]),
         ])
         return
@@ -3033,44 +3148,6 @@ class DesktopE2EServer {
         return
       }
       assert.fail(`Unexpected guidance scroll model stage: ${this.guidanceScrollStage}`)
-    }
-
-    if (this.scenario === 'view_image' && this.viewImageStage === 'initial') {
-      this.recordScenarioRequest('view_image', modelRequest)
-      assert.ok(
-        JSON.stringify(body).includes(VIEW_IMAGE_PROMPT),
-        'The real Codex request did not contain the view_image prompt'
-      )
-      const image = selectViewImageTool(body, this.workspacePath)
-      this.viewImageStage = 'awaiting_tool_output'
-      this.writeSse(response, [
-        responseCreated(responseId),
-        ...functionCall('wework-e2e-view-image', image.name, image.arguments),
-        responseCompleted(responseId),
-      ])
-      return
-    }
-
-    if (this.scenario === 'view_image') {
-      assert.equal(
-        this.viewImageStage,
-        'awaiting_tool_output',
-        `Unexpected desktop E2E view_image stage: ${this.viewImageStage}`
-      )
-      this.recordScenarioRequest('view_image', modelRequest)
-      assert.equal(
-        requestContainsToolOutput(body, 'wework-e2e-view-image'),
-        true,
-        'The real Codex request did not report the view_image tool output to the model service'
-      )
-      this.viewImageStage = 'complete'
-      await new Promise(resolvePromise => setTimeout(resolvePromise, 250))
-      this.writeSse(response, [
-        responseCreated(responseId),
-        assistantMessage(VIEW_IMAGE_COMPLETION_TEXT),
-        responseCompleted(responseId),
-      ])
-      return
     }
 
     if (this.scenario === 'concurrent_memory') {
@@ -3119,7 +3196,7 @@ class DesktopE2EServer {
       this.memoryStage = 'awaiting_tool_output'
       this.writeSse(response, [
         responseCreated(responseId),
-        ...functionCall('wework-memory-tool-call', tool.name, tool.arguments),
+        ...selectedToolCall('wework-memory-tool-call', tool),
         responseCompleted(responseId),
       ])
       return
@@ -3146,7 +3223,8 @@ class DesktopE2EServer {
       )
       const tool = selectShellToolCommand(
         body,
-        `printf '%s' "$WEGENT_SKILL_USER_NAME"`,
+        this.personalRemoteCloudIdentityCommand ??
+          `node -e "process.stdout.write(process.env.WEGENT_SKILL_USER_NAME || '')"`,
         this.cloudWorkspacePath,
         { yieldTimeMs: 10_000 }
       )
@@ -3154,8 +3232,8 @@ class DesktopE2EServer {
       this.cloudModelStage = 'awaiting_tool_output'
       this.writeSse(response, [
         responseCreated(responseId),
-        ...functionCall(CLOUD_RUNTIME_IDENTITY_TOOL_CALL_ID, tool.name, tool.arguments),
-        customToolCall('wework-cloud-e2e-apply-patch', 'apply_patch', patch),
+        ...selectedToolCall(CLOUD_RUNTIME_IDENTITY_TOOL_CALL_ID, tool),
+        ...applyPatchResponseEvents(body, 'wework-cloud-e2e-apply-patch', patch),
         responseCompleted(responseId),
       ])
       return
@@ -3169,9 +3247,14 @@ class DesktopE2EServer {
         'The real cloud Codex request did not report its tool output to the model service'
       )
       const identityToolOutput = toolOutputText(body, CLOUD_RUNTIME_IDENTITY_TOOL_CALL_ID) ?? ''
-      assert.equal(
-        identityToolOutput.trim().endsWith(`Output:\n${CLOUD_AUTHENTICATED_USER_NAME}`),
-        true,
+      assert.ok(
+        /Process exited with code 0\b/.test(identityToolOutput),
+        this.personalRemoteCloudIdentityCommand
+          ? 'The remote personal task Shell did not authenticate to the CI Backend'
+          : 'The cloud task Shell did not return its authenticated username'
+      )
+      assert.ok(
+        identityToolOutput.trim().split('\n').at(-1) === CLOUD_AUTHENTICATED_USER_NAME,
         'The real cloud executor did not expose the authenticated Wework user identity'
       )
       const stream = streamingTextEvents(responseId, CLOUD_COMPLETION_TEXT)
@@ -3326,11 +3409,7 @@ class DesktopE2EServer {
         await this.holdSubsequentGoalRestartResume('goal_restart_blocker')
         response.end(
           createSse([
-            ...functionCall(
-              'wework-e2e-goal-restart-blocker-complete',
-              updateGoal.name,
-              updateGoal.arguments
-            ),
+            ...selectedToolCall('wework-e2e-goal-restart-blocker-complete', updateGoal),
             responseCompleted(responseId),
           ])
         )
@@ -3376,11 +3455,7 @@ class DesktopE2EServer {
         await this.goalRestartResumeRelease
         this.writeSse(response, [
           responseCreated(responseId),
-          ...functionCall(
-            'wework-e2e-cloud-goal-restart-complete',
-            updateGoal.name,
-            updateGoal.arguments
-          ),
+          ...selectedToolCall('wework-e2e-cloud-goal-restart-complete', updateGoal),
           responseCompleted(responseId),
         ])
         return
@@ -3444,11 +3519,7 @@ class DesktopE2EServer {
         await this.holdSubsequentGoalRestartResume('goal_restart')
         response.end(
           createSse([
-            ...functionCall(
-              'wework-e2e-goal-restart-complete',
-              updateGoal.name,
-              updateGoal.arguments
-            ),
+            ...selectedToolCall('wework-e2e-goal-restart-complete', updateGoal),
             responseCompleted(responseId),
           ])
         )
@@ -3532,7 +3603,7 @@ class DesktopE2EServer {
         response.end(
           createSse([
             ...stream.finish.slice(0, -1),
-            ...functionCall('wework-e2e-goal-idle-complete', updateGoal.name, updateGoal.arguments),
+            ...selectedToolCall('wework-e2e-goal-idle-complete', updateGoal),
             responseCompleted(responseId),
           ])
         )
@@ -3624,7 +3695,7 @@ class DesktopE2EServer {
         this.goalBusyStage = 'awaiting_update_output'
         this.writeSse(response, [
           responseCreated(responseId),
-          ...functionCall('wework-e2e-goal-busy-complete', updateGoal.name, updateGoal.arguments),
+          ...selectedToolCall('wework-e2e-goal-busy-complete', updateGoal),
           responseCompleted(responseId),
         ])
         return
@@ -3884,7 +3955,7 @@ class DesktopE2EServer {
       await this.requestUserInputRelease
       this.writeSse(response, [
         responseCreated(responseId),
-        ...functionCall('wework-e2e-request-user-input', tool.name, tool.arguments),
+        ...selectedToolCall('wework-e2e-request-user-input', tool),
         responseCompleted(responseId),
       ])
       this.resolveRequestUserInputResponseWritten()
@@ -3893,6 +3964,33 @@ class DesktopE2EServer {
 
     if (this.scenario === 'request_user_input_async') {
       this.recordScenarioRequest('request_user_input_async', modelRequest)
+      if (JSON.stringify(body).includes(REQUEST_USER_INPUT_FREE_TEXT_PROMPT)) {
+        const callId = 'wework-e2e-request-user-input-free-text'
+        const toolOutput = toolOutputText(body, callId)
+        if (toolOutput !== null) {
+          assert.deepEqual(JSON.parse(toolOutput), { accepted: true })
+          const answered = hasUserReplyAfterToolOutput(
+            body,
+            callId,
+            REQUEST_USER_INPUT_FREE_TEXT_ANSWER
+          )
+          this.writeSse(response, [
+            responseCreated(responseId),
+            assistantMessage(answered ? REQUEST_USER_INPUT_FREE_TEXT_COMPLETE : '等待回答'),
+            responseCompleted(responseId),
+          ])
+          return
+        }
+        const tool = selectTool(body, 'request_user_input_async', {
+          questions: [{ title: REQUEST_USER_INPUT_FREE_TEXT_QUESTION }],
+        })
+        this.writeSse(response, [
+          responseCreated(responseId),
+          ...selectedToolCall(callId, tool),
+          responseCompleted(responseId),
+        ])
+        return
+      }
       const serializedBody = JSON.stringify(body)
       // Two variants share this scenario: a question answered after the turn
       // settles, and one answered while the model is still working.
@@ -3913,19 +4011,28 @@ class DesktopE2EServer {
           'The async request-user-input tool must acknowledge without an answer'
         )
         if (keepsRunning) {
-          // Keep the turn running until the test has answered the live question,
-          // then let the model finish with its completion message.
-          await this.asyncRequestUserInputKeepsRunningRelease
+          const answered = hasUserReplyAfterToolOutput(
+            body,
+            callId,
+            REQUEST_USER_INPUT_ASYNC_BUSY_ANSWER
+          )
+          // Guidance acceptance precedes application. Release the original response
+          // so Codex can apply the answer, then hold its next real model request.
+          await (answered
+            ? this.asyncRequestUserInputAnswerRelease
+            : this.asyncRequestUserInputKeepsRunningRelease)
           this.writeSse(response, [
             responseCreated(responseId),
-            assistantMessage(REQUEST_USER_INPUT_ASYNC_BUSY_COMPLETION_TEXT),
+            assistantMessage(
+              answered
+                ? REQUEST_USER_INPUT_ASYNC_BUSY_COMPLETION_TEXT
+                : REQUEST_USER_INPUT_ASYNC_WAITING_TEXT
+            ),
             responseCompleted(responseId),
           ])
           return
         }
-        const answered = inputUserMessageTexts(body).some(text =>
-          text.includes(REQUEST_USER_INPUT_ASYNC_ANSWER)
-        )
+        const answered = hasUserReplyAfterToolOutput(body, callId, REQUEST_USER_INPUT_ASYNC_ANSWER)
         this.writeSse(response, [
           responseCreated(responseId),
           assistantMessage(
@@ -3954,60 +4061,22 @@ class DesktopE2EServer {
       })
       this.writeSse(response, [
         responseCreated(responseId),
-        ...functionCall(callId, tool.name, tool.arguments),
+        ...selectedToolCall(callId, tool),
         responseCompleted(responseId),
       ])
       return
     }
 
+    if (this.scenario === CONCURRENT_SCENARIO) {
+      await respondToConcurrentMcpInput(this, body, response, responseId, modelRequest)
+      return
+    }
+
+    if (handleRiskyCommandApproval(this, body, response, responseId, modelRequest)) return
+
     if (this.scenario === 'mcp_elicitation') {
       this.recordScenarioRequest('mcp_elicitation', modelRequest)
-      const requestNumber = this.scenarioRequests.get('mcp_elicitation').length
-      const requestText = JSON.stringify(body)
-
-      if (requestNumber === 1) {
-        assert.ok(
-          requestText.includes(MCP_ELICITATION_PROMPT),
-          'The real Codex request did not contain the MCP elicitation prompt'
-        )
-        const search = selectToolSearch(body, MCP_ELICITATION_TOOL_NAME)
-        this.writeSse(response, [
-          responseCreated(responseId),
-          ...toolSearchResponseEvents(MCP_ELICITATION_SEARCH_ID, search),
-          responseCompleted(responseId),
-        ])
-        return
-      }
-
-      if (requestNumber === 2) {
-        const tool = selectMcpTool(body, MCP_ELICITATION_NAMESPACE, MCP_ELICITATION_TOOL_NAME, {})
-        this.writeSse(response, [
-          responseCreated(responseId),
-          ...namespacedFunctionCall(
-            MCP_ELICITATION_CALL_ID,
-            tool.namespace,
-            tool.name,
-            tool.arguments
-          ),
-          responseCompleted(responseId),
-        ])
-        return
-      }
-
-      assert.equal(requestNumber, 3, `Unexpected MCP elicitation request ${requestNumber}`)
-      assert.ok(
-        requestContainsToolOutput(body, MCP_ELICITATION_CALL_ID),
-        'The MCP elicitation tool output did not return to the real model request'
-      )
-      assert.ok(
-        requestText.includes(MCP_ELICITATION_ACCEPTED_MARKER),
-        'The MCP server did not return the accepted audience marker to the model'
-      )
-      this.writeSse(response, [
-        responseCreated(responseId),
-        assistantMessage(MCP_ELICITATION_COMPLETION_TEXT),
-        responseCompleted(responseId),
-      ])
+      this.writeSse(response, this.mcpElicitationModel(body, responseId))
       return
     }
 
@@ -4063,7 +4132,7 @@ class DesktopE2EServer {
         )
         this.writeSse(response, [
           responseCreated(responseId),
-          ...functionCall('wework-e2e-official-plugin-skill', shell.name, shell.arguments),
+          ...selectedToolCall('wework-e2e-official-plugin-skill', shell),
           responseCompleted(responseId),
         ])
         return
@@ -4103,12 +4172,7 @@ class DesktopE2EServer {
         })
         this.writeSse(response, [
           responseCreated(responseId),
-          ...namespacedFunctionCall(
-            'wework-e2e-official-plugin-mcp',
-            mcpTool.namespace,
-            mcpTool.name,
-            mcpTool.arguments
-          ),
+          ...selectedToolCall('wework-e2e-official-plugin-mcp', mcpTool),
           responseCompleted(responseId),
         ])
         return
@@ -4122,23 +4186,6 @@ class DesktopE2EServer {
       this.writeSse(response, [
         responseCreated(responseId),
         assistantMessage(OFFICIAL_PLUGIN_COMPLETION_TEXT),
-        responseCompleted(responseId),
-      ])
-      return
-    }
-
-    if (this.scenario === 'skill_mention_display') {
-      this.recordScenarioRequest('skill_mention_display', modelRequest)
-      const requestText = JSON.stringify(body)
-      assert.ok(
-        requestText.includes(QUALIFIED_SKILL_MENTION_PROMPT) &&
-          requestText.includes(`${OFFICIAL_PLUGIN_NAME}:${OFFICIAL_PLUGIN_SKILL_NAME}`) &&
-          requestText.includes(this.officialPluginSkillPath),
-        'The real Codex request did not preserve the qualified structured skill mention'
-      )
-      this.writeSse(response, [
-        responseCreated(responseId),
-        assistantMessage(QUALIFIED_SKILL_MENTION_COMPLETION_TEXT),
         responseCompleted(responseId),
       ])
       return
@@ -4182,12 +4229,7 @@ class DesktopE2EServer {
         const tool = selectMcpTool(body, 'wework_space', 'get_current_context', {})
         this.writeSse(response, [
           responseCreated(responseId),
-          ...namespacedFunctionCall(
-            'late-bound-project-space-context',
-            tool.namespace,
-            tool.name,
-            tool.arguments
-          ),
+          ...selectedToolCall('late-bound-project-space-context', tool),
           responseCompleted(responseId),
         ])
         return
@@ -4207,12 +4249,7 @@ class DesktopE2EServer {
         const tool = selectMcpTool(body, 'wework_space', 'list_item_attachments', {})
         this.writeSse(response, [
           responseCreated(responseId),
-          ...namespacedFunctionCall(
-            'late-bound-project-space-attachments',
-            tool.namespace,
-            tool.name,
-            tool.arguments
-          ),
+          ...selectedToolCall('late-bound-project-space-attachments', tool),
           responseCompleted(responseId),
         ])
         return
@@ -4293,6 +4330,11 @@ class DesktopE2EServer {
         false,
         'The edited turn retained the original prompt in the latest model input'
       )
+      assert.equal(
+        JSON.stringify(body).includes(MESSAGE_EDIT_ORIGINAL_PROMPT),
+        false,
+        'The edited model context retained the original prompt after reverting the thread'
+      )
       this.writeSse(response, [
         responseCreated(responseId),
         assistantMessage(MESSAGE_EDIT_UPDATED_COMPLETION_TEXT),
@@ -4320,46 +4362,6 @@ class DesktopE2EServer {
       return
     }
 
-    if (this.scenario === 'automation') {
-      this.recordScenarioRequest('automation', modelRequest)
-      if (this.automationStage === 'manual_goal' || this.automationStage === 'scheduled_goal') {
-        assert.ok(
-          JSON.stringify(body).includes(AUTOMATION_PROMPT),
-          'The automation prompt was lost before model execution'
-        )
-        const updateGoal = selectTool(body, 'update_goal', { status: 'complete' })
-        const callId =
-          this.automationStage === 'manual_goal'
-            ? 'wework-e2e-automation-manual-goal'
-            : 'wework-e2e-automation-scheduled-goal'
-        this.automationStage =
-          this.automationStage === 'manual_goal' ? 'manual_goal_output' : 'scheduled_goal_output'
-        this.writeSse(response, [
-          responseCreated(responseId),
-          ...functionCall(callId, updateGoal.name, updateGoal.arguments),
-          responseCompleted(responseId),
-        ])
-        return
-      }
-      assert.equal(
-        requestContainsToolOutput(body),
-        true,
-        'The automation Goal did not return its update_goal output'
-      )
-      const manualRun = this.automationStage === 'manual_goal_output'
-      assert.ok(
-        manualRun || this.automationStage === 'scheduled_goal_output',
-        `Unexpected automation model stage: ${this.automationStage}`
-      )
-      this.automationStage = manualRun ? 'scheduled_goal' : 'complete'
-      this.writeSse(response, [
-        responseCreated(responseId),
-        assistantMessage(`${AUTOMATION_COMPLETION_TEXT}_${manualRun ? 1 : 2}`),
-        responseCompleted(responseId),
-      ])
-      return
-    }
-
     if (this.scenario === 'fresh_chat') {
       this.recordScenarioRequest('fresh_chat', modelRequest)
       assert.ok(JSON.stringify(body).includes(FRESH_CHAT_PROMPT), 'The fresh chat prompt was lost')
@@ -4370,7 +4372,11 @@ class DesktopE2EServer {
       )
       this.writeSse(response, [
         responseCreated(responseId),
-        assistantMessage(FRESH_CHAT_COMPLETION_TEXT),
+        assistantMessage(
+          JSON.stringify(body).includes(DIAGRAM_REGRESSION_MARKER)
+            ? DIAGRAM_REGRESSION_RESPONSE
+            : FRESH_CHAT_COMPLETION_TEXT
+        ),
         responseCompleted(responseId),
       ])
       return
@@ -4522,6 +4528,55 @@ class DesktopE2EServer {
       return
     }
 
+    if (
+      this.scenario === 'image_preview_resize' ||
+      this.scenario === 'side_chat_image_preview_resize' ||
+      this.scenario === 'image_preview_comment' ||
+      this.scenario === 'image_preview_markup_save' ||
+      this.scenario === 'image_preview_markup_instructions' ||
+      this.scenario === 'image_erase'
+    ) {
+      const turn = body.input?.findLast?.(item => item.role === 'user')
+      const parts = turn?.content ?? []
+      const editText = parts
+        .filter(part => part.type === 'input_text')
+        .map(part => part.text)
+        .join('\n')
+      const isComment = this.scenario === 'image_preview_comment'
+      const isSavedMarkup = this.scenario === 'image_preview_markup_save'
+      const isMarkupInstructions = this.scenario === 'image_preview_markup_instructions'
+      const isErase = this.scenario === 'image_erase'
+      if (isSavedMarkup) {
+        assert.match(editText, /Preserve this unsent image-edit draft/)
+        assert.match(editText, /[(（]x[:：]\s*50%[,，]\s*y[:：]\s*50%[)）]\s*Review the saved mark/)
+        assert.match(
+          editText,
+          /[(（]x[:：]\s*50%[,，]\s*y[:：]\s*50%[)）]\s*Review the mark saved in Files/
+        )
+      } else if (isComment) {
+        assert.match(editText, /(?:Image|图像) 1[:：]/)
+        assert.match(
+          editText,
+          /1\.\s*[(（]x[:：]\s*50%[,，]\s*y[:：]\s*50%[)）]\s*Inspect this area/
+        )
+      } else if (isMarkupInstructions) {
+        assert.match(editText, /Compare the highlighted regions before editing/)
+      } else if (isErase) {
+        assert.match(editText, /remove the area marked in white/i)
+      } else {
+        assert.match(editText, /aspect ratio 16:9/)
+      }
+      assert.equal(parts.filter(part => part.type === 'input_image').length, isErase ? 2 : 1)
+      if (!isSavedMarkup) assert.doesNotMatch(editText, /Preserve this unsent image-edit draft/)
+      this.recordScenarioRequest(this.scenario, modelRequest)
+      this.writeSse(response, [
+        responseCreated(responseId),
+        assistantMessage(IMAGE_EDIT_COMPLETION_TEXT[this.scenario]),
+        responseCompleted(responseId),
+      ])
+      return
+    }
+
     if (this.scenario === 'pasted_workspace_paths') {
       this.recordScenarioRequest('pasted_workspace_paths', modelRequest)
       const requestText = JSON.stringify(body).replaceAll('\\', '/')
@@ -4603,7 +4658,7 @@ class DesktopE2EServer {
         await this.sideChatGuidanceRelease
         this.writeSse(response, [
           responseCreated(responseId),
-          ...functionCall('wework-e2e-side-chat-guidance-tool', tool.name, tool.arguments),
+          ...selectedToolCall('wework-e2e-side-chat-guidance-tool', tool),
           responseCompleted(responseId),
         ])
         return
@@ -4675,11 +4730,26 @@ class DesktopE2EServer {
     }
 
     if (this.scenario === 'cancellation') {
-      this.recordScenarioRequest('cancellation', modelRequest)
-      assert.ok(
-        JSON.stringify(body).includes(CANCELLATION_PROMPT),
-        'The real Codex request did not contain the cancellation prompt'
-      )
+      const requestText = JSON.stringify(body)
+      const latestUserText = inputUserMessageTexts(body).at(-1) ?? ''
+      if (latestUserText.includes(CHECKPOINT_TASK_PROMPT)) {
+        this.recordScenarioRequest('cancellation_replacement', modelRequest)
+        this.writeSse(response, [
+          responseCreated(responseId),
+          assistantMessage(CHECKPOINT_TASK_COMPLETION_TEXT),
+          responseCompleted(responseId),
+        ])
+        return
+      }
+      if (latestUserText.includes(CANCELLATION_RUNNING_PROMPT)) {
+        this.recordScenarioRequest('cancellation_running', modelRequest)
+      } else {
+        this.recordScenarioRequest('cancellation', modelRequest)
+        assert.ok(
+          requestText.includes(CANCELLATION_PROMPT),
+          'The real Codex request did not contain the cancellation prompt'
+        )
+      }
       response.writeHead(200, {
         'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'no-cache',
@@ -4954,7 +5024,7 @@ class DesktopE2EServer {
       )
       assert.equal(
         body.model,
-        PROVIDER_SWITCH_OFFICIAL_OPTION_ID,
+        PROVIDER_SWITCH_OFFICIAL_MODEL_ID,
         `The provider-switch retry was routed to ${String(body.model)} instead of official GPT`
       )
       const responseId = 'provider-switch-gpt-complete'
@@ -4978,7 +5048,53 @@ class DesktopE2EServer {
       const responseId = 'provider-switch-resume-luna-complete'
       this.writeSse(response, [
         responseCreated(responseId),
+        reasoningTextItem('provider-switch-foreign-reasoning', PROVIDER_SWITCH_FOREIGN_REASONING),
         assistantMessage(PROVIDER_SWITCH_RESUME_COMPLETION),
+        responseCompleted(responseId),
+      ])
+      return
+    }
+    if (promptRequestCount === 4) {
+      assert.ok(
+        serialized.includes(PROVIDER_SWITCH_REASONING_PROMPT),
+        'The official follow-up lost its prompt'
+      )
+      assert.equal(
+        body.model,
+        PROVIDER_SWITCH_OFFICIAL_MODEL_ID,
+        'The follow-up was routed to the wrong official model'
+      )
+      const reasoning = (body.input ?? []).find(
+        item =>
+          item.type === 'reasoning' &&
+          item.summary?.some(
+            part => part.type === 'summary_text' && part.text === PROVIDER_SWITCH_FOREIGN_REASONING
+          )
+      )
+      assert.ok(
+        reasoning,
+        'The official follow-up did not replay the third-party reasoning summary'
+      )
+      assert.deepEqual(
+        reasoning.content,
+        [],
+        'Official GPT received a non-empty reasoning content array'
+      )
+      assert.equal(
+        reasoning.summary?.[0]?.text,
+        PROVIDER_SWITCH_FOREIGN_REASONING,
+        'Official GPT lost the promoted reasoning summary'
+      )
+      assert.equal(
+        'encrypted_content' in reasoning,
+        false,
+        'Official GPT received foreign reasoning state'
+      )
+      assert.equal('id' in reasoning, false, 'Official GPT received a foreign reasoning item id')
+      const responseId = 'provider-switch-reasoning-complete'
+      this.writeSse(response, [
+        responseCreated(responseId),
+        assistantMessage(PROVIDER_SWITCH_REASONING_COMPLETION),
         responseCompleted(responseId),
       ])
       return
@@ -4993,6 +5109,24 @@ class DesktopE2EServer {
     assert.equal(protocol, model.protocol, `${matrixCaseId(model)} reached the wrong endpoint`)
     assert.equal(body.model, model.modelId, `${matrixCaseId(model)} forwarded the wrong model ID`)
     state.requests.push({ body, headers })
+    const evidenceDirectory = captureMatrixRequest(this, model, body)
+
+    if (model.providerProfileId === 'deepseek') {
+      const unsupported = wireDeclarations(body, protocol).find(
+        tool => tool.type === 'custom' && tool.name !== 'apply_patch'
+      )
+      if (unsupported) {
+        const message = `Unsupported custom tool: '${unsupported.name}'. Only 'apply_patch' is supported.`
+        recordMatrixFailure(this, 'deepseek-tool-contract', new Error(message))
+        console.error(`[deepseek-matrix] ${message}`)
+        json(response, 400, { error: { message, type: 'invalid_request_error' } })
+        return
+      }
+      const exec = wireDeclarations(body, protocol).find(tool =>
+        ['exec', 'functions__exec'].includes(tool.name)
+      )
+      if (exec) assert.equal(exec.type, 'function', 'DeepSeek exec must use function tools')
+    }
 
     const requestKind = codexRequestKind(body)
     if (requestKind === 'prewarm' || requestKind === 'compaction') {
@@ -5002,6 +5136,44 @@ class DesktopE2EServer {
 
     const serialized = JSON.stringify(body)
     this.assertMatrixRequestEnvelope(model, body, headers)
+    if (state.stage === 'hi') {
+      const budget = countModelRequest(body)
+      writeFileSync(`${evidenceDirectory}.hi-budget.json`, JSON.stringify(budget, null, 2))
+      state.hi = {
+        skills: matrixSkillNames(body),
+        ...budget,
+        declarationForm: body.input?.some(item => item.type === 'additional_tools')
+          ? 'additional_tools'
+          : 'top-level-tools',
+        tools: wireDeclarations(body, model.protocol).map(tool => ({
+          name: tool.name ?? tool.type,
+          namespace: tool.namespace ?? null,
+        })),
+      }
+      try {
+        this.matrixSkillBaselines ??= {}
+        const baseline = (this.matrixSkillBaselines[model.execution] ??= state.hi.skills)
+        const missing = baseline.filter(name => !state.hi.skills.includes(name))
+        assert.deepEqual(missing, [], 'Protocol switching lost enabled skill metadata')
+        assertProgressiveHi(body, model, budget)
+      } catch (error) {
+        recordMatrixFailure(this, 'hi', error)
+      }
+      state.stage = 'text'
+      this.writeMatrixAssistantMessage(response, model, matrixHiCompletion(model))
+      return
+    }
+    if (state.progressive !== 'failed') {
+      if (
+        !hasMatrixExec(body, model.protocol) &&
+        (state.directAuditStage || serialized.includes(matrixDeferredPrompt(model))) &&
+        state.progressive !== 'complete'
+      ) {
+        state.progressive = 'direct-audit'
+        if (handleDirectMatrixAudit(this, response, model, body)) return
+      }
+      if (handleProgressiveMatrixTurn(this, response, model, body)) return
+    }
     this.assertMatrixTools(model, body)
     if (state.stage === 'text') {
       if (!serialized.includes(matrixTextPrompt(model))) {
@@ -5076,6 +5248,10 @@ class DesktopE2EServer {
   }
 
   assertMatrixTools(model, body) {
+    if (hasMatrixExec(body, model.protocol)) {
+      assertCodeModeMatrixRequest(body, model)
+      return
+    }
     const tools = Array.isArray(body.tools) ? body.tools : []
     const applyPatch = tools.find(
       candidate => (candidate?.name ?? candidate?.function?.name) === 'apply_patch'
@@ -5118,6 +5294,10 @@ class DesktopE2EServer {
   }
 
   assertMatrixToolOutput(model, body) {
+    if (hasMatrixExec(body, model.protocol)) {
+      assertCodeModeMatrixPatch(body, model)
+      return
+    }
     if (model.protocol === 'responses') {
       const expectedType =
         model.source === 'local' || model.requestMode === 'standard'
@@ -5185,6 +5365,11 @@ class DesktopE2EServer {
   }
 
   writeMatrixToolCall(response, model) {
+    const body = this.matrixState.requests.at(-1).body
+    if (hasMatrixExec(body, model.protocol)) {
+      writeCodeModeMatrixPatch(this, response, model, body)
+      return
+    }
     const patch = matrixPatch(model)
     if (model.protocol === 'responses') {
       const id = `matrix-${matrixCaseId(model)}-tool`
@@ -5825,7 +6010,7 @@ class DesktopE2EServer {
       const id = `local-${model.protocol}-browser-open`
       this.writeSse(response, [
         responseCreated(id),
-        ...functionCall(callId, tool.name, tool.arguments),
+        ...selectedToolCall(callId, tool),
         responseCompleted(id),
       ])
       return
@@ -6147,4 +6332,10 @@ class DesktopE2EServer {
   }
 }
 
-export { DesktopE2EServer, inputUserMessageTexts }
+export {
+  DesktopE2EServer,
+  findNestedString,
+  hasUserReplyAfterToolOutput,
+  inputUserMessageTexts,
+  requestContainsSkillLocator,
+}

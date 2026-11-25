@@ -28,14 +28,17 @@ function task(overrides: Partial<RuntimeTaskSummary> = {}): RuntimeTaskSummary {
   }
 }
 
-function runtimeWork(summary: RuntimeTaskSummary): RuntimeWorkListResponse {
+function runtimeWork(
+  summary: RuntimeTaskSummary,
+  deviceId = address.deviceId
+): RuntimeWorkListResponse {
   return {
     projects: [
       {
         project: { key: 'project-1', id: 1, name: 'Wegent' },
         deviceWorkspaces: [
           {
-            deviceId: address.deviceId,
+            deviceId,
             available: true,
             workspacePath: address.workspacePath ?? '',
             tasks: [summary],
@@ -58,6 +61,115 @@ function transcript(overrides: Partial<RuntimePaneTranscript> = {}): RuntimePane
 }
 
 describe('RuntimeTaskLifecycleStore', () => {
+  test('notifies only the changed task and follows its device alias', () => {
+    const store = new RuntimeTaskLifecycleStore('task-subscriptions')
+    const alias = { ...address, deviceId: 'app-record-70' }
+    const other = { ...address, deviceId: 'other-device' }
+    const onAlias = vi.fn()
+    const onCanonical = vi.fn()
+    const onOther = vi.fn()
+    const unsubscribe = store.subscribeTask(alias, onAlias)
+    store.subscribeTask(address, onCanonical)
+    store.subscribeTask(other, onOther)
+
+    store.turnStarted(other, 'other-turn')
+    expect(onOther).toHaveBeenCalledOnce()
+    expect(onAlias).not.toHaveBeenCalled()
+    expect(onCanonical).not.toHaveBeenCalled()
+    store.turnStarted(alias, 'alias-turn')
+    expect(onAlias).toHaveBeenCalledOnce()
+    expect(onCanonical).not.toHaveBeenCalled()
+
+    const work = runtimeWork(task({ running: true }))
+    work.projects[0].deviceWorkspaces[0].remoteHostId = alias.deviceId
+    store.syncRuntimeWork(work)
+    expect(onAlias).toHaveBeenCalledTimes(2)
+    expect(onCanonical).toHaveBeenCalledOnce()
+    store.remove(address)
+    expect(onAlias).toHaveBeenCalledTimes(3)
+    expect(onCanonical).toHaveBeenCalledTimes(2)
+
+    unsubscribe()
+    store.turnStarted(address, 'new-turn')
+    expect(onAlias).toHaveBeenCalledTimes(3)
+    expect(onCanonical).toHaveBeenCalledTimes(3)
+    expect(onOther).toHaveBeenCalledOnce()
+  })
+
+  test.each(['done', 'failed', 'cancelled'])(
+    'settles a recovered %s historical turn with the latest transcript outcome',
+    historicalStatus => {
+      const store = new RuntimeTaskLifecycleStore('cold-history-settlement')
+      const completedWork = runtimeWork(
+        task({
+          status: 'done',
+          completedAt: 2000,
+          runtimeHandle: { lastTurnId: 'turn-2' },
+        })
+      )
+      store.syncRuntimeWork(completedWork)
+      const alias = { ...address, deviceId: 'app-record-70' }
+      store.turnStarted(alias, 'turn-1')
+      completedWork.projects[0].deviceWorkspaces[0].remoteHostId = alias.deviceId
+      store.syncRuntimeWork(completedWork)
+      expect(store.getTask(address)?.turn.id).toBe('turn-1')
+
+      store.syncTranscript(
+        address,
+        transcript({
+          running: false,
+          turns: [
+            { id: 'turn-1', status: historicalStatus, completedAt: 1000, items: [] },
+            { id: 'turn-2', status: 'done', completedAt: 2000, items: [] },
+          ],
+        })
+      )
+
+      expect(store.getTask(address)?.derived.isBusy).toBe(false)
+      expect(store.getTask(address)?.turn.latestId).toBe('turn-2')
+      expect(store.getTask(address)?.turn.outcome).toBe('succeeded')
+    }
+  )
+
+  test('retains the latest turn identity after a terminal task snapshot clears the active turn', () => {
+    const store = new RuntimeTaskLifecycleStore('latest-turn')
+    store.syncRuntimeWork(runtimeWork(task({ running: true, status: 'running' })))
+    store.turnStarted(address, 'turn-1')
+    store.turnSettled(address, 'turn-1', 'succeeded')
+    store.syncRuntimeWork(runtimeWork(task({ status: 'done', completedAt: 1000 })))
+    expect(store.getTask(address)?.turn.id).toBeNull()
+    expect(store.getTask(address)?.turn.latestId).toBe('turn-1')
+    store.syncRuntimeWork(runtimeWork(task({ status: 'done', completedAt: 1000, updatedAt: 2000 })))
+    expect(store.getTask(address)?.turn.latestId).toBe('turn-1')
+  })
+
+  test('preserves a completed turn identity when resolving a Runtime route alias', () => {
+    const store = new RuntimeTaskLifecycleStore('settled-alias')
+    const alias = { ...address, deviceId: 'cloud-device' }
+    store.turnStarted(alias, 'turn-1')
+    store.turnSettled(alias, 'turn-1')
+    store.executorSettled(alias)
+    const work = runtimeWork(task({ status: 'done', completedAt: 1000 }))
+    work.projects[0].deviceWorkspaces[0].remoteHostId = alias.deviceId
+    store.syncRuntimeWork(work)
+    expect(store.getTask(address)?.turn.latestId).toBe('turn-1')
+    expect(store.getTask(alias)?.turn.latestId).toBe('turn-1')
+  })
+
+  test('restores the latest completed turn identity from the transcript', () => {
+    const store = new RuntimeTaskLifecycleStore('restored-turn')
+    store.syncRuntimeWork(runtimeWork(task({ status: 'done', completedAt: 1000 })))
+    store.syncTranscript(
+      address,
+      transcript({
+        running: false,
+        turns: [{ id: 'turn-1', status: 'done', items: [], completedAt: 1000 }],
+      })
+    )
+    expect(store.getTask(address)?.turn.latestId).toBe('turn-1')
+    expect(store.getTask(address)?.derived.isBusy).toBe(false)
+  })
+
   test('keeps an unresolved action running when the previous completion gains precision', () => {
     const store = new RuntimeTaskLifecycleStore('pending-action-completion-test')
     store.syncRuntimeWork(
@@ -157,9 +269,10 @@ describe('RuntimeTaskLifecycleStore', () => {
     store.syncRuntimeWork(runtimeWork(task({ running: true })))
 
     const first = store.getTask(address)
-    const equivalent = store.getTask(address)
+    const equivalent = structuredClone(first)
 
     expect(first).not.toBe(equivalent)
+    expect(store.getTask(address)).toBe(first)
     expect(runtimeTaskLifecycleTransitionChanged(first, equivalent)).toBe(false)
     expect(runtimeTaskLifecycleTransitionChanged(null, null)).toBe(false)
     expect(runtimeTaskLifecycleTransitionChanged(null, first)).toBe(true)
@@ -220,6 +333,39 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(store.getSnapshot().runningTaskKeys).toEqual(
       new Set([getRuntimeTaskLifecycleKey(address)])
     )
+  })
+
+  test('publishes the task snapshot and start transition together', () => {
+    const store = new RuntimeTaskLifecycleStore('batched-turn')
+    store.syncRuntimeWork(runtimeWork(task()))
+    const listener = vi.fn()
+    store.subscribe(listener)
+
+    store.batch(() => {
+      store.syncRuntimeTask(address, task({ running: true }))
+      store.turnStarted(address, 'turn-1')
+    })
+
+    expect(listener).toHaveBeenCalledOnce()
+    const observed = store.selectTask(store.getSnapshot(), address)
+    expect(observed?.execution.running).toBe(true)
+    expect(observed?.turn.id).toBe('turn-1')
+  })
+
+  test('changes the sidebar snapshot only when a displayed state changes', () => {
+    const store = new RuntimeTaskLifecycleStore('sidebar-states')
+    store.syncRuntimeTask(address, task({ running: true }))
+    const initial = store.getSidebarSnapshot()
+    const key = getRuntimeTaskLifecycleKey(address)
+    expect(initial.runningTaskKeys.has(key)).toBe(true)
+    expect(initial.busyTaskKeys.has(key)).toBe(true)
+
+    store.syncRuntimeTask(address, task({ running: true, title: 'Updated title' }))
+    expect(store.getSidebarSnapshot()).toBe(initial)
+
+    store.userInputRequested(address)
+    expect(store.getSidebarSnapshot().waitingTaskKeys.has(key)).toBe(true)
+    expect(store.getSidebarSnapshot().busyTaskKeys).toBe(initial.busyTaskKeys)
   })
 
   test('keeps execution busy while replacing the running spinner with a waiting signal', () => {
@@ -398,6 +544,34 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(store.getSnapshot()).toBe(snapshot)
     expect(listener).not.toHaveBeenCalled()
     unsubscribe()
+  })
+
+  test('applies a point update without replaying an unrelated list entry', () => {
+    const store = new RuntimeTaskLifecycleStore('point-executor-work-test')
+    const other = { ...address, taskId: 'task-2' }
+    const work = runtimeWork(task())
+    const workspace = work.projects[0].deviceWorkspaces[0]
+    workspace.tasks.push(task({ taskId: other.taskId }))
+    store.syncRuntimeWork(work)
+    store.syncRuntimeTask(other, task({ taskId: other.taskId, title: 'Newer title' }))
+    const otherSnapshot = store.getTask(other)
+    workspace.tasks[0] = task({ title: 'Updated title' })
+    const pointUpdates: string[] = []
+    store.subscribeTaskChanges((keys, before, after) => {
+      for (const key of keys) {
+        const previous = before.get(key)?.task?.title
+        const current = after.get(key)?.task
+        pointUpdates.push(`${current?.taskId}: ${previous} → ${current?.title}`)
+      }
+    })
+    const previousTitle = store.getTask(address)?.task?.title
+
+    store.syncRuntimeWork(work, address)
+
+    expect(store.getTask(address)?.task?.title).toBe('Updated title')
+    expect(pointUpdates).toEqual([`${address.taskId}: ${previousTitle} → Updated title`])
+    expect(store.getTask(other)?.task?.title).toBe('Newer title')
+    expect(store.getTask(other)).toBe(otherSnapshot)
   })
 
   test('uses one lifecycle machine for canonical workspace and remote host addresses', () => {
@@ -882,6 +1056,127 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
   })
 
+  test('settles a completed Goal before stale running history can recover its final turn', () => {
+    const store = new RuntimeTaskLifecycleStore('goal-completion-before-turn')
+    const runningWork = runtimeWork(
+      task({ running: true, goalStatus: 'active', goalExecutionStatus: 'running' })
+    )
+    store.syncRuntimeWork(runningWork)
+    store.turnStarted(address, 'goal-turn')
+    store.goalStatusReceived(address, 'complete')
+
+    store.turnSettled(address, 'goal-turn', 'succeeded')
+
+    expect(store.getTask(address)?.derived.isBusy).toBe(false)
+    store.syncRuntimeWork(runningWork)
+    store.syncTranscript(
+      address,
+      transcript({
+        running: true,
+        turns: [{ id: 'goal-turn', items: [], status: 'streaming' }],
+      })
+    )
+    expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(false)
+    expect(store.getTask(address)?.derived.canSend).toBe(true)
+
+    store.sendRequested(address)
+    store.sendAccepted(address)
+    store.turnStarted(address, 'continuation-turn')
+    store.goalStatusReceived(address, 'complete')
+    expect(store.getTask(address)?.derived.isBusy).toBe(true)
+    expect(store.getTask(address)?.turn.id).toBe('continuation-turn')
+  })
+
+  test('retains a restored native Goal turn identity until its completion arrives', () => {
+    const store = new RuntimeTaskLifecycleStore('restored-goal-identity')
+    store.syncRuntimeWork(
+      runtimeWork(
+        task({
+          running: true,
+          threadStatus: 'active',
+          turnStatus: 'inProgress',
+          goalStatus: 'active',
+          runtimeHandle: { lastTurnId: 'native-goal-turn' },
+        })
+      )
+    )
+    store.syncTranscript(
+      address,
+      transcript({
+        running: false,
+        turns: [{ id: 'stale-running-state-turn', status: 'streaming', items: [] }],
+      })
+    )
+    expect(store.getTask(address)?.turn.id).toBe('native-goal-turn')
+    store.goalStatusReceived(address, 'complete')
+    store.turnSettled(address, 'native-goal-turn', 'succeeded')
+    expect(store.getTask(address)?.derived.isBusy).toBe(false)
+    expect(store.getTask(address)?.derived.canSend).toBe(true)
+  })
+
+  test.each(['before', 'after'] as const)(
+    'does not restore a completed native turn from a stale snapshot %s executor settlement',
+    order => {
+      const store = new RuntimeTaskLifecycleStore(`settled-snapshot-${order}`)
+      const running = task({
+        running: true,
+        status: 'running',
+        turnStatus: 'inProgress',
+        threadStatus: 'active',
+        runtimeHandle: { lastTurnId: 'completed-native-turn' },
+      })
+      store.syncRuntimeWork(runtimeWork(running))
+      store.turnStarted(address, 'completed-native-turn')
+      store.turnSettled(address, 'completed-native-turn', 'succeeded')
+      if (order === 'after') store.executorSettled(address)
+      store.syncRuntimeWork(runtimeWork({ ...running, updatedAt: 2000 }))
+      expect(store.getTask(address)?.turn.active).toBe(false)
+      if (order === 'before') store.executorSettled(address)
+      expect(store.getTask(address)?.derived.canSend).toBe(true)
+    }
+  )
+
+  test('a delayed settled-turn snapshot cannot revive a turn during a rejected send', () => {
+    const store = new RuntimeTaskLifecycleStore('settled-turn-rejected-send')
+    const running = task({
+      running: true,
+      status: 'running',
+      turnStatus: 'inProgress',
+      threadStatus: 'active',
+      runtimeHandle: { lastTurnId: 'old-turn' },
+    })
+    store.syncRuntimeWork(runtimeWork(running))
+    store.turnStarted(address, 'old-turn')
+    store.turnSettled(address, 'old-turn', 'succeeded')
+    store.executorSettled(address)
+    store.sendRequested(address)
+    store.syncRuntimeWork(runtimeWork({ ...running, updatedAt: 2000 }))
+    expect(store.getTask(address)?.turn.id).toBeNull()
+    store.sendRejected(address)
+    expect(store.getTask(address)?.derived.isBusy).toBe(false)
+    expect(store.getTask(address)?.derived.canSend).toBe(true)
+  })
+
+  test('restoring another active turn clears the previous turn outcome', () => {
+    const store = new RuntimeTaskLifecycleStore('restored-turn-outcome')
+    store.turnStarted(address, 'old-turn')
+    store.turnSettled(address, 'old-turn', 'failed')
+    store.executorSettled(address)
+    store.syncRuntimeWork(
+      runtimeWork(
+        task({
+          running: true,
+          status: 'running',
+          turnStatus: 'inProgress',
+          threadStatus: 'active',
+          runtimeHandle: { lastTurnId: 'new-turn' },
+        })
+      )
+    )
+    expect(store.getTask(address)?.turn.id).toBe('new-turn')
+    expect(store.getTask(address)?.turn.outcome).toBeNull()
+  })
+
   test('settles a live turn when its active Goal is explicitly paused', () => {
     const store = new RuntimeTaskLifecycleStore('test')
     store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
@@ -967,7 +1262,9 @@ describe('RuntimeTaskLifecycleStore', () => {
     const expectedSnapshot = store.getTask(address)
 
     store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'active', optimistic: true })))
-    expect(store.getTask(address)).not.toBe(expectedSnapshot)
+    expect(runtimeTaskLifecycleTransitionChanged(expectedSnapshot, store.getTask(address))).toBe(
+      false
+    )
 
     const accepted = store.syncRuntimeTask(
       address,
@@ -1550,6 +1847,230 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(snapshot?.derived.isTurnActive).toBe(true)
   })
 
+  test.each([false, true])(
+    'preserves a native Goal turn over stale streaming history (running: %s)',
+    running => {
+      const store = new RuntimeTaskLifecycleStore(`goal-stale-stream-${running}`)
+      store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+      store.turnStarted(address, 'previous-turn')
+      store.turnSettled(address, 'previous-turn', 'succeeded')
+      store.turnStarted(address, 'native-goal-turn')
+
+      store.syncTranscript(
+        address,
+        transcript({
+          running,
+          turns: [
+            {
+              id: running ? 'previous-turn' : 'stale-history-turn',
+              status: 'streaming',
+              items: [],
+            },
+          ],
+        })
+      )
+
+      expect(store.getTask(address)?.turn.id).toBe('native-goal-turn')
+      store.goalStatusReceived(address, 'complete')
+      store.syncTranscript(
+        address,
+        transcript({
+          running: false,
+          turns: [{ id: 'native-goal-turn', status: 'completed', completedAt: 1000, items: [] }],
+        })
+      )
+      expect(store.getTask(address)?.derived.isBusy).toBe(false)
+      expect(store.getTask(address)?.unread).toBe(true)
+    }
+  )
+
+  test('retains the newer turn when idle history only contains its predecessor', () => {
+    const store = new RuntimeTaskLifecycleStore('test')
+    store.syncRuntimeWork(
+      runtimeWork(task({ running: true, runtimeHandle: { lastTurnId: 'initial-turn' } }))
+    )
+    store.turnStarted(address, 'initial-turn')
+    store.turnSettled(address, 'initial-turn', 'succeeded')
+    store.turnStarted(address, 'correction-turn')
+
+    store.syncTranscript(
+      address,
+      transcript({
+        running: false,
+        turns: [{ id: 'initial-turn', status: 'completed', completedAt: 1000, items: [] }],
+      })
+    )
+
+    expect(store.getTask(address)?.turn.id).toBe('correction-turn')
+    expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
+
+    store.syncTranscript(
+      address,
+      transcript({
+        running: false,
+        turns: [{ id: 'correction-turn', status: 'completed', completedAt: 2000, items: [] }],
+      })
+    )
+    expect(store.getTask(address)?.derived.isBusy).toBe(false)
+    expect(store.getTask(address)?.task?.completedAt).toBe(2000)
+    expect(store.getTask(address)?.task?.runtimeHandle?.lastTurnId).toBe('correction-turn')
+  })
+
+  test.each([undefined, 1793108413001])(
+    'does not revive a completed continuation from its predecessor snapshot (completedAt: %s)',
+    completedAt => {
+      const store = new RuntimeTaskLifecycleStore('stale-continuation-snapshot')
+      const staleRunningTask = task({
+        status: 'running',
+        running: true,
+        threadStatus: 'idle',
+        turnStatus: 'inProgress',
+        updatedAt: 1793108412640,
+        completedAt: null,
+        runtimeHandle: { lastTurnId: 'initial-turn' },
+      })
+      store.syncRuntimeWork(runtimeWork(staleRunningTask))
+      store.turnStarted(address, 'initial-turn')
+      store.turnSettled(address, 'initial-turn', 'succeeded')
+      store.executorSettled(address)
+      store.sendRequested(address)
+      store.sendAccepted(address)
+      store.turnStarted(address, 'continuation-turn')
+      store.turnSettled(address, 'continuation-turn', 'succeeded')
+      store.syncTranscript(
+        address,
+        transcript({
+          running: false,
+          turns: [
+            { id: 'initial-turn', status: 'completed', items: [] },
+            { id: 'continuation-turn', status: 'completed', completedAt, items: [] },
+          ],
+        })
+      )
+      expect(store.getTask(address)?.derived.canSend).toBe(true)
+
+      store.syncRuntimeWork(runtimeWork(staleRunningTask))
+
+      expect(store.getTask(address)?.turn.latestId).toBe('continuation-turn')
+      expect(store.getTask(address)?.derived.canSend).toBe(true)
+    }
+  )
+
+  test('does not replace a live continuation identity with its predecessor snapshot', () => {
+    const store = new RuntimeTaskLifecycleStore('live-continuation-snapshot')
+    const runningTask = task({
+      status: 'running',
+      running: true,
+      turnStatus: 'inProgress',
+      runtimeHandle: { lastTurnId: 'initial-turn' },
+    })
+    store.syncRuntimeWork(runtimeWork(runningTask))
+    store.turnStarted(address, 'initial-turn')
+    store.turnSettled(address, 'initial-turn', 'succeeded')
+    store.executorSettled(address)
+    store.sendRequested(address)
+    store.sendAccepted(address)
+    store.turnStarted(address, 'continuation-turn')
+
+    store.syncRuntimeWork(runtimeWork(runningTask))
+
+    expect(store.getTask(address)?.turn).toMatchObject({
+      id: 'continuation-turn',
+      latestId: 'continuation-turn',
+      phase: 'streaming',
+    })
+    expect(store.getTask(address)?.derived.isBusy).toBe(true)
+  })
+
+  test('retains the newer turn when a prior completion snapshot advances its timestamp', () => {
+    const store = new RuntimeTaskLifecycleStore('test')
+    const completed = task({
+      running: false,
+      status: 'done',
+      completedAt: 1000,
+      runtimeHandle: { lastTurnId: 'initial-turn' },
+    })
+    store.syncRuntimeWork(runtimeWork(completed))
+    store.turnStarted(address, 'correction-turn')
+
+    store.syncRuntimeWork(runtimeWork({ ...completed, completedAt: 1100 }))
+
+    expect(store.getTask(address)?.turn.id).toBe('correction-turn')
+    expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
+
+    store.syncRuntimeWork(
+      runtimeWork({
+        ...completed,
+        completedAt: 2000,
+        runtimeHandle: { lastTurnId: 'correction-turn' },
+      })
+    )
+    expect(store.getTask(address)?.derived.isBusy).toBe(false)
+  })
+
+  test('settles a recovered turn from an executor completion without task metadata', () => {
+    const store = new RuntimeTaskLifecycleStore('test')
+    store.turnStarted(address, 'initial-turn')
+    store.turnSettled(address, 'initial-turn', 'succeeded')
+    store.executorSettled(address)
+    store.turnStarted(address, 'recovered-turn')
+
+    store.syncRuntimeWork(
+      runtimeWork(
+        task({
+          running: false,
+          status: 'done',
+          completedAt: 2000,
+          runtimeHandle: { lastTurnId: 'initial-turn' },
+        })
+      )
+    )
+
+    const snapshot = store.getTask(address)
+    expect(snapshot?.task).toMatchObject({
+      running: false,
+      status: 'done',
+      completedAt: 2000,
+    })
+    expect(snapshot?.execution.phase).toBe('idle')
+    expect(snapshot?.turn.phase).toBe('idle')
+    expect(snapshot?.derived.isBusy).toBe(false)
+  })
+
+  test.each(['submitting', 'awaiting'] as const)(
+    'retains a %s continuation when its predecessor history arrives',
+    phase => {
+      const store = new RuntimeTaskLifecycleStore('test')
+      store.turnStarted(address, 'initial-turn')
+      store.turnSettled(address, 'initial-turn', 'succeeded')
+      store.executorSettled(address)
+      store.sendRequested(address)
+      if (phase === 'awaiting') store.sendAccepted(address)
+      store.turnSettled(address, 'initial-turn', 'succeeded')
+      expect(store.getTask(address)?.turn.phase).toBe(phase)
+
+      store.syncTranscript(
+        address,
+        transcript({
+          running: false,
+          turns: [{ id: 'initial-turn', status: 'completed', completedAt: 1000, items: [] }],
+        })
+      )
+
+      expect(store.getTask(address)?.turn.phase).toBe(phase)
+      expect(store.getTask(address)?.derived.isBusy).toBe(true)
+      store.turnStarted(address, 'correction-turn')
+      store.syncTranscript(
+        address,
+        transcript({
+          running: false,
+          turns: [{ id: 'correction-turn', status: 'completed', completedAt: 2000, items: [] }],
+        })
+      )
+      expect(store.getTask(address)?.derived.isBusy).toBe(false)
+    }
+  )
+
   test('recovers a streaming turn after restart when coarse transcript running state is stale', () => {
     const store = new RuntimeTaskLifecycleStore('test')
 
@@ -1748,6 +2269,56 @@ describe('RuntimeTaskLifecycleStore', () => {
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('idle')
     expect(snapshot?.derived.shouldShowSidebarRunning).toBe(false)
+  })
+
+  test('keeps a stopped Goal idle when history still contains a streaming turn', () => {
+    const store = new RuntimeTaskLifecycleStore('test')
+    const stoppedTask = task({
+      running: false,
+      goalStatus: 'active',
+      goalExecutionStatus: 'needsAttention',
+      status: 'failed',
+      completedAt: 1_786_676_400_000,
+    })
+    store.syncRuntimeWork(runtimeWork(stoppedTask))
+
+    store.syncTranscript(
+      address,
+      transcript({
+        running: true,
+        turns: [{ id: 'stopped-turn', status: 'streaming', items: [] }],
+      })
+    )
+
+    expect(store.getTask(address)?.execution.phase).toBe('idle')
+    expect(store.getTask(address)?.turn.phase).toBe('idle')
+    expect(store.getTask(address)?.derived.isThinking).toBe(false)
+    expect(store.getTask(address)?.derived.isBusy).toBe(false)
+
+    store.syncRuntimeWork(
+      runtimeWork(
+        task({
+          running: true,
+          status: 'running',
+          goalStatus: 'active',
+          goalExecutionStatus: 'running',
+          completedAt: null,
+        })
+      )
+    )
+    store.turnStarted(address, 'resumed-turn')
+    expect(store.getTask(address)?.derived.isRunning).toBe(true)
+    expect(store.getTask(address)?.turn.id).toBe('resumed-turn')
+    store.syncTranscript(
+      address,
+      transcript({
+        running: true,
+        turns: [{ id: 'stopped-turn', status: 'streaming', items: [] }],
+      })
+    )
+    expect(store.getTask(address)?.turn.id).toBe('resumed-turn')
+    store.turnSettled(address, 'resumed-turn', 'succeeded')
+    expect(store.getTask(address)?.turn.outcome).toBe('succeeded')
   })
 
   test('preserves a known Goal status when a later executor snapshot omits it', () => {
@@ -1951,6 +2522,55 @@ describe('RuntimeTaskLifecycleStore', () => {
 
     store.setCurrentTask(address)
     expect(store.getTask(address)?.derived.shouldShowUnread).toBe(false)
+  })
+
+  test('marks the open task unread when it settles while the window is unfocused', () => {
+    const store = new RuntimeTaskLifecycleStore('test')
+    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    store.setCurrentTask(address)
+    store.setWindowFocused(false)
+    store.executorSettled(address)
+
+    expect(store.getTask(address)?.derived.shouldShowUnread).toBe(true)
+
+    store.setWindowFocused(true)
+    expect(store.getTask(address)?.derived.shouldShowUnread).toBe(false)
+  })
+
+  test('keeps the open task unread when a late device alias migration resolves', () => {
+    const store = new RuntimeTaskLifecycleStore('test')
+    const appAddress = { ...address, deviceId: 'app-record-65' }
+    store.syncRuntimeWork(runtimeWork(task({ running: true }), appAddress.deviceId))
+    store.setCurrentTask(appAddress)
+    store.setWindowFocused(false)
+    store.executorSettled(appAddress)
+    store.syncRuntimeWork(runtimeWork(task({ running: false }), appAddress.deviceId))
+
+    expect(store.getTask(appAddress)?.derived.shouldShowUnread).toBe(true)
+
+    store.syncDevices([
+      {
+        id: 65,
+        device_id: address.deviceId,
+        name: 'Local Executor',
+        status: 'online',
+        is_default: true,
+        device_type: 'app',
+        bind_shell: 'claudecode',
+        socket_device_id: appAddress.deviceId,
+        runtime_routes: [
+          {
+            kind: 'local-ipc',
+            device_id: appAddress.deviceId,
+            runtime_device_id: address.deviceId,
+            status: 'online',
+          },
+        ],
+      },
+    ])
+
+    expect(store.getCurrentTask()?.address.deviceId).toBe(address.deviceId)
+    expect(store.getTask(appAddress)?.derived.shouldShowUnread).toBe(true)
   })
 
   test('never marks an active Goal turn gap unread', () => {

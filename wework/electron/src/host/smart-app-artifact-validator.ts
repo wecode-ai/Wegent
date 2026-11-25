@@ -4,7 +4,10 @@ import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createContext, Script } from 'node:vm'
-import type { WorkbenchAppManifest } from '../runtime/workbench-dsh-runtime.js'
+import {
+  workbenchClientRendererPackage,
+  type WorkbenchAppManifest,
+} from '../runtime/workbench-dsh-runtime.js'
 import { runtimeNodeArgs } from '../runtime/electron-node-runtime.js'
 import type {
   SmartAppVerificationContract,
@@ -73,6 +76,7 @@ export async function validateSmartAppArtifacts(
   if (options.contract.capabilities.client) {
     validateClientMetadata(
       packageManifest,
+      options.manifest.requirements.dsh,
       options.contract.capabilities.remote,
       packagePath,
       options.projectRoot,
@@ -127,6 +131,7 @@ export async function validateSmartAppArtifacts(
 
 function validateClientMetadata(
   packageManifest: BundlePackageManifest,
+  dshVersion: string,
   remote: boolean,
   packagePath: string,
   projectRoot: string,
@@ -135,7 +140,7 @@ function validateClientMetadata(
   const client = record(record(packageManifest.dsh).client)
   const inject = stringArray(client.inject) ?? []
   const requiredInject = [
-    '@deepseek-ai/dsh-client-runtime',
+    workbenchClientRendererPackage(dshVersion),
     ...(remote ? ['@deepseek-ai/dsh-api-gateway'] : []),
   ]
   if (client.platform === 'web' && requiredInject.every(name => inject.includes(name))) return
@@ -301,11 +306,15 @@ function validateClientModule(
 }
 
 function importHostInSubprocess(path: string): Promise<boolean> {
+  const configuredCommand = process.env.WEWORK_NODE_PATH?.trim()
+  const usesElectron = configuredCommand
+    ? process.env.WEWORK_NODE_RUNTIME_KIND === 'electron'
+    : Boolean(process.versions.electron)
   const environment: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
-    ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+    ...(usesElectron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
   }
-  const command = process.env.WEWORK_NODE_PATH?.trim() || process.execPath
+  const command = configuredCommand || process.execPath
   const source = `import(${JSON.stringify(pathToFileURL(path).href)}).then(() => process.exit(0), () => process.exit(1))`
   const args = runtimeNodeArgs(process.env, ['--input-type=module', '--eval', source])
   return new Promise(resolvePromise => {

@@ -9,6 +9,7 @@ import type { CollaborationOwnedAgent } from "../types";
 import {
   createResourceAgentBindingInput,
   createSharedAgentBindingInput,
+  isSelectableAgentResource,
   normalizeProjectAgent,
 } from "./model";
 
@@ -24,6 +25,14 @@ const team: CollaborationOwnedAgent = {
 };
 
 describe("project agent configuration model", () => {
+  it.each([
+    ["available", true],
+    ["unchecked", true],
+    ["unavailable", false],
+  ] as const)("catalog status %s is selectable: %s", (status, selectable) => {
+    expect(isSelectableAgentResource({ status })).toBe(selectable);
+  });
+
   it("normalizes snake_case and camelCase project agent DTOs", () => {
     expect(
       normalizeProjectAgent({
@@ -47,6 +56,9 @@ describe("project agent configuration model", () => {
       wegentTeamId: null,
       capabilityDescription: "实现需求",
       deletable: true,
+      canEdit: false,
+      canUse: true,
+      unavailableReason: null,
       executionEnvironment: "cloud",
       executionDeviceId: "cloud-1",
       model: null,
@@ -61,10 +73,11 @@ describe("project agent configuration model", () => {
       name: "研发团队",
       runtime: "wegent",
       wegentTeamId: 12,
+      shareWithWorkspace: true,
     });
   });
 
-  it("uses the visible Agent name with the supplied project binding payload", () => {
+  it("preserves the local Agent resource identity and display name", () => {
     expect(
       createResourceAgentBindingInput({
         id: "local-agent",
@@ -76,12 +89,14 @@ describe("project agent configuration model", () => {
         execution_environment_ids: [],
         project_binding_input: {
           name: "local-agent",
+          displayName: "Local Agent",
           runtime: "codex",
           model: null,
         },
       }),
     ).toEqual({
-      name: "Local Agent",
+      name: "local-agent",
+      displayName: "Local Agent",
       runtime: "codex",
       model: null,
     });

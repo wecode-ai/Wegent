@@ -102,6 +102,7 @@ async def trigger_ai_response_unified(
     enable_tools: bool = True,
     enable_deep_thinking: bool = True,
     previous_bot_id: Optional[int] = None,
+    allow_new_session_fallback: bool = False,
 ) -> None:
     """Trigger AI response using unified execution architecture.
 
@@ -157,6 +158,7 @@ async def trigger_ai_response_unified(
         enable_tools=enable_tools,
         enable_deep_thinking=enable_deep_thinking,
         previous_bot_id=previous_bot_id,
+        allow_new_session_fallback=allow_new_session_fallback,
     )
 
     # 2. Dispatch task
@@ -201,6 +203,7 @@ async def build_execution_request(
     attachment_ids: Optional[List[int]] = None,
     include_wework_space_mcp: bool = False,
     web_runtime_guidance: Optional[bool] = None,
+    allow_new_session_fallback: bool = False,
 ) -> "ExecutionRequest":
     """Build ExecutionRequest without dispatching.
 
@@ -255,6 +258,7 @@ async def build_execution_request(
         generation_params=generation_params,
         include_wework_space_mcp=include_wework_space_mcp,
         web_runtime_guidance=web_runtime_guidance,
+        allow_new_session_fallback=allow_new_session_fallback,
     )
 
     from app.services.execution import TaskRequestBuilder
@@ -386,6 +390,35 @@ async def build_execution_request(
                 )
         activate_provider_native_knowledge(request, provider_skills)
 
+        # Compose every guidance source into the single system-prompt block.
+        from app.services.chat.trigger.request_preparation import (
+            web_runtime_guidance_enabled,
+        )
+        from app.services.execution.connector_guidance import (
+            append_turn_guidance,
+            build_connector_guidance_section,
+        )
+        from app.services.execution.provider_guidance import (
+            apply_execution_guidance,
+            collect_provider_guides,
+        )
+
+        # A selected source can activate an already-resolved, non-preloaded Skill.
+        sections = collect_provider_guides(request)
+        if web_runtime_guidance_enabled(web_runtime_guidance, payload):
+            connector_section = build_connector_guidance_section(
+                db,
+                user,
+                mention=TaskRequestBuilder._extract_prompt_text(message),
+                # A provider-native selection activates the connector even
+                # when the message itself does not repeat the app keywords.
+                provider_skills=set(provider_skills),
+            )
+            if connector_section:
+                # The list depends on this message and resumed sessions keep
+                # their first system prompt, so deliver it with the turn.
+                request.prompt = append_turn_guidance(request.prompt, connector_section)
+        apply_execution_guidance(request, sections)
         return request
 
     finally:

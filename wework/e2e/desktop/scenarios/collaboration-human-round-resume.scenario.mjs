@@ -1,5 +1,9 @@
+import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 
+import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { assertManagerContinuedOnOriginalTask } from '../modules/collaboration-cloud-story-checks.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   assistantMessage,
@@ -15,10 +19,16 @@ import {
 } from '../modules/response-protocol.mjs'
 import { selectE2EModel } from '../modules/shared.mjs'
 import {
+  openDirectProjectCreation,
+  openProjectAgentCreator,
   selectCloudAgentModel,
   selectCollaborationDomain,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
+import {
+  collaborationProjectViewSelector,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const MODEL = 'desktop-e2e-cloud-responses'
@@ -34,6 +44,8 @@ const AI_TASK = `智能体采集证据-${process.pid}`
 const MARKER = `HUMAN_ROUND_RESUME_${process.pid}`
 const ROUND_ID = `${MARKER}-round-1`
 const HUMAN_ASSIGNMENT_ID = `${MARKER}-human-assignment`
+const HUMAN_TIMELINE_COMMENT = `${MARKER}-人工时间线评论`
+const HUMAN_REPLY = `${MARKER}-人工回复开始任务`
 const HUMAN_DELIVERY_COMPLETION = `${HUMAN_TASK} 已交付：人工证据已核对。`
 const REMOTE_DOCKER_DEVICE_ID = 'wework-e2e-remote-docker-device'
 const CALLS = {
@@ -64,13 +76,12 @@ async function requestJson(baseUrl, token, pathname, options = {}) {
     },
   })
   const text = await response.text()
-  const body = text ? JSON.parse(text) : null
   assert.equal(
     response.ok,
     true,
     `${options.method ?? 'GET'} ${pathname} failed with HTTP ${response.status}: ${text}`
   )
-  return body
+  return text ? JSON.parse(text) : null
 }
 
 function managerToolEvents(body, toolName, toolCallId, argumentsValue) {
@@ -160,6 +171,24 @@ async function waitForPromise(promise, timeoutMs, message) {
   }
 }
 
+async function waitForReplyCard(control, text, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const snapshot = JSON.parse(await control.command('snapshot', CONTENT))
+    for (const testId of snapshot.testIds) {
+      if (!testId.startsWith('cloud-task-activity-reply-toggle-')) continue
+      const rootId = testId.slice('cloud-task-activity-reply-toggle-'.length)
+      const body = await control.command(
+        'getText',
+        scoped(`[data-testid="cloud-task-activity-card-${rootId}"]`)
+      )
+      if (body.includes(text)) return rootId
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(`No reply action for activity: ${text}`)
+}
+
 async function createWorkspaceAndProject(control, request, uiTimeoutMs) {
   await control.command('waitFor', scoped('[data-testid="collaboration-workspace-create"]'), {
     timeoutMs: uiTimeoutMs,
@@ -179,8 +208,7 @@ async function createWorkspaceAndProject(control, request, uiTimeoutMs) {
     '端上创建 Workspace 未持久化',
     uiTimeoutMs
   )
-  await control.command('click', scoped('[data-testid="collaboration-workspace-project-create"]'))
-  await control.command('click', '[data-testid="collaboration-workspace-project-create-blank"]')
+  await openDirectProjectCreation(control, CONTENT)
   await control.command('fill', scoped('[data-testid="collaboration-project-name-input"]'), {
     value: PROJECT,
   })
@@ -198,19 +226,19 @@ async function createWorkspaceAndProject(control, request, uiTimeoutMs) {
     uiTimeoutMs
   )
   assert.equal(project.task_provider, 'local', '端上创建的项目没有使用本地看板数据源')
-  await control.command('waitFor', scoped('[data-testid="collaboration-tab-manage"]'), {
+  await control.command('waitFor', collaborationProjectViewSelector(CONTENT, 'manage'), {
     timeoutMs: uiTimeoutMs,
   })
   return { project }
 }
 
 async function createAgent(control, request, projectId, name, prompt, uiTimeoutMs) {
-  await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'), {
-    timeoutMs: uiTimeoutMs,
-  })
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    timeoutMs: uiTimeoutMs,
-  })
+  await openProjectAgentCreator(
+    control,
+    scoped('[data-testid="project-agent-add"]'),
+    uiTimeoutMs,
+    'wework-agent-resource-creator'
+  )
   await control.command('fill', '[data-testid="wework-agent-display-name"]', { value: name })
   await selectCloudAgentModel(control, request, MODEL, uiTimeoutMs)
   await control.command('fill', '[data-testid="wework-agent-system-prompt"]', { value: prompt })
@@ -237,7 +265,7 @@ async function createGroup(control, request, projectId, ownerId, uiTimeoutMs) {
     value: GROUP,
   })
   await control.command('fill', scoped('[data-testid="collaboration-group-description"]'), {
-    value: '验证 AI 任务和人工任务并发完成后，由新的负责人运行继续评估。',
+    value: '验证 AI 任务和人工任务并发完成后，由负责人在原会话继续评估。',
   })
   await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
   const leaderTestId = await waitForTestIdByText(
@@ -265,15 +293,20 @@ async function createGroup(control, request, projectId, ownerId, uiTimeoutMs) {
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-group-create"]'), {
     timeoutMs: uiTimeoutMs,
   })
-  await waitForValue(
+  const group = await waitForValue(
     () => request(`/api/v1/cloud-projects/${projectId}/collaboration-groups`),
     response => response.items?.find(value => value.name === GROUP),
     '端上创建人机协作小组未持久化',
     uiTimeoutMs
   )
+  await control.command(
+    'waitFor',
+    scoped(`[data-testid="collaboration-group-detail-${group.id}"]`),
+    { visible: true, text: GROUP, timeoutMs: uiTimeoutMs }
+  )
   await control.command('click', scoped('[data-testid="collaboration-group-detail-tab-rules"]'))
   await control.command('fill', scoped('[data-testid="collaboration-group-detail-instructions"]'), {
-    value: `${MARKER}：AI 与人工任务可并发；整轮全部交付后必须启动新的负责人运行继续评估。`,
+    value: `${MARKER}：AI 与人工任务可并发；整轮全部交付后必须沿用原会话继续评估。`,
   })
   await control.command(
     'clickWhenEnabled',
@@ -286,7 +319,7 @@ async function createGroup(control, request, projectId, ownerId, uiTimeoutMs) {
       response.items?.find(
         value =>
           value.name === GROUP &&
-          value.instructions?.includes('AI 与人工任务可并发；整轮全部交付后必须启动新的负责人运行')
+          value.instructions?.includes('AI 与人工任务可并发；整轮全部交付后必须沿用原会话继续评估')
       ),
     '协作小组规则保存后未持久化',
     uiTimeoutMs
@@ -294,8 +327,8 @@ async function createGroup(control, request, projectId, ownerId, uiTimeoutMs) {
 }
 
 async function createAndAssignIssue(control, request, projectId, uiTimeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-tab-board"]'))
-  await control.command('click', scoped('[data-testid="collaboration-issue-create"]'))
+  await selectCollaborationProjectView(control, CONTENT, 'board')
+  await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), { value: ISSUE })
   await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
     value: `${MARKER}。负责人必须并发分配一个 AI 任务和一个人工任务，等待个人 Task 正式交付后继续。`,
@@ -309,7 +342,11 @@ async function createAndAssignIssue(control, request, projectId, uiTimeoutMs) {
     '端上创建根 Issue 未持久化',
     uiTimeoutMs
   )
-  await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
+  await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
+    text: ISSUE,
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-assignee"]'))
   const groupOption = await waitForTestIdByText(
     control,
     'body',
@@ -318,14 +355,11 @@ async function createAndAssignIssue(control, request, projectId, uiTimeoutMs) {
     uiTimeoutMs
   )
   await control.command('click', `[data-testid="${groupOption}"]`)
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-save"]'), {
-    timeoutMs: uiTimeoutMs,
-  })
   return issue
 }
 
 async function authorizeRemoteEnvironment(control, remoteDevice, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-tab-manage"]'))
+  await selectCollaborationProjectView(control, CONTENT, 'manage')
   await control.command(
     'click',
     scoped('[data-testid="collaboration-project-settings-environments"]')
@@ -345,6 +379,7 @@ async function authorizeRemoteEnvironment(control, remoteDevice, timeoutMs) {
 
 export function createDesktopScenario({
   captureScreenshot,
+  resultDir,
   modelResponseTimeoutMs,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
@@ -442,12 +477,7 @@ export function createDesktopScenario({
             delivery_id: humanDelivery.id,
             fulfillments: [],
           })
-          events = namespacedFunctionCall(
-            CALLS.humanFinalize,
-            tool.namespace,
-            tool.name,
-            tool.arguments
-          )
+          events = selectedToolCall(CALLS.humanFinalize, tool)
         } else if (requestContainsToolOutput(body, CALLS.humanCreate)) {
           humanDelivery = findDeliveryDraft(findToolOutput(body.input ?? [], CALLS.humanCreate))
           assert.ok(humanDelivery, '个人 Runtime Task 没有返回持久化的 Delivery 草稿')
@@ -465,12 +495,7 @@ export function createDesktopScenario({
           const tool = selectMcpTool(body, 'wework_space', 'create_delivery', {
             markdown: `# ${HUMAN_TASK}\n\n${MARKER} 人工证据已核对，结果可供负责人继续评估。`,
           })
-          events = namespacedFunctionCall(
-            CALLS.humanCreate,
-            tool.namespace,
-            tool.name,
-            tool.arguments
-          )
+          events = selectedToolCall(CALLS.humanCreate, tool)
         } else {
           events = mcpToolRequestEvents(body, {
             toolName: 'create_delivery',
@@ -523,7 +548,10 @@ export function createDesktopScenario({
         ])
         return true
       }
-      if (requestContainsToolOutput(body, CALLS.plan)) {
+      if (
+        requestContainsToolOutput(body, CALLS.plan) &&
+        !serialized.includes('<collaboration_round_results>')
+      ) {
         managerStage = 'waiting-round'
         writeEvents(response, responseId, [
           assistantMessage('本轮智能体任务和人工任务已交给 Executor，等待全部交付。'),
@@ -533,7 +561,7 @@ export function createDesktopScenario({
 
       if (managerStage === 'initial') {
         assert.ok(
-          serialized.includes('AI 与人工任务可并发；整轮全部交付后必须启动新的负责人运行'),
+          serialized.includes('AI 与人工任务可并发；整轮全部交付后必须沿用原会话继续评估'),
           '项目协作规则没有作为负责人本轮用户消息的一部分传入'
         )
         const selection = managerToolEvents(body, 'submit_workflow_plan', CALLS.plan, planArguments)
@@ -546,23 +574,14 @@ export function createDesktopScenario({
       }
 
       if (managerStage === 'waiting-round') {
-        assert.equal(
-          requestContainsToolOutput(body, CALLS.plan),
-          false,
-          '整轮完成后负责人恢复了旧会话，而不是启动新的 Runtime Task'
-        )
-        assert.equal(
-          serialized.includes(CALLS.plan),
-          false,
-          '新的负责人 Runtime Task 仍携带上一轮 submit_workflow_plan 会话历史'
-        )
+        assert.ok(serialized.includes('<collaboration_round_results>'))
         assert.ok(
           serialized.includes(`${AI_TASK} 已完成：AI 证据已提交给负责人。`),
-          'barrier 后的新负责人运行没有收到 AI 执行结果'
+          '整轮交付后负责人在原会话的续跑没有收到 AI 执行结果'
         )
         assert.ok(
           serialized.includes(`${MARKER} 人工证据已核对，结果可供负责人继续评估。`),
-          'barrier 后的新负责人运行没有收到人工 Delivery'
+          '整轮交付后负责人在原会话的续跑没有收到人工 Delivery'
         )
         const selection = managerToolEvents(
           body,
@@ -603,7 +622,7 @@ export function createDesktopScenario({
       assert.ok(remoteDevice?.id, 'The real remote Docker Executor device is unavailable')
       await authorizeRemoteEnvironment(control, remoteDevice, modelResponseTimeoutMs)
 
-      await control.command('click', scoped('[data-testid="collaboration-tab-manage"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'manage')
 
       await control.command(
         'click',
@@ -648,6 +667,39 @@ export function createDesktopScenario({
         text: owner.user_name,
         timeoutMs: modelResponseTimeoutMs,
       })
+      const assignedIssue = await request(`/api/v1/loop-items/${rootIssue.id}`)
+      assert.equal(String(assignedIssue.assignee_user_id), String(owner.id))
+      assert.equal(assignedIssue.assignee_group_id, null)
+      assert.ok(!assignedIssue.assignee_agent_id)
+      await control.command(
+        'scrollIntoViewAsUser',
+        scoped('[data-testid="cloud-todo-create-task"]')
+      )
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          scoped('[data-testid="cloud-todo-personal-task-action"]')
+        ),
+        '0',
+        'The AI action bar must stay hidden while the associated-task action is visible'
+      )
+      await control.command('waitFor', scoped('[data-testid="cloud-todo-create-task"]'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command(
+        'scrollToRatioAsUser',
+        scoped('[data-testid="cloud-todo-detail-scroll"]'),
+        { value: '1' }
+      )
+      await control.command('waitFor', scoped('[data-testid="cloud-todo-personal-task-action"]'), {
+        text: '创建任务',
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command(
+        'scrollIntoViewAsUser',
+        scoped('[data-testid="cloud-todo-create-task"]')
+      )
       const loopItems = await request(`/api/v1/cloud-projects/${project.id}/loop-items`)
       assert.equal(
         loopItems.items.some(
@@ -658,11 +710,29 @@ export function createDesktopScenario({
         false,
         '人工 assignment 被错误实现为人工子 Issue'
       )
+      assert.equal(
+        humanAssignment.payload.actorName,
+        LEADER,
+        'The assigner must be the actual manager agent, not its credential owner'
+      )
       assert.equal(humanAssignment.payload.action, 'create_personal_task')
       assert.equal(humanAssignment.payload.itemId, String(rootIssue.id))
       assert.equal(humanAssignment.payload.assignmentId, HUMAN_ASSIGNMENT_ID)
       assert.ok(humanAssignment.payload.humanAssignmentId)
       await captureScreenshot(control, 'human-round-01-human-and-ai-assigned.png', CONTENT)
+      await control.command('click', scoped('[data-testid="cloud-todo-create-task"]'))
+      const directTaskPanel = scoped('[data-testid="work-item-new-task-chat-panel"]')
+      await control.command('waitFor', directTaskPanel, { timeoutMs: uiTimeoutMs })
+      assert.ok(
+        (
+          await control.command('getValue', `${directTaskPanel} [data-testid="chat-message-input"]`)
+        ).includes(HUMAN_TASK)
+      )
+      await control.command('click', scoped('[data-testid="ai-chat-modal-close"]'))
+      await control.command('waitFor', scoped('[data-testid="ai-chat-modal"]'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
 
       releaseAi()
       await waitForPromise(
@@ -680,6 +750,81 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, 'human-round-02-ai-finished-human-pending.png', CONTENT)
 
+      // A human acknowledges their assignment activity and opens a new task.
+      // Unrelated discussion must not be treated as an assignment acceptance.
+      const timelineComposer = scoped('[data-testid="cloud-task-activity-composer"]')
+      await control.command('scrollIntoView', timelineComposer)
+      await control.command('waitFor', timelineComposer, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('fill', timelineComposer, { value: HUMAN_TIMELINE_COMMENT })
+      await control.command('press', timelineComposer, { key: 'Enter' })
+      await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
+        text: HUMAN_TIMELINE_COMMENT,
+        timeoutMs: uiTimeoutMs,
+      })
+      const replyRootId = await waitForReplyCard(control, HUMAN_TASK, uiTimeoutMs)
+      // The timeline scrolls, so the newest thread action can sit below the
+      // fold; the synthetic click does not require the button to be on screen.
+      await control.command(
+        'click',
+        scoped(`[data-testid="cloud-task-activity-reply-toggle-${replyRootId}"]`)
+      )
+      await control.command('waitFor', scoped('[data-testid="issue-reply-starts-task-hint"]'), {
+        text: HUMAN_TASK,
+        timeoutMs: uiTimeoutMs,
+      })
+      await captureScreenshot(control, 'human-round-02b-reply-offers-assigned-task.png', CONTENT)
+      const replyComposer = scoped(
+        '[data-testid="issue-reply-composer"] [data-testid="cloud-task-activity-composer"]'
+      )
+      await control.command('scrollIntoView', replyComposer)
+      await control.command('fill', replyComposer, { value: HUMAN_REPLY })
+      await control.command('press', replyComposer, { key: 'Enter' })
+      await control.command(
+        'waitFor',
+        scoped(`[data-testid="cloud-task-activity-replies-${replyRootId}"]`),
+        { text: HUMAN_REPLY, timeoutMs: uiTimeoutMs }
+      )
+      const assignedTaskPanel = scoped('[data-testid="work-item-new-task-chat-panel"]')
+      await control.command('waitFor', assignedTaskPanel, { timeoutMs: uiTimeoutMs })
+      const assignedTaskInput = await control.command(
+        'getValue',
+        `${assignedTaskPanel} [data-testid="chat-message-input"]`
+      )
+      assert.ok(
+        !assignedTaskInput.includes(HUMAN_REPLY),
+        `人工确认不应成为个人 Task 指令: ${assignedTaskInput}`
+      )
+      assert.ok(
+        assignedTaskInput.includes(HUMAN_TASK),
+        `从回复打开的个人 Task 面板没有带入负责人分配的工作项: ${assignedTaskInput}`
+      )
+      await captureScreenshot(control, 'human-round-02c-reply-starts-assigned-task.png', CONTENT)
+      await control.command('click', scoped('[data-testid="ai-chat-modal-close"]'), {
+        visible: true,
+      })
+      await control.command('waitFor', scoped('[data-testid="ai-chat-modal"]'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+
+      // The assignment is answered from another tab, so the click itself has to
+      // bring the project that owns the Issue back on screen.
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="workspace-tab-select-fixed-task"][aria-selected="true"]',
+        { timeoutMs: uiTimeoutMs }
+      )
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            scoped('[data-testid="collaboration-platform-root"]')
+          )
+        ),
+        0,
+        '人工任务通知必须在项目之外打开，才能验证点击会切回项目'
+      )
       await control.command('click', '[data-testid="wework-notifications-button"]')
       await control.command('click', '[data-testid="wework-notifications-refresh"]')
       await control.command('click', '[data-testid="wework-notifications-category-collaboration"]')
@@ -687,10 +832,24 @@ export function createDesktopScenario({
         text: HUMAN_TASK,
         timeoutMs: uiTimeoutMs,
       })
+      await control.command('waitFor', '[data-testid="issue-dispatch-notification-create-task"]', {
+        text: LEADER,
+      })
       await control.command('click', '[data-testid="issue-dispatch-notification-create-task"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="workspace-tab-select-fixed-board"][aria-selected="true"]',
+        { timeoutMs: uiTimeoutMs }
+      )
       await control.command('waitFor', scoped('[data-testid="ai-chat-modal"]'), {
         timeoutMs: uiTimeoutMs,
       })
+      await control.command('click', scoped('[data-testid="ai-chat-modal-close"]'))
+      await control.command('waitFor', scoped('[data-testid="ai-chat-modal"]'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', scoped('[data-testid="cloud-todo-create-task"]'))
       const taskPanel = scoped('[data-testid="work-item-new-task-chat-panel"]')
       const taskComposer = `${taskPanel} [data-testid="chat-message-input"]`
       await control.command('waitFor', taskComposer, { timeoutMs: uiTimeoutMs })
@@ -714,6 +873,30 @@ export function createDesktopScenario({
       )
       assert.equal(binding.assignment_id, HUMAN_ASSIGNMENT_ID)
       assert.equal(binding.task_title, HUMAN_TASK)
+      const runtimeTask = await waitForValue(
+        () =>
+          requestExecutor(control, 'runtime.tasks.get', { taskId: binding.task_id }, uiTimeoutMs),
+        result => result.success === true && result.task,
+        'The bound human task must be created on the owning Runtime',
+        uiTimeoutMs
+      )
+      assert.equal(runtimeTask.title, HUMAN_TASK)
+      // Task lookup returns continuation identity; the work list exposes board ownership.
+      const assignedTask = await waitForValue(
+        () => requestExecutor(control, 'runtime.tasks.list', { preferCached: true }, uiTimeoutMs),
+        runtimeWork =>
+          runtimeWork.workspaces
+            .flatMap(workspace => workspace.tasks)
+            .find(task => task.taskId === binding.task_id),
+        'The assigned task must appear in the Runtime work list',
+        uiTimeoutMs
+      )
+      assert.equal(assignedTask.runtimeHandle.origin.type, 'issue_dispatch')
+      assert.equal(
+        assignedTask.runtimeHandle.origin.humanAssignmentId,
+        humanAssignment.payload.humanAssignmentId
+      )
+      assert.equal(assignedTask.runtimeHandle.origin.assignmentId, HUMAN_ASSIGNMENT_ID)
       await waitForPromise(
         humanCompleted,
         modelResponseTimeoutMs,
@@ -744,15 +927,15 @@ export function createDesktopScenario({
       await waitForPromise(
         managerResumed,
         modelResponseTimeoutMs,
-        '人工 Delivery 后，Executor 没有越过整轮 barrier 并启动新的负责人运行'
+        '人工交付后，负责人没有在原会话继续评估'
       )
       await waitForValue(
         () => request(`/api/v1/loop-items/${rootIssue.id}`),
         value => value?.status === 'in_review',
-        '新负责人运行没有显式更新根 Issue 状态',
+        '负责人续跑后没有显式更新根 Issue 状态',
         modelResponseTimeoutMs
       )
-      assert.equal(managerRuns, 2, '整轮完成后没有且仅有一个新的负责人运行')
+      assert.equal(managerRuns, 2, '整轮完成后没有且仅有一次负责人续跑')
       await waitForValue(
         () => managerStage,
         value => value === 'complete',
@@ -763,7 +946,11 @@ export function createDesktopScenario({
         text: '负责人已综合智能体证据和人工交付，将 Issue 提交待确认。',
         timeoutMs: modelResponseTimeoutMs,
       })
-      await captureScreenshot(control, 'human-round-04-fresh-manager-completed.png', CONTENT)
+      await assertManagerContinuedOnOriginalTask(
+        [cloudEnvironment.remoteDockerExecutorRuntimeLogPath, join(resultDir, 'executor.log')],
+        ROUND_ID
+      )
+      await captureScreenshot(control, 'human-round-04-manager-resumed.png', CONTENT)
     },
 
     diagnostics() {

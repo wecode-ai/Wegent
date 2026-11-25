@@ -1,0 +1,12 @@
+name: Prepare Wework native test dependencies
+description: Verify native test tools from the desktop image
+
+runs:
+  using: composite
+  steps:
+    - name: Verify native test tools
+      shell: bash
+      run: |
+        for binary in dbus-run-session gnome-keyring-daemon gdbus secret-tool xdotool; do
+          command -v "$binary"
+        done

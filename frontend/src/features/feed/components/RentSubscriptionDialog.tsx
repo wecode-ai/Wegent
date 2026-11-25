@@ -48,6 +48,14 @@ interface RentSubscriptionDialogProps {
   onSuccess: () => void
 }
 
+const getUserTimezone = (): string => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone
+  } catch {
+    return 'UTC'
+  }
+}
+
 export function RentSubscriptionDialog({
   open,
   onOpenChange,
@@ -64,6 +72,8 @@ export function RentSubscriptionDialog({
   const [displayName, setDisplayName] = useState('')
   const [triggerType, setTriggerType] = useState<SubscriptionTriggerType>('interval')
   const [cronExpression, setCronExpression] = useState('0 9 * * *')
+  const [workdayOnly, setWorkdayOnly] = useState(false)
+  const cronTimezone = getUserTimezone()
   const [intervalValue, setIntervalValue] = useState(1)
   const [intervalUnit, setIntervalUnit] = useState('hours')
   const [executeAt, setExecuteAt] = useState<Date | undefined>()
@@ -76,6 +86,7 @@ export function RentSubscriptionDialog({
       setName(`rental-${baseName}-${Date.now().toString(36)}`)
       setDisplayName(`${subscription.display_name} (Rental)`)
       setTriggerType(subscription.trigger_type)
+      setWorkdayOnly(false)
       // Set default trigger config based on trigger type
       if (subscription.trigger_type === 'cron') {
         setCronExpression('0 9 * * *')
@@ -123,7 +134,11 @@ export function RentSubscriptionDialog({
     // Build trigger config
     let triggerConfig: Record<string, unknown> = {}
     if (triggerType === 'cron') {
-      triggerConfig = { expression: cronExpression, timezone: 'UTC' }
+      triggerConfig = {
+        expression: cronExpression,
+        timezone: cronTimezone,
+        workday_only: workdayOnly,
+      }
     } else if (triggerType === 'interval') {
       triggerConfig = { value: intervalValue, unit: intervalUnit }
     } else if (triggerType === 'one_time') {
@@ -152,6 +167,8 @@ export function RentSubscriptionDialog({
     displayName,
     triggerType,
     cronExpression,
+    cronTimezone,
+    workdayOnly,
     intervalValue,
     intervalUnit,
     executeAt,
@@ -164,6 +181,7 @@ export function RentSubscriptionDialog({
   const handleTriggerTypeChange = useCallback((value: string) => {
     const type = value as SubscriptionTriggerType
     setTriggerType(type)
+    setWorkdayOnly(false)
     // Set default config for each trigger type
     if (type === 'cron') {
       setCronExpression('0 9 * * *')
@@ -265,7 +283,18 @@ export function RentSubscriptionDialog({
               {t('trigger_config')}
             </Label>
             {triggerType === 'cron' && (
-              <CronSchedulePicker value={cronExpression} onChange={setCronExpression} />
+              <div className="space-y-2">
+                <CronSchedulePicker
+                  value={cronExpression}
+                  onChange={setCronExpression}
+                  timezone={cronTimezone}
+                  workdayOnly={workdayOnly}
+                  onWorkdayOnlyChange={setWorkdayOnly}
+                />
+                <p className="text-xs text-text-muted">
+                  {t('timezone_hint')}: {cronTimezone}
+                </p>
+              </div>
             )}
             {triggerType === 'interval' && (
               <div className="flex items-center gap-2">
@@ -326,7 +355,7 @@ export function RentSubscriptionDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={loading}>
             {t('common:actions.cancel')}
           </Button>
-          <Button onClick={handleSubmit} disabled={loading}>
+          <Button onClick={handleSubmit} disabled={loading} data-testid="rent-subscription-submit">
             {loading ? t('common:loading') : t('market.rent')}
           </Button>
         </DialogFooter>

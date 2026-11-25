@@ -1,8 +1,21 @@
+import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
+import { runtimeProjectRefFromWorkspace } from '../../../../packages/chat-core/src/runtime-project-metadata'
+import type { RuntimeTaskArchiveRequest } from '../../../../packages/chat-core/src/runtime-management-types'
+import type { ConnectionDependencyPluginApi } from '@/api/standInConnectionDependencies'
+import { createStandInExecutorApi } from '@/api/standIn'
+import {
+  modelInterfaceRuntimeConfig,
+  modelHarnessUpstream,
+} from '../../../electron/src/host/model-interface-runtime'
+import type { McpAppRequest } from '@/api/mcpApps'
+import { createLocalProjectDevicePluginApi } from '@/api/projectDevicePlugins'
 import { requestRunnerSelection } from '@/lib/runner-selection'
 import {
   cloudRunnerModels,
+  requiresCloudModelCatalog,
   resolveRunnerSelection,
   runnerModelKey,
+  type RunnerModelIdentity,
   type RunnerSelection,
 } from '@wegent/collaboration'
 import type { RunnerEnvironment, RunnerModel } from '@wegent/collaboration'
@@ -18,6 +31,12 @@ import {
 } from '@wegent/chat-core/runtime-composer-api'
 import type { InstalledPlugin } from '@wegent/chat-core/installed-plugin-types'
 import { codexRuntimeModels } from '@wegent/chat-core/runtime-model-catalog'
+import {
+  buildLocalRuntimeExecutionRequest as buildRuntimeExecutionRequest,
+  createRuntimeExecutionIdsFromSeed,
+  createRuntimeTurnSeed,
+  type LocalRuntimeExecutionInput,
+} from '@wegent/chat-core/local-runtime-execution'
 import type {
   LocalDecisionRouterLaunch,
   LocalProjectSpaceApi,
@@ -33,19 +52,17 @@ import {
   buildHarnessUserContext,
   type HarnessContextRegistration,
 } from '@/features/harness-apps/harnessContext'
-import { reconnectDshExecutorEvents } from '@/api/dsh/executorTransport'
+import { DshExecutorTransportError, reconnectDshExecutorEvents } from '@/api/dsh/executorTransport'
 import { createExecutorClientFromApis } from '@/api/executorAccess'
 import { listLocalInstalledPluginsFromDisk } from '@/api/local/codexPlugins'
 import { getAppPreferences } from '@/desktop/appPreferences'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
 import { buildProjectPluginCatalog } from '@/features/plugins/projectPluginCatalog'
 import { parseRuntimeRemoteProjectStateId } from '@/lib/runtime-project-identity'
-import { runtimeProjectUiId } from '@/lib/runtime-project'
 import i18n from '@/i18n'
 import type {
   ArchivedConversationsListRequest,
   ArchivedConversationsListResponse,
-  Attachment,
   DeleteDeviceWorkspaceRequest,
   DeleteDeviceWorkspaceResponse,
   DeviceCommandResponse,
@@ -68,8 +85,6 @@ import type {
   RuntimeModelPrepareRequest,
   RuntimeLocalProjectUpsertRequest,
   RuntimeLocalProjectUpsertResponse,
-  RuntimeProjectSpaceRef,
-  RuntimeProjectQuickPhrase,
   RuntimeGoalClearRequest,
   RuntimeGoalClearResponse,
   RuntimeGoalGetRequest,
@@ -86,6 +101,7 @@ import type {
   RuntimeTaskAddress,
   RuntimeTaskArchiveResponse,
   RuntimeTaskCancelResponse,
+  RuntimeTaskCancelRequest,
   RuntimeTaskCreateRequest,
   RuntimeTaskCreateResponse,
   RuntimeTaskMaterializeResponse,
@@ -99,6 +115,8 @@ import type {
   RuntimeSendResponse,
   RuntimeTranscriptRequest,
   RuntimeTranscriptResponse,
+  RuntimeTranscriptSearchRequest,
+  RuntimeTranscriptSearchResponse,
   RuntimeWorkspaceOpenRequest,
   RuntimeWorkspaceOpenResponse,
   RuntimeWorkspaceRemoveRequest,
@@ -144,8 +162,10 @@ import type {
   AutomationSource,
 } from '@/types/automation'
 import type { WorkspaceTextFileResponse, WorkspaceTreeResponse } from '@/types/workspace-files'
+import type { DshExecutorRequestOptions } from '@/api/dsh/executorTransport'
 import {
   getLocalExecutorStatus,
+  ensureLocalExecutorAvailable,
   ensureLocalExecutorStarted,
   requestLocalExecutor,
   subscribeLocalExecutorEvents,
@@ -153,13 +173,25 @@ import {
   type LocalExecutorStatus,
 } from '@/desktop/localExecutor'
 import {
+  assertLocalRuntimeSidebarIdentity,
+  localRuntimeSidebarIdentity,
+  isInvalidLocalRuntimeIdentityError,
+  qualifyLocalRuntimeSource,
+  qualifyLocalRuntimeWork,
+  type LocalRuntimeSidebarOptions,
+  type LocalRuntimeSidebarIdentity,
+} from '@/lib/local-runtime-sidebar-identity'
+import {
   listLocalWorkspaceEntries,
   readLocalWorkspaceFileChunk,
   readLocalWorkspaceTextFile,
 } from '@/desktop/localWorkspaceFiles'
 import { WEWORK_MIN_EXECUTOR_VERSION } from '@/lib/device-capabilities'
-import { normalizeModelOptionAliases, normalizeModelOptionValue } from '@/lib/model-ui'
-import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { normalizeModelOptionAliases } from '@/lib/model-ui'
+import {
+  logRuntimeTaskCreateStage,
+  runtimeOriginDiagnostic,
+} from '@/lib/runtime-create-diagnostics'
 import {
   createModelLoadingTrace,
   logModelLoading,
@@ -170,15 +202,8 @@ import {
   normalizeWorkspaceTextFile,
   splitAbsoluteWorkspaceFilePath,
 } from '@/lib/workspace-file-contract'
-import {
-  runtimePermissionMode,
-  runtimePermissionProfile,
-} from '@/features/workbench/runtimePermissionMode'
 import { requestLocalCodexOfficialModels } from './codexOfficialModels'
 import {
-  codexOfficialModelIdFromModelName,
-  CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME,
-  CODEX_RUNTIME_MODEL_ID,
   type CodexOfficialModel,
   type CodexOfficialModelList,
 } from '@/features/model-settings/codexOfficialModels'
@@ -217,20 +242,17 @@ import { isDefaultLocalAgent } from '@/features/collaboration/defaultLocalAgent'
 import { getLocalUser, LOCAL_USER, saveLocalUserPreferences } from './localSession'
 import type { KeybindingOverride } from '@/lib/keybindings'
 import type { LocalHarnessId } from '@/lib/local-harness'
+import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
 import {
-  CLOUD_MODEL_CONTEXT_WINDOW_OPTION,
-  CLOUD_MODEL_CODEX_CATALOG_MODEL_ID_OPTION,
-  CLOUD_MODEL_MAX_OUTPUT_TOKENS_OPTION,
-  CLOUD_MODEL_NATIVE_NAMESPACE_TOOLS_OPTION,
-  CLOUD_MODEL_NATIVE_TOOL_SEARCH_OPTION,
-  CLOUD_MODEL_CODEX_REQUEST_MODE_OPTION,
+  applyRuntimeModelOptionValues,
   CLOUD_MODEL_NAMESPACE_OPTION,
   CLOUD_MODEL_RESOURCE_USER_ID_OPTION,
-  CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION,
-  CLOUD_MODEL_VISION_SIDECAR_OPTION,
-  parseCloudVisionSidecarReference,
-  selectedModelExecutionFields,
-} from '@/features/workbench/runtimeModelSelection'
+  DEFAULT_CODEX_CATALOG_MODEL_ID,
+  isCloudModelType,
+  resolveLocalRuntimeModelConfig,
+  runtimeReasoningConfig as runtimeReasoning,
+  type CloudModelGateway,
+} from '@wegent/chat-core/local-runtime-model'
 
 const LOCAL_DEVICE_ID = 'local-device'
 
@@ -243,15 +265,8 @@ function isRuntimeDebugEnabled(): boolean {
 }
 
 const OPENAI_RESPONSES_PROTOCOL = 'openai-responses'
-const RESPONSES_API_FORMAT = 'responses'
 const WORKSPACE_TEXT_FILE_MAX_OUTPUT_BYTES = 1024 * 1024 * 2
 const STALE_CODEX_PROVIDER_MODEL_PREFIX = 'codex-provider:'
-const DEFAULT_GPT_56_CATALOG_MODEL_ID = 'wework-gpt-5.6-sol'
-
-const WEWORK_EXECUTION_IDENTITY = {
-  id: 0,
-  name: 'Wework',
-}
 
 function localModelConfigToUnifiedModel(config: LocalModelConfig): UnifiedModel {
   const group = config.group?.trim()
@@ -260,6 +275,7 @@ function localModelConfigToUnifiedModel(config: LocalModelConfig): UnifiedModel 
     : 'model-interface'
   const reasoningEfforts = localModelReasoningEfforts(config)
   const defaultReasoningEffort = localModelDefaultReasoningEffort(config)
+  const contextWindow = config.contextWindow ?? config.catalogEntry?.context_window
   return {
     name: localModelName(config),
     type: 'runtime',
@@ -270,7 +286,8 @@ function localModelConfigToUnifiedModel(config: LocalModelConfig): UnifiedModel 
       protocol: OPENAI_RESPONSES_PROTOCOL,
       apiFormat: config.apiFormat,
       upstreamApiFormat: config.apiFormat,
-      ...(config.contextWindow ? { model_context_window: config.contextWindow } : {}),
+      codex_catalog_model_id: config.codexCatalogModelId || DEFAULT_CODEX_CATALOG_MODEL_ID,
+      ...(contextWindow ? { model_context_window: contextWindow } : {}),
       ...(config.maxOutputTokens ? { max_output_tokens: config.maxOutputTokens } : {}),
       ui: {
         family,
@@ -317,16 +334,24 @@ function localRuntimeModels(
   return [
     ...codexRuntimeModels(codexOfficialModels, codexOfficialError, codexAuthConfigured),
     ...listLocalModelConfigs()
-      .filter(config => config.enabled && config.catalogReady)
+      .filter(config => config.enabled)
       .map(localModelConfigToUnifiedModel),
   ]
 }
 
-type LocalExecutorRequest = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+type LocalExecutorRequest = <T>(
+  method: string,
+  params?: Record<string, unknown>,
+  deviceId?: string,
+  options?: DshExecutorRequestOptions
+) => Promise<T>
 type LocalExecutorSubscribe = (handler: (event: LocalExecutorEvent) => void) => Promise<() => void>
 
 interface LocalAppServicesDeps {
+  connectionDependencyPlugins?: ConnectionDependencyPluginApi
   listCloudModels?: () => Promise<UnifiedModel[]>
+  /** Resolve one saved cloud model even when it is hidden from the catalog. */
+  resolveCloudModel?: (modelName: string, modelType?: string) => Promise<UnifiedModel>
   listCloudInstalledPlugins?: (deviceId: string) => Promise<InstalledPlugin[]>
   available?: () => Promise<LocalExecutorStatus>
   ensure?: () => Promise<LocalExecutorStatus>
@@ -464,28 +489,35 @@ async function reconcilePendingLocalModelCatalog(
   tracker.inFlight = reconciliation
   try {
     await reconciliation
+    // Busy native work defers activation; only failures need the retry backoff.
+    // Recheck on the next owner request, including catalogs loaded by another restart.
+    tracker.key = ''
   } catch (error) {
+    // A transport interruption must not suppress synchronization after recovery.
+    if (error instanceof DshExecutorTransportError && error.retryable) tracker.key = ''
     console.error('Local model catalog reconciliation failed', error)
   } finally {
     if (tracker.inFlight === reconciliation) tracker.inFlight = null
   }
 }
 
-interface CloudModelGateway {
-  baseUrl: string
-  apiKey: string
-  backendUrl?: string
-}
-
 interface RuntimeWorkIpcOptions {
+  localIssueUserIds?: readonly number[]
+  getLocalRuntimeSidebarIdentity?: WorkbenchServices['getLocalRuntimeSidebarIdentity']
   resolveDeviceId?: (data?: Record<string, unknown>) => Promise<string>
   normalizeDeviceRecord?: <T extends Record<string, unknown>>(data: T, deviceId: string) => T
-  adaptListResponse?: (response: unknown, deviceId: string) => RuntimeWorkListResponse
+  adaptListResponse?: (
+    response: unknown,
+    deviceId: string,
+    options?: RuntimeWorkListRequestOptions,
+    localSidebarIdentity?: LocalRuntimeSidebarIdentity
+  ) => RuntimeWorkListResponse
   cloudModelGateway?: CloudModelGateway
   resolveProxy?: RuntimeProxyResolver
   user?: User
   transportLabel?: 'Local' | 'Cloud'
   syncConfiguredModelCatalog?: boolean
+  prepareLocalModelCatalog?: () => Promise<void>
   requestModelCatalogSync?: (request: {
     deviceId: string
     deviceName: string
@@ -500,6 +532,7 @@ interface RuntimeWorkIpcOptions {
 
 interface AutomationIpcOptions extends RuntimeWorkIpcOptions {
   prepareRuntimeModel: (data: RuntimeModelPrepareRequest) => Promise<boolean>
+  resolveRunDeviceId?: () => Promise<string>
 }
 
 function runtimeExecutionUser(
@@ -573,15 +606,20 @@ function modelCatalogSyncCancelled(): Error {
 
 function localDeviceFromStatus(status: LocalExecutorStatus): DeviceInfo {
   const online = status.running && status.ready !== false && !status.error
+  const deviceId = localDeviceIdFromStatus(status)
+  const identityUnresolved =
+    !status.deviceId?.trim() || (deviceId === LOCAL_DEVICE_ID && !status.runtimeInstanceId?.trim())
   const device = {
     id: 0,
-    device_id: status.deviceId || LOCAL_DEVICE_ID,
+    device_id: deviceId,
+    ...(identityUnresolved ? { local_identity_unresolved: true } : {}),
     name: 'Local Executor',
     status: online ? ('online' as const) : ('offline' as const),
     is_default: true,
     device_type: 'local' as const,
     runtime_instance_id: status.runtimeInstanceId ?? null,
     capabilities: ['runtime-work', 'device-commands'],
+    ...(status.runtimeFeatures ? { runtime_features: status.runtimeFeatures } : {}),
     slot_used: 0,
     slot_max: 5,
     executor_version:
@@ -592,15 +630,13 @@ function localDeviceFromStatus(status: LocalExecutorStatus): DeviceInfo {
     bind_shell: 'claudecode' as const,
     runtime_transfer_host: null,
   }
-  return device
+  return online && status.deviceId?.trim() && status.runtimeInstanceId?.trim()
+    ? qualifyLocalRuntimeSource(device, localRuntimeSidebarIdentity(status))
+    : device
 }
 
 function localDeviceIdFromStatus(status: LocalExecutorStatus | null | undefined): string {
   return status?.deviceId?.trim() || LOCAL_DEVICE_ID
-}
-
-function isCloudModelType(modelType?: string | null): modelType is 'public' | 'user' | 'group' {
-  return modelType === 'public' || modelType === 'user' || modelType === 'group'
 }
 
 function localExecutorErrorStatus(error: unknown): LocalExecutorStatus {
@@ -715,10 +751,34 @@ function runtimeHandleDebug(value: Record<string, unknown>): Record<string, unkn
   }
 }
 
-function runtimeTranscriptMessageCount(response: unknown): number | null {
+function runtimeTranscriptSummary(response: unknown): Record<string, unknown> {
   const responseRecord = recordValue(response)
   const messages = responseRecord.messages
-  return Array.isArray(messages) ? messages.length : null
+  return {
+    messageCount: Array.isArray(messages) ? messages.length : null,
+    threadId: stringValue(responseRecord.threadId),
+    running: typeof responseRecord.running === 'boolean' ? responseRecord.running : null,
+    turns: Array.isArray(responseRecord.turns)
+      ? responseRecord.turns.map(value => {
+          const turn = recordValue(value)
+          return {
+            id: stringValue(turn.id),
+            status: stringValue(turn.status),
+            clientUserMessageId: stringValue(turn.clientUserMessageId),
+            items: Array.isArray(turn.items)
+              ? turn.items.map(value => {
+                  const item = recordValue(value)
+                  return {
+                    id: stringValue(item.id),
+                    type: stringValue(item.type),
+                    blockType: stringValue(recordValue(item.block).type),
+                  }
+                })
+              : null,
+          }
+        })
+      : null,
+  }
 }
 
 function workspaceLabel(workspacePath: string, label: unknown): string {
@@ -817,6 +877,9 @@ function normalizeRuntimeTaskSummary(
     ...(Object.keys(runtimeHandle).length > 0 ? { runtimeHandle } : {}),
     ...(modelSelection ? { modelSelection } : {}),
     ...(hasGoalStatus ? { goalStatus } : {}),
+    ...(taskRecord.executionState
+      ? { executionState: taskRecord.executionState as RuntimeTaskSummary['executionState'] }
+      : {}),
     ...(goalExecutionStatus ? { goalExecutionStatus } : {}),
     ...(hasInteractionStatus ? { interactionStatus } : {}),
     ...(threadStatus ? { threadStatus } : {}),
@@ -870,15 +933,6 @@ function createRuntimeExecutionIds(data: RuntimeTaskCreateRequest): [string, str
   return createRuntimeExecutionIdsFromSeed(seed)
 }
 
-function createRuntimeExecutionIdsFromSeed(seed: string): [string, string] {
-  const taskId = `runtime-${stableLocalId(seed)}`
-  return [taskId, `${taskId}-0`]
-}
-
-function createRuntimeTurnSeed(): number {
-  return Math.floor(Date.now() * 1000 + Math.floor(Math.random() * 1000))
-}
-
 function runtimeTaskTitle(data: RuntimeTaskCreateRequest): string {
   const title = data.title?.trim()
   if (title) return title
@@ -918,32 +972,8 @@ function requiredRuntimeWorkspacePath(data: RuntimeTaskCreateRequest): string {
   return workspacePath
 }
 
-function builtInCodexModelId(modelId?: string): string {
-  if (modelId === CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME) {
-    throw new Error('Codex model list is unavailable')
-  }
-  return codexOfficialModelIdFromModelName(modelId) ?? modelId ?? CODEX_RUNTIME_MODEL_ID
-}
-
-function runtimeReasoning(modelOptions?: Record<string, string>): Record<string, string> | null {
-  const reasoning = normalizeModelOptionValue('reasoning', modelOptions?.reasoning)
-  const summary = modelOptions?.summary
-  const result: Record<string, string> = {}
-  if (reasoning) result.effort = reasoning
-  if (summary) result.summary = summary
-  return Object.keys(result).length > 0 ? result : null
-}
-
-function runtimeServiceTier(modelOptions?: Record<string, string>): string | null {
-  return modelOptions?.speed || modelOptions?.service_tier || null
-}
-
 function runtimeCollaborationMode(modelOptions?: Record<string, string>): string | null {
   return modelOptions?.collaborationMode || modelOptions?.collaboration_mode || null
-}
-
-function providerIdFromLocalConfig(config: LocalModelConfig): string {
-  return `local-${config.id}`.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'local'
 }
 
 function localVisionSidecarConfig(config: LocalModelConfig): Record<string, unknown> | null {
@@ -968,51 +998,64 @@ function localVisionSidecarConfig(config: LocalModelConfig): Record<string, unkn
   }
 }
 
-function cloudVisionSidecarConfig(
-  runtime: string,
-  modelOptions: Record<string, string> | undefined,
-  cloudModelGateway: CloudModelGateway
-): Record<string, unknown> | null {
-  const raw = modelOptions?.[CLOUD_MODEL_VISION_SIDECAR_OPTION]
-  if (!raw) return null
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch (error) {
-    throw new Error('Cloud vision sidecar reference is invalid', { cause: error })
-  }
-  const sidecar = parseCloudVisionSidecarReference(parsed)
-  if (!sidecar) {
-    throw new Error('Cloud vision sidecar reference is invalid')
-  }
-
+/**
+ * Execution fields for the assigned model.
+ *
+ * A saved cloud reference can be absent from the discovery catalog after an
+ * admin hides it, but the persisted identity still carries the namespace and
+ * owner the local cloud gateway needs. Fall back to that saved identity so the
+ * runtime task keeps the model instead of failing identity validation.
+ */
+export function assignmentCloudExecutionFields(
+  cloudModel: UnifiedModel | null | undefined,
+  model: RunnerModelIdentity | null | undefined
+): Pick<RuntimeSendRequest, 'modelId' | 'modelType' | 'modelOptions'> | null {
+  if (cloudModel) return selectedModelExecutionFields(cloudModel, {})
+  const reference = model?.source === 'cloud' ? model.cloud_model : null
+  if (!reference) return null
   return {
-    enabled: true,
-    // The backend LLM gateway exposes a single protocol-agnostic route and picks the
-    // upstream endpoint from the referenced Model CRD, so every api_format posts here.
-    request_url: `${cloudModelGateway.baseUrl.replace(/\/+$/, '')}/responses`,
-    api_format: sidecar.apiFormat,
-    api_key: cloudModelGateway.apiKey,
-    model_id: sidecar.modelName,
-    default_headers: {
-      'X-Wegent-Model-Type': sidecar.modelType,
-      'X-Wegent-Model-Namespace': sidecar.namespace,
-      'X-Wegent-Model-User-Id': String(sidecar.resourceUserId),
-      'X-Wegent-Upstream-Header-wecode-executor': wecodeExecutorForRuntime(runtime),
-      'X-Wegent-Upstream-Header-wecode-source': 'wegent-local',
+    modelId: reference.name,
+    modelType: reference.type,
+    modelOptions: {
+      [CLOUD_MODEL_NAMESPACE_OPTION]: reference.namespace,
+      [CLOUD_MODEL_RESOURCE_USER_ID_OPTION]: String(reference.resource_user_id),
     },
-    max_descriptions_per_turn: 8,
-    timeout_ms: 45_000,
   }
 }
 
-function wecodeExecutorForRuntime(runtime: string): string {
-  const normalized = runtime
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '')
-  return normalized === 'claude' || normalized === 'claudecode' ? 'claudecode' : normalized
+/** Whether a resolved model still carries the saved cloud reference identity. */
+function matchesCloudReference(
+  model: UnifiedModel,
+  reference: NonNullable<RunnerModelIdentity['cloud_model']>
+): boolean {
+  return (
+    model.name === reference.name &&
+    model.type === reference.type &&
+    (model.namespace ?? 'default') === reference.namespace &&
+    model.resourceUserId === reference.resource_user_id
+  )
+}
+
+/**
+ * Resolve a saved cloud model that the discovery catalog no longer lists.
+ *
+ * The lookup is by name and type only, so the returned row can be a same-named
+ * model from another group. Only a row matching the saved identity provides
+ * trustworthy execution fields; an unresolved or mismatched lookup must not
+ * fall back to default protocol values.
+ */
+export async function resolveAssignmentCloudModel(
+  cloudModel: UnifiedModel | null | undefined,
+  reference: RunnerModelIdentity['cloud_model'] | null | undefined,
+  resolve?: (modelName: string, modelType?: string) => Promise<UnifiedModel>
+): Promise<UnifiedModel | null> {
+  if (cloudModel) return cloudModel
+  if (!reference) return null
+  const resolved = resolve ? await resolve(reference.name, reference.type).catch(() => null) : null
+  if (!resolved || !matchesCloudReference(resolved, reference)) {
+    throw new Error('RUNNER_MODEL_UNAVAILABLE: the saved cloud model could not be resolved')
+  }
+  return resolved
 }
 
 function localRuntimeModelConfig(
@@ -1033,46 +1076,12 @@ function localRuntimeModelConfig(
     if (requireCodexCatalog && !localModel.catalogReady) {
       throw new Error('Local model requires a Codex restart')
     }
-    const requestUrl = localModelConfigRequestUrl(localModel)
     const visionSidecar = localVisionSidecarConfig(localModel)
-    const primaryCodexCatalogModelId =
-      localModel.codexCatalogModelId || DEFAULT_GPT_56_CATALOG_MODEL_ID
-    const nativeCodexTools =
-      localModel.apiFormat === 'openai-responses' &&
-      localModel.codexToolCompatibility !== 'standard'
-    return {
-      model: 'openai',
-      model_id: localModel.modelId,
-      wework_model_kind: 'model-interface',
-      codex_catalog_model_id: primaryCodexCatalogModelId,
-      api_format: RESPONSES_API_FORMAT,
-      upstream_api_format: localModel.apiFormat,
-      native_tool_search: nativeCodexTools,
-      native_namespace_tools: nativeCodexTools,
-      tool_profile: localModel.toolProfile,
-      protocol: OPENAI_RESPONSES_PROTOCOL,
-      base_url: localModel.baseUrl,
-      responses_url: requestUrl,
-      api_key: localModel.apiKey || 'dummy',
-      model_provider: providerIdFromLocalConfig(localModel),
-      provider_name: localModel.displayName,
-      display_name: localModel.displayName,
-      ...(localModel.contextWindow ? { model_context_window: localModel.contextWindow } : {}),
-      ...(localModel.maxOutputTokens ? { max_output_tokens: localModel.maxOutputTokens } : {}),
-      web_search: localModel.webSearchMode ?? 'disabled',
-      image_generation: localModel.imageGenerationEnabled === true,
-      ...(visionSidecar ? { vision_sidecar: visionSidecar } : {}),
-      ...(localModelDefaultReasoningEffort(localModel)
-        ? { reasoning: { effort: localModelDefaultReasoningEffort(localModel) } }
-        : {}),
-      codex_responses_compat_proxy: true,
-      runtime_config: {
-        codex: {
-          use_user_config: false,
-          configured: false,
-        },
-      },
-    }
+    return modelInterfaceRuntimeConfig(
+      { ...localModel, requestUrl: localModelConfigRequestUrl(localModel) },
+      visionSidecar,
+      localModelDefaultReasoningEffort(localModel)
+    )
   }
 
   if (!isCloudModelType(modelType) && modelName?.startsWith(LOCAL_MODEL_NAME_PREFIX)) {
@@ -1083,106 +1092,17 @@ function localRuntimeModelConfig(
     throw new Error('Codex config.toml provider is no longer configured')
   }
 
-  if (isCloudModelType(modelType)) {
-    if (!modelName || !cloudModelGateway) {
-      throw new Error('Cloud model gateway is not configured')
-    }
-    const namespace = modelOptions?.[CLOUD_MODEL_NAMESPACE_OPTION]
-    const resourceUserId = modelOptions?.[CLOUD_MODEL_RESOURCE_USER_ID_OPTION]
-    if (!namespace || !resourceUserId || !/^\d+$/.test(resourceUserId)) {
-      throw new Error('Cloud model identity is incomplete')
-    }
-    const contextWindow = Number(modelOptions?.[CLOUD_MODEL_CONTEXT_WINDOW_OPTION])
-    const maxOutputTokens = Number(modelOptions?.[CLOUD_MODEL_MAX_OUTPUT_TOKENS_OPTION])
-    const upstreamApiFormat =
-      modelOptions?.[CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION] ?? 'openai-responses'
-    const gatewayConfig = {
-      model: 'openai',
-      model_id: modelName,
-      wework_model_kind: 'cloud',
-      api_format: RESPONSES_API_FORMAT,
-      protocol: OPENAI_RESPONSES_PROTOCOL,
-      upstream_api_format: upstreamApiFormat,
-      base_url: cloudModelGateway.baseUrl,
-      api_key: cloudModelGateway.apiKey,
-      default_headers: {
-        'X-Wegent-Model-Type': modelType,
-        'X-Wegent-Model-Namespace': namespace,
-        'X-Wegent-Model-User-Id': resourceUserId,
-        'X-Wegent-Upstream-Header-wecode-executor': wecodeExecutorForRuntime(runtime),
-        'X-Wegent-Upstream-Header-wecode-source': 'wegent-local',
-      },
-      ...(Number.isFinite(contextWindow) && contextWindow > 0
-        ? { model_context_window: contextWindow }
-        : {}),
-      ...(Number.isFinite(maxOutputTokens) && maxOutputTokens > 0
-        ? { max_output_tokens: maxOutputTokens }
-        : {}),
-    }
-    if (runtime === 'claude_code') return gatewayConfig
-    const nativeByDefault = upstreamApiFormat === 'openai-responses'
-    const codexRequestMode = modelOptions?.[CLOUD_MODEL_CODEX_REQUEST_MODE_OPTION] ?? 'auto'
-    if (
-      !['auto', 'standard', 'passthrough'].includes(codexRequestMode) ||
-      (codexRequestMode === 'passthrough' && upstreamApiFormat !== 'openai-responses')
-    ) {
-      throw new Error('Invalid Codex request mode for the selected model protocol')
-    }
-    const nativeToolSearch =
-      modelOptions?.[CLOUD_MODEL_NATIVE_TOOL_SEARCH_OPTION] == null
-        ? nativeByDefault
-        : modelOptions[CLOUD_MODEL_NATIVE_TOOL_SEARCH_OPTION]?.trim().toLowerCase() === 'true'
-    const nativeNamespaceTools =
-      modelOptions?.[CLOUD_MODEL_NATIVE_NAMESPACE_TOOLS_OPTION] == null
-        ? nativeByDefault
-        : modelOptions[CLOUD_MODEL_NATIVE_NAMESPACE_TOOLS_OPTION]?.trim().toLowerCase() === 'true'
-    const visionSidecar = cloudVisionSidecarConfig(runtime, modelOptions, cloudModelGateway)
-    const primaryCodexCatalogModelId =
-      modelOptions?.[CLOUD_MODEL_CODEX_CATALOG_MODEL_ID_OPTION] || DEFAULT_GPT_56_CATALOG_MODEL_ID
-    return {
-      ...gatewayConfig,
-      codex_catalog_model_id: primaryCodexCatalogModelId,
-      codex_request_mode: codexRequestMode,
-      native_tool_search: nativeToolSearch,
-      native_namespace_tools: nativeNamespaceTools,
-      tool_profile: 'custom',
-      ...(visionSidecar ? { vision_sidecar: visionSidecar } : {}),
-      codex_responses_compat_proxy: true,
-      runtime_config: {
-        codex: {
-          use_user_config: false,
-          configured: true,
-        },
-      },
-    }
-  }
-
-  const codexProviderId = modelOptions?.codexProviderId || modelOptions?.codex_model_provider
-  const codexProviderName = modelOptions?.codexProviderName || modelOptions?.codex_provider_name
-  const codexProviderType = modelOptions?.codexProviderType || modelOptions?.codex_provider_type
-  return {
-    model: 'openai',
-    model_id: builtInCodexModelId(modelName),
-    wework_model_kind: codexProviderType === 'provider' ? 'codex-provider' : 'codex-official',
-    api_format: RESPONSES_API_FORMAT,
-    protocol: OPENAI_RESPONSES_PROTOCOL,
-    ...(codexProviderId ? { model_provider: codexProviderId } : {}),
-    ...(codexProviderName ? { provider_name: codexProviderName } : {}),
-    runtime_config: {
-      codex: {
-        use_user_config: true,
-        configured: true,
-      },
-    },
-  }
+  return resolveLocalRuntimeModelConfig({
+    runtime,
+    modelName,
+    modelType,
+    modelOptions,
+    cloudModelGateway,
+  })
 }
 
 function recordString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
-}
-
-function recordNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
 }
 
 async function harnessProxyUpstream(
@@ -1205,38 +1125,10 @@ async function harnessProxyUpstream(
   if (!baseUrl || !apiFormat || !apiKey) {
     throw new Error('Harness model proxy configuration is incomplete')
   }
-  const nativeByDefault = apiFormat === 'openai-responses'
-  const nativeToolSearch =
-    typeof config.native_tool_search === 'boolean' ? config.native_tool_search : nativeByDefault
-  const nativeNamespaceTools =
-    typeof config.native_namespace_tools === 'boolean'
-      ? config.native_namespace_tools
-      : nativeByDefault
-  const headers =
-    config.default_headers &&
-    typeof config.default_headers === 'object' &&
-    !Array.isArray(config.default_headers)
-      ? Object.entries(config.default_headers as Record<string, unknown>).flatMap(
-          ([name, value]) => (typeof value === 'string' ? [[name, value]] : [])
-        )
-      : []
   const requestUrl =
     recordString(config.responses_url) ?? `${baseUrl.replace(/\/+$/, '')}/responses`
-  return {
-    base_url: baseUrl,
-    request_url: requestUrl,
-    api_format: apiFormat,
-    convert_custom_tools: config.tool_profile === 'function',
-    native_tool_search: nativeToolSearch,
-    native_namespace_tools: nativeNamespaceTools,
-    codex_request_mode: recordString(config.codex_request_mode) ?? 'auto',
-    api_key: apiKey,
-    default_headers: headers,
-    proxy_url: await resolveLocalCodexProxyUrl(requestUrl),
-    model_id: recordString(config.model_id),
-    routing_model_id: null,
-    max_output_tokens: recordNumber(config.max_output_tokens),
-  }
+  const proxyUrl = await resolveLocalCodexProxyUrl(requestUrl)
+  return modelHarnessUpstream({ ...config, ...(proxyUrl ? { proxy: { url: proxyUrl } } : {}) })
 }
 
 async function applyRuntimeModelOptions(
@@ -1244,71 +1136,30 @@ async function applyRuntimeModelOptions(
   modelOptions?: Record<string, string>,
   resolveProxy?: RuntimeProxyResolver
 ): Promise<Record<string, unknown>> {
-  modelConfig = await resolveRuntimeModelProxy(modelConfig, resolveProxy)
-  const reasoning = runtimeReasoning(modelOptions)
-  if (reasoning) modelConfig.reasoning = reasoning
-  const serviceTier = runtimeServiceTier(modelOptions)
-  if (serviceTier) modelConfig.service_tier = serviceTier
-  return modelConfig
+  return applyRuntimeModelOptionValues(
+    await resolveRuntimeModelProxy(modelConfig, resolveProxy),
+    modelOptions
+  )
 }
 
-type LocalRuntimeAttachmentPayload = Record<string, unknown> & {
-  id: number
-  filename: string
-  original_filename: string
-  file_size: number
-  mime_type: string
-  status: Attachment['status']
-  subtask_id: string
-  file_extension: string
-  local_path?: string
-  local_preview_url?: string
-  text_length?: number
-  text_preview?: string
-}
-
-function localRuntimeAttachments(
-  attachments: RuntimeTaskCreateRequest['attachments'],
-  subtaskId: string
-): Record<string, unknown>[] {
-  if (!attachments?.length) return []
-  const runtimeAttachments: LocalRuntimeAttachmentPayload[] = []
-
-  attachments.forEach(attachment => {
-    const localPath = stringValue(attachment.local_path)
-    if (!localPath && attachment.id <= 0) return
-
-    runtimeAttachments.push({
-      id: attachment.id,
-      filename: attachment.filename,
-      original_filename: attachment.filename,
-      file_size: attachment.file_size,
-      mime_type: attachment.mime_type,
-      status: attachment.status,
-      subtask_id: attachment.subtask_id ?? subtaskId,
-      file_extension: attachment.file_extension,
-      ...(localPath
-        ? {
-            local_path: localPath,
-            local_preview_url: attachment.local_preview_url ?? localPath,
-          }
-        : {}),
-      ...(attachment.text_length != null ? { text_length: attachment.text_length } : {}),
-      ...(attachment.text_preview ? { text_preview: attachment.text_preview } : {}),
-    })
-  })
-
-  return runtimeAttachments
-}
-
-function skillName(skill: unknown): string | null {
-  if (typeof skill === 'string') return skill
-  const skillRecord = recordValue(skill)
-  return stringValue(skillRecord.name)
-}
-
-function isNonEmptyString(value: string | null): value is string {
-  return Boolean(value)
+export async function materializeCodexTaskModelConfig(
+  selection: ModelSelectionConfig | null | undefined,
+  options: Pick<RuntimeWorkIpcOptions, 'cloudModelGateway' | 'resolveProxy'> = {},
+  requireCodexCatalog = true
+): Promise<Record<string, unknown> | undefined> {
+  if (!selection?.modelName) return undefined
+  return applyRuntimeModelOptions(
+    localRuntimeModelConfig(
+      'codex',
+      requireCodexCatalog,
+      selection.modelName,
+      selection.modelType,
+      selection.options,
+      options.cloudModelGateway
+    ),
+    selection.options,
+    options.resolveProxy
+  )
 }
 
 interface LocalRuntimeWorkspace {
@@ -1342,81 +1193,21 @@ function executionWithWorkspace(
   } as RuntimeTaskCreateRequest['execution']
 }
 
-interface BuildLocalRuntimeExecutionRequestInput {
-  taskId?: string | null
-  runtime: string
-  runtimeExecutablePath?: string
-  runtimePermissionMode?: RuntimeTaskCreateRequest['runtimePermissionMode']
-  title: string
-  message: string
-  bot?: Array<Record<string, unknown>>
-  turnSeed: number
+interface BuildLocalRuntimeExecutionRequestInput extends Omit<
+  LocalRuntimeExecutionInput,
+  'modelConfig' | 'reasoningConfig'
+> {
   modelId?: string
   modelType?: string | null
-  modelOptions?: RuntimeTaskCreateRequest['modelOptions']
   modelConfig?: Record<string, unknown>
   cloudModelGateway?: CloudModelGateway
   resolveProxy?: RuntimeProxyResolver
-  additionalSkills?: RuntimeTaskCreateRequest['additionalSkills']
-  additionalContext?: RuntimeTaskCreateRequest['additionalContext']
-  attachments?: RuntimeTaskCreateRequest['attachments']
-  localDeviceId: string
-  executionDeviceId?: string
-  workspacePath?: string | null
-  standaloneChatWorkspace?: boolean
-  runtimeProjectKey?: string
-  runtimeProjectName?: string
-  runtimeWorkspaceRoots?: string[]
-  projectInstructions?: string
-  projectPlugins?: RuntimeTaskCreateRequest['projectPlugins']
-  cloudProjectId?: string
-  origin?: RuntimeTaskCreateRequest['origin']
-  workspaceSource: LocalRuntimeWorkspaceSource
-  branch?: string | null
-  newSession: boolean
-  clientUserMessageId?: string
-  ephemeral?: boolean
   requireLocalCodexCatalog: boolean
-  user: User
-}
-
-function messageWithApplicationContext(
-  message: string,
-  context?: RuntimeTaskCreateRequest['additionalContext'],
-  includeImplicitProjectSpaceCapability = true
-): string {
-  const entries = Object.entries(context ?? {}).filter(([, entry]) => entry.kind === 'application')
-  if (
-    includeImplicitProjectSpaceCapability &&
-    message.includes('cloud://projects') &&
-    !context?.projectSpaceCapability
-  ) {
-    entries.push([
-      'projectSpaceCapability',
-      {
-        kind: 'application',
-        value: [
-          'Use wework_space as the only interface for WeWork project spaces, board items, files, attachments, and deliveries.',
-          'Storage and task providers are internal implementation details.',
-          'Do not use git commands or call GitHub, GitLab, or object-storage APIs to inspect or modify project-space data.',
-          'Use list_spaces to discover spaces, get_board_item for item details, and read_item_attachment for attachment contents.',
-        ].join('\n'),
-      },
-    ])
-  }
-  if (entries.length === 0) return message
-  const contextText = entries.map(([name, entry]) => `[${name}]\n${entry.value}`).join('\n\n')
-  return `<application_context>\n${contextText}\n</application_context>\n\n${message}`
 }
 
 async function buildLocalRuntimeExecutionRequest(
   input: BuildLocalRuntimeExecutionRequestInput
 ): Promise<Record<string, unknown>> {
-  const baseSeed = input.taskId || `${input.runtime}:${input.workspacePath ?? ''}:${input.message}`
-  const [derivedTaskId, subtaskId] = createRuntimeExecutionIdsFromSeed(
-    input.newSession ? baseSeed : `${baseSeed}:${input.turnSeed}`
-  )
-  const taskId = input.taskId || derivedTaskId
   // The backend resolves gateway routing for cloud/public models in the claim
   // payload; when present that config is authoritative and must not be
   // rebuilt from the catalog entry (which would fall back to the local Codex
@@ -1441,102 +1232,17 @@ async function buildLocalRuntimeExecutionRequest(
     input.modelOptions,
     input.resolveProxy
   )
-  const reasoning = runtimeReasoning(input.modelOptions)
-  const collaborationMode =
-    runtimeCollaborationMode(input.modelOptions) || stringValue(input.origin?.collaborationMode)
-  const skillNames = Array.from(
-    new Set([...(input.additionalSkills ?? []).map(skillName).filter(isNonEmptyString)])
-  )
-  const requiredSkillNames = input.additionalContext?.dingtalkAITableProject ? ['dws'] : []
-  const deployedSkillNames = Array.from(new Set([...skillNames, ...requiredSkillNames]))
-  const preloadSkills = [...(input.additionalSkills ?? []), ...requiredSkillNames]
-  const workspaceProject = input.workspacePath
-    ? {
-        source: input.workspaceSource,
-        path: input.workspacePath,
-        ...(input.branch ? { branch: input.branch } : {}),
-      }
-    : null
-
-  return {
-    task_id: taskId,
-    subtask_id: subtaskId,
-    team_id: WEWORK_EXECUTION_IDENTITY.id,
-    team_name: WEWORK_EXECUTION_IDENTITY.name,
-    team_namespace: 'default',
-    task_title: input.title,
-    subtask_title: `${input.title} - Assistant`,
-    user: {
-      id: input.user.id,
-      name: input.user.user_name,
-      user_name: input.user.user_name,
-      email: input.user.email,
-    },
-    user_id: input.user.id,
-    user_name: input.user.user_name,
-    ...(input.cloudModelGateway?.backendUrl
-      ? {
-          backend_url: input.cloudModelGateway.backendUrl,
-          auth_token: input.cloudModelGateway.apiKey,
-        }
-      : {}),
-    bot: input.bot ?? [{ id: 0, shell_type: claudeRuntime ? 'ClaudeCode' : 'Codex' }],
-    ...(input.runtimeExecutablePath
-      ? { runtime_executable_path: input.runtimeExecutablePath }
-      : {}),
-    ...(input.runtimePermissionMode ? { claude_permission_mode: input.runtimePermissionMode } : {}),
-    mcp_servers: [],
-    model_config: modelConfig,
-    system_prompt: input.projectInstructions?.trim() ?? '',
-    project_plugin_ids: (input.projectPlugins ?? []).map(plugin => plugin.id),
-    prompt: messageWithApplicationContext(
-      input.message,
-      input.additionalContext,
-      input.origin?.type !== 'project_automation'
-    ),
-    enable_tools: true,
-    enable_deep_thinking: true,
-    skill_names: deployedSkillNames,
-    preload_skills: preloadSkills,
-    user_selected_skills: preloadSkills,
-    additional_skills: input.additionalSkills ?? [],
-    ...(workspaceProject
-      ? {
-          workspace: {
-            project: workspaceProject,
-          },
-          workspace_source: input.workspaceSource,
-          project_workspace_path: input.workspacePath,
-        }
-      : {}),
-    ...(input.standaloneChatWorkspace ? { standalone_chat_workspace: true } : {}),
-    ...(input.runtimeProjectKey ? { runtime_project_key: input.runtimeProjectKey } : {}),
-    ...(input.runtimeProjectName ? { runtime_project_name: input.runtimeProjectName } : {}),
-    ...(input.runtimeWorkspaceRoots?.length
-      ? { runtime_workspace_roots: input.runtimeWorkspaceRoots }
-      : {}),
-    ...(input.cloudProjectId ? { cloudProjectId: input.cloudProjectId } : {}),
-    ...(input.origin ? { origin: input.origin } : {}),
-    execution_target_type: 'local',
-    device_id: input.localDeviceId,
-    ...(input.executionDeviceId ? { execution_device_id: input.executionDeviceId } : {}),
-    new_session: input.newSession,
-    ...(input.clientUserMessageId ? { client_user_message_id: input.clientUserMessageId } : {}),
-    ephemeral: Boolean(input.ephemeral),
-    is_group_chat: false,
-    collaboration_model: 'single',
-    ...(collaborationMode ? { collaborationMode } : {}),
-    mode: 'code',
-    task_mode: 'code',
-    attachments: localRuntimeAttachments(input.attachments, subtaskId),
-    reasoning_config: reasoning,
-    runtime_permission_profile: runtimePermissionProfile(runtimePermissionMode(input.modelOptions)),
-  }
+  return buildRuntimeExecutionRequest({
+    ...input,
+    modelConfig,
+    reasoningConfig: runtimeReasoning(input.modelOptions),
+  })
 }
 
 type RequestWithLocalDevice = <TResponse, TRequest extends object>(
   method: string,
-  data: TRequest
+  data: TRequest,
+  options?: DshExecutorRequestOptions
 ) => Promise<TResponse>
 
 async function executeLocalDeviceCommand(
@@ -1549,11 +1255,13 @@ async function executeLocalDeviceCommand(
     timeout_seconds?: number
     max_output_bytes?: number
   },
-  fallback: string
+  fallback: string,
+  requestOptions?: DshExecutorRequestOptions
 ): Promise<DeviceCommandResponse> {
   const response = await requestWithLocalDevice<DeviceCommandResponse, typeof data>(
     'device.execute_command',
-    { deviceId: LOCAL_DEVICE_ID, ...data }
+    { deviceId: LOCAL_DEVICE_ID, ...data },
+    requestOptions
   )
   assertCommandSuccess(response, fallback)
   return response
@@ -1610,7 +1318,8 @@ async function prepareLocalRuntimeWorkspace(
       args: [sourceWorkspacePath],
       timeout_seconds: 15,
     },
-    'Project directory is not a Git repository'
+    'Project directory is not a Git repository',
+    { priority: 'foreground' }
   )
   if (commandText(gitCheck) !== 'true') {
     throw new Error('Project directory is not a Git repository')
@@ -1656,9 +1365,11 @@ async function resolveLocalRuntimeTaskWorkspace(
     Boolean(resolvedData.workspaceSourceTask)
   let runtimeWork: RuntimeWorkListResponse | null = null
   if (needsRuntimeWork) {
+    // Workspace resolution is on the critical path of a user-initiated execution.
     const response = await requestWithLocalDevice<unknown, Record<string, never>>(
       'runtime.tasks.list',
-      {}
+      {},
+      { priority: 'foreground' }
     )
     runtimeWork = adaptListResponse(response, localDeviceId)
   }
@@ -1985,43 +1696,6 @@ async function createLocalRuntimeSendPayload(
           )
         ).payload.executionRequest
       : null
-  if (normalizedData.requestUserInputResponse || normalizedData.request_user_input_response) {
-    const payload = { ...normalizedData } as Record<string, unknown>
-    delete payload.modelId
-    delete payload.modelType
-    return {
-      ...payload,
-      taskId,
-      address: normalizedAddress,
-      ...(collaborationMode ? { collaborationMode } : {}),
-      executionRequest: await buildLocalRuntimeExecutionRequest({
-        taskId,
-        runtime,
-        title: taskId,
-        message: normalizedData.message,
-        turnSeed,
-        modelId: normalizedData.modelId,
-        modelType: normalizedData.modelType,
-        modelOptions: normalizedData.modelOptions,
-        cloudModelGateway,
-        resolveProxy,
-        attachments: normalizedData.attachments,
-        additionalContext: normalizedData.additionalContext,
-        cloudProjectId: normalizedData.cloudProjectId,
-        origin: normalizedData.origin,
-        localDeviceId,
-        executionDeviceId,
-        workspacePath,
-        workspaceSource: 'local_path',
-        newSession: false,
-        clientUserMessageId: normalizedData.clientUserMessageId,
-        ephemeral: data.ephemeral,
-        requireLocalCodexCatalog,
-        user,
-      }),
-    } as unknown as Record<string, unknown>
-  }
-
   const payload = { ...normalizedData } as Record<string, unknown>
   delete payload.modelId
   delete payload.modelType
@@ -2076,7 +1750,8 @@ async function createLocalRuntimeSendPayload(
 
 function normalizeRuntimeWorkDeviceId(
   runtimeWork: RuntimeWorkListResponse,
-  localDeviceId: string
+  localDeviceId: string,
+  localSidebarIdentity?: LocalRuntimeSidebarIdentity
 ): RuntimeWorkListResponse {
   const normalizeWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
     const workspaceRecord = recordValue(workspace)
@@ -2128,7 +1803,17 @@ function normalizeRuntimeWorkDeviceId(
       ...project,
       project: {
         ...project.project,
-        stateDeviceId: project.project.stateDeviceId ?? localDeviceId,
+        stateDeviceId: localSidebarIdentity
+          ? localDeviceId
+          : (project.project.stateDeviceId ?? localDeviceId),
+        ...(localSidebarIdentity &&
+        project.project.source !== 'remote_project' &&
+        project.project.kind !== 'remote' &&
+        project.deviceWorkspaces.every(
+          workspace => !workspace.remoteHostId && workspace.workspaceSource !== 'remote'
+        )
+          ? { ownerDeviceId: localDeviceId }
+          : {}),
       },
       deviceWorkspaces: project.deviceWorkspaces.map(normalizeWorkspace),
     })),
@@ -2171,11 +1856,17 @@ function normalizeLocalDeviceRecord<T extends Record<string, unknown>>(
 
 function adaptRuntimeWorkListResponse(
   response: unknown,
-  localDeviceId: string
+  localDeviceId: string,
+  options?: RuntimeWorkListRequestOptions,
+  localSidebarIdentity?: LocalRuntimeSidebarIdentity
 ): RuntimeWorkListResponse {
   const record = recordValue(response)
   if (Array.isArray(record.projects) && Array.isArray(record.chats)) {
-    return normalizeRuntimeWorkDeviceId(response as RuntimeWorkListResponse, localDeviceId)
+    return normalizeRuntimeWorkDeviceId(
+      response as RuntimeWorkListResponse,
+      localDeviceId,
+      localSidebarIdentity
+    )
   }
 
   const workspaces = Array.isArray(record.workspaces)
@@ -2258,116 +1949,15 @@ function adaptRuntimeWorkListResponse(
       existingProject.totalTasks = (existingProject.totalTasks ?? 0) + tasks.length
       continue
     }
-    const rawRoots = Array.isArray(workspace.projectRoots)
-      ? workspace.projectRoots
-      : Array.isArray(workspace.project_roots)
-        ? workspace.project_roots
-        : [workspacePath]
-    const projectKind =
-      stringValue(workspace.projectKind) ?? stringValue(workspace.project_kind) ?? 'local'
-    const projectSource =
-      stringValue(workspace.projectSource) ?? stringValue(workspace.project_source) ?? 'legacy_root'
-    const projectSidebarOrder = workspace.projectSidebarOrder ?? workspace.project_sidebar_order
-    const projectPinnedOrder = workspace.projectPinnedOrder ?? workspace.project_pinned_order
-    const rawDefaultProjectSpace = recordValue(
-      workspace.defaultProjectSpace ?? workspace.default_project_space
-    )
-    const defaultProjectStore = stringValue(rawDefaultProjectSpace.projectStore)
-    const defaultProjectId = stringValue(rawDefaultProjectSpace.projectId)
-    const defaultProjectSpace: RuntimeProjectSpaceRef | null =
-      (defaultProjectStore === 'local' || defaultProjectStore === 'backend') && defaultProjectId
-        ? { projectStore: defaultProjectStore, projectId: defaultProjectId }
-        : null
-    const rawProjectAiSettings = recordValue(
-      workspace.projectAiSettings ?? workspace.project_ai_settings
-    )
-    const projectInstructions =
-      typeof rawProjectAiSettings.instructions === 'string'
-        ? rawProjectAiSettings.instructions
-        : undefined
-    const projectModelSelection = modelSelectionValue(
-      rawProjectAiSettings.modelSelection ?? rawProjectAiSettings.model_selection
-    )
-    const projectPlugins = Array.isArray(rawProjectAiSettings.plugins)
-      ? rawProjectAiSettings.plugins
-          .map(plugin => {
-            const value = recordValue(plugin)
-            const id = stringValue(value.id)
-            const pluginName = stringValue(value.pluginName ?? value.plugin_name)
-            const marketplaceId = stringValue(value.marketplaceId ?? value.marketplace_id)
-            const displayName = stringValue(value.displayName ?? value.display_name)
-            return id && pluginName && marketplaceId
-              ? { id, pluginName, marketplaceId, displayName: displayName || pluginName }
-              : null
-          })
-          .filter((plugin): plugin is NonNullable<typeof plugin> => plugin !== null)
-      : []
-    const rawProjectQuickPhrases =
-      rawProjectAiSettings.quickPhrases ?? rawProjectAiSettings.quick_phrases
-    const projectQuickPhrases = Array.isArray(rawProjectQuickPhrases)
-      ? rawProjectQuickPhrases
-          .map((phrase): RuntimeProjectQuickPhrase | null => {
-            const value = recordValue(phrase)
-            const id = stringValue(value.id)
-            const title = stringValue(value.title)
-            const content = stringValue(value.content)
-            const mode = stringValue(value.mode)
-            return id &&
-              title &&
-              content &&
-              (mode === 'normal' || mode === 'plan' || mode === 'goal')
-              ? { id, title, content, mode }
-              : null
-          })
-          .filter((phrase): phrase is NonNullable<typeof phrase> => phrase !== null)
-      : []
-    const aiSettings =
-      projectInstructions !== undefined ||
-      projectModelSelection ||
-      projectPlugins.length > 0 ||
-      projectQuickPhrases.length > 0
-        ? {
-            ...(projectInstructions !== undefined ? { instructions: projectInstructions } : {}),
-            modelSelection: projectModelSelection,
-            ...(projectPlugins.length > 0 ? { plugins: projectPlugins } : {}),
-            ...(projectQuickPhrases.length > 0 ? { quickPhrases: projectQuickPhrases } : {}),
-          }
-        : null
-    const remoteTarget =
-      projectSource === 'remote_project' ? parseRuntimeRemoteProjectStateId(projectKey) : null
     const projectWork: RuntimeWorkListResponse['projects'][number] = {
-      project: {
-        key: projectKey,
-        ...(projectSource === 'remote_project' ? { sidebarStateKey: projectKey } : {}),
-        id: runtimeProjectUiId({
-          key: remoteTarget?.projectKey ?? projectKey,
-          stateDeviceId: remoteTarget ? workspaceDeviceId : localDeviceId,
-          name: label,
-        }),
-        name: label,
-        kind: projectKind,
-        source: projectSource,
+      project: runtimeProjectRefFromWorkspace(workspace, {
+        projectKey,
+        workspacePath,
+        label,
         stateDeviceId: localDeviceId,
-        roots: rawRoots
-          .map(root => stringValue(root))
-          .filter((root): root is string => Boolean(root))
-          .map(path => ({ kind: 'local', path })),
-        sidebarOrder:
-          typeof projectSidebarOrder === 'number' && Number.isInteger(projectSidebarOrder)
-            ? projectSidebarOrder
-            : null,
-        pinned: workspace.projectPinned === true || workspace.project_pinned === true,
-        pinnedOrder:
-          typeof projectPinnedOrder === 'number' && Number.isInteger(projectPinnedOrder)
-            ? projectPinnedOrder
-            : null,
-        active: workspace.projectActive === true || workspace.project_active === true,
-        appearance: (workspace.projectAppearance ?? workspace.project_appearance ?? null) as
-          | RuntimeWorkListResponse['projects'][number]['project']['appearance']
-          | null,
-        ...(defaultProjectSpace ? { defaultProjectSpace } : {}),
-        ...(aiSettings ? { aiSettings } : {}),
-      },
+        workspaceDeviceId,
+        requireExplicitProjectRoots: options?.requireExplicitProjectRoots,
+      }),
       deviceWorkspaces: [deviceWorkspace],
       totalTasks: tasks.length,
     }
@@ -2375,11 +1965,18 @@ function adaptRuntimeWorkListResponse(
     projects.push(projectWork)
   }
 
-  return { projects, chats, totalTasks }
+  return {
+    projects,
+    chats,
+    totalTasks,
+    ...(typeof record.localIssueQuestionsPending === 'boolean'
+      ? { localIssueQuestionsPending: record.localIssueQuestionsPending }
+      : {}),
+  }
 }
 
 export function createRuntimeWorkApiFromIpc(
-  request: <T>(method: string, params?: Record<string, unknown>, deviceId?: string) => Promise<T>,
+  request: LocalExecutorRequest,
   getDefaultDeviceId: () => Promise<string>,
   options: RuntimeWorkIpcOptions = {}
 ) {
@@ -2392,6 +1989,8 @@ export function createRuntimeWorkApiFromIpc(
   const syncedModelCatalogKeys = new Set<string>()
   const modelCatalogSyncInFlight = new Map<string, Promise<boolean>>()
   const modelCatalogSyncQueues = new Map<string, Promise<void>>()
+  const creationProfileSyncs = new Map<string, Promise<void>>()
+  const archivesInFlight = new Map<string, Promise<RuntimeTaskArchiveResponse>>()
   const normalizeRequest = async <T extends object>(
     data: T
   ): Promise<T & Record<string, unknown>> =>
@@ -2402,7 +2001,8 @@ export function createRuntimeWorkApiFromIpc(
 
   const requestWithLocalDevice = async <TResponse, TRequest extends object>(
     method: string,
-    data: TRequest
+    data: TRequest,
+    requestOptions?: DshExecutorRequestOptions
   ): Promise<TResponse> => {
     const normalizedData = await normalizeRequest(data)
     const deviceId = await resolveDeviceId(normalizedData)
@@ -2415,12 +2015,15 @@ export function createRuntimeWorkApiFromIpc(
           runtimeHandle: runtimeHandleDebug(normalizedData),
         })
       }
-      const response = await request<TResponse>(method, normalizedData, deviceId)
+      const response = await (requestOptions
+        ? request<TResponse>(method, normalizedData, deviceId, requestOptions)
+        : request<TResponse>(method, normalizedData, deviceId))
       if (debugTranscript) {
         console.debug(`[Wework] ${transportLabel} runtime IPC transcript response`, {
           address: runtimeAddressDebug(normalizedData),
           elapsedMs: Math.round(nowMs() - startedAt),
-          messageCount: runtimeTranscriptMessageCount(response),
+          ...runtimeTranscriptSummary(response),
+          ...runtimeOriginDiagnostic(recordValue(response).origin),
         })
       }
       return response
@@ -2437,7 +2040,24 @@ export function createRuntimeWorkApiFromIpc(
   }
   const resolveProxy = options.resolveProxy
 
-  const prepareRuntimeModel = async (data: RuntimeModelPrepareRequest): Promise<boolean> => {
+  const requestLocalSidebarMutation = async (
+    method: string,
+    data: RuntimeRemoteProjectsSyncRequest | RuntimeProjectActivateRequest,
+    sidebarOptions?: LocalRuntimeSidebarOptions
+  ): Promise<RuntimeSidebarMutationResponse> => {
+    const identity = sidebarOptions?.localSidebarIdentity
+    if (!identity) return requestWithLocalDevice(method, data)
+    assertLocalRuntimeSidebarIdentity(
+      identity,
+      (await options.getLocalRuntimeSidebarIdentity?.()) ?? null
+    )
+    if (data.deviceId !== identity.deviceId) throw new Error('local-sidebar-runtime-changed')
+    return request(method, { ...data })
+  }
+
+  const prepareConfiguredRuntimeModel = async (
+    data: RuntimeModelPrepareRequest
+  ): Promise<boolean> => {
     const selectedModel = findLocalModelConfigByModelName(data.modelId)
     if (!options.syncConfiguredModelCatalog) return true
     if (!selectedModel?.catalogEntry) return true
@@ -2622,21 +2242,158 @@ export function createRuntimeWorkApiFromIpc(
     }
   }
 
+  const archiveConversation = async ({
+    deviceId,
+    taskId,
+    workspacePath,
+    cleanupWorktree = false,
+  }: RuntimeTaskArchiveRequest): Promise<RuntimeTaskArchiveResponse> => {
+    // The executor uses its stored task link. A runtime handle may contain transcript history.
+    const owner = await resolveDeviceId({ deviceId })
+    const key = JSON.stringify([owner, taskId, cleanupWorktree])
+    const pending = archivesInFlight.get(key)
+    if (pending) return pending
+    const archive = requestWithLocalDevice<RuntimeTaskArchiveResponse, RuntimeTaskArchiveRequest>(
+      'runtime.tasks.archive',
+      { deviceId: owner, taskId, workspacePath, cleanupWorktree }
+    ).finally(() => archivesInFlight.delete(key))
+    archivesInFlight.set(key, archive)
+    return archive
+  }
+  const prepareRuntimeModel = async (data: RuntimeModelPrepareRequest): Promise<boolean> => {
+    await options.prepareLocalModelCatalog?.()
+    if (!(await prepareConfiguredRuntimeModel(data))) return false
+    // Creation profiles belong to the desktop's trusted local IPC. Cloud adapters
+    // prepare their selected model through the existing catalog/send contract.
+    if (transportLabel === 'Cloud') return true
+    const deviceId = await resolveDeviceId(data as unknown as Record<string, unknown>)
+    const previous = creationProfileSyncs.get(deviceId) ?? Promise.resolve()
+    const sync = previous
+      .catch(() => undefined)
+      .then(async () => {
+        const configuredModels = listLocalModelConfigs().filter(
+          model => model.enabled && model.catalogReady
+        )
+        // Publish trusted profiles through device IPC; managed MCP accepts only model identities.
+        // Refresh on preparation so edits, removals and Executor restarts cannot reuse stale credentials.
+        const profiles = await Promise.all(
+          configuredModels.flatMap(model =>
+            (['codex', 'claude_code'] as const).map(async runtime => ({
+              runtime,
+              modelName: localModelName(model),
+              label: model.displayName,
+              modelConfig: await applyRuntimeModelOptions(
+                localRuntimeModelConfig(
+                  runtime,
+                  requireLocalCodexCatalog,
+                  localModelName(model),
+                  'runtime'
+                ),
+                undefined,
+                resolveProxy
+              ),
+            }))
+          )
+        )
+        await requestWithLocalDevice('runtime.models.sync_creation_profiles', {
+          deviceId,
+          profiles,
+        })
+      })
+    creationProfileSyncs.set(deviceId, sync)
+    try {
+      await sync
+    } finally {
+      if (creationProfileSyncs.get(deviceId) === sync) creationProfileSyncs.delete(deviceId)
+    }
+    return true
+  }
+
   return {
     prepareRuntimeModel,
+    async getRuntimeTask(
+      address: RuntimeTaskAddress,
+      options?: { signal?: AbortSignal }
+    ): Promise<RuntimeTaskSummary | null> {
+      // Bound project conversations must keep their project-authorized read path.
+      if (address.projectSession) return null
+      const response = await requestWithLocalDevice<
+        {
+          success: boolean
+          task?: unknown
+          code?: string
+          error?: string
+        },
+        RuntimeTaskAddress
+      >('runtime.tasks.get', address, options)
+      if (!response.success && ['task_not_found', 'task_archived'].includes(response.code ?? ''))
+        return null
+      if (!response.success) throw new Error(response.error || 'Runtime task lookup failed')
+      const task = normalizeRuntimeTaskSummary(response.task, address.workspacePath ?? '')
+      if (!task) throw new Error('Runtime task lookup returned an invalid task')
+      return task
+    },
     async listRuntimeWork(
       requestOptions?: RuntimeWorkListRequestOptions
     ): Promise<RuntimeWorkListResponse> {
-      const localDeviceId = await getDefaultDeviceId()
+      const loadStartedAt = nowMs()
+      const identity = await options.getLocalRuntimeSidebarIdentity?.()
+      const identityReadyAt = nowMs()
+      if (options.getLocalRuntimeSidebarIdentity && !identity) {
+        throw new Error('local-sidebar-identity-unavailable')
+      }
+      const localDeviceId =
+        requestOptions?.deviceId ?? identity?.deviceId ?? (await getDefaultDeviceId())
       const startedAt = nowMs()
       try {
         const response = await request(
           'runtime.tasks.list',
-          requestOptions?.preferCached ? { preferCached: true } : {},
+          {
+            ...(requestOptions?.preferCached ? { preferCached: true } : {}),
+            ...(requestOptions?.pendingOnly ? { pendingOnly: true } : {}),
+            ...(requestOptions?.pendingOnly && options.localIssueUserIds
+              ? { localIssueUserIds: options.localIssueUserIds }
+              : {}),
+          },
           localDeviceId
         )
-        const runtimeWork = adaptListResponse(response, localDeviceId)
-        return runtimeWork
+        const responseReceivedAt = nowMs()
+        if (identity) {
+          assertLocalRuntimeSidebarIdentity(
+            identity,
+            (await options.getLocalRuntimeSidebarIdentity?.()) ?? null
+          )
+        }
+        const ownerVerifiedAt = nowMs()
+        const runtimeWork = adaptListResponse(
+          response,
+          identity?.deviceId ?? localDeviceId,
+          requestOptions,
+          identity ?? undefined
+        )
+        const elapsedMs = Math.round(nowMs() - loadStartedAt)
+        if (elapsedMs > 5000) {
+          logModelLoading(createModelLoadingTrace(), 'runtime.inventory.slow', {
+            elapsedMs,
+            identityMs: Math.round(identityReadyAt - loadStartedAt),
+            listMs: Math.round(responseReceivedAt - startedAt),
+            ownerRecheckMs: Math.round(ownerVerifiedAt - responseReceivedAt),
+            preferCached: requestOptions?.preferCached === true,
+            pendingOnly: requestOptions?.pendingOnly === true,
+          })
+        }
+        const e2eConfig = getDesktopE2ERuntimeConfig()
+        if (e2eConfig.controlUrl && !e2eConfig.disabled) {
+          logRuntimeTaskCreateStage('local-runtime-work-list', {
+            identityElapsedMs: Math.round(identityReadyAt - loadStartedAt),
+            defaultDeviceElapsedMs: Math.round(startedAt - identityReadyAt),
+            ipcElapsedMs: Math.round(responseReceivedAt - startedAt),
+            ownerRecheckElapsedMs: Math.round(ownerVerifiedAt - responseReceivedAt),
+            adaptElapsedMs: Math.round(nowMs() - ownerVerifiedAt),
+            totalElapsedMs: Math.round(nowMs() - loadStartedAt),
+          })
+        }
+        return identity ? qualifyLocalRuntimeWork(runtimeWork, identity) : runtimeWork
       } catch (error) {
         console.error(`[Wework] ${transportLabel} runtime IPC list failed`, {
           elapsedMs: Math.round(nowMs() - startedAt),
@@ -2651,10 +2408,8 @@ export function createRuntimeWorkApiFromIpc(
     getRuntimeSettings(): Promise<RuntimeSettings> {
       return request('runtime.settings.get', {})
     },
-    updateRuntimeSettings(data: RuntimeSettings): Promise<RuntimeSettings> {
-      return request('runtime.settings.update', {
-        maxConcurrentTasks: data.maxConcurrentTasks,
-      })
+    updateRuntimeSettings(data: Partial<RuntimeSettings>): Promise<RuntimeSettings> {
+      return request('runtime.settings.update', data)
     },
     updateKeybindings(data: {
       keybindings: KeybindingOverride[]
@@ -2674,8 +2429,16 @@ export function createRuntimeWorkApiFromIpc(
     ): Promise<DeleteDeviceWorkspaceResponse> {
       return requestWithLocalDevice('runtime.workspaces.delete', data)
     },
-    getRuntimeTranscript(data: RuntimeTranscriptRequest): Promise<RuntimeTranscriptResponse> {
-      return requestWithLocalDevice('runtime.tasks.transcript', data)
+    getRuntimeTranscript(
+      data: RuntimeTranscriptRequest,
+      options?: { signal?: AbortSignal }
+    ): Promise<RuntimeTranscriptResponse> {
+      return requestWithLocalDevice('runtime.tasks.transcript', data, options)
+    },
+    searchRuntimeTranscript(
+      data: RuntimeTranscriptSearchRequest
+    ): Promise<RuntimeTranscriptSearchResponse> {
+      return requestWithLocalDevice('runtime.tasks.transcript.search', data)
     },
     searchRuntimeWork(data: RuntimeWorkSearchRequest): Promise<RuntimeWorkSearchResponse> {
       return requestWithLocalDevice('runtime.tasks.search', data)
@@ -2729,6 +2492,25 @@ export function createRuntimeWorkApiFromIpc(
     },
     async sendRuntimeMessage(data: RuntimeSendRequest): Promise<RuntimeSendResponse> {
       const localDeviceId = await resolveDeviceId(data as unknown as Record<string, unknown>)
+      const inputResponse = data.requestUserInputResponse ?? data.request_user_input_response
+      if (inputResponse) {
+        // A reply resolves an existing turn and uses that turn's execution context.
+        const { taskId } = data.address
+        if (!taskId?.trim()) throw new Error('Runtime task address missing taskId')
+        return request(
+          'runtime.tasks.send',
+          {
+            taskId,
+            address: { ...data.address, deviceId: localDeviceId, taskId },
+            message: data.message,
+            requestUserInputResponse: inputResponse,
+            ...(data.clientUserMessageId ? { clientUserMessageId: data.clientUserMessageId } : {}),
+            ...(data.attachmentIds?.length ? { attachmentIds: data.attachmentIds } : {}),
+            ...(data.attachments?.length ? { attachments: data.attachments } : {}),
+          },
+          localDeviceId
+        )
+      }
       if (!(await prepareRuntimeModel({ deviceId: localDeviceId, modelId: data.modelId }))) {
         throw modelCatalogSyncCancelled()
       }
@@ -2805,17 +2587,10 @@ export function createRuntimeWorkApiFromIpc(
         ) {
           throw modelCatalogSyncCancelled()
         }
-        modelConfig = await applyRuntimeModelOptions(
-          localRuntimeModelConfig(
-            'codex',
-            requireLocalCodexCatalog,
-            selection.modelName,
-            selection.modelType,
-            selection.options,
-            options.cloudModelGateway
-          ),
-          selection.options,
-          resolveProxy
+        modelConfig = await materializeCodexTaskModelConfig(
+          selection,
+          { ...options, resolveProxy },
+          requireLocalCodexCatalog
         )
       }
       return request(
@@ -2827,6 +2602,9 @@ export function createRuntimeWorkApiFromIpc(
         },
         localDeviceId
       )
+    },
+    async requestMcpApp<T = unknown>(data: McpAppRequest): Promise<T> {
+      return requestWithLocalDevice<T, McpAppRequest>('runtime.mcp_apps.request', data)
     },
     async cleanRuntimeBackgroundTerminals(
       address: RuntimeTaskAddress
@@ -2857,6 +2635,7 @@ export function createRuntimeWorkApiFromIpc(
           ...(data.attachments ? { attachments: data.attachments } : {}),
           ...(data.clientGuidanceId ? { clientGuidanceId: data.clientGuidanceId } : {}),
           ...(data.client_guidance_id ? { client_guidance_id: data.client_guidance_id } : {}),
+          ...(data.conversationContext ? { conversationContext: data.conversationContext } : {}),
           ...(data.additionalContext ? { additionalContext: data.additionalContext } : {}),
           ...(data.additional_context ? { additional_context: data.additional_context } : {}),
         },
@@ -2995,14 +2774,16 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.sidebar.projects.appearance', data)
     },
     syncRuntimeRemoteProjects(
-      data: RuntimeRemoteProjectsSyncRequest
+      data: RuntimeRemoteProjectsSyncRequest,
+      syncOptions?: LocalRuntimeSidebarOptions
     ): Promise<RuntimeSidebarMutationResponse> {
-      return requestWithLocalDevice('runtime.sidebar.projects.sync_remote', data)
+      return requestLocalSidebarMutation('runtime.sidebar.projects.sync_remote', data, syncOptions)
     },
     activateRuntimeProject(
-      data: RuntimeProjectActivateRequest
+      data: RuntimeProjectActivateRequest,
+      sidebarOptions?: LocalRuntimeSidebarOptions
     ): Promise<RuntimeSidebarMutationResponse> {
-      return requestWithLocalDevice('runtime.sidebar.projects.activate', data)
+      return requestLocalSidebarMutation('runtime.sidebar.projects.activate', data, sidebarOptions)
     },
     reorderRuntimeProjectTasks(
       data: RuntimeProjectTaskReorderRequest
@@ -3040,9 +2821,6 @@ export function createRuntimeWorkApiFromIpc(
     restoreWorktree(data: RuntimeWorktreeDeleteRequest): Promise<RuntimeWorktreeMutationResponse> {
       return requestWithLocalDevice('runtime.worktrees.restore', data)
     },
-    bindRuntimeTaskImSessions() {
-      return cloudConnectionRequired('bindRuntimeTaskImSessions')
-    },
     async getImNotificationSettings() {
       return {
         global: { enabled: false, sessionKey: null, session: null },
@@ -3062,7 +2840,7 @@ export function createRuntimeWorkApiFromIpc(
       return Promise.resolve({ address, subscribed: false, sessionKeys: [] })
     },
     archiveRuntimeTask(data: RuntimeTaskAddress): Promise<RuntimeTaskArchiveResponse> {
-      return requestWithLocalDevice('runtime.tasks.archive', data)
+      return archiveConversation(data)
     },
     renameRuntimeTask(data: RuntimeTaskRenameRequest): Promise<RuntimeTaskArchiveResponse> {
       return requestWithLocalDevice('runtime.tasks.rename', data)
@@ -3072,9 +2850,7 @@ export function createRuntimeWorkApiFromIpc(
     ): Promise<ArchivedConversationsListResponse> {
       return requestWithLocalDevice('runtime.archived_conversations.list', data)
     },
-    archiveConversation(data: RuntimeTaskAddress): Promise<RuntimeTaskArchiveResponse> {
-      return requestWithLocalDevice('runtime.tasks.archive', data)
-    },
+    archiveConversation,
     archiveProjectConversations(
       data: RuntimeArchiveProjectConversationsRequest
     ): Promise<RuntimeArchivedConversationBulkResponse> {
@@ -3105,7 +2881,7 @@ export function createRuntimeWorkApiFromIpc(
     cleanupArchivedConversations(data: RuntimeArchivedConversationBulkRequest) {
       return requestWithLocalDevice('runtime.archived_conversations.cleanup', data)
     },
-    cancelRuntimeTask(data: RuntimeTaskAddress): Promise<RuntimeTaskCancelResponse> {
+    cancelRuntimeTask(data: RuntimeTaskCancelRequest): Promise<RuntimeTaskCancelResponse> {
       return requestWithLocalDevice('runtime.tasks.cancel', data)
     },
     async createRuntimeTask(
@@ -3125,6 +2901,14 @@ export function createRuntimeWorkApiFromIpc(
         requestWithLocalDevice,
         adaptListResponse
       )
+      if (
+        !runtimeWorkspacePath(resolvedData) &&
+        !resolvedData.standaloneChatWorkspace &&
+        !resolvedData.runtimeProjectKey &&
+        !resolvedData.workspaceSourceTask
+      ) {
+        throw new Error('workspacePath is required')
+      }
       logRuntimeTaskCreateStage('local-device-resolved', {
         taskId: resolvedData.taskId ?? null,
         requestedDeviceId: data.deviceId ?? null,
@@ -3268,17 +3052,10 @@ export function createRuntimeWorkApiFromIpc(
         ) {
           throw modelCatalogSyncCancelled()
         }
-        modelConfig = await applyRuntimeModelOptions(
-          localRuntimeModelConfig(
-            'codex',
-            requireLocalCodexCatalog,
-            selection.modelName,
-            selection.modelType,
-            selection.options,
-            options.cloudModelGateway
-          ),
-          selection.options,
-          resolveProxy
+        modelConfig = await materializeCodexTaskModelConfig(
+          selection,
+          { ...options, resolveProxy },
+          requireLocalCodexCatalog
         )
       }
       return requestWithLocalDevice('runtime.tasks.fork_at_turn', {
@@ -3392,6 +3169,24 @@ export function createAutomationApiFromIpc(
       ...data.taskRequest,
       schemaVersion: 2,
       deviceId: localDeviceId,
+    }
+    if (taskRequest.standInOwner) {
+      const continuation = data.continuationPayload as RuntimeSendRequest | null | undefined
+      return {
+        id: data.id ?? '',
+        version: data.version ?? 0,
+        name: data.name,
+        description: data.description ?? '',
+        prompt: data.prompt,
+        schedule: serializeLocalAutomationSchedule(data.schedule),
+        timezone: data.timezone,
+        enabled: data.enabled,
+        conversationMode: data.conversationMode,
+        notificationPolicy: data.notificationPolicy,
+        taskRequest,
+        taskPayload: { runtime: 'codex', standaloneChatWorkspace: true },
+        continuationPayload: continuation ? { taskId: continuation.address.taskId } : null,
+      }
     }
     const resolvedTaskRequest = await resolveLocalRuntimeTaskWorkspace(
       taskRequest,
@@ -3512,7 +3307,11 @@ export function createAutomationApiFromIpc(
       )
       return {
         run: response.run
-          ? withAutomationRunSource(response.run, source, automationDeviceId)
+          ? withAutomationRunSource(
+              response.run,
+              source,
+              await (options.resolveRunDeviceId?.() ?? Promise.resolve(automationDeviceId))
+            )
           : null,
       }
     },
@@ -3522,10 +3321,9 @@ export function createAutomationApiFromIpc(
         automationId ? { automationId } : {},
         automationDeviceId
       )
+      const deviceId = await (options.resolveRunDeviceId?.() ?? Promise.resolve(automationDeviceId))
       return {
-        items: (response.items ?? []).map(item =>
-          withAutomationRunSource(item, source, automationDeviceId)
-        ),
+        items: (response.items ?? []).map(item => withAutomationRunSource(item, source, deviceId)),
       }
     },
   }
@@ -3546,6 +3344,15 @@ function summarizeLocalModelOptions(
 }
 
 export function createLocalAppServices(deps: LocalAppServicesDeps = {}): WorkbenchServices {
+  const currentLocalParticipant = deps.user ?? LOCAL_USER
+  const localParticipationIdentity = {
+    nativeOwnerUserId: 0 as const,
+    currentUser: Object.freeze({
+      id: currentLocalParticipant.id,
+      user_name: currentLocalParticipant.user_name,
+    }),
+    viewerUserIds: Object.freeze([...new Set([LOCAL_USER.id, currentLocalParticipant.id])]),
+  }
   const projectPluginApi: NonNullable<WorkbenchServices['pluginApi']> = {
     async listPlugins() {
       // Agent configuration must remain local-only. Both app/list and
@@ -3606,6 +3413,21 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
   }
 
   const bootstrapStatus = deps.available || !deps.ensure ? availableStatus : ensureStatus
+  const getLocalRuntimeSidebarIdentity = async () => {
+    try {
+      const status = await (
+        deps.available ??
+        deps.ensure ??
+        (() => ensureLocalExecutorAvailable({ refresh: true }))
+      )()
+      const identity = localRuntimeSidebarIdentity(status)
+      lastStatus = status
+      return identity
+    } catch (error) {
+      if (isInvalidLocalRuntimeIdentityError(error)) lastStatus = null
+      throw error
+    }
+  }
   const getLocalDeviceId = async () => localDeviceIdFromStatus(await bootstrapStatus())
   const getDeviceCommandLocalDeviceId = async () =>
     localDeviceIdFromStatus(lastStatus ?? (await bootstrapStatus()))
@@ -3622,11 +3444,28 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       timeout_seconds?: number
       max_output_bytes?: number
     }
-  ) =>
-    request<DeviceCommandResponse>(
-      'device.execute_command',
-      normalizeLocalDeviceRecord({ deviceId, ...data }, await getDeviceCommandLocalDeviceId())
-    )
+  ) => {
+    const startedAt = performance.now()
+    const tracePhase = (phase: string) => {
+      if (data.command_key !== 'home_dir' && data.command_key !== 'ls_dirs') return
+      console.debug('[Wework] Device directory command phase', {
+        commandKey: data.command_key,
+        phase,
+        elapsedMs: Math.round(performance.now() - startedAt),
+      })
+    }
+    try {
+      tracePhase('resolve_device')
+      const localDeviceId = await getDeviceCommandLocalDeviceId()
+      tracePhase('dispatch')
+      return await request<DeviceCommandResponse>(
+        'device.execute_command',
+        normalizeLocalDeviceRecord({ deviceId, ...data }, localDeviceId)
+      )
+    } finally {
+      tracePhase('settled')
+    }
+  }
 
   const deviceApi: WorkbenchServices['deviceApi'] = {
     async listDevices() {
@@ -3639,7 +3478,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
               { deviceId: device.device_id }
             )
             device.runtime_features = {
-              schemaVersion: 1,
+              ...(device.runtime_features ?? { schemaVersion: 1 }),
               worktrees: capabilities.runtimeWorktrees,
             }
           } catch (error) {
@@ -3660,15 +3499,26 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       return {
         device_id: deviceId,
         max_concurrent_tasks: settings.maxConcurrentTasks,
+        max_concurrent_stand_in_tasks: settings.maxConcurrentStandInTasks,
+        max_concurrent_agent_tasks: settings.maxConcurrentAgentTasks,
         active_tasks: 0,
         queued_tasks: 0,
       }
     },
-    async updateRuntimeSettings(deviceId: string, maxConcurrentTasks: number) {
-      const settings = await runtimeWorkApi.updateRuntimeSettings({ maxConcurrentTasks })
+    async updateRuntimeSettings(
+      deviceId: string,
+      limits: Parameters<WorkbenchServices['deviceApi']['updateRuntimeSettings']>[1]
+    ) {
+      const settings = await runtimeWorkApi.updateRuntimeSettings({
+        maxConcurrentTasks: limits.max_concurrent_tasks,
+        maxConcurrentStandInTasks: limits.max_concurrent_stand_in_tasks,
+        maxConcurrentAgentTasks: limits.max_concurrent_agent_tasks,
+      })
       return {
         device_id: deviceId,
         max_concurrent_tasks: settings.maxConcurrentTasks,
+        max_concurrent_stand_in_tasks: settings.maxConcurrentStandInTasks,
+        max_concurrent_agent_tasks: settings.maxConcurrentAgentTasks,
         active_tasks: 0,
         queued_tasks: 0,
       }
@@ -3753,23 +3603,38 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     },
   }
   const runtimeWorkApi = createRuntimeWorkApiFromIpc(
-    (method, params) => request(method, params),
+    async (method, params, _deviceId, requestOptions) => {
+      // IPC owns read readiness; model catalog preparation belongs to execution.
+      return requestOptions
+        ? request(method, params, undefined, requestOptions)
+        : request(method, params)
+    },
     getLocalDeviceId,
     {
       cloudModelGateway: deps.cloudModelGateway,
       resolveProxy,
       user: deps.user,
       materializeRuntimeTask: deps.materializeRuntimeTask,
+      getLocalRuntimeSidebarIdentity,
+      prepareLocalModelCatalog: async () => {
+        await ensureStatus()
+      },
+      localIssueUserIds: localParticipationIdentity.viewerUserIds,
     }
   ) as unknown as NonNullable<WorkbenchServices['runtimeWorkApi']>
   const automationApi = createAutomationApiFromIpc(
     request,
-    (method, params) => request(method, params as Record<string, unknown>),
+    (method, params, options) =>
+      options
+        ? request(method, params as Record<string, unknown>, undefined, options)
+        : request(method, params as Record<string, unknown>),
     {
       cloudModelGateway: deps.cloudModelGateway,
       resolveProxy,
       user: deps.user,
       prepareRuntimeModel: data => runtimeWorkApi.prepareRuntimeModel(data),
+      // Persisted intent can use the local alias; live navigation/event scopes cannot.
+      resolveRunDeviceId: getLocalDeviceId,
     }
   )
   // Local project-space identity is the local session user, not the connected
@@ -3803,10 +3668,37 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     request,
     LOCAL_USER.id,
     listRunnerEnvironments,
-    deps.listCloudModels
+    deps.listCloudModels,
+    async projectId => {
+      const device = localDeviceFromStatus(await bootstrapStatus())
+      const project = projectId
+        ? (await deliveryApi.listCloudProjects()).items.find(item => String(item.id) === projectId)
+        : null
+      return [
+        {
+          id: device.device_id,
+          device_key: device.device_id,
+          name: device.name,
+          owner_type: 'user' as const,
+          owner_id: String(LOCAL_USER.id),
+          status: device.status === 'online' ? ('online' as const) : ('offline' as const),
+          project_authorized: Boolean(project?.execution_environment?.devices?.[device.device_id]),
+          runtimes: ['codex', 'claude_code'] as RunnerEnvironment['runtimes'],
+          models: [],
+        },
+      ]
+    },
+    async () => {
+      const catalog = await request<{ models: RunnerModel[]; errors?: string[] }>(
+        'runtime.runner.catalog'
+      )
+      return { models: catalog.models, catalog_error: catalog.errors?.join(', ') || null }
+    }
   )
-  const assignmentRequestWithLocalDevice: RequestWithLocalDevice = (method, data) =>
-    request(method, data as Record<string, unknown>)
+  const assignmentRequestWithLocalDevice: RequestWithLocalDevice = (method, data, options) =>
+    options
+      ? request(method, data as Record<string, unknown>, undefined, options)
+      : request(method, data as Record<string, unknown>)
   const assignmentModels = (agent: LocalProjectChatAgent) => {
     const configured =
       (agent.allowedModels?.length ?? 0) > 0
@@ -3837,10 +3729,8 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     runnerSelection?: RunnerSelection
   ) => {
     const environments = agent.executionPolicy ? await listRunnerEnvironments(projectId) : []
-    const modelRequirement =
-      agent.modelPolicy?.mode === 'fixed' ? agent.modelPolicy.model : runnerSelection?.model
     const cloudModels =
-      agent.executionPolicy && (!modelRequirement || modelRequirement.source === 'cloud')
+      agent.executionPolicy && requiresCloudModelCatalog(agent.modelPolicy, runnerSelection)
         ? await (deps.listCloudModels?.() ?? Promise.resolve([]))
         : []
     let routing: ReturnType<typeof resolveRunnerSelection> | null = null
@@ -3861,18 +3751,27 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         if (
           runnerSelection ||
           !(error instanceof Error) ||
-          !/^(RUNNER_SELECTION_REQUIRED|RUNNER_MODEL_REQUIRED):/.test(error.message)
+          !/^(RUNNER_SELECTION_REQUIRED|RUNNER_MODEL_REQUIRED|ISSUE_RUNNER_CONFLICT):/.test(
+            error.message
+          )
         )
           throw error
+        const recovery = error.message.startsWith('ISSUE_RUNNER_CONFLICT:')
         const selection = await requestRunnerSelection({
           environments,
           cloud_models: cloudModels,
-          cloud_only: agent.executionPolicy.mode !== 'fixed',
+          cloud_only: agent.executionPolicy.mode === 'project_pool',
           runtime: agent.runtime,
-          execution_policy: task.runner_binding
-            ? { mode: 'fixed', environment_id: task.runner_binding.environment_id }
-            : agent.executionPolicy,
+          execution_policy:
+            task.runner_binding && !recovery
+              ? { mode: 'fixed', environment_id: task.runner_binding.environment_id }
+              : agent.executionPolicy,
           model_policy: agent.modelPolicy,
+          ...(recovery
+            ? { recovery_from_environment_id: task.runner_binding?.environment_id }
+            : {}),
+        }).catch(cause => {
+          throw recovery ? error : cause
         })
         routing = resolveRunnerSelection({ ...input, selection })
       }
@@ -3919,7 +3818,15 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
             )
           )
         : null
-    const cloudFields = cloudModel ? selectedModelExecutionFields(cloudModel, {}) : null
+    // The discovery catalog hides models the admin took offline. Resolve the
+    // saved reference through the single-model endpoint so the execution
+    // fields (upstream protocol, token limits) come from the current row.
+    const savedCloudModel = await resolveAssignmentCloudModel(
+      cloudModel,
+      routing?.model.source === 'cloud' ? routing.model.cloud_model : null,
+      deps.resolveCloudModel
+    )
+    const cloudFields = assignmentCloudExecutionFields(savedCloudModel, routing?.model)
     const groupContext = group
       ? [
           `协作小组：${group.name}`,
@@ -3940,6 +3847,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     ]
       .filter(Boolean)
       .join('\n\n')
+    await ensureStatus()
     const payload = await createLocalRuntimeTaskPayload(
       {
         runtime: agent.runtime,
@@ -4015,11 +3923,15 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         deliveryApi.listCloudProjects(),
         deliveryApi.getLoopItem(itemId),
       ])
-      const projectAgents = await localProjectChatAgentApi.list(String(projectId))
+      const projectAgents = await localProjectChatAgentApi.list(String(projectId), {
+        forceRefresh: true,
+      })
       const workspaceAgents =
         String(projectId) === DEFAULT_WORK_ITEM_PROJECT_ID
           ? []
-          : await localProjectChatAgentApi.list(DEFAULT_WORK_ITEM_PROJECT_ID)
+          : await localProjectChatAgentApi.list(DEFAULT_WORK_ITEM_PROJECT_ID, {
+              forceRefresh: true,
+            })
       const agents = [
         ...projectAgents,
         ...workspaceAgents.filter(
@@ -4127,7 +4039,8 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
   const externalIssueApi = createExternalIssueApi(request)
   const localLoopItemExecutionApi = createLocalLoopItemExecutionApi(request)
   const localProjectChatClient = createLocalProjectChatClient(request, {
-    currentUser: LOCAL_USER,
+    currentUser: localParticipationIdentity.currentUser,
+    viewerUserIds: localParticipationIdentity.viewerUserIds,
     async prepareExecution({ projectId, taskId, agentId, text, runnerSelection }) {
       const [projects, task, agents] = await Promise.all([
         deliveryApi.listCloudProjects(),
@@ -4169,10 +4082,9 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       // whole list and leaving the model selector empty.
       let localCodexSubscriptionEnabled: boolean
       try {
-        // Always reconcile pending local model catalogs (custom model
-        // interfaces) so they appear in the picker even when the Codex
-        // subscription is off.
-        await traceModelLoading(traceId, 'catalog.ensure_status', ensureStatus)
+        // Reading the picker must not write catalogs or restart a running provider.
+        // Task preparation owns reconciliation before model execution.
+        await traceModelLoading(traceId, 'catalog.ensure_status', availableStatus)
         localCodexSubscriptionEnabled = (await getAppPreferences()).localCodexSubscriptionEnabled
       } catch (error) {
         console.warn('[Wework] Failed to read the local model environment', error)
@@ -4239,11 +4151,18 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       return { data }
     },
   }
-  const replyPredictionApi = createReplyPredictionApi(async (method, params, signal) => {
-    const normalized = normalizeLocalDeviceRecord(params, await getLocalDeviceId())
-    signal?.throwIfAborted()
-    return request(method, normalized)
-  })
+  const replyPredictionApi = createReplyPredictionApi(
+    async (method, params, signal) => {
+      const normalized = normalizeLocalDeviceRecord(params, await getLocalDeviceId())
+      signal?.throwIfAborted()
+      return request(method, normalized)
+    },
+    selection =>
+      materializeCodexTaskModelConfig(selection, {
+        cloudModelGateway: deps.cloudModelGateway,
+        resolveProxy,
+      })
+  )
   const textGenerationApi: NonNullable<WorkbenchServices['textGenerationApi']> = {
     async generateText(data) {
       return cancellableTextGeneration(data.signal, data.timeoutMs, async signal => {
@@ -4371,6 +4290,11 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
 
   return {
     teamApi,
+    localParticipationIdentity,
+    localIssueHumanRequestsApi: createLocalIssueHumanRequestsApi(
+      request,
+      localParticipationIdentity
+    ),
     modelApi,
     skillApi: {
       listSkills: async () => [],
@@ -4388,6 +4312,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       revertTurnFileChanges: () => cloudConnectionRequired('revertTurnFileChanges'),
     },
     deviceApi,
+    getLocalRuntimeSidebarIdentity,
     deliveryApi,
     externalIssueApi,
     localProjectChatAgentApi,
@@ -4396,7 +4321,8 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       async resolveLaunch(
         harnessId: LocalHarnessId,
         option: LocalHarnessModelOption | null,
-        scope?: string
+        scope?: string,
+        includeContext = true
       ) {
         if (!option) return null
         await ensureStatus()
@@ -4408,7 +4334,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
           }
         )
         const launch = harnessLaunchThroughMessagesProxy(harnessId, option, registration)
-        if (harnessId !== 'opencode') return launch
+        if (harnessId !== 'opencode' || !includeContext) return launch
         try {
           const context = await request<HarnessContextRegistration>(
             'runtime.harness_context.register',
@@ -4473,6 +4399,10 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       },
     },
     runtimeWorkApi,
+    standInApi: createStandInExecutorApi(
+      (method, payload) => request(method, payload),
+      deps.connectionDependencyPlugins
+    ),
     composerCatalogApi: createRuntimeComposerApi(
       {
         request: async (method, params, deviceId) => {
@@ -4483,6 +4413,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       },
       deps.listCloudInstalledPlugins ?? (async () => [])
     ),
+    projectDevicePluginApi: () => createLocalProjectDevicePluginApi(),
     pluginApi: projectPluginApi,
     branchNameApi,
     textGenerationApi,
@@ -4513,3 +4444,4 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     },
   } as unknown as WorkbenchServices
 }
+import { createLocalIssueHumanRequestsApi } from '@/api/issueHumanRequests'

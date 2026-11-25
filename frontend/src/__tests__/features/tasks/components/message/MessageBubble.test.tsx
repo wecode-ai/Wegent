@@ -176,6 +176,32 @@ describe('MessageBubble', () => {
     mockFinalPromptMessage.mockClear()
   })
 
+  it.each(['', 'markdown', 'md', 'text'])(
+    'preserves a fenced protocol example without adding an authorization link: %s',
+    language => {
+      const content = `\`\`\`${language}\nconnector_auth_required connectorSlug=demo\n\`\`\``
+      const msg: Message = {
+        type: 'ai',
+        content,
+        timestamp: Date.now(),
+        subtaskStatus: 'COMPLETED',
+        status: 'completed',
+      }
+      const { container } = render(
+        <MessageBubble
+          msg={msg}
+          index={0}
+          selectedTaskDetail={null}
+          selectedTeam={makeTeam()}
+          theme="light"
+          t={t}
+        />
+      )
+      expect(container.textContent).toContain(content)
+      expect(container.textContent).not.toContain('wegent://modal/connector-oauth')
+    }
+  )
+
   it('does not display a video config badge for image generation', () => {
     const msg: Message = {
       type: 'user',
@@ -284,9 +310,35 @@ describe('MessageBubble', () => {
       />
     )
 
+    expect(screen.getByText('Partial but complete answer')).toBeVisible()
+    expect(screen.getByRole('status')).toHaveTextContent('chat:messages.status_cancelled')
     expect(mockBubbleTools).toHaveBeenCalledWith(
       expect.objectContaining({ showSaveToKnowledge: true })
     )
+  })
+
+  it('shows cancellation instead of waiting when no output was generated', () => {
+    const msg: Message = {
+      type: 'ai',
+      content: '',
+      timestamp: new Date('2026-01-01T00:00:00Z').getTime(),
+      subtaskStatus: 'RUNNING',
+    }
+    const props = {
+      index: 0,
+      selectedTaskDetail: null,
+      theme: 'light' as const,
+      t,
+      isWaiting: true,
+    }
+
+    const { rerender } = render(<MessageBubble {...props} msg={msg} />)
+    expect(screen.getByTestId('reasoning-display')).toBeVisible()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+    rerender(<MessageBubble {...props} msg={{ ...msg, subtaskStatus: 'CANCELLED' }} />)
+    expect(screen.queryByTestId('reasoning-display')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('chat:messages.status_cancelled')
   })
 
   it('re-renders when save action presence changes but ignores callback identity changes', () => {

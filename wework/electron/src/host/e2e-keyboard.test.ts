@@ -10,6 +10,7 @@ const environment = {
 function fixture() {
   const view = {
     isDestroyed: () => false,
+    isFocused: vi.fn(() => false),
     focus: vi.fn(),
     insertText: vi.fn(),
     sendInputEvent: vi.fn(),
@@ -18,6 +19,23 @@ function fixture() {
 }
 
 describe('isolated native keyboard verification', () => {
+  test.each(['key', 'text'])('preserves an already focused editor for %s input', async kind => {
+    const { view, contents, focusWindow } = fixture()
+    view.isFocused.mockReturnValue(true)
+
+    if (kind === 'key') await sendE2EKey(contents, 'Meta+Shift+B', focusWindow, environment)
+    else await sendE2EText(contents, 'editor text', focusWindow, environment)
+
+    expect(focusWindow).not.toHaveBeenCalled()
+    expect(view.focus).not.toHaveBeenCalled()
+    if (kind === 'key') {
+      expect(view.sendInputEvent.mock.calls).toEqual([
+        [{ type: 'keyDown', keyCode: 'B', modifiers: ['meta', 'shift'] }],
+        [{ type: 'keyUp', keyCode: 'B', modifiers: ['meta', 'shift'] }],
+      ])
+    } else expect(view.insertText).toHaveBeenCalledWith('editor text')
+  })
+
   test('waits for window activation before sending native input', async () => {
     const { view, contents } = fixture()
     let activate!: () => void
@@ -71,19 +89,49 @@ describe('isolated native keyboard verification', () => {
   })
 
   test.each([
+    ['Meta+A', 'A', ['meta']],
+    ['Control+A', 'A', ['control']],
+    ['Backspace', 'Backspace', []],
+    ['Meta+z', 'Z', ['meta']],
+    ['Control+z', 'Z', ['control']],
+    ['Meta+Shift+z', 'Z', ['meta', 'shift']],
+    ['Control+Shift+z', 'Z', ['control', 'shift']],
     ['Meta+B', 'B', ['meta']],
     ['Meta+C', 'C', ['meta']],
     ['Control+B', 'B', ['control']],
     ['Meta+Alt+B', 'B', ['meta', 'alt']],
+    ['Meta+Alt+F', 'F', ['meta', 'alt']],
+    ['Meta+Alt+R', 'R', ['meta', 'alt']],
+    ['Meta+Alt+S', 'S', ['meta', 'alt']],
+    ['Control+Alt+F', 'F', ['control', 'alt']],
+    ['Control+Alt+R', 'R', ['control', 'alt']],
+    ['Control+Alt+S', 'S', ['control', 'alt']],
     ['Control+Shift+M', 'M', ['control', 'shift']],
     ['Shift+PageUp', 'PageUp', ['shift']],
     ['Shift+PageDown', 'PageDown', ['shift']],
+    ['Home', 'Home', []],
+    ['End', 'End', []],
+    ['Shift+Home', 'Home', ['shift']],
+    ['Shift+End', 'End', ['shift']],
+    ['Meta+W', 'W', ['meta']],
   ])('sends native shortcut %s without inserting a character', async (key, keyCode, modifiers) => {
     const { view, contents, focusWindow } = fixture()
     await sendE2EKey(contents, key as string, focusWindow, environment)
     expect(view.sendInputEvent.mock.calls).toEqual([
       [{ type: 'keyDown', keyCode, modifiers }],
       [{ type: 'keyUp', keyCode, modifiers }],
+    ])
+  })
+
+  test('can send native input without re-focusing the window', async () => {
+    const { view, contents, focusWindow } = fixture()
+    await sendE2EKey(contents, 'Enter', focusWindow, environment, 'press', false)
+    expect(focusWindow).not.toHaveBeenCalled()
+    expect(view.focus).not.toHaveBeenCalled()
+    expect(view.sendInputEvent.mock.calls).toEqual([
+      [{ type: 'keyDown', keyCode: 'Enter', modifiers: [] }],
+      [{ type: 'char', keyCode: '\r', modifiers: [] }],
+      [{ type: 'keyUp', keyCode: 'Enter', modifiers: [] }],
     ])
   })
 
@@ -106,6 +154,23 @@ describe('isolated native keyboard verification', () => {
     expect(view.insertText).toHaveBeenCalledWith('第一行')
   })
 
+  test('waits for native insertion and propagates its failure', async () => {
+    const { view, contents, focusWindow } = fixture()
+    let fail!: (error: Error) => void
+    view.insertText.mockReturnValue(
+      new Promise<void>((_resolve, reject) => {
+        fail = reject
+      })
+    )
+    const settled = vi.fn()
+    const insertion = sendE2EText(contents, 'text', focusWindow, environment)
+    void insertion.then(settled, settled)
+    await vi.waitFor(() => expect(view.insertText).toHaveBeenCalledWith('text'))
+    expect(settled).not.toHaveBeenCalled()
+    fail(new Error('Native insertion failed'))
+    await expect(insertion).rejects.toThrow('Native insertion failed')
+  })
+
   test.each([{}, { WEWORK_E2E_CONTROL_URL: environment.WEWORK_E2E_CONTROL_URL }])(
     'rejects input without both isolated controller signals',
     async value => {
@@ -118,7 +183,7 @@ describe('isolated native keyboard verification', () => {
     }
   )
 
-  test.each(['Meta+Q', 'Control+W', 'constructor', 'text', 'Unknown+B'])(
+  test.each(['Meta+Q', 'Control+Q', 'constructor', 'text', 'Unknown+B'])(
     'rejects unsupported key %s',
     async key => {
       const { view, contents, focusWindow } = fixture()

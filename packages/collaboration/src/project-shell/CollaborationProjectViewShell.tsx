@@ -2,159 +2,51 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from 'react'
 
-import { canAccessCollaborationProjectView } from "../permissions";
-import type { CollaborationProject } from "../types";
+import type { CollaborationProject } from '../types'
 import {
   ProjectViewSwitcher,
   type CollaborationProjectView,
-  type CollaborationProjectViewOption,
-} from "../workspace-header/ProjectViewSwitcher";
-import { ProjectShell, type ProjectShellProps } from "./ProjectShell";
+  type ProjectViewMetadataMap,
+  type ProjectViewSelectionMemory,
+} from '../workspace-header/ProjectViewSwitcher'
+import { ProjectShell, type ProjectShellProps } from './ProjectShell'
 
-export const collaborationProjectViewIds = [
-  "board",
-  "table",
-  "files",
-  "manage",
-] as const;
-
-export type StandardCollaborationProjectView =
-  (typeof collaborationProjectViewIds)[number];
-
-export interface CollaborationProjectViewLabels {
-  board: string;
-  table: string;
-  files: string;
-  manage: string;
-}
-
-export interface CollaborationProjectViewTestIds {
-  board: string;
-  table: string;
-  files: string;
-  manage: string;
-}
-
-export interface CollaborationProjectViewExtension {
-  id: CollaborationProjectView;
-  label: string;
-  testId: string;
-  content: ReactNode;
-  available?: boolean;
-}
-
-export interface CollaborationProjectViewSlots {
-  board: ReactNode;
-  table: ReactNode;
-  files: ReactNode;
-  manage: ReactNode;
-}
-
-export interface ResolvedCollaborationProjectView {
-  content: ReactNode;
-  view: CollaborationProjectView;
-  viewChanged: boolean;
-}
-
-export function resolveCollaborationProjectView({
-  extensions,
-  options,
-  slots,
-  view,
-}: {
-  extensions: CollaborationProjectViewExtension[];
-  options: CollaborationProjectViewOption[];
-  slots: CollaborationProjectViewSlots;
-  view: CollaborationProjectView;
-}): ResolvedCollaborationProjectView {
-  const accessibleView = options.some((option) => option.id === view)
-    ? view
-    : "board";
-  const extensionContent = extensions.find(
-    (extension) => extension.id === accessibleView,
-  )?.content;
-  const content =
-    extensionContent ??
-    (collaborationProjectViewIds.includes(
-      accessibleView as StandardCollaborationProjectView,
-    )
-      ? slots[accessibleView as StandardCollaborationProjectView]
-      : null);
-
-  return {
-    content,
-    view: accessibleView,
-    viewChanged: accessibleView !== view,
-  };
-}
-
-export function synchronizeCollaborationProjectView(
-  resolved: ResolvedCollaborationProjectView,
-  onViewChange: (view: CollaborationProjectView) => void,
-): void {
-  if (resolved.viewChanged) onViewChange(resolved.view);
-}
-
-export function buildCollaborationProjectViewOptions({
-  project,
-  labels,
-  testIds,
-  enabledStandardViews = collaborationProjectViewIds,
-  extensions = [],
-}: {
-  project: Pick<CollaborationProject, "access_role" | "project_store">;
-  labels: CollaborationProjectViewLabels;
-  testIds: CollaborationProjectViewTestIds;
-  enabledStandardViews?: readonly StandardCollaborationProjectView[];
-  extensions?: CollaborationProjectViewExtension[];
-}): CollaborationProjectViewOption[] {
-  const enabledStandardViewIds = new Set(enabledStandardViews);
-  const standardOptions = collaborationProjectViewIds
-    .filter(
-      (view) =>
-        enabledStandardViewIds.has(view) &&
-        canAccessCollaborationProjectView(project, view),
-    )
-    .map((view) => ({
-      id: view,
-      label: labels[view],
-      testId: testIds[view],
-    }));
-  const standardIds = new Set<CollaborationProjectView>(
-    standardOptions.map((option) => option.id),
-  );
-  const extensionOptions = extensions
-    .filter(
-      (extension) =>
-        extension.available !== false && !standardIds.has(extension.id),
-    )
-    .map(({ id, label, testId }) => ({ id, label, testId }));
-
-  return [
-    standardOptions[0],
-    ...extensionOptions,
-    ...standardOptions.slice(1),
-  ].filter((option): option is CollaborationProjectViewOption =>
-    Boolean(option),
-  );
-}
-
+export type {
+  StandardCollaborationProjectView,
+  CollaborationProjectViewLabels,
+  CollaborationProjectViewTestIds,
+  CollaborationProjectViewExtension,
+  CollaborationProjectViewSlots,
+  ResolvedCollaborationProjectView,
+} from './projectViewResolution'
+import {
+  resolveCollaborationProjectViewNavigation,
+  type StandardCollaborationProjectView,
+  type CollaborationProjectViewLabels,
+  type CollaborationProjectViewTestIds,
+  type CollaborationProjectViewExtension,
+  type CollaborationProjectViewSlots,
+} from './projectViewResolution'
 export interface CollaborationProjectViewShellProps extends Omit<
   ProjectShellProps,
-  "boardView" | "children" | "renderViewSwitcher"
+  'boardView' | 'children' | 'renderViewSwitcher' | 'viewSwitcherPlacement'
 > {
-  project: Pick<CollaborationProject, "access_role" | "project_store">;
-  view: CollaborationProjectView;
-  labels: CollaborationProjectViewLabels;
-  testIds: CollaborationProjectViewTestIds;
-  slots: CollaborationProjectViewSlots;
-  enabledStandardViews?: readonly StandardCollaborationProjectView[];
-  extensions?: CollaborationProjectViewExtension[];
-  switcherAriaLabel?: string;
-  compactSwitcherIcon?: ReactNode;
-  onViewChange(view: CollaborationProjectView): void;
+  project: Pick<CollaborationProject, 'access_role' | 'project_store'>
+  view: CollaborationProjectView
+  labels: CollaborationProjectViewLabels
+  testIds: CollaborationProjectViewTestIds
+  slots: CollaborationProjectViewSlots
+  enabledStandardViews?: readonly StandardCollaborationProjectView[]
+  extensions?: CollaborationProjectViewExtension[]
+  switcherAriaLabel?: string
+  compactSwitcherIcon?: ReactNode
+  viewMetadata?: ProjectViewMetadataMap
+  viewSwitcherLocale?: 'zh-CN' | 'en'
+  viewSelectionMemory?: ProjectViewSelectionMemory
+  viewSelectionKey?: string
+  onViewChange(view: CollaborationProjectView): void
 }
 
 export function CollaborationProjectViewShell({
@@ -168,36 +60,33 @@ export function CollaborationProjectViewShell({
   switcherAriaLabel,
   compactSwitcherIcon,
   onViewChange,
+  viewMetadata,
+  viewSwitcherLocale,
+  viewSelectionMemory,
+  viewSelectionKey,
   ...shellProps
 }: CollaborationProjectViewShellProps) {
-  const options = buildCollaborationProjectViewOptions({
+  const { options, grouped, resolved } = resolveCollaborationProjectViewNavigation({
     project,
     labels,
     testIds,
     enabledStandardViews,
     extensions,
-  });
-  const resolved = resolveCollaborationProjectView({
-    extensions,
-    options,
+    viewMetadata,
     slots,
     view,
-  });
-
-  useEffect(() => {
-    synchronizeCollaborationProjectView(resolved, onViewChange);
-  }, [onViewChange, resolved.view, resolved.viewChanged]);
+  })
 
   return (
     <ProjectShell
       {...shellProps}
+      compactTitle={resolved.view === 'manage' ? shellProps.compactTitle : undefined}
+      viewSwitcherPlacement={grouped ? 'below-header' : 'header'}
       boardView={
-        resolved.view === "board" ||
-        resolved.view === "calendar" ||
-        resolved.view === "gantt"
+        resolved.view === 'board' || resolved.view === 'calendar' || resolved.view === 'gantt'
       }
       renderViewSwitcher={({ compact, containerRef }) =>
-        options.length > 1 ? (
+        options.length > 1 || grouped ? (
           <ProjectViewSwitcher
             ariaLabel={switcherAriaLabel}
             compact={compact}
@@ -206,11 +95,14 @@ export function CollaborationProjectViewShell({
             value={resolved.view}
             options={options}
             onChange={onViewChange}
+            locale={viewSwitcherLocale}
+            selectionMemory={viewSelectionMemory}
+            selectionKey={viewSelectionKey}
           />
         ) : null
       }
     >
       {resolved.content}
     </ProjectShell>
-  );
+  )
 }

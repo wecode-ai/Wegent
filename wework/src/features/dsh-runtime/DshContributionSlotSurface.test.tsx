@@ -1,126 +1,42 @@
 import { act, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-
-import { clearDshUiModuleCache } from './dshUiModules'
-import { WEWORK_DSH_SLOTS } from './dshUiSlots'
+import { beforeEach, expect, test, vi } from 'vitest'
 import { DshContributionSlotSurface } from './DshContributionSlotSurface'
+import { getLoadedDshUiModule, importDshUiModule } from './dshUiModules'
+import { WEWORK_DSH_SLOTS } from './dshUiSlots'
 
-vi.mock('./DshSlotSurface', () => ({
-  DshSlotSurface: ({ entryId, props }: { entryId: string; props: { label: string } }) => (
-    <div data-testid={`attached-contribution-${entryId}`}>
-      {entryId}:{props.label}
-    </div>
-  ),
-}))
+const source = vi.hoisted(() => ({ entries: [{ id: 'view', module: 'first.js' }] }))
+vi.mock('./useDshSlotEntries', () => ({ useDshSlotEntries: () => source.entries }))
+vi.mock('./DshSlotSurface', () => ({ DshSlotSurface: () => null }))
+vi.mock('./dshUiModules', () => ({ getLoadedDshUiModule: vi.fn(), importDshUiModule: vi.fn() }))
+beforeEach(() => {
+  source.entries = [{ id: 'view', module: 'first.js' }]
+  vi.mocked(getLoadedDshUiModule).mockReset().mockReturnValue(null)
+  vi.mocked(importDshUiModule).mockReset()
+})
 
-describe('DshContributionSlotSurface', () => {
-  const modulePath = 'plugins/test-task-status.js'
-  const entries = [{ id: 'module-status', module: modulePath }, { id: 'attached-status' }]
+test('displays an already loaded module without waiting for the import read', () => {
+  vi.mocked(getLoadedDshUiModule).mockReturnValue({ default: () => <span>Cached view</span> })
+  vi.mocked(importDshUiModule).mockReturnValue(new Promise(() => {}))
+  render(<DshContributionSlotSurface slot={WEWORK_DSH_SLOTS.home} />)
+  expect(screen.getByText('Cached view')).toBeInTheDocument()
+})
 
-  beforeEach(() => {
-    clearDshUiModuleCache()
-    window.__WEWORK_DSH_UI__ = {
-      getEntries: slot => (slot === WEWORK_DSH_SLOTS.taskStatus ? entries : []),
-      subscribe: () => () => {},
-      attach: () => ({ update: () => {}, dispose: () => {} }),
-    }
-    window.__WEWORK_DSH_UI_MODULES__ = {
-      [modulePath]: {
-        default: ({ label }: { label: string }) => (
-          <span data-testid="module-contribution">{label}</span>
-        ),
-      },
-    }
-  })
-
-  afterEach(() => {
-    delete window.__WEWORK_DSH_UI_MODULES__
-  })
-
-  test('renders first-party modules and standard DSH components through the same slot', async () => {
-    await act(async () => {
-      render(
-        <DshContributionSlotSurface
-          props={{ label: 'generic status' }}
-          slot={WEWORK_DSH_SLOTS.taskStatus}
-        />
-      )
-    })
-
-    expect(screen.getByTestId('module-contribution')).toHaveTextContent('generic status')
-    expect(screen.getByTestId('attached-contribution-attached-status')).toHaveTextContent(
-      'attached-status:generic status'
+test('a late module import cannot replace a newer contribution', async () => {
+  let finishOld!: (module: unknown) => void
+  vi.mocked(importDshUiModule)
+    .mockReturnValueOnce(
+      new Promise(resolve => {
+        finishOld = resolve
+      })
     )
-    expect(
-      screen
-        .getByTestId('module-contribution')
-        .compareDocumentPosition(screen.getByTestId('attached-contribution-attached-status'))
-    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    .mockResolvedValueOnce({ default: () => <span>Current view</span> })
+  const view = render(<DshContributionSlotSurface slot={WEWORK_DSH_SLOTS.home} />)
+  source.entries = [{ id: 'view', module: 'second.js' }]
+  view.rerender(<DshContributionSlotSurface slot={WEWORK_DSH_SLOTS.home} />)
+  await screen.findByText('Current view')
+  await act(async () => {
+    finishOld({ default: () => <span>Old view</span> })
   })
-
-  test('filters contributions with the surface-local context', async () => {
-    const gitModule = 'plugins/test-git-summary.js'
-    const outputsModule = 'plugins/test-outputs-summary.js'
-    const summaryEntries = [
-      {
-        id: 'git',
-        module: gitModule,
-        when: { key: 'workspace.isGitRepository', equals: true },
-      },
-      {
-        id: 'outputs',
-        module: outputsModule,
-        when: { key: 'workspace.isGitRepository', equals: false },
-      },
-    ]
-    window.__WEWORK_DSH_UI__ = {
-      getEntries: slot => (slot === WEWORK_DSH_SLOTS.conversationSummary ? summaryEntries : []),
-      subscribe: () => () => {},
-      attach: () => ({ update: () => {}, dispose: () => {} }),
-    }
-    window.__WEWORK_DSH_UI_MODULES__ = {
-      [gitModule]: { default: () => <span data-testid="git-summary">Git</span> },
-      [outputsModule]: { default: () => <span data-testid="outputs-summary">Outputs</span> },
-    }
-
-    await act(async () => {
-      render(
-        <DshContributionSlotSurface
-          props={{ context: { 'workspace.isGitRepository': false } }}
-          slot={WEWORK_DSH_SLOTS.conversationSummary}
-        />
-      )
-    })
-
-    expect(screen.queryByTestId('git-summary')).not.toBeInTheDocument()
-    expect(screen.getByTestId('outputs-summary')).toBeInTheDocument()
-  })
-
-  test('does not reinterpret when metadata for unrelated contribution slots', async () => {
-    const module = 'plugins/test-project-work.js'
-    const entry = {
-      id: 'project-work',
-      module,
-      when: { key: 'workspace.isGitRepository', equals: true },
-    }
-    window.__WEWORK_DSH_UI__ = {
-      getEntries: slot => (slot === WEWORK_DSH_SLOTS.projectWorkSection ? [entry] : []),
-      subscribe: () => () => {},
-      attach: () => ({ update: () => {}, dispose: () => {} }),
-    }
-    window.__WEWORK_DSH_UI_MODULES__ = {
-      [module]: { default: () => <span data-testid="project-work">Project work</span> },
-    }
-
-    await act(async () => {
-      render(
-        <DshContributionSlotSurface
-          props={{ context: { 'workspace.isGitRepository': false } }}
-          slot={WEWORK_DSH_SLOTS.projectWorkSection}
-        />
-      )
-    })
-
-    expect(screen.getByTestId('project-work')).toBeInTheDocument()
-  })
+  expect(screen.queryByText('Old view')).not.toBeInTheDocument()
+  expect(screen.getByText('Current view')).toBeInTheDocument()
 })

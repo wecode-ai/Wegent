@@ -11,6 +11,7 @@ Supports block events for tool call visualization.
 Uses unified block types from shared.models.blocks for consistency.
 """
 
+import asyncio
 import logging
 from typing import Any, Optional
 
@@ -44,6 +45,7 @@ class WebSocketResultEmitter(BaseResultEmitter):
         team_name: Optional[str] = None,
         task_title: Optional[str] = None,
         is_group_chat: bool = False,
+        project_id: Optional[int] = None,
     ):
         """Initialize the WebSocket emitter.
 
@@ -55,6 +57,7 @@ class WebSocketResultEmitter(BaseResultEmitter):
             team_name: Optional team name for task:created event
             task_title: Optional task title for task:created event
             is_group_chat: Whether this is a group chat task
+            project_id: Project associated with the task, if any
         """
         super().__init__(task_id, subtask_id)
         self.user_id = user_id
@@ -62,6 +65,7 @@ class WebSocketResultEmitter(BaseResultEmitter):
         self.team_name = team_name
         self.task_title = task_title
         self.is_group_chat = is_group_chat
+        self.project_id = project_id
 
     async def emit(self, event: ExecutionEvent) -> None:
         """Emit event via WebSocket.
@@ -155,15 +159,19 @@ class WebSocketResultEmitter(BaseResultEmitter):
 
         elif event.type == EventType.DONE.value:
             await self._emit_result_guidance_blocks(event, webpage_ws_emitter)
+            contexts = await asyncio.to_thread(
+                self._load_context_briefs, event.subtask_id
+            )
             await webpage_ws_emitter.emit_chat_done(
                 task_id=event.task_id,
                 subtask_id=event.subtask_id,
                 offset=event.offset,
                 result=event.result,
                 message_id=event.message_id,
+                contexts=contexts,
             )
             # Also emit task:status event to update task list
-            await self._emit_task_status(webpage_ws_emitter, "COMPLETED")
+            await self._emit_committed_task_status(webpage_ws_emitter)
 
         elif event.type == EventType.ERROR.value:
             await webpage_ws_emitter.emit_chat_error(
@@ -186,6 +194,18 @@ class WebSocketResultEmitter(BaseResultEmitter):
             )
             # Also emit task:status event to update task list
             await self._emit_task_status(webpage_ws_emitter, "CANCELLED")
+
+    @staticmethod
+    def _load_context_briefs(subtask_id: int) -> list[dict[str, Any]]:
+        """Read committed display metadata without blocking the socket event loop."""
+        from app.db.session import SessionLocal
+        from app.services.context import context_service
+
+        with SessionLocal() as db:
+            return [
+                brief.model_dump(mode="json")
+                for brief in context_service.get_briefs_by_subtask(db, subtask_id)
+            ]
 
     async def _emit_task_created(self, ws_emitter) -> None:
         """Emit task:created event to user room.
@@ -213,11 +233,34 @@ class WebSocketResultEmitter(BaseResultEmitter):
             team_id=self.team_id,
             team_name=self.team_name,
             is_group_chat=self.is_group_chat,
+            project_id=self.project_id,
         )
         logger.debug(
             f"[WebSocketResultEmitter] task:created emitted: "
             f"user_id={self.user_id}, task_id={self.task_id}"
         )
+
+    async def _emit_committed_task_status(
+        self, ws_emitter: WebPageSocketEmitter
+    ) -> None:
+        if not self.user_id:
+            return
+        status = await asyncio.to_thread(self._load_task_status)
+        if status is not None:
+            await ws_emitter.emit_task_status(
+                user_id=self.user_id,
+                task_id=self.task_id,
+                status=status["status"],
+                progress=status.get("progress"),
+            )
+
+    def _load_task_status(self) -> dict[str, Any] | None:
+        from app.db.session import SessionLocal
+        from app.stores.tasks import task_store
+
+        with SessionLocal() as db:
+            task = task_store.get_by_id(db, task_id=self.task_id)
+            return task.json.get("status") if task else None
 
     async def _emit_task_status(
         self, ws_emitter: WebPageSocketEmitter, status: str

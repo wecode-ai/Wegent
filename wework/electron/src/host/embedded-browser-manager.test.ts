@@ -1,140 +1,476 @@
-import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import type { WebContents } from 'electron'
+import { createHash } from 'node:crypto'
+import type { Session } from 'electron'
+import { DshBrowserAuthentication } from '../runtime/dsh-browser-auth.js'
+import {
+  electronMocks,
+  emitBeforeInput,
+  FakeWebContents,
+} from '../../test-fixtures/embedded-browser.js'
 import { EmbeddedBrowserManager, type BrowserHostEvent } from './embedded-browser-manager.js'
-
-const electronMocks = vi.hoisted(() => ({
-  appGetLocale: vi.fn(() => 'zh-CN'),
-  createBackgroundWebContents: vi.fn(),
-  browserSession: {
-    clearCache: vi.fn(),
-    clearStorageData: vi.fn(),
-    on: vi.fn(),
-    webRequest: {
-      onBeforeSendHeaders: vi.fn(),
-    },
-  },
-  menuPopup: vi.fn(),
-  menuBuildFromTemplate: vi.fn((items: unknown[]) => ({
-    items,
-    popup: electronMocks.menuPopup,
-  })),
-}))
-
-vi.mock('electron', () => ({
-  app: {
-    getLocale: electronMocks.appGetLocale,
-  },
-  BrowserWindow: {
-    getAllWindows: vi.fn(() => []),
-  },
-  WebContentsView: class {
-    readonly webContents = electronMocks.createBackgroundWebContents()
-  },
-  Menu: {
-    buildFromTemplate: electronMocks.menuBuildFromTemplate,
-  },
-  session: {
-    fromPartition: vi.fn(() => electronMocks.browserSession),
-  },
-  shell: {
-    openExternal: vi.fn(),
-  },
-}))
-
-class FakeWebContents extends EventEmitter {
-  private static nextId = 1
-  readonly id = FakeWebContents.nextId++
-  readonly debugger = {
-    attach: vi.fn(),
-    detach: vi.fn(),
-    isAttached: vi.fn(() => false),
-    sendCommand: vi.fn(),
-  }
-  readonly navigationHistory = {
-    canGoBack: vi.fn(() => false),
-    canGoForward: vi.fn(() => false),
-    goBack: vi.fn(),
-    goForward: vi.fn(),
-    getActiveIndex: vi.fn(() => 0),
-    getEntryAtIndex: vi.fn(() => ({ url: 'about:blank' })),
-    removeEntryAtIndex: vi.fn(() => true),
-  }
-  private destroyed = false
-  private url = 'about:blank'
-
-  close = vi.fn(() => {
-    this.destroyed = true
-    this.emit('destroyed')
-  })
-  executeJavaScript = vi.fn()
-  focus = vi.fn()
-  getTitle = vi.fn(() => '')
-  getUserAgent = vi.fn(() => 'Mozilla/5.0 Electron/43.4.1 Chrome/144.0.0.0')
-  getURL = vi.fn(() => this.url)
-  inspectElement = vi.fn()
-  isDestroyed = vi.fn(() => this.destroyed)
-  isDevToolsOpened = vi.fn(() => this.devToolsOpened)
-  isLoading = vi.fn(() => true)
-  loadURL = vi.fn<(url: string) => Promise<void>>()
-  openDevTools = vi.fn(() => {
-    this.devToolsOpened = true
-  })
-  closeDevTools = vi.fn(() => {
-    this.devToolsOpened = false
-  })
-  capturePage = vi.fn()
-  reload = vi.fn()
-  sendInputEvent = vi.fn()
-  setWindowOpenHandler = vi.fn()
-  setUserAgent = vi.fn((userAgent: string) => {
-    this.getUserAgent.mockReturnValue(userAgent)
-  })
-  setZoomFactor = vi.fn()
-  devToolsWebContents: object | null = {}
-  private devToolsOpened = false
-
-  commitUrl(url: string): void {
-    this.url = url
-  }
-}
-
-function emitBeforeInput(
-  contents: FakeWebContents,
-  input: Partial<{
-    type: string
-    key: string
-    code: string
-    isAutoRepeat: boolean
-    isComposing: boolean
-    alt: boolean
-    control: boolean
-    meta: boolean
-    shift: boolean
-  }> = {}
-) {
-  const event = { preventDefault: vi.fn() }
-  contents.emit('before-input-event', event, {
-    type: 'keyDown',
-    key: 'F12',
-    code: 'F12',
-    isAutoRepeat: false,
-    isComposing: false,
-    alt: false,
-    control: false,
-    meta: false,
-    shift: false,
-    ...input,
-  })
-  return event
-}
+import { DownloadTargetPolicy } from './download-target-policy.js'
 
 describe('EmbeddedBrowserManager lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  test('does not backfill a previous visit with a callback page title during navigation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-history-navigation-'))
+    try {
+      const manager = new EmbeddedBrowserManager(directory)
+      const contents = new FakeWebContents()
+      const label = 'workspace-browser'
+      const url = 'https://docs.test/'
+      const callbackUrl = 'https://app.test/login/oidc?access_token=synthetic'
+      manager.attach(label, contents as unknown as WebContents)
+      await manager.open({
+        label,
+        url,
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: true,
+        navigateExisting: true,
+      })
+      contents.commitUrl(url)
+      contents.emit('did-finish-load')
+      contents.emit('did-start-navigation', {}, callbackUrl, false, true)
+      contents.commitUrl(callbackUrl)
+      const query = { text: '', endTimeMs: null, offset: 0, maxResults: 10 }
+      await manager.searchHistory(query)
+      contents.emit('page-title-updated', {}, 'Private callback receipt')
+      contents.emit('did-finish-load')
+      await expect(manager.searchHistory(query)).resolves.toMatchObject([{ url, title: null }])
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('bounds managed DSH cookies through the existing browser request hook', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-cookie-headers-'))
+    const url = 'http://127.0.0.1:45100/'
+    const name = (authority: string) =>
+      `dsh-auth-${createHash('sha256').update(authority).digest('base64url')}`
+    const ownName = name('127.0.0.1:45100')
+    const foreignName = name('127.0.0.1:45101')
+    const authentication = new DshBrowserAuthentication(url)
+    await authentication.prepare({} as Session)
+    try {
+      new EmbeddedBrowserManager(directory)
+      const listener =
+        electronMocks.browserSession.webRequest.onBeforeSendHeaders.mock.calls[0]?.[0]
+      const callback = vi.fn()
+      listener(
+        {
+          url,
+          requestHeaders: {
+            Cookie: `${ownName}=valid; ${foreignName}=keep-in-storage; site-login=keep`,
+            Accept: 'text/html',
+          },
+        },
+        callback
+      )
+      expect(callback).toHaveBeenCalledWith({
+        requestHeaders: { Cookie: `${ownName}=valid; site-login=keep`, Accept: 'text/html' },
+      })
+      const independent = vi.fn()
+      const headers = { Cookie: `${foreignName}=external-session` }
+      listener({ url: 'http://127.0.0.1:45101/', requestHeaders: headers }, independent)
+      expect(independent).toHaveBeenCalledWith({ requestHeaders: headers })
+    } finally {
+      await authentication.dispose()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test.each([true, false])(
+    'keeps approval visible until resolved (approved=%s)',
+    async approved => {
+      const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-'))
+      const events: BrowserHostEvent[] = []
+      const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+      try {
+        const approval = manager.registerAgentApproval('workspace-browser', 'fill', {
+          ok: false,
+          error: { code: 'approval_required' },
+          approval: { reason: 'Confirm editing this field.' },
+        })!
+        const decision = manager.waitForAgentApproval(
+          'workspace-browser',
+          approval.approvalId,
+          new AbortController().signal
+        )
+        for (const status of ['running', 'idle'] as const) {
+          manager.emitAgentState('workspace-browser', status, { action: 'inspect' })
+          expect(events.at(-1)?.payload).toMatchObject({
+            status: 'needs_user',
+            action: 'fill',
+            errorCode: 'approval_required',
+            approval,
+          })
+        }
+        manager.emitAgentState('workspace-browser', 'error', {
+          action: 'inspect',
+          message: 'Inspection failed',
+          errorCode: 'operation_failed',
+        })
+        expect(events.at(-1)?.payload).toMatchObject({
+          status: 'error',
+          action: 'inspect',
+          message: 'Inspection failed',
+          errorCode: 'operation_failed',
+          approval,
+        })
+        manager.emitAgentState('workspace-browser', 'needs_user', {
+          action: 'waitFor',
+          message: 'Timed out waiting for text',
+          errorCode: 'wait_timeout',
+        })
+        expect(events.at(-1)?.payload).toMatchObject({
+          status: 'needs_user',
+          action: 'waitFor',
+          message: 'Timed out waiting for text',
+          errorCode: 'wait_timeout',
+          approval,
+        })
+        manager.emitAgentState('other-browser', 'idle', { action: 'inspect' })
+        expect(events.at(-1)?.payload.approval).toBeNull()
+
+        expect(() =>
+          manager.resolveAgentApproval('other-browser', approval.approvalId, approved)
+        ).toThrow('different label')
+        manager.resolveAgentApproval('workspace-browser', approval.approvalId, approved)
+        await expect(decision).resolves.toBe(approved ? 'approved' : 'rejected')
+        expect(events.at(-1)?.payload.approval).toBeNull()
+        manager.emitAgentState('workspace-browser', 'idle', { action: 'inspect' })
+        expect(events.at(-1)?.payload.approval).toBeNull()
+        expect(() =>
+          manager.resolveAgentApproval('workspace-browser', approval.approvalId, approved)
+        ).toThrow('not found')
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    }
+  )
+
+  test('shows the latest pending approval and restores earlier unresolved requests', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-'))
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+    try {
+      const first = manager.registerAgentApproval('workspace-browser', 'fill', {
+        error: { code: 'approval_required' },
+        approval: { reason: 'First edit' },
+      })!
+      const latest = manager.registerAgentApproval('workspace-browser', 'click', {
+        error: { code: 'approval_required' },
+        approval: { reason: 'Second action' },
+      })!
+      const firstDecision = manager.waitForAgentApproval(
+        'workspace-browser',
+        first.approvalId,
+        new AbortController().signal
+      )
+      const latestDecision = manager.waitForAgentApproval(
+        'workspace-browser',
+        latest.approvalId,
+        new AbortController().signal
+      )
+      manager.emitAgentState('workspace-browser', 'needs_user', {
+        action: 'click',
+        errorCode: 'approval_required',
+      })
+      expect(events.at(-1)?.payload).toMatchObject({
+        action: 'click',
+        message: 'Second action',
+        approval: latest,
+      })
+      manager.emitAgentState('workspace-browser', 'idle', { action: 'inspect' })
+      expect(events.at(-1)?.payload.approval).toEqual(latest)
+      manager.resolveAgentApproval('workspace-browser', latest.approvalId, true)
+      expect(events.at(-1)?.payload.approval).toEqual(first)
+      await expect(latestDecision).resolves.toBe('approved')
+      expect(() =>
+        manager.resolveAgentApproval('workspace-browser', latest.approvalId, true)
+      ).toThrow('not found')
+      manager.resolveAgentApproval('workspace-browser', first.approvalId, false)
+      await expect(firstDecision).resolves.toBe('rejected')
+      expect(events.at(-1)?.payload.approval).toBeNull()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('does not display or consume expired browser approvals', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-'))
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+    try {
+      const approval = manager.registerAgentApproval('workspace-browser', 'fill', {
+        error: { code: 'approval_required' },
+      })!
+      const now = vi.spyOn(Date, 'now').mockReturnValue(approval.expiresAtUnixMs)
+      try {
+        manager.emitAgentState('workspace-browser', 'idle', { action: 'inspect' })
+        expect(events.at(-1)?.payload.approval).toBeNull()
+        expect(() =>
+          manager.resolveAgentApproval('workspace-browser', approval.approvalId, true)
+        ).toThrow('expired')
+        expect(() =>
+          manager.resolveAgentApproval('workspace-browser', approval.approvalId, true)
+        ).toThrow('not found')
+      } finally {
+        now.mockRestore()
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('keeps user takeover resumable while an approval is pending', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-'))
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+    try {
+      const approval = manager.registerAgentApproval('workspace-browser', 'fill', {
+        error: { code: 'approval_required' },
+      })!
+      manager.setAgentControlPaused('workspace-browser', true)
+      manager.emitAgentState('workspace-browser', 'idle', { action: 'inspect' })
+      expect(events.at(-1)?.payload).toMatchObject({ status: 'paused', approval: null })
+      manager.setAgentControlPaused('workspace-browser', false)
+      expect(events.at(-1)?.payload).toMatchObject({ status: 'needs_user', approval })
+      manager.resolveAgentApproval('workspace-browser', approval.approvalId, false)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test.each(['navigation', 'close'])(
+    'cancels the original pending action on browser %s',
+    async change => {
+      const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-'))
+      const manager = new EmbeddedBrowserManager(directory)
+      const contents = new FakeWebContents()
+      manager.attach('workspace-browser', contents as unknown as WebContents)
+      await manager.open({
+        label: 'workspace-browser',
+        url: 'https://example.test/',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: true,
+        navigateExisting: true,
+      })
+      try {
+        const approval = manager.registerAgentApproval('workspace-browser', 'fill', {
+          error: { code: 'approval_required' },
+        })!
+        const decision = manager.waitForAgentApproval(
+          'workspace-browser',
+          approval.approvalId,
+          new AbortController().signal
+        )
+        if (change === 'navigation')
+          contents.emit('did-start-navigation', {}, 'https://other.test/', false, true)
+        else manager.close('workspace-browser')
+        await expect(decision).resolves.toBe('cancelled')
+        expect(() =>
+          manager.resolveAgentApproval('workspace-browser', approval.approvalId, true)
+        ).toThrow('not found')
+      } finally {
+        manager.close('workspace-browser')
+        await rm(directory, { recursive: true, force: true })
+      }
+    }
+  )
+
+  test('distinguishes host registration from initial navigation completion', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-navigation-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = new FakeWebContents()
+    let finishNavigation!: () => void
+    contents.loadURL.mockImplementation(
+      () =>
+        new Promise<void>(resolve => {
+          finishNavigation = resolve
+        })
+    )
+    manager.attach('workspace-browser', contents as unknown as WebContents)
+    const opening = manager.open({
+      label: 'workspace-browser',
+      url: 'https://example.test/',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: false,
+      navigateExisting: true,
+    })
+    try {
+      await vi.waitFor(() => expect(contents.loadURL).toHaveBeenCalled())
+      expect(manager.has('workspace-browser')).toBe(true)
+      expect(manager.state('workspace-browser').url).toBe('https://example.test/')
+      let ready = false
+      const completion = manager.waitForNavigation('workspace-browser').then(() => {
+        ready = true
+      })
+      await Promise.resolve()
+      expect(ready).toBe(false)
+      contents.commitUrl('https://example.test/')
+      finishNavigation()
+      await completion
+      expect(ready).toBe(true)
+    } finally {
+      finishNavigation?.()
+      await opening
+      manager.close('workspace-browser')
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('reports failed initial navigation instead of marking the browser ready', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-navigation-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = new FakeWebContents()
+    contents.loadURL.mockRejectedValue(new Error('net::ERR_NAME_NOT_RESOLVED (-105)'))
+    manager.attach('workspace-browser', contents as unknown as WebContents)
+    try {
+      await manager.open({
+        label: 'workspace-browser',
+        url: 'https://example.test/',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: false,
+        navigateExisting: true,
+      })
+      await expect(manager.waitForNavigation('workspace-browser')).rejects.toThrow(
+        'ERR_NAME_NOT_RESOLVED'
+      )
+    } finally {
+      manager.close('workspace-browser')
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('waits for the target document when native load resolves on the bootstrap document', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-navigation-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = new FakeWebContents()
+    contents.loadURL.mockResolvedValue(undefined)
+    contents.isLoadingMainFrame.mockReturnValue(true)
+    manager.attach('workspace-browser', contents as unknown as WebContents)
+    await manager.open({
+      label: 'workspace-browser',
+      url: 'https://example.test/',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: false,
+      navigateExisting: true,
+    })
+    vi.useFakeTimers()
+    try {
+      let ready = false
+      const completion = manager.waitForNavigation('workspace-browser').then(() => {
+        ready = true
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(ready).toBe(false)
+      contents.commitUrl('https://example.test/')
+      contents.isLoadingMainFrame.mockReturnValue(false)
+      await vi.advanceTimersByTimeAsync(50)
+      await completion
+      expect(ready).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      manager.close('workspace-browser')
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('authenticates a Smart app browser session before navigating to the runtime', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-auth-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = Object.assign(new FakeWebContents(), { session: electronMocks.browserSession })
+    electronMocks.authCookiesGet.mockResolvedValue([{ name: 'dsh-auth-fixture', value: 'private' }])
+    contents.loadURL.mockImplementation(async () => {
+      expect(electronMocks.authCookiesSet).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: 'http://127.0.0.1:12345/',
+          name: 'dsh-auth-fixture',
+          value: 'private',
+        })
+      )
+    })
+    manager.attach('smart-app', contents as unknown as WebContents)
+    try {
+      await manager.open({
+        label: 'smart-app',
+        url: 'http://127.0.0.1:12345/',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: true,
+        navigateExisting: true,
+      })
+      expect(electronMocks.authCookiesGet).toHaveBeenCalledWith({
+        url: 'http://127.0.0.1:12345/',
+        name: expect.stringMatching(/^dsh-auth-[a-zA-Z0-9_-]{43}$/),
+      })
+      expect(contents.loadURL).toHaveBeenCalledOnce()
+    } finally {
+      manager.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test.each(['will-navigate', 'will-redirect'])(
+    'routes wework links from %s inside an embedded page to the host scheme handler',
+    async eventName => {
+      const directory = await mkdtemp(join(tmpdir(), 'wework-browser-scheme-'))
+      const openScheme = vi.fn()
+      const manager = new EmbeddedBrowserManager(directory, () => {}, openScheme)
+      const contents = Object.assign(new FakeWebContents(), {
+        session: electronMocks.browserSession,
+      })
+      manager.attach('browser-link', contents as unknown as WebContents)
+      try {
+        await manager.open({
+          label: 'browser-link',
+          url: 'https://example.test/',
+          bounds: { x: 0, y: 0, width: 800, height: 600 },
+          visible: true,
+          navigateExisting: true,
+        })
+        const event = { preventDefault: vi.fn() }
+        contents.emit(eventName, event, 'wework://apps/wegent')
+
+        expect(event.preventDefault).toHaveBeenCalledOnce()
+        expect(openScheme).toHaveBeenCalledExactlyOnceWith('wework://apps/wegent')
+        expect(contents.loadURL).toHaveBeenCalledExactlyOnceWith('https://example.test/')
+      } finally {
+        manager.stop()
+        await rm(directory, { recursive: true, force: true })
+      }
+    }
+  )
+
+  test('routes wework links opened in a new embedded page', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-scheme-window-'))
+    const openScheme = vi.fn()
+    const manager = new EmbeddedBrowserManager(directory, () => {}, openScheme)
+    const contents = Object.assign(new FakeWebContents(), { session: electronMocks.browserSession })
+    manager.attach('browser-window', contents as unknown as WebContents)
+    try {
+      await manager.open({
+        label: 'browser-window',
+        url: 'https://example.test/',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: true,
+        navigateExisting: true,
+      })
+      const handler = contents.setWindowOpenHandler.mock.calls.at(-1)?.[0]
+      expect(handler({ url: 'wework://smart-apps/42' })).toEqual({ action: 'deny' })
+      expect(openScheme).toHaveBeenCalledExactlyOnceWith('wework://smart-apps/42')
+    } finally {
+      manager.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   test('applies request headers only to an exact HTTPS origin and path prefix', async () => {
@@ -304,7 +640,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
-  test('waits for a replacement webview before completing a close request', async () => {
+  test('completes a close without a replacement and waits for attachment only on reopen', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
     const events: BrowserHostEvent[] = []
     const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
@@ -313,7 +649,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       contents.commitUrl(url)
     })
     manager.attach('workspace-browser', contents as unknown as WebContents)
-    await manager.open({
+    const initialState = await manager.open({
       label: 'workspace-browser',
       url: 'https://example.test/',
       bounds: { x: 0, y: 0, width: 800, height: 600 },
@@ -325,70 +661,55 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     const closeRequest = manager.requestClose('workspace-browser').then(() => {
       closeCompleted = true
     })
-    await Promise.resolve()
+    let reopen: ReturnType<EmbeddedBrowserManager['open']> | undefined
+    try {
+      await Promise.resolve()
 
-    expect(closeCompleted).toBe(false)
-    expect(contents.close).toHaveBeenCalledOnce()
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        type: 'close-request',
-        payload: expect.objectContaining({ label: 'workspace-browser' }),
-      })
-    )
+      expect(closeCompleted).toBe(true)
+      expect(contents.close).toHaveBeenCalledOnce()
+      expect(manager.has('workspace-browser')).toBe(false)
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'close-request',
+          payload: {
+            label: 'workspace-browser',
+            nativeLabel: initialState.nativeLabel,
+          },
+        })
+      )
 
-    const replacement = new FakeWebContents()
-    manager.attach('workspace-browser', replacement as unknown as WebContents)
-    await closeRequest
+      const replacement = new FakeWebContents()
+      replacement.loadURL.mockImplementation(async url => replacement.commitUrl(url))
+      let reopenCompleted = false
+      reopen = manager
+        .open({
+          label: 'workspace-browser',
+          url: 'https://reopened.example.test/',
+          bounds: { x: 0, y: 0, width: 800, height: 600 },
+          visible: true,
+          navigateExisting: true,
+        })
+        .then(state => {
+          reopenCompleted = true
+          return state
+        })
+      await Promise.resolve()
+      expect(reopenCompleted).toBe(false)
+      expect(replacement.loadURL).not.toHaveBeenCalled()
 
-    expect(closeCompleted).toBe(true)
-    await rm(directory, { recursive: true, force: true })
-  })
+      manager.attach('workspace-browser', replacement as unknown as WebContents)
+      const reopenedState = await reopen
 
-  test('ignores aborted load rejections instead of recording a navigation error', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-    const manager = new EmbeddedBrowserManager(directory)
-    const contents = new FakeWebContents()
-    contents.loadURL.mockRejectedValue(
-      new Error('ERR_ABORTED (-3) loading "https://example.test/"')
-    )
-    manager.attach('workspace-browser', contents as unknown as WebContents)
-
-    const state = await manager.open({
-      label: 'workspace-browser',
-      url: 'https://example.test/',
-      bounds: { x: 0, y: 0, width: 800, height: 600 },
-      visible: true,
-      navigateExisting: true,
-    })
-
-    expect(state.navigationError).toBeNull()
-    expect(manager.state('workspace-browser').navigationError).toBeNull()
-    await rm(directory, { recursive: true, force: true })
-  })
-
-  test('clears a stale navigation error when a main-frame navigation commits', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-    const manager = new EmbeddedBrowserManager(directory)
-    const contents = new FakeWebContents()
-    contents.loadURL.mockImplementation(async url => {
-      contents.commitUrl(url)
-    })
-    manager.attach('workspace-browser', contents as unknown as WebContents)
-    await manager.open({
-      label: 'workspace-browser',
-      url: 'https://example.test/',
-      bounds: { x: 0, y: 0, width: 800, height: 600 },
-      visible: true,
-      navigateExisting: true,
-    })
-
-    contents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://example.test/', true)
-    expect(manager.state('workspace-browser').navigationError).toMatchObject({ code: -105 })
-
-    contents.commitUrl('https://example.test/')
-    contents.emit('did-navigate', {}, 'https://example.test/')
-    expect(manager.state('workspace-browser').navigationError).toBeNull()
-    await rm(directory, { recursive: true, force: true })
+      expect(reopenCompleted).toBe(true)
+      expect(replacement.loadURL).toHaveBeenCalledWith('https://reopened.example.test/')
+      expect(reopenedState.url).toBe('https://reopened.example.test/')
+      expect(reopenedState.nativeLabel).not.toBe(initialState.nativeLabel)
+    } finally {
+      manager.stop()
+      await closeRequest.catch(() => {})
+      await reopen?.catch(() => {})
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   test('keeps the host cursor visible briefly between adjacent agent actions', async () => {
@@ -477,95 +798,6 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     })
     await rm(directory, { recursive: true, force: true })
   })
-
-  test('registers an attached browser before its initial navigation settles', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-    const manager = new EmbeddedBrowserManager(directory)
-    const contents = new FakeWebContents()
-    let finishNavigation: (() => void) | undefined
-    contents.loadURL.mockImplementation(
-      url =>
-        new Promise(resolve => {
-          contents.commitUrl(url)
-          finishNavigation = resolve
-        })
-    )
-    manager.attach('workspace-browser', contents as unknown as WebContents)
-
-    const opening = manager.open({
-      label: 'workspace-browser',
-      url: 'https://example.test/',
-      bounds: { x: 0, y: 0, width: 800, height: 600 },
-      visible: true,
-      navigateExisting: true,
-    })
-    await vi.waitFor(() => expect(contents.loadURL).toHaveBeenCalledOnce())
-
-    expect(manager.has('workspace-browser')).toBe(true)
-    expect(manager.state('workspace-browser').url).toBe('https://example.test/')
-    expect(manager.state('workspace-browser').visible).toBe(true)
-
-    contents.navigationHistory.canGoBack.mockReturnValue(true)
-    expect(manager.state('workspace-browser').canGoBack).toBe(true)
-    expect(manager.state('workspace-browser').canGoForward).toBe(false)
-
-    finishNavigation?.()
-    await expect(opening).resolves.toMatchObject({
-      label: 'workspace-browser',
-      url: 'https://example.test/',
-    })
-    await rm(directory, { recursive: true, force: true })
-  })
-
-  test.each(['about:blank', 'https://previous.test/'])(
-    'removes only a bootstrap blank entry from initial history starting at %s',
-    async firstUrl => {
-      const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-      const manager = new EmbeddedBrowserManager(directory)
-      const contents = new FakeWebContents()
-      contents.loadURL.mockImplementation(async url => {
-        contents.commitUrl(url)
-        contents.emit('did-navigate', {}, url)
-      })
-      manager.attach('workspace-browser', contents as unknown as WebContents)
-      try {
-        await manager.open({
-          label: 'workspace-browser',
-          url: 'about:blank',
-          bounds: { x: 0, y: 0, width: 800, height: 600 },
-          visible: true,
-          navigateExisting: true,
-        })
-        expect(contents.navigationHistory.removeEntryAtIndex).not.toHaveBeenCalled()
-        contents.navigationHistory.getActiveIndex.mockReturnValue(1)
-        contents.navigationHistory.getEntryAtIndex.mockReturnValue({ url: firstUrl })
-        contents.navigationHistory.canGoBack.mockReturnValue(true)
-        contents.navigationHistory.removeEntryAtIndex.mockImplementation(() => {
-          contents.navigationHistory.canGoBack.mockReturnValue(false)
-          return true
-        })
-        await manager.navigate('workspace-browser', 'https://first.test/')
-        const blankBootstrap = firstUrl === 'about:blank'
-        expect(contents.navigationHistory.removeEntryAtIndex).toHaveBeenCalledTimes(
-          blankBootstrap ? 1 : 0
-        )
-        if (blankBootstrap) {
-          expect(contents.navigationHistory.removeEntryAtIndex).toHaveBeenCalledWith(0)
-        }
-        expect(manager.state('workspace-browser').canGoBack).toBe(!blankBootstrap)
-
-        contents.navigationHistory.removeEntryAtIndex.mockClear()
-        contents.navigationHistory.canGoBack.mockReturnValue(true)
-        await manager.navigate('workspace-browser', 'https://second.test/')
-        expect(contents.navigationHistory.removeEntryAtIndex).not.toHaveBeenCalled()
-        expect(manager.state('workspace-browser').canGoBack).toBe(true)
-        manager.goBack('workspace-browser')
-        expect(contents.navigationHistory.goBack).toHaveBeenCalledOnce()
-      } finally {
-        await rm(directory, { recursive: true, force: true })
-      }
-    }
-  )
 
   test('toggles the detached Inspector with a bare F12 keydown', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
@@ -707,9 +939,14 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
-  test('omits navigation actions for a non-plain browser context', async () => {
+  test('shows link and image Save As actions while omitting navigation for non-plain browser context', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-    const manager = new EmbeddedBrowserManager(directory)
+    const downloadPolicy = {
+      apply: vi.fn(),
+      downloadUrlAs: vi.fn(),
+      downloadsFolder: vi.fn(),
+    }
+    const manager = new EmbeddedBrowserManager(directory, undefined, undefined, downloadPolicy)
     const contents = new FakeWebContents()
     contents.loadURL.mockImplementation(async url => {
       contents.commitUrl(url)
@@ -738,16 +975,65 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       }
     )
 
-    const items = electronMocks.menuBuildFromTemplate.mock.calls.at(-1)?.[0] as Array<{
+    const linkItems = electronMocks.menuBuildFromTemplate.mock.calls.at(-1)?.[0] as Array<{
+      click?: () => void
       label?: string
       type?: string
     }>
-    expect(items.map(item => item.label ?? item.type)).toEqual([
+    expect(linkItems.map(item => item.label ?? item.type)).toEqual([
       '快速评论',
       '评论',
       'separator',
+      '在新标签页中打开链接',
+      '在外部浏览器中打开',
+      'separator',
+      '复制链接地址',
+      'separator',
+      '链接存储为...',
+      'separator',
       '检查',
     ])
+    linkItems.find(item => item.label === '链接存储为...')?.click?.()
+    expect(downloadPolicy.downloadUrlAs).toHaveBeenCalledWith(
+      contents,
+      'https://example.test/linked'
+    )
+
+    contents.emit(
+      'context-menu',
+      {},
+      {
+        x: 24,
+        y: 44,
+        isEditable: false,
+        formControlType: 'none',
+        mediaType: 'image',
+        linkURL: '',
+        srcURL: 'https://example.test/photo.png',
+        selectionText: '',
+      }
+    )
+    const imageItems = electronMocks.menuBuildFromTemplate.mock.calls.at(-1)?.[0] as Array<{
+      click?: () => void
+      label?: string
+      type?: string
+    }>
+    expect(imageItems.map(item => item.label ?? item.type)).toEqual([
+      '快速评论',
+      '评论',
+      'separator',
+      '在新标签页中打开图片',
+      '图片存储为...',
+      '复制图片',
+      '复制图片地址',
+      'separator',
+      '检查',
+    ])
+    imageItems.find(item => item.label === '图片存储为...')?.click?.()
+    expect(downloadPolicy.downloadUrlAs).toHaveBeenCalledWith(
+      contents,
+      'https://example.test/photo.png'
+    )
     await rm(directory, { recursive: true, force: true })
   })
 
@@ -999,12 +1285,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       error: { code: 'approval_required' },
       approval: { actionKind: 'click' },
     }
-    const approval = manager.registerAgentApproval(
-      temporaryLabel,
-      'click:button',
-      'click',
-      approvalResult
-    )
+    const approval = manager.registerAgentApproval(temporaryLabel, 'click', approvalResult)
     expect(approval).not.toBeNull()
     manager.resolveAgentApproval(temporaryLabel, approval?.approvalId ?? '', true)
     manager.relabel(temporaryLabel, taskLabel)
@@ -1017,69 +1298,11 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     }
     expect(manager.has(taskLabel)).toBe(false)
     expect(manager.isAgentControlPaused(taskLabel)).toBe(false)
-    expect(manager.consumeApprovedAgentRisk(taskLabel, 'click:button')).toBe(false)
+    expect(() => manager.resolveAgentApproval(taskLabel, approval!.approvalId, true)).toThrow(
+      'not found'
+    )
     expect(internals.agentActive.has(taskLabel)).toBe(false)
     expect(internals.agentCursorStates.has(taskLabel)).toBe(false)
-    await rm(directory, { recursive: true, force: true })
-  })
-
-  test('records, searches, removes, and clears persisted browser history', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-    const manager = new EmbeddedBrowserManager(directory)
-    const contents = new FakeWebContents()
-    contents.getTitle.mockReturnValue('Electron Docs')
-    contents.loadURL.mockImplementation(async url => {
-      contents.commitUrl(url)
-      contents.emit('did-start-navigation', {}, url, false, true)
-      contents.emit('did-finish-load')
-    })
-    manager.attach('workspace-browser', contents as unknown as WebContents)
-
-    await manager.open({
-      label: 'workspace-browser',
-      url: 'https://electronjs.org/docs',
-      bounds: { x: 0, y: 0, width: 800, height: 600 },
-      visible: true,
-      navigateExisting: true,
-    })
-    await vi.waitFor(async () =>
-      expect(
-        await manager.searchHistory({
-          text: 'ELECTRON',
-          endTimeMs: null,
-          offset: 0,
-          maxResults: 100,
-        })
-      ).toHaveLength(1)
-    )
-    const [entry] = await manager.searchHistory({
-      text: 'docs',
-      endTimeMs: null,
-      offset: 0,
-      maxResults: 100,
-    })
-    expect(entry).toMatchObject({
-      url: 'https://electronjs.org/docs',
-      title: 'Electron Docs',
-    })
-    expect(await manager.removeHistory([entry.id])).toBe(1)
-    expect(
-      await manager.searchHistory({ text: '', endTimeMs: null, offset: 0, maxResults: 100 })
-    ).toEqual([])
-
-    contents.getTitle.mockReturnValue('')
-    await manager.navigate('workspace-browser', 'https://example.test/')
-    await vi.waitFor(async () =>
-      expect(
-        await manager.searchHistory({ text: '', endTimeMs: null, offset: 0, maxResults: 100 })
-      ).toHaveLength(1)
-    )
-    await manager.clearData(['history'])
-    expect(electronMocks.browserSession.clearStorageData).not.toHaveBeenCalled()
-    expect(
-      await manager.searchHistory({ text: '', endTimeMs: null, offset: 0, maxResults: 100 })
-    ).toEqual([])
-    expect(JSON.parse(await readFile(join(directory, 'browser-history.json'), 'utf8'))).toEqual([])
     await rm(directory, { recursive: true, force: true })
   })
 
@@ -1217,6 +1440,155 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       expect(contents.closeDevTools).toHaveBeenCalledOnce()
     } finally {
       vi.useRealTimers()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('applies the download target policy before tracking embedded browser downloads', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-download-'))
+    const downloadsDir = join(directory, 'downloads')
+    const events: BrowserHostEvent[] = []
+    const policy = new DownloadTargetPolicy({
+      defaultDownloadsDirectory: () => downloadsDir,
+    })
+    await policy.prepare()
+    try {
+      const manager = new EmbeddedBrowserManager(
+        directory,
+        event => events.push(event),
+        undefined,
+        policy
+      )
+      const contents = new FakeWebContents()
+      contents.loadURL.mockImplementation(async url => {
+        contents.commitUrl(url)
+      })
+      manager.attach('workspace-browser', contents as unknown as WebContents)
+      await manager.open({
+        label: 'workspace-browser',
+        url: 'https://example.test/',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: true,
+        navigateExisting: true,
+      })
+
+      const willDownloadCall = electronMocks.browserSession.on.mock.calls.find(
+        ([eventName]) => eventName === 'will-download'
+      )
+      const listener = willDownloadCall?.[1] as (
+        event: unknown,
+        item: unknown,
+        webContents: WebContents
+      ) => void
+      expect(listener).toBeTypeOf('function')
+
+      let savePath = ''
+      const doneListeners: Array<(event: unknown, state: string) => void> = []
+      const item = {
+        cancel: vi.fn(),
+        getFilename: () => 'video_123.mp4',
+        getSavePath: () => savePath,
+        getURL: () => 'https://example.test/video_123.mp4?sig=synthetic-download-secret',
+        getURLChain: () => ['https://example.test/video_123.mp4'],
+        getReceivedBytes: () => 0,
+        getTotalBytes: () => 1024,
+        setSavePath: vi.fn((path: string) => {
+          savePath = path
+        }),
+        setSaveDialogOptions: vi.fn(),
+        on: vi.fn(),
+        once: vi.fn((event: string, cb: (event: unknown, state: string) => void) => {
+          if (event === 'done') doneListeners.push(cb)
+        }),
+      }
+
+      const normalEvent = { defaultPrevented: false, preventDefault: vi.fn() }
+      listener(normalEvent, item, contents as unknown as WebContents)
+
+      const expectedPath = join(downloadsDir, 'video_123.mp4')
+      expect(item.setSavePath).toHaveBeenCalledExactlyOnceWith(expectedPath)
+      expect(item.setSaveDialogOptions).not.toHaveBeenCalled()
+      expect(events.find(event => event.type === 'download')?.payload).toMatchObject({
+        status: 'started',
+        path: expectedPath,
+      })
+
+      await writeFile(expectedPath, 'downloaded file')
+      for (const cb of doneListeners) cb({}, 'completed')
+      const downloadEvents = events.filter(event => event.type === 'download')
+      expect(downloadEvents.at(-1)?.payload).toMatchObject({ status: 'finished' })
+      expect(downloadEvents.every(event => !('url' in event.payload))).toBe(true)
+
+      const preventedEventsStart = events.length
+      const preventedItem = {
+        cancel: vi.fn(),
+        getFilename: () => 'blocked.mp4',
+        getSavePath: () => '',
+        getURL: () => 'https://example.test/blocked.mp4',
+        getURLChain: () => ['https://example.test/blocked.mp4'],
+        getReceivedBytes: () => 0,
+        getTotalBytes: () => 1024,
+        setSavePath: vi.fn(),
+        setSaveDialogOptions: vi.fn(),
+        on: vi.fn(),
+        once: vi.fn(),
+      }
+      const preventedEvent = {
+        defaultPrevented: true,
+        preventDefault: vi.fn(),
+      }
+      listener(preventedEvent, preventedItem, contents as unknown as WebContents)
+      expect(events.slice(preventedEventsStart).some(event => event.type === 'download')).toBe(
+        false
+      )
+      expect(preventedItem.on).not.toHaveBeenCalled()
+      manager.stop()
+
+      const restored = new EmbeddedBrowserManager(directory)
+      try {
+        const { downloads } = await restored.downloads.list()
+        expect(downloads).toMatchObject([
+          {
+            fileName: 'video_123.mp4',
+            path: expectedPath,
+            status: 'finished',
+            fileExists: true,
+            updatedAtMs: expect.any(Number),
+            totalBytes: 1024,
+          },
+        ])
+        const id = downloads[0]!.id
+        await expect(restored.downloads.delete(id)).rejects.toThrow('no longer active')
+        await expect(restored.downloads.openFile(expectedPath, false)).rejects.toThrow(
+          'unavailable'
+        )
+        await restored.downloads.openFile(id, true)
+        expect(electronMocks.showItemInFolder).toHaveBeenCalledWith(expectedPath)
+        const moved = join(downloadsDir, 'moved.mp4')
+        await rename(expectedPath, moved)
+        expect((await restored.downloads.list()).downloads[0]?.fileExists).toBe(false)
+        await expect(restored.downloads.openFile(id, false)).rejects.toThrow('unavailable')
+        await restored.clearData(['cache'])
+        expect((await restored.downloads.list()).downloads).toHaveLength(1)
+        const storage = electronMocks.browserSession.clearStorageData
+        const cache = electronMocks.browserSession.clearCache
+        const priorCalls = [storage.mock.calls.length, cache.mock.calls.length]
+        const db = new DatabaseSync(join(directory, 'browser-download-history.sqlite'))
+        try {
+          db.exec('BEGIN EXCLUSIVE')
+          await expect(restored.clearData(null)).rejects.toMatchObject({ errcode: 5 })
+          expect([storage.mock.calls.length, cache.mock.calls.length]).toEqual(priorCalls)
+        } finally {
+          db.close()
+        }
+        expect((await restored.downloads.list()).downloads).toHaveLength(1)
+        await restored.clearData(null)
+        expect((await restored.downloads.list()).downloads).toEqual([])
+        expect(await readFile(moved, 'utf8')).toBe('downloaded file')
+      } finally {
+        restored.stop()
+      }
+    } finally {
       await rm(directory, { recursive: true, force: true })
     }
   })

@@ -1,64 +1,71 @@
-import { ArrowLeftRight, Bot, Menu, MessageCircle } from 'lucide-react'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
-import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
-import { ConnectorAuthCard } from '@/components/chat/ConnectorAuthCard'
-import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWorkspaceConversationResult'
-import { useLocalConnectorAuthGate } from '@/features/plugins/useLocalConnectorAuthGate'
-import { executeDshAction, type WeworkDshAction } from '@/features/dsh-runtime/dshActions'
-import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
-import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { ProjectWorkBar } from '@/components/chat/composer/ProjectWorkBar'
-import { MobileSettingsPage } from '@/components/settings/MobileSettingsPage'
-import { stripAppBasePath } from '@/config/runtime'
-import { useWorkbench, useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
-import { useTranslation } from '@/hooks/useTranslation'
-import { isSettingsRoute, navigateTo } from '@/lib/navigation'
-import {
-  findWorkbenchDevice,
-  getActiveWorkbenchDeviceId,
-  getWorkbenchDeviceUnavailableDisplayName,
-  isWorkbenchDeviceOnline,
-} from '@/lib/workbench-device'
-import {
-  WEWORK_MIN_EXECUTOR_VERSION,
-  isDeviceBelowWeWorkVersion,
-  isWeWorkCompatibleDevice,
-} from '@/lib/device-capabilities'
-import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
-import { ConversationDeviceOfflineBanner } from './ConversationDeviceOfflineBanner'
-import { DeviceStatusPrompt } from './DeviceStatusPrompt'
-import { MobileDrawer } from './MobileDrawer'
-import { ContinueInImDialog } from '@/components/chat/ContinueInImDialog'
-import { TransientNotice } from '@/components/common/TransientNotice'
+import { CloudConnectorAuthCard, ConnectorAuthCard } from '@/components/chat/ConnectorAuthCard'
+import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
+import { RequestUserInputComposer } from '@/components/chat/RequestUserInputComposer'
 import {
   isImplementationPlanConfirmationResponse,
   isImplementationPlanRequestUserInput,
   requestUserInputPayloadKey,
 } from '@/components/chat/requestUserInputMessages'
-import { TaskForkDialog } from './TaskForkDialog'
-import { getWorkbenchPaneKey, type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
-import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
-import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
-import { useWorkbenchProjectWorkControls } from './useWorkbenchProjectWorkControls'
-import { useRuntimeTaskContinueInIm } from './useRuntimeTaskContinueInIm'
-import { pendingRequestUserInputPayload } from './requestUserInputOverlay'
-import { SubagentStatusIndicator } from './SubagentStatusIndicator'
-import { BufferedChatInput } from './BufferedChatInput'
-import { EMPTY_RUNTIME_TASK_REMINDERS } from '@/features/workbench/runtimeTaskReminders'
-import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
-import { usePluginTrialPromptRefinement } from '@/features/plugins/usePluginTrialPromptRefinement'
-import type { WorkbenchMessage } from '@/types/workbench'
+import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
+import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWorkspaceConversationResult'
+import { MobileSettingsPage } from '@/components/settings/MobileSettingsPage'
+import { stripAppBasePath } from '@/config/runtime'
 import {
   defaultAppearance,
   getWorkbenchBackground,
   useOptionalAppearance,
   WorkbenchBackground,
 } from '@/features/appearance'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { executeDshAction, type WeworkDshAction } from '@/features/dsh-runtime/dshActions'
+import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
+import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
+import { useLocalConnectorAuthRecovery } from '@/features/plugins/useLocalConnectorAuthRecovery'
+import { usePluginTrialPromptRefinement } from '@/features/plugins/usePluginTrialPromptRefinement'
+import { EMPTY_RUNTIME_TASK_REMINDERS } from '@/features/workbench/runtimeTaskReminders'
+import { useWorkbench, useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
+import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
+import { useRuntimeTaskPermissions } from '@/features/workbench/useRuntimeTaskPermissions'
+import { useTranslation } from '@/hooks/useTranslation'
+import {
+  isCloudDevice,
+  isDeviceBelowWeWorkVersion,
+  isWeWorkCompatibleDevice,
+  WEWORK_MIN_EXECUTOR_VERSION,
+} from '@/lib/device-capabilities'
+import { isSettingsRoute, navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
-import { WorktreeCreationStatus } from './WorktreeCreationStatus'
+import {
+  findWorkbenchDevice,
+  getActiveWorkbenchDeviceId,
+  getWorkbenchDeviceUnavailableDisplayName,
+  isWorkbenchDeviceOnline,
+} from '@/lib/workbench-device'
+import type { WorkbenchMessage } from '@/types/workbench'
+import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { ArrowLeftRight, Bot, Menu } from 'lucide-react'
+import { memo, useCallback, useRef, useState } from 'react'
+import { ScopedDraftChatInput } from './BufferedChatInput'
+import { ConversationDeviceOfflineBanner } from './ConversationDeviceOfflineBanner'
+import { DeviceStatusPrompt } from './DeviceStatusPrompt'
+import { MobileDrawer } from './MobileDrawer'
+import {
+  pendingRequestUserInputPayload,
+  pendingRequestUserInputPayloads,
+  pendingRequestUserInputResponses,
+} from './requestUserInputOverlay'
+import { SubagentStatusIndicator } from './SubagentStatusIndicator'
+import { TaskForkDialog } from './TaskForkDialog'
+import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
+import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
+import { useWorkbenchProjectWorkControls } from './useWorkbenchProjectWorkControls'
+import { getWorkbenchPaneKey, type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import { isWorktreeCreationPending } from './worktreeCreationState'
+import { WorktreeCreationStatus } from './WorktreeCreationStatus'
 
 export function MobileWorkbenchLayout() {
   const { state } = useWorkbench()
@@ -102,7 +109,6 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
     revertTurnFileChanges,
     forkCurrentRuntimeTask,
     startNewChat: onNewChat,
-    runtimeTaskReminders,
     startStandaloneChat: onStartStandaloneChat,
     selectProject: onSelectProject,
     openRuntimeTask: onOpenRuntimeTask,
@@ -126,7 +132,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   const actions = useDshSlotEntries<WeworkDshAction>(WEWORK_DSH_SLOTS.action)
   const openPluginCenterAction = actions.find(action => action.id === 'plugin-center.open') ?? null
   const activeItem = 'chat'
-  const taskReminders = runtimeTaskReminders ?? EMPTY_RUNTIME_TASK_REMINDERS
+  const taskReminders = useWorkbench().runtimeTaskReminders ?? EMPTY_RUNTIME_TASK_REMINDERS
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [modelSelectorOpenSignal, setModelSelectorOpenSignal] = useState(0)
   const pendingModelRetryRef = useRef<WorkbenchMessage | null>(null)
@@ -134,10 +140,6 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
     isSettingsRoute(stripAppBasePath(window.location.pathname))
   )
   const [forkDialogOpen, setForkDialogOpen] = useState(false)
-  const [notice, setNotice] = useState<{
-    message: string
-    tone: 'success' | 'error'
-  } | null>(null)
   const currentRuntimeTask = pane.currentRuntimeTask
   const activePaneProject = pane.currentProject
   const paneSession = useWorkbenchPaneSession({ currentRuntimeTask })
@@ -145,31 +147,26 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
     source: currentRuntimeTask,
     project: activePaneProject,
   })
-  const connectorAuthGate = useLocalConnectorAuthGate({
+  const cloudConnection = useOptionalCloudConnection()
+  const connectorAuthRecovery = useLocalConnectorAuthRecovery({
     onError: message => paneSession.setError(message),
     messages: paneSession.messages,
-    onResumeSend: async input => {
-      await paneSession.send(input)
+    cloudConnection: {
+      apiBaseUrl: cloudConnection.apiBaseUrl,
+      token: cloudConnection.token,
     },
-    onRetryMessage: message => paneSession.retryFailedMessage(message),
+    onResumeSend: async input => {
+      await paneSession.sendContinuation(input)
+    },
   })
   const submitPaneInput = useCallback(
     async (value?: string) => {
-      const submitted = (value ?? paneSession.input).trim()
-      if (submitted) {
-        const gate = await connectorAuthGate.gateBeforeSend(submitted)
-        if (gate === 'blocked') {
-          // Keep composer text so cancel does not discard the draft; resume
-          // send still uses pendingInput and clears after a successful send.
-          return
-        }
-      }
+      connectorAuthRecovery.clearPending()
       return paneSession.send(value)
     },
-    [connectorAuthGate, paneSession]
+    [connectorAuthRecovery, paneSession]
   )
   const retryFailedMessage = paneSession.retryFailedMessage
-  const continueInIm = useRuntimeTaskContinueInIm(currentRuntimeTask)
   const paneMessages = paneSession.messages
   const pendingRequestUserInput = pendingRequestUserInputPayload(
     paneMessages,
@@ -178,8 +175,16 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   const paneQueuedMessages = paneSession.queuedMessages
   const paneGuidanceMessages = paneSession.guidanceMessages
   const paneIsBusy = paneSession.status.isBusy
+  const showPauseButton = !paneSession.subagentStatuses.some(agent => agent.status === 'running')
   const hasConversation = paneMessages.length > 0 || currentRuntimeTask
   const runtimeTaskSummary = findRuntimeTask(state.runtimeWork, currentRuntimeTask)
+  const taskPermissions = useRuntimeTaskPermissions(
+    currentRuntimeTask,
+    runtimeTaskSummary,
+    state.user?.id,
+    services.standInApi,
+    onRefreshWorkLists
+  )
   const currentRuntimeUsesCodex =
     (runtimeTaskSummary?.runtime ?? currentRuntimeTask?.runtime ?? 'codex').toLowerCase() ===
     'codex'
@@ -208,6 +213,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   }, [retryFailedMessage])
   const projectChatWithModelSelectorSignal: ProjectChatControls = {
     ...effectiveProjectChat,
+    ...taskPermissions,
     modelSelectorOpenSignal,
     setSelectedModel: model => {
       effectiveProjectChat.setSelectedModel(model)
@@ -287,10 +293,15 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
           t('workbench.current_device', '当前设备'),
       })
     : activeDeviceVersionUnsupported
-      ? t('workbench.device_status_active_upgrade_required', {
-          device: activeDevice?.name || activeDeviceId || t('workbench.project_device'),
-          version: WEWORK_MIN_EXECUTOR_VERSION,
-        })
+      ? t(
+          activeDevice && isCloudDevice(activeDevice)
+            ? 'workbench.device_status_cloud_version_required'
+            : 'workbench.device_status_active_upgrade_required',
+          {
+            device: activeDevice?.name || activeDeviceId || t('workbench.project_device'),
+            version: WEWORK_MIN_EXECUTOR_VERSION,
+          }
+        )
       : noStandaloneCompatibleDevice
         ? t('workbench.device_status_no_online_device')
         : undefined
@@ -298,13 +309,9 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
     ? undefined
     : composerDisabledReason
 
-  useEffect(() => {
-    const handlePopState = () => {
-      setSettingsOpen(isSettingsRoute(stripAppBasePath(window.location.pathname)))
-    }
-    window.addEventListener('popstate', handlePopState)
-    return () => window.removeEventListener('popstate', handlePopState)
-  }, [])
+  useWindowEvent('popstate', () => {
+    setSettingsOpen(isSettingsRoute(stripAppBasePath(window.location.pathname)))
+  })
 
   if (settingsOpen) {
     return (
@@ -354,7 +361,8 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                   : 'bg-background/95 backdrop-blur'
               )}
             >
-              <button
+              <ControlButton
+                variant="unstyled"
                 type="button"
                 data-testid="open-mobile-drawer-button"
                 onClick={() => setDrawerOpen(true)}
@@ -362,7 +370,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 aria-label={t('workbench.open_menu', '打开菜单')}
               >
                 <Menu className="h-5 w-5" />
-              </button>
+              </ControlButton>
               <div className="pointer-events-auto flex min-w-0 flex-1 justify-start">
                 {mobileModelSelector}
               </div>
@@ -374,7 +382,8 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                     compact
                   />
                   {currentRuntimeUsesCodex && (
-                    <button
+                    <ControlButton
+                      variant="unstyled"
                       type="button"
                       data-testid="mobile-fork-runtime-task-button"
                       className="flex h-11 min-w-[44px] items-center justify-center rounded-full text-text-primary hover:bg-surface"
@@ -382,30 +391,26 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                       onClick={() => setForkDialogOpen(true)}
                     >
                       <ArrowLeftRight className="h-5 w-5" />
-                    </button>
+                    </ControlButton>
                   )}
-                  <button
-                    type="button"
-                    data-testid="mobile-continue-in-im-button"
-                    className="flex h-11 min-w-[44px] items-center justify-center rounded-full text-text-primary hover:bg-surface"
-                    aria-label={t('workbench.continue_im_title')}
-                    onClick={continueInIm.openDialog}
-                  >
-                    <MessageCircle className="h-5 w-5" />
-                  </button>
                 </div>
               ) : (
                 <div className="h-11 min-w-[44px]" />
               )}
             </header>
             <ScrollableMessageArea
-              workspacePath={workspaceTarget?.path}
               messages={paneMessages}
               loading={paneSession.transcriptLoading}
               isWaitingForAssistant={
                 !isCreatingWorktree && paneSession.status.isWaitingForAssistantIndicator
               }
               hasMoreBefore={paneSession.transcriptHasMoreBefore}
+              beforeCursor={paneSession.transcriptBeforeCursor}
+              onSearchTranscript={paneSession.searchTranscript}
+              onEnsureSearchMatch={paneSession.ensureSearchMatch}
+              searchPage={paneSession.searchPage}
+              onLoadSearchContext={paneSession.loadSearchContext}
+              onReleaseSearchPage={paneSession.releaseSearchPage}
               loadingMoreBefore={paneSession.transcriptLoadingMoreBefore}
               turnNavigation={paneSession.turnNavigation}
               loadedTranscriptRanges={paneSession.loadedTranscriptRanges}
@@ -479,76 +484,123 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                       className="mb-2"
                     />
                   )}
-                  {connectorAuthGate.pending ? (
-                    <ConnectorAuthCard
-                      target={connectorAuthGate.pending.target}
-                      title={connectorAuthGate.pending.title}
-                      onSuccess={() => {
-                        void connectorAuthGate.completePending()
-                      }}
-                      onCancel={connectorAuthGate.clearPending}
-                    />
-                  ) : pendingRequestUserInput ? (
-                    <RequestUserInputCard
-                      key={
-                        requestUserInputPayloadKey(pendingRequestUserInput) ?? 'implementation-plan'
-                      }
-                      payload={pendingRequestUserInput}
-                      onSubmit={response => {
-                        const isImplementationPlanRequest =
-                          isImplementationPlanRequestUserInput(pendingRequestUserInput)
-                        const shouldImplementPlan =
-                          isImplementationPlanRequest &&
-                          isImplementationPlanConfirmationResponse(response)
-                        return paneSession.sendRequestUserInputResponse(response, {
-                          appendUserMessage: isImplementationPlanRequest,
-                          forceDefaultCollaborationMode: shouldImplementPlan,
-                        })
-                      }}
-                      onIgnore={() => paneSession.ignoreRequestUserInput(pendingRequestUserInput)}
-                    />
+                  {connectorAuthRecovery.pending ? (
+                    connectorAuthRecovery.pending.cloud ? (
+                      <CloudConnectorAuthCard
+                        slug={connectorAuthRecovery.pending.cloud.slug}
+                        apiBaseUrl={cloudConnection.apiBaseUrl}
+                        token={cloudConnection.token}
+                        onSuccess={() => {
+                          void connectorAuthRecovery.completePending()
+                        }}
+                        onCancel={connectorAuthRecovery.clearPending}
+                      />
+                    ) : (
+                      <ConnectorAuthCard
+                        target={connectorAuthRecovery.pending.target}
+                        title={connectorAuthRecovery.pending.title}
+                        onSuccess={() => {
+                          void connectorAuthRecovery.completePending()
+                        }}
+                        onCancel={connectorAuthRecovery.clearPending}
+                      />
+                    )
                   ) : (
-                    <BufferedChatInput
-                      value={paneSession.input}
-                      onChange={paneSession.setInput}
-                      onDraftEdit={paneSession.clearError}
-                      onSubmit={submitPaneInput}
-                      disabled={composerDisabled}
-                      submitDisabled={paneSession.status.isSubmitting}
-                      error={paneSession.error}
-                      disabledReason={inlineComposerDisabledReason}
-                      placeholder={t('workbench.follow_up_placeholder', '要求后续变更')}
-                      projectChat={projectChatWithModelSelectorSignal}
-                      modelSelectorOverride={null}
-                      projectWork={effectiveProjectWork}
-                      workspaceTarget={workspaceTarget}
-                      workspaceFileApi={workspaceFileApi}
-                      queuedMessages={paneQueuedMessages}
-                      guidanceMessages={paneGuidanceMessages}
-                      codeComments={paneSession.codeCommentContexts}
-                      isStreaming={paneIsBusy}
-                      onPause={() => void paneSession.pauseCurrentResponse()}
-                      onCompactContext={
-                        currentRuntimeUsesCodex
-                          ? () => void paneSession.compactContext()
-                          : undefined
+                    <RequestUserInputComposer
+                      payload={pendingRequestUserInput}
+                      source={currentRuntimeTask}
+                      renderQuestion={onCollapse =>
+                        pendingRequestUserInput ? (
+                          <RequestUserInputCard
+                            key={
+                              requestUserInputPayloadKey(pendingRequestUserInput) ??
+                              'implementation-plan'
+                            }
+                            payload={pendingRequestUserInput}
+                            source={currentRuntimeTask}
+                            messages={paneMessages}
+                            onCollapse={onCollapse}
+                            onSkip={() =>
+                              paneSession.skipRequestUserInput(
+                                pendingRequestUserInputPayloads(
+                                  paneMessages,
+                                  paneSession.answeredRequestUserInputIds
+                                )
+                              )
+                            }
+                            onSubmit={response => {
+                              const isImplementationPlanRequest =
+                                isImplementationPlanRequestUserInput(pendingRequestUserInput)
+                              const shouldImplementPlan =
+                                isImplementationPlanRequest &&
+                                isImplementationPlanConfirmationResponse(response)
+                              return paneSession.sendRequestUserInputResponse(response, {
+                                requestUserInputResponses: pendingRequestUserInputResponses(
+                                  response,
+                                  paneMessages,
+                                  paneSession.answeredRequestUserInputIds
+                                ),
+                                appendUserMessage: isImplementationPlanRequest,
+                                forceDefaultCollaborationMode: shouldImplementPlan,
+                              })
+                            }}
+                            onIgnore={() =>
+                              paneSession.ignoreRequestUserInput(
+                                pendingRequestUserInputPayloads(
+                                  paneMessages,
+                                  paneSession.answeredRequestUserInputIds
+                                )
+                              )
+                            }
+                          />
+                        ) : null
                       }
-                      taskPlan={paneSession.taskPlan}
-                      onCancelQueuedMessage={paneSession.cancelQueuedMessage}
-                      onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
-                      onReorderQueuedMessages={paneSession.reorderQueuedMessages}
-                      queuePaused={paneSession.queuedMessagesPaused}
-                      onResumeQueue={paneSession.resumeQueuedMessages}
-                      onResumeQueueWithInput={paneSession.resumeQueuedMessagesWithInput}
-                      onClearQueue={paneSession.clearQueuedMessages}
-                      onSendQueuedAsGuidance={
-                        currentRuntimeUsesCodex ? paneSession.sendQueuedAsGuidance : undefined
-                      }
-                      onInterruptAndSendQueuedMessage={paneSession.interruptAndSendQueued}
-                      onEditQueuedMessage={paneSession.editQueuedMessage}
-                      onCancelGuidanceMessage={paneSession.cancelGuidanceMessage}
-                      onClearCodeComments={paneSession.clearCodeComments}
-                    />
+                    >
+                      <ScopedDraftChatInput
+                        draftStore={paneSession.draftStore}
+                        draftScope={paneSession.scopeKey}
+                        writeDraft={paneSession.setInputForScope}
+                        onDraftEdit={paneSession.onDraftEdit}
+                        onSubmit={submitPaneInput}
+                        disabled={composerDisabled}
+                        submitDisabled={paneSession.status.isSubmitting}
+                        error={paneSession.error}
+                        onDismissError={paneSession.clearError}
+                        disabledReason={inlineComposerDisabledReason}
+                        placeholder={t('workbench.follow_up_placeholder', '要求后续变更')}
+                        projectChat={projectChatWithModelSelectorSignal}
+                        modelSelectorOverride={null}
+                        projectWork={effectiveProjectWork}
+                        workspaceTarget={workspaceTarget}
+                        workspaceFileApi={workspaceFileApi}
+                        queuedMessages={paneQueuedMessages}
+                        guidanceMessages={paneGuidanceMessages}
+                        codeComments={paneSession.codeCommentContexts}
+                        isStreaming={paneIsBusy}
+                        showPauseButton={showPauseButton}
+                        onPause={() => void paneSession.pauseCurrentResponse()}
+                        onCompactContext={
+                          currentRuntimeUsesCodex
+                            ? () => void paneSession.compactContext()
+                            : undefined
+                        }
+                        taskPlan={paneSession.taskPlan}
+                        onCancelQueuedMessage={paneSession.cancelQueuedMessage}
+                        onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
+                        onReorderQueuedMessages={paneSession.reorderQueuedMessages}
+                        queuePaused={paneSession.queuedMessagesPaused}
+                        onResumeQueue={paneSession.resumeQueuedMessages}
+                        onResumeQueueWithInput={paneSession.resumeQueuedMessagesWithInput}
+                        onClearQueue={paneSession.clearQueuedMessages}
+                        onSendQueuedAsGuidance={
+                          currentRuntimeUsesCodex ? paneSession.sendQueuedAsGuidance : undefined
+                        }
+                        onInterruptAndSendQueuedMessage={paneSession.interruptAndSendQueued}
+                        onEditQueuedMessage={paneSession.editQueuedMessage}
+                        onCancelGuidanceMessage={paneSession.cancelGuidanceMessage}
+                        onClearCodeComments={paneSession.clearCodeComments}
+                      />
+                    </RequestUserInputComposer>
                   )}
                 </div>
               </div>
@@ -565,7 +617,8 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                   : 'bg-background/95'
               )}
             >
-              <button
+              <ControlButton
+                variant="unstyled"
                 type="button"
                 data-testid="open-mobile-drawer-button"
                 onClick={() => setDrawerOpen(true)}
@@ -573,7 +626,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 aria-label={t('workbench.open_menu', '打开菜单')}
               >
                 <Menu className="h-5 w-5" />
-              </button>
+              </ControlButton>
               <div className="flex min-w-0 flex-1 justify-start">{mobileModelSelector}</div>
               <div className="h-11 min-w-[44px]" />
             </header>
@@ -606,14 +659,16 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 compact
                 className="mb-2"
               />
-              <BufferedChatInput
-                value={paneSession.input}
-                onChange={paneSession.setInput}
-                onDraftEdit={paneSession.clearError}
+              <ScopedDraftChatInput
+                draftStore={paneSession.draftStore}
+                draftScope={paneSession.scopeKey}
+                writeDraft={paneSession.setInputForScope}
+                onDraftEdit={paneSession.onDraftEdit}
                 onSubmit={submitPaneInput}
                 disabled={composerDisabled}
                 submitDisabled={paneSession.status.isSubmitting}
                 error={paneSession.error}
+                onDismissError={paneSession.clearError}
                 disabledReason={inlineComposerDisabledReason}
                 placeholder={t('workbench.mobile_input_placeholder', '询问 Wework')}
                 projectChat={projectChatWithModelSelectorSignal}
@@ -625,6 +680,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 guidanceMessages={paneGuidanceMessages}
                 codeComments={paneSession.codeCommentContexts}
                 isStreaming={paneIsBusy}
+                showPauseButton={showPauseButton}
                 onPause={() => void paneSession.pauseCurrentResponse()}
                 onCompactContext={
                   currentRuntimeUsesCodex ? () => void paneSession.compactContext() : undefined
@@ -656,6 +712,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
         devices={state.devices}
         projects={state.projects}
         runtimeWork={state.runtimeWork}
+        runtimeWorkLoad={state.runtimeWorkLoad}
         currentProjectId={activeConversationProject?.id}
         currentRuntimeTask={currentRuntimeTask}
         unreadRuntimeTaskKeys={taskReminders.unreadTaskKeys}
@@ -683,10 +740,6 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
         onOpenRuntimeTask={onOpenRuntimeTask}
         onRefreshWorkLists={onRefreshWorkLists}
       />
-      <ContinueInImDialog
-        key={continueInIm.dialog.open ? 'continue-im-open' : 'continue-im-closed'}
-        {...continueInIm.dialog}
-      />
       <TaskForkDialog
         key={forkDialogOpen ? `open-${currentRuntimeTask?.taskId ?? 'none'}` : 'closed'}
         open={forkDialogOpen}
@@ -705,14 +758,6 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
         onCreateDeviceDirectory={onCreateDeviceDirectory}
         onFork={async target => {
           await forkCurrentRuntimeTask(target)
-        }}
-      />
-      <TransientNotice
-        message={notice?.message ?? continueInIm.notice?.message ?? null}
-        tone={notice?.tone ?? continueInIm.notice?.tone}
-        onClear={() => {
-          setNotice(null)
-          continueInIm.clearNotice()
         }}
       />
     </div>
