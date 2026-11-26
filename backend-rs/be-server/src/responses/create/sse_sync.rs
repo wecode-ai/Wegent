@@ -38,7 +38,7 @@ use crate::internal_callback::completion;
 use crate::internal_callback::completion::Tables;
 use crate::internal_callback::emitter::StatusUpdatingEmitter;
 use crate::internal_callback::event::{EventType, ExecutionEvent};
-use crate::internal_callback::parser;
+use crate::internal_callback::{parser, timing_spans};
 use crate::state::AppState;
 use wegent_execution_runtime::stream_state::is_cancelled;
 use wegent_execution_runtime::stream_state::{register_stream, unregister_stream};
@@ -481,6 +481,13 @@ async fn open_and_consume<M: Mysql, R: Redis>(
                 }
                 if parsed.event_type == "chunk" {
                     content.push_str(&parsed.content);
+                }
+                if !ctx.package_mode {
+                    if let Err(error) =
+                        timing_spans::persist_callback_timing(ctx.mysql, &parsed, None, None).await
+                    {
+                        tracing::warn!(%error, "chat-shell timing span persistence failed");
+                    }
                 }
                 if completion::terminal_status(&parsed.event_type).is_some() {
                     if image_stream {
