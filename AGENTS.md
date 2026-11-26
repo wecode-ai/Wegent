@@ -1,5 +1,95 @@
 # Wegent contributor guide
 
+## Local demo branch operations (local/task-timing-v3 only)
+
+This worktree is the dedicated local demo environment for task timing work. Keep
+the following operational context in this worktree and do not copy it to the PR
+branch.
+
+- Processes started directly in an agent-owned terminal session are terminated
+  when that terminal session is reclaimed. Start the demo services as user
+  systemd transient units instead: `wgent-demo-backend`, `wgent-demo-frontend`,
+  and `wgent-demo-chat-shell`.
+- Check status with `systemctl --user status wgent-demo-backend
+  wgent-demo-frontend wgent-demo-chat-shell`; stop them with `systemctl --user
+  stop wgent-demo-backend wgent-demo-frontend wgent-demo-chat-shell`.
+- These transient units intentionally have no automatic restart. A Linux reboot
+  or user session restart removes them; restart them manually only when the
+  user asks for the demo environment again.
+- `next dev` repeatedly grew to multi-gigabyte RSS and triggered systemd-oomd.
+  For the stable demo, build once with `pnpm build` (allocate up to 6-7G), then
+  run `pnpm exec next start -H 0.0.0.0 -p 3000` with `MemoryHigh=1G`,
+  `MemoryMax=2G`, and `MemorySwapMax=512M`. Do not use `next dev` for this
+  long-running demo environment. If the frontend disappears, check
+  `journalctl --user -u wgent-demo-frontend` for `systemd-oomd` before assuming
+  an application crash.
+- If all demo ports disappear without kernel/OOM errors, first check whether
+  the user systemd units are still active before treating it as an application
+  crash. Historical evidence on 2026-11-26: process disappearance was caused by
+  agent terminal-session reclamation, while MySQL and Redis stayed healthy.
+- The demo uses the prebuilt Rust gateway at
+  `/home/ubuntu/.cache/wegent/cargo-target/repositories/3e0c1925cbf90e2a0562f933/debug/wegent-backend-rs`.
+  After changing Rust code, rebuild with Rust 1.94.0 and restart the backend
+  unit. System Cargo 1.77 cannot parse the workspace's Rust 2024 edition.
+
+## Task timing progress
+
+Validated end to end by tasks 21 and 23:
+
+- Multi-turn `waiting_user` intervals are inferred between assistant completion
+  and the next user message; opening the report never extends the session.
+- Each model invocation produces an `agent` child span with the real model ID,
+  provider, attempt, `firstTokenAt`, and `timeToFirstTokenMs`.
+- UI hover and the Markdown report display first-token and output-phase timing.
+- Task 23 used `deepseek-v4-pro`; first token was 210ms and 132ms across the
+  two turns, proving the source and display chain.
+
+Commits:
+
+- Local demo branch: `269d8de5e feat(timing): capture model call phases`
+- PR branch: `5dac769f6 feat(timing): capture model call phases`
+- PR remote `fork/feature/task-timing-overview` is confirmed at `5dac769f6`.
+
+In progress (2026-11-27): tool-call spans.
+
+- Implemented in the working tree, not committed yet: Responses tool lifecycle
+  events carry `startedAt`/`completedAt`; the Rust parser preserves them;
+  `tool_start` creates an open `tool` child span under the Agent span and
+  `tool_result` closes it. Argument-stream previews do not create tool spans.
+- The ordinary Rust `/chat` SSE consumer also persists nonterminal events'
+  timing spans before forwarding/persisting stream state; package/pipeline mode
+  still uses the callback path. The function-call parser branch preserves
+  `startedAt` like MCP and shell calls.
+- Focused validation passed: chat_shell tool events (7), shared emitter factory
+  (43), backend-rs `internal_callback::timing_spans::tests` (20),
+  `internal_callback::tests::tool_lifecycle_events_preserve_execution_boundaries`,
+  and `responses::create::sse_sync::consumer_tests::a_forwarded_dispatch_publishes_the_chat_frames`.
+- The Rust gateway binary was rebuilt at 2026-11-27 00:40 and all three demo
+  services are healthy at 00:44. Start the backend with an absolute
+  `WEGENT_RS_BINARY_PATH` pointing to the prebuilt binary; otherwise the
+  launcher tries a release build. Chat Shell needs the internal service token
+  in both `CHAT_SHELL_REMOTE_STORAGE_TOKEN` and
+  `CHAT_SHELL_INTERNAL_SERVICE_TOKEN`. Run a new task that definitely invokes
+  a tool and inspect its timing report/DB spans before committing or syncing to
+  PR #4825.
+
+Task 23 evidence:
+
+- `task_timing_spans` contains two parent Agent spans and two `Model call`
+  child spans, but no tool spans.
+- Persisted assistant results contain only text blocks; the test did not show
+  a persisted tool block.
+- The Rust side already implements `block_event_spans` for tool and subagent
+  blocks, so first verify whether tool blocks/events are produced and persisted.
+
+Task 45 evidence (2026-11-27 05:19):
+
+- Socket.IO `chat:send` executed `load_skill` through the real Rust `/chat`
+  SSE consumer, Chat Shell, and MySQL.
+- `GET /api/tasks/45/timing` returned one completed `tool` span labeled
+  `load_skill` (13ms), nested under the Agent span, alongside two model-call
+  spans. This is the first end-to-end proof of tool timing coverage.
+
 Wegent is an AI-native operating system for defining, organizing, and running agent teams. Keep the system simpler after every change: reuse existing abstractions, remove obsolete paths, and fix the primary flow rather than hiding defects behind fallbacks.
 
 ## Repository map
