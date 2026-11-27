@@ -380,35 +380,6 @@ button:focus-visible:not(:where(.collaboration-theme, .collaboration-theme *)) {
   border-radius: var(--radius);
 }
 
-.timing-span-selected {
-  box-shadow: 0 0 0 1.5px var(--primary);
-  animation: timing-span-locate 1.5s ease-out;
-}
-
-.timing-row-selected {
-  animation: timing-row-locate 1.5s ease-out;
-}
-
-@keyframes timing-span-locate {
-  0% {
-    filter: brightness(1.35);
-  }
-
-  100% {
-    filter: brightness(1);
-  }
-}
-
-@keyframes timing-row-locate {
-  0% {
-    background-color: color-mix(in srgb, var(--primary) 22%, transparent);
-  }
-
-  100% {
-    background-color: color-mix(in srgb, var(--primary) 10%, transparent);
-  }
-}
-
 @keyframes timing-span-highlight {
   0%,
   100% {

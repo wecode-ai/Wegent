@@ -133,16 +133,29 @@ const durationSortedTimingResponse: TaskTimingResponse = {
   ],
 }
 
-const linkedTimingResponse: TaskTimingResponse = {
-  ...timingResponse,
-  spans: [timingResponse.spans[0], timingResponse.spans[1]],
-}
-
 const interiorGapResponse: TaskTimingResponse = {
   ...timingResponse,
   spans: [
     { ...timingResponse.spans[0], start_at_ms: 5_000, end_at_ms: 9_000, duration_ms: 4_000 },
     { ...timingResponse.spans[1], start_at_ms: 15_000, end_at_ms: 17_000, duration_ms: 2_000 },
+  ],
+}
+
+const waitingUserTimingResponse: TaskTimingResponse = {
+  ...timingResponse,
+  session_end_at_ms: 200_000,
+  spans: [
+    timingResponse.spans[0],
+    {
+      ...timingResponse.spans[1],
+      id: 3,
+      span_id: 'waiting-user',
+      kind: 'waiting_user',
+      actor_label: 'Waiting for user',
+      start_at_ms: 17_000,
+      end_at_ms: 200_000,
+      duration_ms: 183_000,
+    },
   ],
 }
 
@@ -446,20 +459,26 @@ describe('TaskTimingPanel', () => {
     expect(screen.getAllByTestId('task-timing-span-row')[1]).toHaveTextContent('1')
   })
 
-  it('links timeline spans and table rows in both directions', async () => {
+  it('compresses waiting-user intervals in the analysis timeline', async () => {
     const user = userEvent.setup()
-    mockGetTaskTiming.mockResolvedValue(linkedTimingResponse)
+    mockGetTaskTiming.mockResolvedValue(waitingUserTimingResponse)
     renderPanel()
 
-    await screen.findByTestId('task-timing-timeline-details')
-    const timelineBars = screen.getAllByTestId('task-timing-span-bar')
-    await user.click(timelineBars[1])
+    await screen.findByTestId('task-timing-compress-waiting-user')
+    const waitingTrack = screen
+      .getAllByTestId('task-timing-track')
+      .find(track => track.dataset.kind === 'waiting_user')
+    expect(waitingTrack).toBeDefined()
+    if (!waitingTrack) return
 
-    const rows = screen.getAllByTestId('task-timing-span-row')
-    expect(rows[1]).toHaveClass('timing-row-selected')
+    const waitingBar = within(waitingTrack).getByTestId('task-timing-span-bar')
+    expect(Number.parseFloat(waitingBar.style.width)).toBeCloseTo((183 / 197) * 100, 10)
 
-    await user.click(rows[0])
+    await user.click(screen.getByTestId('task-timing-compress-waiting-user'))
 
-    expect(screen.getAllByTestId('task-timing-span-bar')[0]).toHaveClass('timing-span-selected')
+    expect(screen.getByTestId('task-timing-compressed-coverage')).toBeInTheDocument()
+    expect(Number.parseFloat(waitingBar.style.width)).toBe(0)
+    expect(waitingBar.style.minWidth).toBe('6px')
+    expect(screen.getByText('timing.timeline.compressed_note')).toBeInTheDocument()
   })
 })

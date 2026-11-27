@@ -293,7 +293,9 @@
       "span_meta": "{{kind}} · 子任务 {{subtask}} · {{duration}}",
       "open_span_meta": "{{kind}} · 子任务 {{subtask}} · 进行中（截至快照时间）",
       "coverage": "采样覆盖",
-      "gap_meta": "未采样 {{start}} → {{end}} · {{duration}} · 请结合任务日志判断原因"
+      "gap_meta": "未采样 {{start}} → {{end}} · {{duration}} · 请结合任务日志判断原因",
+      "compress_waiting_user": "折叠等待用户",
+      "compressed_note": "非线性分析视图：等待用户已折叠为等宽标记，不表示真实时间比例"
     },
     "status": {
       "completed": "已完成",

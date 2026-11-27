@@ -86,8 +86,12 @@ export function categoryBackground(kind: string): string {
   }
 }
 
+export function timelineCoverageBackground(): string {
+  return 'bg-primary/20 dark:bg-primary/25'
+}
+
 export function unobservedBackground(): string {
-  return 'bg-zinc-300 dark:bg-zinc-600'
+  return 'bg-zinc-400/60 dark:bg-zinc-500/50'
 }
 
 export function categoryDot(kind: string): string {

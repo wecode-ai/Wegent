@@ -47,6 +47,7 @@ import {
   spanTooltip,
   statusVariant,
   timelineBounds,
+  timelineCoverageBackground,
   timelineCategory,
   unobservedBackground,
   unobservedIntervals,
@@ -266,8 +267,7 @@ export function TaskTimingPanel({ panelProps, onClose }: TaskTimingPanelProps) {
 
 function TimingContent({ data }: { data: TaskTimingResponse }) {
   const { t } = useTranslation('tasks')
-  const [selectedSpanId, setSelectedSpanId] = useState<number | null>(null)
-  const [locateRequest, setLocateRequest] = useState<{ spanId: number; nonce: number } | null>(null)
+  const [compressWaitingUser, setCompressWaitingUser] = useState(false)
   const bounds = useTimelineBounds(data)
   const gaps = useMemo(() => unobservedIntervals(data, bounds), [data, bounds])
   const wallTime = data.wall_time_ms ?? categoryTotal(data.triage)
@@ -402,11 +402,8 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
             data={data}
             bounds={bounds}
             gaps={gaps}
-            selectedSpanId={selectedSpanId}
-            onSelectSpan={spanId => {
-              setSelectedSpanId(spanId)
-              setLocateRequest({ spanId, nonce: Date.now() })
-            }}
+            compressWaitingUser={compressWaitingUser}
+            onToggleCompressWaitingUser={() => setCompressWaitingUser(current => !current)}
           />
         </div>
       </section>
@@ -421,16 +418,7 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
               {t('timing.spans.title')}
             </h3>
           </div>
-          <SpanTable
-            data={data}
-            bounds={bounds}
-            selectedSpanId={selectedSpanId}
-            onSelectSpan={spanId => {
-              setSelectedSpanId(spanId)
-              setLocateRequest(null)
-            }}
-            locateRequest={locateRequest}
-          />
+          <SpanTable data={data} bounds={bounds} />
         </div>
       </section>
     </div>
@@ -441,19 +429,66 @@ function TimelineTrace({
   data,
   bounds,
   gaps,
-  selectedSpanId,
-  onSelectSpan,
+  compressWaitingUser,
+  onToggleCompressWaitingUser,
 }: {
   data: TaskTimingResponse
   bounds: TimelineBounds
   gaps: Array<{ start: number; end: number }>
-  selectedSpanId: number | null
-  onSelectSpan: (spanId: number) => void
+  compressWaitingUser: boolean
+  onToggleCompressWaitingUser: () => void
 }) {
   const { t } = useTranslation('tasks')
   const tracks = useMemo(() => buildTimelineTracks(data.spans, bounds), [bounds, data.spans])
   const scale = Math.max((bounds.end ?? 0) - (bounds.start ?? 0), 1)
   const ticks = [0, 0.25, 0.5, 0.75, 1]
+  const waitingUserSpans = data.spans.filter(span => timelineCategory(span.kind) === 'waiting_user')
+  const canCompressWaitingUser = waitingUserSpans.length > 0
+  const compressedOffsetById = new Map<number, number>()
+  const compressedScale = (() => {
+    const orderedSpans = [...data.spans].sort((left, right) => {
+      const leftStart = left.start_at_ms ?? Number.POSITIVE_INFINITY
+      const rightStart = right.start_at_ms ?? Number.POSITIVE_INFINITY
+      return leftStart - rightStart || left.id - right.id
+    })
+
+    let offset = 0
+    const openIntervals: Array<{ start: number; end: number }> = []
+    const closeIntervalsBefore = (timestamp: number) => {
+      const remaining: Array<{ start: number; end: number }> = []
+      for (const interval of openIntervals) {
+        if (interval.end <= timestamp) {
+          offset += interval.end - interval.start
+        } else {
+          remaining.push(interval)
+        }
+      }
+      openIntervals.length = 0
+      openIntervals.push(...remaining)
+    }
+
+    for (const span of orderedSpans) {
+      if (timelineCategory(span.kind) === 'waiting_user') continue
+      const start = span.start_at_ms ?? Number.POSITIVE_INFINITY
+      const end = span.end_at_ms ?? start
+      if (start === Number.POSITIVE_INFINITY) {
+        compressedOffsetById.set(span.id, offset)
+        continue
+      }
+
+      closeIntervalsBefore(start)
+      compressedOffsetById.set(span.id, offset)
+      openIntervals.push({ start, end })
+    }
+
+    for (const interval of openIntervals) {
+      offset += Math.max(interval.end - interval.start, 0)
+    }
+    return offset
+  })()
+  const timelineScale = compressWaitingUser
+    ? Math.max(compressedScale, 1)
+    : Math.max((bounds.end ?? 0) - (bounds.start ?? 0), 1)
 
   if (tracks.length === 0) {
     return <p className="mt-2 text-xs text-text-muted">{t('timing.timeline.empty')}</p>
@@ -462,15 +497,34 @@ function TimelineTrace({
   return (
     <TooltipProvider delayDuration={150}>
       <div className="mt-2" data-testid="task-timing-timeline-details">
+        <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+          {canCompressWaitingUser ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11"
+              aria-pressed={compressWaitingUser}
+              onClick={onToggleCompressWaitingUser}
+              data-testid="task-timing-compress-waiting-user"
+            >
+              {t('timing.timeline.compress_waiting_user')}
+            </Button>
+          ) : null}
+        </div>
         <div className="flex gap-2">
           <span className="w-20 shrink-0" />
           <div className="relative min-w-0 flex-1">
             <div className="flex h-4 items-end border-b border-border text-[10px] text-text-muted">
-              {ticks.map(tick => (
-                <span key={tick} className="flex-1 tabular-nums">
-                  {formatDuration(scale * tick)}
-                </span>
-              ))}
+              {compressWaitingUser ? (
+                <span className="flex-1">{t('timing.timeline.compressed_note')}</span>
+              ) : (
+                ticks.map(tick => (
+                  <span key={tick} className="flex-1 tabular-nums">
+                    {formatDuration(scale * tick)}
+                  </span>
+                ))
+              )}
             </div>
           </div>
         </div>
@@ -488,6 +542,10 @@ function TimelineTrace({
               {t('timing.timeline.coverage')}
             </span>
             <div className="relative h-4 min-w-0 flex-1 overflow-hidden rounded bg-surface dark:bg-white/5">
+              <span
+                className={`absolute inset-0 ${timelineCoverageBackground()}`}
+                data-testid="task-timing-compressed-coverage"
+              />
               {gaps.map(gap => (
                 <Tooltip key={`coverage-gap-${gap.start}-${gap.end}`}>
                   <TooltipTrigger asChild>
@@ -541,32 +599,35 @@ function TimelineTrace({
                     {lane.map(span => {
                       const interval = spanInterval(span, bounds)
                       if (!interval) return null
+                      const isWaitingUser = timelineCategory(span.kind) === 'waiting_user'
                       const duration = interval.end - interval.start
-                      const position = intervalPosition(interval.start, interval.end, bounds)
+                      const compressedDuration = isWaitingUser ? 0 : spanDuration(span)
+                      const compressedStart = compressWaitingUser
+                        ? (compressedOffsetById.get(span.id) ?? 0)
+                        : interval.start - (bounds.start ?? 0)
+                      const position = compressWaitingUser
+                        ? {
+                            left: `${(compressedStart / timelineScale) * 100}%`,
+                            width: `${(compressedDuration / timelineScale) * 100}%`,
+                          }
+                        : intervalPosition(interval.start, interval.end, bounds)
                       return (
                         <Tooltip key={span.id}>
                           <TooltipTrigger asChild>
                             <span
-                              className={`group absolute inset-y-0.5 cursor-pointer rounded-sm timing-span-pulse ${
-                                selectedSpanId === span.id ? 'timing-span-selected' : ''
-                              } ${categoryBackground(span.kind)}`}
+                              className={`group absolute inset-y-0.5 cursor-default rounded-sm timing-span-pulse ${categoryBackground(span.kind)}`}
                               style={{
                                 ...position,
-                                minWidth: duration > 0 ? '2px' : '1px',
+                                minWidth:
+                                  isWaitingUser && compressWaitingUser
+                                    ? '6px'
+                                    : duration > 0
+                                      ? '2px'
+                                      : '1px',
                               }}
                               aria-label={spanTooltip(span, bounds, t)}
-                              aria-pressed={selectedSpanId === span.id}
-                              role="button"
-                              tabIndex={0}
                               data-testid="task-timing-span-bar"
                               data-kind={span.kind}
-                              onClick={() => onSelectSpan(span.id)}
-                              onKeyDown={event => {
-                                if (event.key === 'Enter' || event.key === ' ') {
-                                  event.preventDefault()
-                                  onSelectSpan(span.id)
-                                }
-                              }}
                             />
                           </TooltipTrigger>
                           <TooltipContent
@@ -661,24 +722,11 @@ function TimingTooltipRow({ label, value }: { label: string; value: ReactNode })
   )
 }
 
-function SpanTable({
-  data,
-  bounds,
-  selectedSpanId,
-  onSelectSpan,
-  locateRequest,
-}: {
-  data: TaskTimingResponse
-  bounds: TimelineBounds
-  selectedSpanId: number | null
-  onSelectSpan: (spanId: number) => void
-  locateRequest: { spanId: number; nonce: number } | null
-}) {
+function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: TimelineBounds }) {
   const { t } = useTranslation('tasks')
   const [sortBy, setSortBy] = useState<'start' | 'duration'>('start')
   const [pageSize, setPageSize] = useState<number | 'all'>(DEFAULT_SPAN_PAGE_SIZE)
   const [page, setPage] = useState(1)
-  const tableRef = useRef<HTMLDivElement | null>(null)
 
   const sortedSpans = useMemo(() => {
     const spans = [...data.spans]
@@ -720,26 +768,6 @@ function SpanTable({
   }
   const hasPagination = totalSpans > 0
   const hasMultiplePages = totalPages > 1
-  const selectedSpanIndex = sortedSpans.findIndex(span => span.id === selectedSpanId)
-  const selectedSpanOnCurrentPage =
-    selectedSpanIndex >= rangeStart - 1 && selectedSpanIndex <= rangeEnd - 1
-
-  useEffect(() => {
-    if (!locateRequest) return
-    const targetIndex = sortedSpans.findIndex(span => span.id === locateRequest.spanId)
-    if (targetIndex < 0) return
-
-    if (pageSize !== 'all') {
-      const targetPage = Math.floor(targetIndex / pageSize) + 1
-      if (targetPage !== currentPage) setPage(targetPage)
-    }
-
-    const frame = window.requestAnimationFrame(() => {
-      const row = tableRef.current?.querySelector(`[data-span-id="${locateRequest.spanId}"]`)
-      row?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [currentPage, locateRequest, pageSize, sortedSpans])
 
   return (
     <div className="mt-2">
@@ -828,7 +856,7 @@ function SpanTable({
         ) : null}
       </div>
 
-      <div ref={tableRef} className="overflow-x-auto" data-testid="task-timing-span-table">
+      <div className="overflow-x-auto" data-testid="task-timing-span-table">
         <table className="w-full min-w-[560px] border-collapse text-xs">
           <thead>
             <tr className="text-left text-text-muted">
@@ -863,15 +891,9 @@ function SpanTable({
               return (
                 <tr
                   key={span.id}
-                  className={
-                    selectedSpanId === span.id && selectedSpanOnCurrentPage
-                      ? 'bg-primary/10 timing-row-selected'
-                      : 'hover:bg-surface-hover/50'
-                  }
+                  className="hover:bg-surface-hover/50"
                   data-testid="task-timing-span-row"
-                  data-span-id={span.id}
                   title={spanTooltip(span, bounds, t)}
-                  onClick={() => onSelectSpan(span.id)}
                 >
                   <td className="border-b border-border px-2 py-1.5 tabular-nums">
                     {reportOrderById.get(span.id) ?? '--'}
