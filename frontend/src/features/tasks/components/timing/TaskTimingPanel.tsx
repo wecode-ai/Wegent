@@ -660,7 +660,8 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
     setPageSize(nextPageSize)
     setPage(1)
   }
-  const hasPagination = totalSpans > DEFAULT_SPAN_PAGE_SIZE || page > 1
+  const hasPagination = totalSpans > 0
+  const hasMultiplePages = totalPages > 1
 
   return (
     <div className="mt-2">
@@ -689,36 +690,40 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
                 count: totalSpans,
               })}
             </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => setPage(currentPage - 1)}
-              disabled={currentPage <= 1}
-              aria-label={t('timing.spans.previous_page')}
-              data-testid="task-timing-prev-page"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </Button>
-            <span className="text-xs tabular-nums text-text-secondary">
-              {t('timing.spans.page_number', {
-                page: currentPage,
-                totalPages,
-              })}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => setPage(currentPage + 1)}
-              disabled={currentPage >= totalPages}
-              aria-label={t('timing.spans.next_page')}
-              data-testid="task-timing-next-page"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </Button>
+            {hasMultiplePages ? (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  onClick={() => setPage(currentPage - 1)}
+                  disabled={currentPage <= 1}
+                  aria-label={t('timing.spans.previous_page')}
+                  data-testid="task-timing-prev-page"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <span className="text-xs tabular-nums text-text-secondary">
+                  {t('timing.spans.page_number', {
+                    page: currentPage,
+                    totalPages,
+                  })}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  onClick={() => setPage(currentPage + 1)}
+                  disabled={currentPage >= totalPages}
+                  aria-label={t('timing.spans.next_page')}
+                  data-testid="task-timing-next-page"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </>
+            ) : null}
             <Select
               value={pageSize === 'all' ? 'all' : String(pageSize)}
               onValueChange={value => handlePageSizeChange(value === 'all' ? 'all' : Number(value))}

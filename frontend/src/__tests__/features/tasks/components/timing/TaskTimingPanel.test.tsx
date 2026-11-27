@@ -207,6 +207,10 @@ describe('TaskTimingPanel', () => {
     expect(screen.getAllByTestId('task-timing-legend-item')).toHaveLength(3)
     expect(screen.getAllByTestId('task-timing-attribution-segment')).toHaveLength(3)
     expect(screen.getAllByTestId('task-timing-span-row')).toHaveLength(2)
+    expect(screen.getByTestId('task-timing-span-pagination')).toHaveTextContent(
+      'timing.spans.pagination_range:1,2,2'
+    )
+    expect(screen.queryByTestId('task-timing-prev-page')).not.toBeInTheDocument()
     expect(screen.getAllByText('Agent execution').length).toBeGreaterThan(0)
     expect(screen.getAllByText('pnpm test').length).toBeGreaterThan(0)
     const firstDuration = screen.getAllByTestId('task-timing-span-row')[0]
