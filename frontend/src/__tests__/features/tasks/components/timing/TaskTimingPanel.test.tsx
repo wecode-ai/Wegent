@@ -133,6 +133,11 @@ const durationSortedTimingResponse: TaskTimingResponse = {
   ],
 }
 
+const linkedTimingResponse: TaskTimingResponse = {
+  ...timingResponse,
+  spans: [timingResponse.spans[0], timingResponse.spans[1]],
+}
+
 const interiorGapResponse: TaskTimingResponse = {
   ...timingResponse,
   spans: [
@@ -439,5 +444,22 @@ describe('TaskTimingPanel', () => {
 
     expect(screen.getAllByTestId('task-timing-span-row')[0]).toHaveTextContent('2')
     expect(screen.getAllByTestId('task-timing-span-row')[1]).toHaveTextContent('1')
+  })
+
+  it('links timeline spans and table rows in both directions', async () => {
+    const user = userEvent.setup()
+    mockGetTaskTiming.mockResolvedValue(linkedTimingResponse)
+    renderPanel()
+
+    await screen.findByTestId('task-timing-timeline-details')
+    const timelineBars = screen.getAllByTestId('task-timing-span-bar')
+    await user.click(timelineBars[1])
+
+    const rows = screen.getAllByTestId('task-timing-span-row')
+    expect(rows[1]).toHaveClass('timing-row-selected')
+
+    await user.click(rows[0])
+
+    expect(screen.getAllByTestId('task-timing-span-bar')[0]).toHaveClass('timing-span-selected')
   })
 })

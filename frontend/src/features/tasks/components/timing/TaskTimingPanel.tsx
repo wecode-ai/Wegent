@@ -266,6 +266,8 @@ export function TaskTimingPanel({ panelProps, onClose }: TaskTimingPanelProps) {
 
 function TimingContent({ data }: { data: TaskTimingResponse }) {
   const { t } = useTranslation('tasks')
+  const [selectedSpanId, setSelectedSpanId] = useState<number | null>(null)
+  const [locateRequest, setLocateRequest] = useState<{ spanId: number; nonce: number } | null>(null)
   const bounds = useTimelineBounds(data)
   const gaps = useMemo(() => unobservedIntervals(data, bounds), [data, bounds])
   const wallTime = data.wall_time_ms ?? categoryTotal(data.triage)
@@ -396,7 +398,16 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
           <p className="mb-1 mt-1 text-[11px] leading-4 text-text-muted">
             {t('timing.timeline.inclusive_note')}
           </p>
-          <TimelineTrace data={data} bounds={bounds} gaps={gaps} />
+          <TimelineTrace
+            data={data}
+            bounds={bounds}
+            gaps={gaps}
+            selectedSpanId={selectedSpanId}
+            onSelectSpan={spanId => {
+              setSelectedSpanId(spanId)
+              setLocateRequest({ spanId, nonce: Date.now() })
+            }}
+          />
         </div>
       </section>
 
@@ -410,7 +421,16 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
               {t('timing.spans.title')}
             </h3>
           </div>
-          <SpanTable data={data} bounds={bounds} />
+          <SpanTable
+            data={data}
+            bounds={bounds}
+            selectedSpanId={selectedSpanId}
+            onSelectSpan={spanId => {
+              setSelectedSpanId(spanId)
+              setLocateRequest(null)
+            }}
+            locateRequest={locateRequest}
+          />
         </div>
       </section>
     </div>
@@ -421,10 +441,14 @@ function TimelineTrace({
   data,
   bounds,
   gaps,
+  selectedSpanId,
+  onSelectSpan,
 }: {
   data: TaskTimingResponse
   bounds: TimelineBounds
   gaps: Array<{ start: number; end: number }>
+  selectedSpanId: number | null
+  onSelectSpan: (spanId: number) => void
 }) {
   const { t } = useTranslation('tasks')
   const tracks = useMemo(() => buildTimelineTracks(data.spans, bounds), [bounds, data.spans])
@@ -523,14 +547,26 @@ function TimelineTrace({
                         <Tooltip key={span.id}>
                           <TooltipTrigger asChild>
                             <span
-                              className={`group absolute inset-y-0.5 cursor-default rounded-sm timing-span-pulse ${categoryBackground(span.kind)}`}
+                              className={`group absolute inset-y-0.5 cursor-pointer rounded-sm timing-span-pulse ${
+                                selectedSpanId === span.id ? 'timing-span-selected' : ''
+                              } ${categoryBackground(span.kind)}`}
                               style={{
                                 ...position,
                                 minWidth: duration > 0 ? '2px' : '1px',
                               }}
                               aria-label={spanTooltip(span, bounds, t)}
+                              aria-pressed={selectedSpanId === span.id}
+                              role="button"
+                              tabIndex={0}
                               data-testid="task-timing-span-bar"
                               data-kind={span.kind}
+                              onClick={() => onSelectSpan(span.id)}
+                              onKeyDown={event => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.preventDefault()
+                                  onSelectSpan(span.id)
+                                }
+                              }}
                             />
                           </TooltipTrigger>
                           <TooltipContent
@@ -625,11 +661,24 @@ function TimingTooltipRow({ label, value }: { label: string; value: ReactNode })
   )
 }
 
-function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: TimelineBounds }) {
+function SpanTable({
+  data,
+  bounds,
+  selectedSpanId,
+  onSelectSpan,
+  locateRequest,
+}: {
+  data: TaskTimingResponse
+  bounds: TimelineBounds
+  selectedSpanId: number | null
+  onSelectSpan: (spanId: number) => void
+  locateRequest: { spanId: number; nonce: number } | null
+}) {
   const { t } = useTranslation('tasks')
   const [sortBy, setSortBy] = useState<'start' | 'duration'>('start')
   const [pageSize, setPageSize] = useState<number | 'all'>(DEFAULT_SPAN_PAGE_SIZE)
   const [page, setPage] = useState(1)
+  const tableRef = useRef<HTMLDivElement | null>(null)
 
   const sortedSpans = useMemo(() => {
     const spans = [...data.spans]
@@ -671,6 +720,26 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
   }
   const hasPagination = totalSpans > 0
   const hasMultiplePages = totalPages > 1
+  const selectedSpanIndex = sortedSpans.findIndex(span => span.id === selectedSpanId)
+  const selectedSpanOnCurrentPage =
+    selectedSpanIndex >= rangeStart - 1 && selectedSpanIndex <= rangeEnd - 1
+
+  useEffect(() => {
+    if (!locateRequest) return
+    const targetIndex = sortedSpans.findIndex(span => span.id === locateRequest.spanId)
+    if (targetIndex < 0) return
+
+    if (pageSize !== 'all') {
+      const targetPage = Math.floor(targetIndex / pageSize) + 1
+      if (targetPage !== currentPage) setPage(targetPage)
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      const row = tableRef.current?.querySelector(`[data-span-id="${locateRequest.spanId}"]`)
+      row?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [currentPage, locateRequest, pageSize, sortedSpans])
 
   return (
     <div className="mt-2">
@@ -759,7 +828,7 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
         ) : null}
       </div>
 
-      <div className="overflow-x-auto" data-testid="task-timing-span-table">
+      <div ref={tableRef} className="overflow-x-auto" data-testid="task-timing-span-table">
         <table className="w-full min-w-[560px] border-collapse text-xs">
           <thead>
             <tr className="text-left text-text-muted">
@@ -794,9 +863,15 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
               return (
                 <tr
                   key={span.id}
-                  className="hover:bg-surface-hover/50"
+                  className={
+                    selectedSpanId === span.id && selectedSpanOnCurrentPage
+                      ? 'bg-primary/10 timing-row-selected'
+                      : 'hover:bg-surface-hover/50'
+                  }
                   data-testid="task-timing-span-row"
+                  data-span-id={span.id}
                   title={spanTooltip(span, bounds, t)}
+                  onClick={() => onSelectSpan(span.id)}
                 >
                   <td className="border-b border-border px-2 py-1.5 tabular-nums">
                     {reportOrderById.get(span.id) ?? '--'}
