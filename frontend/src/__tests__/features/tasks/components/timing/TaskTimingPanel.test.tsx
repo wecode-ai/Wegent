@@ -125,6 +125,14 @@ const paginatedTimingResponse: TaskTimingResponse = {
   })),
 }
 
+const durationSortedTimingResponse: TaskTimingResponse = {
+  ...timingResponse,
+  spans: [
+    { ...timingResponse.spans[0], id: 1, span_id: 'later', start_at_ms: 6_000 },
+    { ...timingResponse.spans[1], id: 2, span_id: 'earlier', start_at_ms: 5_000 },
+  ],
+}
+
 const interiorGapResponse: TaskTimingResponse = {
   ...timingResponse,
   spans: [
@@ -417,5 +425,19 @@ describe('TaskTimingPanel', () => {
 
     await user.click(screen.getByTestId('task-timing-prev-page'))
     expect(await screen.findAllByTestId('task-timing-span-row')).toHaveLength(25)
+  })
+
+  it('keeps report-order numbering stable when sorting by duration', async () => {
+    const user = userEvent.setup()
+    mockGetTaskTiming.mockResolvedValue(durationSortedTimingResponse)
+    renderPanel()
+
+    expect(await screen.findAllByTestId('task-timing-span-row')).toHaveLength(2)
+    expect(screen.getAllByTestId('task-timing-span-row')[0]).toHaveTextContent('2')
+
+    await user.click(screen.getByTestId('task-timing-sort-spans'))
+
+    expect(screen.getAllByTestId('task-timing-span-row')[0]).toHaveTextContent('2')
+    expect(screen.getAllByTestId('task-timing-span-row')[1]).toHaveTextContent('1')
   })
 })

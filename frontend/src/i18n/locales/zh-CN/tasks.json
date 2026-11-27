@@ -309,6 +309,7 @@
     },
     "spans": {
       "title": "执行区间明细",
+      "report_order": "#",
       "subtask": "子任务",
       "kind": "类型",
       "label": "名称",

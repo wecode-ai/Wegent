@@ -645,6 +645,15 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
     return spans
   }, [data.spans, sortBy])
 
+  const reportOrderById = useMemo(() => {
+    const spans = [...data.spans].sort((left, right) => {
+      const leftStart = left.start_at_ms ?? Number.POSITIVE_INFINITY
+      const rightStart = right.start_at_ms ?? Number.POSITIVE_INFINITY
+      return leftStart - rightStart || left.id - right.id
+    })
+    return new Map(spans.map((span, index) => [span.id, index + 1]))
+  }, [data.spans])
+
   const totalSpans = sortedSpans.length
   const effectivePageSize = pageSize === 'all' ? totalSpans || 1 : pageSize
   const totalPages = Math.max(1, Math.ceil(totalSpans / effectivePageSize))
@@ -755,7 +764,7 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
           <thead>
             <tr className="text-left text-text-muted">
               <th className="border-b border-border px-2 py-1.5 font-medium">
-                {t('timing.spans.subtask')}
+                {t('timing.spans.report_order')}
               </th>
               <th className="border-b border-border px-2 py-1.5 font-medium">
                 {t('timing.spans.kind')}
@@ -787,7 +796,7 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
                   title={spanTooltip(span, bounds, t)}
                 >
                   <td className="border-b border-border px-2 py-1.5 tabular-nums">
-                    {span.subtask_id}
+                    {reportOrderById.get(span.id) ?? '--'}
                   </td>
                   <td className="border-b border-border px-2 py-1.5">
                     {t(`timing.summary.${timelineCategory(span.kind)}`, {

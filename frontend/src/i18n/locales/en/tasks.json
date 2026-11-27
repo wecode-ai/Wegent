@@ -313,6 +313,7 @@
     },
     "spans": {
       "title": "Execution intervals",
+      "report_order": "#",
       "subtask": "Subtask",
       "kind": "Type",
       "label": "Name",
