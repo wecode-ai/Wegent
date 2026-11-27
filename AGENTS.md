@@ -31,6 +31,12 @@ branch.
   `/home/ubuntu/.cache/wegent/cargo-target/repositories/3e0c1925cbf90e2a0562f933/debug/wegent-backend-rs`.
   After changing Rust code, rebuild with Rust 1.94.0 and restart the backend
   unit. System Cargo 1.77 cannot parse the workspace's Rust 2024 edition.
+- Disk space is limited. During natural work pauses, delete only clearly
+  disposable build intermediates (for example `backend-rs/target`,
+  `frontend/.next/cache`, and Cargo `debug/incremental`). Keep the two
+  running-binary copies named above; deleting their containing `debug` or
+  `deps` tree would break the active backend. On 2026-11-27 this cleanup
+  released about 50G and restored the filesystem from 96% to about 70% used.
 
 ## Task timing progress
 
