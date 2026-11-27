@@ -314,6 +314,7 @@
     "spans": {
       "title": "Execution intervals",
       "report_order": "#",
+      "subtask_id": "Subtask ID",
       "subtask": "Subtask",
       "kind": "Type",
       "label": "Name",

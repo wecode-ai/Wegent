@@ -767,6 +767,9 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
                 {t('timing.spans.report_order')}
               </th>
               <th className="border-b border-border px-2 py-1.5 font-medium">
+                {t('timing.spans.subtask_id')}
+              </th>
+              <th className="border-b border-border px-2 py-1.5 font-medium">
                 {t('timing.spans.kind')}
               </th>
               <th className="border-b border-border px-2 py-1.5 font-medium">
@@ -797,6 +800,9 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
                 >
                   <td className="border-b border-border px-2 py-1.5 tabular-nums">
                     {reportOrderById.get(span.id) ?? '--'}
+                  </td>
+                  <td className="border-b border-border px-2 py-1.5 font-mono tabular-nums">
+                    {span.subtask_id ?? '--'}
                   </td>
                   <td className="border-b border-border px-2 py-1.5">
                     {t(`timing.summary.${timelineCategory(span.kind)}`, {

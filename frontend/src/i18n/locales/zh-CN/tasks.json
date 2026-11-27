@@ -310,6 +310,7 @@
     "spans": {
       "title": "执行区间明细",
       "report_order": "#",
+      "subtask_id": "子任务 ID",
       "subtask": "子任务",
       "kind": "类型",
       "label": "名称",
