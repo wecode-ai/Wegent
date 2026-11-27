@@ -90,6 +90,22 @@ Task 45 evidence (2026-11-27 05:19):
   `load_skill` (13ms), nested under the Agent span, alongside two model-call
   spans. This is the first end-to-end proof of tool timing coverage.
 
+Task 47 evidence and lazy-skill duplication fix (2026-11-27 11:30):
+
+- Task 47 proved tool spans end to end, but exposed a real duplicate: the
+  outer lazy-skill proxy and inner concrete `list_files` each emitted
+  `TOOL_START` under different IDs. The inner event had no model-visible call
+  ID and fell back to a generated UUID.
+- Fix in local commit `72ae44c3a fix(timing): deduplicate lazy skill tool
+  spans` and PR commit `07566ddaf` (pushed to
+  `fork/feature/task-timing-overview`): `LazySkillProviderTool` forwards the
+  outer tool-call ID in Runnable metadata, and `graph_builder` prefers that ID
+  for `on_tool_start` events. Focused chat_shell tests passed (50/50).
+- The demo services are healthy under the three transient systemd units. The
+  fix is loaded by Chat Shell uvicorn reload, but a fresh end-to-end
+  `list_files` task has not yet been run after the fix. Next validation should
+  confirm exactly one `list_files` span with the model-visible call ID.
+
 Wegent is an AI-native operating system for defining, organizing, and running agent teams. Keep the system simpler after every change: reuse existing abstractions, remove obsolete paths, and fix the primary flow rather than hiding defects behind fallbacks.
 
 ## Repository map
