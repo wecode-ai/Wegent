@@ -126,6 +126,40 @@ Task 47 evidence and lazy-skill duplication fix (2026-11-27 11:30):
   `list_files` task has not yet been run after the fix. Next validation should
   confirm exactly one `list_files` span with the model-visible call ID.
 
+Task 53 / timeline analysis view status (2026-11-27 18:20):
+
+- The linked timeline/table interaction was intentionally reverted after user
+  testing because scrolling between sections caused page jumping. Subtask ID
+  remains a table column, while `#` is a stable report-order number. Keep the
+  timeline hover pulse, but do not restore click-to-scroll linking without a
+  new agreed design.
+- Sample coverage colors were adjusted: covered time uses light primary
+  (`timelineCoverageBackground()`), while unsampled gaps use neutral gray in
+  both light and dark themes. Keep the legend and timeline gap colors aligned.
+- The “折叠等待用户” toggle is intended as a non-linear analysis view. The user
+  rejected the first implementation because waiting markers moved to the start
+  and non-waiting blocks did not expand correctly. Root causes are known:
+  waiting spans were not assigned compressed offsets (fallback zero), and
+  nested spans were counted/positioned incorrectly.
+- Correct algorithm to implement: remove waiting-user time from the real
+  timeline while preserving event order. Compute a piecewise time mapping from
+  real timestamp to compressed time by unioning non-waiting spans and gap
+  segments, then map each span start/end. Waiting markers keep their original
+  relative position as fixed 6px blocks, and non-waiting blocks stretch into
+  the freed space. Top-level “时间构成” must remain real-time attribution.
+- Current uncommitted work is in `TaskTimingPanel.tsx` and
+  `timeline-utils.ts`. A partial `buildCompressedTimelineOffsets` exists but is
+  not correct yet; do not trust or commit it as-is. The toggle style was being
+  changed from ghost/link-like text to a compact bordered Button consistent
+  with the panel actions.
+- Local commit `1ab164bc7` contains the previous broken analysis-view attempt
+  under the misleading message `revert(timing): remove linked span selection`.
+  Before syncing PR, squash/reword this to an accurate message such as
+  `feat(timing): improve timeline analysis view`.
+- Server is now 16 cores / 32G RAM / 400G disk. Frontend builds usually do
+  not require stopping services. Still avoid parallel Rust builds, and keep
+  the stable demo on `next start`, not `next dev`.
+
 Wegent is an AI-native operating system for defining, organizing, and running agent teams. Keep the system simpler after every change: reuse existing abstractions, remove obsolete paths, and fix the primary flow rather than hiding defects behind fallbacks.
 
 ## Repository map
