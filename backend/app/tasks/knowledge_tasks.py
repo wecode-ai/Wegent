@@ -664,7 +664,15 @@ def scan_stale_index_tasks():
     tracer_name="knowledge.tasks",
 )
 def cleanup_knowledge_attachment_orphans_task() -> dict[str, object]:
-    """Reap aged attachments explicitly owned by external Wiki sync."""
+    """Reap aged attachments and exact retired web index versions."""
+    from app.tasks.web_auto_update_tasks import cleanup_retired_versions_task
+
+    try:
+        cleanup_retired_versions_task.apply_async(queue="wegent_online", expires=3600)
+    except Exception:
+        logger.warning(
+            "Web version cleanup dispatch failed; retry on next scan", exc_info=True
+        )
     from app.services.knowledge.attachment_cleanup import (
         cleanup_orphaned_knowledge_attachments,
     )
