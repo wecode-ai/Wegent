@@ -10,6 +10,11 @@ branch.
   when that terminal session is reclaimed. Start the demo services as user
   systemd transient units instead: `wgent-demo-backend`, `wgent-demo-frontend`,
   and `wgent-demo-chat-shell`.
+- Do not start the persistent system unit `wegent-frontend.service` for this demo.
+  It runs `next dev`; on 2026-11-27 its first task-page compile took 102 seconds
+  and it grew to 7.0G memory, causing the UI to appear stuck. Always recreate the
+  transient `wgent-demo-frontend` unit with the explicit Node 26 PATH and `next
+  start` after a production build.
 - Check status with `systemctl --user status wgent-demo-backend
   wgent-demo-frontend wgent-demo-chat-shell`; stop them with `systemctl --user
   stop wgent-demo-backend wgent-demo-frontend wgent-demo-chat-shell`.
@@ -42,6 +47,10 @@ branch.
   Therefore sandbox tools such as `exec` and `list_files` can be invoked but
   fail with "All connection attempts failed". This is expected in this
   environment, not an OOM or timing-feature regression.
+- When independent verification work is available, delegate it to a subagent so
+  the root agent preserves context. On 2026-11-27 this was used successfully for
+  the timing-panel production frontend build: the subagent ran `pnpm run build`
+  in `frontend/`, confirmed success and warnings, and left the worktree clean.
 
 ## Task timing progress
 
