@@ -33,7 +33,9 @@ import type { TimelineBounds } from './timing-types'
 import {
   buildMarkdownReport,
   buildTimelineTracks,
+  buildCompressedTimelineOffsets,
   categoryBackground,
+  compressedIntervalPosition,
   categoryDot,
   categoryTotal,
   formatDuration,
@@ -42,6 +44,7 @@ import {
   isOpenSpan,
   modelCallMetrics,
   percentValue,
+  percentPosition,
   spanDuration,
   spanInterval,
   spanTooltip,
@@ -444,50 +447,12 @@ function TimelineTrace({
   const ticks = [0, 0.25, 0.5, 0.75, 1]
   const waitingUserSpans = data.spans.filter(span => timelineCategory(span.kind) === 'waiting_user')
   const canCompressWaitingUser = waitingUserSpans.length > 0
-  const compressedOffsetById = new Map<number, number>()
-  const compressedScale = (() => {
-    const orderedSpans = [...data.spans].sort((left, right) => {
-      const leftStart = left.start_at_ms ?? Number.POSITIVE_INFINITY
-      const rightStart = right.start_at_ms ?? Number.POSITIVE_INFINITY
-      return leftStart - rightStart || left.id - right.id
-    })
-
-    let offset = 0
-    const openIntervals: Array<{ start: number; end: number }> = []
-    const closeIntervalsBefore = (timestamp: number) => {
-      const remaining: Array<{ start: number; end: number }> = []
-      for (const interval of openIntervals) {
-        if (interval.end <= timestamp) {
-          offset += interval.end - interval.start
-        } else {
-          remaining.push(interval)
-        }
-      }
-      openIntervals.length = 0
-      openIntervals.push(...remaining)
-    }
-
-    for (const span of orderedSpans) {
-      if (timelineCategory(span.kind) === 'waiting_user') continue
-      const start = span.start_at_ms ?? Number.POSITIVE_INFINITY
-      const end = span.end_at_ms ?? start
-      if (start === Number.POSITIVE_INFINITY) {
-        compressedOffsetById.set(span.id, offset)
-        continue
-      }
-
-      closeIntervalsBefore(start)
-      compressedOffsetById.set(span.id, offset)
-      openIntervals.push({ start, end })
-    }
-
-    for (const interval of openIntervals) {
-      offset += Math.max(interval.end - interval.start, 0)
-    }
-    return offset
-  })()
+  const compressedOffsets = useMemo(
+    () => buildCompressedTimelineOffsets(data.spans, bounds),
+    [bounds, data.spans]
+  )
   const timelineScale = compressWaitingUser
-    ? Math.max(compressedScale, 1)
+    ? Math.max(compressedOffsets.scale, 1)
     : Math.max((bounds.end ?? 0) - (bounds.start ?? 0), 1)
 
   if (tracks.length === 0) {
@@ -501,9 +466,13 @@ function TimelineTrace({
           {canCompressWaitingUser ? (
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
-              className="min-h-11"
+              className={
+                compressWaitingUser
+                  ? 'h-8 rounded-md border-primary bg-primary/10 px-2 text-xs text-primary'
+                  : 'h-8 rounded-md px-2 text-xs'
+              }
               aria-pressed={compressWaitingUser}
               onClick={onToggleCompressWaitingUser}
               data-testid="task-timing-compress-waiting-user"
@@ -551,7 +520,11 @@ function TimelineTrace({
                   <TooltipTrigger asChild>
                     <span
                       className={`group absolute inset-0 cursor-default ${unobservedBackground()}`}
-                      style={intervalPosition(gap.start, gap.end, bounds)}
+                      style={
+                        compressWaitingUser
+                          ? compressedIntervalPosition(gap.start, gap.end, compressedOffsets)
+                          : intervalPosition(gap.start, gap.end, bounds)
+                      }
                       data-testid="task-timing-interior-gap"
                       aria-label={t('timing.timeline.gap_meta', {
                         start: formatTimestamp(gap.start),
@@ -601,15 +574,13 @@ function TimelineTrace({
                       if (!interval) return null
                       const isWaitingUser = timelineCategory(span.kind) === 'waiting_user'
                       const duration = interval.end - interval.start
-                      const compressedDuration = isWaitingUser ? 0 : spanDuration(span)
-                      const compressedStart = compressWaitingUser
-                        ? (compressedOffsetById.get(span.id) ?? 0)
-                        : interval.start - (bounds.start ?? 0)
+                      const compressedPosition = compressedOffsets.positionBySpanId.get(span.id)
                       const position = compressWaitingUser
-                        ? {
-                            left: `${(compressedStart / timelineScale) * 100}%`,
-                            width: `${(compressedDuration / timelineScale) * 100}%`,
-                          }
+                        ? percentPosition(
+                            compressedPosition?.left ?? 0,
+                            compressedPosition?.width ?? 0,
+                            timelineScale
+                          )
                         : intervalPosition(interval.start, interval.end, bounds)
                       return (
                         <Tooltip key={span.id}>

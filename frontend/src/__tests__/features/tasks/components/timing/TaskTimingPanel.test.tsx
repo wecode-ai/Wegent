@@ -159,6 +159,54 @@ const waitingUserTimingResponse: TaskTimingResponse = {
   ],
 }
 
+const waitingUserMiddleTimingResponse: TaskTimingResponse = {
+  ...timingResponse,
+  session_start_at_ms: 0,
+  session_end_at_ms: 200_000,
+  wall_time_ms: 200_000,
+  spans: [
+    {
+      ...timingResponse.spans[0],
+      id: 1,
+      span_id: 'agent-before',
+      start_at_ms: 0,
+      end_at_ms: 50_000,
+      duration_ms: 50_000,
+    },
+    {
+      ...timingResponse.spans[0],
+      id: 2,
+      parent_span_id: 'agent-before',
+      span_id: 'model-before',
+      actor_id: 'provider/model-x',
+      actor_type: 'model',
+      actor_label: 'Model call: model-x',
+      start_at_ms: 10_000,
+      end_at_ms: 40_000,
+      duration_ms: 30_000,
+    },
+    {
+      ...timingResponse.spans[0],
+      id: 3,
+      span_id: 'waiting-user',
+      kind: 'waiting_user',
+      actor_label: 'Waiting for user',
+      start_at_ms: 50_000,
+      end_at_ms: 150_000,
+      duration_ms: 100_000,
+    },
+    {
+      ...timingResponse.spans[0],
+      id: 4,
+      span_id: 'agent-after',
+      actor_label: 'Agent after waiting',
+      start_at_ms: 150_000,
+      end_at_ms: 200_000,
+      duration_ms: 50_000,
+    },
+  ],
+}
+
 const parallelSubagentResponse: TaskTimingResponse = {
   ...timingResponse,
   triage: [
@@ -477,8 +525,41 @@ describe('TaskTimingPanel', () => {
     await user.click(screen.getByTestId('task-timing-compress-waiting-user'))
 
     expect(screen.getByTestId('task-timing-compressed-coverage')).toBeInTheDocument()
-    expect(Number.parseFloat(waitingBar.style.width)).toBe(0)
+    expect(Number.parseFloat(waitingBar.style.width)).toBeCloseTo((1 / 101) * 100, 10)
     expect(waitingBar.style.minWidth).toBe('6px')
     expect(screen.getByText('timing.timeline.compressed_note')).toBeInTheDocument()
+  })
+
+  it('keeps waiting-user position while stretching surrounding intervals', async () => {
+    const user = userEvent.setup()
+    mockGetTaskTiming.mockResolvedValue(waitingUserMiddleTimingResponse)
+    renderPanel()
+
+    await screen.findByTestId('task-timing-compress-waiting-user')
+    await user.click(screen.getByTestId('task-timing-compress-waiting-user'))
+
+    const bars = screen.getAllByTestId('task-timing-span-bar')
+    const beforeBar = bars.find(
+      bar =>
+        bar.dataset.kind === 'agent' && bar.getAttribute('aria-label')?.includes('Agent execution')
+    )
+    const waitingBar = bars.find(bar => bar.dataset.kind === 'waiting_user')
+    const afterBar = bars.find(
+      bar =>
+        bar.dataset.kind === 'agent' &&
+        bar.getAttribute('aria-label')?.includes('Agent after waiting')
+    )
+    expect(beforeBar).toBeDefined()
+    expect(waitingBar).toBeDefined()
+    expect(afterBar).toBeDefined()
+    if (!beforeBar || !waitingBar || !afterBar) return
+
+    expect(Number.parseFloat(beforeBar.style.left)).toBeCloseTo(0, 10)
+    expect(Number.parseFloat(beforeBar.style.width)).toBeCloseTo((50 / 101) * 100, 10)
+    expect(Number.parseFloat(waitingBar.style.left)).toBeCloseTo((50 / 101) * 100, 10)
+    expect(Number.parseFloat(waitingBar.style.width)).toBeCloseTo((1 / 101) * 100, 10)
+    expect(waitingBar.style.minWidth).toBe('6px')
+    expect(Number.parseFloat(afterBar.style.left)).toBeCloseTo((51 / 101) * 100, 10)
+    expect(Number.parseFloat(afterBar.style.width)).toBeCloseTo((50 / 101) * 100, 10)
   })
 })
