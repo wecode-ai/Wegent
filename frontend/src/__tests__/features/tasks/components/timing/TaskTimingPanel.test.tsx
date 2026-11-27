@@ -112,6 +112,19 @@ const modelCallTimingResponse: TaskTimingResponse = {
   ],
 }
 
+const paginatedTimingResponse: TaskTimingResponse = {
+  ...timingResponse,
+  spans: Array.from({ length: 27 }, (_, index) => ({
+    ...timingResponse.spans[0],
+    id: index + 1,
+    span_id: `span-${index + 1}`,
+    actor_label: `Span ${index + 1}`,
+    start_at_ms: 5_000 + index * 100,
+    end_at_ms: 5_500 + index * 100,
+    duration_ms: 500,
+  })),
+}
+
 const interiorGapResponse: TaskTimingResponse = {
   ...timingResponse,
   spans: [
@@ -380,5 +393,25 @@ describe('TaskTimingPanel', () => {
     expect(screen.getByTestId('task-timing-span-table')).toHaveClass('overflow-x-auto')
     expect(screen.queryByTestId('task-timing-suspect-table')).not.toBeInTheDocument()
     expect(container.querySelector('.bg-muted')).toBeInTheDocument()
+  })
+
+  it('paginates span details and supports showing all rows', async () => {
+    const user = userEvent.setup()
+    mockGetTaskTiming.mockResolvedValue(paginatedTimingResponse)
+    renderPanel()
+
+    expect(await screen.findAllByTestId('task-timing-span-row')).toHaveLength(25)
+    expect(screen.getByTestId('task-timing-span-pagination')).toHaveTextContent(
+      'timing.spans.pagination_range:1,25,27'
+    )
+    expect(screen.queryByText('Span 26')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('task-timing-next-page'))
+    expect(await screen.findAllByTestId('task-timing-span-row')).toHaveLength(2)
+    expect(screen.getByText('Span 26')).toBeInTheDocument()
+    expect(screen.getByText('Span 27')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('task-timing-prev-page'))
+    expect(await screen.findAllByTestId('task-timing-span-row')).toHaveLength(25)
   })
 })

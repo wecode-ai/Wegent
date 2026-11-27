@@ -326,8 +326,12 @@
       "interval": "Relative interval",
       "sort_by_duration": "Sort by duration",
       "sort_by_start": "Sort by start time",
-      "show_all": "Show all {{count}}",
-      "show_less": "Show less"
+      "pagination_range": "{{start}}-{{end}} of {{count}}",
+      "page_number": "{{page}} / {{totalPages}}",
+      "previous_page": "Previous page",
+      "next_page": "Next page",
+      "page_size": "Rows per page",
+      "page_size_all": "All"
     },
     "report": {
       "copy": "Copy diagnostic report",

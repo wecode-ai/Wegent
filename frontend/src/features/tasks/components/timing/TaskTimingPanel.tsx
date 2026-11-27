@@ -1,10 +1,26 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, BarChart3, Loader2, RotateCcw, Timer, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  RotateCcw,
+  Timer,
+  X,
+} from 'lucide-react'
 import { taskApis, type TaskTimingResponse } from '@/apis/tasks'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   openTaskRightPanel,
@@ -46,7 +62,8 @@ const LEGEND_CATEGORY_ORDER = [
   'other',
   'gap',
 ]
-const DEFAULT_VISIBLE_SPANS = 20
+const DEFAULT_SPAN_PAGE_SIZE = 25
+const SPAN_PAGE_SIZE_OPTIONS = [10, 25, 50, 100]
 
 let timingPanelRegistered = false
 
@@ -611,7 +628,8 @@ function TimingTooltipRow({ label, value }: { label: string; value: ReactNode })
 function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: TimelineBounds }) {
   const { t } = useTranslation('tasks')
   const [sortBy, setSortBy] = useState<'start' | 'duration'>('start')
-  const [showAll, setShowAll] = useState(false)
+  const [pageSize, setPageSize] = useState<number | 'all'>(DEFAULT_SPAN_PAGE_SIZE)
+  const [page, setPage] = useState(1)
 
   const sortedSpans = useMemo(() => {
     const spans = [...data.spans]
@@ -627,8 +645,22 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
     return spans
   }, [data.spans, sortBy])
 
-  const visibleSpans = showAll ? sortedSpans : sortedSpans.slice(0, DEFAULT_VISIBLE_SPANS)
-  const hasMoreSpans = sortedSpans.length > DEFAULT_VISIBLE_SPANS
+  const totalSpans = sortedSpans.length
+  const effectivePageSize = pageSize === 'all' ? totalSpans || 1 : pageSize
+  const totalPages = Math.max(1, Math.ceil(totalSpans / effectivePageSize))
+  const currentPage = Math.min(page, totalPages)
+  const rangeStart = totalSpans === 0 ? 0 : (currentPage - 1) * effectivePageSize + 1
+  const rangeEnd = Math.min(currentPage * effectivePageSize, totalSpans)
+  const visibleSpans =
+    pageSize === 'all'
+      ? sortedSpans
+      : sortedSpans.slice((currentPage - 1) * pageSize, currentPage * pageSize)
+
+  const handlePageSizeChange = (nextPageSize: number | 'all') => {
+    setPageSize(nextPageSize)
+    setPage(1)
+  }
+  const hasPagination = totalSpans > DEFAULT_SPAN_PAGE_SIZE || page > 1
 
   return (
     <div className="mt-2">
@@ -645,19 +677,71 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
             ? t('timing.spans.sort_by_duration')
             : t('timing.spans.sort_by_start')}
         </Button>
-        {hasMoreSpans ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="min-h-11"
-            onClick={() => setShowAll(!showAll)}
-            data-testid="task-timing-toggle-spans"
+        {hasPagination ? (
+          <div
+            className="flex flex-wrap items-center justify-end gap-2"
+            data-testid="task-timing-span-pagination"
           >
-            {showAll
-              ? t('timing.spans.show_less')
-              : t('timing.spans.show_all', { count: sortedSpans.length })}
-          </Button>
+            <span className="text-xs tabular-nums text-text-muted">
+              {t('timing.spans.pagination_range', {
+                start: rangeStart,
+                end: rangeEnd,
+                count: totalSpans,
+              })}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={() => setPage(currentPage - 1)}
+              disabled={currentPage <= 1}
+              aria-label={t('timing.spans.previous_page')}
+              data-testid="task-timing-prev-page"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <span className="text-xs tabular-nums text-text-secondary">
+              {t('timing.spans.page_number', {
+                page: currentPage,
+                totalPages,
+              })}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={() => setPage(currentPage + 1)}
+              disabled={currentPage >= totalPages}
+              aria-label={t('timing.spans.next_page')}
+              data-testid="task-timing-next-page"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+            <Select
+              value={pageSize === 'all' ? 'all' : String(pageSize)}
+              onValueChange={value => handlePageSizeChange(value === 'all' ? 'all' : Number(value))}
+            >
+              <SelectTrigger
+                className="h-8 w-[92px] text-xs"
+                aria-label={t('timing.spans.page_size')}
+                data-testid="task-timing-page-size"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SPAN_PAGE_SIZE_OPTIONS.map(size => (
+                  <SelectItem key={size} value={String(size)} className="text-xs">
+                    {size}
+                  </SelectItem>
+                ))}
+                <SelectItem value="all" className="text-xs">
+                  {t('timing.spans.page_size_all')}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         ) : null}
       </div>
 

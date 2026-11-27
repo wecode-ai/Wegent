@@ -322,8 +322,12 @@
       "interval": "相对区间",
       "sort_by_duration": "按耗时排序",
       "sort_by_start": "按开始时间排序",
-      "show_all": "显示全部 {{count}} 项",
-      "show_less": "收起"
+      "pagination_range": "{{start}}-{{end}} / {{count}} 项",
+      "page_number": "{{page}} / {{totalPages}} 页",
+      "previous_page": "上一页",
+      "next_page": "下一页",
+      "page_size": "每页显示",
+      "page_size_all": "全部"
     },
     "report": {
       "copy": "复制诊断报告",
