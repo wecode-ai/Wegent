@@ -37,6 +37,11 @@ branch.
   running-binary copies named above; deleting their containing `debug` or
   `deps` tree would break the active backend. On 2026-11-27 this cleanup
   released about 50G and restored the filesystem from 96% to about 70% used.
+- The minimal demo intentionally runs only backend, Chat Shell, and frontend.
+  It does not include executor-manager on port 8001 or Docker/E2B sandboxes.
+  Therefore sandbox tools such as `exec` and `list_files` can be invoked but
+  fail with "All connection attempts failed". This is expected in this
+  environment, not an OOM or timing-feature regression.
 
 ## Task timing progress
 
