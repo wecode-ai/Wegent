@@ -17,7 +17,10 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...primary, ph: 'M', name: 'thread_name', args: { ...args, name: 'CrRendererMain' } },
       { ...worker, ph: 'M', name: 'thread_name', args: { name: 'V8Worker' } },
       { ...primary, tid: 4, ph: 'M', name: 'thread_name', args: { name: 'private' } },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 1, dur: 8, tdur: 6 },
+      { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, args },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1, args },
+      { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, args },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 5, dur: 3, tdur: 2 },
       { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, args },
       { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15 },
       { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2, args },
@@ -45,10 +48,14 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
     ],
   }
   expect(formatRendererThreadTiming(trace, [10])).toEqual({
+    idleWindowUs: { start: 1, end: 4 },
     singleTaskWindowUs: { start: 15, end: 25 },
     traceEvents: [
       { ...primary, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'CrRendererMain' } },
       { ...worker, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'V8Worker' } },
+      { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, s: 't' },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1 },
+      { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, s: 't' },
       { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, s: 't' },
       { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15, s: 't' },
       { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2 },
