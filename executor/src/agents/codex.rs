@@ -391,6 +391,51 @@ pub enum CodexIdleMutationError {
 }
 
 impl CodexAppServerClient {
+    pub(crate) fn live_thread_diagnostics(&self, thread_id: &str) -> Value {
+        let Ok(state) = self.state.try_lock() else {
+            return json!({"available": false});
+        };
+        let Some(process) = state.process.as_ref() else {
+            return json!({"available": true, "processRunning": false});
+        };
+        let observed = process
+            .notifications
+            .native_activity
+            .try_lock()
+            .ok()
+            .map(|activity| activity.thread_diagnostics(thread_id));
+        let pending_interactions = process
+            .notifications
+            .pending_server_interactions
+            .try_lock()
+            .ok()
+            .map(|pending| {
+                pending
+                    .values()
+                    .filter_map(|entry| {
+                        let params = message_params(&entry.request);
+                        (stream_thread_id(params).as_deref() == Some(thread_id)).then(|| {
+                            json!({
+                                "requestId": entry.request.get("id"),
+                                "method": entry.request.get("method"),
+                                "turnId": params.get("turnId"),
+                                "itemId": params.get("itemId"),
+                                "expiresAtUnixMs": params.get("expiresAtUnixMs"),
+                            })
+                        })
+                    })
+                    .take(10)
+                    .collect::<Vec<_>>()
+            });
+        json!({
+            "available": true,
+            "processRunning": true,
+            "processGeneration": process.notifications.process_generation,
+            "observed": observed,
+            "pendingInteractions": pending_interactions,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn isolated_for_test(binary: impl Into<String>, home: PathBuf) -> Self {
         let binary = resolve_codex_binary(&binary.into());
@@ -1017,6 +1062,47 @@ impl CodexAppServerClient {
                 "result": result,
             }))
             .await
+    }
+
+    pub(crate) fn answer_detached_command_approval(
+        &self,
+        request: &ExecutionRequest,
+        message: &CodexNotification,
+    ) -> bool {
+        let Some(id) = automatic_command_approval_id(message, codex_auto_approve_commands(request))
+        else {
+            return false;
+        };
+        let client = self.clone();
+        let generation = message.process_generation();
+        tokio::spawn(async move {
+            if let Err(error) = client
+                .answer_automatic_command_approval(&id, generation, false)
+                .await
+            {
+                log_executor_event(
+                    "codex automatic command approval failed",
+                    &[("error", error)],
+                );
+            }
+        });
+        true
+    }
+
+    async fn answer_automatic_command_approval(
+        &self,
+        id: &Value,
+        generation: u64,
+        cancelled: bool,
+    ) -> Result<(), String> {
+        let transport = self.existing_process().await?;
+        if transport.notifications.process_generation == generation {
+            let decision = if cancelled { "decline" } else { "accept" };
+            transport
+                .answer_server_interaction(id, json!({"decision": decision}))
+                .await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn subscribe_notifications(
@@ -3541,17 +3627,13 @@ async fn read_shared_turn_notifications(
             }
         }
         if let Some(id) = automatic_command_approval_id(&message, options.auto_approve_commands) {
-            let decision = if cancellation_requested {
-                "decline"
-            } else {
-                "accept"
-            };
-            let transport = client.existing_process().await?;
-            if transport.notifications.process_generation == message.process_generation() {
-                transport
-                    .answer_server_interaction(&id, json!({"decision": decision}))
-                    .await?;
-            }
+            client
+                .answer_automatic_command_approval(
+                    &id,
+                    message.process_generation(),
+                    cancellation_requested,
+                )
+                .await?;
             continue;
         }
         if prepare_runtime_notification(
@@ -5129,6 +5211,8 @@ fn codex_runtime_default_config_overrides() -> Vec<String> {
         toml_json_value(&json!([
             "WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION",
             "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION",
+            "WEGENT_CODEX_DIAGNOSTICS_MCP_AUTHORIZATION",
+            "WEWORK_DIAGNOSTICS_MCP_FILE",
             "WEWORK_COMPUTER_USE_BRIDGE_URL",
             "WEWORK_COMPUTER_USE_BRIDGE_TOKEN",
         ]))
@@ -6028,6 +6112,12 @@ fn codex_base_process_environment() -> BTreeMap<String, String> {
         environment.insert(
             "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION".to_owned(),
             format!("Bearer {}", endpoint.token),
+        );
+    }
+    if let Some((_, token)) = mcp_config::diagnostics_mcp_endpoint() {
+        environment.insert(
+            mcp_config::DIAGNOSTICS_MCP_AUTH_ENV.to_owned(),
+            format!("Bearer {token}"),
         );
     }
     // Auxiliary RPCs and turns must compare the same effective CLI directories.

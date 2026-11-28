@@ -88,6 +88,8 @@ const rendererTimingEvents = new Set([
   'MinorGC',
 ])
 const rendererTimingMarkers = new Set([
+  'wework-profile:idle-start',
+  'wework-profile:idle-end',
   'wework-profile:single-task-start',
   'wework-profile:single-task-end',
   'wework-profile:turn-started',
@@ -103,6 +105,8 @@ export function formatRendererThreadTiming(trace, rendererPids) {
   const markers = rendererEvents.filter(
     ({ name, ph, ts }) => ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts)
   )
+  const idleStart = markers.find(({ name }) => name === 'wework-profile:idle-start')?.ts
+  const idleEnd = markers.findLast(({ name }) => name === 'wework-profile:idle-end')?.ts
   const start = markers.find(({ name }) => name === 'wework-profile:single-task-start')?.ts
   const end = markers.findLast(({ name }) => name === 'wework-profile:single-task-end')?.ts
   const turnStart = markers.find(({ name }) => name === 'wework-profile:turn-started')?.ts
@@ -115,15 +119,19 @@ export function formatRendererThreadTiming(trace, rendererPids) {
       return [{ name, ph, pid, tid, ts: 0, args: { name: args.name } }]
     if (ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts))
       return [{ name, ph, pid, tid, ts, s: 't' }]
+    const overlapsIdle =
+      idleStart !== undefined && idleEnd !== undefined && ts + dur >= idleStart && ts <= idleEnd
+    const overlapsTurn =
+      evidenceStart !== undefined &&
+      evidenceEnd !== undefined &&
+      ts + dur >= evidenceStart &&
+      ts <= evidenceEnd
     if (
       ph !== 'X' ||
       (!rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
       !Number.isFinite(ts) ||
       !Number.isFinite(dur) ||
-      evidenceStart === undefined ||
-      evidenceEnd === undefined ||
-      ts + dur < evidenceStart ||
-      ts > evidenceEnd
+      (!overlapsIdle && !overlapsTurn)
     )
       return []
     // Keep only packaged renderer bundle coordinates so hot callbacks can be located.
@@ -152,7 +160,11 @@ export function formatRendererThreadTiming(trace, rendererPids) {
       },
     ]
   })
-  return { singleTaskWindowUs: { start: start ?? null, end: end ?? null }, traceEvents }
+  return {
+    idleWindowUs: { start: idleStart ?? null, end: idleEnd ?? null },
+    singleTaskWindowUs: { start: start ?? null, end: end ?? null },
+    traceEvents,
+  }
 }
 
 export function installTurnUpdateProbe() {
@@ -1133,6 +1145,7 @@ export function createDesktopScenario({
         ].every(state => state.activity === 'foreground')
         const report = {
           measurements,
+          idleWindow: { start: idleStart, end: idleEnd },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
