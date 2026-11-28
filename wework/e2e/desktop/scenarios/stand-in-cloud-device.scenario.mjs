@@ -197,9 +197,12 @@ export function createDesktopScenario({
     return selector
   }
   async function sendChat(control, selector, message) {
-    await control.command('fill', `${selector} [data-testid="chat-message-input"]`, {
-      value: message,
+    const composer = `${selector} [data-testid="chat-message-input"]`
+    await control.command('waitFor', composer, {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
     })
+    await control.command('fill', composer, { value: message })
     // Model selection can still disable submission while the composer is mounted.
     await control.command('clickWhenEnabled', `${selector} [data-testid="send-message-button"]`, {
       visible: true,

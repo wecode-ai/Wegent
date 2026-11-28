@@ -230,7 +230,10 @@ export function createAccountStandInInstanceSource({
     cause: unknown
   ) => {
     const status = pendingStop ? 'stopping' : verifiedStatus(target)
-    publishBinding({ version: ++version, status, target })
+    // An unchanged offline observation must not invalidate a Stop confirmation.
+    if (snapshot.binding?.status !== status || !sameTarget(snapshot.binding.target, target)) {
+      publishBinding({ version: ++version, status, target })
+    }
     publish({
       ...(status === 'stopped' ? { stoppedProfile: profileFor(target) } : {}),
       error: { cause, fallback: 'load_settings_failed' },
