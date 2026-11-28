@@ -1272,10 +1272,21 @@ it('shares offline stopping state across clients, guards stale stops, and recove
     }
   )
   await waitFor(() => expect(afterReload.result.current.binding?.status).toBe('unavailable'))
+  await waitFor(() =>
+    expect(firstMount.result.current.errorCause).toMatchObject({ code: 'device_offline' })
+  )
+  const offlineConfirmation = firstMount.result.current.binding!
+  const offlineObservation = firstMount.result.current.errorCause
+  await act(async () => firstMount.result.current.reload())
+  await waitFor(() => expect(firstMount.result.current.errorCause).not.toBe(offlineObservation))
   // The offline stop persists account state before delivery. Refreshing only the
   // account on an already-open peer must reveal it without changing definitions.
   lifecycle.mockRejectedValueOnce(new Error('executor-offline:cloud-2'))
-  await act(() => firstMount.result.current.stop(firstMount.result.current.binding!.target!))
+  await act(async () => {
+    expect(
+      await firstMount.result.current.stop(offlineConfirmation.target!, offlineConfirmation.version)
+    ).toBe(true)
+  })
   expect(firstMount.result.current.binding?.status).toBe('stopping')
   const intent = latestAccount.stopIntents?.[0]
   expect(intent).toMatchObject({
@@ -1335,10 +1346,9 @@ it('shares offline stopping state across clients, guards stale stops, and recove
   await waitFor(() => expect(latestAccount.stopIntents).toEqual([]))
   expect(afterReload.result.current.binding?.status).toBe('stopped')
   expect(afterReload.result.current.error).toBeNull()
-  const verifiedStoppedVersion = afterReload.result.current.binding!.version
   afterReload.rerender({ account: latestAccount, devices: offlineCloud2Devices })
   await waitFor(() =>
-    expect(afterReload.result.current.binding!.version).toBeGreaterThan(verifiedStoppedVersion)
+    expect(afterReload.result.current.errorCause).toMatchObject({ code: 'device_offline' })
   )
   expect(afterReload.result.current.binding?.status).toBe('stopped')
   expect(afterReload.result.current.error).not.toBeNull()
