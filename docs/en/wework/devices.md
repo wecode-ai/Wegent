@@ -23,6 +23,8 @@ Open **left sidebar → Cloud work**. **Connection settings** at the top right o
 | Delete device                 | Device actions → delete, verify target and confirm                                        | Neither a backup nor deletion of remote project directories                                |
 | New project                   | Cloud work → New project → device and directory                                           | Cloud sign-in does not automatically select cloud execution                                |
 
+In **Cloud work → Devices**, select the pencil beside the device name, enter a name, and save. You can rename registered computers, remote Docker devices, and cloud devices on the connected account, including offline devices.
+
 Wework manages a local execution environment for local projects, conversations, Codex, and local models. Closing the window to the tray keeps local tasks running; quitting the application stops Wework-managed local processes.
 
 ## Access this computer's tasks from a phone or another computer
@@ -65,6 +67,7 @@ In the desktop app, **left sidebar → Cloud work** includes local recovery guid
 
 When the cloud connection is available, select **Cloud work** in the sidebar to open its dedicated page instead of General settings. The page combines:
 
+- **Registered computers** lists computers on the connected account. The desktop app marks **This computer**.
 - Cloud and remote device status, executor version, terminal, IDE, and other device actions.
 - CPU, memory, and disk usage for cloud devices, plus connection details, restart, and delete actions. During a restart, the device briefly goes offline and running tasks may be interrupted, including tasks on other devices in the same sandbox. The page reports progress until the device reconnects. Check the Executor version reported after reconnection. Restart requires a deployment-provided implementation. The app reports when restart is unavailable.
 - Projects associated with cloud or remote devices. Selecting a project returns to the standard task workbench with that project active.

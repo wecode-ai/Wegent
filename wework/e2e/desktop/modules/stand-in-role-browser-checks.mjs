@@ -378,6 +378,7 @@ export function createStandInRoleBrowserChecks(reply) {
         fullControlResult,
         expectedFixturesAfterApproval,
         expectedFixturesAfterFullControl,
+        waitForApprovalReport,
       }) => {
         let browserPromptCount = 0
         await control.command(
@@ -435,6 +436,7 @@ export function createStandInRoleBrowserChecks(reply) {
           { text: approvalResult, timeoutMs: modelResponseTimeoutMs }
         )
         assert.equal(browserFixtureRequests, expectedFixturesAfterApproval)
+        await waitForApprovalReport?.()
 
         try {
           await setBrowserFullControl(true)
@@ -556,6 +558,13 @@ export function createStandInRoleBrowserChecks(reply) {
         fullControlResult: BROWSER_FULL_CONTROL_RESULT,
         expectedFixturesAfterApproval: 3,
         expectedFixturesAfterFullControl: 4,
+        waitForApprovalReport: () =>
+          storyUntil(
+            () => Promise.resolve(browserFollowUpReported),
+            Boolean,
+            modelResponseTimeoutMs,
+            'The browser approval follow-up must report to the original conversation before starting the full-control follow-up'
+          ),
       })
       await waitForNativeProfile(writingTaskId, ':danger-full-access', fullAccessOffset)
       assert.deepEqual(
@@ -564,10 +573,10 @@ export function createStandInRoleBrowserChecks(reply) {
         'Delegated Full Access tasks must match ordinary Full Access browser approval behavior'
       )
       await storyUntil(
-        () => Promise.resolve(browserFollowUpReported && browserFullControlReported),
+        () => Promise.resolve(browserFullControlReported),
         Boolean,
         modelResponseTimeoutMs,
-        'Both Full Access browser follow-ups must deliver results to the original conversation'
+        'The full-control browser follow-up must report to the original conversation'
       )
     },
   }

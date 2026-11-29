@@ -1245,6 +1245,58 @@ export async function verifyWeworkAppDeviceRegistrationFlow(control, cloudEnviro
   await control.command('navigate', 'body', { value: '/' })
 }
 
+export async function verifyCloudWorkDeviceRenames(control, cloudEnvironment, remoteDeviceId) {
+  const appDevice = await cloudEnvironment.waitForConnectedAppDevice()
+  const appCardId = appDevice.execution_target_id
+  const card = id => `[data-testid="connection-device-${id}"]`
+  const rename = (action, id) => `[data-testid="connection-rename-${action}-${id}"]`
+  const readName = async id =>
+    (await cloudEnvironment.devices()).find(device =>
+      id === appCardId ? device.id === appDevice.id : device.device_id === id
+    )?.name
+  const openCloudWork = () => control.command('navigate', 'body', { value: '/cloud-work' })
+  await openCloudWork()
+  await control.command('waitFor', card(appCardId), {
+    text: '当前电脑',
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command(
+    'waitFor',
+    `${card(REMOTE_DOCKER_DEVICE_ID)} [data-testid="connection-device-status"]`,
+    { text: '离线', timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+
+  await control.command('clickWhenEnabled', rename('button', appCardId))
+  await control.command('fill', rename('input', appCardId), { value: '   ' })
+  await assertDisabledControl(
+    control,
+    rename('save', appCardId),
+    'A blank device name was accepted'
+  )
+  await control.command('clickWhenEnabled', rename('cancel', appCardId))
+  assert.equal(await readName(appCardId), appDevice.name, 'Cancelling changed the device name')
+
+  const renamedDevices = [
+    [appCardId, 'Onboarding desktop'],
+    [remoteDeviceId, 'Onboarding remote'],
+    [REMOTE_DOCKER_DEVICE_ID, 'Onboarding offline remote'],
+  ]
+  for (const [id, name] of renamedDevices) {
+    await control.command('clickWhenEnabled', rename('button', id))
+    await control.command('fill', rename('input', id), { value: ` ${name} ` })
+    await control.command('clickWhenEnabled', rename('save', id))
+    await control.command('waitFor', `${card(id)} h3`, { text: name })
+  }
+
+  await control.command('navigate', 'body', { value: '/' })
+  await openCloudWork()
+  for (const [id, name] of renamedDevices) {
+    await control.command('waitFor', `${card(id)} h3`, { text: name })
+    assert.equal(await readName(id), name, `The registered name was not persisted for ${id}`)
+  }
+  await control.command('navigate', 'body', { value: '/' })
+}
+
 async function verifyFailedCloudConnectionCanDisconnect(control) {
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     text: '云端工作',
