@@ -131,7 +131,7 @@ export class FeedbackBundleManager {
     form.set('report_id', staged.reportId)
     form.set('title', title)
     form.set('description', description)
-    form.set('context', JSON.stringify(context))
+    form.set('context', JSON.stringify(redactJson(context)))
     form.set(
       'bundle',
       await openAsBlob(staged.path, { type: 'application/zip' }),

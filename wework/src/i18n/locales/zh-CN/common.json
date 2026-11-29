@@ -4309,6 +4309,7 @@
     "feedback_preview_truncated": "（内容过长，仅显示前一部分）",
     "feedback_skipped_missing": "已自动跳过不存在的内容：{{items}}",
     "feedback_confirm_export": "确认导出",
+    "feedback_submit_native_confirmation": "提交 Wework 反馈？",
     "feedback_submit": "提交反馈",
     "feedback_submitted": "反馈已提交",
     "feedback_board_item": "反馈单编号",

@@ -176,6 +176,7 @@ function PreviewGroupItem({
         variant="unstyled"
         type="button"
         data-testid={`task-feedback-preview-category-${group.key}`}
+        aria-expanded={expanded}
         onClick={onToggle}
         className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-muted"
       >
@@ -218,6 +219,7 @@ function PreviewGroupItem({
                   variant="unstyled"
                   type="button"
                   data-testid={`task-feedback-preview-entry-${entry.archivePath}`}
+                  aria-expanded={entry.previewable ? entryExpanded : undefined}
                   disabled={!entry.previewable}
                   onClick={() => onToggleEntry(entry.archivePath)}
                   className={cn(

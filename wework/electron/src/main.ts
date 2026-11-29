@@ -6,6 +6,7 @@ import {
   storedLocalProxyConfig,
   normalizeLocalProxyUrl,
 } from './shared/local-proxy-config.js'
+import { readNativeDialogCopy } from './host/native-dialog-copy.js'
 import { confirmCoreDshPluginInstall } from './host/core-dsh-plugin-approval.js'
 import './host/process-output-bootstrap.js'
 import { MCP_APP_SCHEME } from './host/mcp-app-documents.js'
@@ -2589,12 +2590,12 @@ async function configureDesktopRuntime(): Promise<void> {
         const window = mainWindow
         if (!window || window.isDestroyed()) throw new Error('The Wework window is unavailable')
         const { projectId, reportId, title, description } = input as Record<string, string>
-        const zh = nativeDialogLanguage?.startsWith('zh')
+        const copy = await readNativeDialogCopy(nativeDialogLanguage)
         const { response } = await dialog.showMessageBox(window, {
           type: 'question',
-          message: zh ? '提交 Wework 反馈？' : 'Submit Wework feedback?',
+          message: copy.feedback_submit_native_confirmation,
           detail: `${feedback.feedbackHost} · ${projectId}\n\n${title}\n\n${description}`,
-          buttons: zh ? ['取消', '提交'] : ['Cancel', 'Submit'],
+          buttons: [copy.cancel, copy.feedback_submit],
           defaultId: 0,
           cancelId: 0,
         })

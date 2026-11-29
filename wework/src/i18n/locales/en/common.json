@@ -4319,6 +4319,7 @@
     "feedback_preview_truncated": "(content too long, showing the beginning only)",
     "feedback_skipped_missing": "Skipped because the content is unavailable: {{items}}",
     "feedback_confirm_export": "Confirm export",
+    "feedback_submit_native_confirmation": "Submit Wework feedback?",
     "feedback_submit": "Submit feedback",
     "feedback_submitted": "Feedback submitted",
     "feedback_board_item": "Feedback item ID",
