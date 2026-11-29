@@ -1655,7 +1655,6 @@ function ChatAreaContent({
     }
   }, [pipelineStageInfo?.is_pending_confirmation])
 
-  // Note: Team selection is now handled by useTeamSelection hook in TeamSelector component
   // Model selection is handled by useModelSelection hook in ModelSelector component
 
   // Check if model selection is required
