@@ -319,10 +319,7 @@ export function CloudWorkPage() {
                 {cloudConnection.isConnected &&
                   computerSnapshot.status !== 'error' &&
                   registeredComputers.length === 0 && (
-                    <p
-                      role={computerSnapshot.data === undefined ? 'status' : undefined}
-                      className="mb-4 text-sm text-text-secondary"
-                    >
+                    <p role="status" className="mb-4 text-sm text-text-secondary">
                       {t(
                         computerSnapshot.data === undefined
                           ? 'workbench.cloud_work_computers_loading'

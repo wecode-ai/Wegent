@@ -240,11 +240,13 @@ describe('CloudWorkPage', () => {
     render(<CloudWorkPage />)
 
     await userEvent.click(await screen.findByTestId('cloud-work-computers-retry'))
-    expect(screen.getByText('正在加载已注册的电脑…')).toBeVisible()
+    const status = screen.getByRole('status')
+    expect(status).toHaveTextContent('正在加载已注册的电脑…')
     expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('cloud-device')
 
     await act(async () => retry.resolve([]))
-    expect(screen.getByText('此账号暂无已注册的电脑。')).toBeVisible()
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent('此账号暂无已注册的电脑。')
   })
 
   test('lets desktop users return to their stand-in from the real sidebar', async () => {
