@@ -133,22 +133,20 @@ export function createWelcomeDailyCheck(options) {
       await writeFile(groupPath, JSON.stringify(groupPage([])))
     },
     async handleHttp(req, response, url) {
-      if (
-        !active ||
-        req.method !== 'POST' ||
-        !['/responses', '/v1/responses'].includes(url.pathname)
-      )
+      if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
-      if (handleModelMaintenanceRequest(body, response)) return true
+      if (active && handleModelMaintenanceRequest(body, response)) return true
       if (isReplyPredictionRequest(body)) return false
       const text = modelMessageText(body.input?.filter(item => item.role === 'user').at(-1))
       let events
       if (
         text.startsWith('Handle only these newly received source events') &&
         text.includes(MAIL_SUBJECT)
-      )
+      ) {
+        // Mail intake can start after the scheduled check has finished.
         events = [assistantMessage('已收到采购审批邮件，留待每日检查汇总。')]
+      } else if (!active) return false
       else if (text === prompt) events = [assistantMessage(SETUP)]
       else if (text.startsWith(CONFIRMED)) events = arrange(body)
       else if (text.includes(WORK) && schedule) events = getInputs(body)

@@ -120,6 +120,8 @@ The **default assistant** can coordinate and delegate work. Select **Add assista
 
 Other devices signed in to the same cloud account can see synced assistants. To message an assistant running on another Wework desktop, enable remote personal task access on its execution device. New messages run on the assistant’s configured device.
 
+If your cloud account is disconnected, open **My assistants** from the left sidebar and select **Connect cloud**. Complete authorization in the dialog. If you close it, you can reopen it from the assistant page.
+
 After connecting your cloud account, open **My assistants** in the left sidebar to use the account’s default assistant. Clients read the same solo Team and its Bot and Ghost. If the account has no default assistant, Wework checks this device for a saved profile first. After you confirm the import, the assistant opens and keeps its original execution device. If there is no profile to import, Wework starts first-time setup.
 
 Select **Execution device** in **Assistant details → Manage assistant → Execution environment**. The cloud account saves your choice for each assistant. The default assistant switches immediately, while role changes apply to new tasks after Save. When the default assistant points to another desktop client's private local device, the current client uses an available cloud device or its own local runtime and preserves the saved cloud setting. The role list follows saved device locations. Existing tasks, queued work and existing conversations for the same Issue remain on their original devices, and historical work opens at its original task address.
