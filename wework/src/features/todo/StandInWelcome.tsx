@@ -303,10 +303,10 @@ export function StandInWelcome({
   return (
     <section
       aria-labelledby={titleId}
-      className="flex min-h-0 flex-1 overflow-y-auto px-4 pt-10"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-10"
       data-testid="stand-in-welcome"
     >
-      <div className="relative mx-auto mt-auto w-full max-w-[42rem] text-center">
+      <div className="relative mx-auto mt-auto flex min-h-0 w-full max-w-[42rem] flex-col text-center">
         {openSettings && (
           <div className="absolute top-0 right-0 z-10 flex gap-1 text-text-secondary">
             <Tooltip label={gearLabel}>
@@ -323,24 +323,26 @@ export function StandInWelcome({
             </Tooltip>
           </div>
         )}
-        <div className="overflow-hidden">
+        <div
+          className={`flex flex-col overflow-hidden ${openSettings ? 'min-h-11 md:min-h-8' : 'min-h-0'}`}
+        >
           <canvas
             ref={canvasRef}
             aria-hidden="true"
             hidden={!active || !motionReady}
-            className="mx-auto -mt-[min(2.5dvh,3vw,1.25rem)] aspect-[3/2] max-h-[min(46dvh,27rem)] w-full"
+            className="aspect-[3/2] max-h-[min(46dvh,27rem)] min-h-0 w-full"
           />
+          {(!active || !motionReady) && (
+            <img src={weworkLogo} alt="" className="mx-auto mb-3 size-12 shrink-0 rounded-xl" />
+          )}
         </div>
-        {(!active || !motionReady) && (
-          <img src={weworkLogo} alt="" className="mx-auto mb-3 size-12 rounded-xl" />
-        )}
-        <h2 id={titleId} className="heading-lg text-balance">
+        <h2 id={titleId} className="heading-lg shrink-0 text-balance">
           {t(creating ? 'standIn.welcome.create_title' : 'standIn.welcome.title')}
         </h2>
         {templateTarget ? (
           createPortal(templateRows, templateTarget)
         ) : (
-          <div className="mt-3 rounded-2xl border border-border">{templateRows}</div>
+          <div className="mt-3 shrink-0 rounded-2xl border border-border">{templateRows}</div>
         )}
         {active && !creating && libraryOpen && (
           <StandInTemplateLibrary close={() => setLibraryOpen(false)} onSelect={selectExample} />
