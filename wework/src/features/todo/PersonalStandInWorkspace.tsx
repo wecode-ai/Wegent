@@ -86,14 +86,13 @@ const loadAssistantWorkspace = () =>
 export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
   const cloud = useContext(CloudConnectionContext)
   const workbench = useContext(WorkbenchContext)
-  if (!cloud?.isConnected || !cloud.user) return <StandInCloudConnectionPrompt />
-  const key = JSON.stringify([cloud?.apiBaseUrl ?? '', props.user.id])
   if (
     cloud?.isConnected &&
     cloud.user?.id === props.user.id &&
     props.user.id !== LOCAL_USER.id &&
     props.services.personalAssistantAccountApi
   ) {
+    const key = JSON.stringify([cloud.apiBaseUrl, props.user.id])
     const available = availableStandInDevices(props.devices)
     return (
       <PersonalAssistantAccountSetup
@@ -117,7 +116,7 @@ export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
       </PersonalAssistantAccountSetup>
     )
   }
-  return <StandInCloudConnectionPrompt />
+  return props.active ? <StandInCloudConnectionPrompt /> : null
 }
 
 /** Use the account definition for navigation and keep legacy recovery local to this page. */
