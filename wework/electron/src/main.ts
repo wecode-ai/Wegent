@@ -6,6 +6,7 @@ import {
   storedLocalProxyConfig,
   normalizeLocalProxyUrl,
 } from './shared/local-proxy-config.js'
+import { readNativeDialogCopy } from './host/native-dialog-copy.js'
 import { confirmCoreDshPluginInstall } from './host/core-dsh-plugin-approval.js'
 import './host/process-output-bootstrap.js'
 import { MCP_APP_SCHEME } from './host/mcp-app-documents.js'
@@ -2500,6 +2501,7 @@ async function configureDesktopRuntime(): Promise<void> {
     cacheDirectory: join(app.getPath('userData'), 'cache'),
     downloadsDirectory,
     logDirectories: runtimeLogDirectories,
+    feedbackUrl: environment.VITE_WEWORK_FEEDBACK_URL,
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
   const modelConfiguration = new ModelConfigurationStore(
@@ -2583,6 +2585,23 @@ async function configureDesktopRuntime(): Promise<void> {
   desktopControlBridge = new WeworkDesktopControlBridge({
     instanceId,
     diagnostics: async input => {
+      if (input.action === 'feedback-destination') return feedback.destination()
+      if (input.action === 'submit-feedback-report') {
+        const window = mainWindow
+        if (!window || window.isDestroyed()) throw new Error('The Wework window is unavailable')
+        const { projectId, reportId, title, description } = input as Record<string, string>
+        const copy = await readNativeDialogCopy(nativeDialogLanguage)
+        const { response } = await dialog.showMessageBox(window, {
+          type: 'question',
+          message: copy.feedback_submit_native_confirmation,
+          detail: `${feedback.feedbackHost} · ${projectId}\n\n${title}\n\n${description}`,
+          buttons: [copy.cancel, copy.feedback_submit],
+          defaultId: 0,
+          cancelId: 0,
+        })
+        if (response !== 1) return { state: 'cancelled' }
+        return feedback.submitReport(projectId, reportId, title, description)
+      }
       if (input.action === 'inspect-conversation') {
         if (!desktopRuntime) throw new Error('The local Executor is unavailable')
         return desktopRuntime.requestExecutor('runtime.tasks.inspect_live_diagnostics', {

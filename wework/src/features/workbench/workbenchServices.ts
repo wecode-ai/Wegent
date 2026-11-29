@@ -351,7 +351,7 @@ interface CloudConnectionServicesSnapshot {
 
 function withConfiguredFeedbackApi(services: WorkbenchServices): WorkbenchServices {
   const feedbackUrl = getRuntimeConfig().feedbackUrl
-  return feedbackUrl ? { ...services, feedbackApi: createFeedbackApi(feedbackUrl) } : services
+  return feedbackUrl ? { ...services, feedbackApi: createFeedbackApi() } : services
 }
 
 export function createExecutorClientForWorkbenchServices(

@@ -1741,6 +1741,14 @@ export function registerDesktopServiceCapabilities(
   router.register('feedback.confirmBundle', params =>
     services.feedback.confirm(feedbackDecisionParam(params))
   )
+  router.register('feedback.submitBundle', params => {
+    const request = recordParam(params, 'request')
+    return services.feedback.submit(
+      requiredStringValue(request.stagingId, 'request.stagingId'),
+      requiredStringValue(request.title, 'request.title'),
+      requiredStringValue(request.description, 'request.description')
+    )
+  })
   router.register('feedback.discardBundle', params =>
     services.feedback.discard(feedbackDecisionParam(params))
   )

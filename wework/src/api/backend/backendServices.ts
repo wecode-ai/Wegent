@@ -209,7 +209,7 @@ export function createBackendWorkbenchServices(
     deliveryApi,
     sharedWorkspaceApi,
     workspaceRuntimePort,
-    feedbackApi: feedbackUrl ? createFeedbackApi(feedbackUrl) : undefined,
+    feedbackApi: feedbackUrl ? createFeedbackApi() : undefined,
     projectSpaceApis: {
       cloud: deliveryApi,
       defaultLocation: 'cloud',

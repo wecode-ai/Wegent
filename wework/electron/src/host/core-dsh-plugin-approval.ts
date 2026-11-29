@@ -1,5 +1,5 @@
-import { app, dialog, type BrowserWindow, type MessageBoxOptions } from 'electron'
-import { readFile } from 'node:fs/promises'
+import { dialog, type BrowserWindow, type MessageBoxOptions } from 'electron'
+import { readNativeDialogCopy } from './native-dialog-copy.js'
 import type { CoreDshPluginInstallRequest } from '../runtime/core-dsh-plugin-manager.js'
 
 export function coreDshPluginInstallDialog(
@@ -32,13 +32,9 @@ export function coreDshPluginInstallDialog(
 export async function confirmCoreDshPluginInstall(
   request: CoreDshPluginInstallRequest,
   parent: BrowserWindow | null,
-  language = app.getLocale()
+  language?: string
 ): Promise<boolean> {
-  const locale = language.toLowerCase().startsWith('en') ? 'en' : 'zh-CN'
-  const copy = JSON.parse(
-    await readFile(new URL(`../locales/${locale}.json`, import.meta.url), 'utf8')
-  ) as Record<string, string>
-  const options = coreDshPluginInstallDialog(request, copy)
+  const options = coreDshPluginInstallDialog(request, await readNativeDialogCopy(language))
   console.info('[Wework] Core plugin native dialog requested', {
     action: request.action,
     title: options.title,

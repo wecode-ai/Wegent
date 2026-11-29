@@ -26,6 +26,7 @@ import {
 } from './shared.mjs'
 
 const PROMPT = 'Wework stops responding when I open a task.'
+const TEMPLATE_HEADINGS = { en: 'Steps to reproduce:', zh: '复现步骤：' }
 const QUESTION = 'How do you want to handle this Wework problem?'
 const EXPLANATION = 'I can inspect local diagnostics. A source fix may require downloading Wegent.'
 const MODES = ['Report a Bug', 'Try to fix it']
@@ -55,7 +56,7 @@ export function createRepairWeWorkFlow(workspacePath) {
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
       const input = modelRequestTexts(body, 'user')
-      if (!input.includes(PROMPT)) return false
+      if (!Object.values(TEMPLATE_HEADINGS).some(heading => input.includes(heading))) return false
       assert.ok(input.includes(SKILL_SOURCE), 'Codex did not load the bundled Skill')
 
       const answered = input.split('\n').some(line => line.trim() === MODES[mode])
@@ -235,7 +236,11 @@ console.log('Repair verified at ' + git('-C', 'repair-worktree', 'rev-parse', 'H
           await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]', {
             timeoutMs: STEP_TIMEOUT,
           })
-          await control.command('fill', '[data-testid="task-feedback-note"]', { value: PROMPT })
+          assert.equal(
+            await control.command('getElementCount', '[data-testid="task-feedback-note"]'),
+            '0',
+            'The manual form should be absent on the feedback choice screen'
+          )
           await control.command('clickWhenEnabled', '[data-testid="task-feedback-repair-button"]', {
             timeoutMs: STEP_TIMEOUT,
           })
@@ -243,17 +248,42 @@ console.log('Repair verified at ' + git('-C', 'repair-worktree', 'rev-parse', 'H
             visible: false,
             timeoutMs: STEP_TIMEOUT,
           })
+          const language = await control.command('getAttribute', 'html', { value: 'lang' })
+          const template = language?.startsWith('zh') ? TEMPLATE_HEADINGS.zh : TEMPLATE_HEADINGS.en
           await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
-            text: PROMPT,
+            text: template,
             timeoutMs: STEP_TIMEOUT,
           })
+          await control.command(
+            'waitFor',
+            `${ACTIVE_COMPOSER_SELECTOR} [data-composer-skill-path]`,
+            {
+              text: 'Repair Wework',
+              timeoutMs: STEP_TIMEOUT,
+            }
+          )
           const skillPath = await control.command(
             'getAttribute',
             `${ACTIVE_COMPOSER_SELECTOR} [data-composer-skill-path]`,
             { value: 'data-composer-skill-path' }
           )
           assert.match(skillPath, /repair-wework[/\\]SKILL\.md$/)
+          if (index === 1) {
+            const chip = `${ACTIVE_COMPOSER_SELECTOR} [data-testid^="conversation-chip-"]`
+            await control.command('waitFor', chip, { visible: true, timeoutMs: STEP_TIMEOUT })
+            const reference = await control.command('getAttribute', chip, {
+              value: 'data-composer-skill-reference',
+            })
+            const address = reference.match(/wework-conversation:\/\/([^)]*)/)
+            assert.ok(address, 'The repair draft must reference the affected conversation')
+            assert.equal(JSON.parse(decodeURIComponent(address[1])).taskId, inspectedTaskId)
+          }
           assert.equal(questionSent, false, 'Opening the entry submitted the draft before review')
+          await control.command('pasteText', ACTIVE_COMPOSER_SELECTOR, { value: ` ${PROMPT}` })
+          await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+            text: PROMPT,
+            timeoutMs: STEP_TIMEOUT,
+          })
 
           await selectE2EModel(control)
           await control.command(
