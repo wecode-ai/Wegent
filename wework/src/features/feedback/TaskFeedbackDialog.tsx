@@ -64,7 +64,6 @@ export interface FeedbackApi {
     stagingId: string
     title: string
     description: string
-    context: Record<string, unknown>
   }): Promise<FeedbackSubmitResult>
 }
 
@@ -147,7 +146,6 @@ function TaskFeedbackDialogContent({
   const [preview, setPreview] = useState<FeedbackPreviewResult | null>(null)
   const [result, setResult] = useState<FeedbackExportResult | null>(null)
   const [submitted, setSubmitted] = useState<FeedbackSubmitResult | null>(null)
-  const [previewContext, setPreviewContext] = useState<Record<string, unknown>>({})
   const [expandedCategory, setExpandedCategory] = useState<FeedbackCategory | null>(null)
   const [expandedEntry, setExpandedEntry] = useState<string | null>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
@@ -283,7 +281,6 @@ function TaskFeedbackDialogContent({
         },
       })
       setPreview(prepared)
-      setPreviewContext(taskContext ?? {})
       setPhase('preview')
     } catch (caughtError) {
       setError(
@@ -322,16 +319,10 @@ function TaskFeedbackDialogContent({
     setExporting(true)
     setError(null)
     try {
-      const task = previewContext.task
-      const taskTitle =
-        task && typeof task === 'object' && 'title' in task && typeof task.title === 'string'
-          ? task.title
-          : ''
       const response = await feedbackApi.submit({
         stagingId: preview.stagingId,
-        title: note.trim().split('\n')[0] || taskTitle || t('workbench.feedback_default_title'),
+        title: note.trim().split('\n')[0] || t('workbench.feedback_default_title'),
         description: note.trim(),
-        context: previewContext,
       })
       setSubmitted(response)
       setPhase('done')
@@ -365,7 +356,6 @@ function TaskFeedbackDialogContent({
   const backToConfigure = async () => {
     await discardPreview()
     setPreview(null)
-    setPreviewContext({})
     setExpandedCategory(null)
     setExpandedEntry(null)
     setPhase('configure')

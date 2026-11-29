@@ -47,9 +47,7 @@ describe('FeedbackBundleManager', () => {
       await expect(manager.destination()).resolves.toEqual({ state: 'unconfigured' })
       await expect(manager.destination()).rejects.toThrow('HTTP 503')
       await expect(
-        manager.submit(preview.stagingId, 'Problem', 'A problem to submit', {
-          task: { id: 'task-1', password: 'synthetic-secret' },
-        })
+        manager.submit(preview.stagingId, 'Problem', 'A problem to submit')
       ).resolves.toEqual(response)
       const [probeUrl] = transport.mock.calls[0]
       expect(String(probeUrl)).toBe(configuredUrl + '?preview=true')
@@ -58,9 +56,7 @@ describe('FeedbackBundleManager', () => {
       const form = submit?.body as FormData
       expect(form.get('report_id')).toBe(preview.reportId)
       expect(form.get('bundle')).toBeInstanceOf(Blob)
-      expect(JSON.parse(String(form.get('context')))).toEqual({
-        task: { id: 'task-1', password: '[REDACTED]' },
-      })
+      expect(form.has('context')).toBe(false)
       await expect(
         manager.submitReport('42', 'WF-AI', 'Problem', 'Repair blocked')
       ).resolves.toEqual({

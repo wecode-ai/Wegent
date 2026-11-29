@@ -11,7 +11,6 @@ export interface FeedbackSubmitInput {
   stagingId: string
   title: string
   description: string
-  context: Record<string, unknown>
 }
 
 export function createFeedbackApi() {

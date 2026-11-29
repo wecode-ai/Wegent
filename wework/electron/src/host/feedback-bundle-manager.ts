@@ -120,18 +120,12 @@ export class FeedbackBundleManager {
     throw new Error('Could not verify the configured feedback channel')
   }
 
-  async submit(
-    stagingIdInput: string,
-    title: string,
-    description: string,
-    context: Record<string, unknown>
-  ) {
+  async submit(stagingIdInput: string, title: string, description: string) {
     const { stagingId, staged } = await this.resolveStaged(stagingIdInput)
     const form = new FormData()
     form.set('report_id', staged.reportId)
     form.set('title', title)
     form.set('description', description)
-    form.set('context', JSON.stringify(redactJson(context)))
     form.set(
       'bundle',
       await openAsBlob(staged.path, { type: 'application/zip' }),

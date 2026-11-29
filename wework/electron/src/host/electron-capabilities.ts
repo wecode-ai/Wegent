@@ -1746,8 +1746,7 @@ export function registerDesktopServiceCapabilities(
     return services.feedback.submit(
       requiredStringValue(request.stagingId, 'request.stagingId'),
       requiredStringValue(request.title, 'request.title'),
-      requiredStringValue(request.description, 'request.description'),
-      objectValue(request.context, 'request.context')
+      requiredStringValue(request.description, 'request.description')
     )
   })
   router.register('feedback.discardBundle', params =>
