@@ -1,5 +1,5 @@
 import { ZipArchive } from 'archiver'
-import { createWriteStream } from 'node:fs'
+import { createWriteStream, openAsBlob } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -72,6 +72,7 @@ interface StagedBundle {
 
 export class FeedbackBundleManager {
   private readonly staged = new Map<string, StagedBundle>()
+  private readonly submittingReports = new Set<string>()
 
   constructor(
     private readonly options: {
@@ -79,6 +80,7 @@ export class FeedbackBundleManager {
       cacheDirectory: string
       downloadsDirectory: () => string
       logDirectories: string[]
+      feedbackUrl?: string
     }
   ) {}
 
@@ -98,6 +100,108 @@ export class FeedbackBundleManager {
       warnings: bundle.warnings,
       finalFileName: `wework-feedback-${bundle.reportId}.zip`,
     }
+  }
+
+  async destination(): Promise<
+    { state: 'unconfigured' } | { state: 'configured'; project_id: string }
+  > {
+    if (!this.options.feedbackUrl?.trim()) return { state: 'unconfigured' }
+    const url = this.feedbackEndpoint()
+    url.searchParams.set('preview', 'true')
+    const result = await this.requestFeedback(url, new FormData(), 10_000)
+    if (result.state === 'unconfigured') return { state: 'unconfigured' }
+    if (
+      result.state === 'configured' &&
+      typeof result.project_id === 'string' &&
+      result.project_id
+    ) {
+      return { state: 'configured', project_id: result.project_id }
+    }
+    throw new Error('Could not verify the configured feedback channel')
+  }
+
+  async submit(stagingIdInput: string, title: string, description: string) {
+    const { stagingId, staged } = await this.resolveStaged(stagingIdInput)
+    const form = new FormData()
+    form.set('report_id', staged.reportId)
+    form.set('title', title)
+    form.set('description', description)
+    form.set(
+      'bundle',
+      await openAsBlob(staged.path, { type: 'application/zip' }),
+      `wework-feedback-${staged.reportId}.zip`
+    )
+    const result = await this.sendReport(staged.reportId, form)
+    await this.discard(stagingId).catch(() => undefined)
+    return result
+  }
+
+  async submitReport(projectId: string, reportId: string, title: string, description: string) {
+    const form = new FormData()
+    form.set('expected_project_id', projectId)
+    form.set('report_id', reportId)
+    form.set('title', title)
+    form.set('description', description)
+    return this.sendReport(reportId, form)
+  }
+
+  private async sendReport(reportId: string, form: FormData) {
+    const url = this.feedbackEndpoint()
+    url.searchParams.delete('preview')
+    if (this.submittingReports.has(reportId)) throw new Error('Feedback submission is in progress')
+    this.submittingReports.add(reportId)
+    try {
+      const result = await this.requestFeedback(url, form, 120_000)
+      if (
+        result.report_id !== reportId ||
+        typeof result.project_id !== 'string' ||
+        (form.has('expected_project_id') &&
+          result.project_id !== form.get('expected_project_id')) ||
+        typeof result.item_id !== 'string' ||
+        typeof result.duplicate !== 'boolean'
+      ) {
+        throw new Error('Invalid feedback response')
+      }
+      return {
+        report_id: reportId,
+        project_id: result.project_id,
+        item_id: result.item_id,
+        duplicate: result.duplicate,
+      }
+    } finally {
+      this.submittingReports.delete(reportId)
+    }
+  }
+
+  get feedbackHost(): string {
+    return this.feedbackEndpoint().host
+  }
+
+  private feedbackEndpoint(): URL {
+    const url = new URL(this.options.feedbackUrl ?? '')
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('Invalid configured feedback URL')
+    }
+    return url
+  }
+
+  private async requestFeedback(
+    url: URL,
+    form: FormData,
+    timeoutMs: number
+  ): Promise<Record<string, unknown>> {
+    const response = await fetch(url, {
+      method: 'POST',
+      body: form,
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok) throw new Error(`Feedback service returned HTTP ${response.status}`)
+    const result: unknown = await response.json()
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+      throw new Error('Invalid feedback response')
+    }
+    return result as Record<string, unknown>
   }
 
   async confirm(stagingIdInput: string): Promise<{ reportId: string; path: string }> {

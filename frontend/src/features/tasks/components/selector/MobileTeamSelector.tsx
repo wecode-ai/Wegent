@@ -60,6 +60,7 @@ export default function MobileTeamSelector({
   const router = useRouter()
 
   const [isOpen, setIsOpen] = useState(false)
+  const [showAllTeams, setShowAllTeams] = useState(false)
   const {
     favoriteTeamIdSet,
     favoriteUpdatingTeamId,
@@ -71,6 +72,8 @@ export default function MobileTeamSelector({
 
   const recentTeams = useMemo(() => getRecentTeams(teams, recentTeamIds), [recentTeamIds, teams])
 
+  const visibleTeams = showAllTeams ? teams : recentTeams
+
   const handleTeamSelect = (team: Team) => {
     onTeamSelect(team)
     setIsOpen(false)
@@ -79,6 +82,7 @@ export default function MobileTeamSelector({
   const handleOpenChange = (open: boolean) => {
     setIsOpen(open)
     if (open) {
+      setShowAllTeams(false)
       void refreshRecentTeams()
     }
   }
@@ -190,10 +194,12 @@ export default function MobileTeamSelector({
 
         {/* Team list - iOS grouped style */}
         <div className="flex-1 max-h-[50vh] overflow-y-auto px-4 pb-4">
-          <div className="px-1 pb-2 text-xs font-medium text-[#8e8e93]">
-            {t('common:teams.recently_used')}
-          </div>
-          {recentTeams.length === 0 ? (
+          {!showAllTeams && (
+            <div className="px-1 pb-2 text-xs font-medium text-[#8e8e93]">
+              {t('common:teams.recently_used')}
+            </div>
+          )}
+          {visibleTeams.length === 0 ? (
             <div className="rounded-xl bg-white dark:bg-[#2c2c2e] p-4 text-center text-sm text-[#8e8e93]">
               {isLoading
                 ? t('common:loading', '加载中...')
@@ -202,7 +208,7 @@ export default function MobileTeamSelector({
           ) : (
             <div className="rounded-xl bg-white dark:bg-[#2c2c2e] overflow-hidden">
               {/* Team items */}
-              {recentTeams.map((team, index) => {
+              {visibleTeams.map((team, index) => {
                 const displayName = getTeamDisplayName(team)
                 const isSelected = selectedTeam?.id === team.id
                 const isSystemTeam = team.user_id === 0
@@ -210,11 +216,12 @@ export default function MobileTeamSelector({
                 const isSharedTeam =
                   team.share_status === 2 && team.user?.user_name && !isNamespaceAuthorized
                 const isGroupTeam = team.namespace && team.namespace !== 'default'
-                const isLast = index === recentTeams.length - 1
+                const isLast = index === visibleTeams.length - 1
 
                 return (
                   <div
                     key={team.id}
+                    data-testid={`mobile-team-option-${team.name}`}
                     onClick={() => handleTeamSelect(team)}
                     className={cn(
                       'w-full flex items-center justify-between px-4 py-3',
@@ -327,15 +334,15 @@ export default function MobileTeamSelector({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setIsOpen(false)
-                router.push(`${paths.resourceLibrary.getHref()}?tab=mine&type=agent&from=chat`)
-              }}
+              onClick={() => setShowAllTeams(show => !show)}
               data-testid="mobile-team-selector-use-more-agents"
-              className="flex items-center gap-1.5 text-[#007aff] active:opacity-70"
+              aria-expanded={showAllTeams}
+              className="flex min-h-11 items-center gap-1.5 text-[#007aff] active:opacity-70"
             >
               <LayoutGrid className="h-4 w-4" />
-              <span className="text-[13px]">{t('common:teams.use_more_agents')}</span>
+              <span className="text-[13px]">
+                {t(showAllTeams ? 'common:teams.recently_used' : 'common:teams.use_more_agents')}
+              </span>
             </button>
           </div>
         </div>

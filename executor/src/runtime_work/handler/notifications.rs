@@ -201,7 +201,7 @@ impl RuntimeWorkRpcHandler {
                     || (route_nested
                         && super::super::conversation_sessions::is_identity_conversation(link)
                         && link.thread_id.as_ref().is_some_and(|current| {
-                            routing.routes.get(current).map_or(true, |current| {
+                            routing.routes.get(current).is_none_or(|current| {
                                 !Arc::ptr_eq(&current.event_mapper, &event_mapper)
                             })
                         }))
@@ -279,14 +279,14 @@ impl RuntimeWorkRpcHandler {
                 });
             if message.claim_runtime_delivery() {
                 let mut message = message;
-                let stopped = self
+                let stop_requested = self
                     .active_local_executions
                     .lock()
                     .expect("active local execution map lock should not be poisoned")
                     .get(&local_task_id)
-                    .is_some_and(|execution| execution.stop_requested);
+                    .map(|execution| execution.stop_requested);
                 let method = codex_notification(&message).method;
-                if stopped
+                if stop_requested == Some(true)
                     && !command_notification
                     && method.starts_with("item/")
                     && method != super::super::mcp_elicitation::SETTLED_METHOD
@@ -295,12 +295,22 @@ impl RuntimeWorkRpcHandler {
                     return;
                 }
                 if route_nested
-                    && method == "mcpServer/elicitation/request"
                     && crate::runtime_work::stand_in_requires_confirmation(&route_request)
                 {
                     crate::agents::restrict_stand_in_approval(&mut message);
                 }
-                if !route_nested && is_root_codex_turn_event(codex_notification(&message).params) {
+                let root_turn =
+                    !route_nested && is_root_codex_turn_event(codex_notification(&message).params);
+                // Native Goal turns and their children may outlive the local execution listener.
+                if stop_requested.is_none()
+                    && (root_turn || route_nested)
+                    && self
+                        .codex_app_server
+                        .answer_detached_command_approval(&route_request, &message)
+                {
+                    return;
+                }
+                if root_turn {
                     if !crate::agents::prepare_codex_runtime_notification(
                         &route_request,
                         &mut message,
@@ -593,7 +603,7 @@ impl RuntimeWorkRpcHandler {
                 clear_completed_transcript_messages(&mut link.runtime_handle);
                 clear_transcript_snapshot_messages(&mut link.runtime_handle);
             }
-            clear_runtime_handle_messages(&mut link.runtime_handle);
+            clear_runtime_handle_messages(link);
             if changed {
                 link.updated_at = now_ms();
             }
@@ -685,7 +695,7 @@ impl RuntimeWorkRpcHandler {
 
         self.store.update_task(&local_task_id, |link| {
             link.thread_id = Some(thread_id.to_owned());
-            clear_runtime_handle_messages(&mut link.runtime_handle);
+            clear_runtime_handle_messages(link);
             link.updated_at = now_ms();
         });
         self.replay_codex_notifications(pending_replay);

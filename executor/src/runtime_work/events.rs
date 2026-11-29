@@ -96,6 +96,31 @@ pub(crate) fn emit_response_event(
     request: &ExecutionRequest,
     data: Value,
 ) {
+    emit_shell_response_event(
+        event_tx,
+        device_id,
+        "codex",
+        event,
+        local_task_id,
+        request,
+        data,
+    );
+}
+
+pub(crate) fn emit_shell_response_event(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    runtime: &str,
+    event: &str,
+    local_task_id: &str,
+    request: &ExecutionRequest,
+    data: Value,
+) {
+    let data = if event == "response.incomplete" && data["response"]["status"] == "cancelled" {
+        json!({"type":"cancelled","error":data["response"]["error"]})
+    } else {
+        data
+    };
     let terminal = is_terminal_response_event(event);
     let Some(event_tx) = event_tx else {
         if terminal {
@@ -146,7 +171,7 @@ pub(crate) fn emit_response_event(
             "subtaskId": request.subtask_id.to_string(),
             "data": data,
             "deviceId": device_id,
-            "runtime": "codex",
+            "runtime": runtime,
             "eventSeq": next_runtime_event_sequence(),
         },
     });
@@ -2113,7 +2138,7 @@ fn emit_codex_approval_request(
     );
 }
 
-pub(super) fn codex_approval_render_payload(
+pub(crate) fn codex_approval_render_payload(
     method: &str,
     params: &Value,
     message_request_id: Option<&Value>,
@@ -2161,6 +2186,9 @@ pub(super) fn codex_approval_render_payload(
         );
         if let Some(request_id) = request_id {
             object.insert("requestId".to_owned(), request_id.clone());
+        }
+        if let Some(turn_id) = params.get("turnId") {
+            object.insert("interactionScope".to_owned(), turn_id.clone());
         }
     }
     Some((block_id, render_payload))
@@ -4149,6 +4177,7 @@ mod tests {
         assert_eq!(block["tool_name"], "request_user_input");
         assert_eq!(block["render_payload"]["interactionKind"], "approval");
         assert_eq!(block["render_payload"]["approvalKind"], "command");
+        assert_eq!(block["render_payload"]["interactionScope"], "turn-1");
         assert_eq!(
             block["render_payload"]["questions"][0]["id"],
             "__codex_approval"

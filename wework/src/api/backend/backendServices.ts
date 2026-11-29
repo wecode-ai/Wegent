@@ -122,8 +122,10 @@ export function createBackendWorkbenchServices(
       clientOrigin: 'wework',
     })
   const projectDevicePluginApis = new Map<string, ProjectDevicePluginApi>()
-  const agentResourceApi = createAgentResourceApi(client, deviceId =>
-    composerRuntimeIpc.request('runtime.runner.catalog', {}, deviceId)
+  const agentResourceApi = createAgentResourceApi(
+    client,
+    deviceId => composerRuntimeIpc.request('runtime.runner.catalog', {}, deviceId),
+    socketBaseUrl
   )
   let knownDevices: DeviceInfo[] | null = null
   let discoveryRevision = 0
@@ -155,6 +157,18 @@ export function createBackendWorkbenchServices(
     return api
   }
   const listAllRuntimeWork = runtimeWorkApi.listRuntimeWork
+  runtimeWorkApi.openPlatformTask = (
+    deviceId,
+    platformTaskId,
+    expectedApiBaseUrl,
+    expectedUserId
+  ) =>
+    ownerRuntimeApi(deviceId).openPlatformTask(
+      deviceId,
+      platformTaskId,
+      expectedApiBaseUrl,
+      expectedUserId
+    )
   runtimeWorkApi.getRuntimeTask = (address, requestOptions) =>
     ownerRuntimeApi(address.deviceId).getRuntimeTask(address, requestOptions)
   runtimeWorkApi.listRuntimeWork = options =>
@@ -195,7 +209,7 @@ export function createBackendWorkbenchServices(
     deliveryApi,
     sharedWorkspaceApi,
     workspaceRuntimePort,
-    feedbackApi: feedbackUrl ? createFeedbackApi(feedbackUrl) : undefined,
+    feedbackApi: feedbackUrl ? createFeedbackApi() : undefined,
     projectSpaceApis: {
       cloud: deliveryApi,
       defaultLocation: 'cloud',

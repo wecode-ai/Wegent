@@ -1,4 +1,8 @@
-import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
+import { ApiError } from '@/api/http'
+import {
+  assistantDefinitionName,
+  type PersonalAssistantAccount,
+} from '@/api/personalAssistantAccount'
 import { newStandInRole, type PersonalStandInSettings } from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -12,14 +16,15 @@ import { dequal } from 'dequal'
 export class PersonalAssistantSavePreflightError extends Error {}
 
 export class PersonalAssistantDefinitionSaveError extends Error {
-  readonly code = 'cloud_definition_save_unconfirmed'
+  readonly code: 'cloud_definition_save_unconfirmed' | 'cloud_definition_version_conflict'
   readonly saved: PersonalStandInSettings
 
-  constructor(saved: PersonalStandInSettings, cause: unknown) {
+  constructor(saved: PersonalStandInSettings, cause: unknown, conflict = false) {
     super('The device settings were saved but the cloud assistant definition was not confirmed', {
       cause,
     })
     this.saved = saved
+    this.code = conflict ? 'cloud_definition_version_conflict' : 'cloud_definition_save_unconfirmed'
   }
 }
 
@@ -32,7 +37,7 @@ export function collectPersonalAssistantDefinitionBackups(backendUrl: string, us
   const backups: unknown[] = []
   for (let index = 0; index < localStorage.length; index += 1) {
     const key = localStorage.key(index)
-    if (key === null || !key.startsWith(prefix)) continue
+    if (!key?.startsWith(prefix)) continue
     const value = localStorage.getItem(key)
     if (value !== null) backups.push(JSON.parse(value) as unknown)
   }
@@ -134,7 +139,7 @@ function applyDefinitions(
         bindingDevice ?? settings.executionDeviceId,
         isKnownDevice
       ),
-      name: definition.bot.metadata.displayName ?? existing.name,
+      name: assistantDefinitionName(definition) ?? existing.name,
       prompt: definition.ghost.spec.systemPrompt,
     })
   }
@@ -161,7 +166,7 @@ function definitionInputs(account: PersonalAssistantAccount) {
       {
         roleId: definition.roleId,
         executionDeviceId: definition.bot.spec?.execution_policy?.environment_id,
-        name: definition.bot.metadata.displayName ?? '',
+        name: assistantDefinitionName(definition) ?? '',
         prompt: definition.ghost.spec.systemPrompt,
       },
     ])
@@ -205,7 +210,7 @@ function updateDefinitionInputs(
   change: Parameters<StandInExecutorApi['personalSave']>[4]
 ) {
   const definitions = definitionInputs(account)
-  if (!change) {
+  if (!change || change.roleId === '@primary') {
     const primary = definitions.get('@primary')
     if (primary && settings.primary) primary.prompt = settings.primary.prompt
   } else if (change.kind === 'delete') {
@@ -239,13 +244,96 @@ export function personalAssistantDeviceSettings(
   const executor = services.standInApi
   const cloud = services.personalAssistantAccountApi
   if (!executor || !cloud) return services
+  let unresolvedDefinitionRevision: string | undefined
+  const syncDefinitions = async (
+    account: PersonalAssistantAccount,
+    saved: PersonalStandInSettings,
+    definitions: ReturnType<typeof definitionInputs>
+  ) => {
+    if (matchesDefinitions(account, definitions))
+      return applyDefinitions(saved, account, isKnownDevice, false, bindingDevice)
+    try {
+      const updated = await cloud.updateDefinitions(account.revision, [...definitions.values()])
+      publish(updated)
+      return applyDefinitions(saved, updated, isKnownDevice, false, bindingDevice)
+    } catch (cause) {
+      const latest = await cloud.get().catch(() => null)
+      const conflict =
+        (cause instanceof ApiError && cause.status === 409) ||
+        Boolean(latest && latest.revision !== account.revision)
+      if (latest) {
+        publish(latest)
+        if (matchesDefinitions(latest, definitions))
+          return applyDefinitions(saved, latest, isKnownDevice, false, bindingDevice)
+      }
+      if (conflict && (!latest || latest.revision === account.revision)) {
+        unresolvedDefinitionRevision = account.revision
+      }
+      throw new PersonalAssistantDefinitionSaveError(
+        applyDefinitions(saved, latest ?? account, isKnownDevice, false, bindingDevice),
+        cause,
+        conflict
+      )
+    }
+  }
   return {
     ...services,
     standInApi: {
       ...executor,
-      async personalGet(userId, deviceId, options) {
-        const settings = await executor.personalGet(userId, deviceId)
+      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
         const account = readAccount()
+        if (!accept || !account)
+          return executor.resolveProposal(userId, deviceId, proposalId, accept, undoVersion)
+        const before = await executor.personalGet(userId, deviceId)
+        const saved = await executor.resolveProposal(
+          userId,
+          deviceId,
+          proposalId,
+          accept,
+          undoVersion
+        )
+        const definitions = definitionInputs(account)
+        const primary = definitions.get('@primary')
+        if (primary && saved.primary && before.primary?.prompt !== saved.primary.prompt)
+          primary.prompt = saved.primary.prompt
+        const previous = new Map(before.roles.map(role => [role.id, role]))
+        const retired = new Set(account.retiredRoleIds)
+        for (const role of saved.roles) {
+          const old = previous.get(role.id)
+          previous.delete(role.id)
+          const existing = definitions.get(role.id)
+          if ((old && !existing) || (!old && existing)) continue
+          if (retired.has(role.id) || (old?.name === role.name && old.prompt === role.prompt))
+            continue
+          definitions.set(role.id, {
+            roleId: role.id,
+            name: existing && old?.name === role.name ? existing.name : role.name,
+            prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
+            executionDeviceId: existing?.executionDeviceId ?? role.executionDeviceId,
+          })
+        }
+        for (const id of previous.keys()) definitions.delete(id)
+        return syncDefinitions(account, saved, definitions)
+      },
+      async personalGet(userId, deviceId, options) {
+        const settings = await executor.personalGet(userId, deviceId, options)
+        let account = readAccount()
+        const unresolved = unresolvedDefinitionRevision
+        if (unresolved !== undefined && !options?.deviceSettingsOnly) {
+          if (account?.revision === unresolved) {
+            const latest = await cloud.get()
+            if (!latest) throw new Error('Cloud assistant definition is unavailable')
+            const current = readAccount()
+            if (current?.revision !== account.revision) account = current
+            else {
+              publish(latest)
+              account = latest
+            }
+          }
+          if (unresolvedDefinitionRevision === unresolved && account?.revision !== unresolved) {
+            unresolvedDefinitionRevision = undefined
+          }
+        }
         if (!account) return settings
         await preserveConflictingDefinitions(
           settings,
@@ -264,13 +352,30 @@ export function personalAssistantDeviceSettings(
               bindingDevice
             )
       },
-      async personalSave(userId, settings, deviceId, transferRoleId, definitionChange) {
+      async personalSave(
+        userId,
+        settings,
+        deviceId,
+        transferRoleId,
+        definitionChange,
+        portableTeam
+      ) {
         const { cloudDefinitionRevision, ...deviceSettings } = settings
         const account = readAccount()
         if (!account || (transferRoleId && !definitionChange)) {
-          return executor.personalSave(userId, deviceSettings, deviceId, transferRoleId)
+          return executor.personalSave(
+            userId,
+            deviceSettings,
+            deviceId,
+            transferRoleId,
+            definitionChange,
+            portableTeam
+          )
         }
-        if (cloudDefinitionRevision !== account.revision) {
+        if (
+          cloudDefinitionRevision !== account.revision ||
+          unresolvedDefinitionRevision === account.revision
+        ) {
           throw Object.assign(
             new PersonalAssistantSavePreflightError('Cloud assistant definition changed'),
             {
@@ -308,7 +413,7 @@ export function personalAssistantDeviceSettings(
           .filter(role => !projected.has(role.id))
           .filter(role => role.id !== definitionChange?.roleId)
         const primary =
-          definitionChange ||
+          (definitionChange && definitionChange.roleId !== '@primary') ||
           (!device.primary && dequal(settings.primary, projectedSettings.primary))
             ? device.primary
             : deviceSettings.primary
@@ -321,27 +426,15 @@ export function personalAssistantDeviceSettings(
             roles: [...localRoles, ...hiddenRoles],
           },
           deviceId,
-          transferRoleId
+          transferRoleId,
+          definitionChange,
+          portableTeam
         )
-        const definitions = updateDefinitionInputs(account, settings, definitionChange)
-        if (matchesDefinitions(account, definitions))
-          return applyDefinitions(saved, account, isKnownDevice, false, bindingDevice)
-        try {
-          const current = await cloud.updateDefinitions(account.revision, [...definitions.values()])
-          publish(current)
-          return applyDefinitions(saved, current, isKnownDevice, false, bindingDevice)
-        } catch (cause) {
-          const latest = await cloud.get().catch(() => null)
-          if (latest) {
-            publish(latest)
-            if (matchesDefinitions(latest, definitions))
-              return applyDefinitions(saved, latest, isKnownDevice, false, bindingDevice)
-          }
-          throw new PersonalAssistantDefinitionSaveError(
-            applyDefinitions(saved, account, isKnownDevice, false, bindingDevice),
-            cause
-          )
-        }
+        return syncDefinitions(
+          account,
+          saved,
+          updateDefinitionInputs(account, settings, definitionChange)
+        )
       },
     },
   }

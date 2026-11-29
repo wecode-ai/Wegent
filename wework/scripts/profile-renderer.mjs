@@ -92,6 +92,8 @@ const rendererTimingEvents = new Set([
   'MinorGC',
 ])
 const rendererTimingMarkers = new Set([
+  'wework-profile:idle-start',
+  'wework-profile:idle-end',
   'wework-profile:single-task-start',
   'wework-profile:single-task-end',
   'wework-profile:turn-started',
@@ -107,6 +109,8 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
   const markers = rendererEvents.filter(
     ({ name, ph, ts }) => ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts)
   )
+  const idleStart = markers.find(({ name }) => name === 'wework-profile:idle-start')?.ts
+  const idleEnd = markers.findLast(({ name }) => name === 'wework-profile:idle-end')?.ts
   const start = markers.find(({ name }) => name === 'wework-profile:single-task-start')?.ts
   const end = markers.findLast(({ name }) => name === 'wework-profile:single-task-end')?.ts
   const turnStart = markers.find(({ name }) => name === 'wework-profile:turn-started')?.ts
@@ -119,17 +123,26 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
       return [{ name, ph, pid, tid, ts: 0, args: { name: args.name } }]
     if (ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts))
       return [{ name, ph, pid, tid, ts, s: 't' }]
+    const overlapsIdle =
+      idleStart !== undefined && idleEnd !== undefined && ts + dur >= idleStart && ts <= idleEnd
+    const overlapsTurn =
+      evidenceStart !== undefined &&
+      evidenceEnd !== undefined &&
+      ts + dur >= evidenceStart &&
+      ts <= evidenceEnd
     if (
       ph !== 'X' ||
       (!rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
       !Number.isFinite(ts) ||
       !Number.isFinite(dur) ||
-      evidenceStart === undefined ||
-      evidenceEnd === undefined ||
-      ts + dur < evidenceStart ||
-      ts > evidenceEnd
+      (!overlapsIdle && !overlapsTurn)
     )
       return []
+    // Keep only packaged renderer bundle coordinates so hot callbacks can be located.
+    const location = name === 'FunctionCall' ? args?.data : null
+    const bundle = location?.url?.match(
+      /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/(?:wework\/app\/)?assets\/([\w.-]+\.js)$/
+    )
     return [
       {
         name,
@@ -138,6 +151,13 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
         tid,
         ts,
         dur,
+        ...(bundle &&
+          Number.isSafeInteger(location.lineNumber) &&
+          Number.isSafeInteger(location.columnNumber) && {
+            bundle: bundle[1],
+            line: location.lineNumber,
+            column: location.columnNumber,
+          }),
         // Thread time is optional. Wall time cannot substitute for CPU time.
         ...(Number.isFinite(tdur) && { tdur }),
         ...(Number.isFinite(tts) && { tts }),
@@ -145,6 +165,7 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
     ]
   })
   return {
+    idleWindowUs: { start: idleStart ?? null, end: idleEnd ?? null },
     singleTaskWindowUs: { start: start ?? null, end: end ?? null },
     traceEvents,
     ...(profile && { cpuProfile: sanitizeRendererCpuProfile(profile, rendererOrigin) }),
@@ -1175,7 +1196,7 @@ export function createDesktopScenario({
           measurements,
           startupMaintenance,
           idleMaintenanceEnd,
-          idleCpuWindow: { start: idleStart, end: idleEnd },
+          idleWindow: { start: idleStart, end: idleEnd },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
