@@ -336,3 +336,59 @@ test('keeps the settings action available when the executor denies onboarding re
   expect(openProfile).toHaveBeenCalledOnce()
   expect(screen.queryByTestId('stand-in-onboarding')).not.toBeInTheDocument()
 })
+
+test('keeps retry and advanced setup available after on-demand completion fails', async () => {
+  modelState.resolved = { runtime: 'codex', provider: 'test', model_id: 'test-model' }
+  const completeOnboarding = vi.fn(async () => {
+    throw new Error('Could not complete onboarding')
+  })
+  const user = userEvent.setup()
+  try {
+    render(
+      <StandInOnboarding
+        api={
+          {
+            onboarding: vi.fn(async () => ({ state: { version: 1, completed: false } })),
+            completeOnboarding,
+          } as unknown as StandInExecutorApi
+        }
+        userId={7}
+        deviceId="local"
+        startOnDemand
+        configuration={{
+          settings: { userId: 7, version: 0, executionDeviceId: 'local', roles: [] },
+          loading: false,
+          error: null,
+          projects: [],
+          localDeviceId: 'local',
+          onReload: vi.fn(),
+          onSave: vi.fn(async (settings: PersonalStandInSettings) => settings),
+        }}
+      >
+        {(_, launch) => (
+          <>
+            <button type="button" onClick={() => void launch?.start()}>
+              Start chat
+            </button>
+            <button type="button" disabled={!launch?.openAdvanced} onClick={launch?.openAdvanced}>
+              Open advanced setup
+            </button>
+            {launch?.error && <p role="alert">{launch.error}</p>}
+          </>
+        )}
+      </StandInOnboarding>
+    )
+    const advanced = screen.getByRole('button', { name: 'Open advanced setup' })
+    const start = screen.getByRole('button', { name: 'Start chat' })
+    await waitFor(() => expect(advanced).toBeEnabled())
+    await user.click(start)
+    await screen.findByRole('alert')
+    expect(advanced).toBeEnabled()
+    await user.click(start)
+    await waitFor(() => expect(completeOnboarding).toHaveBeenCalledTimes(2))
+    await user.click(advanced)
+    expect(await screen.findByTestId('stand-in-onboarding')).toBeInTheDocument()
+  } finally {
+    modelState.resolved = null
+  }
+})

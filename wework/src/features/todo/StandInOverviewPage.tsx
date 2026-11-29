@@ -65,6 +65,8 @@ import type { StandInRoleLocation } from './useStandInRoleDirectory'
 
 type SettingsProps = ComponentProps<typeof StandInSettingsPage>
 let transferredDraftSequence = 0
+const conversationEditor =
+  '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"][contenteditable="true"]'
 
 /** Hosts personal conversations, work and settings on the selected Executor. */
 export function StandInOverviewPage({
@@ -318,9 +320,7 @@ export function StandInOverviewPage({
     () => ({
       get current() {
         if (focusConversation.current) {
-          const editor = overviewRef.current?.querySelector<HTMLElement>(
-            '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"][contenteditable="true"]'
-          )
+          const editor = overviewRef.current?.querySelector<HTMLElement>(conversationEditor)
           if (editor) return editor
         }
         return profileTrigger.current?.isConnected ? profileTrigger.current : detailsTrigger.current
@@ -462,7 +462,11 @@ export function StandInOverviewPage({
     setChooser({ mode: 'collapsed' })
     if (create) {
       if (primaryDeviceId && (primaryDeviceId !== deviceId || linkedRole) && onSelectLocation) {
-        onStarterRequestChange?.({ id: --transferredDraftSequence, text: prompt })
+        onStarterRequestChange?.({
+          id: --transferredDraftSequence,
+          text: prompt,
+          deviceId: primaryDeviceId,
+        })
         onSelectLocation(primaryDeviceId, '@primary')
         return
       }
@@ -472,11 +476,6 @@ export function StandInOverviewPage({
       setCreateViaChat(true)
     }
     overview.draftExample(prompt)
-    overviewRef.current
-      ?.querySelector<HTMLElement>(
-        '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"][contenteditable="true"]'
-      )
-      ?.focus()
   }
   const applyProposal = async (accept: boolean) => {
     const applied = await resolveProposal(accept)
@@ -694,7 +693,17 @@ export function StandInOverviewPage({
     linkedConversationAvailable &&
     (state.saved || (!state.loading && !state.error))
   const chatAvailable = Boolean(conversationAvailable && conversationDevice)
-  const transferredDraft = !roleId && !team && !shared ? pendingStarter : undefined
+  const transferredDraft =
+    pendingStarter && !roleId && !team && !shared && conversationDevice === pendingStarter.deviceId
+      ? pendingStarter
+      : undefined
+  const draftRequest =
+    transferredDraft ??
+    (!team && !shared && exampleDraft?.roleId === roleId ? exampleDraft : undefined)
+  useFocusRequest(overviewRef, draftRequest?.id, {
+    enabled: active && profile === null && Boolean(draftRequest),
+    selector: conversationEditor,
+  })
   const openChatFromProfile = (create = false) =>
     leavePanel(() => {
       setChooser({ mode: 'collapsed' })
@@ -912,10 +921,7 @@ export function StandInOverviewPage({
                         expanded ? closeChooser() : setChooser({ mode: 'templates', trigger })
                     : undefined
                 }
-                draftRequest={
-                  transferredDraft ??
-                  (!team && !shared && exampleDraft?.roleId === roleId ? exampleDraft : undefined)
-                }
+                draftRequest={draftRequest}
                 onDraftRequestConsumed={id => {
                   if (id === transferredDraft?.id) {
                     setCreateViaChat(true)

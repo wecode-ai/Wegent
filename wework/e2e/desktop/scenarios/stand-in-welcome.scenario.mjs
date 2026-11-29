@@ -562,6 +562,7 @@ export function createDesktopScenario(options) {
       await control.command('waitFor', messages, { visible: true })
       await control.command('waitFor', input, { text: retainedDraft })
 
+      const rolesBeforeManualCreate = (await load(control)).roles.map(role => role.id).sort()
       await control.command('clickWhenEnabled', add)
       await control.command('clickWhenEnabled', createForm)
       await control.command('waitFor', `${panel} ${byId('stand-in-role-name')}`)
@@ -569,11 +570,14 @@ export function createDesktopScenario(options) {
       await control.command('clickWhenEnabled', byId('stand-in-close'))
       await control.command('waitFor', panel, { visible: false })
       await control.command('waitFor', createForm, { visible: true })
+      assert.deepEqual(
+        (await load(control)).roles.map(role => role.id).sort(),
+        rolesBeforeManualCreate
+      )
       await control.command('clickWhenEnabled', byId('stand-in-welcome-example-development'))
       await control.command('waitFor', home, { visible: false })
       await control.command('waitFor', messages, { visible: true })
       await control.command('waitFor', input, { text: '创建' })
-      assert.ok(!(await load(control)).roles.some(role => role.id === addedRole.id))
       await control.command('fill', input, { value: addRequest })
       activeStory = 'add'
       await control.command('clickWhenEnabled', send)

@@ -89,7 +89,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         (await rpc('runtime.stand_in.onboarding.get', { userId: USER_ID })).state.completed,
         false
       )
-      await control.command('waitFor', CHAT, { visible: false })
+      await control.command('waitFor', selector('stand-in-welcome'), { visible: true })
+      await control.command('waitFor', `${CHAT} ${selector('chat-message-input')}`, {
+        visible: true,
+      })
       await control.command('waitFor', selector('stand-in-message-center-open'), { visible: false })
       await captureScreenshot(control, 'stand-in-onboarding-deferred.png')
       await control.command('clickWhenEnabled', advanced)

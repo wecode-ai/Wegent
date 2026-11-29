@@ -130,6 +130,7 @@ function StandInTemplateLibrary({
 export interface StandInStarterRequest {
   id: number
   text: string
+  deviceId: string
 }
 
 export function StandInWelcome({
