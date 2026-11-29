@@ -70,6 +70,7 @@ import {
   toolDetailsMcpConfigToml,
   setMatrixUpstreamProtocol,
   verifyCloudProjectFlow,
+  verifyCloudWorkDeviceRenames,
   verifyConnectedModelsOnLocalExecution,
   verifyDisabledRemoteSessionCapabilities,
   verifyWeworkAppDeviceRegistrationFlow,
@@ -1952,6 +1953,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         interactiveSessions: { codeServer: false, terminal: false },
       })
       await verifyDisabledRemoteSessionCapabilities(control, cloudEnvironment, generatedDevice)
+      await verifyCloudWorkDeviceRenames(control, cloudEnvironment, generatedDevice.deviceId)
       console.log(
         `Wework desktop remote-device onboarding checkpoint passed. Evidence: ${resultDir}`
       )

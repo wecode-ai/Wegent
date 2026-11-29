@@ -164,7 +164,19 @@ vi.mock('@/components/layout/WorkbenchSearchDialog', () => ({
   WorkbenchSearchDialog: () => null,
 }))
 
-vi.mock('@/components/settings/ConnectionsSettingsPage', () => ({
+vi.mock('@/components/settings/settingsDeviceCollection', async () => {
+  const { getIdleResourceSnapshot, subscribeIdleResource } =
+    await import('@wegent/chat-core/async-resource')
+  return {
+    createSettingsDeviceCollection: () => ({
+      subscribe: subscribeIdleResource,
+      getSnapshot: getIdleResourceSnapshot,
+      getServerSnapshot: getIdleResourceSnapshot,
+    }),
+  }
+})
+
+vi.mock('@/components/settings/DeviceSection', () => ({
   DeviceSection: ({ devices }: { devices: Array<{ device_id: string }> }) => (
     <div data-testid="cloud-device-section">
       {devices.map(device => (
