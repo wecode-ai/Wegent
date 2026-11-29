@@ -5,14 +5,18 @@
 use super::*;
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn inspect_live_conversation(&self, payload: &Value) -> Result<Value, AppIpcError> {
+    pub(super) async fn inspect_live_conversation(
+        &self,
+        payload: &Value,
+    ) -> Result<Value, AppIpcError> {
         let task_id = payload["taskId"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 128)
             .ok_or_else(|| AppIpcError::new("bad_request", "A local taskId is required"))?;
-        let (thread_id, runtime, link_state) = self
-            .store
-            .try_read_loaded_task(task_id, |link| {
+        let store = self.store.clone();
+        let lookup_id = task_id.to_owned();
+        let (thread_id, runtime, link_state) = tokio::task::spawn_blocking(move || {
+            store.read_loaded_task(&lookup_id, |link| {
                 let native = crate::runtime_work::lifecycle::native_execution_state(link);
                 (
                     link.thread_id.clone(),
@@ -36,10 +40,10 @@ impl RuntimeWorkRpcHandler {
                     }),
                 )
             })
-            .map_err(|_| AppIpcError::new("diagnostics_busy", "The live task index is busy"))?
-            .ok_or_else(|| {
-                AppIpcError::new("task_not_found", "Local conversation was not found")
-            })?;
+        })
+        .await
+        .map_err(|error| AppIpcError::new("diagnostics_failed", error.to_string()))?
+        .ok_or_else(|| AppIpcError::new("task_not_found", "Local conversation was not found"))?;
         let execution = self
             .active_local_executions
             .try_lock()

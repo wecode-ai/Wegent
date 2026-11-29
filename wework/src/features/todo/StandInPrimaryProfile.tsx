@@ -31,6 +31,7 @@ import {
   StandInSettingsActions,
   StandInSettingsEntry,
   StandInSettingsError,
+  StandInSettingsChatGuide,
   StandInSettingsHeader,
   StandInSettingsPanel,
   StandInSettingsShortcuts,
@@ -75,6 +76,7 @@ interface StandInPrimaryProfileProps {
   onReload?(): void
   shortcuts?: StandInSettingsShortcut[]
   footerLeading?: ReactNode
+  onOpenChat?(): void
 }
 
 /** Edit the primary identity and its connections on the explicitly selected Executor. */
@@ -108,6 +110,7 @@ function StandInPrimaryProfileEditor({
   onReload,
   shortcuts,
   footerLeading,
+  onOpenChat,
 }: StandInPrimaryProfileProps) {
   const { t } = useTranslation('common')
   const experimental = useExperimentalFeaturesEnabled()
@@ -339,6 +342,7 @@ function StandInPrimaryProfileEditor({
       />
       {view === 'main' && (
         <>
+          {onOpenChat && <StandInSettingsChatGuide disabled={blocked} onOpenChat={onOpenChat} />}
           {teamPrompt.error != null && (
             <StandInSettingsError
               error={getStandInErrorMessage(teamPrompt.error, 'load_environment_failed')}

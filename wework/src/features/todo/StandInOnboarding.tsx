@@ -58,7 +58,7 @@ export interface StandInLaunch {
   busy: boolean
   error?: string
   start(): Promise<boolean>
-  openAdvanced(): void
+  openAdvanced?(): void
 }
 
 export function StandInOnboarding(props: StandInOnboardingProps) {
@@ -115,12 +115,14 @@ function StandInOnboardingContent({
   )
   const result = snapshot.data
   const [completionError, setCompletionError] = useState<{ receipt: unknown; cause: unknown }>()
+  const loadError =
+    snapshot.status === 'error' || snapshot.error !== undefined
+      ? getStandInErrorMessage(snapshot.error)
+      : null
   const error =
-    completionError && completionError.receipt === snapshot.data
+    completionError && completionError.receipt === result
       ? getStandInErrorMessage(completionError.cause)
-      : snapshot.status === 'error' || snapshot.error !== undefined
-        ? getStandInErrorMessage(snapshot.error)
-        : null
+      : loadError
   const [saving, setSaving] = useState(false)
   const [recovering, setRecovering] = useState(false)
   const [recoveryError, setRecoveryError] = useState<string>()
@@ -234,10 +236,14 @@ function StandInOnboardingContent({
           configuration.loading ||
           (loadLaunchModels && launchModels.loading),
         error: error ?? configuration.error ?? undefined,
-        openAdvanced: () => setSetup('advanced'),
+        openAdvanced:
+          !bypass && !lifecycle && result && !result.state.completed && !loadError
+            ? () => setSetup('advanced')
+            : undefined,
         async start() {
           if (launchPending || lifecycle || configuration.loading) return false
           if (bypass || result?.state.completed) return true
+          if (!result || loadError) return false
           const model = launchModels.resolve(launchModels.selectedModel)
           if (!settings || !model) {
             setSetup('runtime')

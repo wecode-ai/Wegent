@@ -19,6 +19,15 @@ const measurements = JSON.parse(
   ),
 )
 
+// These checkpoints timed out when four cold Electron starts unpacked Core plugins
+// on the same four-vCPU Cloud runner.
+const cloudColdStartPeers = new Set([
+  'plugin-package-integrity-recovery',
+  'plugin-periodic-reconcile',
+  'plugin-runtime-path-recovery',
+  'stand-in-sharing',
+])
+
 export function balanceLinuxCoreMatrix(
   matrix,
   seconds = measurements.scopes.core,
@@ -84,7 +93,9 @@ export function balanceLinuxCoreMatrix(
   // Exclusive checkpoints precede the worker queue and occupy the whole runner.
   // Add their duration to every worker, retaining the same runtime isolation.
   const resources = (checkpoint) =>
-    scope === 'core' ? linuxCoreCheckpointResources(checkpoint) : []
+    scope === 'core'
+      ? linuxCoreCheckpointResources(checkpoint)
+      : cloudColdStartPeers.has(checkpoint) ? ['cloud-core-plugins-extraction'] : []
   for (const checkpoint of ordered) {
     const exclusive = exclusiveFor(checkpoint)
     const duration = seconds[checkpoint] ?? 180

@@ -226,25 +226,25 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
         }),
       })
       await writeFile(source, BAD_SOURCE)
-      const openHome = async () => {
+      const openTemplates = async () => {
         await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
         const home = '[data-testid="stand-in-welcome"]'
-        const welcomeLink = '[data-testid="stand-in-welcome-open"]'
+        const welcomeLink = '[data-testid="stand-in-chat-templates"]'
         await control.command('waitFor', `${home}, ${welcomeLink}`)
         if ((await control.command('getElementCount', home, { visible: true })) === '0')
           await control.command('clickWhenEnabled', welcomeLink)
         await control.command('waitFor', home)
       }
-      await openHome()
+      await openTemplates()
       await control.command(
         'clickWhenEnabled',
         '[data-testid="stand-in-welcome-example-development"]'
       )
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-start"]')
       const chat = '[data-testid="stand-in-conversation"]'
       const input = `${chat} [data-testid="chat-message-input"]`
       const send = `${chat} [data-testid="send-message-button"]`
+      await control.command('waitFor', input, { text: DEVELOPMENT_PROMPT.split('\n')[0] })
       assert.equal(await control.command('getText', input), DEVELOPMENT_PROMPT.replaceAll('\n', ''))
       settingUp = true
       await control.command('clickWhenEnabled', send)
@@ -339,10 +339,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
       if (friday.getTime() - timezoneOffset <= Date.now())
         friday.setUTCDate(friday.getUTCDate() + 7)
       quoteAt = new Date(friday.getTime() - timezoneOffset).toISOString()
-      await openHome()
+      await openTemplates()
       await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-more"]')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-template-library-project"]')
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-start"]')
+      await control.command('waitFor', input, { text: EXAMPLES.project.prompt.split('\n')[0] })
       settingUp = true
       await control.command('clickWhenEnabled', send)
       await control.command('waitFor', `${chat} [data-testid="message-assistant"]`, {

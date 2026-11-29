@@ -224,9 +224,14 @@ export function createWelcomeDailyCheck(options) {
             ])
           )
         )
-        await control.command('clickWhenEnabled', byId('stand-in-welcome-open'))
+        if (
+          (await control.command('getElementCount', byId('stand-in-welcome'), {
+            visible: true,
+          })) === '0'
+        )
+          await control.command('clickWhenEnabled', byId('stand-in-chat-templates'))
         await control.command('clickWhenEnabled', byId('stand-in-welcome-example-daily_check'))
-        await control.command('clickWhenEnabled', byId('stand-in-welcome-start'))
+        await control.command('waitFor', input, { text: prompt.split('\n')[0] })
         assert.equal(await control.command('getText', input), prompt.replaceAll('\n', ''))
         await control.command('clickWhenEnabled', send)
         await control.command('waitFor', answer, {

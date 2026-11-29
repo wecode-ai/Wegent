@@ -10,11 +10,12 @@ import {
   WebGLRenderer,
 } from 'three'
 
-export type StandInWelcomeShape = 'idle' | 'connection' | 'agenda' | 'list' | 'orbit'
+export type StandInWelcomeShape = 'idle' | 'connection' | 'agenda' | 'list' | 'orbit' | 'review'
 
 const pointCount = 4608
 const turn = Math.PI * 2
-const shapeIndex = { idle: 0, connection: 1, agenda: 2, list: 3, orbit: 4 }
+const shapeIndex = { idle: 0, connection: 1, agenda: 2, list: 3, orbit: 4, review: 3 }
+const reviewBarHeights = [0.57, 0.93, 0.75, 1.15, 1.42]
 const transitionMs = 1150
 const wakeCount = 4
 const fract = (value: number) => value - Math.floor(value)
@@ -54,6 +55,12 @@ function sample(shape: StandInWelcomeShape, index: number) {
   if (shape === 'list') {
     const x = offset * (2.55 - section * 0.11) - 0.03 * section
     return [x, (2.5 - section) * 0.31 + 0.075 * Math.sin(angle), 0.11 * Math.cos(angle)]
+  }
+  if (shape === 'review') {
+    const column = index % reviewBarHeights.length
+    const x = (column - 2) * 0.56 + offset * 0.36
+    const y = -0.71 + (angle / turn) * reviewBarHeights[column]
+    return [x, y, 0.13 * Math.sin(spin)]
   }
   if (shape === 'orbit') {
     const orbit = index % 4
