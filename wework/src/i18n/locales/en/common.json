@@ -1119,6 +1119,8 @@
     "cloud_work_local_device_guidance": "The local execution environment is managed by this Wework app and is not listed among cloud and remote devices below. For incompatible local versions, check for Wework updates and restart.",
     "cloud_work_registered_computers": "Registered computers",
     "cloud_work_this_computer": "This computer",
+    "cloud_work_computers_loading": "Loading registered computers…",
+    "cloud_work_computers_empty": "No computers are registered to this account.",
     "cloud_work_computers_load_failed": "Could not load registered computers.",
     "cloud_work_local_version": "View local version",
     "cloud_work_add_device": "Add device",

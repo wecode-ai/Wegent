@@ -1117,6 +1117,8 @@
     "cloud_work_local_device_guidance": "本机执行环境由当前 Wework 管理，不在下方云端与远程设备列表中。若本机版本不兼容，请检查 Wework 更新并重启。",
     "cloud_work_registered_computers": "已注册的电脑",
     "cloud_work_this_computer": "当前电脑",
+    "cloud_work_computers_loading": "正在加载已注册的电脑…",
+    "cloud_work_computers_empty": "此账号暂无已注册的电脑。",
     "cloud_work_computers_load_failed": "无法加载已注册的电脑。",
     "cloud_work_local_version": "查看本机版本",
     "cloud_work_add_device": "添加设备",

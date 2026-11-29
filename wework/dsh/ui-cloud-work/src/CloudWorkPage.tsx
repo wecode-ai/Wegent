@@ -316,6 +316,19 @@ export function CloudWorkPage() {
                     </Button>
                   </div>
                 )}
+                {cloudConnection.isConnected && !computerSnapshot.settled && (
+                  <p role="status" className="mb-4 text-sm text-text-secondary">
+                    {t('workbench.cloud_work_computers_loading')}
+                  </p>
+                )}
+                {cloudConnection.isConnected &&
+                  computerSnapshot.data &&
+                  registeredComputers.length === 0 &&
+                  computerSnapshot.status !== 'error' && (
+                    <p className="mb-4 text-sm text-text-secondary">
+                      {t('workbench.cloud_work_computers_empty')}
+                    </p>
+                  )}
                 {computerSnapshot.status === 'error' && (
                   <div role="alert" className="mb-4 flex items-center justify-between gap-2">
                     <p className="text-sm text-destructive">
