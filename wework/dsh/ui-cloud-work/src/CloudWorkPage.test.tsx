@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { installGitUiTestContributions } from '../../ui-git/test-support'
 import { CloudWorkPage } from './CloudWorkPage'
 
+const getAllDevices = vi.hoisted(() => vi.fn())
 const sidebarMock = vi.hoisted(() => ({ renderReal: false }))
 const runtimeMock = vi.hoisted(() => ({ desktop: false }))
 
@@ -164,17 +165,10 @@ vi.mock('@/components/layout/WorkbenchSearchDialog', () => ({
   WorkbenchSearchDialog: () => null,
 }))
 
-vi.mock('@/components/settings/settingsDeviceCollection', async () => {
-  const { getIdleResourceSnapshot, subscribeIdleResource } =
-    await import('@wegent/chat-core/async-resource')
-  return {
-    createSettingsDeviceCollection: () => ({
-      subscribe: subscribeIdleResource,
-      getSnapshot: getIdleResourceSnapshot,
-      getServerSnapshot: getIdleResourceSnapshot,
-    }),
-  }
-})
+vi.mock('@/components/settings/settings-cloud-api', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/components/settings/settings-cloud-api')>()),
+  createSettingsDeviceApi: () => ({ getAllDevices }),
+}))
 
 vi.mock('@/components/settings/DeviceSection', () => ({
   DeviceSection: ({ devices }: { devices: Array<{ device_id: string }> }) => (
@@ -203,6 +197,7 @@ await preloadDefaultDshUiTestModules()
 describe('CloudWorkPage', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
+    getAllDevices.mockReset().mockResolvedValue([])
     sidebarMock.renderReal = false
     runtimeMock.desktop = false
     await preloadDefaultDshUiTestModules()
@@ -236,6 +231,20 @@ describe('CloudWorkPage', () => {
     expect(screen.getByTestId('cloud-work-local-device-guidance')).toBeVisible()
     expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('cloud-device')
     expect(screen.getByTestId('cloud-device-section')).not.toHaveTextContent('local-device')
+  })
+
+  test('shows loading while retrying the first failed computer inventory request', async () => {
+    const retry = Promise.withResolvers<[]>()
+    getAllDevices.mockRejectedValueOnce(new Error('Device inventory unavailable'))
+    getAllDevices.mockReturnValueOnce(retry.promise)
+    render(<CloudWorkPage />)
+
+    await userEvent.click(await screen.findByTestId('cloud-work-computers-retry'))
+    expect(screen.getByText('正在加载已注册的电脑…')).toBeVisible()
+    expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('cloud-device')
+
+    await act(async () => retry.resolve([]))
+    expect(screen.getByText('此账号暂无已注册的电脑。')).toBeVisible()
   })
 
   test('lets desktop users return to their stand-in from the real sidebar', async () => {

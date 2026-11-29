@@ -316,17 +316,18 @@ export function CloudWorkPage() {
                     </Button>
                   </div>
                 )}
-                {cloudConnection.isConnected && !computerSnapshot.settled && (
-                  <p role="status" className="mb-4 text-sm text-text-secondary">
-                    {t('workbench.cloud_work_computers_loading')}
-                  </p>
-                )}
                 {cloudConnection.isConnected &&
-                  computerSnapshot.data &&
-                  registeredComputers.length === 0 &&
-                  computerSnapshot.status !== 'error' && (
-                    <p className="mb-4 text-sm text-text-secondary">
-                      {t('workbench.cloud_work_computers_empty')}
+                  computerSnapshot.status !== 'error' &&
+                  registeredComputers.length === 0 && (
+                    <p
+                      role={computerSnapshot.data === undefined ? 'status' : undefined}
+                      className="mb-4 text-sm text-text-secondary"
+                    >
+                      {t(
+                        computerSnapshot.data === undefined
+                          ? 'workbench.cloud_work_computers_loading'
+                          : 'workbench.cloud_work_computers_empty'
+                      )}
                     </p>
                   )}
                 {computerSnapshot.status === 'error' && (
