@@ -902,6 +902,7 @@ function StandInSettingsEditor({
               onConfirm={() => {
                 const previous = saved
                 setDraft(previous)
+                teamPrompt.resetPrompt()
                 setSelectedId(previous?.roles.some(row => row.id === selectedId) ? selectedId : '')
                 setRoleNameError(false)
                 setConfirmDiscard(false)

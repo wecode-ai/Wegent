@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { expect, test, vi } from 'vitest'
@@ -198,6 +198,39 @@ test('closing role settings confirms unsaved role changes after discarding an un
   fireEvent.click(screen.getByTestId('stand-in-close'))
   fireEvent.click(await screen.findByTestId('stand-in-discard'))
   expect(onCancel).toHaveBeenCalledOnce()
+})
+
+test('discarding a referenced Team prompt restores the retained role editor', async () => {
+  const role = { ...newStandInRole('device', 'default'), teamRef: 'LA-original' }
+  const { props } = standInOverviewFixture([role])
+  const api = props.services.standInApi!
+  const personalGet = api.personalGet
+  api.personalGet = async (...args) => ({
+    ...(await personalGet(...args)),
+    referencedTeamPrompt: 'Current source instructions',
+  })
+  const ref = createRef<StandInSettingsHandle>()
+  render(
+    <StandInSettingsPage {...props} ref={ref} initialProfileId={role.id} initialDeviceId="device" />
+  )
+
+  const editor = await screen.findByTestId('stand-in-prompt')
+  await waitFor(() => expect(editor).toHaveTextContent('Current source instructions'))
+  const user = userEvent.setup()
+  await user.click(editor)
+  await user.paste('Discarded instructions')
+  expect(editor).toHaveTextContent('Discarded instructions')
+  const leave = vi.fn()
+  act(() => ref.current?.requestLeave(leave))
+  expect(leave).not.toHaveBeenCalled()
+  fireEvent.click(await screen.findByTestId('stand-in-discard'))
+
+  expect(leave).toHaveBeenCalledOnce()
+  await waitFor(() =>
+    expect(screen.getByTestId('stand-in-prompt').textContent).toBe('Current source instructions')
+  )
+  act(() => ref.current?.requestLeave(leave))
+  expect(leave).toHaveBeenCalledTimes(2)
 })
 
 test('keeps a schedule draft within its device scope and clears its editor after a device change', async () => {
