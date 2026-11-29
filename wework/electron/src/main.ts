@@ -2500,6 +2500,7 @@ async function configureDesktopRuntime(): Promise<void> {
     cacheDirectory: join(app.getPath('userData'), 'cache'),
     downloadsDirectory,
     logDirectories: runtimeLogDirectories,
+    feedbackUrl: environment.VITE_WEWORK_FEEDBACK_URL,
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
   const modelConfiguration = new ModelConfigurationStore(
@@ -2583,6 +2584,23 @@ async function configureDesktopRuntime(): Promise<void> {
   desktopControlBridge = new WeworkDesktopControlBridge({
     instanceId,
     diagnostics: async input => {
+      if (input.action === 'feedback-destination') return feedback.destination()
+      if (input.action === 'submit-feedback-report') {
+        const window = mainWindow
+        if (!window || window.isDestroyed()) throw new Error('The Wework window is unavailable')
+        const { projectId, reportId, title, description } = input as Record<string, string>
+        const zh = nativeDialogLanguage?.startsWith('zh')
+        const { response } = await dialog.showMessageBox(window, {
+          type: 'question',
+          message: zh ? '提交 Wework 反馈？' : 'Submit Wework feedback?',
+          detail: `${feedback.feedbackHost} · ${projectId}\n\n${title}\n\n${description}`,
+          buttons: zh ? ['取消', '提交'] : ['Cancel', 'Submit'],
+          defaultId: 0,
+          cancelId: 0,
+        })
+        if (response !== 1) return { state: 'cancelled' }
+        return feedback.submitReport(projectId, reportId, title, description)
+      }
       if (input.action === 'inspect-conversation') {
         if (!desktopRuntime) throw new Error('The local Executor is unavailable')
         return desktopRuntime.requestExecutor('runtime.tasks.inspect_live_diagnostics', {

@@ -19,6 +19,30 @@ const tools = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'get_feedback_destination',
+    description:
+      'Resolve the configured manual Wework feedback board. Returns unconfigured only when no feedback channel is configured.',
+    annotations: { readOnlyHint: true },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'submit_feedback_report',
+    description:
+      'Send a reviewed text-only report to the configured manual feedback service. Shows a desktop confirmation before submitting.',
+    annotations: { readOnlyHint: false, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', pattern: '^[0-9]{1,20}$' },
+        reportId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' },
+        title: { type: 'string', minLength: 1, maxLength: 255 },
+        description: { type: 'string', minLength: 1, maxLength: 20000 },
+      },
+      required: ['projectId', 'reportId', 'title', 'description'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'read_trace_logs',
     annotations: { readOnlyHint: true },
     description:
@@ -122,6 +146,10 @@ export async function dispatchDiagnosticsMcp(
       data = await collect({ action: 'inspect-conversation', taskId: args.taskId })
     } else if (name === 'get_instance' && Object.keys(args).length === 0) {
       data = await collect({ action: 'status' })
+    } else if (name === 'get_feedback_destination' && Object.keys(args).length === 0) {
+      data = await collect({ action: 'feedback-destination' })
+    } else if (name === 'submit_feedback_report' && isFeedbackReport(args)) {
+      data = await collect({ action: 'submit-feedback-report', ...args })
     } else if (name === 'record_renderer' && Object.keys(args).every(key => key === 'durationMs')) {
       data = await collect({ action: 'record', target: 'renderer', durationMs: args.durationMs })
     } else if (name === 'export_renderer_heap' && Object.keys(args).length === 0) {
@@ -161,4 +189,21 @@ function readArguments(value: unknown): Record<string, unknown> {
     throw new Error('Tool arguments must be an object')
   }
   return value as Record<string, unknown>
+}
+
+function isFeedbackReport(args: Record<string, unknown>): boolean {
+  const { projectId, reportId, title, description } = args
+  return (
+    Object.keys(args).length === 4 &&
+    typeof projectId === 'string' &&
+    /^[0-9]{1,20}$/.test(projectId) &&
+    typeof reportId === 'string' &&
+    /^[A-Za-z0-9._-]{1,64}$/.test(reportId) &&
+    typeof title === 'string' &&
+    title.trim().length > 0 &&
+    title.length <= 255 &&
+    typeof description === 'string' &&
+    description.trim().length > 0 &&
+    description.length <= 20_000
+  )
 }

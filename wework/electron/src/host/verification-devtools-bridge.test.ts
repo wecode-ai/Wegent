@@ -75,6 +75,29 @@ test('the current-instance diagnostics MCP uses a separate credential and expose
       target: 'renderer',
       action: 'record',
     })
+    const destination = await (
+      await request('tools/call', { name: 'get_feedback_destination' })
+    ).json()
+    expect(JSON.parse(destination.result.content[0].text)).toEqual({
+      action: 'feedback-destination',
+    })
+    const report = {
+      projectId: '42',
+      reportId: 'WF-AI',
+      title: 'Cannot open a task',
+      description: 'Opening a task stalled.',
+    }
+    const submit = (args: object) =>
+      request('tools/call', { name: 'submit_feedback_report', arguments: args }).then(response =>
+        response.json()
+      )
+    const reviewed = await submit(report)
+    expect(JSON.parse(reviewed.result.content[0].text)).toEqual({
+      action: 'submit-feedback-report',
+    })
+    expect((await submit({ ...report, url: 'https://other.example.test' })).result.isError).toBe(
+      true
+    )
     const uncheckedCdp = await (
       await request('tools/call', { name: 'Runtime.evaluate', arguments: {} })
     ).json()

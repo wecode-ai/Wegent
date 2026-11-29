@@ -187,7 +187,7 @@ Every request has a `requestId`. In the desktop client, this value is sent to th
 
 If Wework displays a page error or startup error screen, select **Copy debug info** to copy the current error and any available stack traces to the clipboard. Save this information before refreshing, then review it before pasting it into a problem report. If copying fails, select the button again to retry.
 
-Select **Report a problem** in the upper-right corner of any Wework desktop page, including tasks, new conversations, Plugins, My assistants, Scheduled and Settings. Start with the required problem description. You can paste screenshots or files into the field, or select **Add attachment** to choose files manually. Select **Review problem** to inspect everything that will be submitted or exported.
+Select **Report a problem** in the upper-right corner of any Wework desktop page, including tasks, new conversations, Plugins, My assistants, Scheduled and Settings. Select **Report manually**, then enter the required problem description. You can paste screenshots or files into the field, or select **Add attachment** to choose files manually. Select **Review problem** to inspect everything that will be submitted or exported.
 
 Optional information behaves as follows:
 
@@ -203,9 +203,9 @@ Expand any entry to inspect its content before continuing. When a feedback servi
 
 ### Ask the local AI to troubleshoot Wework
 
-On the affected device, open **Report a problem → Troubleshoot with AI** from the workbench. This opens a local chat draft with the `repair-wework` skill selected and carries over the problem description you entered. Review the draft before sending it. You can also type `$` in a Codex conversation and select `wework-runtime:repair-wework` from the suggestions. A working workbench conversation and local executor are required.
+On the affected device, open **Report a problem → Troubleshoot with AI** from the workbench. This opens a local chat draft with the `repair-wework` skill selected and pre-fills an editable prompt for the problem, error message, steps to reproduce, and expected result. If you opened feedback from an existing conversation, the draft includes a reference that the AI can read with the appropriate access after you send it. Add your details before sending. You can also type `$` in a Codex conversation and select `wework-runtime:repair-wework` from the suggestions. A working workbench conversation and local executor are required.
 
-The AI explains what it may inspect and confirms whether you want to **Report a bug** or **Try a fix**. Reporting uses the local evidence to prepare an issue. When attempting a fix, the AI clones Wegent if the source is missing and uses a separate worktree to reproduce, patch, and verify the problem. The AI previews what it will submit to Wegent before opening any issue or PR. Raw diagnostics stay on the device.
+The AI explains what it may inspect and confirms whether you want to **Report a bug** or **Try a fix**. Both paths automatically use the Wework board configured for manual feedback. The official Wegent GitHub issue tracker is used only after confirming that no feedback channel is configured. If the configuration cannot be confirmed, the report stays in draft. If the source cannot be fetched, the AI still prepares a report with the available findings and records the repair blocker. Review the destination and content before submission. A published repair PR is linked from the feedback issue. Raw diagnostics stay on the device.
 
 #### Performance and runtime diagnostics for the current instance
 

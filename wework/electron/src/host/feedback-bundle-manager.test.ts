@@ -15,6 +15,63 @@ afterEach(async () => {
 })
 
 describe('FeedbackBundleManager', () => {
+  test('resolves and submits through the same configured feedback endpoint', async () => {
+    const root = await temporaryDirectory('wework-feedback-')
+    const configuredUrl = 'https://feedback.example.test/api/v1/feedback'
+    const manager = new FeedbackBundleManager({
+      appVersion: () => '1.2.3',
+      cacheDirectory: join(root, 'cache'),
+      downloadsDirectory: () => join(root, 'downloads'),
+      logDirectories: [],
+      feedbackUrl: configuredUrl,
+    })
+    const preview = await manager.preview(createRequest({ note: 'A problem to submit' }))
+    const response = {
+      report_id: preview.reportId,
+      project_id: '42',
+      item_id: 'FB-1',
+      duplicate: false,
+    }
+    const transport = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ state: 'configured', project_id: '42' }))
+      .mockResolvedValueOnce(Response.json({ state: 'unconfigured' }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json(response, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({ ...response, report_id: 'WF-AI' }, { status: 201 }))
+    try {
+      await expect(manager.destination()).resolves.toEqual({
+        state: 'configured',
+        project_id: '42',
+      })
+      await expect(manager.destination()).resolves.toEqual({ state: 'unconfigured' })
+      await expect(manager.destination()).rejects.toThrow('HTTP 503')
+      await expect(
+        manager.submit(preview.stagingId, 'Problem', 'A problem to submit', {})
+      ).resolves.toEqual(response)
+      const [probeUrl] = transport.mock.calls[0]
+      expect(String(probeUrl)).toBe(configuredUrl + '?preview=true')
+      const [submitUrl, submit] = transport.mock.calls[3]
+      expect(String(submitUrl)).toBe(configuredUrl)
+      const form = submit?.body as FormData
+      expect(form.get('report_id')).toBe(preview.reportId)
+      expect(form.get('bundle')).toBeInstanceOf(Blob)
+      await expect(
+        manager.submitReport('42', 'WF-AI', 'Problem', 'Repair blocked')
+      ).resolves.toEqual({
+        ...response,
+        report_id: 'WF-AI',
+      })
+      const [reportUrl, report] = transport.mock.calls[4]
+      expect(String(reportUrl)).toBe(configuredUrl)
+      const reportForm = report?.body as FormData
+      expect(reportForm.get('expected_project_id')).toBe('42')
+      expect(reportForm.get('bundle')).toBeNull()
+    } finally {
+      transport.mockRestore()
+    }
+  })
+
   test('previews a redacted archive and confirms it into Downloads', async () => {
     const root = await temporaryDirectory('wework-feedback-')
     const logs = join(root, 'logs')

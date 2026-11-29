@@ -145,8 +145,11 @@ export function useStartNewSkillChat({
         const references = resolvedLocalSkills.map((skill, index) => {
           const requestedName = unresolvedNames[index]
           const namespaceSeparator = requestedName.indexOf(':')
-          const mentionName =
-            namespaceSeparator > 0 ? requestedName.slice(0, namespaceSeparator) : skill.name
+          const mentionName = options.localDeviceOnly
+            ? requestedName.slice(namespaceSeparator + 1)
+            : namespaceSeparator > 0
+              ? requestedName.slice(0, namespaceSeparator)
+              : skill.name
           return localSkillReference(skill, mentionName)
         })
         setDraftInputForScope(nextScopeKey, `${references.join(' ')} ${options.initialText ?? ''}`)
