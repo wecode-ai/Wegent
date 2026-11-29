@@ -273,7 +273,9 @@ function StandInSettingsEditor({
     },
     [onCalendarViewChange]
   )
-  const settingsBaseline = initialCreateDraft?.draft ?? saved
+  const unsavedInitialRole =
+    initialCreateDraft && !saved?.roles.some(row => row.id === initialCreateDraft.roleId)
+  const settingsBaseline = unsavedInitialRole ? initialCreateDraft.draft : saved
   const roleDirty =
     Boolean(draft && settingsBaseline && !dequal(draft, settingsBaseline)) || teamPrompt.edited
   const dirty = roleDirty || scheduleDirty || connectionDraftDirty
@@ -898,7 +900,7 @@ function StandInSettingsEditor({
                 setConfirmDiscard(false)
               }}
               onConfirm={() => {
-                const previous = initialRoleCreation?.baseline ?? saved
+                const previous = saved
                 setDraft(previous)
                 setSelectedId(previous?.roles.some(row => row.id === selectedId) ? selectedId : '')
                 setRoleNameError(false)
