@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import {
-  openStandInConversationFromHome,
+  openStandInManualCreate,
   openStandInDetails,
   openStandInSettings,
 } from '../modules/stand-in-profile-navigation.mjs'
@@ -170,13 +170,7 @@ export function createDesktopScenario({
     return ack.result
   }
   async function createRole(control, name, deviceId) {
-    await control.command('clickWhenEnabled', testId('stand-in-create-role'))
-    const advanced = testId('stand-in-chat-advanced')
-    const nameInput = testId('stand-in-role-name')
-    await control.command('waitFor', `${advanced}, ${nameInput}`, { visible: true })
-    if ((await control.command('getElementCount', advanced, { visible: true })) !== '0')
-      await control.command('clickWhenEnabled', advanced)
-    await control.command('waitFor', nameInput)
+    await openStandInManualCreate(control)
     assert.equal(
       await control.command('getElementCount', testId('stand-in-device')),
       '0',
@@ -514,10 +508,10 @@ export function createDesktopScenario({
         value: JSON.stringify({ collaborationExperienceEnabled: false }),
       })
       await control.command('navigate', 'body', { value: '/stand-in' })
-      await openStandInConversationFromHome(
-        control,
+      await control.command(
+        'waitFor',
         `${testId('stand-in-conversation')} [data-testid="chat-message-input"]`,
-        uiTimeoutMs
+        { visible: true, timeoutMs: uiTimeoutMs }
       )
       const beforeSetup = await readStandInBinding(control, uiTimeoutMs)
       assert.equal(beforeSetup.status, 'unbound')

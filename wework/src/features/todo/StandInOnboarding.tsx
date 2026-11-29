@@ -58,7 +58,7 @@ export interface StandInLaunch {
   busy: boolean
   error?: string
   start(): Promise<boolean>
-  openAdvanced(): void
+  openAdvanced?(): void
 }
 
 export function StandInOnboarding(props: StandInOnboardingProps) {
@@ -234,10 +234,14 @@ function StandInOnboardingContent({
           configuration.loading ||
           (loadLaunchModels && launchModels.loading),
         error: error ?? configuration.error ?? undefined,
-        openAdvanced: () => setSetup('advanced'),
+        openAdvanced:
+          !bypass && !lifecycle && result && !result.state.completed && !error
+            ? () => setSetup('advanced')
+            : undefined,
         async start() {
           if (launchPending || lifecycle || configuration.loading) return false
           if (bypass || result?.state.completed) return true
+          if (!result || error) return false
           const model = launchModels.resolve(launchModels.selectedModel)
           if (!settings || !model) {
             setSetup('runtime')

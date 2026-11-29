@@ -67,6 +67,10 @@ export interface TemporaryChatPanelProps {
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   composerHeader?: ReactNode
+  renderComposerToolbarLeading?(starterVisible: boolean): ReactNode
+  renderStarter?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
+  starterOpen?: boolean
+  onValidSubmit?(): void
   contentFooter?: ReactNode
   renderMessageGaps?: (messages: WorkbenchMessage[]) => ReadonlyMap<string, ReactNode>
   onRestoreConversation?: () => void

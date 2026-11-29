@@ -660,7 +660,10 @@ export function createDesktopScenario({
           join(electronUserDataDirectory, 'app-preferences.json')
         )
         await control.command('navigate', 'body', { value: '/collaboration-exp?view=assistant' })
-        await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-advanced"]')
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-welcome-advanced"][aria-label="设置我的助理"]'
+        )
         const onboardingModel = '[data-testid="stand-in-onboarding-model"]'
         await control.command('waitFor', onboardingModel, { visible: true })
         const redirected = JSON.parse(await control.command('snapshot', 'body')).location

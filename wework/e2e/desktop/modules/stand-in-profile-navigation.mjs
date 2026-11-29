@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 
-export async function openStandInConversationFromHome(control, destination, timeoutMs) {
-  const welcome = '[data-testid="stand-in-welcome-start"]'
-  const timing = timeoutMs === undefined ? {} : { timeoutMs }
-  await control.command('waitFor', `${welcome}, ${destination}`, { visible: true, ...timing })
-  if (Number(await control.command('getElementCount', welcome, { visible: true })) > 0)
-    await control.command('clickWhenEnabled', welcome, timing)
-  await control.command('waitFor', destination, { visible: true, ...timing })
+export async function openStandInManualCreate(control) {
+  const add = '[data-testid="stand-in-create-role"]'
+  const form = '[data-testid="stand-in-welcome-create-form"]'
+  const name = '[data-testid="stand-in-role-name"]'
+  await control.command('clickWhenEnabled', add)
+  await control.command('clickWhenEnabled', form)
+  await control.command('waitFor', name, { visible: true })
 }
 
 export async function openStandInDetails(control) {
   const details = '[data-testid="stand-in-details-open"]'
-  await openStandInConversationFromHome(control, details)
+  await control.command('waitFor', details, { visible: true })
   if (
     (await control.command('getElementCount', '[data-testid="stand-in-details-popover"]')) === '0'
   )
@@ -60,9 +60,6 @@ export async function verifyReadOnlyWorkActivity(control, taskId, captureScreens
 export async function openStandInSettings(control) {
   await openStandInDetails(control)
   await control.command('clickWhenEnabled', '[data-testid="stand-in-settings-open"]')
-  const advanced = '[data-testid="stand-in-chat-advanced"]'
-  if ((await control.command('getElementCount', advanced)) !== '0')
-    await control.command('clickWhenEnabled', advanced)
   await control.command('waitFor', '[data-testid="stand-in-profile-panel"]')
 }
 

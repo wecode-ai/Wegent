@@ -58,6 +58,7 @@ import {
   StandInSettingsActions,
   StandInSettingsEntry,
   StandInSettingsError,
+  StandInSettingsChatGuide,
   StandInSettingsHeader,
   StandInSettingsPanel,
   StandInSettingsShortcuts,
@@ -82,6 +83,7 @@ export interface StandInSettingsHandle {
 interface StandInSettingsPageProps {
   shortcuts?: StandInSettingsShortcut[]
   footerLeading?: ReactNode
+  onOpenChat?(): void
   api: SharedWorkspaceApi
   projects: CollaborationProject[]
   services: WorkbenchServices
@@ -110,6 +112,7 @@ export function StandInSettingsPage({ ref, ...props }: StandInSettingsPageProps)
 function StandInSettingsEditor({
   shortcuts,
   footerLeading,
+  onOpenChat,
   projects,
   services,
   devices,
@@ -607,6 +610,13 @@ function StandInSettingsEditor({
         }
         close={onCancel ? { testId: 'stand-in-close', onClick: closeSettings } : undefined}
       />
+      {onOpenChat && !initialProject && (view === 'main' || view === 'create') && (
+        <StandInSettingsChatGuide
+          create={view === 'create'}
+          disabled={saving || loading}
+          onOpenChat={onOpenChat}
+        />
+      )}
       {!loading && draft && initialProject && (view === 'project' || view === 'create') && (
         <div className={view === 'create' ? 'mb-4' : undefined}>
           <StandInProjectSetup

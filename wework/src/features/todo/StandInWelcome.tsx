@@ -1,27 +1,31 @@
+import weworkLogo from '../../../resources/icons/icon.png'
 import { Button } from '@/components/ui/button'
+import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import {
   ArrowRightLeft,
-  ChevronDown,
   CalendarDays,
-  Check,
   CheckSquare,
   ChevronRight,
   ClipboardList,
   Code2,
   FileCheck,
+  FileText,
   FolderOpen,
   HardDrive,
   LayoutGrid,
   ListTodo,
   MessageSquare,
+  Plus,
   Reply,
   Route,
   ScrollText,
+  Settings,
   X,
 } from 'lucide-react'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { StandInWelcomeShape } from './standInWelcomeMotion'
 
 const featuredExamples = [
@@ -29,30 +33,35 @@ const featuredExamples = [
   { id: 'development', icon: Code2, shape: 'orbit' },
   { id: 'daily_check', icon: CalendarDays, shape: 'agenda' },
   { id: 'knowledge', icon: FolderOpen, shape: 'list' },
-  { id: 'weekly_review', icon: ScrollText, shape: 'agenda' },
+  { id: 'weekly_review', icon: ScrollText, shape: 'review' },
 ] as const
 
 const exampleGroups = {
   daily: [
-    { id: 'disk_space', icon: HardDrive, shape: 'list' },
-    { id: 'brief', icon: ListTodo, shape: 'list' },
-    { id: 'project', icon: Route, shape: 'orbit' },
-    { id: 'weekly', icon: ScrollText, shape: 'list' },
+    { id: 'disk_space', icon: HardDrive },
+    { id: 'brief', icon: ListTodo },
+    { id: 'project', icon: Route },
+    { id: 'weekly', icon: ScrollText },
   ],
   meetings: [
-    { id: 'meeting_prep', icon: CalendarDays, shape: 'agenda' },
-    { id: 'recap', icon: ClipboardList, shape: 'list' },
-    { id: 'handoff', icon: ArrowRightLeft, shape: 'connection' },
+    { id: 'meeting_prep', icon: CalendarDays },
+    { id: 'recap', icon: ClipboardList },
+    { id: 'handoff', icon: ArrowRightLeft },
   ],
   decisions: [
-    { id: 'launch', icon: FileCheck, shape: 'agenda' },
-    { id: 'reply', icon: Reply, shape: 'connection' },
-    { id: 'decision', icon: CheckSquare, shape: 'agenda' },
+    { id: 'launch', icon: FileCheck },
+    { id: 'reply', icon: Reply },
+    { id: 'decision', icon: CheckSquare },
   ],
 } as const
 
-const examples = [...featuredExamples, ...Object.values(exampleGroups).flat()]
-type Example = (typeof examples)[number]
+type Example =
+  | (typeof featuredExamples)[number]
+  | (typeof exampleGroups)[keyof typeof exampleGroups][number]
+
+const creationExamples = featuredExamples.filter(
+  ({ id }) => id === 'dingtalk_reply' || id === 'development' || id === 'knowledge'
+)
 
 function StandInTemplateLibrary({
   close,
@@ -119,220 +128,220 @@ function StandInTemplateLibrary({
 }
 
 export interface StandInStarterRequest {
-  prompt?: string
-  intent?: 'create'
-}
-
-export function StandInConversationTemplates({ onSelect }: { onSelect(prompt: string): void }) {
-  const { t } = useTranslation('common')
-  const [expanded, setExpanded] = useState(false)
-  const [libraryOpen, setLibraryOpen] = useState(false)
-  const applyTemplate = ({ id }: Example) => {
-    onSelect(t(`standIn.welcome.examples.${id}.prompt`))
-    setExpanded(false)
-  }
-  return (
-    <div className="flex flex-wrap items-center gap-2 px-1">
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        aria-expanded={expanded}
-        data-testid="stand-in-chat-templates"
-        className="min-h-11 md:min-h-8"
-        onClick={() => setExpanded(!expanded)}
-      >
-        {t('standIn.welcome.templates')}
-      </Button>
-      {expanded && (
-        <>
-          {featuredExamples.map(example => (
-            <Button
-              key={example.id}
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid={`stand-in-chat-template-${example.id}`}
-              className="min-h-11 md:min-h-8"
-              onClick={() => applyTemplate(example)}
-            >
-              {t(`standIn.welcome.examples.${example.id}.title`)}
-            </Button>
-          ))}
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-testid="stand-in-chat-more-templates"
-            className="min-h-11 md:min-h-8"
-            aria-haspopup="dialog"
-            onClick={() => setLibraryOpen(true)}
-          >
-            {t('standIn.welcome.more_templates')}
-          </Button>
-        </>
-      )}
-      {libraryOpen && (
-        <StandInTemplateLibrary close={() => setLibraryOpen(false)} onSelect={applyTemplate} />
-      )}
-    </div>
-  )
+  id: number
+  text: string
 }
 
 export function StandInWelcome({
   active,
-  busy,
-  error,
-  selectedPrompt,
-  onStart,
-  onAdvanced,
+  mode = 'templates',
+  onSelect,
+  onClose,
+  onOpenSettings,
+  onOpenCreateForm,
+  settingsLabel,
+  templateTarget,
 }: {
   active: boolean
-  busy: boolean
-  error?: string
-  selectedPrompt?: string
-  onStart(prompt?: string): void
-  onAdvanced(): void
+  mode?: 'templates' | 'create'
+  onSelect(prompt: string): void
+  onClose?(): void
+  onOpenSettings?(trigger: HTMLElement): void
+  onOpenCreateForm?(trigger: HTMLElement): void
+  settingsLabel?: string
+  templateTarget?: HTMLElement | null
 }) {
   const { t } = useTranslation('common')
+  const titleId = useId()
+  const gearLabel = settingsLabel ?? t('standIn.workspace.details_manage')
   const [libraryOpen, setLibraryOpen] = useState(false)
-  const [selected, setSelected] = useState<Example | undefined>(() =>
-    selectedPrompt
-      ? examples.find(({ id }) => t(`standIn.welcome.examples.${id}.prompt`) === selectedPrompt)
-      : undefined
-  )
-  const motion = useRef<{ shape: StandInWelcomeShape; redraw?: () => void }>({
-    shape: selected?.shape ?? 'idle',
-  })
+  const [motionReady, setMotionReady] = useState(false)
+  const shape = useRef<StandInWelcomeShape>('idle')
+  const redraw = useRef<() => void>(undefined)
   const canvasRef = useCallback(
     (canvas: HTMLCanvasElement | null) => {
       if (!canvas || !active) return
       let mounted = true
       let dispose: (() => void) | undefined
-      void import('./standInWelcomeMotion').then(({ animateStandInWelcome }) => {
-        if (!mounted) return
-        const animation = animateStandInWelcome(canvas, () => motion.current.shape)
-        canvas.hidden = !animation
-        motion.current.redraw = animation?.redraw
-        dispose = animation?.dispose
-      })
+      void import('./standInWelcomeMotion')
+        .then(({ animateStandInWelcome }) => {
+          if (!mounted) return
+          const animation = animateStandInWelcome(canvas, () => shape.current)
+          redraw.current = animation?.redraw
+          dispose = animation?.dispose
+          setMotionReady(Boolean(animation))
+        })
+        .catch(error => {
+          if (!mounted) return
+          setMotionReady(false)
+          console.warn('Could not initialize assistant template animation', error)
+        })
       return () => {
         mounted = false
-        motion.current.redraw = undefined
+        shape.current = 'idle'
+        redraw.current = undefined
         dispose?.()
       }
     },
     [active]
   )
-  const selectExample = (example: Example | undefined) => {
-    motion.current.shape = example?.shape ?? 'idle'
-    motion.current.redraw?.()
-    setSelected(example)
+  const previewShape = (next: StandInWelcomeShape) => {
+    shape.current = next
+    redraw.current?.()
   }
-  const key = selected && `standIn.welcome.examples.${selected.id}`
+  const creating = mode === 'create'
+  const openSettings = creating ? undefined : onOpenSettings
+  const openCreateForm = creating ? onOpenCreateForm : undefined
+  const selectExample = ({ id }: Example) => onSelect(t(`standIn.welcome.examples.${id}.prompt`))
+  const rowClass =
+    'h-auto min-h-14 justify-start gap-3 rounded-xl px-2.5 py-2 text-left whitespace-normal'
+  const iconClass =
+    'flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted text-text-secondary'
+  const templateRows = (
+    <div
+      className="p-1 text-left"
+      data-testid="stand-in-welcome-templates"
+      role="group"
+      aria-labelledby={titleId}
+    >
+      {(openCreateForm || onClose) && (
+        <div className="flex items-center gap-1">
+          <p className="min-w-0 flex-1 px-2.5 text-sm text-text-secondary">
+            {t('standIn.welcome.template_draft_hint')}
+          </p>
+          {openCreateForm && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="shrink-0"
+              aria-haspopup="dialog"
+              data-testid="stand-in-welcome-create-form"
+              onClick={event => openCreateForm(event.currentTarget)}
+            >
+              <FileText aria-hidden="true" className="size-4 shrink-0 text-text-secondary" />
+              {t('standIn.welcome.create_form')}
+            </Button>
+          )}
+          {onClose && (
+            <Tooltip label={t(creating ? 'standIn.close' : 'standIn.welcome.collapse_templates')}>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label={t(creating ? 'standIn.close' : 'standIn.welcome.collapse_templates')}
+                className="shrink-0 text-text-secondary md:size-7"
+                data-testid="stand-in-welcome-close"
+                onClick={onClose}
+              >
+                <X aria-hidden="true" className="size-4" />
+              </Button>
+            </Tooltip>
+          )}
+        </div>
+      )}
+      <div className="grid max-h-[min(30dvh,13.5rem)] grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))] gap-1.5 overflow-y-auto">
+        {(creating ? creationExamples : featuredExamples).map(example => {
+          const copy = `standIn.welcome.examples.${example.id}`
+          return (
+            <Button
+              key={example.id}
+              type="button"
+              variant="ghost"
+              data-testid={`stand-in-welcome-example-${example.id}`}
+              className={rowClass}
+              onPointerEnter={() => previewShape(example.shape)}
+              onPointerLeave={() => previewShape('idle')}
+              onFocus={() => previewShape(example.shape)}
+              onBlur={() => previewShape('idle')}
+              onClick={() => selectExample(example)}
+            >
+              <span className={iconClass}>
+                <example.icon aria-hidden="true" className="size-4" />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="font-medium text-text-primary">{t(`${copy}.title`)}</span>
+                <span className="text-xs font-normal text-text-secondary">{t(`${copy}.hint`)}</span>
+              </span>
+            </Button>
+          )
+        })}
+        {!creating ? (
+          <Button
+            type="button"
+            variant="ghost"
+            aria-haspopup="dialog"
+            data-testid="stand-in-welcome-more"
+            className={rowClass}
+            onClick={() => setLibraryOpen(true)}
+          >
+            <span className={iconClass}>
+              <LayoutGrid aria-hidden="true" className="size-4" />
+            </span>
+            <span className="min-w-0 flex-1">{t('standIn.welcome.more_templates')}</span>
+            <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-text-secondary" />
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="ghost"
+            data-testid="stand-in-welcome-create-blank"
+            className={rowClass}
+            onClick={() => onSelect(t('standIn.welcome.create_blank_prompt'))}
+          >
+            <span className={iconClass}>
+              <Plus aria-hidden="true" className="size-4" />
+            </span>
+            <span className="min-w-0 flex-1">{t('standIn.welcome.create_blank')}</span>
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+
   return (
     <section
-      className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto px-4 pt-[clamp(1.25rem,5dvh,3.5rem)] pb-8"
+      aria-labelledby={titleId}
+      className="flex min-h-0 flex-1 overflow-y-auto px-4 pt-10"
       data-testid="stand-in-welcome"
     >
-      <div className="w-full max-w-4xl text-center">
-        <canvas
-          ref={canvasRef}
-          aria-hidden="true"
-          className={`mx-auto aspect-[2/1] w-full ${selected ? 'max-h-[min(30dvh,24rem)]' : 'max-h-[min(42dvh,30rem)]'}`}
-        />
-        <h1 className="heading-lg text-balance">{t('standIn.welcome.title')}</h1>
-        <div className="mx-auto mt-6 max-w-[42rem] rounded-3xl border border-border bg-background p-2.5 text-left shadow-sm sm:p-3">
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))] gap-1.5">
-            {featuredExamples.map(example => {
-              const isSelected = selected?.id === example.id
-              const Indicator = isSelected ? Check : ChevronDown
-              const copy = `standIn.welcome.examples.${example.id}`
-              return (
-                <Button
-                  key={example.id}
-                  type="button"
-                  variant="ghost"
-                  aria-pressed={isSelected}
-                  data-testid={`stand-in-welcome-example-${example.id}`}
-                  className="group h-auto min-h-14 w-full justify-start gap-3 rounded-2xl px-2.5 py-2.5 text-left whitespace-normal hover:bg-muted focus-visible:ring-2 aria-pressed:bg-focus/10"
-                  onClick={() => selectExample(isSelected ? undefined : example)}
-                >
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted text-text-secondary group-aria-pressed:bg-focus/15 group-aria-pressed:text-focus">
-                    <example.icon aria-hidden="true" className="size-4" />
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="font-medium text-text-primary">{t(`${copy}.title`)}</span>
-                    <span className="text-xs font-normal text-text-secondary">
-                      {t(`${copy}.hint`)}
-                    </span>
-                  </span>
-                  <Indicator
-                    aria-hidden="true"
-                    className="size-4 shrink-0 text-text-secondary group-aria-pressed:text-focus"
-                  />
-                </Button>
-              )
-            })}
-            <Button
-              type="button"
-              variant="ghost"
-              aria-haspopup="dialog"
-              data-testid="stand-in-welcome-more"
-              className="h-auto min-h-14 w-full justify-start gap-3 rounded-2xl px-2.5 py-2.5 text-left whitespace-normal text-text-secondary hover:bg-muted focus-visible:ring-2"
-              onClick={() => setLibraryOpen(true)}
-            >
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted">
-                <LayoutGrid aria-hidden="true" className="size-4" />
-              </span>
-              {t('standIn.welcome.more_templates')}
-              <ChevronRight aria-hidden="true" className="ml-auto size-4 shrink-0" />
-            </Button>
+      <div className="relative mx-auto mt-auto w-full max-w-[42rem] text-center">
+        {openSettings && (
+          <div className="absolute top-0 right-0 z-10 flex gap-1 text-text-secondary">
+            <Tooltip label={gearLabel}>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label={gearLabel}
+                data-testid="stand-in-welcome-advanced"
+                onClick={event => openSettings(event.currentTarget)}
+              >
+                <Settings aria-hidden="true" className="size-4" />
+              </Button>
+            </Tooltip>
           </div>
-          {error && (
-            <p role="alert" className="mt-2 px-2 text-sm text-error">
-              {error}
-            </p>
-          )}
-          {key && (
-            <div
-              data-testid="stand-in-welcome-preview"
-              tabIndex={0}
-              aria-label={t(`${key}.title`)}
-              className="mt-3 mb-1 max-h-36 overflow-y-auto border-l-2 border-focus/40 py-2 pr-2 pl-3.5 sm:ml-2"
-            >
-              <p className="mb-1 text-xs font-semibold text-text-primary">{t(`${key}.title`)}</p>
-              <p className="text-sm leading-relaxed whitespace-pre-wrap text-text-secondary">
-                {t(`${key}.prompt`)}
-              </p>
-            </div>
-          )}
-          <div className="mt-2 flex flex-wrap items-center gap-x-1 gap-y-1.5 border-t border-border px-1 pt-2">
-            <Button
-              type="button"
-              data-testid="stand-in-welcome-start"
-              disabled={busy}
-              aria-busy={busy}
-              className="min-h-11 rounded-full px-4 md:min-h-8"
-              onClick={() => onStart(key ? t(`${key}.prompt`) : undefined)}
-            >
-              {t(
-                busy ? 'standIn.loading' : key ? 'standIn.welcome.try' : 'standIn.onboarding.start'
-              )}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              data-testid="stand-in-welcome-advanced"
-              disabled={busy}
-              className="ml-auto min-h-11 text-text-secondary md:min-h-8"
-              onClick={onAdvanced}
-            >
-              {t('standIn.welcome.advanced')}
-            </Button>
-          </div>
+        )}
+        <div className="overflow-hidden">
+          <canvas
+            ref={canvasRef}
+            aria-hidden="true"
+            hidden={!active || !motionReady}
+            className="mx-auto -mt-[min(2.5dvh,3vw,1.25rem)] aspect-[3/2] max-h-[min(46dvh,27rem)] w-full"
+          />
         </div>
-        {libraryOpen && (
+        {(!active || !motionReady) && (
+          <img src={weworkLogo} alt="" className="mx-auto mb-3 size-12 rounded-xl" />
+        )}
+        <h2 id={titleId} className="heading-lg text-balance">
+          {t(creating ? 'standIn.welcome.create_title' : 'standIn.welcome.title')}
+        </h2>
+        {templateTarget ? (
+          createPortal(templateRows, templateTarget)
+        ) : (
+          <div className="mt-3 rounded-2xl border border-border">{templateRows}</div>
+        )}
+        {active && !creating && libraryOpen && (
           <StandInTemplateLibrary close={() => setLibraryOpen(false)} onSelect={selectExample} />
         )}
       </div>

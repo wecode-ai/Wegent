@@ -50,7 +50,7 @@ export function onboardingArrangementIds(items) {
 /** Checks first-use connection setup separately from the existing help examples. */
 async function verifyGuideExamples(control, completed = false) {
   if (!completed) {
-    const advanced = '[data-testid="stand-in-welcome-advanced"]'
+    const advanced = '[data-testid="stand-in-welcome-advanced"][aria-label="设置我的助理"]'
     await control.command('waitFor', `${advanced}, ${GUIDE}`, { visible: true })
     if ((await control.command('getElementCount', GUIDE, { visible: true })) === '0')
       await control.command('clickWhenEnabled', advanced)

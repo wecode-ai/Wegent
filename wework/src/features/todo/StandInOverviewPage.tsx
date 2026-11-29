@@ -42,12 +42,8 @@ import {
 } from '@/api/personalAssistantAccount'
 import { StandInGhostRevisionPanel } from './StandInGhostRevisionPanel'
 import { StandInMemoryPanel } from './StandInMemoryPanel'
-import { StandInOnboarding, type StandInLaunch } from './StandInOnboarding'
-import {
-  StandInConversationTemplates,
-  StandInWelcome,
-  type StandInStarterRequest,
-} from './StandInWelcome'
+import { StandInOnboarding } from './StandInOnboarding'
+import { StandInWelcome, type StandInStarterRequest } from './StandInWelcome'
 import { createStandInOverviewSource, standInOverviewSourceKey } from './standInOverviewSource'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
 import { standInProcessingFailure } from './standInProcessingFailure'
@@ -68,6 +64,7 @@ import { resolveAssistantExecutionDevice } from './personalAssistantDeviceSettin
 import type { StandInRoleLocation } from './useStandInRoleDirectory'
 
 type SettingsProps = ComponentProps<typeof StandInSettingsPage>
+let transferredDraftSequence = 0
 
 /** Hosts personal conversations, work and settings on the selected Executor. */
 export function StandInOverviewPage({
@@ -161,6 +158,8 @@ export function StandInOverviewPage({
   )
   const setDetailsAnchor = (anchor: null) => setDetailsTarget(anchor)
   const detailsTrigger = useRef<HTMLButtonElement>(null)
+  const overviewRef = useRef<HTMLElement>(null)
+  const focusConversation = useRef(false)
   const profileTrigger = useRef<HTMLElement | null>(null)
   const rememberProfileTrigger = useCallback(
     (trigger?: HTMLElement) => {
@@ -182,12 +181,13 @@ export function StandInOverviewPage({
     requestNavigation,
   } = overview
   const [review, setReview] = useState<{ proposalId: string } | 'status' | 'work' | null>(null)
-  const [welcome, setWelcome] = useState(starterHome && !initialSelectedRoleId)
-  const [keepConversationMounted, setKeepConversationMounted] = useState(false)
-  const [chatIntent, setChatIntent] = useState<'create' | 'manage'>()
-  const starterAttempt = useRef<StandInStarterRequest>(undefined)
+  const [chooser, setChooser] = useState<{
+    mode: 'create' | 'templates' | 'collapsed'
+    trigger?: HTMLElement
+    previousMode?: 'templates' | 'collapsed'
+  }>()
+  const [createViaChat, setCreateViaChat] = useState(false)
   const clearStarter = () => {
-    starterAttempt.current = undefined
     onStarterRequestChange?.()
   }
   const [guideOpen, setGuideOpen] = useState(false)
@@ -215,8 +215,8 @@ export function StandInOverviewPage({
   const teamLead = team?.leadId === '@primary' ? undefined : team?.leadId
   const openTeam = (team: StandInTeam) => {
     clearStarter()
-    setWelcome(false)
-    setChatIntent(undefined)
+    setChooser(undefined)
+    setCreateViaChat(false)
     setSelectedShare(null)
     setSelectedTeam({ owner: teamOwner, id: team.id })
     setDetailsTarget(null)
@@ -310,12 +310,19 @@ export function StandInOverviewPage({
       onSelectLocation?.(primaryDeviceId)
       return
     }
+    focusConversation.current = false
     rememberProfileTrigger(trigger)
     setProfile(target)
   }
   const focusTarget = useMemo(
     () => ({
       get current() {
+        if (focusConversation.current) {
+          const editor = overviewRef.current?.querySelector<HTMLElement>(
+            '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"][contenteditable="true"]'
+          )
+          if (editor) return editor
+        }
         return profileTrigger.current?.isConnected ? profileTrigger.current : detailsTrigger.current
       },
     }),
@@ -422,8 +429,8 @@ export function StandInOverviewPage({
   const chooseRole = (id?: string, executionDevice?: string) =>
     leavePanel(() => {
       clearStarter()
-      setWelcome(false)
-      setChatIntent(undefined)
+      setChooser(undefined)
+      setCreateViaChat(false)
       setSelectedTeam(null)
       setSelectedShare(null)
       const target =
@@ -442,39 +449,38 @@ export function StandInOverviewPage({
       setDetailsAnchor(null)
       setProfile(null)
     })
-  const openStarter = () =>
-    leavePanel(() => {
-      clearStarter()
-      if (primaryDeviceId && deviceId !== primaryDeviceId && onSelectLocation) {
-        onSelectLocation(primaryDeviceId)
+  const closeChooser = () => {
+    const mode = chooser?.mode === 'create' ? chooser.previousMode : 'collapsed'
+    setChooser(mode ? { mode } : undefined)
+    const trigger =
+      chooser?.trigger ??
+      overviewRef.current?.querySelector<HTMLElement>('[data-testid="stand-in-chat-templates"]')
+    trigger?.focus()
+  }
+  const selectTemplate = (prompt: string) => {
+    const create = chooser?.mode === 'create'
+    setChooser({ mode: 'collapsed' })
+    if (create) {
+      if (primaryDeviceId && (primaryDeviceId !== deviceId || linkedRole) && onSelectLocation) {
+        onStarterRequestChange?.({ id: --transferredDraftSequence, text: prompt })
+        onSelectLocation(primaryDeviceId, '@primary')
         return
       }
-      setDetailsAnchor(null)
-      setReview(null)
-      setProfile(null)
       setSelectedTeam(null)
       setSelectedShare(null)
       setRoleId(undefined)
-      setChatIntent(undefined)
-      setKeepConversationMounted(true)
-      setWelcome(true)
-    })
-  const continueFromStarter = (request = pendingStarter) => {
-    clearStarter()
-    setWelcome(false)
-    setRoleId(undefined)
-    setChatIntent(request?.intent)
-    if (request?.prompt) overview.draftExample(request.prompt)
-  }
-  const startFromWelcome = async (launch: StandInLaunch, request: StandInStarterRequest) => {
-    if (launch.busy) return
-    starterAttempt.current = request
-    onStarterRequestChange?.(request)
-    if ((await launch.start()) && starterAttempt.current === request) continueFromStarter(request)
+      setCreateViaChat(true)
+    }
+    overview.draftExample(prompt)
+    overviewRef.current
+      ?.querySelector<HTMLElement>(
+        '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"][contenteditable="true"]'
+      )
+      ?.focus()
   }
   const applyProposal = async (accept: boolean) => {
     const applied = await resolveProposal(accept)
-    if (!accept || !applied || !saved || chatIntent !== 'create') return
+    if (!accept || !applied || !saved || !createViaChat) return
     const existing = new Set(saved.roles.map(role => role.id))
     const added = applied.roles.filter(role => !existing.has(role.id))
     if (added.length === 1) chooseRole(added[0].id, added[0].executionDeviceId)
@@ -637,8 +643,7 @@ export function StandInOverviewPage({
             onSettings={() => {
               setDetailsAnchor(null)
               setCalendarRequest(0)
-              if (starterHome && !showWelcome && saved) setChatIntent('manage')
-              else openProfile(role ? 'role' : 'primary', detailsAnchor)
+              openProfile(roleId ? 'role' : 'primary', detailsAnchor)
             }}
             onGuide={() => {
               setDetailsAnchor(null)
@@ -688,25 +693,31 @@ export function StandInOverviewPage({
     deviceId &&
     linkedConversationAvailable &&
     (state.saved || (!state.loading && !state.error))
-  const showWelcome = welcome && !profile && Boolean(state.saved || !state.error)
+  const chatAvailable = Boolean(conversationAvailable && conversationDevice)
+  const transferredDraft = !roleId && !team && !shared ? pendingStarter : undefined
+  const openChatFromProfile = (create = false) =>
+    leavePanel(() => {
+      setChooser({ mode: 'collapsed' })
+      if (create) {
+        setSelectedTeam(null)
+        setSelectedShare(null)
+        setRoleId(undefined)
+        setCreateViaChat(true)
+      }
+      overview.draftExample(
+        t(create ? 'standIn.welcome.create_blank_prompt' : 'standIn.welcome.manage_example_prompt')
+      )
+      focusConversation.current = true
+      setProfile(null)
+    })
   const content: ComponentProps<typeof StandInOnboarding>['children'] = (resumeSetup, launch) => (
     <section
       className="relative flex h-full min-h-0 min-w-0 bg-background text-base text-text-primary"
       data-testid="stand-in-overview"
+      ref={overviewRef}
     >
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-start gap-2 border-b border-border px-5 py-2">
-          {starterHome && !welcome && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="stand-in-welcome-open"
-              className="min-h-11 rounded-md px-2 hover:bg-muted md:min-h-8"
-              onClick={openStarter}
-            >
-              {t('standIn.welcome.home')}
-            </ControlButton>
-          )}
           {onOpenDashboard && (
             <ControlButton
               variant="unstyled"
@@ -726,27 +737,15 @@ export function StandInOverviewPage({
             deviceId={deviceId}
             retiredRoles={retiredRoles}
             matchDevice={!!roleLocations}
-            launchBusy={welcome && launch?.busy}
-            chooseRole={(id, target) => {
-              if (!welcome || id || !launch) {
-                chooseRole(id, target)
-                return
-              }
-              void startFromWelcome(launch, {})
-            }}
+            chooseRole={chooseRole}
             onCreate={trigger =>
               leavePanel(() => {
                 setCalendarRequest(0)
-                if (!starterHome || (primaryDeviceId && deviceId !== primaryDeviceId)) {
-                  openProfile('create', trigger)
-                  return
-                }
-                if (welcome && launch) {
-                  void startFromWelcome(launch, { intent: 'create' })
-                } else {
-                  chooseRole()
-                  setChatIntent('create')
-                }
+                setChooser(current => ({
+                  mode: 'create',
+                  trigger,
+                  previousMode: current?.mode === 'create' ? current.previousMode : current?.mode,
+                }))
               })
             }
           />
@@ -762,8 +761,8 @@ export function StandInOverviewPage({
               onOpenTeam={openTeam}
               onOpenShare={entry => {
                 clearStarter()
-                setWelcome(false)
-                setChatIntent(undefined)
+                setChooser(undefined)
+                setCreateViaChat(false)
                 setSelectedTeam(null)
                 setSelectedShare({ owner: teamOwner, entry })
               }}
@@ -786,7 +785,7 @@ export function StandInOverviewPage({
               </ControlButton>
             </Tooltip>
           )}
-          {!showWelcome && !team && !shared && (
+          {!team && !shared && (
             <Tooltip label={t('standIn.workspace.details_title')} side="bottom" align="end">
               <ControlButton
                 variant="unstyled"
@@ -807,7 +806,7 @@ export function StandInOverviewPage({
               </ControlButton>
             </Tooltip>
           )}
-          {!welcome && !team && !shared && (
+          {!team && !shared && (
             <p data-testid="stand-in-role-help" className="w-full text-sm text-text-secondary">
               {t('standIn.workspace.role_help')}
             </p>
@@ -819,149 +818,140 @@ export function StandInOverviewPage({
           </p>
         )}
         {!roleId && !team && !shared && resumeSetup}
-        {showWelcome && launch && (
-          <StandInWelcome
-            active={active}
-            busy={launch.busy}
-            error={launch.error}
-            selectedPrompt={pendingStarter?.prompt}
-            onStart={prompt => void startFromWelcome(launch, { prompt })}
-            onAdvanced={() => {
-              clearStarter()
-              launch.openAdvanced()
-            }}
-          />
-        )}
-        {!(showWelcome && launch) &&
-          (state.loading && !state.saved ? (
-            <p role="status" className="p-5 text-text-secondary">
-              {t('standIn.loading')}
-            </p>
-          ) : state.error && !state.saved ? (
-            <div role="alert" className="p-5 text-error">
-              <p>{state.error}</p>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="stand-in-overview-retry"
-                onClick={reload}
-                className="mt-2 min-h-11 min-w-11 underline md:min-h-8"
-              >
-                {t('standIn.reload')}
-              </ControlButton>
-              {deviceId === primaryDeviceId && headerActions}
-            </div>
-          ) : null)}
-        {(!showWelcome || keepConversationMounted) &&
-          (state.saved || (!state.loading && !state.error)) && (
-            <div className={showWelcome ? 'hidden' : 'contents'} inert={showWelcome}>
-              {api &&
-              conversationDevice &&
-              linkedConversationAvailable &&
-              (team || shared || roleId || !resumeSetup) ? (
-                <StandInConversation
-                  delegationPanelOpen={delegationPanelOpen}
-                  sidebarTasks={
-                    team || shared
-                      ? undefined
-                      : {
-                          items: roleItems,
-                          inbox: visibleInbox,
-                          onAllActivity: () => setReview('work'),
-                        }
-                  }
-                  renderDetails={team || shared ? undefined : renderDetails}
-                  contentFooter={
-                    !team && !shared && !viewedProposalId && (proposalCard || proposalFailure) ? (
-                      <>
-                        {proposalCard}
-                        {proposalFailure}
-                      </>
-                    ) : null
-                  }
-                  starterActions={
-                    starterHome &&
-                    !team &&
-                    !shared &&
-                    (chatIntent ? (
-                      <div className="flex flex-wrap items-center gap-2 px-1">
-                        <p className="basis-full text-sm text-text-secondary">
-                          {t('standIn.welcome.' + chatIntent + '_hint')}
-                        </p>
-                        <ControlButton
-                          type="button"
-                          variant="outline"
-                          data-testid="stand-in-chat-intent-template"
-                          onClick={() =>
-                            overview.draftExample(t('standIn.welcome.' + chatIntent + '_prompt'))
+        {state.loading && !state.saved ? (
+          <p role="status" className="p-5 text-text-secondary">
+            {t('standIn.loading')}
+          </p>
+        ) : state.error && !state.saved ? (
+          <div role="alert" className="p-5 text-error">
+            <p>{state.error}</p>
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="stand-in-overview-retry"
+              onClick={reload}
+              className="mt-2 min-h-11 min-w-11 underline md:min-h-8"
+            >
+              {t('standIn.reload')}
+            </ControlButton>
+            {deviceId === primaryDeviceId && headerActions}
+          </div>
+        ) : null}
+        {(state.saved || (!state.loading && !state.error)) && (
+          <div className="contents">
+            {api &&
+            conversationDevice &&
+            linkedConversationAvailable &&
+            (team || shared || roleId || !resumeSetup) ? (
+              <StandInConversation
+                delegationPanelOpen={delegationPanelOpen}
+                sidebarTasks={
+                  team || shared
+                    ? undefined
+                    : {
+                        items: roleItems,
+                        inbox: visibleInbox,
+                        onAllActivity: () => setReview('work'),
+                      }
+                }
+                renderDetails={team || shared ? undefined : renderDetails}
+                contentFooter={
+                  !team && !shared && !viewedProposalId && (proposalCard || proposalFailure) ? (
+                    <>
+                      {proposalCard}
+                      {proposalFailure}
+                    </>
+                  ) : null
+                }
+                templates={
+                  (!team && !shared) || chooser?.mode === 'create'
+                    ? (templateTarget, visible) => (
+                        <StandInWelcome
+                          active={active && visible}
+                          templateTarget={templateTarget}
+                          mode={chooser?.mode === 'create' ? 'create' : 'templates'}
+                          onClose={closeChooser}
+                          settingsLabel={
+                            !roleId && launch?.openAdvanced
+                              ? t('standIn.onboarding.connect_title')
+                              : undefined
                           }
-                        >
-                          {t('standIn.welcome.' + chatIntent + '_label')}
-                        </ControlButton>
-                        <ControlButton
-                          type="button"
-                          variant="unstyled"
-                          data-testid="stand-in-chat-intent-cancel"
-                          onClick={() => setChatIntent(undefined)}
-                        >
-                          {t('standIn.cancel')}
-                        </ControlButton>
-                        <ControlButton
-                          type="button"
-                          variant="unstyled"
-                          data-testid="stand-in-chat-advanced"
-                          onClick={event =>
-                            openProfile(
-                              chatIntent === 'create' ? 'create' : role ? 'role' : 'primary',
-                              event.currentTarget
-                            )
+                          onSelect={prompt => {
+                            selectTemplate(prompt)
+                            if (!roleId && !team && !shared && launch && !launch.busy)
+                              void launch.start()
+                          }}
+                          onOpenCreateForm={
+                            chooser?.mode === 'create'
+                              ? trigger =>
+                                  leavePanel(() => {
+                                    setCalendarRequest(0)
+                                    openProfile('create', trigger)
+                                  })
+                              : undefined
                           }
-                        >
-                          {t('standIn.welcome.advanced')}
-                        </ControlButton>
-                      </div>
-                    ) : (
-                      <StandInConversationTemplates onSelect={overview.draftExample} />
-                    ))
-                  }
-                  draftRequest={
-                    !team && !shared && exampleDraft?.roleId === roleId ? exampleDraft : undefined
-                  }
-                  onDraftRequestConsumed={id =>
+                          onOpenSettings={trigger =>
+                            leavePanel(() => {
+                              setCalendarRequest(0)
+                              if (!roleId && launch?.openAdvanced) {
+                                launch.openAdvanced()
+                              } else {
+                                openProfile(roleId ? 'role' : 'primary', trigger)
+                              }
+                            })
+                          }
+                        />
+                      )
+                    : undefined
+                }
+                showTemplates={chooser ? chooser.mode !== 'collapsed' : undefined}
+                onSubmitWhileTemplatesOpen={() => setChooser({ mode: 'collapsed' })}
+                onOpenTemplates={
+                  !team && !shared
+                    ? (trigger, expanded) =>
+                        expanded ? closeChooser() : setChooser({ mode: 'templates', trigger })
+                    : undefined
+                }
+                draftRequest={
+                  transferredDraft ??
+                  (!team && !shared && exampleDraft?.roleId === roleId ? exampleDraft : undefined)
+                }
+                onDraftRequestConsumed={id => {
+                  if (id === transferredDraft?.id) {
+                    setCreateViaChat(true)
+                    clearStarter()
+                  } else {
                     setExampleDraft(current => (current?.id === id ? undefined : current))
                   }
-                  active={active && !showWelcome}
-                  key={JSON.stringify([
-                    conversationDevice,
-                    standInConversationTaskId(
-                      conversationUser,
-                      conversationRole,
-                      conversationScope
-                    ),
-                  ])}
-                  api={api}
-                  userId={conversationUser}
-                  deviceId={conversationDevice}
-                  roleId={conversationRole}
-                  scope={conversationScope}
-                  definition={
-                    conversationScope
-                      ? undefined
-                      : account?.definitions.find(item => item.roleId === (roleId ?? '@primary'))
-                  }
-                  settings={
-                    conversationDevice !== deviceId
-                      ? undefined
-                      : conversationRole
-                        ? saved?.roles.find(role => role.id === conversationRole)
-                        : saved?.primary
-                  }
-                  services={props.services}
-                  onOpenTask={onOpenTask}
-                />
-              ) : null}
-            </div>
-          )}
+                }}
+                active={active}
+                key={JSON.stringify([
+                  conversationDevice,
+                  standInConversationTaskId(conversationUser, conversationRole, conversationScope),
+                ])}
+                api={api}
+                userId={conversationUser}
+                deviceId={conversationDevice}
+                roleId={conversationRole}
+                scope={conversationScope}
+                definition={
+                  conversationScope
+                    ? undefined
+                    : account?.definitions.find(item => item.roleId === (roleId ?? '@primary'))
+                }
+                settings={
+                  conversationDevice !== deviceId
+                    ? undefined
+                    : conversationRole
+                      ? saved?.roles.find(role => role.id === conversationRole)
+                      : saved?.primary
+                }
+                services={props.services}
+                onOpenTask={onOpenTask}
+              />
+            ) : null}
+          </div>
+        )}
         {(!conversationAvailable || (resumeSetup && !team && !shared && !roleId)) &&
           renderDetails?.([])}
         <StandInReviewDialog
@@ -1183,6 +1173,7 @@ export function StandInOverviewPage({
                   <StandInPrimaryProfile
                     ref={panelRef}
                     shortcuts={shortcuts}
+                    onOpenChat={chatAvailable ? () => openChatFromProfile() : undefined}
                     footerLeading={
                       <>
                         {(!primaryDeviceId || deviceId === primaryDeviceId) && headerActions}
@@ -1233,6 +1224,13 @@ export function StandInOverviewPage({
                     initialCalendar={calendarRequest > 0}
                     {...props}
                     shortcuts={shortcuts}
+                    onOpenChat={
+                      chatAvailable &&
+                      (profile !== 'create' ||
+                        (!linkedRole && (!primaryDeviceId || deviceId === primaryDeviceId)))
+                        ? () => openChatFromProfile(profile === 'create')
+                        : undefined
+                    }
                     footerLeading={
                       !primaryDeviceId || deviceId === primaryDeviceId ? headerActions : undefined
                     }
@@ -1256,6 +1254,7 @@ export function StandInOverviewPage({
                     }}
                     onCancel={() => setProfile(null)}
                     onSaved={value => {
+                      if (profile === 'create') setChooser(undefined)
                       if (value.executionDeviceId && value.executionDeviceId !== deviceId) {
                         if (onSelectLocation) onSelectLocation(value.executionDeviceId, value.id)
                         else state.setDeviceId(value.executionDeviceId)
@@ -1298,7 +1297,6 @@ export function StandInOverviewPage({
         onReload: state.reload,
       }}
       startOnDemand={starterHome}
-      onOpenConversation={starterHome ? continueFromStarter : undefined}
       guideOpen={guideOpen}
       onGuideClose={() => setGuideOpen(false)}
       onExampleSelect={text =>

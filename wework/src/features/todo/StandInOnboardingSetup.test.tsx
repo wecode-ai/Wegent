@@ -297,3 +297,42 @@ test('defers setup in the assistant workspace and reopens it without saving', as
   expect(onSave).not.toHaveBeenCalled()
   expect(completeOnboarding).not.toHaveBeenCalled()
 })
+
+test('keeps the settings action available when the executor denies onboarding reads', async () => {
+  const openProfile = vi.fn()
+  const onboarding = vi.fn(async () => {
+    throw Object.assign(new Error('Request denied'), { code: 'remote_control_disabled' })
+  })
+  render(
+    <StandInOnboarding
+      api={{ onboarding } as unknown as StandInExecutorApi}
+      userId={7}
+      deviceId="remote"
+      startOnDemand
+      configuration={{
+        settings: { userId: 7, version: 0, executionDeviceId: 'remote', roles: [] },
+        loading: false,
+        error: null,
+        projects: [],
+        localDeviceId: 'local',
+        onReload: vi.fn(),
+        onSave: vi.fn(),
+      }}
+    >
+      {(_, launch) => (
+        <button
+          type="button"
+          disabled={!launch?.error}
+          onClick={launch?.openAdvanced ?? openProfile}
+        >
+          Open settings
+        </button>
+      )}
+    </StandInOnboarding>
+  )
+  const settings = screen.getByRole('button', { name: 'Open settings' })
+  await waitFor(() => expect(settings).toBeEnabled())
+  await userEvent.click(settings)
+  expect(openProfile).toHaveBeenCalledOnce()
+  expect(screen.queryByTestId('stand-in-onboarding')).not.toBeInTheDocument()
+})
