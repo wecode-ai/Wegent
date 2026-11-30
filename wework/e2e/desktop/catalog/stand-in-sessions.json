@@ -3,9 +3,9 @@
   "scenario": "./scenarios/stand-in-native-chat.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
-    "core": {
+    "cloud": {
       "order": 31500,
-      "shard": 3,
+      "shard": 5,
       "position": 2500
     }
   },

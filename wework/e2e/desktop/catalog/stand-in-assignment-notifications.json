@@ -10,9 +10,9 @@
     "wework/e2e/desktop/modules/stand-in-startup-recovery.mjs"
   ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 47000,
-      "shard": 8,
+      "shard": 3,
       "position": 7000
     }
   }

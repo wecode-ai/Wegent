@@ -3,9 +3,9 @@
   "scenario": "./scenarios/stand-in-git.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
-    "core": {
+    "cloud": {
       "order": 32500,
-      "shard": 3,
+      "shard": 1,
       "position": 99000
     }
   },

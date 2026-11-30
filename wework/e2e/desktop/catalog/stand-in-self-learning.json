@@ -16,9 +16,9 @@
     "wework/src/features/todo/StandInGhostEvidence.tsx"
   ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 40600,
-      "shard": 3,
+      "shard": 4,
       "position": 11600
     }
   }

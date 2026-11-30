@@ -9,9 +9,9 @@
     "wework/src/features/todo/StandInOnboarding.tsx"
   ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 31550,
-      "shard": 3,
+      "shard": 8,
       "position": 2950
     }
   }
