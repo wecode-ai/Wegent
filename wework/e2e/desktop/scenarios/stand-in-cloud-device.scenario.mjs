@@ -47,7 +47,9 @@ const COMPLETE = 'CLOUD_STAND_IN_DEVICE_EXECUTION_COMPLETE'
 const REOPEN_PROMPT = 'CLOUD_STAND_IN_VERIFY_REOPENED_RELAY'
 const REOPEN_COMPLETE = 'CLOUD_STAND_IN_REOPENED_RELAY_CONFIRMED'
 const PREVIOUS_ADDRESS = 'https://previous-stand-in.example.invalid/api'
-const HOLD = 'CLOUD_STAND_IN_STOP_RUNNING_CONVERSATION'
+const CLOUD_HOLD = 'CLOUD_STAND_IN_STOP_RUNNING_CONVERSATION'
+const LOCAL_HOLD = 'LOCAL_STAND_IN_STOP_RUNNING_CONVERSATION'
+const HELD_PROMPTS = [CLOUD_HOLD, LOCAL_HOLD]
 const LOCAL_NAME = 'Signed-out local stand-in'
 const LOCAL_PROMPT = 'LOCAL_STAND_IN_DEVICE_HISTORY'
 const LOCAL_COMPLETE = 'LOCAL_STAND_IN_HISTORY_PRESERVED'
@@ -100,9 +102,7 @@ export function createDesktopScenario({
 }) {
   let cloud
   let modelRequests = 0
-  let heldResponse
-  let heldRequestSeen = false
-  let heldConnectionClosed = false
+  const heldTurns = new Map()
   let remoteSocket
   const peerClient = createStandInCloudPeerClient({
     resultDir,
@@ -206,6 +206,33 @@ export function createDesktopScenario({
       timeoutMs: uiTimeoutMs,
     })
   }
+  async function verifyStoppedTurn(control, request, taskId, threadId, holdPrompt) {
+    await until(
+      () => heldTurns.has(holdPrompt),
+      Boolean,
+      `Codex must start the held turn: ${holdPrompt}`,
+      modelResponseTimeoutMs
+    )
+    await stop(control)
+    await until(
+      () => heldTurns.get(holdPrompt)?.closed,
+      Boolean,
+      `Stopping must cancel the real model stream: ${holdPrompt}`,
+      uiTimeoutMs
+    )
+    return until(
+      () => request('runtime.tasks.get', { taskId }),
+      result => {
+        assert.equal(result.success, true, result.error)
+        assert.equal(result.task.taskId, taskId)
+        assert.equal(result.task.threadId, threadId)
+        return result.task.status === 'cancelled' && result.task.running === false
+      },
+      `The real task must project its native cancelled outcome: ${holdPrompt}`,
+      uiTimeoutMs
+    )
+  }
+
   async function observeDevice(control, device, status) {
     await control.command('navigate', 'body', { value: '/cloud-work' })
     await control.command(
@@ -434,7 +461,7 @@ export function createDesktopScenario({
     },
     prepareApp: peerClient.prepareApp,
     async cleanup() {
-      heldResponse?.end()
+      for (const { response } of heldTurns.values()) response.end()
       remoteSocket?.disconnect()
       await peerClient.cleanup()
     },
@@ -448,6 +475,7 @@ export function createDesktopScenario({
       const peerFallback = input.includes(PEER_FALLBACK_PROMPT)
       const peerCloud = input.includes(PEER_CLOUD_PROMPT)
       const offlineSwitch = input.includes(OFFLINE_SWITCH_PROMPT)
+      const holdPrompt = HELD_PROMPTS.find(prompt => input.includes(prompt))
       if (
         !reopened &&
         !peerFallback &&
@@ -455,17 +483,17 @@ export function createDesktopScenario({
         !offlineSwitch &&
         !input.includes(PROMPT) &&
         !input.includes(LOCAL_PROMPT) &&
-        !input.includes(HOLD)
+        !holdPrompt
       )
         return false
       modelRequests++
       const id = `cloud-stand-in-${modelRequests}`
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-      if (!reopened && !peerFallback && !peerCloud && !offlineSwitch && input.includes(HOLD)) {
-        heldResponse = res
-        heldRequestSeen = true
+      if (!reopened && !peerFallback && !peerCloud && !offlineSwitch && holdPrompt) {
+        const turn = { response: res, closed: false }
+        heldTurns.set(holdPrompt, turn)
         res.on('close', () => {
-          heldConnectionClosed = true
+          turn.closed = true
         })
         res.write(createSse([responseCreated(id)]))
       } else {
@@ -663,8 +691,17 @@ export function createDesktopScenario({
       await control.command('setCloudSessionToken', 'body', { value: cloud.authToken })
       await observeDevice(control, CLOUD_DEVICE_ID, '在线')
       await control.command('waitFor', testId('stand-in-overview'))
-      await stop(control)
+      await chat(control, historyRole.id, LOCAL_HOLD)
+      const localCancelled = await verifyStoppedTurn(
+        control,
+        localRpc,
+        localTaskId,
+        localFirstTurn.threadId,
+        LOCAL_HOLD
+      )
       const stoppedAccount = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+      assert.equal(stoppedAccount.lifecycle.status, 'stopped')
+      assert.ok(stoppedAccount.roles.every(row => !row.enabled))
       const beforeMigration = readProfile(remoteHome)
       assert.equal(beforeMigration.lifecycle?.status, 'stopped', 'Migration target starts stopped')
       await control.command('waitFor', testId('stand-in-migration'))
@@ -773,29 +810,10 @@ export function createDesktopScenario({
         undefined,
         'Remote conversations must not run on the local Executor'
       )
-      await sendChat(control, remoteChat, HOLD)
-      await until(
-        () => heldRequestSeen,
-        Boolean,
-        'The real cloud Codex must start the held turn',
-        modelResponseTimeoutMs
-      )
-      await stop(control)
-      await until(() => heldConnectionClosed, Boolean, 'Stopping must cancel the real model stream')
+      await sendChat(control, remoteChat, CLOUD_HOLD)
+      const cloudCancelled = await verifyStoppedTurn(control, remoteRpc, taskId, threadId, CLOUD_HOLD)
       assert.equal(readProfile(remoteHome).lifecycle.status, 'stopped')
       assert.ok(readProfile(remoteHome).roles.every(row => !row.enabled))
-      const cancelled = await until(
-        () => remoteRpc('runtime.tasks.get', { taskId }),
-        result => {
-          assert.equal(result.success, true, result.error)
-          assert.equal(result.task.taskId, taskId)
-          assert.equal(result.task.threadId, threadId)
-          return result.task.status === 'cancelled' && result.task.running === false
-        },
-        'The real remote task must project its native cancelled outcome'
-      )
-      assert.equal(cancelled.task.status, 'cancelled')
-      assert.equal(cancelled.task.running, false)
       assert.deepEqual(
         readConversationIssueState(remoteHome, taskId),
         issuesBefore,
@@ -937,6 +955,7 @@ export function createDesktopScenario({
           taskId,
           modelRequests,
           realTurnCancelled: true,
+          cancellation: { local: localCancelled.task.taskId, cloud: cloudCancelled.task.taskId },
           offlineBindingRetained: true,
           offlineSelectionSwitchVerified: true,
           offlineStoppingReloadVerified: true,
