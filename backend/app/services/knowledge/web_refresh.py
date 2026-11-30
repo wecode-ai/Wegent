@@ -546,12 +546,20 @@ async def refresh_web_document(
                 else:
                     db.rollback()
             except Exception:
-                db.rollback()
                 if not isinstance(exc, asyncio.CancelledError):
+                    db.rollback()
                     raise
                 logger.warning(
                     "Could not clean up cancelled web refresh for document %s",
                     doc_id,
                     exc_info=True,
                 )
+                try:
+                    db.rollback()
+                except Exception:
+                    logger.warning(
+                        "Could not roll back cancelled web refresh for document %s",
+                        doc_id,
+                        exc_info=True,
+                    )
             raise
