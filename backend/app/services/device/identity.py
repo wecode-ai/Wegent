@@ -318,18 +318,6 @@ def _unique_device_name(device_id: str, identity: str, attempt: int = 0) -> str:
     return f"{_truncate_chars(device_id, 100 - len(suffix) - 1)}-{suffix}"
 
 
-def _create_registration_name(
-    device_id: str,
-    runtime: str | None,
-    app_device_id: str | None,
-    name_available: bool,
-) -> str:
-    if name_available:
-        return device_id
-    identity = runtime or app_device_id or device_id
-    return _unique_device_name(device_id, identity)
-
-
 def _registration_rows_by_name(db: Session, user_id: int, name: str) -> list[Kind]:
     return (
         db.query(Kind)
@@ -419,7 +407,7 @@ def find_registration_device(
 
     identity = runtime or app_device_id or device_id
     candidate = device_id
-    for attempt in range(8):
+    for attempt in range(32):
         candidate = _unique_device_name(device_id, identity, attempt)
         candidate_rows = _registration_rows_by_name(db, user_id, candidate)
         selected = _select_existing_registration(
@@ -433,7 +421,9 @@ def find_registration_device(
             return RegistrationTarget(selected, candidate)
         if not candidate_rows:
             return RegistrationTarget(None, candidate)
-    return RegistrationTarget(None, candidate)
+    raise DeviceIdentityConflictError(
+        "Unable to allocate a unique device registration name"
+    )
 
 
 def owned_active_device(db: Session, user_id: int, device_id: str) -> Kind | None:

@@ -430,7 +430,7 @@ where
             .or(payload.app_device_id.as_deref())
             .unwrap_or(&payload.device_id);
         let mut selected = None;
-        for attempt in 0..8 {
+        for attempt in 0..32 {
             let candidate = unique_device_name(&payload.device_id, identity, attempt);
             let rows: Vec<DeviceKindRow> = transaction
                 .fetch_all(DEVICE_BY_NAME_QUERY, (user_id, candidate.as_str()))
