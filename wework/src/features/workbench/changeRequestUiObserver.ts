@@ -67,19 +67,52 @@ function selection(target: TaskChangeRequestTarget) {
 export class ChangeRequestUiObserver {
   private readonly api: DeviceCommandApi
   private readonly activations = new Map<string, Activation>()
-  private desired = new Set<string>()
+  private readonly owners = new Map<string, string>()
+  private readonly desired = new Map<string, number>()
 
   constructor(api: DeviceCommandApi) {
     this.api = api
   }
 
   synchronize(
-    targets: TaskChangeRequestTarget[],
+    targets: ReadonlyMap<string, TaskChangeRequestTarget>,
     canRelease: (deviceId: string) => boolean = () => true
   ): void {
-    this.desired = new Set(targets.filter(selection).map(changeRequestObserverKey))
-    for (const [key, activation] of this.activations) {
+    const changes = new Map<string, TaskChangeRequestTarget | null>(targets)
+    for (const owner of this.owners.keys()) {
+      if (!changes.has(owner)) changes.set(owner, null)
+    }
+    this.updateDemand(changes, canRelease)
+  }
+
+  updateDemand(
+    changes: Iterable<readonly [string, TaskChangeRequestTarget | null]>,
+    canRelease: (deviceId: string) => boolean = () => true
+  ): void {
+    const removed = new Set<string>()
+    for (const [owner, target] of changes) {
+      const previous = this.owners.get(owner)
+      const next = target && selection(target) ? changeRequestObserverKey(target) : undefined
+      if (previous === next) continue
+      if (previous) {
+        this.owners.delete(owner)
+        const count = this.desired.get(previous)! - 1
+        if (count) this.desired.set(previous, count)
+        else {
+          this.desired.delete(previous)
+          removed.add(previous)
+        }
+      }
+      if (next) {
+        this.owners.set(owner, next)
+        this.desired.set(next, (this.desired.get(next) ?? 0) + 1)
+      }
+    }
+    // Reconcile the batch before releasing a lease that another owner still needs.
+    for (const key of removed) {
       if (this.desired.has(key)) continue
+      const activation = this.activations.get(key)
+      if (!activation) continue
       this.activations.delete(key)
       const [deviceId] = JSON.parse(key) as [string, string]
       // An older Runtime cannot release a new lease; its existing TTL expires it.

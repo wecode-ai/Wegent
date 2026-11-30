@@ -443,6 +443,19 @@ pub(crate) fn git_info_for_workspace(
     mut git_info: Option<Value>,
     workspace_path: &str,
 ) -> Option<Value> {
+    if let Some(fields) = git_info.as_mut().and_then(Value::as_object_mut) {
+        // Thread metadata can supply a Git URL when no local origin is found.
+        // Apply the same projection rule to every key used by the workbench.
+        for key in ["originUrl", "origin_url", "repoUrl", "repo_url"] {
+            let Some(value) = fields.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            match crate::local::command::strip_http_userinfo(value) {
+                Some(value) => fields.insert(key.to_owned(), Value::String(value)),
+                None => fields.remove(key),
+            };
+        }
+    }
     let (current_branch, origin_url) = git_workspace_info(workspace_path);
     if current_branch.is_none() && origin_url.is_none() {
         return git_info;
@@ -491,32 +504,60 @@ fn git_directories_at_workspace(workspace_path: &str) -> Option<(PathBuf, PathBu
 
 fn git_origin_url(config: &str) -> Option<String> {
     let mut in_origin = false;
-    let mut lines = config.lines();
+    let mut lines = config.strip_prefix('\u{feff}').unwrap_or(config).lines();
     while let Some(line) = lines.next() {
-        let line = line.trim_start();
+        let mut line = line.trim_start();
         if line.starts_with('[') {
-            in_origin = line.trim_end().eq_ignore_ascii_case("[remote \"origin\"]");
-            continue;
+            in_origin = false;
+            let Some((origin, rest)) = read_git_config_section(line) else {
+                continue;
+            };
+            in_origin = origin;
+            line = rest.trim_start();
         }
-        if !in_origin {
+        if line.starts_with(['#', ';']) {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim().eq_ignore_ascii_case("url") {
+        if in_origin && key.trim().eq_ignore_ascii_case("url") {
             let value = read_git_config_value(value, &mut lines)?;
-            let redacted = crate::local::command::strip_http_userinfo(&value);
-            // An incomplete or malformed HTTP authority may itself be a
-            // credential fragment. Only publish a valid redacted HTTP URL.
-            if redacted.split_once("://").is_some_and(|(scheme, _)| {
-                let scheme = scheme.trim_start();
-                scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-            }) && (redacted.chars().any(char::is_control) || url::Url::parse(&redacted).is_err())
-            {
-                return None;
+            return crate::local::command::strip_http_userinfo(&value)
+                .filter(|value| !value.is_empty());
+        }
+        if value.ends_with('\\') {
+            // Do not mistake a continuation of another value for a section.
+            read_git_config_value(value, &mut lines)?;
+        }
+    }
+    None
+}
+
+fn read_git_config_section(line: &str) -> Option<(bool, &str)> {
+    let header = line.strip_prefix('[')?;
+    let separator =
+        header.find(|character: char| character == ']' || character.is_ascii_whitespace())?;
+    let (section, rest) = header.split_at(separator);
+    if let Some(rest) = rest.strip_prefix(']') {
+        // Git lowercases subsections only in its deprecated dotted form.
+        return Some((section.eq_ignore_ascii_case("remote.origin"), rest));
+    }
+
+    let quoted = rest.trim_start().strip_prefix('"')?;
+    let mut subsection = String::new();
+    let mut chars = quoted.char_indices();
+    while let Some((index, character)) = chars.next() {
+        match character {
+            '"' => {
+                let rest = quoted[index + 1..].strip_prefix(']')?;
+                return Some((
+                    section.eq_ignore_ascii_case("remote") && subsection == "origin",
+                    rest,
+                ));
             }
-            return Some(redacted).filter(|value| !value.is_empty());
+            '\\' => subsection.push(chars.next()?.1),
+            character => subsection.push(character),
         }
     }
     None

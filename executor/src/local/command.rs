@@ -175,27 +175,31 @@ impl CommandHandler {
         }
 
         let stdout = if origin_remote_query {
-            if stdout_truncated {
-                String::new()
+            if stdout_truncated || exit_code != Some(0) {
+                None
             } else {
-                stdout
-                    .split_inclusive('\n')
-                    .map(strip_http_userinfo)
-                    .collect()
+                // get-url returns one logical URL, which may contain an escaped
+                // newline in the Git config. Sanitize before adding its terminator.
+                let value = stdout.trim_end_matches(['\r', '\n']);
+                let terminator = &stdout[value.len()..];
+                strip_http_userinfo(value).map(|value| format!("{value}{terminator}"))
             }
         } else {
-            stdout
+            Some(stdout)
         };
+        let error =
+            (origin_remote_query && !stdout_truncated && exit_code == Some(0) && stdout.is_none())
+                .then(|| "Invalid Git remote URL".to_owned());
         CommandResult {
-            success: exit_code == Some(0) && !(origin_remote_query && stdout_truncated),
+            success: exit_code == Some(0) && stdout.is_some(),
             exit_code,
-            stdout: Value::String(stdout),
+            stdout: Value::String(stdout.unwrap_or_default()),
             stderr,
             duration: elapsed_seconds(started_at),
             timed_out: false,
             stdout_truncated,
             stderr_truncated,
-            error: None,
+            error,
         }
     }
 }
@@ -206,19 +210,31 @@ fn clear_git_repository_environment(command: &mut Command) {
     }
 }
 
-pub(crate) fn strip_http_userinfo(value: &str) -> String {
-    let Some((scheme, rest)) = value.split_once("://") else {
-        return value.to_owned();
-    };
-    let protocol = scheme.trim_start_matches([' ', '\t', '"']);
-    if !protocol.eq_ignore_ascii_case("http") && !protocol.eq_ignore_ascii_case("https") {
-        return value.to_owned();
+pub(crate) fn strip_http_userinfo(value: &str) -> Option<String> {
+    if let Ok(mut url) = url::Url::parse(value.trim()) {
+        if matches!(url.scheme(), "http" | "https") {
+            if value.trim().chars().any(char::is_control) {
+                return None;
+            }
+            url.set_username("").ok()?;
+            url.set_password(None).ok()?;
+            return Some(url.into());
+        }
     }
-    let authority_end = rest.find(['/', '?', '#', '\r', '\n']).unwrap_or(rest.len());
-    let Some((_, host)) = rest[..authority_end].rsplit_once('@') else {
-        return value.to_owned();
-    };
-    format!("{scheme}://{host}{}", &rest[authority_end..])
+
+    // Invalid HTTP-like values can contain credential fragments. The URL
+    // parser recognizes noncanonical HTTP separators and strips tab/newline
+    // characters, so detect the scheme independently when parsing fails.
+    let http_like = value
+        .trim_start_matches(|character: char| {
+            character.is_ascii_control() || character.is_ascii_whitespace() || character == '"'
+        })
+        .split_once(':')
+        .is_some_and(|(scheme, _)| {
+            let scheme = scheme.replace(['\r', '\n', '\t'], "");
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        });
+    (!http_like).then(|| value.to_owned())
 }
 
 async fn execute_git_push_remote_url(
@@ -302,16 +318,23 @@ async fn execute_git_push_remote_url(
                 decode_and_truncate(&output.stdout, request.max_output_bytes);
             let (stderr, stderr_truncated) =
                 decode_and_truncate(&output.stderr, request.max_output_bytes);
+            let remote_url = if stdout_truncated || !output.status.success() {
+                None
+            } else {
+                strip_http_userinfo(stdout.trim())
+            };
+            let error = (output.status.success() && !stdout_truncated && remote_url.is_none())
+                .then(|| "Invalid Git remote URL".to_owned());
             CommandResult {
-                success: output.status.success() && !stdout_truncated,
+                success: output.status.success() && remote_url.is_some(),
                 exit_code: output.status.code(),
-                stdout: serde_json::json!({"remoteUrl": if stdout_truncated || !output.status.success() { String::new() } else { strip_http_userinfo(stdout.trim()) }}),
+                stdout: serde_json::json!({"remoteUrl": remote_url.unwrap_or_default()}),
                 stderr,
                 duration: elapsed_seconds(started_at),
                 timed_out: false,
                 stdout_truncated,
                 stderr_truncated,
-                error: None,
+                error,
             }
         }
         Ok(Err(error)) => {
@@ -509,7 +532,7 @@ mod tests {
             "set-url",
             "--push",
             "fork",
-            "https://fixture:synthetic@github.com/fork/repo.git",
+            "https:////fixture:synthetic@GITHUB.COM:443/fork/repo.git",
         ]);
         let branch = "feature/nested";
         let mut request = CommandRequest {
@@ -553,27 +576,53 @@ mod tests {
             "set-url",
             "--push",
             "fork",
+            "https://fixture:synthetic",
+        ]);
+        let malformed = CommandHandler.execute(request.clone()).await;
+        assert!(!malformed.success);
+        assert_eq!(malformed.stdout["remoteUrl"], "");
+        assert_eq!(malformed.error.as_deref(), Some("Invalid Git remote URL"));
+        git(&[
+            "remote",
+            "set-url",
+            "--push",
+            "fork",
             "git@github.com:fork/repo.git",
         ]);
         git(&[
             "remote",
             "add",
             "origin",
-            "https://fixture:synthetic@github.com/upstream/repo.git",
+            "https:////fixture:synthetic@GITHUB.COM:443/upstream/repo.git",
         ]);
-        let origin = CommandHandler
-            .execute(CommandRequest {
-                command_key: Some("git_remote_url".into()),
-                command: "git remote get-url origin".into(),
-                argv: ["git", "remote", "get-url", "origin"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect(),
-                ..request.clone()
-            })
-            .await;
+        let origin_request = CommandRequest {
+            command_key: Some("git_remote_url".into()),
+            command: "git remote get-url origin".into(),
+            argv: ["git", "remote", "get-url", "origin"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            ..request.clone()
+        };
+        let origin = CommandHandler.execute(origin_request.clone()).await;
         assert!(origin.success);
         assert_eq!(origin.stdout, "https://github.com/upstream/repo.git\n");
+        git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://fixture:synthetic\n@github.com/upstream/repo.git",
+        ]);
+        let malformed = CommandHandler.execute(origin_request).await;
+        assert!(!malformed.success);
+        assert_eq!(malformed.stdout, "");
+        assert_eq!(malformed.error.as_deref(), Some("Invalid Git remote URL"));
+        git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/upstream/repo.git",
+        ]);
         git(&[
             "remote",
             "add",

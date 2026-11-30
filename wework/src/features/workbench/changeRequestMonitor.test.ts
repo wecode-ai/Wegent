@@ -5,6 +5,7 @@ import type { DeviceCommandApi } from '@/api/environment'
 import type { DeviceCommandResponse, DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import { describe, expect, it, vi } from 'vitest'
 import { ChangeRequestMonitor } from './changeRequestMonitor'
+import { ChangeRequestUiObserver } from './changeRequestUiObserver'
 import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
 import {
   connectionObserverReply,
@@ -448,9 +449,18 @@ describe('ChangeRequestMonitor', () => {
         ).toHaveLength(1)
         expect(monitor.getSnapshot(exact)?.observation?.state).toBe('observing')
       })
+      const updatedWork = observationWork()
+      connectionEventSubscriptions(
+        updatedWork.chats[0].tasks[0].runtimeHandle?.connectionEventSubscriptions
+      )[0].resource_states![0].data.title = 'Updated watch state'
+      monitor.syncConnectionObservations(updatedWork, devices)
       pending.resolve(pushRemoteReply('https://github.com/fork/repo'))
       await refreshing
-      expect(monitor.getSnapshot(branch)?.observation?.state).toBe('observing')
+      expect(monitor.getSnapshot(exact)?.changeRequest?.title).toBe('Updated watch state')
+      expect(monitor.getSnapshot(branch)).toMatchObject({
+        changeRequest: { title: 'Updated watch state' },
+        observation: { state: 'observing' },
+      })
       expect(
         executeCommand.mock.calls.filter(
           ([, req]) => req.command_key === 'connection_observation_refresh'
@@ -470,8 +480,6 @@ describe('ChangeRequestMonitor', () => {
     const subscription = connectionEventSubscriptions(
       newer.chats[0].tasks[0].runtimeHandle?.connectionEventSubscriptions
     )[0]
-    subscription.last_collected_at! += 1000
-    subscription.resource_states![0].observedAt = '2026-11-15T00:00:01Z'
     subscription.resource_states![0].data.title = 'New observation'
     const remote = pushRemoteReply('https://github.com/fork/repo')
     let lookups = 0
@@ -589,6 +597,18 @@ describe('ChangeRequestMonitor', () => {
       expect(
         executeCommand.mock.calls.filter(
           ([, request]) => request.command_key === 'connection_observer_refresh'
+        )
+      ).toHaveLength(1)
+      stops[0]()
+      expect(
+        executeCommand.mock.calls.filter(
+          ([, request]) => request.command_key === 'connection_observer_stop'
+        )
+      ).toHaveLength(0)
+      stops[1]()
+      expect(
+        executeCommand.mock.calls.filter(
+          ([, request]) => request.command_key === 'connection_observer_stop'
         )
       ).toHaveLength(1)
     } finally {
@@ -900,6 +920,68 @@ describe('ChangeRequestMonitor', () => {
       ).toBe(false)
     } finally {
       stop()
+    }
+  })
+
+  it('does not publish a released observation while another observer in its batch is pending', async () => {
+    const pending = deferred<DeviceCommandResponse>()
+    const reopened = deferred<DeviceCommandResponse>()
+    const fixture = createConnectionObserverFixture()
+    const first = linkedChangeRequestTarget('local-device', 'https://github.com/org/repo/pull/1')!
+    const second = linkedChangeRequestTarget('local-device', 'https://github.com/org/repo/pull/2')!
+    let firstStarts = 0
+    let secondReply: DeviceCommandResponse | undefined
+    let reopenedReply: DeviceCommandResponse | undefined
+    const executeCommand = vi
+      .fn<DeviceCommandApi['executeCommand']>()
+      .mockImplementation(async (_device, request) => {
+        const reply = fixture(request)
+        if (request.command_key !== 'connection_observer_start') return reply
+        const input = JSON.parse(request.args![0])
+        const number = JSON.parse(input.discovery.query).monitoredObjects[0].number
+        if (number === 2) {
+          secondReply = reply
+          return pending.promise
+        }
+        if (++firstStarts === 1) return reply
+        reopenedReply = reply
+        return reopened.promise
+      })
+    const read = vi.spyOn(ChangeRequestUiObserver.prototype, 'read')
+    const monitor = new ChangeRequestMonitor({ executeCommand })
+    monitor.syncConnectionObservations(null, devices)
+    const stops = [monitor.register(first), monitor.register(second)]
+    const refreshing = monitor.refresh()
+    try {
+      await vi.waitFor(() => expect(secondReply).toBeDefined())
+      const accepted = read.mock.calls.findIndex(
+        ([target]) => target.changeRequestUrl === first.changeRequestUrl
+      )
+      await read.mock.results[accepted].value
+      expect(monitor.getSnapshot(first)?.changeRequest).toBeNull()
+
+      // The first read finished, but the lane is waiting on the second read.
+      // A conversation watch takes ownership and releases the first UI lease.
+      monitor.syncConnectionObservations(observationWork(), devices)
+      expect(monitor.getSnapshot(first)?.changeRequest?.title).toBe('Shared observation')
+      monitor.syncConnectionObservations(null, devices)
+      pending.resolve(secondReply!)
+      await refreshing
+
+      // The old UI reply must not overwrite the newer conversation watch snapshot.
+      expect(monitor.getSnapshot(first)?.changeRequest?.title).toBe('Shared observation')
+      expect(monitor.getSnapshot(second)?.changeRequest?.number).toBe(2)
+      await vi.waitFor(() => expect(reopenedReply).toBeDefined())
+      reopened.resolve(reopenedReply!)
+      await monitor.refresh()
+      expect(monitor.getSnapshot(first)?.changeRequest?.title).toBe('Observed PR')
+      expect(firstStarts).toBe(2)
+    } finally {
+      if (secondReply) pending.resolve(secondReply)
+      if (reopenedReply) reopened.resolve(reopenedReply)
+      stops.forEach(stop => stop())
+      await Promise.allSettled([refreshing])
+      read.mockRestore()
     }
   })
 
