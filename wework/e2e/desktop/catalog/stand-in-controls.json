@@ -3,9 +3,9 @@
   "scenario": "./scenarios/stand-in-controls.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
-    "core": {
+    "cloud": {
       "order": 43000,
-      "shard": 3,
+      "shard": 7,
       "position": 20000
     }
   }

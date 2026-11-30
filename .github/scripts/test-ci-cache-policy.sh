@@ -628,9 +628,13 @@ image = File.read(ARGV[1])
 %w[file xdg-utils pcmanfm openjdk-21-jre-headless gdb].each do |package|
   abort "Desktop image must install #{package}" unless image.lines.any? { |line| line.strip == "#{package} \\" }
 end
-%w[java keytool gdb pcmanfm].each do |binary|
+%w[gdb pcmanfm].each do |binary|
   abort "Core setup must verify #{binary}" unless commands.include?(binary)
 end
+
+cloud_steps = jobs.fetch('wework-desktop-cloud-e2e').fetch('steps')
+mailbox = cloud_steps.find { |step| step.fetch('if', '').include?("'stand-in-email'") && step.fetch('run', '').include?('java -version') }
+abort 'Cloud mailbox checkpoint must verify Java and keytool from the desktop image' unless mailbox && mailbox.fetch('run').include?('keytool -help')
 
 %w[gnome-keyring libsecret-tools xdotool].each do |package|
   abort "Desktop image must install #{package}" unless image.match?(/apt-get install[^\n]+\b#{Regexp.escape(package)}\b/)

@@ -3,9 +3,9 @@
   "scenario": "./scenarios/stand-in-alternate-source.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
-    "core": {
+    "cloud": {
       "order": 36000,
-      "shard": 3,
+      "shard": 2,
       "position": 7000
     }
   }

@@ -3,9 +3,9 @@
   "scenario": "./scenarios/stand-in-plugin-bridge.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
-    "core": {
+    "cloud": {
       "order": 35000,
-      "shard": 3,
+      "shard": 1,
       "position": 6000
     }
   }

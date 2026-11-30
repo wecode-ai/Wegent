@@ -157,10 +157,9 @@ test('independent new files register runner and CI metadata without editing shar
       './scenarios/new-feature-a.scenario.mjs'
     )
     assert(catalog.SCENARIO_ONLY_CHECKPOINTS.has('new-feature-b'))
-    assert.match(
-      catalog.ci.core_shards[2],
-      /stand-in-email,new-feature-a,new-feature-b,stand-in-list-confirmation/
-    )
+    const coreShard = catalog.ci.core_shards[2].split(',')
+    assert.equal(coreShard.indexOf('new-feature-b'), coreShard.indexOf('new-feature-a') + 1)
+    assert.ok(coreShard.includes('new-feature-a'))
     assert.deepEqual(
       catalog.PATH_TARGETS.get('wework/e2e/desktop/scenarios/new-feature-a.scenario.mjs'),
       ['core:new-feature-a']
@@ -197,9 +196,9 @@ test('invalid metadata fails instead of silently omitting coverage', () => {
     ],
     [
       entries => {
-        entries.find(entry => entry.id === 'stand-in-email').ci.core.shard = 0
+        entries.find(entry => entry.id === 'stand-in-email').ci.cloud.shard = 0
       },
-      /Core segment missing/,
+      /Cloud segment missing/,
     ],
     [
       entries => {
@@ -225,7 +224,7 @@ test('a child config selects its composite CI owner and hosted checkpoints selec
   const catalog = loadDesktopCheckpointCatalog()
   assert.deepEqual(
     catalog.PATH_TARGETS.get('wework/e2e/desktop/catalog/stand-in-profile-settings.json'),
-    ['core:stand-in-profile']
+    ['cloud:stand-in-profile']
   )
   assert.deepEqual(
     catalog.PATH_TARGETS.get('wework/e2e/desktop/catalog/plugin-account-auth-dws.json'),
@@ -257,12 +256,23 @@ function classified(path, script = '.github/scripts/classify-wework-desktop-e2e.
   }
 }
 
+test('every stand-in checkpoint is covered by the Cloud CI lane alone', () => {
+  const { ci, DESKTOP_CHECKPOINT_CI_HOSTS } = loadDesktopCheckpointCatalog()
+  const core = new Set(expandDesktopCheckpoints(ci.core_segments))
+  const cloud = new Set(expandDesktopCheckpoints(ci.cloud_segments))
+  for (const { id } of definitions.filter(entry => /^stand-in(?:-|$)/.test(entry.id))) {
+    const host = DESKTOP_CHECKPOINT_CI_HOSTS.get(id) ?? id
+    assert.ok(cloud.has(host) || ci.cloud_segments.includes(host), id)
+    assert.ok(!core.has(host) && !ci.core_segments.includes(host), id)
+  }
+})
+
 test('a feature config selects its existing shard rather than all desktop suites', () => {
   const result = classified('wework/e2e/desktop/catalog/stand-in-email.json')
-  assert.deepEqual(JSON.parse(result.wework_desktop_core_e2e_matrix), {
-    include: [{ id: 'core-3', name: 'Core / shard 3', segments: 'stand-in-email' }],
+  assert.deepEqual(JSON.parse(result.wework_desktop_cloud_e2e_matrix), {
+    include: [{ id: 'cloud-8', name: 'Cloud / shard 8', segments: 'stand-in-email' }],
   })
-  assert.equal(result.wework_desktop_cloud_e2e, 'false')
+  assert.equal(result.wework_desktop_core_e2e, 'false')
   assert.equal(result.wework_desktop_other_e2e, 'false')
 })
 
