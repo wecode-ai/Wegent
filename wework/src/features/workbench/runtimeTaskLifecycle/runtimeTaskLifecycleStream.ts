@@ -12,6 +12,7 @@ import {
 } from '../workbenchServices'
 import {
   beginRuntimeGoalSnapshot,
+  getRuntimeConversationMetadata,
   getRuntimeConversationQueuedMessages,
   isRuntimeGoalSnapshotCurrent,
   reconcileRuntimeConversationQueueAfterTransportReplacement,
@@ -109,7 +110,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
 
     const reconcileRuntimeGoal = async (
       address: RuntimeTaskAddress,
-      reason: ReconciliationReason
+      reason: ReconciliationReason | 'active_turn_lookup'
     ) => {
       const getRuntimeGoal = executorClient.runtime.getRuntimeGoal
       if (typeof getRuntimeGoal !== 'function') return true
@@ -466,6 +467,17 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           if (disposed) return
           if (task) store.syncRuntimeTask(address, task, expected)
           const current = store.getTask(address)
+          if (
+            task?.goalStatus === null &&
+            expected.goalStatus !== null &&
+            current?.goalStatus === null
+          ) {
+            // A task lookup can see a clear before the Goal notification reaches the pane.
+            const paneGoal = getRuntimeConversationMetadata(address).goal
+            if (paneGoal && paneGoal.threadId !== 'pending') {
+              void reconcileRuntimeGoal(address, 'active_turn_lookup')
+            }
+          }
           if (current?.turn.active) return
           const terminalTurnId = task?.executionState?.latestTurnId ?? activeTurnId
           if (!terminalTurnId) return

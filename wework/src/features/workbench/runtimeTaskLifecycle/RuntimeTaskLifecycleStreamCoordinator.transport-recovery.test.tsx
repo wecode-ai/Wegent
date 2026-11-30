@@ -5,7 +5,9 @@ import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { WorkbenchServices } from '../workbenchServices'
 import {
   clearRuntimeConversationCacheForTests,
+  getRuntimeConversationMetadata,
   getRuntimeConversationMessages,
+  setRuntimeConversationGoal,
 } from '../runtimeConversationCache'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { renderRuntimeTaskLifecycle } from './RuntimeTaskLifecycleStreamCoordinator.fixtures'
@@ -48,6 +50,7 @@ function setup() {
     listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork(false)),
     getRuntimeTask: vi.fn().mockResolvedValue(null),
     getRuntimeTranscript: vi.fn().mockResolvedValue(runtimeTranscript(false)),
+    getRuntimeGoal: vi.fn().mockResolvedValue({ accepted: true, goal: null }),
   }
   const services = {
     executorClient: { runtime },
@@ -141,6 +144,31 @@ test('keeps checking an active turn without loading its transcript early', async
   expect(runtime.getRuntimeTask).toHaveBeenCalledTimes(2)
   expect(runtime.getRuntimeTranscript).toHaveBeenCalledOnce()
   expect(store.getTask(address)?.turn.phase).toBe('idle')
+})
+
+test('clears both Goal views when the active turn lookup sees the clear first', async () => {
+  vi.useFakeTimers()
+  const { store, runtime, mount } = setup()
+  const goal = {
+    threadId: 'thread-1',
+    objective: 'Finish the task',
+    status: 'active' as const,
+    tokenBudget: null,
+    tokensUsed: 0,
+    timeUsedSeconds: 0,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  store.syncRuntimeTask(address, { ...nativeTask(true, '1'), goalStatus: goal.status })
+  setRuntimeConversationGoal(address, goal)
+  runtime.getRuntimeTask.mockResolvedValue({ ...nativeTask(true, '2'), goalStatus: null })
+  mount()
+
+  await act(() => vi.advanceTimersByTimeAsync(5_000))
+
+  expect(store.getTask(address)?.turn.phase).toBe('streaming')
+  expect(store.getTask(address)?.goalStatus).toBeNull()
+  expect(getRuntimeConversationMetadata(address).goal).toBeNull()
 })
 
 test.each([
