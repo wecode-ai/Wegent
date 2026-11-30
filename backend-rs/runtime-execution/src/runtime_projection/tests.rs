@@ -273,13 +273,12 @@ async fn a_record_route_without_its_row_returns_none_before_the_stream() {
     .expect("the projection runs");
     assert!(projected.is_none());
     let queries = recorder.queries();
-    assert_eq!(queries.len(), 5, "{:?}", queries);
-    // Every identity read on the record route is the narrow
-    // `filter_by(id=record_id)` shape from the Source: the base owned-Device
-    // query plus `AND kinds.id = ?`, binding (owner, record id). The first
-    // two calls (`project_in_transaction`) and the chat projection's read all
-    // narrow, so the per-event read count is unchanged.
-    for index in [0usize, 2, 4] {
+    assert_eq!(queries.len(), 3, "{queries:?}");
+    assert!(queries[1].0.contains("FROM loop_item_executions"));
+    assert!(queries[1].0.contains("executor_owner_user_id = ?"));
+    // The execution lookup and chat projection both narrow device reads to
+    // the owner and record ID.
+    for index in [0, 2] {
         assert!(
             queries[index].0.contains("FROM kinds"),
             "{}",
