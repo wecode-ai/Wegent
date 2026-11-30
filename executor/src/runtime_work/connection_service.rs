@@ -100,7 +100,13 @@ impl Delivery {
         })
     }
 
-    fn command(&self, data: &Path, owner: i64, worker: Worker) -> Result<Command, String> {
+    fn command(
+        &self,
+        executable: &Path,
+        data: &Path,
+        owner: i64,
+        worker: Worker,
+    ) -> Result<Command, String> {
         let mut command = Command::new(&self.node);
         command.env_clear();
         // Clear before Node starts; NODE_OPTIONS can execute code before any JS scrubber.
@@ -156,10 +162,7 @@ impl Delivery {
             }
         }
         command
-            .env(
-                "WEWORK_CONNECTION_LOCK_EXECUTABLE",
-                env::current_exe().map_err(|_| "Native lock executable is unavailable")?,
-            )
+            .env("WEWORK_CONNECTION_LOCK_EXECUTABLE", executable)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .stdin(Stdio::piped())
@@ -172,6 +175,17 @@ impl Delivery {
 
 pub(crate) async fn run(server: &AppIpcServer, owner: i64, worker: Worker) -> Result<(), String> {
     let executable = env::current_exe().map_err(|_| "Runtime executable is unavailable")?;
+    let data = crate::config::paths::executor_home().join("connections");
+    run_delivery(server, &executable, &data, owner, worker).await
+}
+
+pub(super) async fn run_delivery(
+    server: &AppIpcServer,
+    executable: &Path,
+    data: &Path,
+    owner: i64,
+    worker: Worker,
+) -> Result<(), String> {
     let delivery = Delivery::load(
         executable
             .parent()
@@ -181,8 +195,7 @@ pub(crate) async fn run(server: &AppIpcServer, owner: i64, worker: Worker) -> Re
     if owner <= 0 {
         return Err("Connected account is unavailable".into());
     }
-    let data = crate::config::paths::executor_home().join("connections");
-    let command = delivery.command(&data, owner, worker)?;
+    let command = delivery.command(executable, data, owner, worker)?;
     match worker {
         Worker::Reader => {
             let server = server
@@ -368,7 +381,9 @@ mod tests {
             coordinator: None,
             executor_client: None,
         };
-        let mut command = delivery.command(root.path(), 7, Worker::Reader).unwrap();
+        let mut command = delivery
+            .command(&env::current_exe().unwrap(), root.path(), 7, Worker::Reader)
+            .unwrap();
         command
             .env("WEWORK_EXECUTOR_ENDPOINT", "synthetic-endpoint")
             .env("WEWORK_EXECUTOR_TOKEN", "synthetic-reader");
