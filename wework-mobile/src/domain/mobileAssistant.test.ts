@@ -33,7 +33,7 @@ describe('assistant conversation ownership', () => {
 })
 
 describe('assistant home', () => {
-  it('uses the default assistant’s latest conversation as the hero and lists only other conversations', () => {
+  it('keeps the default conversation in the hero and includes other assistants without history', () => {
     const primary = { id: '@primary', name: '默认助理', deviceId: 'cloud', ownerId: 7 }
     const specialist = { id: 'editor', name: '审阅助理', deviceId: 'cloud', ownerId: 7 }
     const unused = { id: 'writer', name: '写作助理', deviceId: 'cloud', ownerId: 7 }
@@ -54,7 +54,7 @@ describe('assistant home', () => {
     ).toEqual({
       primary,
       primaryConversation: recent,
-      otherConversations: [{ assistant: specialist, item: other }],
+      otherConversations: [{ assistant: specialist, item: other }, { assistant: unused }],
     })
     expect(projectAssistantHome([unused], [], 7).primary).toBeUndefined()
   })

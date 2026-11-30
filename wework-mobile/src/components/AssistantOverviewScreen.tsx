@@ -5,7 +5,7 @@ import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import { findAssistantDevice, type MobileAssistant } from '@/domain/mobileAssistant'
 import { allWorkspaces } from '@/domain/work'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
-import { AssistantAvatar } from './AssistantProfileForm'
+import { AssistantAvatar, GlassAction } from './AssistantProfileForm'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { WorkbenchGlassButton, WorkbenchGlassDock } from './WorkbenchGlassControls'
 
@@ -151,17 +151,14 @@ export function AssistantOverviewScreen({
               ['completed', '已完成'],
             ] as const
           ).map(([value, label]) => (
-            <WorkbenchGlassButton
+            <GlassAction
               key={value}
-              size={70}
               onPress={() => setFilter(value)}
-              label={label}
+              selected={filter === value}
               testID={`assistant-activity-${value}`}
             >
-              <Text style={{ color: filter === value ? colors.primary : colors.onSurfaceVariant }}>
-                {label}
-              </Text>
-            </WorkbenchGlassButton>
+              {label}
+            </GlassAction>
           ))}
         </View>
         {failure != null && (

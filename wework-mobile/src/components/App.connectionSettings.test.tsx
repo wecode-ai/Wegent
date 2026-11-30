@@ -669,3 +669,56 @@ it('keeps the assistant draft after a failed exit save and retries before openin
     await act(() => renderer.unmount())
   }
 })
+
+it.each(['create', 'recover'])('moves the assistant device selection in %s mode', async mode => {
+  const device = {
+    id: 1,
+    device_id: 'device-a',
+    name: 'Device A',
+    device_type: 'local',
+    status: 'online',
+    bind_shell: 'claudecode',
+  } as const
+  const onSubmit = vi.fn().mockResolvedValue(undefined)
+  const onBack = vi.fn()
+  const recovering = mode === 'recover'
+  let renderer!: ReactTestRenderer
+  await act(() => {
+    renderer = create(
+      <AssistantProfileForm
+        active
+        assistant={recovering ? { id: 'role', name: '助理', deviceId: '', ownerId: 1 } : undefined}
+        allowDeviceRecovery={recovering}
+        avatar={1}
+        devices={[device, { ...device, id: 2, device_id: 'device-b', name: 'Device B' }]}
+        defaultDeviceId="device-a"
+        api={{} as React.ComponentProps<typeof AssistantProfileForm>['api']}
+        onBack={onBack}
+        onSubmit={onSubmit}
+        bottomInset={0}
+        topInset={0}
+      />
+    )
+  })
+  try {
+    const find = (testID: string) => renderer.root.findAllByProps({ testID }).at(-1)!
+    const selected = (id: string) => find(`assistant-profile-device-${id}`)
+    expect(selected('device-a').props.accessibilityState.selected).toBe(!recovering)
+    if (recovering) {
+      await act(() => find('assistant-profile-back').props.onPress())
+      expect(onBack).toHaveBeenCalledOnce()
+      expect(onSubmit).not.toHaveBeenCalled()
+    }
+    await act(() => selected('device-b').props.onPress())
+    expect(selected('device-a').props.accessibilityState.selected).toBe(false)
+    expect(selected('device-b').props.accessibilityState.selected).toBe(true)
+    expect(selected('device-b').findByProps({ name: 'checkmark' })).toBeDefined()
+    await act(() => find('assistant-profile-name').props.onChangeText('助理'))
+    await act(() =>
+      find(recovering ? 'assistant-profile-back' : 'assistant-profile-save').props.onPress()
+    )
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'device-b' }))
+  } finally {
+    await act(() => renderer.unmount())
+  }
+})

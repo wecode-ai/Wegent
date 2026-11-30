@@ -33,6 +33,7 @@ import { readAssistantAvatar, saveAssistantAvatar } from '@/services/assistantAv
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import {
   loadAssistants,
+  rebindMobileAssistant,
   saveMobileAssistant,
   type AssistantDirectory,
 } from '@/services/mobileAssistant'
@@ -156,10 +157,10 @@ export function MobileAssistantWorkspace({
     () => projectAssistantHome(directory.assistants, directory.conversations, userId),
     [directory.assistants, directory.conversations, userId]
   )
-  const canOpenPrimary = Boolean(
-    primary &&
-    (primaryConversation || canReadAssistantDevice(findAssistantDevice(devices, primary.deviceId)))
-  )
+  const deviceAvailable = (assistant: MobileAssistant) =>
+    canReadAssistantDevice(findAssistantDevice(devices, assistant.deviceId))
+  const canRecoverDevice = (assistant: MobileAssistant) =>
+    assistant.ownerId > 0 && assistant.ownerId === userId && !deviceAvailable(assistant)
   const top = drawerTopPadding(insets.top) + (DRAWER_HEADER_HEIGHT - DRAWER_HEADER_BUTTON_SIZE) / 2
   const dock = bottomDockOffset ?? Math.max(insets.bottom, 8)
   const bottomPadding = dock + DRAWER_DOCK_HEIGHT + 16
@@ -192,12 +193,21 @@ export function MobileAssistantWorkspace({
     const device = findAssistantDevice(devices, value.deviceId)
     const ownerId = previous?.ownerId ?? (isPhoneLocalDeviceId(value.deviceId) ? 0 : userId)
     let id = page.kind === 'profile' ? page.assistant.id : page.id
+    let rebound: MobileAssistant | undefined
     const hasEdits =
       !previous ||
       value.name !== previous.name ||
       value.prompt !== (previous.definitionPrompt ?? previous.settings?.prompt ?? '') ||
       Boolean(value.settings && Object.keys(value.settings).length)
-    if (hasEdits) {
+    if (previous && previous.deviceId !== value.deviceId) {
+      if (
+        !canRecoverDevice(previous) ||
+        !canReadAssistantDevice(device) ||
+        isPhoneLocalDeviceId(value.deviceId)
+      )
+        throw new Error('请选择在线且已授权的账号执行设备')
+      rebound = await rebindMobileAssistant(runtime.api, previous, value.deviceId, value)
+    } else if (hasEdits) {
       if (!device || !canReadAssistantDevice(device))
         throw new Error('请选择在线且已授权的执行设备')
       if (!ownerId && !assistantDeviceWritable(device)) throw new Error('当前执行设备无法保存助理')
@@ -209,6 +219,15 @@ export function MobileAssistantWorkspace({
     }
     await saveAssistantAvatar(avatarScope(accountScope, ownerId, value.deviceId), id, value.avatar)
     if (!alive.current) return
+    if (rebound && previous) {
+      const updated = rebound
+      setDirectory(current => ({
+        ...current,
+        assistants: current.assistants.map(assistant =>
+          assistantKey(assistant) === assistantKey(previous) ? updated : assistant
+        ),
+      }))
+    }
     setAvatarChoices(old => ({
       ...old,
       [assistantKey({ ownerId, deviceId: value.deviceId, id })]: value.avatar,
@@ -223,6 +242,7 @@ export function MobileAssistantWorkspace({
       })
     }
     retry()
+    return rebound
   }
 
   if (page.kind === 'connections') {
@@ -278,17 +298,26 @@ export function MobileAssistantWorkspace({
         active={active}
         assistant={assistant}
         avatar={assistant ? avatarOf(assistant) : 1}
-        devices={usable}
+        devices={
+          assistant?.ownerId
+            ? usable.filter(device => !isPhoneLocalDeviceId(device.device_id))
+            : usable
+        }
+        allowDeviceRecovery={Boolean(assistant && canRecoverDevice(assistant))}
         defaultDeviceId={defaultDeviceId}
         api={runtime.api}
         onSubmit={save}
-        onBack={() =>
-          to(page.kind === 'profile' && page.previous ? page.previous : { kind: 'home' })
-        }
+        onBack={rebound => {
+          const previous = page.kind === 'profile' ? page.previous : undefined
+          if (rebound && previous?.kind === 'chat') chat(rebound)
+          else to(previous ?? { kind: 'home' })
+        }}
         onChat={
-          assistant?.deviceId
-            ? () => {
-                if (page.kind === 'profile' && page.previous?.kind === 'chat') to(page.previous)
+          assistant
+            ? rebound => {
+                if (rebound) chat(rebound)
+                else if (page.kind === 'profile' && page.previous?.kind === 'chat')
+                  to(page.previous)
                 else {
                   const latest = directory.conversations.find(
                     ({ roleId, item }) =>
@@ -315,6 +344,7 @@ export function MobileAssistantWorkspace({
         avatar={avatarOf(assistant)}
         item={page.item}
         active={active}
+        deviceAvailable={deviceAvailable(assistant)}
         runtime={runtime}
         onBack={goHome}
         onProfile={() => to({ kind: 'overview', previous: page })}
@@ -355,7 +385,6 @@ export function MobileAssistantWorkspace({
             accessibilityRole="button"
             accessibilityLabel={`打开 ${primary.name} 会话`}
             onPress={() => chat(primary, primaryConversation)}
-            disabled={!canOpenPrimary}
             style={styles.hero}
             testID="assistant-primary-conversation"
           >
@@ -366,21 +395,30 @@ export function MobileAssistantWorkspace({
         {directory.assistants.length === 0 && !loading && (
           <Text>点击右上角创建助理，或登录后查看 PC 上的助理。</Text>
         )}
-        {otherConversations.map(({ assistant, item }) => (
-          <Pressable
-            style={styles.row}
-            key={JSON.stringify([item.address.deviceId, item.address.taskId])}
-            accessibilityRole="button"
-            onPress={() => chat(assistant, item)}
-            testID={`assistant-conversation-${item.address.taskId}`}
-          >
-            <AssistantAvatar index={avatarOf(assistant)} size={40} />
-            <View style={styles.rowBody}>
-              <Text>{item.title}</Text>
-              <Text style={{ color: colors.onSurfaceVariant }}>{assistant.name}</Text>
-            </View>
-          </Pressable>
-        ))}
+        {otherConversations.map(({ assistant, item }) => {
+          const available = deviceAvailable(assistant)
+          return (
+            <Pressable
+              style={styles.row}
+              key={JSON.stringify([assistantKey(assistant), item?.address.taskId ?? null])}
+              accessibilityRole="button"
+              onPress={() => chat(assistant, item)}
+              testID={
+                item
+                  ? `assistant-conversation-${item.address.taskId}`
+                  : `assistant-empty-conversation-${assistant.id}`
+              }
+            >
+              <AssistantAvatar index={avatarOf(assistant)} size={40} />
+              <View style={styles.rowBody}>
+                <Text>{item?.title ?? assistant.name}</Text>
+                <Text style={{ color: colors.onSurfaceVariant }}>
+                  {!available ? '执行设备不可用' : item ? assistant.name : '暂无消息'}
+                </Text>
+              </View>
+            </Pressable>
+          )
+        })}
       </ScrollView>
       <View pointerEvents="box-none" style={[styles.header, { top }]}>
         <WorkbenchGlassButton
@@ -402,9 +440,7 @@ export function MobileAssistantWorkspace({
         <View style={styles.dockPrompt}>
           <WorkbenchGlassDock
             label="向助理提问"
-            onPress={
-              primary && canOpenPrimary ? () => chat(primary, primaryConversation) : undefined
-            }
+            onPress={primary ? () => chat(primary, primaryConversation) : undefined}
             placeholder="向助理提问"
             leading={<Ionicons name="chatbubble-outline" size={23} color={colors.onBackground} />}
             testID="assistant-home-chat"

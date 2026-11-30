@@ -6,6 +6,7 @@ import {
   assistantDeviceWritable,
   canReadAssistantDevice,
   findAssistantDevice,
+  type AssistantDefinitionInput,
   type MobileAssistant,
   type PersonalAssistantAccount,
   type PersonalStandInSettings,
@@ -158,6 +159,58 @@ export async function loadAssistants(
   }
   directory.conversations.sort((a, b) => b.item.updatedAt - a.item.updatedAt)
   return directory
+}
+
+export async function rebindMobileAssistant(
+  api: RuntimeApi,
+  assistant: MobileAssistant,
+  deviceId: string,
+  edits: { name: string; prompt: string }
+): Promise<MobileAssistant> {
+  const account = await api.assistantAccount()
+  const definitions = account ? assistantDefinitions(account) : []
+  const current = definitions.find(entry => entry.roleId === assistant.id)
+  if (!account || !current || account.retiredRoleIds.includes(assistant.id))
+    throw new Error('助理已变更，请刷新列表')
+  const boundDevice =
+    current.executionDeviceId ??
+    definitions.find(entry => entry.roleId === '@primary')?.executionDeviceId ??
+    ''
+  if (boundDevice !== assistant.deviceId && boundDevice !== deviceId)
+    throw new Error('助理已换绑，请刷新列表')
+  const next = {
+    ...current,
+    executionDeviceId: deviceId,
+    name: edits.name === assistant.name ? current.name : edits.name,
+    prompt: edits.prompt === (assistant.definitionPrompt ?? '') ? current.prompt : edits.prompt,
+  }
+  const matches = (entry: AssistantDefinitionInput) =>
+    entry.roleId === next.roleId &&
+    entry.executionDeviceId === deviceId &&
+    entry.name === next.name &&
+    entry.prompt === next.prompt
+  let saved = account
+  if (!matches(current)) {
+    try {
+      saved = await api.saveAssistantDefinitions(
+        definitions.map(entry => (entry.roleId === assistant.id ? next : entry)),
+        account.revision
+      )
+    } catch (error) {
+      const latest = await api.assistantAccount().catch(() => null)
+      if (!latest || !assistantDefinitions(latest).some(matches)) throw error
+      saved = latest
+    }
+  }
+  const definition = assistantDefinitions(saved).find(matches)
+  if (!definition) throw new Error('未确认助理的新设备，请刷新列表')
+  return {
+    id: assistant.id,
+    ownerId: assistant.ownerId,
+    deviceId,
+    name: definition.name || assistant.name,
+    definitionPrompt: definition.prompt,
+  }
 }
 
 export async function saveMobileAssistant(

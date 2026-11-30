@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { DeviceInfo } from '@/types/runtime'
 import type { PersonalAssistantAccount } from '@/domain/mobileAssistant'
 import type { RuntimeApi } from './runtimeApi'
-import { saveMobileAssistant } from './mobileAssistant'
+import { rebindMobileAssistant, saveMobileAssistant } from './mobileAssistant'
 
 const app: DeviceInfo = {
   id: 1,
@@ -30,6 +30,44 @@ const account: PersonalAssistantAccount = {
 }
 
 describe('mobile assistant writes', () => {
+  it('rebinds an offline assistant through its account definition without writing device settings', async () => {
+    const assistant = {
+      id: '@primary',
+      ownerId: 7,
+      deviceId: 'target-1',
+      name: '原有助理',
+      definitionPrompt: '原有指令',
+    }
+    const saved = {
+      ...account,
+      revision: 'revision-2',
+      definitions: account.definitions.map(entry => ({
+        ...entry,
+        bot: {
+          ...entry.bot,
+          spec: { execution_policy: { environment_id: 'replacement' } },
+        },
+      })),
+    }
+    const api = {
+      assistantAccount: vi.fn().mockResolvedValueOnce(account).mockResolvedValue(saved),
+      saveAssistantDefinitions: vi.fn().mockRejectedValueOnce(new Error('Connection closed')),
+      saveAssistantSettings: vi.fn(),
+    }
+    const edits = { name: assistant.name, prompt: assistant.definitionPrompt }
+    await expect(
+      rebindMobileAssistant(api as unknown as RuntimeApi, assistant, 'replacement', edits)
+    ).resolves.toEqual({ ...assistant, deviceId: 'replacement' })
+    await expect(
+      rebindMobileAssistant(api as unknown as RuntimeApi, assistant, 'replacement', edits)
+    ).resolves.toEqual({ ...assistant, deviceId: 'replacement' })
+    expect(api.saveAssistantDefinitions).toHaveBeenCalledExactlyOnceWith(
+      [{ roleId: '@primary', ...edits, executionDeviceId: 'replacement' }],
+      'revision-1'
+    )
+    expect(api.saveAssistantSettings).not.toHaveBeenCalled()
+  })
+
   it('uses the existing account revision when an App device cannot accept runtime settings writes', async () => {
     const api = {
       assistantAccount: vi.fn(async () => account),

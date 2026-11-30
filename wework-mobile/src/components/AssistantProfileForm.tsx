@@ -52,9 +52,10 @@ interface Props {
   defaultDeviceId: string
   api: RuntimeApi
   active: boolean
-  onBack(): void
-  onSubmit(value: AssistantProfileSave): Promise<void>
-  onChat?(): void
+  allowDeviceRecovery?: boolean
+  onBack(rebound?: MobileAssistant): void
+  onSubmit(value: AssistantProfileSave): Promise<MobileAssistant | void>
+  onChat?(rebound?: MobileAssistant): void
   bottomInset: number
   topInset: number
 }
@@ -66,7 +67,7 @@ export function AssistantProfileForm(props: Props) {
   const [prompt, setPrompt] = useState(
     assistant?.definitionPrompt ?? assistant?.settings?.prompt ?? ''
   )
-  const [deviceId, setDeviceId] = useState(assistant?.deviceId || props.defaultDeviceId)
+  const [deviceId, setDeviceId] = useState(assistant ? assistant.deviceId : props.defaultDeviceId)
   const [avatar, setAvatar] = useState(props.avatar)
   const [preferences, setPreferences] = useState(assistant?.settings?.preferences ?? '')
   const [learning, setLearning] = useState(assistant?.settings?.selfLearningEnabled === true)
@@ -88,7 +89,8 @@ export function AssistantProfileForm(props: Props) {
   const pending = useRef(false)
   const device = findAssistantDevice(devices, deviceId)
   const writable = assistantDeviceWritable(device)
-  const canEditBehavior = writable && Boolean(assistant?.settings)
+  const canEditBehavior =
+    writable && deviceId === assistant?.deviceId && Boolean(assistant?.settings)
   useEffect(() => setAvatar(props.avatar), [props.avatar])
 
   const loadModels = async () => {
@@ -149,12 +151,13 @@ export function AssistantProfileForm(props: Props) {
     : undefined
   const hasChanges =
     !assistant ||
+    deviceId !== assistant.deviceId ||
     name.trim() !== assistant.name ||
     prompt !== (assistant.definitionPrompt ?? stored?.prompt ?? '') ||
     avatar !== props.avatar ||
     Boolean(settings && Object.keys(settings).length)
 
-  const submit = async (afterSave?: () => void) => {
+  const submit = async (afterSave?: (rebound?: MobileAssistant) => void) => {
     if (pending.current) return
     Keyboard.dismiss()
     if (!hasChanges) {
@@ -169,14 +172,14 @@ export function AssistantProfileForm(props: Props) {
     setSaving(true)
     setError(null)
     try {
-      await props.onSubmit({
+      const rebound = await props.onSubmit({
         deviceId,
         name: name.trim(),
         prompt,
         avatar,
         settings,
       })
-      afterSave?.()
+      afterSave?.(rebound || undefined)
     } catch (cause) {
       setError(cause)
     } finally {
@@ -263,9 +266,13 @@ export function AssistantProfileForm(props: Props) {
           />
         )}
         <Text variant="titleMedium">执行设备</Text>
-        {assistant ? (
-          <Text>{device?.name ?? (deviceId || '尚未绑定')}</Text>
-        ) : (
+        {assistant && <Text>{device?.name ?? (deviceId || '尚未绑定')}</Text>}
+        {props.allowDeviceRecovery && (
+          <Text style={{ color: colors.onSurfaceVariant }}>
+            {devices.length ? '请选择新的执行设备' : '暂无可用的账号执行设备'}
+          </Text>
+        )}
+        {(!assistant || props.allowDeviceRecovery) && (
           <View style={styles.devices}>
             {devices.map(target => {
               const id = target.execution_target_id ?? target.device_id
@@ -273,7 +280,7 @@ export function AssistantProfileForm(props: Props) {
                 <GlassAction
                   key={id}
                   testID={`assistant-profile-device-${id}`}
-                  mode={deviceId === id ? 'contained' : 'outlined'}
+                  selected={deviceId === id}
                   onPress={() => setDeviceId(id)}
                 >
                   {target.name}
@@ -319,18 +326,14 @@ export function AssistantProfileForm(props: Props) {
             <Text>工作区 · {assistant.settings?.workspace?.projectKey ?? '执行器默认'}</Text>
             <Text>模型 · {model?.model_id ?? '执行器默认模型'}</Text>
             {canEditBehavior && (
-              <GlassAction
-                mode="outlined"
-                onPress={() => void loadModels()}
-                testID="assistant-profile-models"
-              >
+              <GlassAction onPress={() => void loadModels()} testID="assistant-profile-models">
                 选择模型
               </GlassAction>
             )}
             {catalog?.map(entry => (
               <GlassAction
                 key={`${entry.runtime}:${entry.provider}:${entry.model_id}`}
-                mode="text"
+                selected={Boolean(model && runnerModelKey(model) === runnerModelKey(entry))}
                 onPress={() => {
                   setModel(runnerModelIdentity(entry))
                   setCatalog(null)
@@ -363,9 +366,7 @@ export function AssistantProfileForm(props: Props) {
                 {permissionChoices.map(choice => (
                   <GlassAction
                     key={choice.mode}
-                    mode={
-                      taskPermissions?.permissionMode === choice.mode ? 'contained' : 'outlined'
-                    }
+                    selected={taskPermissions?.permissionMode === choice.mode}
                     onPress={() =>
                       setTaskPermissions(current => ({ ...current, permissionMode: choice.mode }))
                     }
@@ -432,7 +433,6 @@ export function AssistantProfileForm(props: Props) {
         )}
         {!assistant && (
           <GlassAction
-            mode="contained"
             loading={saving}
             disabled={saving || !name.trim() || !deviceId}
             onPress={() => void submit()}
@@ -443,7 +443,6 @@ export function AssistantProfileForm(props: Props) {
         )}
         {props.onChat && (
           <GlassAction
-            mode="outlined"
             disabled={saving}
             onPress={() => void submit(props.onChat)}
             testID="assistant-profile-chat"
@@ -482,16 +481,16 @@ function SettingsInput({
   )
 }
 
-function GlassAction({
+export function GlassAction({
   children,
-  mode,
+  selected,
   onPress,
   disabled,
   loading,
   testID,
 }: {
   children: React.ReactNode
-  mode?: 'contained' | 'outlined' | 'text'
+  selected?: boolean
   onPress?: () => void
   disabled?: boolean
   loading?: boolean
@@ -506,26 +505,38 @@ function GlassAction({
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ disabled, busy: loading }}
+        accessibilityState={{ disabled, busy: loading, selected }}
         disabled={disabled}
         onPress={onPress}
         testID={testID}
-        style={styles.action}
+        style={[
+          styles.action,
+          selected && {
+            backgroundColor: colors.primaryContainer,
+            borderColor: colors.primary,
+          },
+        ]}
       >
         {loading ? (
           <ActivityIndicator />
         ) : (
-          <Text
-            style={{
-              color: disabled
-                ? colors.onSurfaceVariant
-                : mode === 'contained'
-                  ? colors.primary
-                  : colors.onSurface,
-            }}
-          >
-            {children}
-          </Text>
+          <>
+            {selected && <Ionicons name="checkmark" size={18} color={colors.onPrimaryContainer} />}
+            <Text
+              style={[
+                styles.actionLabel,
+                {
+                  color: disabled
+                    ? colors.onSurfaceVariant
+                    : selected
+                      ? colors.onPrimaryContainer
+                      : colors.onSurface,
+                },
+              ]}
+            >
+              {children}
+            </Text>
+          </>
         )}
       </Pressable>
     </LiquidGlassSurface>
@@ -558,7 +569,18 @@ const styles = StyleSheet.create({
   input: { minHeight: 48, paddingHorizontal: 16, paddingVertical: 12, fontSize: 17 },
   multiline: { minHeight: 88, textAlignVertical: 'top' },
   actionGlass: { borderRadius: 24 },
-  action: { minHeight: 48, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
+  action: {
+    minHeight: 48,
+    paddingHorizontal: 15,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    borderRadius: 24,
+  },
+  actionLabel: { flexShrink: 1 },
   devices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   fieldRow: {
     minHeight: 48,

@@ -214,14 +214,21 @@ export function projectAssistantHome(
     assistants.map(assistant => [roleKey(assistant.deviceId, assistant.id), assistant])
   )
   let primaryConversation: ConversationItem | undefined
-  const otherConversations: Array<{ assistant: MobileAssistant; item: ConversationItem }> = []
+  const otherConversations: Array<{ assistant: MobileAssistant; item?: ConversationItem }> = []
+  const withHistory = new Set<MobileAssistant>()
 
   // Directory snapshots already order conversations by most recent activity.
   for (const { roleId, item } of conversations) {
     const assistant = roles.get(roleKey(item.address.deviceId, roleId))
     if (!assistant) continue
     if (assistant === primary) primaryConversation ??= item
-    else otherConversations.push({ assistant, item })
+    else {
+      withHistory.add(assistant)
+      otherConversations.push({ assistant, item })
+    }
+  }
+  for (const assistant of assistants) {
+    if (assistant !== primary && !withHistory.has(assistant)) otherConversations.push({ assistant })
   }
   return { primary, primaryConversation, otherConversations }
 }

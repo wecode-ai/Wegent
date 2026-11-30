@@ -26,6 +26,7 @@ interface Props {
   avatar: number
   item?: ConversationItem
   active: boolean
+  deviceAvailable: boolean
   runtime: MobileRuntimeState
   bottomDockOffset?: number
   onBack(): void
@@ -36,7 +37,7 @@ interface Props {
 }
 
 export function AssistantConversationScreen(props: Props) {
-  const { assistant, runtime, item, active } = props
+  const { assistant, runtime, item, active, deviceAvailable } = props
   const { colors } = useTheme()
   const insets = useSafeAreaInsets()
   const listRef = useRef<LegendListRef>(null)
@@ -60,11 +61,11 @@ export function AssistantConversationScreen(props: Props) {
     runtime.currentAddress?.deviceId === item.address.deviceId &&
     runtime.currentAddress.taskId === item.address.taskId
   useEffect(() => {
-    if (active && item && !activeTask) void runtime.openConversation(item)
-  }, [active, activeTask, item, runtime.openConversation])
+    if (active && deviceAvailable && item && !activeTask) void runtime.openConversation(item)
+  }, [active, activeTask, deviceAvailable, item, runtime.openConversation])
 
   const send = async (message: string, options: ComposerSendOptions) => {
-    if (!active || sendingRef.current || !assistant.deviceId) return false
+    if (!active || !deviceAvailable || sendingRef.current || !assistant.deviceId) return false
     if (item) return activeTask ? runtime.send(message, options) : false
     if (options.attachmentIds.length) {
       showErrorAlert(new Error('该执行器的助理首条消息不支持云端附件，请先发送文字创建会话。'))
@@ -119,14 +120,14 @@ export function AssistantConversationScreen(props: Props) {
         keyboardOffset={bottom}
         listRef={listRef}
         hasMoreBefore={Boolean(activeTask && runtime.hasMoreMessagesBefore)}
-        loading={Boolean(item && (!activeTask || runtime.conversationLoading))}
-        historyLoaded={!item || Boolean(activeTask && runtime.historyLoaded)}
+        loading={deviceAvailable && Boolean(item && (!activeTask || runtime.conversationLoading))}
+        historyLoaded={!item || !deviceAvailable || Boolean(activeTask && runtime.historyLoaded)}
         loadingMoreBefore={Boolean(activeTask && runtime.loadingMoreMessagesBefore)}
         messages={activeTask ? runtime.messages : []}
         running={Boolean(activeTask && (runtime.running || runtime.sending))}
         onLoadMoreBefore={runtime.loadMoreMessagesBefore}
-        onRequestUserInputSubmit={runtime.respondToUserInput}
-        onRequestUserInputSkip={runtime.skipUserInput}
+        onRequestUserInputSubmit={deviceAvailable ? runtime.respondToUserInput : undefined}
+        onRequestUserInputSkip={deviceAvailable ? runtime.skipUserInput : undefined}
         topInset={topInset}
       />
       <ConversationEdgeMask edge="top" height={topInset} />
@@ -173,9 +174,14 @@ export function AssistantConversationScreen(props: Props) {
           active={active}
           onFocusRequestHandled={() => {}}
           disabled={
-            sending || Boolean(activeTask && runtime.sending) || Boolean(item && !activeTask)
+            !deviceAvailable ||
+            sending ||
+            Boolean(activeTask && runtime.sending) ||
+            Boolean(item && !activeTask)
           }
-          emptyContextPlaceholder={`向 ${assistant.name} 提问`}
+          emptyContextPlaceholder={
+            deviceAvailable ? `向 ${assistant.name} 提问` : '执行设备不可用，请在设置中更换'
+          }
           modelLabel={model ? modelLabel(model) : '助理默认模型'}
           onLoadApps={activeTask ? runtime.loadComposerApps : async () => []}
           onSelectModel={() => {
