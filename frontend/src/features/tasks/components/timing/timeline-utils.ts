@@ -3,6 +3,12 @@ import type { TimingCategory, TimingSpan, TimelineBounds } from './timing-types'
 
 import { useMemo } from 'react'
 
+export type CollapsedTimelineCategory = 'waiting_user' | 'gap'
+
+type TimelinePosition = { left: string; width: string }
+
+const COLLAPSED_MARKER_WIDTH_PX = 2
+
 const TIMELINE_CATEGORY_ORDER = ['agent', 'subagent', 'tool', 'waiting_user', 'runtime', 'other']
 
 export function buildTimelineTracks(
@@ -54,27 +60,27 @@ export function packTimelineLanes(spans: TimingSpan[], bounds: TimelineBounds): 
   return lanes.map(lane => lane.spans)
 }
 
-export function buildCompressedTimelineOffsets(
+export function buildCollapsedTimelineOffsets(
   spans: TimingSpan[],
-  bounds: TimelineBounds
+  bounds: TimelineBounds,
+  gaps: Array<{ start: number; end: number }>,
+  collapsedCategories: ReadonlySet<CollapsedTimelineCategory>
 ): {
-  bySpanId: Map<number, number>
-  positionBySpanId: Map<number, { left: number; width: number }>
-  mapTimestamp: (timestamp: number) => number
-  scale: number
+  positionBySpanId: Map<number, TimelinePosition>
+  intervalPosition: (start: number, end: number) => TimelinePosition
+  collapsedIntervalPosition: (start: number) => TimelinePosition
 } {
   if (bounds.start === undefined || bounds.end === undefined) {
     return {
-      bySpanId: new Map(),
       positionBySpanId: new Map(),
-      mapTimestamp: timestamp => timestamp,
-      scale: 1,
+      intervalPosition: () => ({ left: '0%', width: '0%' }),
+      collapsedIntervalPosition: () => ({ left: '0%', width: '0%' }),
     }
   }
 
-  // The waiting-user view preserves event order while replacing each waiting
-  // interval with a fixed-width marker. Timestamps outside waiting intervals
-  // are shifted by the removed time and the marker widths added before them.
+  // Collapsed intervals preserve their order but always occupy one fixed
+  // marker width. All other timestamps keep their relative positions after
+  // the collapsed durations are removed from the piecewise-linear axis.
   const boundsStart = bounds.start
   const intervals = spans
     .map(span => ({
@@ -83,63 +89,79 @@ export function buildCompressedTimelineOffsets(
     }))
     .filter(
       (item): item is { span: TimingSpan; interval: { start: number; end: number } } =>
-        item.interval !== null
+        item.interval !== undefined
     )
 
-  const waitingIntervals = mergeTimelineIntervals(
-    intervals
-      .filter(({ span }) => timelineCategory(span.kind) === 'waiting_user')
-      .map(({ interval }) => interval)
-  )
-  const nonWaitingDuration = Math.max(
+  const collapsedIntervals = mergeTimelineIntervals([
+    ...(collapsedCategories.has('waiting_user')
+      ? intervals
+          .filter(({ span }) => timelineCategory(span.kind) === 'waiting_user')
+          .map(({ interval }) => interval)
+      : []),
+    ...(collapsedCategories.has('gap') ? gaps : []),
+  ])
+  const visibleDuration = Math.max(
     bounds.end -
       bounds.start -
-      waitingIntervals.reduce((total, interval) => total + interval.end - interval.start, 0),
+      collapsedIntervals.reduce((total, interval) => total + interval.end - interval.start, 0),
     0
   )
-  const markerDuration = waitingIntervals.length > 0 ? nonWaitingDuration * 0.01 : 0
-  const compressedSegments = waitingIntervals.map(interval => ({
-    start: interval.start,
-    end: interval.end,
-    compressedStart:
-      interval.start - boundsStart - waitingTimeBefore(interval.start, waitingIntervals),
-  }))
+  const markerCount = collapsedIntervals.length
+  const markerSpacePx = markerCount * COLLAPSED_MARKER_WIDTH_PX
+  const visibleElapsed = (timestamp: number) =>
+    timestamp - boundsStart - intervalDurationBefore(timestamp, collapsedIntervals)
+  const markerCountBefore = (timestamp: number) =>
+    collapsedIntervals.filter(interval => interval.end <= timestamp).length
+  const visibleRatio = (timestamp: number) =>
+    visibleDuration <= 0 ? 0 : visibleElapsed(timestamp) / visibleDuration
 
-  const markerTimeBefore = (timestamp: number) =>
-    waitingIntervals.reduce(
-      (total, interval) => total + (interval.end <= timestamp ? markerDuration : 0),
-      0
-    )
-
-  const mapTimestamp = (timestamp: number) => {
-    const segment = compressedSegments.find(
-      candidate => timestamp >= candidate.start && timestamp < candidate.end
-    )
-    if (segment) return segment.compressedStart
-
-    const waitingBefore = waitingTimeBefore(timestamp, waitingIntervals)
-    return timestamp - boundsStart - waitingBefore + markerTimeBefore(timestamp)
+  const cssRatio = (ratio: number) => Math.min(Math.max(ratio, 0), 1)
+  const cssNumber = (value: number) => Number(value.toFixed(12)).toString()
+  const positionForTimestamp = (timestamp: number): TimelinePosition => {
+    const beforeMarkers = markerCountBefore(timestamp)
+    const ratio = cssRatio(visibleRatio(timestamp))
+    const markerOffsetPx = ratio * markerSpacePx
+    const beforeMarkersPx = beforeMarkers * COLLAPSED_MARKER_WIDTH_PX
+    return {
+      left: `calc(${cssNumber(ratio * 100)}% - ${cssNumber(markerOffsetPx)}px + ${cssNumber(
+        beforeMarkersPx
+      )}px)`,
+      width: `${COLLAPSED_MARKER_WIDTH_PX}px`,
+    }
+  }
+  const positionForInterval = (start: number, end: number): TimelinePosition => {
+    const widthRatio =
+      visibleDuration <= 0 ? 0 : (visibleElapsed(end) - visibleElapsed(start)) / visibleDuration
+    return {
+      left: positionForTimestamp(start).left,
+      width:
+        markerCount === 0
+          ? `${cssNumber(cssRatio(widthRatio) * 100)}%`
+          : `calc(${cssNumber(cssRatio(widthRatio) * 100)}% - ${cssNumber(
+              cssRatio(widthRatio) * markerSpacePx
+            )}px)`,
+    }
   }
 
-  const bySpanId = new Map<number, number>()
-  const positionBySpanId = new Map<number, { left: number; width: number }>()
+  const positionBySpanId = new Map<number, TimelinePosition>()
   for (const { span, interval } of intervals) {
-    const isWaitingUser = timelineCategory(span.kind) === 'waiting_user'
-    if (isWaitingUser) {
-      const left = mapTimestamp(interval.start)
-      bySpanId.set(span.id, left)
-      positionBySpanId.set(span.id, { left, width: markerDuration })
+    const isCollapsed =
+      timelineCategory(span.kind) === 'waiting_user' && collapsedCategories.has('waiting_user')
+    if (isCollapsed) {
+      positionBySpanId.set(span.id, positionForTimestamp(interval.start))
       continue
     }
 
-    const left = mapTimestamp(interval.start)
-    const right = mapTimestamp(interval.end)
-    bySpanId.set(span.id, left)
-    positionBySpanId.set(span.id, { left, width: Math.max(right - left, 0) })
+    if (collapsedCategories.size > 0) {
+      positionBySpanId.set(span.id, positionForInterval(interval.start, interval.end))
+    }
   }
 
-  const scale = nonWaitingDuration + markerDuration * waitingIntervals.length
-  return { bySpanId, positionBySpanId, mapTimestamp, scale: Math.max(scale, 1) }
+  return {
+    positionBySpanId,
+    intervalPosition: positionForInterval,
+    collapsedIntervalPosition: positionForTimestamp,
+  }
 }
 
 function mergeTimelineIntervals(
@@ -160,7 +182,10 @@ function mergeTimelineIntervals(
   return merged
 }
 
-function waitingTimeBefore(timestamp: number, intervals: Array<{ start: number; end: number }>) {
+function intervalDurationBefore(
+  timestamp: number,
+  intervals: Array<{ start: number; end: number }>
+) {
   return intervals.reduce((total, interval) => {
     const overlapEnd = Math.min(timestamp, interval.end)
     const overlapStart = interval.start
@@ -464,19 +489,6 @@ export function percentPosition(
     left: `${Math.max(Math.min(left / safeScale, 1), 0) * 100}%`,
     width: `${Math.max(Math.min(width / safeScale, 1), 0) * 100}%`,
   }
-}
-
-export function compressedIntervalPosition(
-  start: number,
-  end: number,
-  compressed: {
-    mapTimestamp: (timestamp: number) => number
-    scale: number
-  }
-): { left: string; width: string } {
-  const left = compressed.mapTimestamp(start)
-  const right = compressed.mapTimestamp(end)
-  return percentPosition(left, Math.max(right - left, 0), compressed.scale)
 }
 
 export function spanInterval(

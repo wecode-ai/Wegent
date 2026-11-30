@@ -14,6 +14,7 @@ import {
 import { taskApis, type TaskTimingResponse } from '@/apis/tasks'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Select,
   SelectContent,
@@ -33,9 +34,9 @@ import type { TimelineBounds } from './timing-types'
 import {
   buildMarkdownReport,
   buildTimelineTracks,
-  buildCompressedTimelineOffsets,
+  buildCollapsedTimelineOffsets,
+  type CollapsedTimelineCategory,
   categoryBackground,
-  compressedIntervalPosition,
   categoryDot,
   categoryTotal,
   formatDuration,
@@ -44,7 +45,6 @@ import {
   isOpenSpan,
   modelCallMetrics,
   percentValue,
-  percentPosition,
   spanDuration,
   spanInterval,
   spanTooltip,
@@ -270,7 +270,9 @@ export function TaskTimingPanel({ panelProps, onClose }: TaskTimingPanelProps) {
 
 function TimingContent({ data }: { data: TaskTimingResponse }) {
   const { t } = useTranslation('tasks')
-  const [compressWaitingUser, setCompressWaitingUser] = useState(false)
+  const [collapsedCategories, setCollapsedCategories] = useState<
+    ReadonlySet<CollapsedTimelineCategory>
+  >(() => new Set())
   const bounds = useTimelineBounds(data)
   const gaps = useMemo(() => unobservedIntervals(data, bounds), [data, bounds])
   const wallTime = data.wall_time_ms ?? categoryTotal(data.triage)
@@ -405,8 +407,18 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
             data={data}
             bounds={bounds}
             gaps={gaps}
-            compressWaitingUser={compressWaitingUser}
-            onToggleCompressWaitingUser={() => setCompressWaitingUser(current => !current)}
+            collapsedCategories={collapsedCategories}
+            onToggleCollapsedCategory={category =>
+              setCollapsedCategories(current => {
+                const next = new Set(current)
+                if (current.has(category)) {
+                  next.delete(category)
+                } else {
+                  next.add(category)
+                }
+                return next
+              })
+            }
           />
         </div>
       </section>
@@ -432,28 +444,27 @@ function TimelineTrace({
   data,
   bounds,
   gaps,
-  compressWaitingUser,
-  onToggleCompressWaitingUser,
+  collapsedCategories,
+  onToggleCollapsedCategory,
 }: {
   data: TaskTimingResponse
   bounds: TimelineBounds
   gaps: Array<{ start: number; end: number }>
-  compressWaitingUser: boolean
-  onToggleCompressWaitingUser: () => void
+  collapsedCategories: ReadonlySet<CollapsedTimelineCategory>
+  onToggleCollapsedCategory: (category: CollapsedTimelineCategory) => void
 }) {
   const { t } = useTranslation('tasks')
   const tracks = useMemo(() => buildTimelineTracks(data.spans, bounds), [bounds, data.spans])
   const scale = Math.max((bounds.end ?? 0) - (bounds.start ?? 0), 1)
   const ticks = [0, 0.25, 0.5, 0.75, 1]
   const waitingUserSpans = data.spans.filter(span => timelineCategory(span.kind) === 'waiting_user')
-  const canCompressWaitingUser = waitingUserSpans.length > 0
-  const compressedOffsets = useMemo(
-    () => buildCompressedTimelineOffsets(data.spans, bounds),
-    [bounds, data.spans]
+  const canCollapseWaitingUser = waitingUserSpans.length > 0
+  const canCollapseGaps = gaps.length > 0
+  const hasCollapsedCategories = collapsedCategories.size > 0
+  const collapsedOffsets = useMemo(
+    () => buildCollapsedTimelineOffsets(data.spans, bounds, gaps, collapsedCategories),
+    [bounds, collapsedCategories, data.spans, gaps]
   )
-  const timelineScale = compressWaitingUser
-    ? Math.max(compressedOffsets.scale, 1)
-    : Math.max((bounds.end ?? 0) - (bounds.start ?? 0), 1)
 
   if (tracks.length === 0) {
     return <p className="mt-2 text-xs text-text-muted">{t('timing.timeline.empty')}</p>
@@ -463,29 +474,42 @@ function TimelineTrace({
     <TooltipProvider delayDuration={150}>
       <div className="mt-2" data-testid="task-timing-timeline-details">
         <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
-          {canCompressWaitingUser ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={
-                compressWaitingUser
-                  ? 'h-8 rounded-md border-primary bg-primary/10 px-2 text-xs text-primary'
-                  : 'h-8 rounded-md px-2 text-xs'
-              }
-              aria-pressed={compressWaitingUser}
-              onClick={onToggleCompressWaitingUser}
-              data-testid="task-timing-compress-waiting-user"
+          {canCollapseWaitingUser || canCollapseGaps ? (
+            <div
+              className="flex flex-wrap items-center gap-3 rounded-md border border-border px-2 py-1.5"
+              data-testid="task-timing-collapse-controls"
             >
-              {t('timing.timeline.compress_waiting_user')}
-            </Button>
+              <span className="text-xs font-medium text-text-secondary">
+                {t('timing.timeline.collapse_title')}
+              </span>
+              {canCollapseWaitingUser ? (
+                <label className="flex items-center gap-1.5 text-xs text-text-primary">
+                  <Checkbox
+                    checked={collapsedCategories.has('waiting_user')}
+                    onCheckedChange={() => onToggleCollapsedCategory('waiting_user')}
+                    data-testid="task-timing-collapse-waiting-user"
+                  />
+                  {t('timing.summary.waiting_user')}
+                </label>
+              ) : null}
+              {canCollapseGaps ? (
+                <label className="flex items-center gap-1.5 text-xs text-text-primary">
+                  <Checkbox
+                    checked={collapsedCategories.has('gap')}
+                    onCheckedChange={() => onToggleCollapsedCategory('gap')}
+                    data-testid="task-timing-collapse-gaps"
+                  />
+                  {t('timing.summary.gap')}
+                </label>
+              ) : null}
+            </div>
           ) : null}
         </div>
         <div className="flex gap-2">
           <span className="w-20 shrink-0" />
           <div className="relative min-w-0 flex-1">
             <div className="flex h-4 items-end border-b border-border text-[10px] text-text-muted">
-              {compressWaitingUser ? (
+              {hasCollapsedCategories ? (
                 <span className="flex-1">{t('timing.timeline.compressed_note')}</span>
               ) : (
                 ticks.map(tick => (
@@ -520,11 +544,13 @@ function TimelineTrace({
                   <TooltipTrigger asChild>
                     <span
                       className={`group absolute inset-0 cursor-default ${unobservedBackground()}`}
-                      style={
-                        compressWaitingUser
-                          ? compressedIntervalPosition(gap.start, gap.end, compressedOffsets)
-                          : intervalPosition(gap.start, gap.end, bounds)
-                      }
+                      style={{
+                        ...(collapsedCategories.has('gap')
+                          ? collapsedOffsets.collapsedIntervalPosition(gap.start)
+                          : hasCollapsedCategories
+                            ? collapsedOffsets.intervalPosition(gap.start, gap.end)
+                            : intervalPosition(gap.start, gap.end, bounds)),
+                      }}
                       data-testid="task-timing-interior-gap"
                       aria-label={t('timing.timeline.gap_meta', {
                         start: formatTimestamp(gap.start),
@@ -574,14 +600,14 @@ function TimelineTrace({
                       if (!interval) return null
                       const isWaitingUser = timelineCategory(span.kind) === 'waiting_user'
                       const duration = interval.end - interval.start
-                      const compressedPosition = compressedOffsets.positionBySpanId.get(span.id)
-                      const position = compressWaitingUser
-                        ? percentPosition(
-                            compressedPosition?.left ?? 0,
-                            compressedPosition?.width ?? 0,
-                            timelineScale
-                          )
-                        : intervalPosition(interval.start, interval.end, bounds)
+                      const isCollapsedSpan =
+                        isWaitingUser && collapsedCategories.has('waiting_user')
+                      const collapsedPosition = collapsedOffsets.positionBySpanId.get(span.id)
+                      const position =
+                        collapsedPosition ??
+                        (hasCollapsedCategories
+                          ? collapsedOffsets.intervalPosition(interval.start, interval.end)
+                          : intervalPosition(interval.start, interval.end, bounds))
                       return (
                         <Tooltip key={span.id}>
                           <TooltipTrigger asChild>
@@ -589,12 +615,11 @@ function TimelineTrace({
                               className={`group absolute inset-y-0.5 cursor-default rounded-sm timing-span-pulse ${categoryBackground(span.kind)}`}
                               style={{
                                 ...position,
-                                minWidth:
-                                  isWaitingUser && compressWaitingUser
-                                    ? '6px'
-                                    : duration > 0
-                                      ? '2px'
-                                      : '1px',
+                                minWidth: isCollapsedSpan
+                                  ? undefined
+                                  : duration > 0
+                                    ? '2px'
+                                    : '1px',
                               }}
                               aria-label={spanTooltip(span, bounds, t)}
                               data-testid="task-timing-span-bar"

@@ -512,7 +512,7 @@ describe('TaskTimingPanel', () => {
     mockGetTaskTiming.mockResolvedValue(waitingUserTimingResponse)
     renderPanel()
 
-    await screen.findByTestId('task-timing-compress-waiting-user')
+    await screen.findByTestId('task-timing-collapse-waiting-user')
     const waitingTrack = screen
       .getAllByTestId('task-timing-track')
       .find(track => track.dataset.kind === 'waiting_user')
@@ -522,12 +522,44 @@ describe('TaskTimingPanel', () => {
     const waitingBar = within(waitingTrack).getByTestId('task-timing-span-bar')
     expect(Number.parseFloat(waitingBar.style.width)).toBeCloseTo((183 / 197) * 100, 10)
 
-    await user.click(screen.getByTestId('task-timing-compress-waiting-user'))
+    await user.click(screen.getByTestId('task-timing-collapse-waiting-user'))
 
     expect(screen.getByTestId('task-timing-compressed-coverage')).toBeInTheDocument()
-    expect(Number.parseFloat(waitingBar.style.width)).toBeCloseTo((1 / 101) * 100, 10)
-    expect(waitingBar.style.minWidth).toBe('6px')
+    expect(waitingBar.style.width).toBe('2px')
+    expect(waitingBar.style.left).toBe('calc(100% - 2px + 0px)')
     expect(screen.getByText('timing.timeline.compressed_note')).toBeInTheDocument()
+  })
+
+  it('collapses unsampled intervals independently of waiting input', async () => {
+    const user = userEvent.setup()
+    mockGetTaskTiming.mockResolvedValue(interiorGapResponse)
+    renderPanel()
+
+    const gaps = await screen.findAllByTestId('task-timing-interior-gap')
+    const middleGap = gaps.find(
+      item => Number.parseFloat(item.style.left) > 0 && Number.parseFloat(item.style.left) < 100
+    )
+    expect(middleGap).toBeDefined()
+    if (!middleGap) return
+    expect(Number.parseFloat(middleGap.style.left)).toBeCloseTo((6 / 18) * 100, 10)
+    expect(Number.parseFloat(middleGap.style.width)).toBeCloseTo((6 / 18) * 100, 10)
+
+    await user.click(screen.getByTestId('task-timing-collapse-gaps'))
+
+    const afterSpan = screen
+      .getAllByTestId('task-timing-span-bar')
+      .find(bar => bar.getAttribute('aria-label')?.includes('span_id=tool-1'))
+    expect(afterSpan).toBeDefined()
+    if (!afterSpan) return
+
+    const collapsedGaps = screen.getAllByTestId('task-timing-interior-gap')
+    const firstGap = collapsedGaps.find(item => item.style.left === 'calc(0% - 0px + 0px)')
+    expect(firstGap).toBeDefined()
+    if (!firstGap) return
+
+    expect(firstGap.style.width).toBe('2px')
+    expect(afterSpan.style.left).toBe('calc(66.666666666667% - 4px + 4px)')
+    expect(afterSpan.style.width).toBe('calc(33.333333333333% - 2px)')
   })
 
   it('keeps waiting-user position while stretching surrounding intervals', async () => {
@@ -535,13 +567,14 @@ describe('TaskTimingPanel', () => {
     mockGetTaskTiming.mockResolvedValue(waitingUserMiddleTimingResponse)
     renderPanel()
 
-    await screen.findByTestId('task-timing-compress-waiting-user')
-    await user.click(screen.getByTestId('task-timing-compress-waiting-user'))
+    await screen.findByTestId('task-timing-collapse-waiting-user')
+    await user.click(screen.getByTestId('task-timing-collapse-waiting-user'))
 
     const bars = screen.getAllByTestId('task-timing-span-bar')
     const beforeBar = bars.find(
       bar =>
-        bar.dataset.kind === 'agent' && bar.getAttribute('aria-label')?.includes('Agent execution')
+        bar.dataset.kind === 'agent' &&
+        bar.getAttribute('aria-label')?.includes('span_id=agent-before')
     )
     const waitingBar = bars.find(bar => bar.dataset.kind === 'waiting_user')
     const afterBar = bars.find(
@@ -554,12 +587,11 @@ describe('TaskTimingPanel', () => {
     expect(afterBar).toBeDefined()
     if (!beforeBar || !waitingBar || !afterBar) return
 
-    expect(Number.parseFloat(beforeBar.style.left)).toBeCloseTo(0, 10)
-    expect(Number.parseFloat(beforeBar.style.width)).toBeCloseTo((50 / 101) * 100, 10)
-    expect(Number.parseFloat(waitingBar.style.left)).toBeCloseTo((50 / 101) * 100, 10)
-    expect(Number.parseFloat(waitingBar.style.width)).toBeCloseTo((1 / 101) * 100, 10)
-    expect(waitingBar.style.minWidth).toBe('6px')
-    expect(Number.parseFloat(afterBar.style.left)).toBeCloseTo((51 / 101) * 100, 10)
-    expect(Number.parseFloat(afterBar.style.width)).toBeCloseTo((50 / 101) * 100, 10)
+    expect(beforeBar.style.left).toBe('calc(0% - 0px + 0px)')
+    expect(beforeBar.style.width).toBe('calc(50% - 1px)')
+    expect(waitingBar.style.left).toBe('calc(50% - 1px + 0px)')
+    expect(waitingBar.style.width).toBe('2px')
+    expect(afterBar.style.left).toBe('calc(50% - 1px + 2px)')
+    expect(afterBar.style.width).toBe('calc(50% - 1px)')
   })
 })
