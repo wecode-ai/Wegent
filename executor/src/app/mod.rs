@@ -4,6 +4,8 @@
 
 pub mod cli;
 mod shutdown;
+#[cfg(all(test, windows))]
+mod windows_plugin_recovery_tests;
 
 use crate::config::device::{load_device_config, DeviceConfig};
 use crate::local::{
@@ -282,17 +284,36 @@ async fn serve_local_sidecar(
             let owner_token = required_environment("WEGENT_APP_IPC_OWNER_TOKEN")?;
             let token = required_environment("WEGENT_APP_IPC_TOKEN")?;
             let activation = desktop_recovery.expect("local endpoint reserves plugin publication");
-            serve_local_app_endpoint(config, &endpoint, &token, &owner_token, move || {
-                tokio::task::spawn_blocking(move || {
-                    let _activation = activation;
-                    recover_plugin_runtimes();
-                    // Refresh the native process if it warmed up during recovery.
-                    crate::services::capability_activation::mark_changed();
-                });
-            })
+            serve_desktop_endpoint(
+                config,
+                &endpoint,
+                &token,
+                &owner_token,
+                activation,
+                recover_plugin_runtimes,
+            )
             .await
         }
     }
+}
+
+async fn serve_desktop_endpoint(
+    config: DeviceConfig,
+    endpoint: &str,
+    token: &str,
+    owner_token: &str,
+    activation: RwLockWriteGuard<'static, ()>,
+    recover_plugins: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
+    serve_local_app_endpoint(config, endpoint, token, owner_token, move || {
+        tokio::task::spawn_blocking(move || {
+            let _activation = activation;
+            recover_plugins();
+            // Refresh the native process if it warmed up during recovery.
+            crate::services::capability_activation::mark_changed();
+        });
+    })
+    .await
 }
 
 async fn run_upgrade(
