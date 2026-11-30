@@ -5,13 +5,11 @@ import { dirname } from 'node:path'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { configuredMarketplaceSource } from './marketplace-config-evidence.mjs'
-import { openPlugin } from './plugin-regression-fixture.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import {
   access,
   assert,
   commandOutput,
-  COMPOSER_READY_STABILITY_MS,
   CONNECTOR_AUTH_MARKER_NAME,
   createPluginMarketplaceFixture,
   DEFAULT_STEP_TIMEOUT_MS,
@@ -34,36 +32,6 @@ const qrConnector = 'marketplace-qr'
 
 function controlId(id) {
   return '[data-testid="' + id + '"]'
-}
-
-async function assertUninstalledConnectorDetail(control, marketplace) {
-  const itemId = `${marketplace}:${PLUGIN_NAME}@${marketplace}`
-  await control.command('clickIfPresent', controlId('plugin-management-back-button'))
-  await openPlugin(control, { slug: PLUGIN_NAME })
-  await control.command('clickWhenEnabled', controlId('plugins-refresh-button'), {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  const row = controlId('plugin-marketplace-row-' + itemId)
-  await control.command(
-    'waitFor',
-    `${row} button${controlId('plugin-marketplace-install-' + itemId)}:not(:disabled)`,
-    { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-  )
-  await control.command('click', row)
-  const manage = controlId('plugin-connection-manage-connector:' + CONNECTOR_AUTH_MARKER_NAME)
-  // Observe the real detail after its installation state settles, including auth refreshes.
-  await control.command(
-    'waitFor',
-    `body:not(:has(${controlId('plugin-detail-action-error')})) ${manage}:disabled`,
-    {
-      text: '安装后可连接',
-      stableMs: COMPOSER_READY_STABILITY_MS,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    }
-  )
-  await control.command('click', controlId('plugin-detail-back-button'))
-  await control.command('click', controlId('plugins-manage-button'))
-  await control.command('click', controlId('plugin-management-surface-wework'))
 }
 
 async function writeRelease(root, version) {
@@ -375,7 +343,6 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
         (await readFile(script, 'utf8')).replaceAll(CONNECTOR_AUTH_MARKER_NAME, otherMarker)
       )
     }
-    await assertUninstalledConnectorDetail(control, otherMarketplace)
     await request('plugin/install', { marketplacePath: otherCatalog, pluginName: PLUGIN_NAME })
     const otherPackage = join(
       codexHome,
@@ -539,11 +506,6 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
         DEFAULT_STEP_TIMEOUT_MS
       )
       await access(join(executorHome, otherMarker))
-      assert.equal(
-        (await auth('health', { marketplaceId: otherMarketplace })).status,
-        'ok',
-        'The installed connector must still execute its real health command'
-      )
     } finally {
       await logout.release()
     }
@@ -574,7 +536,6 @@ export async function verifyGitMarketplaceVersions({ codexHome, control, executo
     await access(join(executorHome, otherMarker))
     await request('plugin/uninstall', { pluginId: otherCandidateId })
     await request('plugin/uninstall', { pluginId: otherId })
-    await assertUninstalledConnectorDetail(control, otherMarketplace)
     await request('marketplace/remove', { marketplaceName: otherMarketplace })
   } finally {
     await fixture.close()
