@@ -14,6 +14,7 @@ import type {
 export interface WorkbenchPaneSessionOptions {
   currentRuntimeTask: RuntimeTaskAddress | null
   debugSnapshotEnabled?: boolean
+  presentationActive?: boolean
   separateTranscript?: boolean
 }
 
@@ -46,6 +47,7 @@ export interface RuntimePaneSendOptions {
 
 export interface SendRuntimeMessageOptions {
   appendLocalMessage?: boolean
+  appendAcceptedMessage?: boolean
   initialGoal?: RuntimeGoalCreateInput | null
   onError?: (error: string) => void
   silentBusyRetry?: boolean
@@ -55,6 +57,7 @@ export interface RuntimeMessageSendResult {
   accepted: boolean
   queued: boolean
   queuePosition?: number | null
+  guidanceTurnId?: string
 }
 
 export interface LoadedTranscriptRange {

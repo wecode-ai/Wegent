@@ -78,6 +78,9 @@ path = "/api/v1/wework-notifications"
 methods = ["GET"]
 path = "/api/v1/stand-in-issue-events"
 [[routes]]
+methods = ["GET", "POST", "PATCH"]
+path = "/api/v1/personal-assistant"
+[[routes]]
 methods = ["GET"]
 path = "/api/v1/wework-notifications/preferences"
 #[[routes]]
@@ -367,6 +370,9 @@ path = "/api/attachments/task/:task_id/all"
 methods = ["GET"]
 path = "/api/v1/loop-items/:item_id/tasks"
 [[routes]]
+methods = ["DELETE"]
+path = "/api/v1/loop-items/:item_id/collaborators/:collaborator_user_id"
+[[routes]]
 methods = ["GET"]
 path = "/api/v1/loop-items/:item_id/assistant-participations"
 [[routes]]
@@ -450,6 +456,9 @@ path = "/api/tasks/:task_id/skills"
 [[routes]]
 methods = ["GET"]
 path = "/api/tasks/:task_id"
+[[routes]]
+methods = ["GET"]
+path = "/api/tasks/:task_id/wework-continuation"
 # The archived listing remains Python-owned; the detail template must not
 # interpret its literal path segment as a numeric task ID.
 [[exclude]]
@@ -657,6 +666,15 @@ path = "/api/auth/wework/refresh"
 [[routes]]
 methods = ["POST"]
 path = "/api/connector-runtime/token"
+
+# Connector authorization precheck and user-bound OAuth links for external services.
+[[routes]]
+methods = ["GET"]
+path = "/api/external/connector-apps/:slug/authorization"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/external/connector-apps/:slug/oauth/start"
 
 # `POST /api/connector-apps/{slug}/connection/refresh` — renew an expired grant
 # and probe the upstream (`apps_installed::refresh_endpoint`). The handler and
@@ -1242,6 +1260,36 @@ path = "/api/plugins/local-sync/complete"
 methods = ["POST"]
 path = "/api/plugins/native-auth/exchange"
 
+# Creating an Issue can optionally associate a project in the same transaction.
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/loop-items"
+
+[[routes]]
+methods = ["PUT"]
+path = "/api/v1/cloud-projects/:project_id/personal-team-bindings/:source_id"
+
+# Assistant sharing uses explicit recipient grants.
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/assistant-shares"
+[[routes]]
+methods = ["GET", "PATCH"]
+path = "/api/v1/assistant-shares/:owner/:kind/:source"
+[[routes]]
+methods = ["DELETE"]
+path = "/api/v1/assistant-shares/:kind/:source/recipients/:recipient"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/assistant-shares/:owner/:kind/:source/snapshot/:mode"
+
+[[routes]]
+methods = ["GET", "PUT"]
+path = "/api/v1/assistant-shares/owner-sync"
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/assistant-shares/:owner/:kind/:source/copied"
+
 # First-class independent Issues have no project or space.
 [[routes]]
 methods = ["GET", "POST"]
@@ -1284,3 +1332,15 @@ path = "/api/v1/cloud-projects/:project_id/import-local"
 [[routes]]
 methods = ["GET"]
 path = "/api/v1/personal-issues/:issue_id/resources/:kind/:resource_id"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/cloud-projects/:project_id/external-agents"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/external-agent-replies"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/external-agents/:agent_id/connection"

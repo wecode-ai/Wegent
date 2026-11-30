@@ -256,9 +256,21 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         props.services.localProjectChatAgentApi,
         props.services.projectSpaceDetailServices?.local?.modelApi,
         props.services.pluginApi,
-        props.services.deviceApi
+        props.services.deviceApi,
+        undefined,
+        {
+          userId: Number(cloudConnection.user?.id ?? props.user.id),
+          standInApi: props.services.standInApi,
+          personalAssistantAccountApi: props.services.personalAssistantAccountApi,
+          getLocalRuntimeSidebarIdentity: props.services.getLocalRuntimeSidebarIdentity,
+        }
       ),
     [
+      cloudConnection.user?.id,
+      props.user.id,
+      props.services.standInApi,
+      props.services.personalAssistantAccountApi,
+      props.services.getLocalRuntimeSidebarIdentity,
       props.services.agentResourceApi,
       props.services.deviceApi,
       props.services.projectSpaceDetailServices?.local?.modelApi,
@@ -394,6 +406,10 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       typeof next === 'function' ? next(navigation.getSnapshot().location) : next
     )
   const navigatePlatform = navigation.navigate
+  const openIndependentIssueProject = (projectId: string, issueId: string) => {
+    const next = routeProjectLocation({ projectStore: 'backend', projectId }, issueId)
+    if (next) navigatePlatform(next)
+  }
   const handleReady = navigation.handleReady
   const migrationInput = useMemo(
     () => ({
@@ -551,10 +567,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         selection={independentIssueSelection}
         onSelect={setIndependentIssueSelection}
         onLogin={() => setCloudLoginIntent('issue')}
-        onOpenProjectIssue={(projectId, issueId) => {
-          const next = routeProjectLocation({ projectStore: 'backend', projectId }, issueId)
-          if (next) navigatePlatform(next)
-        }}
+        onOpenProjectIssue={openIndependentIssueProject}
       >
         <CollaborationPlatformApp
           api={platformApi}
@@ -608,6 +621,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 sources={navigationApis}
                 draftScope={personalHomeTaskDrafts}
                 renderIssueDetail={renderPersonalIssueDetail}
+                onOpenProjectIssue={openIndependentIssueProject}
                 conversation={(active, collaborationWork) => (
                   <PersonalStandInWorkspace
                     homeProjects={home.projects}

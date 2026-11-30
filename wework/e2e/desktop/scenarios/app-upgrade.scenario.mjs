@@ -53,9 +53,16 @@ import {
 import { assertDelayedRecoveryHandoffs } from '../modules/delayed-recovery-handoff.mjs'
 import { upgradeCredentials } from '../modules/upgrade-credentials.mjs'
 import { upgradeUserEnvironment } from '../modules/upgrade-user-environment.mjs'
+import {
+  assertPackagedTeamProtocol,
+  createUpgradeTeamContinuity,
+} from '../modules/upgrade-team-continuity.mjs'
 import { reupgradeAfterRollback } from '../modules/reupgrade-after-rollback.mjs'
 import { verifyRollbackProtection } from '../modules/rollback-protection.mjs'
-import { openAboutSettings } from '../modules/app-update-navigation.mjs'
+import {
+  dismissPreparedUpdateDialog,
+  openAboutSettings,
+} from '../modules/app-update-navigation.mjs'
 import {
   installPreparedSource,
   installedSourcePlugins,
@@ -174,6 +181,11 @@ export async function createDesktopScenario(options) {
   let modelRequests = 0
   const continuity = createUpgradeConversationContinuity(() => control, workbenchReadyTimeoutMs)
   const goalContinuity = createUpgradeGoalContinuity(pair, () => control, workbenchReadyTimeoutMs)
+  const team =
+    checkpoint === 'app-rollback' &&
+    pair.to.teamAssignmentProtocol === 1 &&
+    createUpgradeTeamContinuity(() => control, workbenchReadyTimeoutMs)
+  let teamContinuity
   const auxiliaryHistory = createUpgradeAuxiliaryHistory(pair, () => control, options)
   const { server, origin, requests, releaseHostDownload, unavailablePolicy, intervalProbe } =
     await createUpgradeUpdateServer({
@@ -431,6 +443,7 @@ export async function createDesktopScenario(options) {
       if (pair.to.afterStopPreparation === 1) continuity.seedTool(workspace)
       await send(PROMPT)
       await continuity.assertThread()
+      if (team) await team.seed()
       await auxiliaryHistory.seed(continuity.nativeThread())
       await goalContinuity.arm({ send, prompt: PROMPT, answer: `${ANSWER} ${modelRequests + 1}` })
       await continuity.assertThread()
@@ -675,6 +688,9 @@ export async function createDesktopScenario(options) {
       })
       const beforeRequests = modelRequests
       await goalContinuity.verifyResumed('upgrade')
+      if (checkpoint === 'app-rollback')
+        await assertPackagedTeamProtocol(preparedTarget.resources, pair.to.teamAssignmentProtocol)
+      if (team) await team.upgrade()
       await auxiliaryHistory.verify('upgrade')
       await send(`${PROMPT} continue after upgrade`)
       await continuity.assertThread()
@@ -746,6 +762,12 @@ export async function createDesktopScenario(options) {
         }
         await control.command('clickWhenEnabled', '[data-testid="about-rollback-button"]')
         await control.command('waitFor', '[data-testid="app-update-rollback-confirm"]')
+        if (checkpoint === 'app-rollback') {
+          await dismissPreparedUpdateDialog(control, 'app-update-rollback-confirm')
+          assert.equal(await installedVersion(), pair.to.version)
+          await control.command('clickWhenEnabled', '[data-testid="about-rollback-button"]')
+          await control.command('waitFor', '[data-testid="app-update-rollback-confirm"]')
+        }
         const beforeRollback = control.readyCount
         await goalContinuity.arm()
         await control.command('click', '[data-testid="app-update-rollback-confirm"]')
@@ -814,15 +836,14 @@ export async function createDesktopScenario(options) {
             historicalBackup,
           })
         }
+        let preservedDirectory
         if (restoreRequired) {
           const { readdir } = await import('node:fs/promises')
           const preserved = await readdir(join(root, 'preserved-data'))
           assert.equal(preserved.length, 1, 'Expected one preserved post-update data set')
+          preservedDirectory = join(root, 'preserved-data', preserved[0])
           const storage = JSON.parse(
-            await readFile(
-              join(root, 'preserved-data', preserved[0], 'renderer-local-storage.json'),
-              'utf8'
-            )
+            await readFile(join(preservedDirectory, 'renderer-local-storage.json'), 'utf8')
           )
           assert.equal(
             storage.entries[STORAGE_KEY],
@@ -830,6 +851,7 @@ export async function createDesktopScenario(options) {
             'Rollback did not preserve the newer local data'
           )
         }
+        if (team) await team.rollback(preservedDirectory)
         if (checkpoint === 'app-rollback') {
           rollbackProtection = await verifyRollbackProtection({
             control,
@@ -854,10 +876,13 @@ export async function createDesktopScenario(options) {
             verifyCredentials: () => verifyCredentials('re-upgraded'),
             timeoutMs: workbenchReadyTimeoutMs,
           })
+          if (team) teamContinuity = await team.reupgrade(restoreRequired)
           rollbackProtection.retryConfirmed = true
         }
       }
+      if (team) assert.ok(teamContinuity, 'Team receipt requires verification after re-upgrade')
       const evidence = JSON.stringify({
+        teamContinuity,
         schemaVersion: 1,
         kind: pair.kind,
         suiteVersion: pair.suiteVersion,

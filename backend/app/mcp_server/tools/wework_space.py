@@ -114,6 +114,26 @@ def _manager_board_context(db: Session, token_info: MCPAuthInfo) -> dict[str, st
     if token_info.auth_type != "task" or token_info.task_id is None:
         raise ValueError("Dispatch management requires Task authentication")
     context = _board_context(db, token_info)
+    labels = _task_labels(db, token_info)
+    execution_id = labels.get("projectRobotExecutionId")
+    if execution_id:
+        from app.models.loop_item_execution import LoopItemExecution
+
+        execution = db.get(LoopItemExecution, int(execution_id))
+        if (
+            execution is None
+            or execution.optional_backend_task_id != token_info.task_id
+            or execution.executor_owner_user_id != token_info.user_id
+        ):
+            raise ValueError("Authenticated Task is not bound to this execution")
+        origin = execution.runtime_origin_context
+        context.update(
+            space_id=str(execution.cloud_project_id),
+            item_id=execution.loop_item_id,
+            dispatch_role=origin.get("dispatch_role", ""),
+            dispatch_id=origin.get("dispatch_id", ""),
+            manager_agent_id=origin.get("manager_agent_id", ""),
+        )
     if context.get("dispatch_role") != "manager":
         raise ValueError("Authenticated Task is not a dispatch manager")
     return context
@@ -190,17 +210,31 @@ def _update_item(
 
 
 def _list_items(
-    db: Session, project: CloudProject, user_id: int
+    db: Session, project: CloudProject, user_id: int, *, participating: bool = False
 ) -> list[dict[str, Any]]:
-    if project.task_provider in {"github", "gitlab"}:
-        values = external_loop_item_provider.list(db, project.id, user_id)
+    if project.task_provider not in {"github", "gitlab"}:
         return [
-            LoopItemResponse.model_validate(value).model_dump(mode="json")
-            for value in values
+            _item_view(db, item, user_id)
+            for item in loop_item_service.list(
+                db, project.id, user_id, participating=participating
+            )
         ]
+    values = external_loop_item_provider.list(db, project.id, user_id)
+    if participating:
+        from app.services.loop_items.participation import participating_item_filter
+
+        participating_ids = {
+            item_id
+            for (item_id,) in db.query(LoopItem.id).filter(
+                LoopItem.cloud_project_id == str(project.id),
+                loop_datetime_is_unset(LoopItem.deleted_at),
+                participating_item_filter(user_id),
+            )
+        }
+        values = [value for value in values if value["id"] in participating_ids]
     return [
-        _item_view(db, item, user_id)
-        for item in loop_item_service.list(db, project.id, user_id)
+        LoopItemResponse.model_validate(value).model_dump(mode="json")
+        for value in values
     ]
 
 
@@ -308,6 +342,35 @@ def get_current_context(token_info: MCPAuthInfo) -> dict[str, Any]:
 
 
 @mcp_tool(server="wework_space")
+def submit_workflow_plan(
+    token_info: MCPAuthInfo, plan: dict[str, Any]
+) -> dict[str, Any]:
+    """Assign a round of Issue work from the authenticated manager Task."""
+    from app.api.endpoints.loop_item_executions import admit_collaboration_batch
+    from app.schemas.project_chat import LoopItemExecutionBatchCreate
+
+    with SessionLocal() as db:
+        context = _manager_board_context(db, token_info)
+        values = LoopItemExecutionBatchCreate(
+            loop_item_id=context["item_id"],
+            dispatch_id=context["dispatch_id"],
+            round_id=plan.get("round_id"),
+            items=plan.get("items"),
+            manager_agent_id=context["manager_agent_id"],
+            manager_runtime_task_id=str(token_info.subtask_id),
+        )
+        return admit_collaboration_batch(
+            db,
+            int(context["space_id"]),
+            values,
+            _user(db, token_info.user_id),
+            signed_in=False,
+            task_id=token_info.task_id,
+            subtask_id=token_info.subtask_id,
+        )
+
+
+@mcp_tool(server="wework_space")
 def update_issue_status(
     token_info: MCPAuthInfo,
     idempotency_key: str,
@@ -327,6 +390,8 @@ def update_issue_status(
             user_id=token_info.user_id,
             dispatch_id=context["dispatch_id"],
             manager_agent_id=context["manager_agent_id"],
+            task_id=token_info.task_id,
+            subtask_id=token_info.subtask_id,
             idempotency_key=idempotency_key,
             target_status=target_status,
             reason=reason,
@@ -388,13 +453,21 @@ def update_space(
     ),
 )
 def list_board_items(
-    token_info: MCPAuthInfo, space_id: str = ""
-) -> list[dict[str, Any]]:
+    token_info: MCPAuthInfo, space_id: str = "", participating: bool = False
+) -> list[dict[str, Any]] | dict[str, Any]:
     """List project Issues (事项), distinct from personal tasks and conversations."""
 
     with SessionLocal() as db:
+        if (
+            participating
+            and _board_context(db, token_info).get("dispatch_role") == "executor"
+        ):
+            raise ValueError("Executor cannot enumerate participating Issues")
         project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
-        return _list_items(db, project, token_info.user_id)
+        items = _list_items(
+            db, project, token_info.user_id, participating=participating
+        )
+        return {"items": items, "participation": "mine"} if participating else items
 
 
 @mcp_tool(server="wework_space")

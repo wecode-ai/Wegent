@@ -8,6 +8,39 @@ use std::{
 
 const EXPIRED: &str = "expired";
 const EXPIRE_ON_SEARCH: &str = "expire-on-search";
+const SCOPED_PROFILE: &str = "fixture-org:fixture-user";
+const OTHER_PROFILE: &str = "other-org:fixture-user";
+const EMPTY_MESSAGES: &str =
+    r#"{"success":true,"result":{"hasMore":false,"nextCursor":"0","conversationMessagesList":[]}}"#;
+const MISSING_READ_SCOPE: &str =
+    r#"{"success":false,"code":"PAT_SCOPE_AUTH_REQUIRED","data":{"errorType":"missing_scope"}}"#;
+
+fn option<'a>(arguments: &[&'a str], name: &str) -> Option<&'a str> {
+    arguments
+        .windows(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1])
+}
+
+fn record(operation: &str) {
+    if let Some(path) = env::var_os("WEWORK_E2E_DINGTALK_OPERATIONS") {
+        let mut log = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .unwrap();
+        log.write_all(format!("{operation}\n").as_bytes()).unwrap();
+    }
+}
+
+fn read_scoped_messages(operation: &str) -> (&'static str, i32) {
+    record(operation);
+    if auth_state() == "scoped-read-denied" {
+        (MISSING_READ_SCOPE, 1)
+    } else {
+        (EMPTY_MESSAGES, 0)
+    }
+}
 
 fn auth_state_path() -> Option<PathBuf> {
     env::var_os("WEWORK_E2E_DINGTALK_AUTH_STATE").map(PathBuf::from)
@@ -81,29 +114,145 @@ fn main() {
             0,
         ),
         ["login", ..] => {
+            record("login");
             set_auth_state("ready");
             (r#"{"status":"ok"}"#, 0)
         }
+        ["version", "--format", "json"] => (r#"{"version":"1.0.58"}"#, 0),
         ["auth", "status", ..] => (
-            if auth_state() == EXPIRED {
-                r#"{"success":true,"authenticated":false,"reason":"token_refresh_failed"}"#
-            } else {
-                r#"{"success":true,"authenticated":true,"token_valid":true}"#
+            match option(&arguments, "--profile") {
+                _ if auth_state() == EXPIRED => {
+                    r#"{"success":true,"authenticated":false,"reason":"token_refresh_failed"}"#
+                }
+                Some(SCOPED_PROFILE) => {
+                    r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"fixture-org"}"#
+                }
+                Some(OTHER_PROFILE) => {
+                    r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"other-org"}"#
+                }
+                _ => r#"{"success":true,"authenticated":true,"token_valid":true}"#,
             },
+            0,
+        ),
+        ["profile", "list", ..] if auth_state().starts_with("scoped-") => (
+            r#"{"currentProfile":"fixture-org:fixture-user","profiles":[{"profile":"fixture-org:fixture-user","userName":"Fixture","userId":"fixture-user","corpId":"fixture-org","corpName":"Fixture Organization","isCurrent":true,"isOrgCurrent":true,"status":"active"},{"profile":"other-org:fixture-user","userName":"Fixture","userId":"fixture-user","corpId":"other-org","corpName":"Other Organization","isCurrent":false,"isOrgCurrent":false,"status":"active"}]}"#,
             0,
         ),
         ["profile", "list", ..] => (
             r#"{"currentProfile":"connection-test-account","profiles":[{"profile":"connection-test-account","userName":"Fixture","userId":"fixture-user"}]}"#,
             0,
         ),
+        ["chat", "search", ..] if option(&arguments, "--query") == Some("Scoped Group") => {
+            assert_eq!(option(&arguments, "--profile"), Some(SCOPED_PROFILE));
+            search(
+                r#"{"result":{"groups":[{"openConversationId":"scoped-group","title":"Scoped Group"},{"openConversationId":"other-group","title":"Other Group"}],"hasMore":false}}"#,
+            )
+        }
         ["chat", "search", ..] => search(r#"{"result":{"groups":[],"hasMore":false}}"#),
+        ["contact", "user", "search", ..]
+            if option(&arguments, "--query") == Some("Scoped Contact") =>
+        {
+            assert_eq!(option(&arguments, "--profile"), Some(SCOPED_PROFILE));
+            search(
+                r#"{"result":[{"userId":"contact-user","openDingTalkId":"scoped-contact","name":"Scoped Contact"},{"userId":"other-user","openDingTalkId":"other-contact","name":"Other Contact"}]}"#,
+            )
+        }
         ["contact", "user", "search", ..] => search(
             r#"{"result":[{"userId":"fixture-user","openDingTalkId":"fixture-user","name":"Fixture"}]}"#,
         ),
-        ["chat", "message", "list-mentions", ..] | ["chat", "message", "search-advanced", ..] => (
-            r#"{"success":true,"result":{"hasMore":false,"nextCursor":"0","conversationMessagesList":[]}}"#,
-            0,
-        ),
+        ["chat", "conversation-info", ..] => {
+            assert_eq!(option(&arguments, "--profile"), Some(SCOPED_PROFILE));
+            assert_eq!(
+                option(&arguments, "--open-dingtalk-id"),
+                Some("scoped-contact")
+            );
+            (r#"{"result":{"openConversationId":"scoped-direct"}}"#, 0)
+        }
+        ["chat", "message", "list-mentions", ..]
+            if option(&arguments, "--profile") == Some(SCOPED_PROFILE) =>
+        {
+            assert_eq!(option(&arguments, "--group"), Some("scoped-group"));
+            read_scoped_messages("selected-group-mentions")
+        }
+        ["chat", "message", "search-advanced", ..]
+            if option(&arguments, "--profile") == Some(SCOPED_PROFILE)
+                && option(&arguments, "--conversation-ids") == Some("scoped-group") =>
+        {
+            record("selected-group-messages");
+            if let Some(path) = env::var_os("WEWORK_E2E_DINGTALK_HANDBOOK_MESSAGES") {
+                let payload = fs::read_to_string(path).unwrap();
+                print!("{payload}");
+                return;
+            }
+            (EMPTY_MESSAGES, 0)
+        }
+        ["chat", "message", "search-advanced", ..]
+            if option(&arguments, "--profile") == Some(SCOPED_PROFILE) =>
+        {
+            assert_eq!(
+                option(&arguments, "--conversation-ids"),
+                Some("scoped-direct")
+            );
+            assert_eq!(option(&arguments, "--sender-ids"), Some("scoped-contact"));
+            read_scoped_messages("selected-direct-messages")
+        }
+        ["chat", "+messages-list", ..]
+            if env::var_os("WEWORK_E2E_DINGTALK_GROUP_MESSAGES").is_some() =>
+        {
+            assert_eq!(option(&arguments, "--group"), Some("scoped-group"));
+            assert_eq!(option(&arguments, "--profile"), Some(SCOPED_PROFILE));
+            assert!(option(&arguments, "--time").is_some());
+            record("daily-group-read");
+            let path = env::var_os("WEWORK_E2E_DINGTALK_GROUP_MESSAGES").unwrap();
+            let payload = fs::read_to_string(path).unwrap();
+            print!("{payload}");
+            return;
+        }
+        ["calendar", "event", "list", ..]
+            if env::var_os("WEWORK_E2E_DINGTALK_CALENDAR").is_some() =>
+        {
+            assert_eq!(option(&arguments, "--calendar-id"), Some("primary"));
+            assert!(option(&arguments, "--start").is_some());
+            assert!(option(&arguments, "--end").is_some());
+            record("calendar-read");
+            (
+                r#"{"success":true,"result":[{"id":"event-fixture-1","summary":"DAILY_CHECK：评审会后的动作尚未指定负责人"}]}"#,
+                0,
+            )
+        }
+        ["chat", "message", "list-mentions", ..] | ["chat", "message", "search-advanced", ..] => {
+            (EMPTY_MESSAGES, 0)
+        }
+        ["chat", "message", "reply", ..]
+            if env::var_os("WEWORK_E2E_DINGTALK_HANDBOOK_REPLY").is_some() =>
+        {
+            record("send");
+            assert_eq!(option(&arguments, "--profile"), Some(SCOPED_PROFILE));
+            assert_eq!(
+                option(&arguments, "--conversation-id"),
+                Some("scoped-group")
+            );
+            assert_eq!(
+                option(&arguments, "--ref-msg-id"),
+                Some("welcome-launch-handbook")
+            );
+            assert_eq!(
+                option(&arguments, "--ref-sender"),
+                Some("fixture-colleague")
+            );
+            assert_eq!(
+                option(&arguments, "--text"),
+                Some("根据《产品客服手册》v3 第 2 节，本次验收窗口是 18:00。")
+            );
+            (
+                r#"{"success":true,"result":{"openMessageId":"welcome-handbook-reply"}}"#,
+                0,
+            )
+        }
+        ["chat", "message", "reply" | "send" | "send-by-bot", ..] => {
+            record("send");
+            process::exit(2);
+        }
         _ => {
             eprintln!("Only declared DingTalk fixture reads are supported");
             process::exit(2);

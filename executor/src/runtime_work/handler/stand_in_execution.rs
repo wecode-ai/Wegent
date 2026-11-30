@@ -55,7 +55,7 @@ impl RuntimeWorkRpcHandler {
         role["executionDeviceId"]
             .as_str()
             .filter(|device| !device.is_empty())
-            .map_or(true, |device| self.stand_in_device_runs_here(device))
+            .is_none_or(|device| self.stand_in_device_runs_here(device))
     }
 
     pub(super) fn stand_in_device_runs_here(&self, device: &str) -> bool {
@@ -385,8 +385,10 @@ impl RuntimeWorkRpcHandler {
                 .await
         }
         .await;
-        if result.is_err() {
-            if let Err(error) = self.record_assignment_start_failure(config, issue, binding) {
+        if let Err(start_error) = &result {
+            if let Err(error) =
+                self.record_assignment_start_failure(config, issue, binding, start_error)
+            {
                 log_executor_event(
                     "Assignment failure receipt persistence failed",
                     &[("code", error.code)],

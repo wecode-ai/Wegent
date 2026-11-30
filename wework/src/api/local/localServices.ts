@@ -2018,19 +2018,12 @@ export function createRuntimeWorkApiFromIpc(
       const response = await (requestOptions
         ? request<TResponse>(method, normalizedData, deviceId, requestOptions)
         : request<TResponse>(method, normalizedData, deviceId))
-      if (method === 'runtime.tasks.transcript') {
-        logRuntimeTaskCreateStage('runtime-transcript-origin', {
-          transport: transportLabel,
-          deviceId,
-          taskId: stringValue(recordValue(normalizedData).taskId) ?? null,
-          ...runtimeOriginDiagnostic(recordValue(response).origin),
-        })
-      }
       if (debugTranscript) {
         console.debug(`[Wework] ${transportLabel} runtime IPC transcript response`, {
           address: runtimeAddressDebug(normalizedData),
           elapsedMs: Math.round(nowMs() - startedAt),
           ...runtimeTranscriptSummary(response),
+          ...runtimeOriginDiagnostic(recordValue(response).origin),
         })
       }
       return response
@@ -2318,6 +2311,18 @@ export function createRuntimeWorkApiFromIpc(
 
   return {
     prepareRuntimeModel,
+    openPlatformTask(
+      deviceId: string,
+      platformTaskId: number,
+      expectedApiBaseUrl: string,
+      expectedUserId: number
+    ) {
+      const request = { deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId }
+      return requestWithLocalDevice<{ taskId: string }, typeof request>(
+        'runtime.tasks.open_platform_task',
+        request
+      )
+    },
     async getRuntimeTask(
       address: RuntimeTaskAddress,
       options?: { signal?: AbortSignal }
@@ -2499,6 +2504,13 @@ export function createRuntimeWorkApiFromIpc(
     },
     async sendRuntimeMessage(data: RuntimeSendRequest): Promise<RuntimeSendResponse> {
       const localDeviceId = await resolveDeviceId(data as unknown as Record<string, unknown>)
+      if (data.action === 'pipeline:confirm') {
+        return request(
+          'runtime.tasks.send',
+          { taskId: data.address.taskId, action: data.action, expectedStage: data.expectedStage },
+          localDeviceId
+        )
+      }
       const inputResponse = data.requestUserInputResponse ?? data.request_user_input_response
       if (inputResponse) {
         // A reply resolves an existing turn and uses that turn's execution context.
@@ -2511,6 +2523,9 @@ export function createRuntimeWorkApiFromIpc(
             address: { ...data.address, deviceId: localDeviceId, taskId },
             message: data.message,
             requestUserInputResponse: inputResponse,
+            ...(data.clientUserMessageId ? { clientUserMessageId: data.clientUserMessageId } : {}),
+            ...(data.attachmentIds?.length ? { attachmentIds: data.attachmentIds } : {}),
+            ...(data.attachments?.length ? { attachments: data.attachments } : {}),
           },
           localDeviceId
         )
@@ -3966,6 +3981,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         candidate => candidate.id === assigneeId
       )
       if (!group) throw new Error(`Collaboration group '${assigneeId}' is unavailable`)
+      if (group.leader.kind === 'human') return { runnerSelection }
       const references = [group.leader, ...group.members].filter(member => member.kind === 'agent')
       const memberRuntimeProfiles = await Promise.all(
         Array.from(new Set(references.map(member => member.id))).map(async memberId => {

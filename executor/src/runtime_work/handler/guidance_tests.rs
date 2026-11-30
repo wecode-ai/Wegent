@@ -3,6 +3,81 @@
 
 use super::*;
 
+#[tokio::test]
+async fn async_question_guidance_accepts_one_reply_before_native_history_catches_up() {
+    let _activation = crate::services::capability_activation::begin_execution().await;
+    let (mut handler, root, request) = setup("async-question-guidance-once");
+    install_native_history(
+        &mut handler,
+        &root,
+        vec![json!({
+            "id":"turn-1", "status":"inProgress", "items":[{
+                "id":"question-1", "type":"agentMessage",
+                "questions":[{"title":"Continue?", "options":["Yes", "No"]}]
+            }]
+        })],
+        None,
+    );
+    handler
+        .codex_app_server
+        .request("thread/read", json!({"threadId":"thread-1"}))
+        .await
+        .unwrap();
+    handler.store.update_task("task-1", |link| {
+        link.runtime_handle["executionRequest"] = json!(request);
+    });
+    let execution = start_test_execution(&handler, "task-1");
+    handler.record_active_codex_turn("task-1", execution, "thread-1".into(), "turn-1".into());
+    handler.route_codex_notification(notification("turn/started", "turn-1"));
+    fs::write(
+        root.join("turn_steer.json"),
+        json!({"turnId":"turn-1"}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("turn_steer.error-once.json"),
+        json!({"code":-32600,"message":"Guidance was rejected"}).to_string(),
+    )
+    .unwrap();
+    let payload = json!({
+        "taskId":"task-1", "message":"Yes", "requestUserInputResponse":{
+            "delivery":"async", "itemId":"question-1", "interactionScope":"turn-1",
+            "answers":{"q":{"answers":["Yes"]}}
+        }
+    });
+    let rejected = handler.send_message(payload.clone()).await.unwrap();
+    let (first, second) = tokio::join!(
+        handler.send_message(payload.clone()),
+        handler.send_message(payload.clone())
+    );
+    // The fixture deliberately keeps the question pending after turn/steer accepts it.
+    handler.finish_local_task_execution("task-1", execution);
+    let reloaded = RuntimeWorkStore::new(handler.store.index_path().to_owned());
+    let remembered =
+        reloaded.get_task("task-1").unwrap().runtime_handle["answeredAsyncQuestions"].clone();
+    handler
+        .codex_app_server
+        .request("test/stop", json!({}))
+        .await
+        .unwrap();
+    let requests = fs::read_to_string(root.join("requests.jsonl")).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(rejected["accepted"], false);
+    assert_eq!(first.unwrap()["accepted"], true);
+    assert_eq!(second.unwrap_err().code, "stale_request_user_input");
+    assert_eq!(remembered.as_object().unwrap().len(), 1);
+    assert_eq!(
+        requests
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<Value>(line).unwrap()["method"] == "turn/steer"
+            })
+            .count(),
+        2,
+        "only the rejected send and its accepted retry reach Codex"
+    );
+}
+
 #[test]
 fn late_native_start_after_local_settlement_cannot_reactivate_the_turn() {
     let (handler, root, request) = setup("native-guidance-late-start-after-stop");
@@ -68,10 +143,20 @@ async fn guidance_uses_native_continuation_after_local_request_finishes() {
     assert_eq!(result["turnId"], "turn-2");
     assert_eq!(result["guidanceId"], "guide-2");
     assert!(!handler.is_active_local_task("task-1"));
-    assert_eq!(
-        handler.local_task_link("task-1").unwrap().execution_state,
-        before
-    );
+    let link = handler.local_task_link("task-1").unwrap();
+    let mut after = link.execution_state.clone();
+    // Recording the guidance presentation advances the snapshot revision, which
+    // versions task metadata as well as native turn progress.
+    if let (Some(after), Some(before)) = (after.as_mut(), before.as_ref()) {
+        after.revision = before.revision.clone();
+    }
+    assert_eq!(after, before);
+    assert!(link.runtime_handle["userMessagePresentations"]
+        .as_array()
+        .is_some_and(|presentations| presentations.iter().any(|presentation| {
+            presentation["clientUserMessageId"] == "guide-2"
+                && presentation["runtimeGuidance"] == true
+        })));
     handler
         .codex_app_server
         .request("test/stop", json!({}))

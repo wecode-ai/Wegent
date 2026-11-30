@@ -613,6 +613,7 @@ async fn starting_a_backend_fallback_does_not_rebind_an_identity_thread() {
     );
     handler.start_authorized_turn(
         SpawnTurnRequest {
+            platform_command: None,
             task_kind: None,
             local_task_id: "task-1".into(),
             runtime: "codex".into(),
@@ -728,18 +729,22 @@ async fn continuation_admission_observes_a_turn_that_settled_during_preparation(
     assert!(!handler.is_busy_local_task("task-1"));
 
     handler
-        .submit_continuation(SpawnTurnRequest {
-            task_kind: None,
-            local_task_id: "task-1".into(),
-            runtime: "codex".into(),
-            request,
-            send_payload: None,
-            direct_thread_id: None,
-            fork_thread_id: None,
-            fork_thread_path: None,
-            resume_thread_id: Some("thread-1".into()),
-            initial_thread_goal: None,
-        })
+        .submit_continuation(
+            SpawnTurnRequest {
+                platform_command: None,
+                task_kind: None,
+                local_task_id: "task-1".into(),
+                runtime: "codex".into(),
+                request,
+                send_payload: None,
+                direct_thread_id: None,
+                fork_thread_id: None,
+                fork_thread_path: None,
+                resume_thread_id: Some("thread-1".into()),
+                initial_thread_goal: None,
+            },
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(handler.queued_local_task_position("task-1"), None);
@@ -784,6 +789,7 @@ async fn queued_goal_recovery_preserves_owned_recovery_without_claiming_a_model_
         .insert(RESUME_GOAL_ONLY_MARKER.into(), json!(true));
     handler
         .queue_turn(SpawnTurnRequest {
+            platform_command: None,
             task_kind: None,
             local_task_id: "task-1".into(),
             runtime: "codex".into(),
@@ -827,6 +833,7 @@ async fn queue_admission_and_cancellation_publish_new_versions_without_rewriting
         .unwrap();
     handler
         .queue_turn(SpawnTurnRequest {
+            platform_command: None,
             task_kind: None,
             local_task_id: "task-1".into(),
             runtime: "codex".into(),

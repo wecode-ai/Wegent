@@ -95,7 +95,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.100.1"
 license = "Apache-2.0"
 
 [workspace.dependencies]
@@ -144,8 +144,9 @@ pulldown-cmark = "0.13"
 regex = "1"
 rustpython-ast = { version = "=0.4.0", default-features = false }
 rustpython-parser = { version = "=0.4.0", default-features = false }
-serde = "1"
-serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+# Preserve source dict ordering at the remaining dynamic mutation boundaries.
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
 tokio = "1"

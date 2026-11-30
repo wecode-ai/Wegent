@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
+import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
 import { createAuthenticatedSocketClient } from '../../../../packages/chat-core/src/socket/authenticatedSocketClient'
 import {
   configureToolScenario,
@@ -24,6 +25,7 @@ import {
 const API_URL = process.env.E2E_API_URL || 'http://localhost:8000'
 const MOCK_URL = process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999'
 const SLUG = `e2e-connector-oauth-${Date.now().toString(36)}`
+const OAUTH_SUCCESS_RESULT = 'connector-oauth-result-success'
 
 interface ConnectorConnectionView {
   status: string
@@ -53,7 +55,7 @@ async function authorizeViaApi(
   expect(consent.status()).toBe(302)
   const callback = await request.get(consent.headers().location)
   expect(callback.ok(), await callback.text()).toBeTruthy()
-  expect(await callback.text()).toContain('Connector is connected')
+  expect(await callback.text()).toContain(`data-testid="${OAUTH_SUCCESS_RESULT}"`)
 }
 
 async function connectorRuntimeToken(request: APIRequestContext, token: string): Promise<string> {
@@ -113,7 +115,7 @@ async function authorizeThroughProvider(page: Page): Promise<void> {
   await page.getByTestId(`authorize-connector-app-${SLUG}`).click()
   const popup = await popupPromise
   await popup.waitForURL(/\/api\/connector-apps\/oauth\/callback/, { timeout: 30_000 })
-  await expect(popup.locator('body')).toContainText('Connector is connected', {
+  await expect(popup.getByTestId(OAUTH_SUCCESS_RESULT)).toBeVisible({
     timeout: 30_000,
   })
   await popup.close()
@@ -157,6 +159,238 @@ test.describe('Connector app OAuth loop', () => {
       })
     }
     await providerControl(request, { rejectRefresh: false, revokeAll: true })
+  })
+
+  test('does not cache the OAuth result served through the web proxy', async ({ request }) => {
+    const connectorUrl = `${API_URL}/api/connector-apps/${SLUG}`
+    const headers = authHeaders(adminToken)
+    try {
+      const started = await request.post(`${connectorUrl}/oauth/sessions`, {
+        headers,
+        timeout: 10_000,
+      })
+      expect(started.ok(), await started.text()).toBeTruthy()
+      const session = (await started.json()) as { authorize_url: string }
+      const consent = await request.get(session.authorize_url, { maxRedirects: 0, timeout: 10_000 })
+      expect(consent.status()).toBe(302)
+      const redirect = new URL(consent.headers().location)
+      const callback = await request.get(redirect.pathname + redirect.search, {
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+        timeout: 10_000,
+      })
+      expect(callback.status()).toBe(200)
+      expect(await callback.text()).toContain(`data-testid="${OAUTH_SUCCESS_RESULT}"`)
+      expect(callback.headers()['cache-control']).toBe('no-store')
+    } finally {
+      const disconnected = await request.delete(`${connectorUrl}/connection`, {
+        headers,
+        timeout: 10_000,
+      })
+      expect(disconnected.status()).toBe(204)
+    }
+  })
+
+  test('prechecks and authorizes a custom connector from an external app', async ({
+    browser,
+    request,
+  }) => {
+    const regularToken = await loginToken(request, REGULAR_USER)
+    const createdKey = await request.post(`${API_URL}/api/api-keys`, {
+      headers: authHeaders(regularToken),
+      data: { name: 'External connector OAuth E2E' },
+    })
+    expect(createdKey.status()).toBe(201)
+    const key = (await createdKey.json()) as { id: number; key: string }
+    const path = `${API_URL}/api/external/connector-apps/${SLUG}`
+    const headers = { 'X-API-Key': key.key }
+    const precheck = async () => {
+      const response = await request.get(`${path}/authorization`, { headers, timeout: 10_000 })
+      expect(response.status(), 'Connector precheck returns a status').toBe(200)
+      return response.json()
+    }
+
+    try {
+      expect(await precheck()).toEqual({ slug: SLUG, status: 'authorization_required' })
+      const started = await request.post(`${path}/oauth/start`, { headers, timeout: 10_000 })
+      expect(started.status()).toBe(200)
+      const { authorize_url: authorizeUrl } = (await started.json()) as { authorize_url: string }
+      const link = new URL(authorizeUrl)
+      const ticket = new URLSearchParams(link.hash.slice(1)).get('ticket')
+      expect(ticket).toBeTruthy()
+      const wrongUser = await request.post(`${API_URL}/api/connector-apps/${SLUG}/oauth/sessions`, {
+        headers: authHeaders(adminToken),
+        data: { authorization_ticket: ticket },
+        timeout: 10_000,
+      })
+      expect(wrongUser.status(), 'A different signed-in user cannot use the link').toBe(403)
+
+      const expiry = getJwtExpiryMs(regularToken)
+      expect(expiry, 'The target user has a valid Wegent browser session').toBeGreaterThan(
+        Date.now()
+      )
+      const context = await browser.newContext({
+        storageState: buildStorageState(link.origin, regularToken, expiry),
+      })
+      try {
+        const page = await context.newPage()
+        await page.goto(authorizeUrl, { waitUntil: 'domcontentloaded' })
+        const authorize = page.getByTestId('authorize-external-connector')
+        await expect(authorize, 'Wegent shows the external connector consent page').toBeVisible({
+          timeout: 10_000,
+        })
+        const popupPromise = page.waitForEvent('popup', { timeout: 10_000 })
+        await authorize.click()
+        const popup = await popupPromise
+        await expect(
+          popup.getByTestId(OAUTH_SUCCESS_RESULT),
+          'Wegent accepted the provider OAuth callback'
+        ).toBeVisible({ timeout: 20_000 })
+        await Promise.all([
+          popup.waitForEvent('close', { timeout: 5_000 }),
+          popup
+            .getByTestId('connector-oauth-close-window')
+            .click({ timeout: 5_000 })
+            .catch((error: unknown) => {
+              // The popup can close before Playwright acknowledges the click.
+              if (
+                !(error instanceof Error) ||
+                !error.message.startsWith(
+                  'locator.click: Target page, context or browser has been closed'
+                )
+              ) {
+                throw error
+              }
+            }),
+        ])
+        await expect(
+          page.getByTestId('external-connector-authorized'),
+          'The authorization page reports the stored grant'
+        ).toBeVisible({ timeout: 10_000 })
+      } finally {
+        await context.close()
+      }
+      expect(await precheck()).toEqual({ slug: SLUG, status: 'authorized' })
+    } finally {
+      const disconnected = await request.delete(
+        `${API_URL}/api/connector-apps/${SLUG}/connection`,
+        {
+          headers: authHeaders(regularToken),
+        }
+      )
+      expect(disconnected.status()).toBe(204)
+      const removed = await request.delete(`${API_URL}/api/api-keys/${key.id}`, {
+        headers: authHeaders(regularToken),
+      })
+      expect(removed.status()).toBe(204)
+    }
+  })
+
+  test('distinguishes unsupported Bearer credentials from no authorization', async ({
+    request,
+  }) => {
+    const slug = `${SLUG}-auth-types`
+    const adminHeaders = authHeaders(adminToken)
+    const created = await request.post(`${API_URL}/api/admin/connector-apps`, {
+      headers: adminHeaders,
+      data: {
+        slug,
+        name: 'E2E Connector authentication types',
+        mcp_url: `${MOCK_URL}/connector-oauth/mcp`,
+        auth_type: 'bearer',
+      },
+      timeout: 10_000,
+    })
+    expect(created.status(), 'The Connector catalog supports Bearer credentials').toBe(201)
+    const { id } = (await created.json()) as { id: number }
+    const appUrl = `${API_URL}/api/admin/connector-apps/${id}`
+    const keyUrl = `${API_URL}/api/api-keys`
+    const externalUrl = `${API_URL}/api/external/connector-apps/${slug}`
+    try {
+      const keyResponse = await request.post(keyUrl, {
+        headers: adminHeaders,
+        data: { name: 'External connector authentication types E2E' },
+        timeout: 10_000,
+      })
+      expect(keyResponse.status()).toBe(201)
+      const key = (await keyResponse.json()) as { id: number; key: string }
+      const options = { headers: { 'X-API-Key': key.key }, timeout: 10_000 }
+      try {
+        const precheck = await request.get(`${externalUrl}/authorization`, options)
+        expect(precheck.status(), 'Bearer cannot be checked as an OAuth grant').toBe(422)
+        const start = await request.post(`${externalUrl}/oauth/start`, options)
+        expect(start.status(), 'Bearer must not receive an OAuth consent link').toBe(422)
+        expect(await start.json()).toEqual({ detail: 'Connector app does not use OAuth' })
+
+        const updated = await request.patch(appUrl, {
+          headers: adminHeaders,
+          data: { auth_type: 'none' },
+          timeout: 10_000,
+        })
+        expect(updated.status()).toBe(200)
+        const openPrecheck = await request.get(`${externalUrl}/authorization`, options)
+        const openStart = await request.post(`${externalUrl}/oauth/start`, options)
+        for (const response of [openPrecheck, openStart]) {
+          expect(response.status()).toBe(200)
+          expect(await response.json()).toEqual({ slug, status: 'not_required' })
+        }
+      } finally {
+        await request.delete(`${keyUrl}/${key.id}`, { headers: adminHeaders, timeout: 10_000 })
+      }
+    } finally {
+      await request.delete(appUrl, { headers: adminHeaders, timeout: 10_000 })
+    }
+  })
+
+  test('keeps a connector disconnected when an older external consent returns', async ({
+    request,
+  }) => {
+    const token = await loginToken(request, REGULAR_USER)
+    const headers = authHeaders(token)
+    const createdKey = await request.post(`${API_URL}/api/api-keys`, {
+      headers,
+      data: { name: 'External connector disconnect E2E' },
+    })
+    expect(createdKey.status()).toBe(201)
+    const key = (await createdKey.json()) as { id: number; key: string }
+    const externalHeaders = { 'X-API-Key': key.key }
+    const externalPath = `${API_URL}/api/external/connector-apps/${SLUG}`
+    const connectionPath = `${API_URL}/api/connector-apps/${SLUG}/connection`
+    try {
+      const started = await request.post(`${externalPath}/oauth/start`, {
+        headers: externalHeaders,
+        timeout: 10_000,
+      })
+      expect(started.status()).toBe(200)
+      const { authorize_url: link } = (await started.json()) as { authorize_url: string }
+      const ticket = new URLSearchParams(new URL(link).hash.slice(1)).get('ticket')
+      expect(ticket).toBeTruthy()
+      const pending = await request.post(`${API_URL}/api/connector-apps/${SLUG}/oauth/sessions`, {
+        headers,
+        data: { authorization_ticket: ticket },
+        timeout: 10_000,
+      })
+      expect(pending.status()).toBe(200)
+      const { authorize_url: providerUrl } = (await pending.json()) as { authorize_url: string }
+      const consent = await request.get(providerUrl, { maxRedirects: 0, timeout: 10_000 })
+      expect(consent.status()).toBe(302)
+
+      await authorizeViaApi(request, token, SLUG)
+      const disconnected = await request.delete(connectionPath, { headers, timeout: 10_000 })
+      expect(disconnected.status()).toBe(204)
+
+      const late = await request.get(consent.headers().location, { timeout: 10_000 })
+      expect(late.status(), 'An older callback must respect the disconnect').toBe(409)
+      const status = await request.get(`${externalPath}/authorization`, {
+        headers: externalHeaders,
+        timeout: 10_000,
+      })
+      expect(status.status()).toBe(200)
+      expect(await status.json()).toEqual({ slug: SLUG, status: 'authorization_required' })
+    } finally {
+      await request.delete(connectionPath, { headers, timeout: 10_000 })
+      const removed = await request.delete(`${API_URL}/api/api-keys/${key.id}`, { headers })
+      expect(removed.status()).toBe(204)
+    }
   })
 
   test('authorizes through the provider and exposes only allowlisted tools', async ({
@@ -331,6 +565,116 @@ test.describe('Connector app OAuth loop', () => {
     await expect(page.getByTestId(`disconnect-connector-app-${SLUG}`)).toHaveCount(0)
   })
 
+  test('refreshes from Integrations and offers authorization after refresh is rejected', async ({
+    page,
+    request,
+  }) => {
+    const row = page.getByTestId(`connector-app-connection-${SLUG}`)
+    const refresh = row.getByTestId(`retry-connector-app-${SLUG}`)
+    const authorize = row.getByTestId(`authorize-connector-app-${SLUG}`)
+    const disconnect = row.getByTestId(`disconnect-connector-app-${SLUG}`)
+    const clickRefresh = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          response =>
+            response.request().method() === 'POST' &&
+            new URL(response.url()).pathname.endsWith(
+              `/api/connector-apps/${SLUG}/connection/refresh`
+            ),
+          { timeout: 15_000 }
+        ),
+        refresh.click({ timeout: 5_000 }),
+      ])
+      return response
+    }
+
+    const openWithExpiredGrant = async () => {
+      const removed = await request.delete(`${API_URL}/api/connector-apps/${SLUG}/connection`, {
+        headers: authHeaders(adminToken),
+      })
+      expect(removed.ok(), await removed.text()).toBeTruthy()
+      await providerControl(request, { tokenTtlSeconds: 1, rejectRefresh: false })
+      await openIntegrations(page)
+      await authorizeThroughProvider(page)
+      // The installed-apps endpoint can renew expired grants during tool discovery.
+      // Read the same catalog as Integrations to observe expiry without renewing.
+      await expect
+        .poll(
+          async () => {
+            const catalog = await request.get(`${API_URL}/api/connector-apps`, {
+              headers: authHeaders(adminToken),
+              timeout: 5_000,
+            })
+            expect(catalog.ok(), await catalog.text()).toBeTruthy()
+            const apps = (await catalog.json()) as Array<
+              Pick<InstalledAppView, 'slug' | 'connection'> & { can_refresh: boolean }
+            >
+            return apps.find(app => app.slug === SLUG)
+          },
+          {
+            message: 'Wait for the connector grant to expire with a refresh token',
+            timeout: 10_000,
+          }
+        )
+        .toMatchObject({ connection: { status: 'expired' }, can_refresh: true })
+      await openIntegrations(page)
+      await expect(refresh).toBeEnabled()
+      await expect(authorize).toHaveCount(0)
+    }
+
+    await test.step('Keep refresh disabled until the updated catalog is displayed', async () => {
+      await openWithExpiredGrant()
+      await providerControl(request, { tokenTtlSeconds: 3600 })
+      const catalogPath = /\/api\/connector-apps(?:\?.*)?$/
+      let releaseCatalog!: () => void
+      const catalogGate = new Promise<void>(resolve => {
+        releaseCatalog = resolve
+      })
+      // Hold the browser's catalog reload so the pending state can be asserted.
+      await page.route(
+        catalogPath,
+        async route => {
+          await catalogGate
+          await route.continue()
+        },
+        { times: 1 }
+      )
+      try {
+        const [, response] = await Promise.all([
+          page.waitForRequest(req => req.method() === 'GET' && catalogPath.test(req.url()), {
+            timeout: 15_000,
+          }),
+          clickRefresh(),
+        ])
+        expect(response.status()).toBe(200)
+        await expect(page.getByText(/^(Connection refreshed|连接已刷新)$/)).toBeVisible({
+          timeout: 5_000,
+        })
+        await expect(refresh).toBeDisabled({ timeout: 5_000 })
+        await expect(disconnect).toBeDisabled({ timeout: 5_000 })
+      } finally {
+        releaseCatalog()
+      }
+
+      await expect(row.getByText(/^(Authorized|已授权)$/)).toBeVisible({ timeout: 10_000 })
+      await expect(disconnect).toBeEnabled()
+      await expect(refresh).toHaveCount(0)
+      await expect(authorize).toHaveCount(0)
+    })
+
+    await test.step('Offer re-authorization when the provider rejects refresh', async () => {
+      await openWithExpiredGrant()
+      await providerControl(request, { rejectRefresh: true })
+      const response = await clickRefresh()
+      expect(response.status()).toBe(400)
+      expect(await response.text()).toContain('rejected')
+      await expect(authorize).toBeVisible({ timeout: 10_000 })
+      await expect(authorize).toBeEnabled()
+      await expect(refresh).toHaveCount(0)
+      await expect(disconnect).toHaveCount(0)
+    })
+  })
+
   test('rejects duplicate callbacks while successful polling remains idempotent', async ({
     request,
   }) => {
@@ -350,7 +694,7 @@ test.describe('Connector app OAuth loop', () => {
     expect(callbackUrl).toBeTruthy()
     const callback = await request.get(callbackUrl)
     expect(callback.ok(), await callback.text()).toBeTruthy()
-    expect(await callback.text()).toContain('Connector is connected')
+    expect(await callback.text()).toContain(`data-testid="${OAUTH_SUCCESS_RESULT}"`)
 
     const replay = await request.get(callbackUrl)
     expect(replay.status()).toBe(409)

@@ -229,6 +229,9 @@ export async function verifyCoreDshUiPluginComposition({
       )
     )
     await assertInstalledFeatureVisible(control, plugin)
+    if (plugin.route === '/plugins' || plugin.route === '/sites') {
+      await assertAssistantOpensFromSidebar(control, plugin)
+    }
     if (plugin.name === '@wegent/dsh-ui-applications') {
       await verifySitesAccessConfiguration(control)
     }
@@ -770,6 +773,30 @@ async function assertInstalledFeatureVisible(control, plugin) {
   await control.command('waitFor', `[data-testid="${plugin.testId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+}
+
+async function assertAssistantOpensFromSidebar(control, plugin) {
+  const activeTab = '[data-workspace-tab-content][aria-hidden="false"]'
+  const page = `[data-testid="${plugin.testId}"]`
+  const source = `${activeTab} [data-testid="desktop-auxiliary-surface"]:has(${page})`
+  const assistantViews = [
+    'personal-assistant-connect-cloud',
+    'personal-assistant-account-setup',
+    'personal-stand-in-workspace',
+  ].map(testId => `${activeTab} [data-testid="${testId}"]`)
+
+  await control.command('clickWhenEnabled', `${source} [data-testid="personal-stand-in-button"]`, {
+    visible: true,
+  })
+  await control.command('waitFor', assistantViews.join(', '), { visible: true })
+  const { location } = JSON.parse(await control.command('snapshot', activeTab))
+  assert.ok(
+    new URL(location).pathname.endsWith('/stand-in'),
+    `${plugin.route} did not open My Assistant`
+  )
+
+  await control.command('navigate', 'body', { value: plugin.route })
+  await control.command('waitFor', `${source} ${page}`, { visible: true })
 }
 
 async function setPluginEnabledAndRestart(control, origin, restartDesktopApp, plugin, enabled) {

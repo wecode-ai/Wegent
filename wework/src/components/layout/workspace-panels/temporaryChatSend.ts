@@ -73,6 +73,7 @@ interface TemporaryChatSendContext extends Pick<
     'attachments' | 'resetAttachments' | 'addExistingAttachment'
   >
   selectedModelFields: ReturnType<typeof selectedModelExecutionFields>
+  temporaryExecutionModel?: ReturnType<typeof selectedModelExecutionFields>
   runtimeContext: TemporaryChatPanelProps['runtimeContext']
   sendQueuedMessageAsGuidance(
     message: RuntimePaneQueuedMessage,
@@ -91,6 +92,7 @@ interface TemporaryChatSendContext extends Pick<
   setGoalDraftActive: Dispatch<SetStateAction<boolean>>
   setAcceptedSourceMessageIds: TemporaryChatSessionCommands['setAcceptedSourceMessageIds']
   sessionCommands: TemporaryChatSessionCommands
+  onValidSubmit?(): void
 }
 
 export async function sendTemporaryChatMessage(
@@ -123,6 +125,7 @@ export async function sendTemporaryChatMessage(
     instanceId,
     sideChatProjectChat,
     selectedModelFields,
+    temporaryExecutionModel,
     runtimeContext,
     sendQueuedMessageAsGuidance,
     sendRuntimePaneMessage,
@@ -166,6 +169,7 @@ export async function sendTemporaryChatMessage(
   if (historySource && !scopedHistory.available) return false
   if (nativeConversation && sessionCommands.nativeSubmissionPending()) return false
   if (!canSendWithCurrentModel()) return false
+  if (!standalone) context.onValidSubmit?.()
   setError(null)
   const transactionalDraft =
     !standalone && nativeConversation && address ? draft?.beginSubmission : undefined
@@ -299,6 +303,7 @@ export async function sendTemporaryChatMessage(
       : await createTemporaryRuntimeTask(message, {
           project: currentProject,
           source,
+          executionModel: temporaryExecutionModel,
           attachments: messageAttachments,
           optimisticUserMessage,
           onError: handleError,

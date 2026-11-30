@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const execute = promisify(execFile)
@@ -14,6 +15,49 @@ const POPUP_MENU_WINDOW_TYPES = new Set([
 
 let diagnosticSequence = 0
 
+async function windowsDownloadDialog(control, action, { timeoutMs, signal, args = [], env = {} }) {
+  const { stdout } = await execute(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-File',
+      fileURLToPath(new URL('./windows-download-dialog.ps1', import.meta.url)),
+      '-AppProcessId',
+      String(control.applicationProcessId),
+      '-Action',
+      action,
+      '-TimeoutMs',
+      String(timeoutMs),
+      ...args,
+    ],
+    {
+      encoding: 'utf8',
+      timeout: timeoutMs + 4_000,
+      signal,
+      env: {
+        ...process.env,
+        WEWORK_E2E_DOWNLOAD_FIXTURE_ORIGIN: new URL(control.url).origin,
+        ...env,
+      },
+    }
+  )
+  return stdout.trim() ? JSON.parse(stdout) : undefined
+}
+
+function downloadDialogsForApp(control, timeoutMs = 2_000) {
+  return process.platform === 'win32'
+    ? windowsDownloadDialog(control, 'list', { timeoutMs })
+    : listVisibleDialogsForPid(control.applicationProcessId, timeoutMs)
+}
+
+export function moveWindowsWindowPointer(control, { x, y }, click = false) {
+  return windowsDownloadDialog(control, click ? 'click-pointer' : 'move-pointer', {
+    timeoutMs: 2_000,
+    args: ['-X', String(Math.round(x)), '-Y', String(Math.round(y))],
+  })
+}
+
 function isVanishedX11Window(error) {
   return error?.code === 1 && /BadWindow \(invalid Window parameter\)/.test(error.stderr ?? '')
 }
@@ -22,16 +66,31 @@ function isEmptyXdotoolSearch(error) {
   return error?.code === 1 && !(error.stderr ?? '').trim()
 }
 
+function isInterruptedXdotoolSearch(error) {
+  const stderr = error?.stderr ?? ''
+  return (
+    isVanishedX11Window(error) ||
+    (error?.code === 1 &&
+      /BadDrawable \(invalid Pixmap or Window parameter\)/.test(stderr) &&
+      /\(X_GetGeometry\)/.test(stderr))
+  )
+}
+
 async function xdotoolSearch(args, timeoutMs) {
-  try {
-    const { stdout } = await execute('xdotool', ['search', ...args], {
-      encoding: 'utf8',
-      timeout: timeoutMs,
-    })
-    return stdout.trim().split(/\s+/).filter(Boolean)
-  } catch (error) {
-    if (isEmptyXdotoolSearch(error) || isVanishedX11Window(error)) return []
-    throw error
+  const deadline = performance.now() + timeoutMs
+  let timeout = timeoutMs
+  while (true) {
+    try {
+      const { stdout } = await execute('xdotool', ['search', ...args], {
+        encoding: 'utf8',
+        timeout,
+      })
+      return stdout.trim().split(/\s+/).filter(Boolean)
+    } catch (error) {
+      if (isEmptyXdotoolSearch(error)) return []
+      timeout = Math.ceil(deadline - performance.now())
+      if (!isInterruptedXdotoolSearch(error) || timeout <= 0) throw error
+    }
   }
 }
 
@@ -122,6 +181,63 @@ async function findMainWindowForPid(pid, timeoutMs) {
   throw new Error(`Timed out waiting for visible Electron main window for pid ${pid}`)
 }
 
+export async function activateLinuxMainWindow(control, timeoutMs = 5_000) {
+  const pid = control.applicationProcessId
+  assert.ok(Number.isSafeInteger(pid) && pid > 0, 'An isolated Electron PID is required')
+  await control.command('focusMainWindow', 'body')
+  const windowId = await findMainWindowForPid(pid, timeoutMs)
+  await execute('xdotool', ['windowactivate', '--sync', windowId], {
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  return windowId
+}
+
+export async function moveLinuxWindowPointer(windowId, { x, y }, clickButton) {
+  const args = ['mousemove', '--window', windowId, String(Math.round(x)), String(Math.round(y))]
+  if (clickButton !== undefined) args.push('click', '--clearmodifiers', String(clickButton))
+  await execute('xdotool', args, { encoding: 'utf8', timeout: 3_000 })
+  if (clickButton !== undefined) {
+    try {
+      const { stdout } = await execute(
+        'xdotool',
+        ['getactivewindow', 'getmouselocation', '--shell'],
+        { encoding: 'utf8', timeout: 1_000 }
+      )
+      console.info('[desktop-e2e-native-click]', {
+        windowId,
+        x,
+        y,
+        clickButton,
+        state: stdout.trim(),
+      })
+    } catch (error) {
+      console.info('[desktop-e2e-native-click]', {
+        windowId,
+        x,
+        y,
+        clickButton,
+        error: String(error),
+      })
+    }
+  }
+}
+
+export async function clickLinuxPointer(button = 1, waitForPress) {
+  const options = { encoding: 'utf8', timeout: 3_000 }
+  const number = String(button)
+  if (!waitForPress) {
+    await execute('xdotool', ['click', '--clearmodifiers', number], options)
+    return
+  }
+  try {
+    await execute('xdotool', ['mousedown', number], options)
+    await waitForPress()
+  } finally {
+    await execute('xdotool', ['mouseup', number], options)
+  }
+}
+
 async function captureNativeDiagnostics(pid, resultDir, stepName, targetWindowId = null) {
   const diagnostics = { pid, stepName, windows: [], screenshot: null }
   try {
@@ -172,9 +288,9 @@ async function waitForWindowToClose(pid, windowId, timeoutMs) {
   return false
 }
 
-export async function assertNoNativeSaveDialog(pid, existingDialogIds = new Set()) {
-  if (process.platform !== 'linux') return
-  const dialogs = await listVisibleDialogsForPid(pid)
+export async function assertNoNativeSaveDialog(control, existingDialogIds = new Set()) {
+  if (!['linux', 'win32'].includes(process.platform)) return
+  const dialogs = await downloadDialogsForApp(control)
   const unexpected = dialogs.filter(dialog => !existingDialogIds.has(dialog.windowId))
   assert.deepEqual(
     unexpected.map(dialog => ({ windowId: dialog.windowId, title: dialog.title })),
@@ -187,25 +303,16 @@ export async function triggerEmbeddedBrowserContextMenuItem({
   bridgeCall,
   control,
   downCount,
+  windowsMenuLabels,
   resultDir,
   stepName,
   targetSelector,
   timeoutMs = 8_000,
 }) {
-  assert.equal(
-    process.platform,
-    'linux',
-    'Native context-menu E2E automation currently expects Linux Xvfb'
-  )
   const pid = control.applicationProcessId
-  assert.ok(Number.isSafeInteger(pid) && pid > 0, 'An isolated Electron PID is required')
-
-  await control.command('focusMainWindow', 'body')
-  const mainWindowId = await findMainWindowForPid(pid, timeoutMs)
-  await execute('xdotool', ['windowactivate', '--sync', mainWindowId], {
-    encoding: 'utf8',
-    timeout: 3_000,
-  })
+  const onWindows = process.platform === 'win32'
+  if (onWindows) await control.command('focusMainWindow', 'body')
+  const mainWindowId = onWindows ? null : await activateLinuxMainWindow(control, timeoutMs)
 
   const webviewMetrics = JSON.parse(
     await control.command('getElementMetrics', ACTIVE_WEBVIEW_SELECTOR)
@@ -235,16 +342,17 @@ export async function triggerEmbeddedBrowserContextMenuItem({
 
   const x = Math.round(webviewRect.left + elementRect.left + elementRect.width / 2)
   const y = Math.round(webviewRect.top + elementRect.top + elementRect.height / 2)
+  if (onWindows) {
+    assert.ok(windowsMenuLabels?.length, 'The native menu item must have a Windows label')
+    return windowsDownloadDialog(control, 'context-menu', {
+      timeoutMs,
+      args: ['-X', String(x), '-Y', String(y)],
+      env: { WEWORK_E2E_DOWNLOAD_MENU_LABELS: JSON.stringify(windowsMenuLabels) },
+    })
+  }
   const existingPopups = new Set(await listVisiblePopupMenus(pid))
 
-  await execute(
-    'xdotool',
-    ['mousemove', '--window', mainWindowId, String(x), String(y), 'click', '--clearmodifiers', '3'],
-    {
-      encoding: 'utf8',
-      timeout: 3_000,
-    }
-  )
+  await moveLinuxWindowPointer(mainWindowId, { x, y }, 3)
 
   const menuDeadline = Date.now() + Math.min(timeoutMs, 5_000)
   let menuWindowId = null
@@ -407,32 +515,45 @@ export async function withNativeSaveDialog(
   triggerDownload,
   { action, savePath = null, resultDir = null, stepName, timeoutMs = 10_000 }
 ) {
-  assert.equal(
-    process.platform,
-    'linux',
-    'Native save-dialog E2E automation currently expects Linux Xvfb'
+  assert.ok(
+    ['linux', 'win32'].includes(process.platform),
+    'Native save-dialog E2E automation requires Linux or Windows'
   )
   const pid = control.applicationProcessId
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'An isolated Electron PID is required')
 
   const existingDialogIds = new Set(
-    (await listVisibleDialogsForPid(pid)).map(dialog => dialog.windowId)
+    (await downloadDialogsForApp(control)).map(dialog => dialog.windowId)
   )
   const abort = new AbortController()
-  const dialogPromise = handleNativeSaveDialogWindow({
-    action,
-    existingDialogIds,
-    pid,
-    resultDir,
-    savePath,
-    signal: abort.signal,
-    stepName,
-    timeoutMs,
-  })
+  const dialogPromise =
+    process.platform === 'win32'
+      ? windowsDownloadDialog(control, action, {
+          timeoutMs,
+          signal: abort.signal,
+          env: {
+            WEWORK_E2E_DOWNLOAD_EXISTING_DIALOGS: JSON.stringify([...existingDialogIds]),
+            WEWORK_E2E_DOWNLOAD_SAVE_PATH: savePath ?? '',
+          },
+        })
+      : handleNativeSaveDialogWindow({
+          action,
+          existingDialogIds,
+          pid,
+          resultDir,
+          savePath,
+          signal: abort.signal,
+          stepName,
+          timeoutMs,
+        })
   try {
     const [, dialog] = await Promise.all([triggerDownload(), dialogPromise])
     assert.ok(dialog, `Native OS save dialog did not complete (${stepName})`)
     return dialog
+  } catch (error) {
+    throw new Error(`Native OS save dialog step failed (${stepName}): ${error.message}`, {
+      cause: error,
+    })
   } finally {
     abort.abort()
     await dialogPromise.catch(() => {})

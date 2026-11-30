@@ -62,6 +62,7 @@ impl RuntimeWorkRpcHandler {
                         | "quotaWait"
                         | "connectionEventSubscriptions"
                         | "startupFailure"
+                        | super::stand_in_task_permissions::TASK_PERMISSIONS
                 )
             });
             // The serializer originally adds this authoritative identity after
@@ -77,6 +78,7 @@ impl RuntimeWorkRpcHandler {
         }
         Ok(json!({
             "success": true,
+            "deviceId": self.device_id.as_str(),
             "task": task,
         }))
     }
@@ -452,9 +454,9 @@ impl RuntimeWorkRpcHandler {
         let mut response = self.read_transcript(payload).await?;
         if presentation_read {
             if let Some(link) = self.store.get_task_summary(&task_id).filter(|link| {
-                requested_session_id.as_ref().map_or(true, |id| {
-                    runtime_session_id_from_link(link).as_ref() == Some(id)
-                })
+                requested_session_id
+                    .as_ref()
+                    .is_none_or(|id| runtime_session_id_from_link(link).as_ref() == Some(id))
             }) {
                 append_preparation_failure(&mut response, &link);
             }
@@ -507,7 +509,7 @@ impl RuntimeWorkRpcHandler {
                 .clone()
                 .or_else(|| self.store.get_task_summary(&local_task_id));
             after_cursor = Some(
-                if link.as_ref().map_or(true, |link| link.runtime == "codex") {
+                if link.as_ref().is_none_or(|link| link.runtime == "codex") {
                     crate::runtime_work::codex_transcript_search::first_history_cursor()
                         .map_err(|error| AppIpcError::new("history_cursor_invalid", error))?
                 } else {
@@ -599,8 +601,15 @@ impl RuntimeWorkRpcHandler {
                 return Ok(response);
             }
         }
+        let platform_history = !direct_thread_override
+            && local_link
+                .as_ref()
+                .is_some_and(RuntimeTaskLink::has_platform_history);
         if navigation_only {
-            if let Some(link) = local_link.as_ref().filter(|link| link.ephemeral) {
+            if let Some(link) = local_link
+                .as_ref()
+                .filter(|link| link.ephemeral || platform_history)
+            {
                 let mut messages = cached_temporary_transcript_messages(link);
                 append_unique_transcript_messages(
                     &mut messages,
@@ -694,6 +703,7 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         if local_execution_running
+            && !platform_history
             && !refresh
             && !direct_thread_override
             && before_cursor.is_none()
@@ -755,13 +765,14 @@ impl RuntimeWorkRpcHandler {
         }
         if let Some(link) = local_link.as_ref().filter(|link| {
             link.ephemeral
+                || platform_history
                 || !runtime_has_provider_transcript_reader(&link.runtime)
                 || session_id.is_none()
                 || (!bounded_native_page
                     && !direct_thread_override
                     && provider_transcript_is_unmaterialized(link))
         }) {
-            let mut messages = if link.ephemeral {
+            let mut messages = if link.ephemeral || platform_history {
                 let mut messages = cached_temporary_transcript_messages(link);
                 append_unique_transcript_messages(
                     &mut messages,
@@ -771,6 +782,9 @@ impl RuntimeWorkRpcHandler {
             } else {
                 cached_runtime_transcript_messages(link)
             };
+            if !direct_thread_override && is_claude_runtime(&link.runtime) {
+                messages.extend(self.pending_claude_approval_message(&local_task_id));
+            }
             let page_messages = messages.clone();
             attach_user_message_presentations_for_page(
                 &mut messages,

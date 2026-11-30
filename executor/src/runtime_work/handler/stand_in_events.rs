@@ -1,6 +1,7 @@
 //! Wework forwards received assignment notifications through the existing local RPC.
 use super::stand_in::settings_error;
 use super::*;
+use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn handle_stand_in_assignment(
@@ -49,7 +50,18 @@ impl RuntimeWorkRpcHandler {
         let personal = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;
-        let project_configs = self.stand_in_project_configs(&personal, project, "cloud");
+        let Some(user) = payload["recipientUserId"].as_i64() else {
+            return Ok(());
+        };
+        let project_configs = self
+            .cloud_issue_intake_configs(
+                &personal,
+                user,
+                project,
+                issue_id,
+                IssueIntakeTrigger::Assignment,
+            )
+            .await?;
         let configs: Vec<Value> = project_configs
             .iter()
             .filter(|config| {

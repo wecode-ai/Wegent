@@ -741,6 +741,46 @@ def test_runtime_queue_reorder_endpoint_dispatches_position(
     assert request.queue_position == 1
 
 
+def test_runtime_send_endpoint_preserves_async_guidance_receipt(
+    test_client, test_token, monkeypatch
+):
+    from app.api.endpoints import runtime_work
+
+    answer = {
+        "delivery": "async",
+        "itemId": "question-1",
+        "interactionScope": "turn-1",
+        "answers": {"q": {"answers": ["Proceed"]}},
+    }
+    service = AsyncMock(
+        return_value={
+            "accepted": True,
+            "taskId": "task-1",
+            "guidanceId": "answer-1",
+            "turnId": "turn-1",
+        }
+    )
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "send_runtime_message", service
+    )
+    response = test_client.post(
+        "/api/runtime-work/send",
+        headers=_auth_headers(test_token),
+        json={
+            "address": {"deviceId": "device-1", "taskId": "task-1"},
+            "message": "Proceed",
+            "requestUserInputResponse": answer,
+            "clientUserMessageId": "answer-1",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["guidanceId"] == "answer-1"
+    assert response.json()["turnId"] == "turn-1"
+    request = service.await_args.kwargs["request"]
+    assert request.request_user_input_response == answer
+    assert request.client_user_message_id == "answer-1"
+
+
 def test_runtime_guidance_endpoint_dispatches_request(
     test_client,
     test_token,
@@ -1199,13 +1239,26 @@ def test_runtime_task_im_notification_unsubscribe_endpoint_dispatches_address(
 
 
 @pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])
+@pytest.mark.parametrize("inference_only", [False, True])
 def test_llm_responses_proxy_endpoint_streams_from_provider(
     test_client,
     test_token,
     monkeypatch,
     endpoint,
+    inference_only,
+    test_user,
 ):
+    from app.core.security import create_access_token
     from app.services import llm_proxy_service
+
+    if inference_only:
+        test_token = create_access_token(
+            {"sub": test_user.user_name, "scope": "model:inference", "model_kind_id": 7}
+        )
+        connections = test_client.get(
+            "/api/plugin-connections", headers=_auth_headers(test_token)
+        )
+        assert connections.status_code == 401
 
     async def stream():
         yield b"data: ok\n\n"
@@ -1235,6 +1288,7 @@ def test_llm_responses_proxy_endpoint_streams_from_provider(
     call_args = proxy_mock.await_args
     assert call_args.args[0].headers["authorization"] == f"Bearer {test_token}"
     assert call_args.args[2].id > 0
+    assert call_args.kwargs["model_kind_id"] == (7 if inference_only else None)
 
 
 @pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])

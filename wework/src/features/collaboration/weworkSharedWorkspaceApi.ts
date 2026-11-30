@@ -572,6 +572,8 @@ export function createWeworkDeliverySharedWorkspaceApi(
               assignee_group_id: input.assigneeGroupId,
               assignee_agent_id: input.assigneeAgentId,
               assignee_team_id: input.assigneeTeamId,
+              notify_assignee: input.notifyAssignee,
+              redeliver: input.redeliver,
               start_at: input.startAt,
               due_at: input.dueAt,
               tags: input.tags,
@@ -905,6 +907,20 @@ export function createWeworkSharedWorkspaceApi<
     projects: {
       ...delivery.projects,
       ...sharedHttpApi.projects,
+      async adoptPersonalTeam(
+        projectId,
+        { definition, memberAgentIds, memberTeamDefinitions, memberSourceTeamIds }
+      ) {
+        await client.put(
+          `/v1/cloud-projects/${encodeURIComponent(projectId)}/personal-team-bindings/${encodeURIComponent(definition.id)}`,
+          {
+            root: { kind: 'team', definition },
+            member_agent_ids: memberAgentIds,
+            member_team_definitions: memberTeamDefinitions,
+            ...(memberSourceTeamIds && { member_source_team_ids: memberSourceTeamIds }),
+          }
+        )
+      },
       async list(workspaceId) {
         if (!workspaceId) return delivery.projects.list()
         const response = await client.get<{ items: CloudProject[] }>(

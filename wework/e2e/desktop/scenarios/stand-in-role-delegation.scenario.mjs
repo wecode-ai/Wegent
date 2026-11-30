@@ -1,11 +1,27 @@
 import assert from 'node:assert/strict'
-import { mkdir, realpath } from 'node:fs/promises'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
+import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { ACTIVE_WORKBENCH_SELECTOR } from '../modules/shared.mjs'
+import {
+  shellCommandPollResponse,
+  shellCommandResponse,
+} from '../modules/shell-command-response.mjs'
+import { createRoleReworkStory } from '../modules/stand-in-role-rework.mjs'
+import {
+  createOwnerFollowupStory,
+  ownerFollowupRoles,
+} from '../modules/stand-in-role-owner-followup.mjs'
+import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
+import {
+  createNativeProfileWaiter,
+  createStandInRoleBrowserChecks,
+} from '../modules/stand-in-role-browser-checks.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -23,6 +39,7 @@ import {
 
 const USER = 9001
 const ROOT = '[data-testid="stand-in-overview"]'
+const PRIMARY = `${ROOT} [data-testid="stand-in-primary-open"]`
 const CHAT = `${ROOT} [data-testid="stand-in-conversation"]`
 const EDITOR = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
 const CARD = `${CHAT} [data-testid="stand-in-delegated-work"]`
@@ -42,13 +59,16 @@ const FOLLOW_UP = '发布窗口定在周五下午，我还能继续跟你聊吗�
 const FOLLOW_UP_REPLY = '可以，分工仍在进行。'
 const AUDIENCE_QUESTION = '这份发布公告面向哪些读者？'
 const AUDIENCE_CALL = 'release-announcement-audience'
+const WORKSPACE_WRITE_CALL = 'role-workspace-permission-write'
+const READ_ONLY_WRITE_CALL = 'role-readonly-permission-write'
+const WORKSPACE_FILE = 'role-workspace-permission.txt'
+const READ_ONLY_FILE = 'role-readonly-permission.txt'
+const WRITE_ALLOWED = 'ROLE_WORKSPACE_WRITE_ALLOWED'
+const WRITE_BLOCKED = 'ROLE_WORKSPACE_WRITE_BLOCKED'
+const READ_ONLY_FOLLOW_UP = '请核对这条任务恢复只读后的工作区写入权限。'
+const READ_ONLY_RESULT = '已确认只读任务无法直接写入工作区。'
 const FINAL = '发布方案已汇总：迁移可回滚，公告草稿已就绪。'
 const CANCEL_REQUEST = '请并行核对下次发布窗口和公告读者。'
-const DEPENDENCY_REQUEST = '先核对维护窗口，再写一条使用核验结果的通知。'
-const PREREQUISITE_BRIEF = '核对维护窗口的确切时间。'
-const DEPENDENT_BRIEF = '依据已核验的维护窗口起草通知。'
-const PREREQUISITE_RESULT = '维护窗口为周二 15:30 至 16:00。'
-const DEPENDENCY_FINAL = '已根据核验结果起草周二维护通知。'
 const RETRY_REQUEST = '请分别核验备用环境和通知渠道。'
 const RETRY_WORK = [
   { title: '核验备用环境', message: '核验备用环境是否就绪。' },
@@ -70,35 +90,53 @@ const work = [
   { title: '核实迁移回滚', message: '检查本次数据库迁移是否支持回滚，并给出核验结论。' },
 ]
 
+function writeProbe(file) {
+  return process.platform === 'win32'
+    ? `try { Set-Content -LiteralPath '${file}' -Value '${WRITE_ALLOWED}' -NoNewline -ErrorAction Stop; Write-Output '${WRITE_ALLOWED}' } catch { Write-Output '${WRITE_BLOCKED}' }`
+    : `if printf '%s' '${WRITE_ALLOWED}' > '${file}'; then printf '%s\\n' '${WRITE_ALLOWED}'; else printf '%s\\n' '${WRITE_BLOCKED}'; fi`
+}
+
 export function createDesktopScenario({
   captureScreenshot,
   uiTimeoutMs,
   modelResponseTimeoutMs,
+  resultDir,
   workspacePath,
 }) {
   const taskIds = new Map()
-  const reported = new Set()
+  const reported = new Map()
   const waitingModels = new Map()
   const cancellationTasks = new Map()
-  const dependencyTasks = new Map()
   const retryTasks = new Map()
   const retryRuns = [0, 0]
-  let dependentStarted = false
-  let prerequisiteReleased = false
+  let readOnlyFollowUpReported = false
+  let writingWorkspace
   let sequence = 0
   const reply = (response, events) => {
     const id = `role-delegation-${++sequence}`
     response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
     response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
   }
-  const tool = (body, name, id, args = {}) =>
+  const tool = (body, name, id, args = {}, server = 'wework_stand_in') =>
     mcpToolRequestEvents(body, {
       toolName: name,
-      directToolName: `mcp__wework_stand_in__${name}`,
+      directToolName: `mcp__${server}__${name}`,
       argumentsValue: args,
       searchCallId: `${id}-discovery`,
       toolCallId: id,
     }).events
+  const browserChecks = createStandInRoleBrowserChecks(reply)
+
+  const rework = createRoleReworkStory({
+    roles,
+    reply,
+    tool,
+    writeProbe,
+    writeAllowed: WRITE_ALLOWED,
+    uiTimeoutMs,
+    modelResponseTimeoutMs,
+  })
+  const ownerFollowup = createOwnerFollowupStory({ reply, tool })
 
   function delegate(body, index) {
     const role = roles[index]
@@ -120,8 +158,30 @@ export function createDesktopScenario({
     return true
   }
 
+  const audienceQuestion = body =>
+    selectedToolCall(
+      AUDIENCE_CALL,
+      selectTool(body, 'request_user_input', {
+        questions: [
+          {
+            header: '公告读者',
+            id: 'audience',
+            question: AUDIENCE_QUESTION,
+            options: [
+              { label: '内部团队', description: '为参与发布的同事起草。' },
+              { label: '产品用户', description: '为使用产品的用户起草。' },
+            ],
+          },
+        ],
+      })
+    )
+
   return {
+    // The permission probes need an actual filesystem sandbox. Without a
+    // Windows backend, Codex asks for approval before running the probe.
+    codexConfigToml: process.platform === 'win32' ? '[windows]\nsandbox = "unelevated"\n' : '',
     async handleHttp(request, response, url) {
+      if (browserChecks.handleHttp(request, response, url)) return true
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
         return false
       }
@@ -135,11 +195,44 @@ export function createDesktopScenario({
       const latest = JSON.stringify(
         (body.input ?? []).filter(item => item.role === 'user').at(-1) ?? ''
       )
+      if (browserChecks.handleModel(body, latest, response)) return true
+      if (latest.includes(READ_ONLY_FOLLOW_UP)) {
+        const result = accountCommandResult(body.input, READ_ONLY_WRITE_CALL)
+        if (!result) {
+          reply(
+            response,
+            shellCommandResponse(
+              body,
+              READ_ONLY_WRITE_CALL,
+              writeProbe(READ_ONLY_FILE),
+              writingWorkspace
+            )
+          )
+        } else if (result.sessionId) {
+          reply(response, shellCommandPollResponse(body, result.pollId, result.sessionId))
+        } else {
+          assert.match(result.output, new RegExp(WRITE_BLOCKED))
+          reply(response, [assistantMessage(READ_ONLY_RESULT)])
+        }
+        return true
+      }
       const answer = toolOutputText(body, AUDIENCE_CALL)
       if (answer !== null) {
         assert.deepEqual(JSON.parse(answer), { answers: { audience: { answers: ['内部团队'] } } })
         reply(response, [assistantMessage('面向内部团队的公告草稿已就绪。')])
         return true
+      }
+      if (latest.includes(work[1].message)) {
+        const result = accountCommandResult(body.input, WORKSPACE_WRITE_CALL)
+        if (result) {
+          if (result.sessionId) {
+            reply(response, shellCommandPollResponse(body, result.pollId, result.sessionId))
+          } else {
+            assert.match(result.output, new RegExp(WRITE_ALLOWED))
+            reply(response, audienceQuestion(body))
+          }
+          return true
+        }
       }
       const results = delegatedTaskResultEvents(body)
       if (results) {
@@ -150,78 +243,53 @@ export function createDesktopScenario({
           reply(response, completedRetry ? [assistantMessage(RETRY_FINAL)] : [])
           return true
         }
-        if (
-          results[0]?.item?.role === 'assistant' &&
-          [...dependencyTasks.values()].includes(child)
-        ) {
-          reply(
-            response,
-            child === dependencyTasks.get(1) ? [assistantMessage(DEPENDENCY_FINAL)] : []
-          )
-          return true
-        }
+        if (rework.handleResult(body, response, child, latest, results)) return true
         if ([...cancellationTasks.values()].includes(child)) {
           reply(response, [])
           return true
         }
         const finalResult = results[0]?.item?.role === 'assistant'
         if (finalResult && [taskIds.get(roles[0].id), taskIds.get(roles[1].id)].includes(child)) {
+          const resultId = latest.match(/resultId=([^,]+),/)?.[1]
+          assert.ok(resultId, 'A branch report must identify its execution result')
+          if (
+            child === taskIds.get(roles[1].id) &&
+            JSON.stringify(results).includes(READ_ONLY_RESULT)
+          ) {
+            assert.equal(readOnlyFollowUpReported, false, 'The follow-up must report once')
+            assert.ok(reported.has(child), 'The original branch must have reported first')
+            assert.notEqual(resultId, reported.get(child), 'The follow-up must have a new result')
+            assert.ok(latest.includes('status=done,'), 'The follow-up must complete successfully')
+            readOnlyFollowUpReported = true
+            reply(response, [])
+            return true
+          }
+          if (
+            browserChecks.handleDelegatedResult({
+              child,
+              writingTaskId: taskIds.get(roles[1].id),
+              resultId,
+              reported,
+              results,
+              latest,
+              response,
+            })
+          )
+            return true
           assert.equal(
             reported.has(child),
             false,
             'A branch must report only after aggregating its children'
           )
-          reported.add(child)
+          reported.set(child, resultId)
           reply(response, reported.size === 2 ? [assistantMessage(FINAL)] : [])
         } else {
           reply(response, results)
         }
         return true
       }
-      if (latest.includes(PREREQUISITE_BRIEF)) {
-        waitingModels.set('prerequisite', { response, body })
-        return true
-      }
-      if (latest.includes(DEPENDENT_BRIEF)) {
-        assert.equal(
-          prerequisiteReleased,
-          true,
-          'Dependent execution started before its prerequisite'
-        )
-        assert.ok(
-          latest.includes(PREREQUISITE_RESULT),
-          'Dependent execution needs the real prerequisite result'
-        )
-        dependentStarted = true
-        reply(response, [assistantMessage('通知草稿已写入周二的准确维护时间。')])
-        return true
-      }
-      if (latest.includes(DEPENDENCY_REQUEST)) {
-        for (const [index, item] of [
-          { title: '核对维护时间', message: PREREQUISITE_BRIEF },
-          { title: '起草维护通知', message: DEPENDENT_BRIEF },
-        ].entries()) {
-          const id = `dependency-delegation-${index}`
-          if (!requestContainsToolOutput(body, id)) {
-            reply(
-              response,
-              tool(body, 'delegate_role_task', id, {
-                roleId: roles[index].id,
-                requestId: id,
-                ...item,
-                ...(index === 1 ? { dependsOn: [dependencyTasks.get(0)] } : {}),
-              })
-            )
-            return true
-          }
-          const result = JSON.parse(readMcpToolOutput(body, id))
-          assert.equal(result.accepted, true)
-          if (index === 1) assert.equal(result.status, 'waiting_for_dependencies')
-          dependencyTasks.set(index, result.taskId)
-        }
-        reply(response, [assistantMessage('已分派核对和起草，通知会等待核验结果。')])
-        return true
-      }
+      if (rework.handleRequest(body, response, latest)) return true
+      if (ownerFollowup.handleRequest(body, response, latest, url.origin)) return true
       for (const [index, item] of RETRY_WORK.entries()) {
         if (!latest.includes(item.message)) continue
         retryRuns[index] += 1
@@ -352,6 +420,7 @@ export function createDesktopScenario({
 
     async verify(control) {
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      browserChecks.prepare(control)
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
@@ -359,14 +428,16 @@ export function createDesktopScenario({
       const catalog = await rpc('runtime.runner.catalog', {})
       const selected = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
       assert.ok(selected, 'A real Codex execution route is required')
+      const configuredRoles = [...roles, ...ownerFollowupRoles]
       const workspaces = await Promise.all(
-        roles.map(async role => {
+        configuredRoles.map(async role => {
           const path = join(workspacePath, role.id)
           await mkdir(path, { recursive: true })
           return realpath(path)
         })
       )
-      for (const [index, role] of roles.entries()) {
+      writingWorkspace = workspaces[1]
+      for (const [index, role] of configuredRoles.entries()) {
         await control.command('seedLocalProject', 'body', {
           value: JSON.stringify({
             projectKey: role.id,
@@ -391,7 +462,7 @@ export function createDesktopScenario({
             preferences: before.primary?.preferences ?? '',
             model,
           },
-          roles: roles.map((role, index) => ({
+          roles: configuredRoles.map((role, index) => ({
             ...role,
             enabled: true,
             version: 0,
@@ -414,7 +485,28 @@ export function createDesktopScenario({
       })
       try {
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+        await control.command('clickWhenEnabled', PRIMARY)
         await control.command('waitFor', CHAT)
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-overview-role-release-writing"]'
+        )
+        await openStandInSettings(control)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
+        const settingsMode =
+          '[data-testid="stand-in-task-permissions"] [data-testid="permission-mode-menu-button"]'
+        await control.command('clickWhenEnabled', `${settingsMode}[aria-label*="只读"]`)
+        await control.command('clickWhenEnabled', '[data-testid="permission-mode-workspace-write"]')
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
+        await control.command('waitFor', '[data-testid="stand-in-saved"]')
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+        await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
+          visible: false,
+        })
+        await control.command('clickWhenEnabled', PRIMARY)
+        await control.command('waitFor', EDITOR)
+        const executorLog = join(resultDir, 'executor.log')
+        const waitForNativeProfile = createNativeProfileWaiter(executorLog, uiTimeoutMs)
         const ordinaryTaskId = 'stand-in-delegation-story-ordinary-task'
         const origin = {
           type: 'stand_in_task',
@@ -448,6 +540,7 @@ export function createDesktopScenario({
         })
         assert.equal(ordinaryTask.accepted, true)
         const send = async text => {
+          await control.command('waitFor', EDITOR, { visible: true, timeoutMs: uiTimeoutMs })
           await control.command('fill', EDITOR, { value: text })
           await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
         }
@@ -464,6 +557,21 @@ export function createDesktopScenario({
             userId: USER,
             taskId: 'stand-in-chat-9001-primary',
           })
+        const waitForLocalCompletion = ids =>
+          storyUntil(
+            readBranches,
+            ({ items }) =>
+              ids.every(taskId =>
+                items.some(
+                  branch =>
+                    branch.taskId === taskId &&
+                    branch.status === 'done' &&
+                    branch.statusSource === 'local_execution'
+                )
+              ),
+            uiTimeoutMs,
+            'The dispatcher must report completed local executions'
+          )
         const selectDelegation = async taskId => {
           const { items } = await storyUntil(
             readBranches,
@@ -508,6 +616,19 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', DETAILS)
         await control.command('waitFor', ACTIVE, { text: '起草公告', visible: true })
         await control.command('waitFor', ACTIVE, { text: '等待子任务', visible: true })
+        await storyUntil(
+          readBranches,
+          ({ items }) =>
+            items.some(
+              branch =>
+                branch.taskId === taskIds.get(roles[0].id) &&
+                branch.status === 'running' &&
+                branch.statusSource === 'local_execution' &&
+                branch.waitingForChildren === true
+            ),
+          uiTimeoutMs,
+          'The dispatcher must retain the settled parent until its child finishes'
+        )
         await captureScreenshot(control, '02a-active-delegations-in-details.png')
         await control.command('press', POPOVER, { key: 'Escape' })
         await control.command('waitFor', POPOVER, { visible: false })
@@ -540,21 +661,11 @@ export function createDesktopScenario({
         const writing = waitingModels.get(1)
         reply(
           writing.response,
-          selectedToolCall(
-            AUDIENCE_CALL,
-            selectTool(writing.body, 'request_user_input', {
-              questions: [
-                {
-                  header: '公告读者',
-                  id: 'audience',
-                  question: AUDIENCE_QUESTION,
-                  options: [
-                    { label: '内部团队', description: '为参与发布的同事起草。' },
-                    { label: '产品用户', description: '为使用产品的用户起草。' },
-                  ],
-                },
-              ],
-            })
+          shellCommandResponse(
+            writing.body,
+            WORKSPACE_WRITE_CALL,
+            writeProbe(WORKSPACE_FILE),
+            writingWorkspace
           )
         )
         await control.command('waitFor', card, {
@@ -568,10 +679,21 @@ export function createDesktopScenario({
         await captureScreenshot(control, '04-specialist-question-inline.png', ROOT)
         await control.command('clickWhenEnabled', `${card} [data-testid="interaction-answer-0"]`)
         await waitForReply(FINAL)
+        assert.equal(taskIds.size, 3)
+        await waitForLocalCompletion([...taskIds.values()])
         await control.command('waitFor', toggle, {
           text: '已完成 3/3',
           timeoutMs: uiTimeoutMs,
         })
+        await expandDelegation()
+        assert.equal(
+          await control.command(
+            'getElementCount',
+            `${card} [data-testid="stand-in-delegated-work-cancel-branch"], ${card} [data-testid="stand-in-delegated-work-cancel-all"]`
+          ),
+          '0',
+          'Completed delegated tasks no longer offer cancellation'
+        )
         await captureScreenshot(control, '05-result-in-original-chat.png', ROOT)
         await control.command('clickWhenEnabled', DETAILS)
         await control.command('waitFor', POPOVER, { visible: true })
@@ -610,6 +732,10 @@ export function createDesktopScenario({
           assert.equal(task.runtimeHandle.origin.standInId, role.id)
           assert.equal(await realpath(task.workspacePath), workspaces[index])
         }
+        const writingTaskId = taskIds.get(roles[1].id)
+        await waitForNativeProfile(writingTaskId, ':workspace')
+        await waitForNativeProfile(taskIds.get(roles[0].id), 'wework-source-read')
+        assert.equal(await readFile(join(writingWorkspace, WORKSPACE_FILE), 'utf8'), WRITE_ALLOWED)
         // A compact viewport can unmount the original request after the result and panel visit.
         await control.command(
           'scrollToRatioAsUser',
@@ -630,6 +756,7 @@ export function createDesktopScenario({
         await captureScreenshot(control, '06-specialist-task-open.png')
 
         await control.command('navigate', 'body', { value: '/stand-in' })
+        await control.command('clickWhenEnabled', PRIMARY)
         await control.command('waitFor', EDITOR, { visible: true, timeoutMs: uiTimeoutMs })
         await send(CANCEL_REQUEST)
         await waitForReply('两项核对已分派。')
@@ -675,38 +802,22 @@ export function createDesktopScenario({
         })
         await captureScreenshot(control, '09-cancel-delegation.png', ROOT)
 
-        await send(DEPENDENCY_REQUEST)
-        await waitForReply('通知会等待核验结果。')
-        await selectDelegation(dependencyTasks.get(0))
-        await expandDelegation()
-        await control.command('waitFor', row, {
-          text: '等待前置任务',
-          visible: true,
-          timeoutMs: uiTimeoutMs,
+        await rework.verify({
+          control,
+          send,
+          rpc,
+          waitForReply,
+          waitForLocalCompletion,
+          openCard: async taskId => {
+            await selectDelegation(taskId)
+            await expandDelegation()
+            return { row, card, toggle }
+          },
+          expandDelegation,
+          capture: name => captureScreenshot(control, name, ROOT),
+          workspace: workspaces[0],
+          userId: USER,
         })
-        await control.command('waitFor', `${card} li`, {
-          text: '依赖 核对维护时间',
-          visible: true,
-          timeoutMs: uiTimeoutMs,
-        })
-        assert.equal(dependentStarted, false)
-        await storyUntil(
-          () => Promise.resolve(waitingModels.has('prerequisite')),
-          Boolean,
-          modelResponseTimeoutMs,
-          'The prerequisite should start'
-        )
-        await captureScreenshot(control, '10-wait-for-prerequisite.png', ROOT)
-        prerequisiteReleased = true
-        reply(waitingModels.get('prerequisite').response, [assistantMessage(PREREQUISITE_RESULT)])
-        await waitForReply(DEPENDENCY_FINAL)
-        assert.equal(dependentStarted, true)
-        await control.command('waitFor', toggle, {
-          text: '已完成 2/2',
-          timeoutMs: uiTimeoutMs,
-        })
-        await expandDelegation()
-        await captureScreenshot(control, '11-dependency-completed.png', ROOT)
         await send(RETRY_REQUEST)
         await waitForReply('已分派两项核验。')
         await selectDelegation(retryTasks.get(0))
@@ -742,13 +853,18 @@ export function createDesktopScenario({
         await captureScreenshot(control, '13-retrying-same-task.png', ROOT)
         reply(waitingModels.get('retry').response, [assistantMessage('备用环境已就绪。')])
         await waitForReply(RETRY_FINAL)
+        const completedRetry = await waitForLocalCompletion([...retryTasks.values()])
+        assert.equal(
+          completedRetry.items.find(branch => branch.taskId === retryTasks.get(0)).attempt,
+          1
+        )
         await control.command('waitFor', toggle, {
           text: '已完成 2/2',
           timeoutMs: uiTimeoutMs,
         })
         await expandDelegation()
         await captureScreenshot(control, '14-retry-result.png', ROOT)
-        const earlier = branches.items.find(branch => branch.taskId === dependencyTasks.get(0))
+        const earlier = branches.items.find(branch => branch.taskId === rework.prerequisiteId)
         const earlierCard = `${PANEL} [data-testid="stand-in-delegated-work"][data-delegation-root="${earlier.root}"]`
         await control.command('clickWhenEnabled', PANEL_TOGGLE)
         const earlierToggle = `${earlierCard} [data-testid="stand-in-delegated-work-toggle"]`
@@ -758,7 +874,7 @@ export function createDesktopScenario({
           'waitFor',
           `${earlierCard} [data-testid="stand-in-delegated-work-open"]`,
           {
-            text: '起草维护通知',
+            text: '评审初稿',
             visible: true,
             timeoutMs: uiTimeoutMs,
           }
@@ -778,7 +894,48 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         await captureScreenshot(control, '16-ordinary-task-open.png')
+
+        await browserChecks.verify({
+          control,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          writingTaskId,
+          executorLog,
+          waitForNativeProfile,
+          readOnlyWorkspace: {
+            prompt: READ_ONLY_FOLLOW_UP,
+            result: READ_ONLY_RESULT,
+            file: join(writingWorkspace, READ_ONLY_FILE),
+            reported: () => readOnlyFollowUpReported,
+          },
+          reopenDelegatedTask: async () => {
+            await control.command('navigate', 'body', { value: '/stand-in' })
+            await control.command('clickWhenEnabled', PRIMARY)
+            await control.command('waitFor', EDITOR, { visible: true, timeoutMs: uiTimeoutMs })
+            await control.command(
+              'scrollToRatioAsUser',
+              `${CHAT} [data-testid="right-workspace-chat-scroll-area"]`,
+              { value: '0' }
+            )
+            await selectDelegation(writingTaskId)
+            await expandDelegation()
+            await control.command('clickElementWithText', row, {
+              text: '起草公告',
+              visible: true,
+              timeoutMs: uiTimeoutMs,
+            })
+          },
+        })
+        const saved = await rpc('runtime.stand_in.personal.get', { userId: USER })
+        assert.equal(
+          saved.roles.find(role => role.id === roles[1].id)?.taskPermissions?.permissionMode,
+          'workspace-write',
+          'Changing one task must leave its role default intact'
+        )
+        await control.command('navigate', 'body', { value: '/stand-in' })
+        await ownerFollowup.verify({ control, rpc, send, waitForReply, userId: USER, uiTimeoutMs })
       } finally {
+        rework.close()
         for (const { response } of waitingModels.values()) {
           if (!response.writableEnded) response.end()
         }

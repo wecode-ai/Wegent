@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict'
 
+export async function openStandInManualCreate(control) {
+  const add = '[data-testid="stand-in-create-role"]'
+  const form = '[data-testid="stand-in-welcome-create-form"]'
+  const name = '[data-testid="stand-in-role-name"]'
+  await control.command('clickWhenEnabled', add)
+  await control.command('clickWhenEnabled', form)
+  await control.command('waitFor', name, { visible: true })
+}
+
 export async function openStandInDetails(control) {
+  const details = '[data-testid="stand-in-details-open"]'
+  await control.command('waitFor', details, { visible: true })
   if (
     (await control.command('getElementCount', '[data-testid="stand-in-details-popover"]')) === '0'
   )
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-details-open"]')
+    await control.command('clickWhenEnabled', details)
   await control.command('waitFor', '[data-testid="stand-in-details-popover"]')
 }
 
@@ -52,6 +63,17 @@ export async function openStandInSettings(control) {
   await control.command('waitFor', '[data-testid="stand-in-profile-panel"]')
 }
 
+export async function closeStandInSettingsAfterBinding(control, timeoutMs) {
+  // Binding reconciliation can unmount the settings between UI commands.
+  const close = '[data-testid="stand-in-primary-profile-close"]'
+  await control.command('waitFor', `${close}:disabled`, { visible: false, timeoutMs })
+  await control.command('clickIfPresent', close)
+  await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
+    visible: false,
+    timeoutMs,
+  })
+}
+
 /** Exercise the real shared header, memory discard guard and source hierarchy. */
 export async function verifyStandInProfileNavigation(control, captureScreenshot) {
   const absent = async selector =>
@@ -60,7 +82,7 @@ export async function verifyStandInProfileNavigation(control, captureScreenshot)
   await openStandInDetails(control)
   await control.command('waitFor', '[data-testid="stand-in-guide-open"]')
   await absent('[data-testid="stand-in-details-identity"] img')
-  await control.command('clickWhenEnabled', '[data-testid="stand-in-settings-open"]')
+  await openStandInSettings(control)
   await control.command('waitFor', '[data-testid="stand-in-primary-profile"]')
   for (const id of ['stand-in-primary-enabled', 'stand-in-guide-open', 'stand-in-role-chat'])
     await absent(`${panel} [data-testid="${id}"]`)

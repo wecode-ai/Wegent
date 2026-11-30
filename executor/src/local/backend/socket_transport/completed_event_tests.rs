@@ -6,8 +6,8 @@ use crate::{
     config::device::UpdateConfig,
     emitter::{EventEnvelope, ResponsesEventBuilder},
     local::backend::{
-        CapabilityReportProvider, LocalBackendClient, LocalBackendEventSink,
-        LocalRunningTaskTracker, ManagedLocalTaskRunner,
+        CapabilityReportProvider, LocalBackendClient, LocalBackendEventSink, LocalTaskController,
+        PlatformTaskAdapter,
     },
     protocol::{ExecutionRequest, TaskStatus},
     runner::{AgentEngine, EventSink, ExecutionOutcome},
@@ -259,7 +259,7 @@ impl AgentEngine for CompletionEngine {
     type RunFuture = std::future::Ready<ExecutionOutcome>;
 
     fn run(&self, _request: ExecutionRequest) -> Self::RunFuture {
-        panic!("ManagedLocalTaskRunner must execute run_with_events")
+        panic!("PlatformTaskAdapter must execute run_with_events")
     }
 
     fn run_with_events<S>(
@@ -298,11 +298,13 @@ async fn send_managed_completions(cases: Vec<ScriptedCompletion>, root: &Path) -
         )),
         release: Arc::new(tokio::sync::Notify::new()),
     };
-    let running = LocalRunningTaskTracker::default();
-    let runner = ManagedLocalTaskRunner::new(
+    let runner = PlatformTaskAdapter::new(
         engine.clone(),
         LocalBackendEventSink::new(device.client.clone()),
-        running.clone(),
+        Arc::new(crate::runtime_work::RuntimeWorkRpcHandler::new(
+            "test", "unused",
+        )),
+        uuid::Uuid::new_v4().to_string(),
     );
     let mut terminals = Vec::new();
     for index in 0..count {
@@ -321,7 +323,7 @@ async fn send_managed_completions(cases: Vec<ScriptedCompletion>, root: &Path) -
             })
             .await;
         assert_eq!(accepted.status, TaskStatus::Running);
-        assert_eq!(running.running_task_ids(), [task_id]);
+        assert_eq!(runner.running_task_ids(), [task_id]);
         let created = device.next_frame().await;
         let created: Value =
             serde_json::from_str(created.strip_prefix("42/local-executor,").unwrap()).unwrap();
@@ -329,7 +331,7 @@ async fn send_managed_completions(cases: Vec<ScriptedCompletion>, root: &Path) -
         assert_eq!(created[1]["data"]["shell_type"], "claudecode");
         engine.release.notify_one();
         terminals.push(device.next_frame().await);
-        assert!(running.running_task_ids().is_empty());
+        assert!(runner.running_task_ids().is_empty());
     }
     assert!(engine.cases.lock().unwrap().is_empty());
     device.close().await;
@@ -398,6 +400,7 @@ struct WireDevice {
     client: LocalBackendClient<SocketIoTransport>,
     frames: mpsc::UnboundedReceiver<String>,
     server: tokio::task::JoinHandle<()>,
+    closing: Arc<AtomicBool>,
 }
 
 impl Drop for WireDevice {
@@ -415,11 +418,30 @@ impl WireDevice {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (sender, frames) = mpsc::unbounded_channel();
+        let closing = Arc::new(AtomicBool::new(false));
+        let server_closing = Arc::clone(&closing);
         let server = tokio::spawn(async move {
             let mut socket = accept_connection(listener).await;
             while let Some(message) = socket.next().await {
-                let Message::Text(packet) = message.unwrap() else {
-                    panic!("expected a text packet");
+                let packet = match message {
+                    Ok(Message::Text(packet)) => packet,
+                    Ok(Message::Close(_)) if server_closing.load(Ordering::Acquire) => return,
+                    Err(error) if server_closing.load(Ordering::Acquire) => {
+                        use tokio_tungstenite::tungstenite::{error::ProtocolError, Error};
+                        assert!(
+                            matches!(&error, Error::Io(io) if matches!(io.kind(),
+                                std::io::ErrorKind::ConnectionReset
+                                    | std::io::ErrorKind::ConnectionAborted
+                                    | std::io::ErrorKind::UnexpectedEof))
+                                || matches!(
+                                    &error,
+                                    Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)
+                                ),
+                            "unexpected teardown error: {error}"
+                        );
+                        return;
+                    }
+                    message => panic!("expected a text packet: {message:?}"),
                 };
                 if packet == "3" {
                     continue;
@@ -459,6 +481,7 @@ impl WireDevice {
             client,
             frames,
             server,
+            closing,
         };
         device.client.connect().await.unwrap();
         device
@@ -472,6 +495,7 @@ impl WireDevice {
     }
 
     async fn close(mut self) {
+        self.closing.store(true, Ordering::Release);
         self.client.disconnect().await.unwrap();
         timeout(Duration::from_secs(5), &mut self.server)
             .await

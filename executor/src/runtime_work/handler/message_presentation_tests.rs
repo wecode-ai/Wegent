@@ -59,9 +59,88 @@ fn explicit_activity_presentation_rejects_unbound_or_empty_overrides() {
 }
 
 #[test]
+fn guidance_correction_updates_the_guidance_row_without_adding_a_prompt_row() {
+    let mut handle = json!({});
+    append_runtime_handle_user_message_presentation(
+        &mut handle,
+        user_message_presentation(&json!({
+            "clientUserMessageId": "guidance-1",
+            "message": "Original guidance"
+        }))
+        .expect("guidance presentation"),
+    );
+    bind_runtime_handle_user_message_presentation_to_turn(&mut handle, "guidance-1", "turn-1");
+
+    let payload = json!({
+        "message": "Wrapped correction prompt",
+        "clientUserMessageId": "correction-1",
+        "guidanceCorrection": {"clientGuidanceId": "guidance-1", "content": "Revised guidance"}
+    });
+    apply_guidance_correction_presentation(&mut handle, &payload);
+    let presentations = user_message_presentations(&RuntimeTaskLink {
+        runtime_handle: handle.clone(),
+        ..RuntimeTaskLink::default()
+    });
+    let guidance = presentations
+        .iter()
+        .find(|presentation| presentation["clientUserMessageId"] == "guidance-1")
+        .expect("guidance presentation");
+    assert_eq!(guidance["content"], "Revised guidance");
+    assert_eq!(guidance["turnId"], "turn-1");
+    assert_eq!(guidance["runtimeGuidance"], true);
+
+    let mut correction = user_message_presentation(&payload).expect("correction presentation");
+    assert_eq!(correction["suppressUserMessage"], true);
+    correction["turnId"] = json!("turn-2");
+    let mut messages = vec![
+        json!({"id":"guidance-native","role":"user","turnId":"turn-1","content":"Original guidance"}),
+        json!({"id":"correction-native","role":"user","turnId":"turn-2","content":"Wrapped correction prompt"}),
+        json!({"id":"correction-answer","role":"assistant","turnId":"turn-2","content":"Done"}),
+    ];
+    attach_user_message_presentations_for_page(
+        &mut messages,
+        vec![correction],
+        &[],
+        &[],
+        false,
+        false,
+    );
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["suppressedUserMessage"], true);
+    assert_eq!(
+        messages[2]["suppressedUserMessage"],
+        serde_json::Value::Null
+    );
+}
+
+#[test]
+fn suppressed_presentation_without_a_matching_prompt_adds_no_synthetic_row() {
+    let presentation = user_message_presentation(&json!({
+        "message": "Wrapped correction prompt",
+        "clientUserMessageId": "correction-1",
+        "guidanceCorrection": {"clientGuidanceId": "guidance-1", "content": ""}
+    }))
+    .expect("correction presentation");
+    assert_eq!(presentation["suppressUserMessage"], true);
+    let mut messages =
+        vec![json!({"id":"answer","role":"assistant","turnId":"turn-2","content":"Done"})];
+    attach_user_message_presentations_for_page(
+        &mut messages,
+        vec![presentation],
+        &[],
+        &[],
+        false,
+        false,
+    );
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["role"], "assistant");
+}
+
+#[test]
 fn explicit_activity_presentation_continuation_persists_and_binds_preview() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let (event_tx, mut event_rx) = broadcast::channel(32);
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender("mac", "unused", event_tx);
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     let mut link = RuntimeTaskLink::new_pending("chat".into(), "/work".into(), "Chat".into());
     link.thread_id = Some("thread".into());
@@ -76,13 +155,62 @@ fn explicit_activity_presentation_continuation_persists_and_binds_preview() {
         &ExecutionRequest::default(),
         &payload,
     );
+    handler.record_runtime_turn_id("chat", "next", "turn-before", Some("activity-before"));
+    start_test_execution(&handler, "chat");
+    let request = ExecutionRequest {
+        subtask_id: "next".into(),
+        extra: serde_json::from_value(json!({"client_user_message_id":"activity-next"})).unwrap(),
+        ..ExecutionRequest::default()
+    };
+    handler.register_thread_event_route("thread", "chat".into(), request, true);
+    handler.route_codex_notification(json!({"method":"turn/started","params":{
+        "threadId":"thread","turn":{"id":"turn-next","status":"inProgress"}
+    }}));
+    // Native user items can arrive before turn/start returns and binds the new send.
+    for method in ["item/started", "item/completed"] {
+        handler.route_codex_notification(json!({"method":method,"params":{
+            "threadId":"thread","turnId":"turn-next","item":{
+                "type":"userMessage","id":"native-user","clientId":"activity-next",
+                "content":[{"type":"text","text":"internal continuation"}]
+            }
+        }}));
+    }
+    let mut events = Vec::new();
+    while let Ok(event) = event_rx.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        events
+            .iter()
+            .all(|event| event["event"] != "response.guidance.applied"),
+        "{events:?}"
+    );
+    assert!(!serde_json::to_string(&events)
+        .unwrap()
+        .contains("internal continuation"));
     handler.record_runtime_turn_id("chat", "next", "turn-next", Some("activity-next"));
+    handler.route_codex_notification(json!({"method":"item/completed","params":{
+        "threadId":"thread","turnId":"turn-next","item":{
+            "type":"userMessage","id":"native-guidance","clientId":"guidance-next",
+            "content":[{"type":"text","text":"Owner guidance"}]
+        }
+    }}));
+    let guidance = event_rx.try_recv().unwrap();
+    assert_eq!(guidance["event"], "response.guidance.applied");
+    assert_eq!(guidance["payload"]["data"]["message"], "Owner guidance");
+    assert_eq!(
+        guidance["payload"]["data"]["clientGuidanceId"],
+        "guidance-next"
+    );
     let persisted = handler.local_task_link("chat").unwrap();
     let presentations = user_message_presentations(&persisted);
-    assert_eq!(presentations.len(), 1);
-    assert_eq!(presentations[0]["content"], "任务完成，开始汇总结果");
-    assert_eq!(presentations[0]["turnId"], "turn-next");
-    assert_eq!(presentations[0]["restoreContent"], true);
+    let presentation = presentations
+        .iter()
+        .find(|value| value["clientUserMessageId"] == "activity-next")
+        .unwrap();
+    assert_eq!(presentation["content"], "任务完成，开始汇总结果");
+    assert_eq!(presentation["turnId"], "turn-next");
+    assert_eq!(presentation["restoreContent"], true);
 }
 
 #[test]

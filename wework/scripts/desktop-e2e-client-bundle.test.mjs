@@ -35,13 +35,12 @@ async function isolatedConsumer(name) {
   const consumer = join(root, name)
   const desktop = join(consumer, 'wework/e2e/desktop')
   await cp(join(wework, 'e2e/desktop'), desktop, { recursive: true })
-  // desktop-build-flows imports the shared native tar extractor.
   const sharedScripts = join(consumer, 'wework/scripts/lib')
   await mkdir(sharedScripts, { recursive: true })
-  await cp(
-    join(wework, 'scripts/desktop-control-queue.mjs'),
-    join(consumer, 'wework/scripts/desktop-control-queue.mjs')
-  )
+  for (const file of ['ai-verify-devtools.mjs', 'desktop-control-queue.mjs']) {
+    await cp(join(wework, 'scripts', file), join(consumer, 'wework/scripts', file))
+  }
+  // desktop-build-flows imports the shared native tar extractor.
   await cp(
     join(wework, 'scripts/lib/extract-runtime-archive.mjs'),
     join(sharedScripts, 'extract-runtime-archive.mjs')
@@ -91,6 +90,8 @@ test('the shared build loads plugin scenarios and decodes inventory without node
     assert.throws(() => createRequire(pathToFileURL(process.argv[2])).resolve('lz-string'), { code: 'MODULE_NOT_FOUND' })
     const scene = await import(pathToFileURL(process.argv[1]))
     assert.equal(typeof scene.createDesktopScenario, 'function')
+    const externalAgents = await import(new URL('./collaboration-external-agents.scenario.mjs', pathToFileURL(process.argv[1])))
+    assert.equal(typeof externalAgents.createDesktopScenario, 'function')
     const { decodeInventory } = await import(pathToFileURL(process.argv[2]))
     assert.deepEqual(decodeInventory(process.argv[3]), JSON.parse(process.argv[4]))
     assert.equal(typeof createRequire(import.meta.url)(process.env.WEWORK_E2E_SOCKET_IO_CLIENT).io, 'function')
