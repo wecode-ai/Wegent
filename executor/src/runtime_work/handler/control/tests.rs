@@ -825,6 +825,15 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                 .await
                 .unwrap();
             assert_eq!(unbound["title"], title);
+            let denied = handler
+                .control_operation(
+                    &ctx,
+                    "rename_conversation",
+                    json!({"conversation_id":unbound_id,"title":"unbound rename"}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(denied.code, "permission_denied");
             let listed = handler
                 .control_operation(
                     &ctx,

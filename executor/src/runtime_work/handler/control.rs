@@ -208,23 +208,30 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
-        if cloud_bound(link) {
-            // The desktop resolves current owner/binding/project permissions through
-            // cloud-context before reading locally. A transcript RPC to this device
-            // would incorrectly require enabling remote control for local data.
-            self.authorize_cloud_task(context, &self.device_id, &link.local_task_id)
-                .await?;
+        if !cloud_bound(link) {
+            return Ok(());
         }
-        Ok(())
+        // The desktop resolves current owner/binding/project permissions through
+        // cloud-context before reading locally. A transcript RPC to this device
+        // would incorrectly require enabling remote control for local data.
+        match self
+            .cloud_task_access(context, &self.device_id, &link.local_task_id)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(error) if error.code == CLOUD_CONTEXT_MISSING => {
+                Err(AppIpcError::new("permission_denied", error.message))
+            }
+            Err(error) => Err(error),
+        }
     }
 
-    /// Resolve cloud project access for one task.
+    /// Ask the backend which cloud project owns one task.
     ///
-    /// The cloud-context endpoint answers 404 when no `execution` loop item is
-    /// bound to the task, which means the task carries no project context to
-    /// authorize. The desktop treats that response as `null` context, so it is
-    /// not a denial here.
-    async fn authorize_cloud_task(
+    /// The endpoint answers 404 when no `execution` loop item is bound to the
+    /// task. Callers decide whether that means "not project-owned" for a read
+    /// or "no live binding" for a mutation.
+    async fn cloud_task_access(
         &self,
         context: &ControlContext,
         device: &str,
@@ -234,19 +241,40 @@ impl RuntimeWorkRpcHandler {
             .append_pair("device_id", device)
             .append_pair("task_id", task)
             .finish();
-        match self
-            .control_http(
-                context,
-                reqwest::Method::GET,
-                &format!("/v1/runtime-tasks/cloud-context?{query}"),
-                None,
-            )
-            .await
-        {
-            Ok(_) => Ok(()),
+        self.control_http(
+            context,
+            reqwest::Method::GET,
+            &format!("/v1/runtime-tasks/cloud-context?{query}"),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Read access keeps working for a task that carries no project binding.
+    async fn authorize_cloud_read(
+        &self,
+        context: &ControlContext,
+        device: &str,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
+        match self.cloud_task_access(context, device, task).await {
+            Ok(()) => Ok(()),
             Err(error) if error.code == CLOUD_CONTEXT_MISSING => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    async fn authorize_read_target(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        if cloud_bound(link) {
+            self.authorize_cloud_read(context, &self.device_id, &link.local_task_id)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn control_backend(
@@ -371,7 +399,7 @@ impl RuntimeWorkRpcHandler {
         let (mut authorized, cloud): (Vec<_>, Vec<_>) =
             links.into_iter().partition(|link| !cloud_bound(link));
         let mut checks = stream::iter(cloud.into_iter().map(|link| async move {
-            let result = self.authorize_control_target(context, &link).await;
+            let result = self.authorize_read_target(context, &link).await;
             (link, result)
         }))
         .buffer_unordered(8);

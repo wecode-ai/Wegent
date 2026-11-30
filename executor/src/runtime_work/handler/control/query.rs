@@ -139,7 +139,7 @@ impl RuntimeWorkRpcHandler {
         if !remote_view_cloud_bound(view) {
             return Ok(());
         }
-        self.authorize_cloud_task(context, device, view["taskId"].as_str().unwrap_or_default())
+        self.authorize_cloud_read(context, device, view["taskId"].as_str().unwrap_or_default())
             .await
     }
 
@@ -198,7 +198,7 @@ impl RuntimeWorkRpcHandler {
             }
             let link = self.control_target(&args)?;
             if let Some(context) = context {
-                self.authorize_control_target(context, &link).await?;
+                self.authorize_read_target(context, &link).await?;
             }
             return if operation == "get_conversation" {
                 Ok(self.control_task_view(link))
