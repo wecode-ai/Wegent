@@ -8,7 +8,7 @@ import { startResourceBudget } from '../resource-budget-report.mjs'
 import { tmpdir } from 'node:os'
 import { startAsyncResourceDiagnostics } from '../../../../.github/scripts/node-async-resource-diagnostics.mjs'
 import { closeExitedProcessOutput, flushProcessOutput } from '../process-output.mjs'
-import { processIsAlive, waitForOwnedProcessExit } from '../process-lifecycle.mjs'
+import { processIsAlive } from '../process-lifecycle.mjs'
 import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS } from '../upgrade-suite.mjs'
@@ -5029,12 +5029,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await runTeardownStep('desktop application', async () => {
       try {
         if (process.platform === 'linux' && !testFailed && app && processIsAlive(app.pid)) {
-          // Let the host stop its runtime before signaling the group. Native
-          // Codex can own a separate process group and write SQLite on shutdown.
-          const snapshot = JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
-          assert.equal(snapshot.applicationPid, app.pid, 'Shutdown snapshot must belong to this host')
+          // Host quit waits for its managed runtime, including Codex writers
+          // in separate process groups, before exiting.
           await control.command('quitApp', 'body', { exitProcessId: app.pid })
-          await waitForOwnedProcessExit(snapshot)
         }
       } finally {
         await stopDesktopAppProcess(app)
