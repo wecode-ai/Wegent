@@ -11,6 +11,7 @@
   },
   "paths": [
     "wework/e2e/desktop/modules/collaboration-exp-account-setup.mjs",
+    "wework/e2e/desktop/modules/collaboration-exp-assistant-entry.mjs",
     "wework/e2e/desktop/modules/desktop-scenario-startup.mjs",
     "wework/e2e/desktop/modules/collaboration-exp-rhythm.mjs",
     "wework/e2e/desktop/modules/collaboration-exp-state-motion.mjs",

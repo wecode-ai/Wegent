@@ -12,6 +12,12 @@ export interface ProjectAgentOwnerOption {
 }
 
 export interface ProjectAgentConfigurationHost {
+  renderPersonalTeamAdoption?(props: {
+    location: "cloud" | "local"
+    projectId: string
+    agents: import("../types").CollaborationAgent[]
+    adopt(input: import("../ports/SharedWorkspaceApi").PersonalTeamAdoptionInput): Promise<void>
+  }): ReactNode
   listTemplateAgentModels?(
     runtime: "codex" | "claude_code",
     context?: {
@@ -57,9 +63,14 @@ export interface ProjectAgentConfigurationHost {
     ownerOptions?: ProjectAgentOwnerOption[];
     workspaceName: string;
   }): ReactNode;
+  renderExternalAgentCreator?(props: {
+    projectId: string
+    onBack(): void
+    onCreated(keepOpen?: boolean): Promise<void>
+  }): ReactNode
   renderLocalAgentCreator?(props: {
     onClose(): void;
-    onCreated(): Promise<void>;
+    onCreated(agentId?: string): Promise<void>;
     projectId?: string;
   }): ReactNode;
   /**

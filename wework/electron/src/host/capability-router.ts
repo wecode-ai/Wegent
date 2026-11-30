@@ -142,6 +142,7 @@ export const HOST_CAPABILITIES = [
   'feedback.confirmBundle',
   'feedback.discardBundle',
   'feedback.previewBundle',
+  'feedback.submitBundle',
   'maintenance.cleanupTemporaryImages',
   'maintenance.getSystemPressure',
   'notification.show',

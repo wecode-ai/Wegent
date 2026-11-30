@@ -4,6 +4,7 @@ import { roleIncludesProject } from '@/api/personalStandIn'
 import { BetaBadge } from '@/components/common/BetaBadge'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
+import { navigateTo } from '@/lib/navigation'
 import type { DeviceInfo } from '@/types/api'
 import type {
   CollaborationProject,
@@ -120,7 +121,7 @@ export function StandInPopover({
     ).values(),
   ]
   const editor = !connected ? (
-    <StandInCloudConnectionPrompt />
+    <StandInCloudConnectionPrompt onConnect={() => navigateTo('/settings/connections')} />
   ) : (
     <StandInSettingsPage
       ref={editorRef}

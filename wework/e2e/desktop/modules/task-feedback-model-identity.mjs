@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 export async function assertFeedbackModelSnapshot(control, identity, expectedModelName) {
   await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
   try {
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
     await control.command('waitFor', '[data-testid="task-feedback-note"]', { visible: true })
     await control.command('fill', '[data-testid="task-feedback-note"]', {
       value: 'Inspect the saved and restored task model identities.',

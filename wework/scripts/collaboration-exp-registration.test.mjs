@@ -126,6 +126,7 @@ test('collaboration experiment acceptance uses the existing core runner and owns
   )
   assert.ok(catalog.ci.core_shards.some(shard => shard.split(',').includes('collaboration-exp')))
   for (const helper of [
+    'collaboration-exp-assistant-entry',
     'collaboration-exp-rhythm',
     'collaboration-exp-account-setup',
     'collaboration-exp-state-motion',
@@ -140,6 +141,7 @@ test('collaboration experiment acceptance uses the existing core runner and owns
   assert.deepEqual(COLLABORATION_EXP_USER_STORIES, [
     'default-off-preserves-baseline-and-makes-no-targeted-business-requests',
     'deliberate-beta-toggle-and-fixed-tab-survive-reload',
+    'assistant-waits-for-preferences-and-keeps-one-instance-across-retry-reload-and-navigation',
     'local-and-cloud-issues-keep-their-canonical-source',
     'project-notifications-and-deep-links-reuse-one-experiment-tab',
     'assistant-tasks-project-timeline-private-discussion-work-in-three-viewports',
@@ -210,7 +212,7 @@ test('rhythm waits for the bound native task without requiring a robot execution
   const result = await fixture.prepare({ id: 'local-project' }, { id: 'LOCAL-2' }, 7)
   assert.equal(result.runningIssue, protocol.issue)
   assert.equal(result.runningIssue.execution_state, undefined)
-  assert.equal(result.runningIssue.created_by_user_id, 0)
+  assert.equal(result.created_by_user_id ?? result.runningIssue.created_by_user_id, 0)
   assert.equal(result.ownerId, 7)
   assert.deepEqual(result.address, { deviceId: 'local-device', taskId: 'native-task' })
   assert.equal(protocol.calls.filter(call => call.method === 'runtime.stand_in.run').length, 1)

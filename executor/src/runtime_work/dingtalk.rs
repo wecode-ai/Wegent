@@ -3,11 +3,6 @@ use crate::local::app_ipc::AppIpcError;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-mod delivery;
-pub(crate) use delivery::{
-    prepare_delegated_reply, verify_delegated_reply, PreparedDelegatedReply,
-};
-
 pub(crate) async fn reply(
     source: &Value,
     message: &Value,
@@ -133,7 +128,7 @@ pub(crate) fn runtime_work_summaries(user: i64, role: Option<&str>) -> Vec<Value
             let origin = &task.runtime_handle["origin"];
             origin["initiatedBy"] == "stand_in"
                 && origin["userId"] == user
-                && role.map_or(true, |role| origin["standInId"] == role)
+                && role.is_none_or(|role| origin["standInId"] == role)
         })
         .map(super::response::local_task_json)
         .collect()

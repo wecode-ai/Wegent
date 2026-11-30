@@ -140,7 +140,7 @@ impl RuntimeWorkRpcHandler {
         let scoped_to_other_turn = response.get("interactionScope").is_some_and(|scope| {
             active_turn
                 .as_ref()
-                .map_or(true, |turn| scope.as_str() != Some(turn.turn_id.as_str()))
+                .is_none_or(|turn| scope.as_str() != Some(turn.turn_id.as_str()))
         }) || active_turn
             .as_ref()
             .is_some_and(|turn| turn.execution_id != pending_request.execution_id);
@@ -154,9 +154,12 @@ impl RuntimeWorkRpcHandler {
             }));
         }
 
-        if !self.is_current_local_task_execution(local_task_id, pending_request.execution_id) {
+        if !self.is_local_task_execution_accepting_notifications(
+            local_task_id,
+            pending_request.execution_id,
+        ) {
             return Err(
-                json!({"success":false,"code":"stale_request_user_input","error":"The question execution changed"}),
+                json!({"success":false,"code":"stale_request_user_input","error":"The question execution changed or was stopped"}),
             );
         }
         let key = active_turn.as_ref().and_then(|turn| {
@@ -222,6 +225,50 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(task);
         let _guard = gate.lock().await;
         self.send_prepared_question_response(task, response, prepared)
+    }
+
+    pub(super) async fn respond_to_child_approval(
+        &self,
+        local_task_id: &str,
+        response: &Value,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let Some((request_id, scope)) = super::super::mcp_elicitation::response_id(response)
+            .zip(response["interactionScope"].as_str())
+        else {
+            return Ok(None);
+        };
+        let Some(turn) = self.active_codex_turn(local_task_id) else {
+            return Ok(None);
+        };
+        if scope == turn.turn_id {
+            return Ok(None);
+        }
+        let accepted = self
+            .codex_app_server
+            .answer_child_approval(request_id, response, |thread| {
+                if !self.is_local_task_execution_accepting_notifications(
+                    local_task_id,
+                    turn.execution_id,
+                ) {
+                    return None;
+                }
+                let routing = self.thread_event_routing.lock().ok()?;
+                let route = routing.routes.get(thread)?;
+                (route.active
+                    && route.nested
+                    && route.local_task_id == local_task_id
+                    && route.request.subtask_id == turn.turn_id)
+                    .then(|| crate::runtime_work::stand_in_requires_confirmation(&route.request))
+            })
+            .await
+            .map_err(|error| AppIpcError::new("child_approval_delivery_failed", error))?;
+        Ok(accepted.map(|accepted| {
+            if accepted {
+                json!({"success":true,"accepted":true,"deviceId":self.device_id,"taskId":local_task_id,"runtime":"codex"})
+            } else {
+                json!({"success":false,"code":"stale_request_user_input","error":"The child approval is no longer pending or the decision is invalid"})
+            }
+        }))
     }
 
     // Called under the task send gate. No attachment or channel I/O may wait here.

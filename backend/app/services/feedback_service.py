@@ -26,9 +26,14 @@ class FeedbackService:
         self,
         db: Session,
         values: FeedbackCreate,
-        bundle: UploadFile,
+        bundle: UploadFile | None,
+        expected_project_id: str | None = None,
     ) -> FeedbackResponse:
         project, user = self._configured_project_and_user(db)
+        if expected_project_id is not None and str(project.id) != expected_project_id:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "The feedback destination changed"
+            )
         existing = self._find_existing(db, project, user.id, values.report_id)
         duplicate = existing is not None
         if existing is not None:
@@ -36,15 +41,22 @@ class FeedbackService:
         else:
             item_id, internal_item = self._create_item(db, project, user, values)
 
-        self._ensure_bundle(
-            db, project, item_id, internal_item, user.id, values.report_id, bundle
-        )
+        if bundle is not None:
+            self._ensure_bundle(
+                db, project, item_id, internal_item, user.id, values.report_id, bundle
+            )
         return FeedbackResponse(
             report_id=values.report_id,
             project_id=str(project.id),
             item_id=item_id,
             duplicate=duplicate,
         )
+
+    def destination(self, db: Session) -> str | None:
+        if not settings.WEWORK_FEEDBACK_PROJECT_ID.strip():
+            return None
+        project, _ = self._configured_project_and_user(db)
+        return str(project.id)
 
     @staticmethod
     def _create_item(

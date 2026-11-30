@@ -39,8 +39,6 @@ import { createSettingsDeviceCollection } from './settingsDeviceCollection'
 import { SettingsShell } from './SettingsShell'
 import { useSettingsCloudModels } from './useSettingsCloudModels'
 
-export { DeviceSection } from './DeviceSection'
-
 interface ConnectionsSettingsPageProps {
   onBack: () => void
   autoOpenAddCloudDeviceDialog?: boolean

@@ -482,14 +482,16 @@ describe('TeamSelectorButton', () => {
     expect(screen.queryByTestId('favorite-team-button-2')).not.toBeInTheDocument()
   })
 
-  it('exposes stable test ids for footer actions', async () => {
-    const selectedTeam = makeTeam({ id: 3, name: 'dev-team', user_id: 123 })
+  it('expands beyond recent teams from the selector footer without navigating', async () => {
+    const teams = [1, 2, 3, 4, 5, 6].map(id => makeTeam({ id, name: `dev-team-${id}` }))
+    const selectedTeam = teams[5]
+    const setSelectedTeam = jest.fn()
 
     render(
       <TeamSelectorButton
         selectedTeam={selectedTeam}
-        setSelectedTeam={jest.fn()}
-        teams={[selectedTeam]}
+        setSelectedTeam={setSelectedTeam}
+        teams={teams}
         disabled={false}
         currentMode="code"
       />
@@ -505,8 +507,12 @@ describe('TeamSelectorButton', () => {
       Node.DOCUMENT_POSITION_FOLLOWING
     )
 
+    expect(screen.queryByTestId('team-option-dev-team-1')).not.toBeInTheDocument()
     fireEvent.click(useMoreButton)
 
-    expect(mockPush).toHaveBeenCalledWith('/resource-library?tab=mine&type=agent&from=chat')
+    expect(useMoreButton).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(screen.getByTestId('team-option-dev-team-1'))
+    expect(setSelectedTeam).toHaveBeenCalledWith(teams[0])
+    expect(mockPush).not.toHaveBeenCalled()
   })
 })

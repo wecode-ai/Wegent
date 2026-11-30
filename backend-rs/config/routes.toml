@@ -451,6 +451,9 @@ path = "/api/tasks/:task_id/skills"
 [[routes]]
 methods = ["GET"]
 path = "/api/tasks/:task_id"
+[[routes]]
+methods = ["GET"]
+path = "/api/tasks/:task_id/wework-continuation"
 # The archived listing remains Python-owned; the detail template must not
 # interpret its literal path segment as a numeric task ID.
 [[exclude]]
@@ -1257,6 +1260,10 @@ path = "/api/plugins/native-auth/exchange"
 methods = ["POST"]
 path = "/api/v1/loop-items"
 
+[[routes]]
+methods = ["PUT"]
+path = "/api/v1/cloud-projects/:project_id/personal-team-bindings/:source_id"
+
 # Assistant sharing uses explicit recipient grants.
 [[routes]]
 methods = ["GET", "POST"]
@@ -1320,3 +1327,15 @@ path = "/api/v1/cloud-projects/:project_id/import-local"
 [[routes]]
 methods = ["GET"]
 path = "/api/v1/personal-issues/:issue_id/resources/:kind/:resource_id"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/cloud-projects/:project_id/external-agents"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/external-agent-replies"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/external-agents/:agent_id/connection"

@@ -214,6 +214,7 @@ export function createDesktopScenario({
   const modelRequests = []
   const toolRequestDiagnostics = []
   const lazyToolDiagnostics = []
+  let staticReplySent = false
   let lazyReplySent = false
   let replySequence = 0
   let catalogAtResume = null
@@ -335,6 +336,7 @@ export function createDesktopScenario({
           )
           diagnostic.responseMode = 'completion'
           writeReply(response, `connector-oauth-tool-${replySequence}`, TOOL_COMPLETION)
+          staticReplySent = true
           return true
         }
         const responseId = `connector-oauth-tool-${replySequence}`
@@ -616,9 +618,11 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR, {
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('waitFor', '[data-testid="message-assistant"]', {
-        text: TOOL_COMPLETION,
-        timeoutMs: uiTimeoutMs,
+      await waitForConnectorNativeTurn(control, {
+        completion: TOOL_COMPLETION,
+        replySent: () => staticReplySent,
+        modelResponseTimeoutMs,
+        uiTimeoutMs,
       })
       assert.deepEqual(provider.toolCalls, [{ name: 'echo', arguments: { value: TOOL_PROMPT } }])
       const completedTask = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
@@ -706,6 +710,7 @@ export function createDesktopScenario({
     diagnostics() {
       return {
         modelRequests: modelRequests.length,
+        staticReplySent,
         lazyReplySent,
         lazyToolDiagnostics,
         toolRequestDiagnostics:

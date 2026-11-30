@@ -44,39 +44,33 @@ export async function pauseCollaborationExpAccountReads(cloud) {
   }
 }
 
-/** Complete real account onboarding before testing management of a native-only team. */
+/** Confirm the saved native profile import from the active account setup page. */
 export async function migrateCollaborationExpAssistant({
   control,
   request,
   settings,
-  returnRoute,
+  readBinding,
   nativeTaskIdentities,
   localIssueIdentities,
 }) {
   const tasks = await nativeTaskIdentities()
   const issues = await localIssueIdentities()
-  assert.equal((await request('/api/v1/personal-assistant')).assistant, null)
-  await control.command('navigate', 'body', { value: '/stand-in' })
+  const binding = await readBinding()
+  assert.equal(
+    binding.status,
+    'unbound',
+    'The account import must start without an instance binding'
+  )
   const confirm = '[data-testid="personal-assistant-account-migrate-confirm"]'
   await control.command('waitFor', confirm, { visible: true })
+  assert.equal((await request('/api/v1/personal-assistant')).assistant, null)
   await control.command('clickWhenEnabled', confirm)
   await control.command('waitFor', '[data-testid="personal-assistant-account-setup"]', {
     visible: false,
   })
   const { assistant } = await request('/api/v1/personal-assistant')
   assertCollaborationExpMigratedAccount(assistant, settings)
-  const onboarding = '[data-testid="stand-in-onboarding"]'
-  const overview = '[data-testid="stand-in-overview"]'
-  await control.command('waitFor', `${onboarding}, ${overview}`, { visible: true })
-  if (Number(await control.command('getElementCount', onboarding))) {
-    // The optional setup hides the overview. Its UI exit defers setup without saving a draft.
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-onboarding-close"]')
-    await control.command('waitFor', onboarding, { visible: false })
-  } else {
-    await control.command('waitFor', overview, { visible: true })
-  }
-  const { assistant: afterExit } = await request('/api/v1/personal-assistant')
-  assert.deepEqual(afterExit, assistant, 'Onboarding exit must preserve the migrated cloud account')
+  assert.deepEqual(await readBinding(), binding, 'Cloud migration must leave the instance unbound')
   assert.deepEqual(
     await nativeTaskIdentities(),
     tasks,
@@ -87,7 +81,6 @@ export async function migrateCollaborationExpAssistant({
     issues,
     'Cloud migration must preserve local Issue identities'
   )
-  await control.command('navigate', 'body', { value: returnRoute })
 }
 
 export function assertCollaborationExpMigratedAccount(assistant, settings) {
@@ -101,7 +94,7 @@ export function assertCollaborationExpMigratedAccount(assistant, settings) {
     const definition = assistant.definitions.find(definition => definition.roleId === role.id)
     assert.deepEqual(
       {
-        name: definition.bot.metadata.displayName,
+        name: definition.team.metadata.displayName,
         prompt: definition.ghost.spec.systemPrompt,
         device: definition.bot.spec.execution_policy,
       },
@@ -113,11 +106,29 @@ export function assertCollaborationExpMigratedAccount(assistant, settings) {
       'Cloud migration must preserve the role definition'
     )
   }
+  const resourceRef = ({ name, namespace }) => ({ name, namespace })
+  const teamRefs = new Set()
+  for (const definition of assistant.definitions) {
+    const { team, bot, ghost, members } = definition
+    const teamRef = resourceRef(team.metadata)
+    assert.ok(
+      teamRef.name && teamRef.namespace,
+      'The imported Team must have a persistent identity'
+    )
+    teamRefs.add(JSON.stringify(teamRef))
+    assert.equal(team.spec.collaborationModel, 'solo', 'Each imported role must have a solo Team')
+    assert.equal(team.spec.members.length, 1)
+    assert.deepEqual(team.spec.members[0].botRef, resourceRef(bot.metadata))
+    assert.deepEqual(members, [{ member: team.spec.members[0], bot, ghost }])
+  }
+  assert.equal(
+    teamRefs.size,
+    assistant.definitions.length,
+    'Each imported role must have its own Team'
+  )
+
   const primary = assistant.definitions.find(definition => definition.roleId === '@primary')
-  assert.deepEqual(assistant.defaultBotRef, {
-    name: primary.bot.metadata.name,
-    namespace: primary.bot.metadata.namespace,
-  })
+  assert.deepEqual(assistant.defaultTeamRef, resourceRef(primary.team.metadata))
   assert.equal(primary.ghost.spec.systemPrompt, settings.primary?.prompt ?? '')
   assert.deepEqual(primary.bot.spec.execution_policy, {
     mode: 'fixed',

@@ -7,7 +7,7 @@ import {
 import { newStandInRole, type PersonalStandInSettings } from '@/api/personalStandIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { StandInOnboarding } from '@/features/todo/StandInOnboarding'
-import { navigateTo } from '@/lib/navigation'
+import { StandInWelcome } from '@/features/todo/StandInWelcome'
 import { PersonalAssistantAccountSetup } from '@/features/todo/PersonalAssistantAccountSetup'
 import {
   createCollaborationExpCloudRequest,
@@ -164,54 +164,47 @@ test.each(['task', 'issue'] as const)(
 function AccountManagementFixture({
   services,
   settings,
-  onExit,
 }: {
   services: WorkbenchServices
   settings: PersonalStandInSettings
-  onExit(): void
 }) {
-  const [open, setOpen] = useState(false)
   return (
-    <>
-      <section data-workspace-tab-content="" aria-hidden="false">
-        <button data-testid="running-role" onClick={() => setOpen(true)}>
-          Integration assistant
-        </button>
-      </section>
-      <PersonalAssistantAccountSetup services={services} userId={7} active>
-        {() => (
-          <StandInOnboarding
-            api={services.standInApi!}
-            userId={settings.userId}
-            deviceId={settings.executionDeviceId}
-            active
-            configuration={{
-              settings,
-              loading: false,
-              error: null,
-              projects: [],
-              localDeviceId: settings.executionDeviceId,
-              services,
-              onSave: async () => {
-                throw new Error('Onboarding exit must not save primary configuration')
-              },
-              onReload: () => {},
-            }}
-            onClose={() => {
-              onExit()
-              navigateTo('/')
-            }}
-            onOpenConversation={() => {
-              throw new Error('Onboarding exit must not open a conversation')
-            }}
-          >
-            <div data-testid="stand-in-overview">
-              {open && <SettingsPortal active name="Integration assistant" />}
-            </div>
-          </StandInOnboarding>
-        )}
-      </PersonalAssistantAccountSetup>
-    </>
+    <PersonalAssistantAccountSetup services={services} userId={settings.userId} active>
+      {() => (
+        <StandInOnboarding
+          api={services.standInApi!}
+          userId={settings.userId}
+          deviceId={settings.executionDeviceId}
+          active
+          startOnDemand
+          configuration={{
+            settings,
+            loading: false,
+            error: null,
+            projects: [],
+            localDeviceId: settings.executionDeviceId,
+            services,
+            onSave: async () => {
+              throw new Error('Migration must not save onboarding settings')
+            },
+            onReload: () => {},
+          }}
+          onOpenConversation={() => {
+            throw new Error('Migration must not open a conversation')
+          }}
+        >
+          {(_, launch) => (
+            <StandInWelcome
+              active
+              onSelect={() => {
+                throw new Error('Migration must not submit a welcome template')
+              }}
+              onOpenSettings={launch?.openAdvanced}
+            />
+          )}
+        </StandInOnboarding>
+      )}
+    </PersonalAssistantAccountSetup>
   )
 }
 
@@ -224,11 +217,11 @@ type MigrationFault =
   | 'extra-role'
   | 'task'
   | 'issue'
-  | 'exit-task'
-  | 'exit-issue'
-  | 'exit-definition'
+  | 'binding'
+  | 'team'
+  | 'primary'
 
-async function migrateAndManage(fault?: MigrationFault, completed = false) {
+async function migrateSavedTeam(fault?: MigrationFault) {
   const deviceId = 'electron-collaboration-exp'
   const role = {
     ...newStandInRole(deviceId, COLLABORATION_EXP_RHYTHM_ROLE),
@@ -253,9 +246,11 @@ async function migrateAndManage(fault?: MigrationFault, completed = false) {
     },
   }
   const originalSettings = structuredClone(settings)
-  const reads: string[] = []
-  let exited = false
-  let migrated: PersonalAssistantAccount | null = null
+  let binding: { status: string; target: { userId: number; deviceId: string } | null } = {
+    status: 'unbound',
+    target: null,
+  }
+  const reads: Array<string | undefined> = []
   const tasks = ['native-task']
   const issues = ['shared-issue']
   let account: PersonalAssistantAccount | null = null
@@ -263,37 +258,48 @@ async function migrateAndManage(fault?: MigrationFault, completed = false) {
   const applicationFetch: typeof fetch = async (input, init) => {
     expect(String(input)).toBe('http://127.0.0.1:43112/api/v1/personal-assistant')
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer migration-contract-token')
-    if (init?.method !== 'POST' && account) reads.push(exited ? 'after-exit' : 'before-exit')
+    if (init?.method !== 'POST') reads.push(account?.revision)
     if (init?.method === 'POST') {
       const payload = JSON.parse(String(init.body))
       imports.push(payload)
       account = {
-        defaultBotRef: { name: 'bot-0', namespace: 'personal-assistant' },
+        defaultTeamRef: { name: 'team-0', namespace: 'personal-assistant' },
         revision: 'migrated',
         retiredRoleIds: [],
         definitions: payload.definitions.map(
           (
             definition: { roleId: string; name: string; prompt: string; executionDeviceId: string },
             index: number
-          ) => ({
-            roleId: definition.roleId,
-            bot: {
-              metadata: {
-                name: 'bot-' + index,
-                namespace: 'personal-assistant',
-                displayName: definition.name,
-              },
+          ) => {
+            const botRef = { name: 'bot-' + index, namespace: 'personal-assistant' }
+            const member = { botRef, role: 'leader' }
+            const bot = {
+              metadata: { ...botRef, displayName: definition.name },
               spec: {
                 execution_policy: { mode: 'fixed', environment_id: definition.executionDeviceId },
               },
-            },
-            ghost: { spec: { systemPrompt: definition.prompt } },
-          })
+            }
+            const ghost = { spec: { systemPrompt: definition.prompt } }
+            return {
+              roleId: definition.roleId,
+              team: {
+                metadata: {
+                  name: 'team-' + index,
+                  namespace: 'personal-assistant',
+                  displayName: definition.name,
+                },
+                spec: { collaborationModel: 'solo', members: [member] },
+              },
+              bot,
+              ghost,
+              members: [{ member, bot, ghost }],
+            }
+          }
         ),
       }
       const migratedRole = account.definitions.find(definition => definition.roleId === role.id)!
       if (fault === 'id') migratedRole.roleId = 'another-role'
-      if (fault === 'name') migratedRole.bot.metadata.displayName = 'Another assistant'
+      if (fault === 'name') migratedRole.team!.metadata.displayName = 'Another assistant'
       if (fault === 'prompt') migratedRole.ghost.spec.systemPrompt = 'Lost prompt'
       if (fault === 'device')
         migratedRole.bot.spec!.execution_policy!.environment_id = 'another-device'
@@ -305,7 +311,10 @@ async function migrateAndManage(fault?: MigrationFault, completed = false) {
         account.definitions.push({ ...migratedRole, roleId: 'unexpected-role' })
       if (fault === 'task') tasks.push('unexpected-task')
       if (fault === 'issue') issues.push('unexpected-issue')
-      migrated = structuredClone(account)
+      if (fault === 'binding') binding = { status: 'active', target: { userId: 7, deviceId } }
+      if (fault === 'team') migratedRole.team!.spec.collaborationModel = 'pipeline'
+      if (fault === 'primary')
+        account.defaultTeamRef = { name: 'wrong-team', namespace: 'personal-assistant' }
     }
     return Response.json({ assistant: account })
   }
@@ -315,15 +324,21 @@ async function migrateAndManage(fault?: MigrationFault, completed = false) {
       getToken: () => 'migration-contract-token',
     })
   )
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.stubGlobal('fetch', applicationFetch)
   const services = {
     personalAssistantAccountApi: api,
     standInApi: {
-      personalGet: async () => settings,
-      binding: async () => ({ target: { userId: settings.userId, deviceId } }),
-      onboarding: async () => ({ state: { completed }, reviewTemplate: {} }),
+      personalGet: async (userId: number, requestedDevice: string) => {
+        expect(requestedDevice).toBe(deviceId)
+        return userId === settings.userId
+          ? settings
+          : { userId, executionDeviceId: deviceId, roles: [] }
+      },
+      binding: async () => binding,
+      onboarding: async () => ({ state: { completed: false }, reviewTemplate: {} }),
       completeOnboarding: async () => {
-        throw new Error('UI exit must not complete onboarding through RPC')
+        throw new Error('Migration must not acknowledge onboarding through RPC')
       },
       catalog: async () => ({
         models: [
@@ -341,19 +356,7 @@ async function migrateAndManage(fault?: MigrationFault, completed = false) {
     modelApi: { listModels: async () => ({ data: [] }) },
     getLocalRuntimeSidebarIdentity: async () => ({ deviceId }),
   } as unknown as WorkbenchServices
-  render(
-    <AccountManagementFixture
-      services={services}
-      settings={settings}
-      onExit={() => {
-        exited = true
-        if (fault === 'exit-task') tasks.push('unexpected-task')
-        if (fault === 'exit-issue') issues.push('unexpected-issue')
-        if (fault === 'exit-definition')
-          account!.definitions[0].ghost.spec.systemPrompt = 'Changed during exit'
-      }}
-    />
-  )
+  render(<AccountManagementFixture services={services} settings={settings} />)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
     new DOMRect(0, 0, 100, 30)
   )
@@ -369,27 +372,14 @@ async function migrateAndManage(fault?: MigrationFault, completed = false) {
       10000
     ),
     settings,
-    returnRoute: '/collaboration-exp?view=assistant',
+    readBinding: async () => binding,
     ...identities,
   })
   expect(settings).toEqual(originalSettings)
-  expect(account).toEqual(migrated)
-  expect(reads).toContain('before-exit')
-  expect(exited).toBe(!completed)
-  if (!completed) expect(reads).toContain('after-exit')
-  expect(window.location.pathname).toBe('/collaboration-exp')
-  expect(
-    control.commands.some(
-      command => command.selector === '[data-testid="stand-in-onboarding-skip"]'
-    )
-  ).toBe(false)
-  await verifyCollaborationExpTeamManagement({
-    control,
-    runningRole: '[data-testid="running-role"]',
-    click: (target: typeof control, selector: string) =>
-      target.command('clickWhenEnabled', selector),
-    ...identities,
-  })
+  expect(reads).toContain(undefined)
+  expect(reads).toContain('migrated')
+  expect(document.querySelector('[data-testid="stand-in-welcome"]')).not.toBeNull()
+  expect(document.querySelector('[data-testid="stand-in-onboarding"]')).toBeNull()
   expect(imports).toEqual([
     {
       definitions: [
@@ -409,54 +399,37 @@ async function migrateAndManage(fault?: MigrationFault, completed = false) {
       ],
     },
   ])
-  return control.commands
+  return control
 }
 
-test('migrates the saved native team through the real account confirmation and HTTP contract before managing its running role', async () => {
-  const commands = await migrateAndManage()
+test('imports saved native roles as distinct account Teams and opens setup on demand', async () => {
+  const control = await migrateSavedTeam()
   expect(
-    commands
+    control.commands
       .filter(command => command.action === 'clickWhenEnabled')
       .map(command => command.selector)
-  ).toEqual([
-    '[data-testid="personal-assistant-account-migrate-confirm"]',
-    '[data-testid="stand-in-onboarding-close"]',
-    '[data-testid="running-role"]',
-  ])
+  ).toEqual(['[data-testid="personal-assistant-account-migrate-confirm"]'])
   expect(document.querySelector('[data-testid="personal-assistant-account-setup"]')).toBeNull()
+  await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-advanced"]')
+  await control.command('waitFor', '[data-testid="stand-in-onboarding"]', { visible: true })
 }, 15000)
 
 test.each([
-  'id',
-  'name',
-  'prompt',
-  'device',
-  'missing-role',
-  'extra-role',
-  'task',
-  'issue',
+  ['id', 'Cloud migration must preserve every native role ID'],
+  ['name', 'Cloud migration must preserve the role definition'],
+  ['prompt', 'Cloud migration must preserve the role definition'],
+  ['device', 'Cloud migration must preserve the role definition'],
+  ['missing-role', 'Cloud migration must preserve every native role ID'],
+  ['extra-role', 'Cloud migration must preserve every native role ID'],
+  ['task', 'Cloud migration must preserve native task identities'],
+  ['issue', 'Cloud migration must preserve local Issue identities'],
+  ['binding', 'Cloud migration must leave the instance unbound'],
+  ['team', 'Each imported role must have a solo Team'],
+  ['primary', /wrong-team/],
 ] as const)(
   'rejects migration that changes the %s contract',
-  async fault => {
-    const message = ['id', 'missing-role', 'extra-role'].includes(fault)
-      ? 'Cloud migration must preserve every native role ID'
-      : fault === 'task'
-        ? 'Cloud migration must preserve native task identities'
-        : fault === 'issue'
-          ? 'Cloud migration must preserve local Issue identities'
-          : 'Cloud migration must preserve the role definition'
-    await expect(migrateAndManage(fault)).rejects.toThrow(message)
+  async (fault, message) => {
+    await expect(migrateSavedTeam(fault)).rejects.toThrow(message)
   },
   15000
-)
-
-test('retains the original visible overview gate when follow-up onboarding is already completed', async () => {
-  await migrateAndManage(undefined, true)
-})
-
-test.each(['exit-task', 'exit-issue', 'exit-definition'] as const)(
-  'rejects optional onboarding exit that changes the %s contract',
-  async fault => {
-    await expect(migrateAndManage(fault)).rejects.toThrow()
-  }
 )

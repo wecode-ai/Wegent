@@ -145,6 +145,46 @@ test('real sends restore the last same-mode team after refresh and in a new tab'
   }
 })
 
+test('the composer expands its agent list in place on desktop and mobile', async ({
+  page,
+  history,
+}) => {
+  const older = await history.team('older')
+  for (let index = 0; index < 5; index += 1) {
+    await history.team('newer-' + index)
+  }
+
+  for (const mobile of [false, true]) {
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 })
+    await openChat(page)
+    const composer = page.getByTestId('message-input')
+    const draft = history.prefix + '-draft'
+    await composer.fill(draft)
+    const composerUrl = page.url()
+
+    const trigger = page.getByTestId(
+      mobile ? 'mobile-team-selector-trigger' : 'agent-skill-selector-button'
+    )
+    const expand = page.getByTestId(
+      mobile ? 'mobile-team-selector-use-more-agents' : 'team-selector-use-more-agents'
+    )
+    const option = page.getByTestId((mobile ? 'mobile-team-option-' : 'team-option-') + older.name)
+    await trigger.click({ timeout: 5_000 })
+    await expect(expand).toBeVisible({ timeout: 5_000 })
+    await expect(option).toHaveCount(0)
+    await expand.click({ timeout: 5_000 })
+    await expect(expand).toHaveAttribute('aria-expanded', 'true')
+    await expect(page).toHaveURL(composerUrl)
+    await expect(composer).toHaveText(draft)
+    await option.click({ timeout: 5_000 })
+    await expectSelected(page, older)
+
+    await trigger.click({ timeout: 5_000 })
+    await expect(expand).toHaveAttribute('aria-expanded', 'false')
+    await expect(option).toHaveCount(0)
+  }
+})
+
 test('all six modes isolate persisted history, including browser chat/code transitions', async ({
   page,
   history,

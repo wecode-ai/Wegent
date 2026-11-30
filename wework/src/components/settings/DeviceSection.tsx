@@ -26,6 +26,7 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
@@ -339,13 +340,16 @@ function CloudDeviceConnectionInfoDialog({
 function DeviceCard({
   device,
   onChanged,
+  isCurrentComputer,
 }: {
   device: DeviceInfo
+  isCurrentComputer: boolean
   onChanged: () => void | Promise<void>
 }) {
   const { t } = useTranslation('common')
   const cloudConnection = useOptionalCloudConnection()
   const cloudRestarts = useWorkbenchCloudDeviceRestarts()
+  const remindOnUse = cloudRestarts?.remindOnUse
   const remoteTerminalClientFactory = useMemo(
     () =>
       cloudConnection.isConnected &&
@@ -360,12 +364,14 @@ function DeviceCard({
   const [editing, setEditing] = useState(false)
   const [editName, setEditName] = useState(device.name)
   const [saving, setSaving] = useState(false)
+  const [renameError, setRenameError] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [connectionInfoOpen, setConnectionInfoOpen] = useState(false)
   const [terminalSession, setTerminalSession] = useState<DeviceSessionResponse | null>(null)
   const [sessionError, setSessionError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  useFocusRequest(inputRef, undefined, { enabled: editing, selectAll: true })
   const restart = cloudRestarts?.progress[cloudDeviceRestartKey(device)]
   const isRestartTarget = restart?.device.device_id === device.device_id
   const { device_id: deviceId } = device
@@ -406,6 +412,7 @@ function DeviceCard({
 
   const handleStartTerminal = useCallback(async () => {
     if (!isOnline || !terminalSessionEnabled) return
+    remindOnUse?.(device.device_id)
     setSessionLoading('terminal')
     setSessionError(null)
     try {
@@ -426,10 +433,19 @@ function DeviceCard({
     } finally {
       setSessionLoading(null)
     }
-  }, [cloudConnection, device, isOnline, remoteTerminalClientFactory, t, terminalSessionEnabled])
+  }, [
+    cloudConnection,
+    device,
+    isOnline,
+    remoteTerminalClientFactory,
+    t,
+    terminalSessionEnabled,
+    remindOnUse,
+  ])
 
   const handleStartIde = useCallback(async () => {
     if (!isOnline || !codeServerSessionEnabled) return
+    remindOnUse?.(device.device_id)
     setSessionLoading('code-server')
     setSessionError(null)
     try {
@@ -456,33 +472,41 @@ function DeviceCard({
     } finally {
       setSessionLoading(null)
     }
-  }, [cloudConnection, codeServerSessionEnabled, device.device_id, isOnline, t])
+  }, [cloudConnection, codeServerSessionEnabled, device.device_id, isOnline, t, remindOnUse])
 
   const handleStartEdit = () => {
-    setEditName(device.name)
+    setEditName(displayName)
+    setRenameError(false)
     setEditing(true)
-    setTimeout(() => inputRef.current?.select(), 0)
   }
 
   const handleCancelEdit = () => {
     setEditing(false)
-    setEditName(device.name)
   }
 
   const handleSaveEdit = async () => {
     const trimmed = editName.trim()
-    if (!trimmed || trimmed === device.name) {
+    if (!trimmed || saving) return
+    if (trimmed === displayName) {
       handleCancelEdit()
       return
     }
     setSaving(true)
+    setRenameError(false)
     try {
-      await createSettingsDeviceApi(cloudConnection).renameDevice(device.device_id, trimmed)
-      setEditing(false)
-      onChanged()
-    } catch (e) {
-      console.error('Failed to rename device:', e)
+      await createSettingsDeviceApi(cloudConnection).renameDevice(deviceId, trimmed)
+    } catch (error) {
+      console.error('Failed to rename device:', error)
+      setRenameError(true)
+      setSaving(false)
+      return
+    }
+    try {
+      await onChanged()
+    } catch (error) {
+      console.warn('Failed to refresh devices after renaming:', error)
     } finally {
+      setEditing(false)
       setSaving(false)
     }
   }
@@ -526,30 +550,34 @@ function DeviceCard({
         data-testid={`connection-device-${device.device_id}`}
         className="rounded-lg border border-border bg-background p-3"
       >
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {editing ? (
-              <div className="flex items-center gap-1">
+              <div className="flex min-w-0 items-center gap-1">
                 <ControlInput
                   ref={inputRef}
+                  data-testid={`connection-rename-input-${deviceId}`}
+                  aria-label={t('workbench.connection_device_name')}
+                  maxLength={100}
                   type="text"
                   value={editName}
                   onChange={e => setEditName(e.target.value)}
                   onKeyDown={e => {
                     if (isImeEnterEvent(e)) return
                     if (e.key === 'Enter') handleSaveEdit()
-                    if (e.key === 'Escape') handleCancelEdit()
+                    if (e.key === 'Escape' && !saving) handleCancelEdit()
                   }}
                   disabled={saving}
-                  className="h-6 w-48 rounded border border-primary bg-background px-1.5 text-sm text-text-primary outline-none"
+                  className="h-11 w-48 min-w-0 rounded border border-primary bg-background px-1.5 text-sm text-text-primary focus-visible:ring-1 focus-visible:ring-primary md:h-8"
                 />
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   onClick={handleSaveEdit}
-                  disabled={saving}
+                  disabled={saving || !editName.trim()}
+                  data-testid={`connection-rename-save-${deviceId}`}
                   aria-label={t('common.save')}
-                  className="rounded p-0.5 text-primary hover:bg-primary/10"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-primary hover:bg-muted disabled:opacity-50 md:h-8 md:w-8"
                 >
                   <Check className="h-3.5 w-3.5" />
                 </ControlButton>
@@ -557,18 +585,19 @@ function DeviceCard({
                   variant="unstyled"
                   type="button"
                   onClick={handleCancelEdit}
+                  disabled={saving}
+                  data-testid={`connection-rename-cancel-${deviceId}`}
                   aria-label={t('common.cancel')}
-                  className="rounded p-0.5 text-text-muted hover:bg-muted hover:text-text-primary"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-muted disabled:opacity-50 md:h-8 md:w-8"
                 >
                   <X className="h-3.5 w-3.5" />
                 </ControlButton>
               </div>
             ) : (
-              <div className="group flex min-w-0 items-center gap-1.5">
+              <div className="flex min-w-0 items-center gap-1">
                 <h3
-                  className="cursor-pointer truncate text-sm font-semibold text-text-primary"
-                  onClick={handleStartEdit}
-                  title="点击修改名称"
+                  className="truncate text-sm font-semibold text-text-primary"
+                  title={displayName}
                 >
                   {displayName}
                 </h3>
@@ -576,12 +605,19 @@ function DeviceCard({
                   variant="unstyled"
                   type="button"
                   onClick={handleStartEdit}
-                  aria-label={t('workbench.edit')}
-                  className="rounded p-0.5 text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:text-text-secondary"
+                  data-testid={`connection-rename-button-${deviceId}`}
+                  aria-label={t('workbench.connection_rename_action')}
+                  title={t('workbench.connection_rename_action')}
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-muted hover:text-text-primary md:h-8 md:w-8"
                 >
                   <Pencil className="h-3 w-3" />
                 </ControlButton>
               </div>
+            )}
+            {isCurrentComputer && (
+              <span className="text-xs text-text-secondary">
+                {t('workbench.cloud_work_this_computer')}
+              </span>
             )}
             <DeviceVersionBadge
               device={device}
@@ -682,6 +718,11 @@ function DeviceCard({
             )}
           </div>
         </div>
+        {editing && renameError && (
+          <p role="alert" className="mt-2 text-sm text-destructive">
+            {t('workbench.connection_rename_failed')}
+          </p>
+        )}
         {isRemote && device.status !== 'offline' && device.update_available && (
           <p
             data-testid={`connection-remote-upgrade-hint-${device.device_id}`}
@@ -795,11 +836,13 @@ export function DeviceSection({
   devices,
   onChanged,
   icon: Icon,
+  currentRuntimeInstanceId,
 }: {
   title: string
   devices: DeviceInfo[]
   onChanged: () => void | Promise<void>
   icon: ComponentType<{ className?: string }>
+  currentRuntimeInstanceId?: string | null
 }) {
   return (
     <section className="space-y-2.5">
@@ -812,7 +855,14 @@ export function DeviceSection({
       </div>
       <div className="space-y-3">
         {devices.map(device => (
-          <DeviceCard key={device.device_id} device={device} onChanged={onChanged} />
+          <DeviceCard
+            key={device.device_id}
+            device={device}
+            onChanged={onChanged}
+            isCurrentComputer={Boolean(
+              currentRuntimeInstanceId && device.runtime_instance_id === currentRuntimeInstanceId
+            )}
+          />
         ))}
       </div>
     </section>
