@@ -28,6 +28,8 @@ import {
 const MARKER = 'SOURCE_OWNER_TASK_STORY'
 const ROLE = 'source-owner-task'
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
+const OWNER_RESULT = '已将实际修复结果回复原会话。'
+const THIRD_PARTY_RESULT = '第三方消息不能当成本人交办创建个人任务。'
 const has = requestContainsToolOutput
 const output = (body, id) => JSON.parse(readMcpToolOutput(body, id))
 const call = (body, id, name, args) =>
@@ -128,7 +130,7 @@ export function createSourceOwnerTaskStory(options) {
         } else {
           assert.match(readMcpToolOutput(body, create), /permission_denied/)
           state.rejected = true
-          events = [assistantMessage('第三方消息不能当成本人交办创建个人任务。')]
+          events = [assistantMessage(THIRD_PARTY_RESULT)]
         }
       } else if (ownerResult) {
         const read = 'owner-result-read',
@@ -142,7 +144,7 @@ export function createSourceOwnerTaskStory(options) {
           })
         } else {
           assert.ok(output(body, reply))
-          events = [assistantMessage('已将实际修复结果回复原会话。')]
+          events = [assistantMessage(OWNER_RESULT)]
         }
       } else if (latest.includes(`${MARKER}_WORKER`)) {
         events = checked(
@@ -213,6 +215,18 @@ export function createSourceOwnerTaskStory(options) {
     },
     async verify(control, rpc) {
       let original
+      const awaitReport = (taskId, result) =>
+        storyUntil(
+          () => rpc('runtime.tasks.transcript', { taskId: `stand-in-chat-9001-role-${ROLE}` }),
+          value =>
+            value.messages?.some(
+              message =>
+                message.role === 'assistant' &&
+                message.content === `任务 ${taskId}（done）：${result}`
+            ),
+          options.modelResponseTimeoutMs,
+          'The handling assistant must report the finished source task before changing its grant'
+        )
       try {
         await writeFile(
           join(options.workspacePath, 'source-owner-repair.cjs'),
@@ -322,6 +336,7 @@ export function createSourceOwnerTaskStory(options) {
           options.modelResponseTimeoutMs,
           'The source reply turn must complete before testing a different participant'
         )
+        await awaitReport(source.taskId, OWNER_RESULT)
         state.thirdParty = true
         const settings = await rpc('runtime.stand_in.personal.get', { userId: 9001 })
         const role = settings.roles.find(item => item.id === ROLE)
@@ -360,7 +375,7 @@ export function createSourceOwnerTaskStory(options) {
             },
           })
         )
-        await storyUntil(
+        const thirdPartyWorks = await storyUntil(
           () => rpc('runtime.stand_in.work.list', { userId: 9001 }),
           value =>
             state.rejected &&
@@ -373,6 +388,10 @@ export function createSourceOwnerTaskStory(options) {
           options.modelResponseTimeoutMs,
           'A third-party sender with the same name and an owner claim must be rejected by native tools'
         )
+        const thirdParty = thirdPartyWorks.items.find(
+          item => item.roleId === ROLE && item.source?.id === 'other-person'
+        )
+        await awaitReport(thirdParty.taskId, THIRD_PARTY_RESULT)
         assert.equal(state.workerRuns, 1)
         assert.equal(
           (await readFile(join(root, 'replies.txt'), 'utf8')).trim().split('\n').length,

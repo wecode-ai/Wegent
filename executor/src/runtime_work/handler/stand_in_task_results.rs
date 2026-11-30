@@ -8,6 +8,20 @@ struct IdentityConversationTarget<'a> {
 }
 use sha2::{Digest, Sha256};
 
+pub(super) fn automatic_result_target(user: i64, origin: &Value) -> (String, Option<&str>) {
+    use crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER;
+
+    let dingtalk = origin["type"] == "dingtalk_work"
+        || (origin["type"] == "connection_work" && origin["sourceProvider"] == DINGTALK_PROVIDER);
+    let role = origin["standInId"]
+        .as_str()
+        .filter(|id| dingtalk && *id != "@primary");
+    (
+        super::stand_in_conversations::conversation_task_id(user, role),
+        role,
+    )
+}
+
 pub(super) fn completion_generation(handle: &Value) -> Value {
     let request = &handle["executionRequest"];
     json!({"nativeTurnId":handle["lastTurnId"],
@@ -210,15 +224,29 @@ impl RuntimeWorkRpcHandler {
         if child.runtime_handle["standInResultReceipt"] == command {
             return None;
         }
-        let source = if origin["type"] == "stand_in_task" && origin["userId"] == user {
-            origin["sourceTaskId"].as_str()?
-        } else if saved["standInDelegation"]["userId"] == user {
-            saved["standInDelegation"]["sourceTaskId"].as_str()?
-        } else if saved["standInReportTo"]["userId"] == user {
-            saved["standInReportTo"]["taskId"].as_str()?
-        } else {
-            return None;
-        };
+        let (source, recipient_role) =
+            if origin["type"] == "stand_in_task" && origin["userId"] == user {
+                (origin["sourceTaskId"].as_str()?.to_owned(), None)
+            } else if saved["standInDelegation"]["userId"] == user {
+                (
+                    saved["standInDelegation"]["sourceTaskId"]
+                        .as_str()?
+                        .to_owned(),
+                    None,
+                )
+            } else if saved["standInReportTo"]["userId"] == user {
+                let recorded = saved["standInReportTo"]["taskId"].as_str()?;
+                let (task, role) = automatic_result_target(user, origin);
+                if role.is_some() {
+                    // The work identity also routes older results with a saved primary target.
+                    (task, role)
+                } else {
+                    (recorded.to_owned(), None)
+                }
+            } else {
+                return None;
+            };
+        let source = source.as_str();
         let parent = self.local_task_link(source);
         let role_branch = &origin["roleDelegation"];
         let role_task = role_branch.is_object();
@@ -293,9 +321,13 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or(Value::Null);
         if !role_task
             && !source_parent
-            && super::stand_in_conversations::scoped_conversation_task_id(user, None, &scope)
-                .ok()
-                .as_deref()
+            && super::stand_in_conversations::scoped_conversation_task_id(
+                user,
+                recipient_role,
+                &scope,
+            )
+            .ok()
+            .as_deref()
                 != Some(source)
         {
             return None;
@@ -309,9 +341,7 @@ impl RuntimeWorkRpcHandler {
                     || parent.runtime_handle["origin"]["type"] != "stand_in_identity"
                     || parent.runtime_handle["origin"]["userId"].as_i64() != Some(user)
                     || parent.runtime_handle["executionRequest"]["user_id"].as_i64() != Some(user)
-                    || parent.runtime_handle["origin"]["standInId"]
-                        .as_str()
-                        .is_some()
+                    || parent.runtime_handle["origin"]["standInId"].as_str() != recipient_role
             })
         {
             return None;
@@ -331,7 +361,7 @@ impl RuntimeWorkRpcHandler {
         request["prompt"] = json!(message);
         let manual = source_parent && request["origin"]["manual"] == true;
         Some(
-            json!({"taskId":source,"userId":user,"message":message,"executionRequest":request,
+            json!({"taskId":source,"userId":user,"roleId":recipient_role,"message":message,"executionRequest":request,
             "commandId":command,"clientUserMessageId":command,"queueIfBusy":true,"automaticStandIn":source_parent || role_task,"manualStandInConfirmation":manual,
             "userMessagePresentation":{"content":format!("委派任务「{}」已结束（{}）",child.title,status),"source":{"source":"stand_in_activity","taskId":child.local_task_id}}}),
         )
@@ -438,7 +468,7 @@ impl RuntimeWorkRpcHandler {
                 self.deliver_identity_activity_to(
                     IdentityConversationTarget {
                         user: payload["userId"].as_i64().unwrap(),
-                        role: None,
+                        role: payload["roleId"].as_str(),
                         task: payload["taskId"].as_str(),
                     },
                     command.as_str().unwrap(),
@@ -1152,6 +1182,51 @@ mod tests {
             child.runtime_handle["origin"]["userId"] = json!(8);
             assert!(handler.stand_in_result_delivery(&child).is_none());
         }
+    }
+
+    #[test]
+    fn dingtalk_completion_reports_to_the_handling_assistant() {
+        let (_root, handler, _) = completion_fixture();
+        let primary = super::super::stand_in_conversations::conversation_task_id(7, None);
+        let assistant =
+            super::super::stand_in_conversations::conversation_task_id(7, Some("support"));
+        let mut child = RuntimeTaskLink {
+            local_task_id: "dingtalk-work".into(),
+            status: "done".into(),
+            completed_at: Some(123),
+            runtime_handle: json!({
+                "origin":{"type":"connection_work","deviceId":"mac","userId":7,
+                    "standInId":"support","sourceProvider":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER},
+                "executionRequest":{"user_id":7,"standInReportTo":{"userId":7,"taskId":primary}}
+            }),
+            ..Default::default()
+        };
+        let delivery = handler.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(delivery["taskId"], assistant);
+        assert_eq!(delivery["roleId"], "support");
+
+        child.runtime_handle["standInResultReceipt"] = delivery["commandId"].clone();
+        assert!(handler.stand_in_result_delivery(&child).is_none());
+        child.runtime_handle["standInResultReceipt"] = Value::Null;
+        child.runtime_handle["executionRequest"]["standInReportTo"]["taskId"] = json!(assistant);
+        let delivery = handler.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(delivery["taskId"], assistant);
+        assert_eq!(delivery["roleId"], "support");
+
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: assistant,
+            thread_id: Some("support-thread".into()),
+            runtime_handle: json!({"origin":{"type":"stand_in_identity","userId":7,
+                "standInId":"other-role"},"executionRequest":{"user_id":7}}),
+            ..Default::default()
+        });
+        assert!(handler.stand_in_result_delivery(&child).is_none());
+
+        child.runtime_handle["origin"]["standInId"] = json!("@primary");
+        child.runtime_handle["executionRequest"]["standInReportTo"]["taskId"] = json!(primary);
+        let delivery = handler.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(delivery["taskId"], primary);
+        assert!(delivery["roleId"].is_null());
     }
 
     #[test]
