@@ -51,14 +51,11 @@ export class MobileTaskTelemetryObserver {
   }): void {
     this.applyAddressRenames()
     const tasks = taskMap(work)
-    const keys = new Set<string>([
-      ...taskRunningByKey.keys(),
-      ...tasks
-        .entries()
-        .filter(([, task]) => task.running === true)
-        .map(([key]) => key),
-      ...this.observed.keys(),
-    ])
+    const keys = new Set(taskRunningByKey.keys())
+    for (const [key, task] of tasks) {
+      if (task.running === true) keys.add(key)
+    }
+    for (const key of this.observed.keys()) keys.add(key)
     for (const key of keys) {
       const address = taskAddress(key)
       if (!address) continue
