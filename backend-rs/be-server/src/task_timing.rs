@@ -283,7 +283,7 @@ fn aggregate(
             metadata: row.metadata.0.clone(),
         })
         .collect();
-    let window = session_window(&session, &rows, now_at_ms);
+    let window = session_window(&session, &rows, now_at_ms, task_status);
     let inferred_waiting_spans = inferred_waiting_user_spans(&turn_rows, &spans, window);
     let mut spans = spans;
     spans.extend(inferred_waiting_spans);
@@ -321,20 +321,26 @@ fn session_window(
     session: &SessionBoundaries,
     rows: &[TimingSpanRow],
     now_at_ms: i64,
+    task_status: &str,
 ) -> Option<(i64, i64)> {
     let first = session
         .start_at_ms
         .or_else(|| rows.iter().filter_map(|row| row.start_at_ms).min())?;
-    let last = session
-        .end_at_ms
-        .unwrap_or_else(|| {
-            rows.iter()
-                .filter_map(|row| row.end_at_ms.or(row.start_at_ms))
-                .map(|end| end.max(now_at_ms))
-                .max()
-                .unwrap_or(now_at_ms)
-        })
-        .max(first);
+    let observed_end = || {
+        rows.iter()
+            .filter_map(|row| row.end_at_ms.or(row.start_at_ms))
+            .max()
+    };
+    // A terminal task without a persisted boundary must not grow on every
+    // report request. Fall back to its last observed boundary instead.
+    let fallback_end = if is_terminal_task_status(Some(task_status)) {
+        observed_end().unwrap_or(first)
+    } else {
+        observed_end()
+            .map(|end| end.max(now_at_ms))
+            .unwrap_or(now_at_ms)
+    };
+    let last = session.end_at_ms.unwrap_or(fallback_end).max(first);
     Some((first, last))
 }
 
@@ -460,11 +466,28 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
         clip_intervals(intervals_by_kinds(spans, &["subagent"], window), window);
     let waiting_intervals =
         clip_intervals(intervals_by_kinds(spans, &["waiting_user"], window), window);
-    let child_intervals = merge_intervals(&subagent_intervals, &tool_intervals);
     let exclusive_subagent_intervals = subtract_intervals(&subagent_intervals, &tool_intervals);
+    let child_intervals = merge_intervals(&tool_intervals, &exclusive_subagent_intervals);
     let agent_intervals = subtract_intervals(
         &clip_intervals(intervals_by_kinds(spans, &["agent"], window), window),
         &child_intervals,
+    );
+    let active_intervals = merge_intervals(&child_intervals, &agent_intervals);
+    let exclusive_waiting_intervals = subtract_intervals(&waiting_intervals, &active_intervals);
+    let runtime_intervals = subtract_intervals(
+        &clip_intervals(
+            intervals_by_kinds(spans, &["queue", "provision"], window),
+            window,
+        ),
+        &merge_intervals(&active_intervals, &exclusive_waiting_intervals),
+    );
+    let attributed_intervals = merge_intervals(
+        &merge_intervals(&active_intervals, &exclusive_waiting_intervals),
+        &runtime_intervals,
+    );
+    let exclusive_other_intervals = subtract_intervals(
+        &clip_intervals(other_intervals(spans, window), window),
+        &attributed_intervals,
     );
     let mut categories = vec![
         category_with_samples(
@@ -484,19 +507,18 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
         ),
         category_with_samples(
             "waiting_user",
-            union_ms(&waiting_intervals),
+            union_ms(&exclusive_waiting_intervals),
             sample_count(spans, &["waiting_user"]),
         ),
         category_with_samples(
             "runtime",
-            union_ms(&subtract_intervals(
-                &clip_intervals(
-                    intervals_by_kinds(spans, &["queue", "provision"], window),
-                    window,
-                ),
-                &waiting_intervals,
-            )),
+            union_ms(&runtime_intervals),
             sample_count(spans, &["queue", "provision"]),
+        ),
+        category_with_samples(
+            "other",
+            union_ms(&exclusive_other_intervals),
+            other_sample_count(spans),
         ),
     ];
     let observed = union_ms(&clip_intervals(observable_intervals(spans, window), window));
@@ -508,6 +530,7 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
 }
 
 fn coverage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<TimingCategory> {
+    let other_intervals = clip_intervals(other_intervals(spans, window), window);
     vec![
         category_with_samples(
             "agent",
@@ -549,7 +572,42 @@ fn coverage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Ti
             )),
             sample_count(spans, &["queue", "provision"]),
         ),
+        category_with_samples(
+            "other",
+            union_ms(&other_intervals),
+            other_sample_count(spans),
+        ),
     ]
+}
+
+fn other_intervals(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<(i64, i64)> {
+    spans
+        .iter()
+        .filter(|span| is_other_kind(&span.kind))
+        .filter_map(|span| {
+            let start = span.start_at_ms?;
+            let end = span
+                .end_at_ms
+                .filter(|end| *end >= start)
+                .or_else(|| span.duration_ms.map(|duration| start + duration))
+                .unwrap_or_else(|| window.map(|(_, end)| end).unwrap_or(start));
+            Some((start, end))
+        })
+        .collect()
+}
+
+fn is_other_kind(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "tool" | "subagent" | "agent" | "waiting_user" | "queue" | "provision"
+    )
+}
+
+fn other_sample_count(spans: &[SpanView]) -> usize {
+    spans
+        .iter()
+        .filter(|span| is_other_kind(&span.kind))
+        .count()
 }
 
 fn category(kind: &'static str, duration_ms: i64) -> TimingCategory {
@@ -872,6 +930,130 @@ mod tests {
         assert_eq!(response.wall_time_ms, Some(30));
         assert_eq!(response.observed_ms, Some(12));
         assert_eq!(response.unobserved_ms, Some(18));
+    }
+
+    #[test]
+    fn attribution_matrix_keeps_coverage_and_wall_time_invariants() {
+        let rows = vec![
+            span("agent", 0, 20),
+            span("subagent", 5, 15),
+            span("subagent", 16, 19),
+            span("tool", 8, 12),
+            span("tool", 16, 18),
+            span("waiting_user", 18, 25),
+            span("provision", 18, 22),
+            span("unknown", 26, 28),
+        ];
+        let response = aggregate(
+            1,
+            7,
+            "COMPLETED",
+            session(Some(0), Some(30)),
+            rows,
+            Vec::new(),
+            30,
+        );
+        let get = |kind: &str| category(&response.triage, kind).duration_ms;
+
+        // Attribution is exclusive by specificity: tool > subagent > agent,
+        // active work > waiting marker, then runtime, then unknown kinds.
+        assert_eq!(get("tool"), 6);
+        assert_eq!(get("subagent"), 7);
+        assert_eq!(get("agent"), 7);
+        assert_eq!(get("waiting_user"), 5);
+        assert_eq!(get("runtime"), 0);
+        assert_eq!(get("other"), 2);
+        assert_eq!(get("gap"), 3);
+
+        let attributed = [
+            "tool",
+            "subagent",
+            "agent",
+            "waiting_user",
+            "runtime",
+            "other",
+        ]
+        .iter()
+        .map(|kind| get(kind))
+        .sum::<i64>();
+        assert_eq!(attributed, response.observed_ms.unwrap());
+        assert_eq!(attributed + get("gap"), response.wall_time_ms.unwrap());
+    }
+
+    #[test]
+    fn attribution_clips_overlapping_windows_without_inventing_gap() {
+        let rows = vec![
+            span("agent", -5, 15),
+            span("tool", 10, 25),
+            span("waiting_user", 25, 35),
+        ];
+        let response = aggregate(
+            1,
+            7,
+            "COMPLETED",
+            session(Some(0), Some(20)),
+            rows,
+            Vec::new(),
+            20,
+        );
+        let get = |kind: &str| category(&response.triage, kind).duration_ms;
+
+        assert_eq!(get("tool"), 10);
+        assert_eq!(get("agent"), 10);
+        assert_eq!(get("waiting_user"), 0);
+        assert_eq!(get("gap"), 0);
+    }
+
+    #[test]
+    fn unknown_and_invalid_spans_do_not_change_wall_time_invariants() {
+        let mut invalid = span("unknown", 10, 5);
+        invalid.end_at_ms = Some(5);
+        invalid.duration_ms = Some(-5);
+        let mut no_start = span("agent", 0, 10);
+        no_start.start_at_ms = None;
+        no_start.duration_ms = Some(10);
+        let rows = vec![span("agent", 0, 20), invalid, no_start];
+        let response = aggregate(
+            1,
+            7,
+            "COMPLETED",
+            session(Some(0), Some(20)),
+            rows,
+            Vec::new(),
+            20,
+        );
+        let get = |kind: &str| category(&response.triage, kind).duration_ms;
+
+        assert_eq!(get("agent"), 20);
+        assert_eq!(get("other"), 0);
+        assert_eq!(get("gap"), 0);
+        assert_eq!(response.observed_ms, Some(20));
+    }
+
+    #[test]
+    fn terminal_task_without_boundary_does_not_extend_to_request_time() {
+        let rows = vec![span("agent", 20, 50)];
+        let first = aggregate(
+            1,
+            7,
+            "FAILED",
+            session(Some(10), None),
+            rows.clone(),
+            Vec::new(),
+            1_000,
+        );
+        let second = aggregate(
+            1,
+            7,
+            "FAILED",
+            session(Some(10), None),
+            rows,
+            Vec::new(),
+            2_000,
+        );
+
+        assert_eq!(first.wall_time_ms, Some(40));
+        assert_eq!(second.wall_time_ms, Some(40));
     }
 
     #[test]
