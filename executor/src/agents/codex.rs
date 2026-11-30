@@ -3646,7 +3646,8 @@ async fn read_shared_turn_notifications(
         let auto_approve_mcp_tool_calls = options.mcp_tool_approval.auto_approve(&message);
         let single_approval = options.stand_in_single_approval
             && options.mcp_tool_approval.requires_single_approval(&message);
-        if prepare_runtime_notification(&mut message, auto_approve_mcp_tool_calls, single_approval) {
+        if prepare_runtime_notification(&mut message, auto_approve_mcp_tool_calls, single_approval)
+        {
             if let Some(sender) = &options.notifications {
                 let _ = sender.send(message.clone());
             }
@@ -7119,7 +7120,8 @@ fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str 
     if let Some(profile) = external_work::profile(request) {
         return profile;
     }
-    if !request.owner_stand_in_chat && crate::runtime_work::stand_in_requires_confirmation(request) {
+    if !request.owner_stand_in_chat && crate::runtime_work::stand_in_requires_confirmation(request)
+    {
         return CODEX_READ_ONLY_PERMISSION_PROFILE;
     }
     match requested_codex_permission_profile(request) {

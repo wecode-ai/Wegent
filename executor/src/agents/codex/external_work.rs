@@ -234,7 +234,10 @@ mod tests {
                 permission_config(&request)["default_permissions"],
                 expected_profile
             );
-            assert!(matches!(codex_mcp_tool_approval(&request), McpToolApproval::Native));
+            assert!(matches!(
+                codex_mcp_tool_approval(&request),
+                McpToolApproval::Native
+            ));
             assert_eq!(
                 codex_auto_approve_commands(&request),
                 command_approval == Some(StandInCommandApproval::Automatic)

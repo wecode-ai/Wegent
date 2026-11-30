@@ -103,8 +103,7 @@ pub(super) fn stand_in_mcp_approval_overrides(
     }
     let mut result = Vec::new();
     for (name, tools) in servers {
-        if request.owner_stand_in_chat
-            && name != crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
+        if request.owner_stand_in_chat && name != crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
         {
             continue;
         }
