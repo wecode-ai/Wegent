@@ -96,12 +96,16 @@ async def test_refresh_requires_successful_playwright_response(status):
 
     url = "https://example.com/hours"
     body = "Open 9am-6pm."
+    main_frame = FakeFrame(f"<p>{body}</p>", body, url=url)
     page = SimpleNamespace(
         url=url,
         on=MagicMock(),
         goto=AsyncMock(return_value=SimpleNamespace(status=status, headers={})),
-        frames=[FakeFrame(f"<p>{body}</p>", body, url=url)],
+        main_frame=main_frame,
+        frames=[main_frame],
         title=AsyncMock(return_value=""),
+        evaluate_handle=AsyncMock(return_value=object()),
+        evaluate=AsyncMock(return_value=True),
     )
     context = SimpleNamespace(new_page=AsyncMock(return_value=page), route=AsyncMock())
     browser = SimpleNamespace(new_context=AsyncMock(return_value=context))
@@ -199,6 +203,145 @@ async def test_refresh_excludes_failed_frame_after_redirect(
     assert [part.url for part in result.source_parts] == (
         [successful_url] if include_successful_frame else []
     )
+
+
+@pytest.mark.parametrize("script_navigation", [False, True])
+async def test_refresh_uses_the_main_document_response(monkeypatch, script_navigation):
+    from urllib.parse import urlsplit
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import Page, async_playwright
+
+    body = "Open 9am–6pm."
+    waiting_for_content = asyncio.Event()
+    wait_for_selector = Page.wait_for_selector
+
+    async def wait_for_content(page, selector, **kwargs):
+        waiting_for_content.set()
+        return await wait_for_selector(page, selector, **kwargs)
+
+    async def serve(request):
+        if request.path == "/redirect":
+            raise web.HTTPFound("/hours")
+        if request.path == "/script":
+            html = "<script>fetch('/ready').then(() => location.assign('/failed'))</script>"
+        elif request.path == "/ready":
+            await waiting_for_content.wait()
+            return web.Response()
+        elif request.path == "/failed":
+            return web.Response(
+                text='<iframe src="/hours" onload="this.id=\'arrival\'"></iframe>',
+                content_type="text/html",
+                status=500,
+            )
+        else:
+            html = f'<p id="arrival">{body}</p>'
+        return web.Response(text=html, content_type="text/html")
+
+    monkeypatch.setattr(Page, "wait_for_selector", wait_for_content)
+    monkeypatch.setattr(
+        "app.services.web_scraper.security._validate_url_for_ssrf",
+        lambda url: urlsplit(url).hostname == "127.0.0.1",
+    )
+    app = web.Application()
+    app.router.add_get("/{path}", serve)
+    async with TestServer(app) as server, async_playwright() as playwright:
+        start = "/script" if script_navigation else "/redirect"
+        final = "/failed" if script_navigation else "/hours"
+        try:
+            result = await PlaywrightFrameExtractionStrategy()._scrape_once(
+                playwright=playwright,
+                url=str(server.make_url(start)),
+                policy=ScrapePolicy(
+                    allow_short_content=True, wait_for="#arrival", page_timeout_ms=5000
+                ),
+                profile=BrowserProfile(name="desktop_chrome_cn"),
+                proxy_plan=ProxyPlan(mode=ProxyMode.NONE),
+                guard=WebScraperUrlGuard(),
+                use_proxy=False,
+            )
+        except PlaywrightError as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+
+        assert result.final_url == str(server.make_url(final))
+    assert result.status_code == (500 if script_navigation else 200)
+    assert result.success == (not script_navigation)
+    assert (body in result.markdown) == (not script_navigation)
+
+
+@pytest.mark.parametrize("action", ["replace-state", "history-url-change", "reload"])
+async def test_refresh_distinguishes_history_updates_and_reload(monkeypatch, action):
+    from urllib.parse import urlsplit
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import async_playwright
+
+    body = "Open 9am–6pm."
+    history_suffix = "?view=hours" if action == "history-url-change" else ""
+    strategy = PlaywrightFrameExtractionStrategy()
+    extract = strategy._extract_source_parts
+
+    async def extract_then_navigate(page, *args, **kwargs):
+        url = page.url
+        parts = await extract(page, *args, **kwargs)
+        assert [part.markdown for part in parts] == [body]
+        if action == "reload":
+            response = await page.reload(wait_until="domcontentloaded")
+            assert response.status == 200
+        else:
+            await page.evaluate(
+                "(url) => history.replaceState({ ready: true }, '', url)",
+                url + history_suffix,
+            )
+        assert page.url == url + history_suffix
+        return parts
+
+    async def serve(request):
+        html = (
+            '<iframe src="/hours"></iframe>'
+            if request.path == "/main"
+            else f"<p>{body}</p>"
+        )
+        return web.Response(text=html, content_type="text/html")
+
+    monkeypatch.setattr(strategy, "_extract_source_parts", extract_then_navigate)
+    monkeypatch.setattr(
+        "app.services.web_scraper.security._validate_url_for_ssrf",
+        lambda url: urlsplit(url).hostname == "127.0.0.1",
+    )
+    app = web.Application()
+    app.router.add_get("/{path}", serve)
+    async with TestServer(app) as server, async_playwright() as playwright:
+        url = str(server.make_url("/main"))
+        try:
+            result = await strategy._scrape_once(
+                playwright=playwright,
+                url=url,
+                policy=ScrapePolicy(allow_short_content=True, wait_until="load"),
+                profile=BrowserProfile(name="desktop_chrome_cn"),
+                proxy_plan=ProxyPlan(mode=ProxyMode.NONE),
+                guard=WebScraperUrlGuard(),
+                use_proxy=False,
+            )
+        except PlaywrightError as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+
+    assert result.success == (action != "reload")
+    if action == "reload":
+        assert not result.markdown
+        assert result.error_message == "The main web document changed during extraction"
+    else:
+        assert result.final_url == url + history_suffix
+        assert result.status_code == 200
+        assert body in result.markdown
 
 
 async def test_playwright_frame_prefers_html_markdown() -> None:

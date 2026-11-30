@@ -11,6 +11,7 @@ import app.services.web_scraper.pdf_extractor as pdf_extractor_module
 import app.services.web_scraper.security as security_module
 from app.services.web_scraper.models import ERROR_INVALID_URL, InternalScrapeResult
 from app.services.web_scraper.pdf_extractor import PdfExtractor
+from app.services.web_scraper.policy import ScrapePolicy
 from app.services.web_scraper.proxy import ProxyMode, ProxyPlan
 from app.services.web_scraper.scraper_service import ScrapedContent, WebScraperService
 from app.services.web_scraper.security import WebScraperUrlGuard
@@ -180,6 +181,89 @@ async def test_refresh_checks_crawl4ai_final_http_response(
     fallback.assert_not_awaited()
 
 
+@pytest.mark.parametrize("fails_during_merge", [False, True])
+async def test_refresh_only_rejects_iframe_failures_that_can_enter_crawl4ai_html(
+    monkeypatch, fails_during_merge
+):
+    service = prepare_service(monkeypatch)
+    url = "https://example.com/hours"
+    body = "Open 9am–6pm."
+    failed_body = "Closed Monday."
+    hooks = {}
+    listeners = {}
+    frame = MagicMock(url=f"{url}/frame")
+    removed = False
+
+    def fail_frame():
+        listeners["response"](
+            SimpleNamespace(
+                status=500,
+                request=SimpleNamespace(
+                    frame=frame,
+                    resource_type="document",
+                    is_navigation_request=lambda: True,
+                ),
+            )
+        )
+
+    async def content_frame():
+        if not fails_during_merge:
+            fail_frame()
+        return frame
+
+    async def remove_iframe(script):
+        nonlocal removed
+        removed = True
+
+    iframe = SimpleNamespace(content_frame=content_frame, evaluate=remove_iframe)
+    page = SimpleNamespace(
+        url=url,
+        main_frame=MagicMock(url=url),
+        on=listeners.__setitem__,
+        remove_listener=MagicMock(),
+        query_selector_all=AsyncMock(return_value=[iframe]),
+    )
+
+    async def merge_iframes(page):
+        if fails_during_merge:
+            fail_frame()
+
+    async def arun(**kwargs):
+        await hooks["on_page_context_created"](page)
+        await hooks["before_retrieve_html"](page)
+        await hooks["before_return_html"](page)
+        return SimpleNamespace(
+            status_code=200,
+            url=url,
+            metadata={},
+            success=True,
+            markdown=body if removed else f"{body}\n\n{failed_body}",
+        )
+
+    crawler = SimpleNamespace(
+        crawler_strategy=SimpleNamespace(
+            set_hook=hooks.__setitem__, process_iframes=merge_iframes
+        ),
+        start=AsyncMock(),
+        arun=arun,
+    )
+    monkeypatch.setattr("crawl4ai.AsyncWebCrawler", lambda **kwargs: crawler)
+    monkeypatch.setattr(
+        service._crawl4ai_strategy, "_validate_redirect_chain", AsyncMock()
+    )
+    monkeypatch.setattr(service._guard, "validate_final_url", lambda *urls: None)
+    monkeypatch.setattr(
+        service._policy_resolver,
+        "resolve",
+        lambda url: ScrapePolicy(fallback_enabled=False),
+    )
+
+    result = await service.scrape_url(url, allow_short_content=True)
+
+    assert result.success == (not fails_during_merge)
+    assert (result.content or "") == ("" if fails_during_merge else body)
+
+
 @pytest.mark.parametrize(
     ("path", "success"),
     [("redirect", True), ("script", False), ("failed_frame", False), ("mixed", True)],
@@ -196,7 +280,6 @@ async def test_crawl4ai_refresh_filters_failed_document_responses(
     from playwright.async_api import Error as PlaywrightError
 
     from app.core.config import settings
-    from app.services.web_scraper.policy import ScrapePolicy
     from app.services.web_scraper.security import fetch_domain_admission
 
     good_body = "Open 9am–6pm."
