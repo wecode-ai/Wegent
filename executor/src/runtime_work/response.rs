@@ -491,10 +491,11 @@ fn git_directories_at_workspace(workspace_path: &str) -> Option<(PathBuf, PathBu
 
 fn git_origin_url(config: &str) -> Option<String> {
     let mut in_origin = false;
-    for line in config.lines() {
-        let line = line.trim();
+    let mut lines = config.lines();
+    while let Some(line) = lines.next() {
+        let line = line.trim_start();
         if line.starts_with('[') {
-            in_origin = line.eq_ignore_ascii_case("[remote \"origin\"]");
+            in_origin = line.trim_end().eq_ignore_ascii_case("[remote \"origin\"]");
             continue;
         }
         if !in_origin {
@@ -504,11 +505,64 @@ fn git_origin_url(config: &str) -> Option<String> {
             continue;
         };
         if key.trim().eq_ignore_ascii_case("url") {
-            return Some(crate::local::command::strip_http_userinfo(value.trim()))
-                .filter(|value| !value.is_empty());
+            let value = read_git_config_value(value, &mut lines)?;
+            let redacted = crate::local::command::strip_http_userinfo(&value);
+            // An incomplete or malformed HTTP authority may itself be a
+            // credential fragment. Only publish a valid redacted HTTP URL.
+            if redacted.split_once("://").is_some_and(|(scheme, _)| {
+                let scheme = scheme.trim_start();
+                scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+            }) && (redacted.chars().any(char::is_control) || url::Url::parse(&redacted).is_err())
+            {
+                return None;
+            }
+            return Some(redacted).filter(|value| !value.is_empty());
         }
     }
     None
+}
+
+fn read_git_config_value<'a>(mut line: &'a str, lines: &mut std::str::Lines<'a>) -> Option<String> {
+    let mut value = String::new();
+    let mut quoted = false;
+    let mut end = 0;
+    'logical: loop {
+        let mut chars = line.chars();
+        while let Some(character) = chars.next() {
+            match character {
+                '\\' => {
+                    let escaped = match chars.next() {
+                        Some('n') => '\n',
+                        Some('t') => '\t',
+                        Some('b') => '\u{8}',
+                        Some(character @ ('\\' | '"')) => character,
+                        Some(_) => return None,
+                        None => {
+                            line = lines.next()?;
+                            continue 'logical;
+                        }
+                    };
+                    value.push(escaped);
+                    end = value.len();
+                }
+                '"' => quoted = !quoted,
+                '#' | ';' if !quoted => break 'logical,
+                character if !quoted && value.is_empty() && character.is_ascii_whitespace() => {}
+                character => {
+                    value.push(character);
+                    if quoted || !character.is_ascii_whitespace() {
+                        end = value.len();
+                    }
+                }
+            }
+        }
+        break;
+    }
+    if quoted {
+        return None;
+    }
+    value.truncate(end);
+    Some(value)
 }
 
 impl Default for RuntimeTaskLink {

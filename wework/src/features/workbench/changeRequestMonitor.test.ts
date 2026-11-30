@@ -462,6 +462,192 @@ describe('ChangeRequestMonitor', () => {
     }
   })
 
+  it('does not replay an older linked refresh failure when its branch resolves late', async () => {
+    const firstRemote = deferred<DeviceCommandResponse>()
+    const secondRemote = deferred<DeviceCommandResponse>()
+    const initial = observationWork()
+    const newer = observationWork()
+    const subscription = connectionEventSubscriptions(
+      newer.chats[0].tasks[0].runtimeHandle?.connectionEventSubscriptions
+    )[0]
+    subscription.last_collected_at! += 1000
+    subscription.resource_states![0].observedAt = '2026-11-15T00:00:01Z'
+    subscription.resource_states![0].data.title = 'New observation'
+    const remote = pushRemoteReply('https://github.com/fork/repo')
+    let lookups = 0
+    let reads = 0
+    const executeCommand = vi
+      .fn<DeviceCommandApi['executeCommand']>()
+      .mockImplementation(async (_device, request) => {
+        if (request.command_key === 'git_push_remote_url') {
+          lookups++
+          return lookups === 1 ? remote : lookups === 2 ? firstRemote.promise : secondRemote.promise
+        }
+        return ++reads === 1
+          ? { success: false, stdout: '', stderr: '', error: 'connector_auth_required' }
+          : { success: true, stdout: { subscription }, stderr: '' }
+      })
+    const monitor = new ChangeRequestMonitor({ executeCommand })
+    monitor.syncConnectionObservations(initial, devices)
+    const branch = {
+      deviceId: 'local-device',
+      taskId: 'task',
+      workspacePath: '/repo',
+      remoteUrl: 'https://github.com/org/repo',
+      branch: 'fix/status',
+    }
+    const exact = linkedChangeRequestTarget('local-device', 'https://github.com/org/repo/pull/1')!
+    const stops = [monitor.register(branch), monitor.register(exact)]
+    let first: Promise<void> | undefined
+    let second: Promise<void> | undefined
+    try {
+      await monitor.refresh()
+      first = monitor.refresh({ shareInflight: false })
+      await vi.waitFor(() =>
+        expect(monitor.getSnapshot(exact)?.observation?.state).toBe('auth_required')
+      )
+      second = monitor.refresh({ shareInflight: false })
+      await vi.waitFor(() =>
+        expect(monitor.getSnapshot(exact)).toMatchObject({
+          changeRequest: { title: 'New observation' },
+          observation: { state: 'observing' },
+          stale: false,
+        })
+      )
+      firstRemote.resolve(remote)
+      await first
+      expect(monitor.getSnapshot(exact)).toMatchObject({
+        changeRequest: { title: 'New observation' },
+        observation: { state: 'observing' },
+        stale: false,
+      })
+      expect(monitor.getSnapshot(branch)).toMatchObject({
+        changeRequest: { title: 'New observation' },
+        observation: { state: 'observing' },
+        stale: false,
+      })
+      expect(reads).toBe(2)
+      secondRemote.resolve(remote)
+      await second
+      expect(reads).toBe(2)
+    } finally {
+      firstRemote.resolve(remote)
+      secondRemote.resolve(remote)
+      await Promise.allSettled([first, second])
+      stops.forEach(stop => stop())
+    }
+  })
+
+  it('publishes a ready branch before another workspace resolves and reuses its observer', async () => {
+    let slow = deferred<DeviceCommandResponse>()
+    const remote = pushRemoteReply('https://github.com/fork/repo')
+    const fixture = createConnectionObserverFixture()
+    const executeCommand = vi
+      .fn<DeviceCommandApi['executeCommand']>()
+      .mockImplementation(async (_device, request) =>
+        request.command_key === 'git_push_remote_url'
+          ? request.path === '/slow'
+            ? slow.promise
+            : remote
+          : fixture(request)
+      )
+    const monitor = new ChangeRequestMonitor({ executeCommand })
+    monitor.syncConnectionObservations(null, devices)
+    const first = {
+      deviceId: 'local-device',
+      taskId: 'slow-task',
+      workspacePath: '/slow',
+      remoteUrl: 'https://github.com/org/repo',
+      branch: 'fix/status',
+    }
+    const second = { ...first, taskId: 'fast-task', workspacePath: '/fast' }
+    const stops = [monitor.register(first), monitor.register(second)]
+    let refreshing = monitor.refresh()
+    try {
+      await vi.waitFor(() => expect(monitor.getSnapshot(second)?.changeRequest?.number).toBe(1))
+      expect(monitor.getSnapshot(first)).toBeNull()
+      slow.resolve(remote)
+      await refreshing
+      expect(monitor.getSnapshot(first)?.changeRequest?.number).toBe(1)
+      expect(
+        executeCommand.mock.calls.filter(
+          ([, request]) => request.command_key === 'connection_observer_start'
+        )
+      ).toHaveLength(1)
+
+      slow = deferred<DeviceCommandResponse>()
+      refreshing = monitor.refresh({ shareInflight: false })
+      await vi.waitFor(() =>
+        expect(
+          executeCommand.mock.calls.filter(
+            ([, request]) => request.command_key === 'connection_observer_refresh'
+          )
+        ).toHaveLength(1)
+      )
+      slow.resolve(remote)
+      await refreshing
+      expect(
+        executeCommand.mock.calls.filter(
+          ([, request]) => request.command_key === 'connection_observer_refresh'
+        )
+      ).toHaveLength(1)
+    } finally {
+      slow.resolve(remote)
+      await Promise.allSettled([refreshing])
+      stops.forEach(stop => stop())
+    }
+  })
+
+  it('collects again when a previous branch observer was released before a later workspace resolves', async () => {
+    const pending = deferred<DeviceCommandResponse>()
+    const remote = pushRemoteReply('https://github.com/fork/repo')
+    const fixture = createConnectionObserverFixture()
+    const executeCommand = vi
+      .fn<DeviceCommandApi['executeCommand']>()
+      .mockImplementation(async (_device, request) =>
+        request.command_key === 'git_push_remote_url'
+          ? request.path === '/slow'
+            ? pending.promise
+            : remote
+          : fixture(request)
+      )
+    const monitor = new ChangeRequestMonitor({ executeCommand })
+    monitor.syncConnectionObservations(null, devices)
+    const slow = {
+      deviceId: 'local-device',
+      taskId: 'slow-task',
+      workspacePath: '/slow',
+      remoteUrl: 'https://github.com/org/repo',
+      branch: 'fix/status',
+    }
+    const fast = { ...slow, taskId: 'fast-task', workspacePath: '/fast' }
+    const stopSlow = monitor.register(slow)
+    const stopFast = monitor.register(fast)
+    const refreshing = monitor.refresh()
+    try {
+      await vi.waitFor(() => expect(monitor.getSnapshot(fast)?.changeRequest?.number).toBe(1))
+      stopFast()
+      expect(
+        executeCommand.mock.calls.filter(
+          ([, request]) => request.command_key === 'connection_observer_stop'
+        )
+      ).toHaveLength(1)
+      pending.resolve(remote)
+      await refreshing
+      expect(monitor.getSnapshot(slow)?.changeRequest?.number).toBe(1)
+      expect(
+        executeCommand.mock.calls.filter(
+          ([, request]) => request.command_key === 'connection_observer_start'
+        )
+      ).toHaveLength(2)
+    } finally {
+      pending.resolve(remote)
+      await Promise.allSettled([refreshing])
+      stopSlow()
+      stopFast()
+    }
+  })
+
   it('drops a branch snapshot when its device alias moves while a collection is pending', async () => {
     const fixture = createConnectionObserverFixture()
     const pending = deferred<DeviceCommandResponse>()

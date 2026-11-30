@@ -28,7 +28,10 @@ import {
   observationFailureState,
 } from './resourceObservation'
 import type { ChangeRequest } from '@/types/environment'
-import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
+import {
+  connectionEventSubscriptions,
+  type ConnectionEventSubscription,
+} from '@/lib/runtime-connection-events'
 import { changeRequestObserverKey, ChangeRequestUiObserver } from './changeRequestUiObserver'
 import {
   findNativeLocalWorkbenchDevice,
@@ -45,6 +48,16 @@ interface BranchRemote {
   remoteUrl: string | null
   available: boolean
 }
+
+type ObservationRefreshResult =
+  | { subscription: ConnectionEventSubscription }
+  | { error: string; lastCollectedAt: number }
+
+type ObservationRefreshes = Map<string, Promise<ObservationRefreshResult>>
+type ObserverReads = Map<
+  string,
+  { activation: object | undefined; pending: Promise<TaskChangeRequestSnapshot | null> }
+>
 
 interface CachedSnapshots {
   snapshots: Record<string, TaskChangeRequestSnapshot>
@@ -122,7 +135,11 @@ function readCache(): Map<string, TaskChangeRequestSnapshot> {
     return new Map(
       Object.entries(parsed?.snapshots ?? {}).filter(([, snapshot]) => {
         const fetchedAt = Date.parse(snapshot.fetchedAt)
-        return Number.isFinite(fetchedAt) && now - fetchedAt <= MAX_CACHE_AGE_MS
+        return (
+          Boolean(snapshot.sourceDeviceId) &&
+          Number.isFinite(fetchedAt) &&
+          now - fetchedAt <= MAX_CACHE_AGE_MS
+        )
       })
     )
   } catch {
@@ -152,7 +169,10 @@ export class ChangeRequestMonitor {
   private readonly branchRemotes = new Map<string, BranchRemote>()
   private readonly listeners = new Set<() => void>()
   private revision = 0
+  private cacheDirty = false
   private readonly refreshes = new Map<boolean, { revision: number; promise: Promise<void> }>()
+  private readonly latestObservationRefreshes: ObservationRefreshes = new Map()
+  private activeRefreshes = 0
   private leaseRenewalTimer: number | null = null
   private refreshScheduled = false
   private targetRevision = 0
@@ -203,15 +223,24 @@ export class ChangeRequestMonitor {
     return this.revision
   }
 
+  private publishSnapshots(): void {
+    this.revision++
+    this.cacheDirty = true
+    this.listeners.forEach(listener => listener())
+  }
+
+  private persistCache(): void {
+    if (!this.cacheDirty) return
+    writeCache(this.snapshots)
+    this.cacheDirty = false
+  }
+
   getSnapshot(target: TaskChangeRequestTarget): TaskChangeRequestSnapshot | null {
     const key = targetKey(target)
     const snapshot = this.snapshots.get(key)
     if (!snapshot) return null
     if (target.changeRequestUrl) {
-      return snapshot.sourceDeviceId &&
-        snapshot.sourceDeviceId !== this.resolvedDeviceId(target.deviceId)
-        ? null
-        : snapshot
+      return snapshot.sourceDeviceId === this.resolvedDeviceId(target.deviceId) ? snapshot : null
     }
     const remote = this.branchRemotes.get(key)
     return remote?.deviceId === this.resolvedDeviceId(target.deviceId) &&
@@ -385,7 +414,7 @@ export class ChangeRequestMonitor {
 
   private async refreshObservations(
     watches: ChangeRequestObservation[],
-    refreshed: Map<string, Promise<string | null>>
+    refreshed: ObservationRefreshes
   ): Promise<void> {
     if (!watches.length) return
     const unique = new Map(
@@ -401,14 +430,45 @@ export class ChangeRequestMonitor {
         if (!pending) {
           pending = this.collectObservation(watch, deviceId)
           refreshed.set(key, pending)
+          this.latestObservationRefreshes.set(key, pending)
         }
-        const error = await pending
+        let result = await pending
+        // A branch may join a settled request after another refresh has started.
+        // Project the latest result for this watch rather than replaying old health.
+        while (this.latestObservationRefreshes.get(key) !== pending) {
+          const latest = this.latestObservationRefreshes.get(key)
+          if (!latest) return
+          pending = latest
+          result = await pending
+        }
         if (this.resolvedDeviceId(watch.deviceId) !== deviceId) return
+        if ('subscription' in result) {
+          const subscription = result.subscription
+          for (const entry of this.connectionObservations) {
+            if (!this.sameObservation(entry, watch)) continue
+            if (
+              (entry.subscription.last_collected_at ?? -1) > (subscription.last_collected_at ?? -1)
+            )
+              continue
+            entry.subscription = {
+              ...entry.subscription,
+              resource_states: subscription.resource_states,
+              last_collected_at: subscription.last_collected_at,
+              error_code: subscription.error_code,
+              refresh_pending: subscription.refresh_pending,
+            }
+          }
+        }
         for (const { target } of this.targets.values()) {
           const current = this.observationFor(target)
           if (!current || !this.sameObservation(current, watch)) continue
           const snapshot = this.sharedSnapshot(target) ?? this.getSnapshot(target)
           if (!snapshot) continue
+          const error =
+            'error' in result &&
+            (current.subscription.last_collected_at ?? -1) <= result.lastCollectedAt
+              ? result.error
+              : null
           this.snapshots.set(
             targetKey(target),
             error
@@ -429,15 +489,14 @@ export class ChangeRequestMonitor {
         }
       })
     )
-    this.revision++
-    writeCache(this.snapshots)
-    this.listeners.forEach(listener => listener())
+    this.publishSnapshots()
   }
 
   private async collectObservation(
     watch: ChangeRequestObservation,
     deviceId: string
-  ): Promise<string | null> {
+  ): Promise<ObservationRefreshResult> {
+    const lastCollectedAt = watch.subscription.last_collected_at ?? -1
     try {
       const result = await this.api.executeCommand(deviceId, {
         command_key: 'connection_observation_refresh',
@@ -458,22 +517,9 @@ export class ChangeRequestMonitor {
           subscription.observation_id !== watch.subscription.observation_id)
       )
         throw new Error(result.error || 'connection_refresh_failed')
-      if (this.resolvedDeviceId(watch.deviceId) !== deviceId) return null
-      for (const entry of this.connectionObservations) {
-        if (!this.sameObservation(entry, watch)) continue
-        if ((entry.subscription.last_collected_at ?? -1) > (subscription.last_collected_at ?? -1))
-          continue
-        entry.subscription = {
-          ...entry.subscription,
-          resource_states: subscription.resource_states,
-          last_collected_at: subscription.last_collected_at,
-          error_code: subscription.error_code,
-          refresh_pending: subscription.refresh_pending,
-        }
-      }
-      return null
+      return { subscription }
     } catch (failure) {
-      return observationErrorCode(failure)
+      return { error: observationErrorCode(failure), lastCollectedAt }
     }
   }
 
@@ -501,7 +547,11 @@ export class ChangeRequestMonitor {
     return remoteUrl ? { ...target, remoteUrl, deviceId } : null
   }
 
-  private async resolveBranchRemotes(targets: TaskChangeRequestTarget[]): Promise<void> {
+  private async refreshBranches(
+    targets: TaskChangeRequestTarget[],
+    options: { shareInflight?: boolean },
+    refreshed: ObservationRefreshes
+  ): Promise<void> {
     const groups = new Map<string, TaskChangeRequestTarget[]>()
     for (const target of targets) {
       const deviceId = this.deviceAliases.get(target.deviceId) ?? target.deviceId
@@ -510,11 +560,12 @@ export class ChangeRequestMonitor {
       group.push(target)
       groups.set(key, group)
     }
-    const batches = [...groups.values()]
-    let changed = false
-    for (let offset = 0; offset < batches.length; offset += 4) {
-      await Promise.all(
-        batches.slice(offset, offset + 4).map(async group => {
+    const remaining = groups.values()
+    const reads: ObserverReads = new Map()
+    await Promise.all(
+      Array.from({ length: Math.min(4, groups.size) }, async () => {
+        for (const group of remaining) {
+          let changed = false
           const first = group[0]
           const deviceId = this.deviceAliases.get(first.deviceId) ?? first.deviceId
           let remoteUrl: string | null = null
@@ -584,14 +635,11 @@ export class ChangeRequestMonitor {
             }
             changed = true
           }
-        })
-      )
-    }
-    if (changed) {
-      this.revision++
-      writeCache(this.snapshots)
-      this.listeners.forEach(listener => listener())
-    }
+          if (changed) this.publishSnapshots()
+          await this.refreshResolved(group, options, refreshed, reads)
+        }
+      })
+    )
   }
 
   private supportsEventProtocol(deviceId: string): boolean {
@@ -620,7 +668,8 @@ export class ChangeRequestMonitor {
 
   private async loadVisibleTargets(
     targets: TaskChangeRequestTarget[],
-    force: boolean
+    force: boolean,
+    reads: ObserverReads
   ): Promise<TaskChangeRequestSnapshot[]> {
     const grouped = new Map<string, TaskChangeRequestTarget[]>()
     for (const target of targets) {
@@ -637,8 +686,16 @@ export class ChangeRequestMonitor {
         groups.slice(offset, offset + 4).map(async group => {
           const resolved = this.observerTarget(group[0])
           if (!resolved) return []
-          const result = await this.uiObservers.read(resolved, force)
-          return result
+          const key = changeRequestObserverKey(resolved)
+          const activation = this.uiObservers.activationIdentity(resolved)
+          let read = reads.get(key)
+          if (!read || !activation || read.activation !== activation) {
+            const pending = this.uiObservers.read(resolved, force)
+            read = { activation: this.uiObservers.activationIdentity(resolved), pending }
+            reads.set(key, read)
+          }
+          const result = await read.pending
+          return result && read.activation === this.uiObservers.activationIdentity(resolved)
             ? group.map(target => ({
                 ...result,
                 target,
@@ -659,17 +716,22 @@ export class ChangeRequestMonitor {
       return
     }
     if (!this.targets.size) return
-    const refreshed = new Map<string, Promise<string | null>>()
-    await Promise.all([
-      this.refreshLane(true, options, refreshed),
-      this.refreshLane(false, options, refreshed),
-    ])
+    const refreshed: ObservationRefreshes = new Map()
+    this.activeRefreshes++
+    try {
+      await Promise.all([
+        this.refreshLane(true, options, refreshed),
+        this.refreshLane(false, options, refreshed),
+      ])
+    } finally {
+      if (--this.activeRefreshes === 0) this.latestObservationRefreshes.clear()
+    }
   }
 
   private async refreshLane(
     linked: boolean,
     options: { shareInflight?: boolean; changed?: Set<string> },
-    refreshed: Map<string, Promise<string | null>>
+    refreshed: ObservationRefreshes
   ): Promise<void> {
     let pending = this.refreshes.get(linked)
     while (pending) {
@@ -690,11 +752,17 @@ export class ChangeRequestMonitor {
     const revision = this.targetRevision
     const run = linked
       ? this.refreshResolved(targets, options, refreshed)
-      : this.resolveBranchRemotes(
-          targets.filter(target => this.supportsEventProtocol(target.deviceId))
-        ).then(() => this.refreshResolved(targets, options, refreshed))
-    if (!run) return
+      : this.refreshBranches(
+          targets.filter(target => this.supportsEventProtocol(target.deviceId)),
+          options,
+          refreshed
+        )
+    if (!run) {
+      this.persistCache()
+      return
+    }
     const promise = run.finally(() => {
+      this.persistCache()
       this.refreshes.delete(linked)
       if (
         linked &&
@@ -718,7 +786,8 @@ export class ChangeRequestMonitor {
   private refreshResolved(
     capturedTargets: TaskChangeRequestTarget[],
     options: { shareInflight?: boolean },
-    refreshed: Map<string, Promise<string | null>>
+    refreshed: ObservationRefreshes,
+    reads: ObserverReads = new Map()
   ): Promise<void> | undefined {
     this.synchronizeUiObservers()
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
@@ -767,11 +836,7 @@ export class ChangeRequestMonitor {
         projected = true
       }
     }
-    if (projected) {
-      this.revision++
-      this.listeners.forEach(listener => listener())
-      writeCache(this.snapshots)
-    }
+    if (projected) this.publishSnapshots()
     const targets = currentTargets.filter(target => !this.observationFor(target))
     const watches =
       options.shareInflight === false
@@ -782,7 +847,7 @@ export class ChangeRequestMonitor {
     if (targets.length === 0 && watches.length === 0) return
     return Promise.all([
       this.refreshObservations(watches, refreshed),
-      this.loadVisibleTargets(targets, options.shareInflight === false),
+      this.loadVisibleTargets(targets, options.shareInflight === false, reads),
     ]).then(([, results]) => {
       let changed = false
       for (const result of results) {
@@ -851,10 +916,7 @@ export class ChangeRequestMonitor {
         })
         changed = true
       }
-      if (!changed) return
-      this.revision += 1
-      writeCache(this.snapshots)
-      this.listeners.forEach(listener => listener())
+      if (changed) this.publishSnapshots()
     })
   }
 

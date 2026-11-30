@@ -8,12 +8,50 @@ use super::*;
 
 #[test]
 fn git_origin_url_excludes_http_userinfo() {
-    let config =
-        "[remote \"origin\"]\n url = https://fixture:synthetic@github.com/owner/repo.git\n";
-    assert_eq!(
-        git_origin_url(config).as_deref(),
-        Some("https://github.com/owner/repo.git")
-    );
+    let workspace = tempfile::tempdir().unwrap();
+    let git_dir = workspace.path().join(".git");
+    fs::create_dir(&git_dir).unwrap();
+    fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let workspace_path = workspace.path().to_str().unwrap();
+
+    for (configured, expected) in [
+        (
+            "https://fixture:synthetic@github.com/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "https://fixture:synthetic\\\n@github.com/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "\"https://fixture:synthetic\\\r\n  @github.com:8443/owner/repo.git\" # comment\\\n",
+            Some("https://github.com:8443/owner/repo.git"),
+        ),
+        (
+            "ht\"tps\"://fixture:synthetic\\\n\\\n@github.com/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "git@github.com:owner/repo.git\n",
+            Some("git@github.com:owner/repo.git"),
+        ),
+        ("\"../repo with spaces\"\n", Some("../repo with spaces")),
+        ("https://fixture:synthetic\\\n", None),
+        ("https://fixture:synthetic # comment\n", None),
+        (
+            "\"https://fixture:synthetic\\n@github.com/owner/repo.git\"\n",
+            None,
+        ),
+    ] {
+        fs::write(
+            git_dir.join("config"),
+            format!("[remote \"origin\"]\n url = {configured}"),
+        )
+        .unwrap();
+        let info = git_info_for_workspace(None, workspace_path).unwrap();
+        assert_eq!(info["currentBranch"], "main");
+        assert_eq!(info["originUrl"].as_str(), expected);
+    }
 }
 
 #[test]
