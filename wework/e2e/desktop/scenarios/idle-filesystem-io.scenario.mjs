@@ -43,8 +43,7 @@ async function readTrace(path) {
 export async function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) {
   const directory = await realpath(resultDir)
   const temp = join(directory, 'io-temp')
-  await mkdir(executorHome, { recursive: true })
-  const logs = join(await realpath(executorHome), 'logs')
+  const logs = join(executorHome, 'logs')
   const tracePath = join(directory, 'idle-filesystem-raw-trace.json')
   const stale = Array.from({ length: STALE_IMAGES }, (_, index) => `${IMAGE_PREFIX}stale-${index}`)
   const fresh = `${IMAGE_PREFIX}fresh`
