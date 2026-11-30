@@ -68,8 +68,13 @@ impl RuntimeWorkRpcHandler {
             };
             self.control_backend(context, &path, address).await?;
         }
+        let project_store = if space["store"] == "local" {
+            "local"
+        } else {
+            "cloud"
+        };
         intent["cloudProjectId"] = json!(project);
-        intent["origin"] = json!({"type":if item.is_some() {"board_task"} else {"project_task"},"projectStore":space["store"],"cloudProjectId":project});
+        intent["origin"] = json!({"type":if item.is_some() {"board_task"} else {"project_task"},"projectStore":project_store,"cloudProjectId":project});
         if let Some(item) = item {
             intent["origin"]["loopItemId"] = json!(item)
         }

@@ -4,14 +4,11 @@ use serde_json::{json, Value};
 
 pub(crate) const INTERACTION_URI: &str = "ui://wework-control/interaction.html";
 
-pub(super) fn tool_metadata(name: &str) -> Value {
+pub(super) fn tool_metadata(name: &str, catalog: &[Value]) -> Value {
     let mut ui = json!({"visibility":["model"]});
     if name == "present_interaction" {
         ui["resourceUri"] = json!(INTERACTION_URI);
-    } else if super::capabilities()
-        .iter()
-        .any(|tool| tool["name"] == name)
-    {
+    } else if catalog.iter().any(|tool| tool["name"] == name) {
         ui["visibility"] = json!(["model", "app"]);
     }
     json!({"ui":ui})

@@ -90,31 +90,93 @@ impl RuntimeWorkRpcHandler {
         let reader = self
             .control_runtime_reader(context, ReadBudget::default())
             .await?;
-        let result = if operation == "get_conversation" {
-            remote::device_tasks(&reader, &device, true)
-                .await
-                .and_then(|(tasks, reasons)| {
-                    tasks
-                        .into_iter()
-                        .find(|item| item["taskId"] == task)
-                        .ok_or_else(|| {
-                            AppIpcError::new(
-                                reasons
-                                    .keys()
-                                    .next()
-                                    .map(String::as_str)
-                                    .unwrap_or("not_found"),
-                                "Conversation could not be read from the device catalog",
-                            )
-                        })
-                })
-        } else {
-            reader
-                .transcript(&device, history_request(&args, &task))
-                .await
+        let task_result = reader
+            .request(&device, "runtime.tasks.get", json!({"taskId":&task}))
+            .await;
+        let task_view = match task_result {
+            Ok(response) => remote::native_view(&device, response["task"].clone()),
+            Err(error) => Err(error),
+        };
+        let result = match task_view {
+            Ok(view) => match self.authorize_remote_view(context, &device, &view).await {
+                Ok(()) if operation == "get_conversation" => Ok(view),
+                Ok(()) => {
+                    reader
+                        .transcript(&device, history_request(&args, &task))
+                        .await
+                }
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
         };
         reader.close().await;
         result
+    }
+
+    async fn authorize_remote_view(
+        &self,
+        context: &ControlContext,
+        device: &str,
+        view: &Value,
+    ) -> Result<(), AppIpcError> {
+        if !remote_view_cloud_bound(view) {
+            return Ok(());
+        }
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("device_id", device)
+            .append_pair("task_id", view["taskId"].as_str().unwrap_or_default())
+            .finish();
+        self.control_http(
+            context,
+            reqwest::Method::GET,
+            &format!("/v1/runtime-tasks/cloud-context?{query}"),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub(super) async fn control_filter_remote_views(
+        &self,
+        context: &ControlContext,
+        device: &str,
+        views: Vec<Value>,
+        reasons: &mut BTreeMap<String, usize>,
+    ) -> Vec<Value> {
+        let mut kept = Vec::new();
+        let mut cloud = Vec::new();
+        for view in views {
+            if view["origin"]["type"] == "stand_in_coordinator"
+                && view["interaction_status"].is_null()
+            {
+                continue;
+            }
+            if remote_view_cloud_bound(&view) {
+                cloud.push(view);
+            } else {
+                kept.push(view);
+            }
+        }
+        let total_cloud = cloud.len();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut checks = stream::iter(cloud.into_iter().map(|view| async move {
+            let result = self.authorize_remote_view(context, device, &view).await;
+            (view, result)
+        }))
+        .buffer_unordered(8);
+        let mut checked = 0usize;
+        while let Ok(Some((view, result))) = tokio::time::timeout_at(deadline, checks.next()).await
+        {
+            checked += 1;
+            match result {
+                Ok(()) => kept.push(view),
+                Err(error) => *reasons.entry(error.code).or_insert(0) += 1,
+            }
+        }
+        if checked < total_cloud {
+            *reasons.entry("authorization_timeout".into()).or_insert(0) += total_cloud - checked;
+        }
+        kept
     }
 
     pub(super) async fn control_local_query(
@@ -228,6 +290,19 @@ fn key(item: &Value) -> (i64, String) {
             .unwrap_or_default()
             .to_owned(),
     )
+}
+
+fn remote_view_cloud_bound(view: &Value) -> bool {
+    let origin = &view["origin"];
+    if origin["projectStore"] == "local" || origin["project_store"] == "local" {
+        return false;
+    }
+    view["cloudProjectId"].is_string()
+        || view["cloud_project_id"].is_string()
+        || origin["cloudProjectId"].is_string()
+        || origin["cloud_project_id"].is_string()
+        || origin["projectStore"] == "cloud"
+        || origin["project_store"] == "cloud"
 }
 fn page(mut items: Vec<Value>, args: &Value) -> Result<Value, AppIpcError> {
     items.sort_by_key(|item| std::cmp::Reverse(key(item)));
