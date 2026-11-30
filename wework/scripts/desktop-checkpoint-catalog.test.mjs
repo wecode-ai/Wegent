@@ -12,6 +12,11 @@ import {
   readDesktopCheckpointDefinitions,
 } from '../e2e/desktop/checkpoint-catalog.mjs'
 import { desktopCheckpointArgs, expandDesktopCheckpoints } from '../e2e/desktop/checkpoints.mjs'
+import {
+  measureResourceUsage,
+  parseRedisUsage,
+  summarizeResourceBudget,
+} from '../e2e/desktop/resource-usage.mjs'
 import { UPGRADE_CHECKPOINTS } from '../e2e/desktop/upgrade-suite.mjs'
 
 const root = new URL('../../', import.meta.url)
@@ -139,6 +144,7 @@ test('independent new files register runner and CI metadata without editing shar
         join(directory, `${id}.json`),
         JSON.stringify({
           order: 31001,
+          resourceBudget: 'local',
           scenario: `./scenarios/${id}.scenario.mjs`,
           scenarioOnly: true,
           paths: ['wework/src/features/new-feature/*'],
@@ -211,6 +217,12 @@ test('invalid metadata fails instead of silently omitting coverage', () => {
         entries[0].order = NaN
       },
       /Invalid checkpoint order/,
+    ],
+    [
+      entries => {
+        delete entries.find(entry => entry.id === 'core-task-flow').resourceBudget
+      },
+      /Missing resourceBudget|missing resourceBudget/,
     ],
   ]
   for (const [mutate, message] of mutations) {
@@ -359,4 +371,46 @@ test('routing and classifier test changes select the desktop smoke checkpoints',
     const modules = classified(path, '.github/scripts/classify-ci-changes.sh')
     assert.equal(modules.wework_e2e, 'true')
   }
+})
+
+test('database counters exclude the sampler and enforce declared limits', () => {
+  const before = {
+    mysql: {
+      processId: 1,
+      lost: 0,
+      digests: [{ digest: 'a', statements: 2, rowsExamined: 10 }],
+    },
+    redis: parseRedisUsage('run_id:abc\r\n# Commandstats\r\ncmdstat_info:calls=2,usec=0\r\n', 1),
+  }
+  const after = {
+    mysql: {
+      ...before.mysql,
+      digests: [
+        { digest: 'a', statements: 3, rowsExamined: 14 },
+        { digest: 'b', statements: 2, rowsExamined: 7 },
+      ],
+    },
+    redis: parseRedisUsage(
+      'run_id:abc\r\n# Commandstats\r\ncmdstat_info:calls=3,usec=0\r\ncmdstat_get:calls=4,usec=0\r\n',
+      2
+    ),
+  }
+  const actual = measureResourceUsage(before, after)
+  assert.equal(actual.mysqlStatements, 3)
+  assert.equal(actual.mysqlRowsExamined, 11)
+  assert.equal(actual.redisCommands, 4)
+  assert.deepEqual(actual.commands, { get: 4 })
+  const budget = {
+    mode: 'enforce',
+    reason: 'Two reads over fixed fixture rows and four cache operations',
+    mysqlStatements: { expected: 2, max: 2 },
+    mysqlRowsExamined: { expected: 10, max: 11 },
+    redisCommands: { expected: 4, max: 4 },
+  }
+  assert.deepEqual(summarizeResourceBudget(budget, actual, true).exceeded, ['mysqlStatements'])
+  assert.throws(() => measureResourceUsage(after, before), /reset resource counter/)
+  assert.throws(
+    () => measureResourceUsage(before, { ...after, redis: { ...after.redis, identity: 'new' } }),
+    /service restarted/
+  )
 })

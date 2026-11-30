@@ -6,6 +6,14 @@ sidebar_position: 33
 
 Wework includes an opt-in frontend performance diagnostics switch for investigating release builds that become slow after running for a while. The diagnostics code only runs after it is explicitly enabled; when disabled, the app does not install React Profiler and does not collect interval samples.
 
+## Desktop E2E database budgets
+
+Each executable checkpoint declares a `resourceBudget` in `e2e/desktop/catalog/`. Groups use their members' budgets. Local cases use `"local"`, with zero MySQL statements, rows examined, and Redis commands. Cloud cases declare integer `expected` and `max` values for `mysqlStatements`, `mysqlRowsExamined`, and `redisCommands`. The `reason` records the expected operations and data size.
+
+The runner measures from desktop controller readiness to checkpoint completion. Background and fixture operations in that window contribute to the totals. The `resource-budget-<checkpoint>.json` report includes the budget, actual values, differences, SQL digests, and Redis commands. Hosted cases emit a separate report and also contribute to host totals. A sampling error fails a case whose functional assertions passed.
+
+Initial budgets use `"observe"` to report overruns. After calibrating with stable CI samples, use `"enforce"` to fail the existing E2E job when actual work exceeds `max`. Include observed counts and the extra work in a PR that raises a limit. Verify collection processing with a larger candidate set and the same page or batch limit.
+
 ## Debugging Multiple Instances
 
 For everyday development, `pnpm --filter wework dev:mac` shares development history under `~/.wegent/development/workbench` across worktrees, separately from release data. Window state, logs, device identity, and IPC remain separate per worktree. The retained `--executor-isolation` argument is accepted; development data isolation is always enabled.

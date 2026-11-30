@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 86500,
   "scenario": "./scenarios/model-sse-parsing.scenario.mjs",
   "scenarioOnly": true,

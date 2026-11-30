@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 8566,
+      "max": 12849
+    },
+    "mysqlRowsExamined": {
+      "expected": 4257,
+      "max": 6386
+    },
+    "redisCommands": {
+      "expected": 51239,
+      "max": 76859
+    },
+    "reason": "Observed in Wework E2E run 46487411607, including background work."
+  },
   "order": 12000,
   "scenario": "./scenarios/cloud-runtime-recovery.scenario.mjs",
   "scenarioOnly": true,

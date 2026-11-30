@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 149100,
   "scenario": "./scenarios/codex-responses-continuation.scenario.mjs",
   "scenarioOnly": true,

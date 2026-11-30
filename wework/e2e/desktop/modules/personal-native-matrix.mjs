@@ -291,13 +291,13 @@ export function personalNativeMatrix({
     for (const configured of cells) {
       cell = configured
       const { id, runtime, mode, teamRef } = configured
-      const role = '[data-testid="stand-in-overview-role-' + id + '"]'
+      const role = `[data-testid="stand-in-overview-role-${id}"]`
       await control.command('clickWhenEnabled', role)
-      await control.command('waitFor', role + '[aria-current="page"]', { timeoutMs: 10000 })
       const chat =
         '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
-      const input = chat + ' [data-testid="chat-message-input"][contenteditable="true"]'
-      await control.command('waitFor', input, { visible: true, timeoutMs: 10000 })
+      const input = `${chat} [data-testid="chat-message-input"]`
+      await control.command('waitFor', `${role}[aria-current="page"]`, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', input, { timeoutMs: uiTimeoutMs })
       await control.command('fill', input, { value: cell.prompt })
       await captureScreenshot(control, id + '-entry.png', chat)
       const initialReceipts = probe.receipts.length

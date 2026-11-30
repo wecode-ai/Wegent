@@ -1,3 +1,4 @@
+import { parseRedisUsage } from '../resource-usage.mjs'
 import { writeCodexConfig, setMatrixUpstreamProtocol } from './desktop-build-flows.mjs'
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
 import { createPreparationObserver } from './preparation-progress.mjs'
@@ -125,6 +126,7 @@ async function startMysqlServer(logPath) {
     '--bind-address=127.0.0.1',
     `--port=${port}`,
     '--mysqlx=0',
+    '--performance-schema=ON',
     '--skip-log-bin',
     '--max-connections=64',
     '--innodb-buffer-pool-size=64M',
@@ -650,6 +652,54 @@ class RealCloudEnvironment {
     await stopProcessGroup(this.pythonBackend)
     this.rustBackend = null
     this.pythonBackend = null
+  }
+
+  resourceSamples = 0
+
+  async snapshotResourceUsage() {
+    const [rows, info] = await Promise.all([
+      mysqlRequest({
+        ...this.mysqlConnectionOptions,
+        operation: 'query',
+        sql: `SELECT DIGEST AS digest, COUNT_STAR AS statements,
+                     SUM_ROWS_EXAMINED AS rowsExamined
+              FROM performance_schema.events_statements_summary_by_digest
+              WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
+              UNION ALL
+              SELECT NULL, VARIABLE_VALUE, 0
+              FROM performance_schema.global_status
+              WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
+                AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
+                            WHERE NAME = 'statements_digest' AND ENABLED = 'YES')`,
+        params: [this.databaseName],
+      }),
+      commandOutputAsync(redisCliBinary(), [
+        '-h',
+        '127.0.0.1',
+        '-p',
+        String(this.redisPort),
+        'INFO',
+        'all',
+      ]),
+    ])
+    const status = rows.find(row => row.digest === null)
+    if (!status || this.mysql.exitCode !== null || this.mysql.signalCode !== null) {
+      throw new Error('MySQL statement digest instrumentation is unavailable')
+    }
+    return {
+      mysql: {
+        processId: this.mysql.pid,
+        lost: Number(status.statements),
+        digests: rows
+          .filter(row => row.digest !== null)
+          .map(row => ({
+            digest: row.digest,
+            statements: Number(row.statements),
+            rowsExamined: Number(row.rowsExamined),
+          })),
+      },
+      redis: parseRedisUsage(info, ++this.resourceSamples),
+    }
   }
 
   async queryDatabase(sql, params = []) {
