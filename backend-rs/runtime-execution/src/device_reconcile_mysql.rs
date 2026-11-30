@@ -34,6 +34,15 @@ pub async fn verify_reconnect_projection(
 
     // Legacy top-level selectors, nested selectors and malformed payloads must
     // classify exactly as runtime_projection::execution_executor_type does.
+    let deep_payload = |depth: usize| {
+        format!(
+            r#"{{"executor_kind":"collaboration_group_dispatch","nested":{}0{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth),
+        )
+    };
+    let deep_dispatch = deep_payload(105);
+    let beyond_parser_limit = deep_payload(150);
     for (payload, included) in [
         (r#"{"executor_kind":"collaboration_group_dispatch"}"#, false),
         (
@@ -52,6 +61,8 @@ pub async fn verify_reconnect_projection(
         ),
         ("invalid-json", true),
         ("{}", true),
+        (deep_dispatch.as_str(), false),
+        (beyond_parser_limit.as_str(), true),
     ] {
         mysql
             .execute(

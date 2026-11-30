@@ -53,12 +53,10 @@ fn row(status: &str, observed: &str, reason: Option<&str>) -> ExecutionRow {
 }
 
 fn reconciliation_row(execution: ExecutionRow) -> ReconciliationRow {
-    let is_dispatch =
-        runtime_projection::execution_executor_type(&execution) == "collaboration_group_dispatch";
     ReconciliationRow {
         id: execution.id,
         runtime_task_id: execution.runtime_task_id.unwrap_or_default(),
-        is_dispatch,
+        dispatch_payload: execution.execution_payload.map(String::into_bytes),
     }
 }
 
@@ -130,7 +128,8 @@ async fn reconciliation_limits_native_conversations_after_filtering_envelopes() 
             reconciliation_row(execution)
         })
         .collect();
-    first_page[0].is_dispatch = true;
+    first_page[0].dispatch_payload =
+        Some(br#"{"executor_kind":"collaboration_group_dispatch"}"#.to_vec());
     let next_page = (RECONCILE_LIMIT + 1..=RECONCILE_LIMIT * 2)
         .map(|id| {
             let mut execution = row("claimed", "accepted", None);

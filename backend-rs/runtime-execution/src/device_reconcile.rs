@@ -50,6 +50,7 @@ const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
 const RECONCILE_TIMEOUT_SECONDS: u64 = 15;
 /// `active_for_device_reconciliation`'s row bound.
 const RECONCILE_LIMIT: usize = 100;
+const DISPATCH_KIND: &str = "collaboration_group_dispatch";
 
 /// The `missing` snapshot of a `cancel_requested` execution.
 const CANCELLED_SNAPSHOT_NOTE: &str = "Runtime no longer reports the cancelled task";
@@ -157,14 +158,30 @@ pub async fn reconcile_after_register<F, Fut>(
 struct ReconciliationRow {
     id: i64,
     runtime_task_id: String,
-    is_dispatch: bool,
+    dispatch_payload: Option<Vec<u8>>,
+}
+
+impl ReconciliationRow {
+    fn is_dispatch(&self) -> bool {
+        let Some(intent) = self
+            .dispatch_payload
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        else {
+            return false;
+        };
+        crate::execution_intent::runtime_selection_ref(&intent)
+            .get("executor_kind")
+            .and_then(Value::as_str)
+            == Some(DISPATCH_KIND)
+    }
 }
 
 /// Dispatch envelopes span multiple conversations; manager decisions own completion.
 fn reconcile_execution_refs(executions: &[ReconciliationRow]) -> Vec<(i64, String)> {
     executions
         .iter()
-        .filter(|row| !row.is_dispatch)
+        .filter(|row| !row.is_dispatch())
         .map(|row| (row.id, row.runtime_task_id.clone()))
         .collect()
 }
@@ -202,19 +219,15 @@ fn reconcile_statement(needs_confirmation_only: bool) -> String {
     } else {
         ""
     };
-    // Most payloads do not contain the dispatch marker. An escaped JSON
-    // string can spell it with Unicode escapes, so parse those payloads too.
-    // Return a numeric predicate: MySQL can encode JSON_UNQUOTE as a BLOB.
+    // Return payload bytes only when the literal or a Unicode escape could
+    // encode the dispatch kind. Decode candidates with the same JSON parser
+    // as execution_intent: one oversized or malformed document stays local
+    // to its row and cannot abort the MySQL page.
     format!(
         "SELECT id, runtime_task_id, \
-         CASE WHEN LOCATE(_binary'collaboration_group_dispatch', BINARY execution_payload) = 0 \
-                    AND LOCATE(0x5C75, BINARY execution_payload) = 0 THEN 0 \
-         WHEN JSON_VALID(execution_payload) THEN \
-           CAST(JSON_UNQUOTE(JSON_EXTRACT(execution_payload, \
-             CASE WHEN JSON_TYPE(JSON_EXTRACT(execution_payload, '$.runtime_selection')) = 'OBJECT' \
-               THEN '$.runtime_selection.executor_kind' ELSE '$.executor_kind' END)) AS BINARY) \
-               <=> _binary'collaboration_group_dispatch' \
-         ELSE 0 END AS is_dispatch \nFROM loop_item_executions \n\
+         CASE WHEN LOCATE(_binary'{DISPATCH_KIND}', BINARY execution_payload) > 0 \
+                OR LOCATE(0x5C75, BINARY execution_payload) > 0 \
+              THEN BINARY execution_payload END AS dispatch_payload \nFROM loop_item_executions \n\
          WHERE loop_item_executions.executor_owner_user_id = ? \
          AND loop_item_executions.runtime_device_id = ? \
          AND loop_item_executions.id > ? \
