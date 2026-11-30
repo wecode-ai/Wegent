@@ -1643,8 +1643,9 @@ def test_web_refresh_loses_lease_before_staging_without_hiding_legacy_index(
     index_document_task.apply_async.assert_not_called()
 
 
+@pytest.mark.parametrize("rollback_fails", [False, True])
 def test_web_refresh_preserves_cancellation_when_cleanup_cannot_check_redis(
-    test_db, test_user, staged_web, monkeypatch, caplog
+    test_db, test_user, staged_web, monkeypatch, caplog, rollback_fails
 ):
     from redis.exceptions import TimeoutError
 
@@ -1654,16 +1655,30 @@ def test_web_refresh_preserves_cancellation_when_cleanup_cannot_check_redis(
     document, lease = staged_web
     old_attachment = document.attachment_id
     original_draft = document.source_config["_web_refresh"]
-    lease.owned.side_effect = [True, TimeoutError("ownership lookup timed out")]
+    rollback = test_db.rollback
+    failed_rollback = MagicMock(side_effect=RuntimeError("fallback rollback failed"))
     cancellation = asyncio.CancelledError()
-    monkeypatch.setattr(
-        web_refresh, "scrape_with_domain_lease", AsyncMock(side_effect=cancellation)
-    )
+
+    def ownership_timeout():
+        if rollback_fails:
+            monkeypatch.setattr(test_db, "rollback", failed_rollback)
+        raise TimeoutError("ownership lookup timed out")
+
+    async def cancel_scrape(url):
+        lease.owned.side_effect = ownership_timeout
+        raise cancellation
+
+    monkeypatch.setattr(web_refresh, "scrape_with_domain_lease", cancel_scrape)
 
     with pytest.raises(asyncio.CancelledError) as raised:
         asyncio.run(web_refresh.refresh_web_document(test_db, test_user, document.id))
 
     assert raised.value is cancellation
+    if rollback_fails:
+        failed_rollback.assert_called_once_with()
+        assert "Could not roll back cancelled web refresh" in caplog.text
+        monkeypatch.setattr(test_db, "rollback", rollback)
+        rollback()
     assert not test_db.in_transaction()
     assert "Could not clean up cancelled web refresh" in caplog.text
     assert document.attachment_id == old_attachment
