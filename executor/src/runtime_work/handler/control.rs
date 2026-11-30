@@ -212,19 +212,41 @@ impl RuntimeWorkRpcHandler {
             // The desktop resolves current owner/binding/project permissions through
             // cloud-context before reading locally. A transcript RPC to this device
             // would incorrectly require enabling remote control for local data.
-            let query = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("device_id", &self.device_id)
-                .append_pair("task_id", &link.local_task_id)
-                .finish();
-            self.control_http(
+            self.authorize_cloud_task(context, &self.device_id, &link.local_task_id)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Resolve cloud project access for one task.
+    ///
+    /// The cloud-context endpoint answers 404 when no `execution` loop item is
+    /// bound to the task, which means the task carries no project context to
+    /// authorize. The desktop treats that response as `null` context, so it is
+    /// not a denial here.
+    async fn authorize_cloud_task(
+        &self,
+        context: &ControlContext,
+        device: &str,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("device_id", device)
+            .append_pair("task_id", task)
+            .finish();
+        match self
+            .control_http(
                 context,
                 reqwest::Method::GET,
                 &format!("/v1/runtime-tasks/cloud-context?{query}"),
                 None,
             )
-            .await?;
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.code == CLOUD_CONTEXT_MISSING => Ok(()),
+            Err(error) => Err(error),
         }
-        Ok(())
     }
 
     async fn control_backend(
@@ -276,6 +298,8 @@ impl RuntimeWorkRpcHandler {
         } else {
             60
         };
+        let reads_cloud_context =
+            method == reqwest::Method::GET && path.starts_with("/v1/runtime-tasks/cloud-context");
         let mut request = client
             .request(
                 method,
@@ -301,6 +325,8 @@ impl RuntimeWorkRpcHandler {
             let detail = backend_error_detail(&body);
             let code = if status.is_client_error() && path == "/runtime-work/create" {
                 "backend_request_rejected"
+            } else if reads_cloud_context && status == reqwest::StatusCode::NOT_FOUND {
+                CLOUD_CONTEXT_MISSING
             } else if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
                 "backend_validation_error"
             } else if matches!(status.as_u16(), 401 | 403 | 404) {
@@ -472,6 +498,9 @@ impl RuntimeWorkRpcHandler {
         }
     }
 }
+
+/// A task without a bound `execution` loop item has no cloud project context.
+const CLOUD_CONTEXT_MISSING: &str = "cloud_context_missing";
 
 fn backend_error_detail(body: &str) -> String {
     let value =

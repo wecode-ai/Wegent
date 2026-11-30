@@ -139,18 +139,8 @@ impl RuntimeWorkRpcHandler {
         if !remote_view_cloud_bound(view) {
             return Ok(());
         }
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("device_id", device)
-            .append_pair("task_id", view["taskId"].as_str().unwrap_or_default())
-            .finish();
-        self.control_http(
-            context,
-            reqwest::Method::GET,
-            &format!("/v1/runtime-tasks/cloud-context?{query}"),
-            None,
-        )
-        .await
-        .map(|_| ())
+        self.authorize_cloud_task(context, device, view["taskId"].as_str().unwrap_or_default())
+            .await
     }
 
     pub(super) async fn control_filter_remote_views(

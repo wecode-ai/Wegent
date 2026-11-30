@@ -760,6 +760,8 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                             assert_eq!(address["device_id"], "control-test-device");
                             let status = if address["task_id"] == "cloud-denied" {
                                 StatusCode::FORBIDDEN
+                            } else if address["task_id"] == "cloud-unbound" {
+                                StatusCode::NOT_FOUND
                             } else if invalid {
                                 StatusCode::UNPROCESSABLE_ENTITY
                             } else {
@@ -784,7 +786,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
             caller.thread_id = None;
             handler.store.upsert_task(caller);
             let title = "发个评论帮我@control-e2e";
-            for task in ["cloud-visible", "cloud-denied"] {
+            for task in ["cloud-visible", "cloud-denied", "cloud-unbound"] {
                 let mut link = seed(&handler, task);
                 link.title = title.into();
                 link.runtime_handle["cloudProjectId"] = json!("project");
@@ -800,12 +802,29 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                 .control_operation(&ctx, "search_conversations", search())
                 .await
                 .unwrap();
-            assert_eq!(result["items"].as_array().unwrap().len(), 1);
-            assert_eq!(result["items"][0]["conversation_id"], visible_id);
+            let mut visible = result["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["conversation_id"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            visible.sort_unstable();
+            let unbound_id =
+                workbench_control::conversation_id("control-test-device", "cloud-unbound");
+            assert_eq!(visible, vec![unbound_id.as_str(), visible_id.as_str()]);
             assert_eq!(
                 result["coverage"]["unavailable_reasons"]["permission_denied"],
                 1
             );
+            let unbound = handler
+                .control_operation(
+                    &ctx,
+                    "get_conversation",
+                    json!({"conversation_id":unbound_id}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(unbound["title"], title);
             let listed = handler
                 .control_operation(
                     &ctx,
@@ -814,11 +833,13 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                 )
                 .await
                 .unwrap();
-            assert!(listed["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["conversation_id"] == visible_id));
+            for id in [visible_id.as_str(), unbound_id.as_str()] {
+                assert!(listed["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["conversation_id"] == id));
+            }
             assert_eq!(listed["coverage"]["unavailable_count"], 1);
             assert_eq!(listed["coverage"]["authorized_index_complete"], false);
 
@@ -827,7 +848,9 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                 .control_operation(&ctx, "search_conversations", search())
                 .await
                 .unwrap();
-            assert!(failed["items"].as_array().unwrap().is_empty());
+            let failed_items = failed["items"].as_array().unwrap();
+            assert_eq!(failed_items.len(), 1);
+            assert_eq!(failed_items[0]["conversation_id"], unbound_id);
             assert_eq!(failed["coverage"]["unavailable_count"], 2);
             assert_eq!(
                 failed["coverage"]["unavailable_reasons"],
@@ -841,7 +864,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
             assert!(disconnected["items"].as_array().unwrap().is_empty());
             assert_eq!(
                 disconnected["coverage"]["unavailable_reasons"]["cloud_unavailable"],
-                2
+                3
             );
             assert!(!disconnected.to_string().contains("synthetic-session-token"));
             handler.codex_app_server.restart().await;
