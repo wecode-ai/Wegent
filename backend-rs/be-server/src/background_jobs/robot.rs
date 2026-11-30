@@ -78,6 +78,35 @@ pub(crate) async fn prepare_queued_assignments(app: &AppState) -> Result<()> {
     Ok(())
 }
 
+pub(crate) async fn prepare_for_pull(app: &AppState) -> Result<()> {
+    if !managed_jobs::has_recent_scan(app).await {
+        prepare_queued_assignments(app).await?;
+    }
+    Ok(())
+}
+
+async fn prepare_and_wake_one(app: &AppState, id: i64) -> Result<()> {
+    admission::prepare_one(app, id).await?;
+    wake::notify_execution(app, id).await?;
+    Ok(())
+}
+
+/// The MySQL transaction has committed. The Redis job is only a wake hint;
+/// workers re-read the queued execution before they prepare or notify it.
+pub(crate) async fn notify_committed_execution(app: &AppState, id: i64) -> Result<()> {
+    if managed_jobs::has_recent_scan(app).await {
+        match app
+            .background_jobs
+            .submit(managed_jobs::SCAN, json!({"execution_id":id}), None, None)
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(error) => tracing::warn!(%error, execution_id=id, "queue hint submission failed"),
+        }
+    }
+    prepare_and_wake_one(app, id).await
+}
+
 pub(crate) async fn prepare_and_wake(app: &AppState) -> Result<()> {
     prepare_queued_assignments(app).await?;
     wake::notify(app).await?;

@@ -52,10 +52,19 @@ fn row(status: &str, observed: &str, reason: Option<&str>) -> ExecutionRow {
         }
 }
 
+fn reconciliation_row(execution: ExecutionRow) -> ReconciliationRow {
+    let executor_kind = runtime_projection::execution_executor_type(&execution).to_owned();
+    ReconciliationRow {
+        id: execution.id,
+        runtime_task_id: execution.runtime_task_id.unwrap_or_default(),
+        executor_kind: Some(executor_kind),
+    }
+}
+
 #[test]
 fn reconciliation_excludes_dispatch_envelopes_but_keeps_real_conversations() {
     let conversation = row("claimed", "accepted", None);
-    let mut executions = vec![conversation];
+    let mut executions = vec![reconciliation_row(conversation)];
     for payload in [
         r#"{"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}}"#,
         r#"{"executor_kind":"collaboration_group_dispatch"}"#,
@@ -64,7 +73,7 @@ fn reconciliation_excludes_dispatch_envelopes_but_keeps_real_conversations() {
         dispatch.id = 99;
         dispatch.runtime_task_id = Some("codex-queue-99".into());
         dispatch.execution_payload = Some(payload.into());
-        executions.push(dispatch);
+        executions.push(reconciliation_row(dispatch));
     }
     assert!(reconcile_execution_refs(&executions[1..]).is_empty());
     assert_eq!(
@@ -82,12 +91,19 @@ async fn reconciliation_reads_past_a_full_page_of_dispatch_envelopes() {
             dispatch.execution_payload = Some(
                 r#"{"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}}"#.into(),
             );
-            dispatch
+            reconciliation_row(dispatch)
         })
         .collect();
     let mut conversation = row("claimed", "accepted", None);
     conversation.id = RECONCILE_LIMIT as i64 + 1;
-    let mut pages = [(0, envelopes), (RECONCILE_LIMIT as i64, vec![conversation])].into_iter();
+    let mut pages = [
+        (0, envelopes),
+        (
+            RECONCILE_LIMIT as i64,
+            vec![reconciliation_row(conversation)],
+        ),
+    ]
+    .into_iter();
 
     let references = load_reconciliation_refs(|after_id| {
         let (expected_cursor, page) = pages.next().expect("no extra page may be fetched");
@@ -110,16 +126,15 @@ async fn reconciliation_limits_native_conversations_after_filtering_envelopes() 
         .map(|id| {
             let mut execution = row("claimed", "accepted", None);
             execution.id = id as i64;
-            execution
+            reconciliation_row(execution)
         })
         .collect();
-    first_page[0].execution_payload =
-        Some(r#"{"executor_kind":"collaboration_group_dispatch"}"#.into());
+    first_page[0].executor_kind = Some("collaboration_group_dispatch".into());
     let next_page = (RECONCILE_LIMIT + 1..=RECONCILE_LIMIT * 2)
         .map(|id| {
             let mut execution = row("claimed", "accepted", None);
             execution.id = id as i64;
-            execution
+            reconciliation_row(execution)
         })
         .collect();
     let mut pages = [(0, first_page), (RECONCILE_LIMIT as i64, next_page)].into_iter();

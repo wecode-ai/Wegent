@@ -11,16 +11,15 @@
 //! the configured store), then `local`, `app`, and `remote`
 //! (the configured store plus the factory defaults).
 //!
+//! The providers share one owner-scoped MySQL snapshot per request.
 //! - cloud devices (the configured store):
-//!   one `kinds` query, then per device two Redis `GET`s of
+//!   per device two Redis `GET`s of
 //!   `device:online:<uid>:<device_id>` (online info, then slot usage), one
 //!   routed `tasks` read of the online payload's `running_task_ids`, and one
 //!   `GET executor:latest_version`;
-//! - local and app devices (`LocalDeviceProvider.list_devices`): one `kinds`
-//!   query, one batched Redis `MGET` of the online keys, then one
+//! - local and app devices (`LocalDeviceProvider.list_devices`): one batched Redis `MGET` of the online keys, then one
 //!   `GET executor:latest_version`;
-//! - remote devices (`RemoteDeviceProvider.list_devices`): one `kinds`
-//!   query, one batched `MGET`, then one `GET executor:latest_version`.
+//! - remote devices (`RemoteDeviceProvider.list_devices`): one batched `MGET`, then one `GET executor:latest_version`.
 //!
 //! All Redis failures degrade to "offline" devices (source `cache_manager`
 //! swallows Redis errors), and an empty provider group returns before the
@@ -901,24 +900,21 @@ pub async fn list_all_devices(
     user_id: i32,
     request_id: Option<&str>,
 ) -> Result<Vec<DeviceItem>, FastApiError> {
-    // Source queries `kinds` once per provider in registration order:
-    // cloud, local, app, remote.
-    let mut items: Vec<DeviceItem> = Vec::new();
+    let kinds: Vec<DeviceKindRow> = state
+        .mysql
+        .fetch_all(KINDS_QUERY, (user_id,))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "kinds database dependency failure");
+            internal_error()
+        })?;
+    let mut items = Vec::new();
     for device_type in [
         DeviceType::Cloud,
         DeviceType::Local,
         DeviceType::App,
         DeviceType::Remote,
     ] {
-        let kinds: Result<Vec<DeviceKindRow>, _> =
-            state.mysql.fetch_all(KINDS_QUERY, (user_id,)).await;
-        let kinds = match kinds {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::error!(%error, "kinds database dependency failure");
-                return Err(internal_error());
-            }
-        };
         match device_type {
             DeviceType::Cloud => {
                 items.extend(list_cloud_devices(state, user_id.into(), &kinds, request_id).await?)

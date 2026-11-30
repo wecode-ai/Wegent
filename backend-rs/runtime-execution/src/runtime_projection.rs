@@ -882,17 +882,16 @@ async fn project_in_transaction<T: MysqlTransaction>(
 ) -> MysqlResult<(Option<Projected>, lifecycle::Effects)> {
     let task_id = identity.runtime_task_id.clone();
     let event_name = identity.event_name.to_owned();
-    // `_project_chat_runtime_event_sync` resolves the execution itself before
-    // handing the event to `handle_runtime_event`.
     let ids = owned_identity_ids(transaction, user_id, device_id).await?;
-    let execution =
-        execution_for_runtime(transaction, &ids, &task_id, Some(user_id), false).await?;
-    let previous_version = lifecycle::item_version(transaction, execution.as_ref()).await?;
-    // Source `handle_runtime_event` dismisses thread metadata, Goal and
-    // lifecycle notifications before it re-resolves the device and re-reads
-    // the execution (`service.py:3243-3248`). The first read above stays, the
-    // second pair is skipped entirely for those events.
     let non_binding = non_binding_runtime_event(&event_name);
+    // Metadata notifications cannot change an execution or its Issue version.
+    // The chat projection and human-reply paths still resolve their own data.
+    let execution = if non_binding {
+        None
+    } else {
+        execution_for_runtime(transaction, &ids, &task_id, Some(user_id), false).await?
+    };
+    let previous_version = lifecycle::item_version(transaction, execution.as_ref()).await?;
     let handle_row = if non_binding {
         None
     } else {

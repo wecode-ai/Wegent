@@ -37,7 +37,6 @@ use crate::execution_aggregate::{
 };
 use crate::execution_intent::{retry_execution_payload, retry_runtime_task_id};
 use crate::json_compat::python_str;
-use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
 use crate::sql_support::StatementArg;
 use wegent_runtime_work::{RuntimeRpcServices, call_runtime_rpc};
 
@@ -154,14 +153,19 @@ pub async fn reconcile_after_register<F, Fut>(
     }
 }
 
+#[derive(brz_mysql::FromMysqlRow)]
+struct ReconciliationRow {
+    id: i64,
+    runtime_task_id: String,
+    executor_kind: Option<String>,
+}
+
 /// Dispatch envelopes span multiple conversations; manager decisions own completion.
-fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<(i64, String)> {
+fn reconcile_execution_refs(executions: &[ReconciliationRow]) -> Vec<(i64, String)> {
     executions
         .iter()
-        .filter(|row| {
-            runtime_projection::execution_executor_type(row) != "collaboration_group_dispatch"
-        })
-        .map(|row| (row.id, row.runtime_task_id.clone().unwrap_or_default()))
+        .filter(|row| row.executor_kind.as_deref() != Some("collaboration_group_dispatch"))
+        .map(|row| (row.id, row.runtime_task_id.clone()))
         .collect()
 }
 
@@ -169,7 +173,7 @@ fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<(i64, String)> {
 async fn load_reconciliation_refs<F, P>(mut fetch_page: F) -> MysqlResult<Vec<(i64, String)>>
 where
     F: FnMut(i64) -> P,
-    P: Future<Output = MysqlResult<Vec<ExecutionRow>>>,
+    P: Future<Output = MysqlResult<Vec<ReconciliationRow>>>,
 {
     let mut references = Vec::new();
     let mut after_id = 0;
@@ -199,7 +203,12 @@ fn reconcile_statement(needs_confirmation_only: bool) -> String {
         ""
     };
     format!(
-        "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
+        "SELECT id, runtime_task_id, \
+         CASE WHEN JSON_VALID(execution_payload) THEN \
+           JSON_UNQUOTE(JSON_EXTRACT(execution_payload, \
+             CASE WHEN JSON_TYPE(JSON_EXTRACT(execution_payload, '$.runtime_selection')) = 'OBJECT' \
+               THEN '$.runtime_selection.executor_kind' ELSE '$.executor_kind' END)) \
+         END AS executor_kind \nFROM loop_item_executions \n\
          WHERE loop_item_executions.executor_owner_user_id = ? \
          AND loop_item_executions.runtime_device_id = ? \
          AND loop_item_executions.id > ? \

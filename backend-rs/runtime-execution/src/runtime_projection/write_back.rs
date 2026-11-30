@@ -56,6 +56,9 @@ async fn write_back_in_transaction<T: MysqlTransaction>(
     device_id: &str,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<Option<super::lifecycle::Effects>> {
+    if non_binding_runtime_event(identity.event_name) {
+        return Ok(None);
+    }
     let task_id = identity.runtime_task_id.clone();
     let ids = owned_identity_ids(transaction, user_id, device_id).await?;
     // `execution_for_runtime` returns early without a query when the device
@@ -66,11 +69,6 @@ async fn write_back_in_transaction<T: MysqlTransaction>(
     let execution =
         execution_for_runtime(transaction, &ids, &task_id, Some(user_id), false).await?;
     let version = super::lifecycle::item_version(transaction, execution.as_ref()).await?;
-    // Source `handle_runtime_event` dismisses thread metadata, Goal and
-    // lifecycle notifications before it re-resolves anything.
-    if non_binding_runtime_event(identity.event_name) {
-        return Ok(None);
-    }
     let handle_ids = owned_identity_ids(transaction, user_id, device_id).await?;
     if handle_ids.is_empty() {
         return Ok(None);

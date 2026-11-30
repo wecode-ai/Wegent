@@ -267,7 +267,7 @@ pub(super) async fn assign(
     } else {
         "automation"
     };
-    let result=state.mysql.with_transaction(async |tx| {
+    let (result, execution_id)=state.mysql.with_transaction(async |tx| {
         let Some(mut issue)=store::locked(tx,"task",&issue.id).await? else{return Err(brz_mysql::MysqlError::RowNotFound)};
         let mut notifications=Vec::new();
         let (assignment_id,created)=record(tx,&issue,kind,&id,&name,owner,notify,trigger,&automation).await?;
@@ -288,6 +288,7 @@ pub(super) async fn assign(
             match notifications::execution_on(tx,&state.mysql,project,&issue,execution.id,admission.owner,&execution.status,"").await{Ok(Some(pending))=>notifications.push(pending),Ok(None)=>{},Err(error)=>tracing::error!(%error,"supplementary execution notification failed")}
             Some(execution)
         }else{None}}else{None};
+        let execution_id = execution.as_ref().map(|row| row.id);
         if kind=="human" {
             if notify&&created&&previous_user!=user && let Some(pending)=notifications::direct_human_on(tx,&state.mysql,project,&issue,user,owner,&name,&assignment_id).await?{notifications.push(pending);}
             tx.execute("UPDATE loop_items SET status='succeeded',completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(run.id.as_str(),)).await?;
@@ -301,8 +302,13 @@ pub(super) async fn assign(
             };
             tx.execute("UPDATE loop_items SET status='queued',assignee_agent_id=?,device_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(agent,device_id.as_str(),run.id.as_str())).await?;
         }
-        Ok(notifications)
+        Ok((notifications, execution_id))
     }).await?;
+    if let Some(id) = execution_id
+        && let Err(error) = super::super::robot::notify_committed_execution(state, id).await
+    {
+        tracing::warn!(%error, execution_id=id, "committed assignment wake failed");
+    }
     for pending in result {
         notifications::deliver(state, pending).await;
     }

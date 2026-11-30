@@ -15,65 +15,109 @@ use super::{
 };
 use crate::AppState;
 
+const PAGE_SIZE: usize = 100;
+const PENDING: &str = "status='queued' AND JSON_TYPE(JSON_EXTRACT(CASE WHEN JSON_VALID(execution_payload) THEN execution_payload ELSE '{}' END,'$.runtime_selection.assignment_request'))='OBJECT'";
+
+pub(super) async fn prepare_one(app: &AppState, id: i64) -> Result<()> {
+    let row = app
+        .mysql
+        .fetch_optional(
+            format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND {PENDING}"),
+            (id,),
+        )
+        .await?;
+    if let Some(row) = row {
+        prepare_row(app, row).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn prepare(app: &AppState) -> Result<usize> {
-    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE status='queued' AND JSON_TYPE(JSON_EXTRACT(CASE WHEN JSON_VALID(execution_payload) THEN execution_payload ELSE '{{}}' END,'$.runtime_selection.assignment_request'))='OBJECT' ORDER BY id"),()).await?;
+    let mut after = 0_i64;
+    let mut high_water = i64::MAX;
     let mut prepared = 0;
-    for row in rows {
-        if prepared >= 100 {
-            break;
+    loop {
+        let rows: Vec<Execution> = app.mysql.fetch_all(
+            format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id>? AND id<=? AND {PENDING} ORDER BY id LIMIT {PAGE_SIZE}"),
+            (after, high_water),
+        ).await?;
+        let page_size = rows.len();
+        for row in rows {
+            after = row.id;
+            if prepare_row(app, row).await? {
+                prepared += 1;
+                if prepared == PAGE_SIZE {
+                    return Ok(prepared);
+                }
+            }
         }
-        if !authority::authorized(app, &row).await? {
-            tracing::info!(
-                execution_id = row.id,
-                item_id = row.loop_item_id,
-                "Queued assignment authorization revoked"
-            );
-            state::cancel(app, &row, "Execution authorization revoked").await?;
-            continue;
+        if page_size < PAGE_SIZE || after >= high_water {
+            return Ok(prepared);
         }
-        match plan(app, &row).await {
-            Ok(None) => continue,
-            Ok(Some(plan)) => {
-                let messages=app.mysql.with_transaction(async|tx|{
+        if high_water == i64::MAX {
+            let (last_id,): (i64,) = app
+                .mysql
+                .fetch_one("SELECT COALESCE(MAX(id),0) FROM loop_item_executions", ())
+                .await?;
+            high_water = last_id;
+        }
+    }
+}
+
+async fn prepare_row(app: &AppState, row: Execution) -> Result<bool> {
+    if !authority::authorized(app, &row).await? {
+        tracing::info!(
+            execution_id = row.id,
+            item_id = row.loop_item_id,
+            "Queued assignment authorization revoked"
+        );
+        state::cancel(app, &row, "Execution authorization revoked").await?;
+        return Ok(false);
+    }
+    match plan(app, &row).await {
+        Ok(None) => return Ok(false),
+        Ok(Some(plan)) => {
+            let messages=app.mysql.with_transaction(async|tx|{
                     // Preserve the Issue -> execution lock order used by claims.
                     let issue:Option<Node>=tx.fetch_optional(format!("SELECT {} FROM loop_items WHERE id=? AND resource_type='task' FOR UPDATE SKIP LOCKED",store::COLUMNS),(row.loop_item_id.as_str(),)).await?;
-                    let Some(issue) = issue else { return Ok(projection::Effects::default()) };
+                    let Some(issue) = issue else { return Ok(None) };
                     let current:Option<Execution>=tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND status='queued' FOR UPDATE"),(row.id,)).await?;
-                    let Some(current)=current.filter(|current|current.version==row.version&&current.assignment_pending())else{return Ok(projection::Effects::default());};
+                    let Some(current)=current.filter(|current|current.version==row.version&&current.assignment_pending())else{return Ok(None);};
                     let authorized = authority::authorized_on(app, &mut &mut *tx, &current, Some(&issue))
                         .await
                         .map_err(|error| brz_mysql::MysqlError::InvalidQuery { reason: error.to_string() })?;
                     if !authorized {
-                        return Ok(projection::Effects::default());
+                        return Ok(None);
                     }
                     let valid = super::super::project::runner_recovery::revalidate_on(
                         &mut &mut *tx, &issue, &plan.payload["runtime_selection"], current.id,
                     ).await.map_err(|error| brz_mysql::MysqlError::InvalidQuery { reason: error.to_string() })?;
                     if !valid {
-                        return Ok(projection::Effects::default());
+                        return Ok(None);
                     }
                     let mut update=current;
                     if let Some(runtime)=plan.runtime_device.as_ref(){update.runtime_device_id=runtime.clone();}
                     let message=state::prepared_on(tx,app,&update,&plan.status,&plan.payload,plan.owner,plan.team,&plan.environment,&plan.device).await?;
-                    Ok(message)
+                    Ok(Some(message))
                 }).await?;
-                projection::publish(app, messages).await?;
-            }
-            Err(error) => {
-                if authority::infrastructure(&error) {
-                    return Err(error);
-                }
-                tracing::info!(
-                    execution_id = row.id,
-                    item_id = row.loop_item_id,
-                    "Queued assignment configuration unavailable"
-                );
-                state::fail_preparation(app, &row, &error.to_string()).await?;
-            }
+            let Some(messages) = messages else {
+                return Ok(false);
+            };
+            projection::publish(app, messages).await?;
         }
-        prepared += 1;
+        Err(error) => {
+            if authority::infrastructure(&error) {
+                return Err(error);
+            }
+            tracing::info!(
+                execution_id = row.id,
+                item_id = row.loop_item_id,
+                "Queued assignment configuration unavailable"
+            );
+            state::fail_preparation(app, &row, &error.to_string()).await?;
+        }
     }
-    Ok(prepared)
+    Ok(true)
 }
 
 struct Plan {
