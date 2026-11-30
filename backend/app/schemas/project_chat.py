@@ -219,6 +219,7 @@ class LoopItemAssign(ProjectChatSchema):
     runner_selection: RunnerSelection | None = None
     notify_assignee: bool = True
     notify_self: bool = False
+    redeliver: bool = False
     position: LoopItemPosition | None = None
 
     version: int = Field(ge=1)
@@ -232,6 +233,18 @@ class LoopItemAssign(ProjectChatSchema):
         "automation",
         "mention",
     ] = "manual"
+
+    @model_validator(mode="after")
+    def validate_redelivery(self) -> "LoopItemAssign":
+        if self.redeliver and (
+            self.assignee_type != "user"
+            or not self.notify_assignee
+            or self.workflow_step
+            or self.position is not None
+            or self.trigger != "manual"
+        ):
+            raise ValueError("Redelivery requires a manual direct human assignment")
+        return self
 
 
 class LoopItemApproval(ProjectChatSchema):
@@ -292,6 +305,7 @@ class LoopItemExecutionBatchItem(ProjectChatSchema):
     instructions: str = Field(min_length=1, max_length=100_000)
     assignee_type: Literal["agent", "human"]
     assignee_id: str = Field(min_length=1, max_length=128)
+    model_id: str | None = Field(default=None, max_length=255)
     workflow_stage_id: str | None = Field(default=None, max_length=128)
 
 
@@ -301,8 +315,11 @@ class LoopItemExecutionBatchCreate(ProjectChatSchema):
     loop_item_id: str = Field(min_length=1, max_length=64)
     dispatch_id: str = Field(min_length=1, max_length=255)
     round_id: str = Field(min_length=1, max_length=128)
-    manager_runtime_task_id: str = Field(min_length=1, max_length=255)
-    manager_agent_id: str = Field(min_length=1, max_length=128)
+    manager_turn_id: str | None = Field(default=None, min_length=1, max_length=255)
+    manager_runtime_task_id: str | None = Field(
+        default=None, min_length=1, max_length=255
+    )
+    manager_agent_id: str | None = Field(default=None, min_length=1, max_length=128)
     items: list[LoopItemExecutionBatchItem] = Field(min_length=1, max_length=20)
 
 
@@ -311,10 +328,12 @@ class LoopItemExecutionManagerDecision(ProjectChatSchema):
 
     loop_item_id: str = Field(min_length=1, max_length=64)
     dispatch_id: str = Field(min_length=1, max_length=255)
-    manager_agent_id: str = Field(min_length=1, max_length=128)
+    manager_agent_id: str | None = Field(default=None, min_length=1, max_length=128)
+    manager_turn_id: str | None = Field(default=None, min_length=1, max_length=255)
     manager_runtime_task_id: str | None = Field(
         default=None, min_length=1, max_length=255
     )
+    round_id: str | None = Field(default=None, min_length=1, max_length=128)
     idempotency_key: str = Field(min_length=1, max_length=255)
     target_status: Literal["inbox", "pending", "in_progress", "in_review", "completed"]
     reason: str = Field(min_length=1, max_length=2_000)

@@ -178,7 +178,9 @@ export function getRuntimeConfig(): RuntimeConfig {
     desktopWindowLabel: runtimeString(overrides, 'desktopWindowLabel') || 'main',
     desktopHost: resolveDesktopHost(overrides),
     apiBaseUrl: trimTrailingSlash(apiBaseUrl),
-    feedbackUrl: trimTrailingSlash(import.meta.env.VITE_WEWORK_FEEDBACK_URL?.trim() || ''),
+    feedbackUrl: trimTrailingSlash(
+      overrides.feedbackUrl ?? import.meta.env.VITE_WEWORK_FEEDBACK_URL?.trim() ?? ''
+    ),
     plantumlServerUrl: trimTrailingSlash(
       runtimeString(overrides, 'plantumlServerUrl') ||
         import.meta.env.VITE_WEWORK_PLANTUML_SERVER_URL?.trim() ||

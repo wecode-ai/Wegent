@@ -1,5 +1,6 @@
 import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
+import { supportsCloudLifecycleActions } from '@/lib/device-capabilities'
 import type { DeviceInfo } from '@/types/devices'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowUpCircle } from 'lucide-react'
@@ -21,7 +22,6 @@ export function DeviceVersionBadge({
   const { t } = useTranslation('common')
   const currentVersion = formatDeviceVersion(device.executor_version)
   const latestVersion = formatDeviceVersion(device.latest_version)
-  const isRemote = device.device_type === 'remote'
   const updateLabel = t('workbench.connection_restart_version_tooltip', {
     current: currentVersion,
     latest: latestVersion,
@@ -32,7 +32,7 @@ export function DeviceVersionBadge({
       <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-text-secondary">
         {currentVersion}
       </span>
-      {device.update_available === true && !isRemote ? (
+      {device.update_available === true && supportsCloudLifecycleActions(device) ? (
         <Tooltip
           label={updateLabel}
           side="bottom"

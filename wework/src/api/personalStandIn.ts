@@ -7,22 +7,6 @@ import type {
 
 export const STAND_IN_DINGTALK_PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
 
-export type StandInDelegationTemplate = 'document' | 'schedule' | 'process'
-
-export interface StandInDingTalkDelegation {
-  version: number
-  authorized?: boolean
-  paused: boolean
-  profile?: string
-  accountId?: string
-  accountName?: string
-  organizationId?: string
-  organizationName?: string
-  accountInvalidated?: boolean
-  templates: Record<StandInDelegationTemplate, boolean>
-  action?: 'prepare' | 'enable' | 'pause' | 'resume'
-}
-
 export interface StandInProjectRef {
   id: string
   store: 'local' | 'cloud'
@@ -83,10 +67,10 @@ export interface StandInIdentity extends Partial<
   Pick<WorkspaceStandInSettings, 'model' | 'modelOptions' | 'workspace'>
 > {
   enabled: boolean
+  teamRef?: string | null
   selfLearningEnabled?: boolean
   prompt: string
   preferences: string
-  delegation?: StandInDingTalkDelegation
   dingTalkConnectionMode?: 'confirmed'
   taskPermissions?: StandInTaskPermissions
   calendar?: { policy: StandInHandlingPolicy }
@@ -106,6 +90,7 @@ export function primaryWithConnectionMode<T extends StandInIdentity>(
 }
 
 export interface StandInRole extends WorkspaceStandInSettings {
+  teamRef?: string | null
   id: string
   selfLearningEnabled?: boolean
   name: string
@@ -209,6 +194,16 @@ export type StandInConversationScope =
   | `shared:${number}:${StandInShareDefinition['kind']}:${string}`
 
 export interface PersonalStandInSettings {
+  referencedTeamPrompt?: string
+  teamCopyVersion?: number
+  teamImportVersion?: number
+  portableTeam?: {
+    system_prompt?: string
+    name: string
+    collaboration_model: string
+    bot: Record<string, unknown>[]
+  }
+  bindableTeams?: { id: string; name: string }[]
   cloudDefinitionRevision?: string
   userId: number
   executionDeviceId: string

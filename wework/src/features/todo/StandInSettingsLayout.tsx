@@ -74,6 +74,34 @@ export function StandInSettingsError({
   )
 }
 
+export function StandInSettingsChatGuide({
+  create = false,
+  disabled,
+  onOpenChat,
+}: {
+  create?: boolean
+  disabled: boolean
+  onOpenChat(): void
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-2 text-sm text-text-secondary">
+      <p>{t(create ? 'standIn.welcome.create_hint' : 'standIn.welcome.manage_hint')}</p>
+      <ControlButton
+        variant="ghost"
+        size="sm"
+        type="button"
+        className="min-h-11 md:min-h-8"
+        data-testid={create ? 'stand-in-profile-chat-create' : 'stand-in-profile-chat-adjust'}
+        disabled={disabled}
+        onClick={onOpenChat}
+      >
+        {t('standIn.welcome.open_chat')}
+      </ControlButton>
+    </div>
+  )
+}
+
 export function StandInSettingsHeader({
   title,
   description,
