@@ -177,18 +177,14 @@ fn selection_prefers_the_exact_runtime_and_app_installation() {
             1,
         ),
     ];
-    let selected = select_registration_device(
-        &rows,
+    let selected = select_existing_registration(
         &rows,
         "local-device",
         Some("runtime-a"),
         Some("app-a"),
         DeviceType::App,
     );
-    assert!(matches!(
-        selected,
-        RegistrationSelection::Existing(row) if row.id == 2
-    ));
+    assert_eq!(selected.map(|row| row.id), Some(2));
 }
 
 #[test]
@@ -199,90 +195,78 @@ fn selection_rebinds_a_changed_ipc_identity_on_the_same_runtime() {
             device_json(Some("app"), Some("runtime-a"), Some("local-device")),
             is_active,
         )];
-        let selected = select_registration_device(
-            &rows,
+        let selected = select_existing_registration(
             &rows,
             "local-device",
             Some("runtime-a"),
             Some("electron-a"),
             DeviceType::App,
         );
-        assert!(matches!(
-            selected,
-            RegistrationSelection::Existing(row) if row.id == 2
-        ));
+        assert_eq!(selected.map(|row| row.id), Some(2));
     }
 }
 
 #[test]
 fn selection_adopts_a_legacy_record_without_a_runtime() {
-    let mut legacy = device_row(2, device_json(Some("app"), None, Some("local-device")), 0);
-    legacy.name = "local-device".into();
-    let selected = select_registration_device(
-        std::slice::from_ref(&legacy),
-        &[],
+    let rows = [device_row(
+        2,
+        device_json(Some("app"), None, Some("local-device")),
+        0,
+    )];
+    let selected = select_existing_registration(
+        &rows,
         "local-device",
         Some("runtime-a"),
         Some("electron-a"),
         DeviceType::App,
     );
-    assert!(matches!(
-        selected,
-        RegistrationSelection::Existing(row) if row.id == 2
-    ));
+    assert_eq!(selected.map(|row| row.id), Some(2));
 }
 
 #[test]
-fn selection_finds_a_derived_name_by_runtime() {
-    let mut derived = device_row(
+fn selection_reuses_a_derived_name_for_the_same_runtime() {
+    let rows = [device_row(
         5,
         device_json(Some("app"), Some("runtime-a"), Some("electron-a")),
         1,
-    );
-    derived.name = "local-device-abc123".into();
-    let selected = select_registration_device(
-        &[],
-        std::slice::from_ref(&derived),
-        "local-device",
+    )];
+    let selected = select_existing_registration(
+        &rows,
+        "local-device-abc123",
         Some("runtime-a"),
         Some("electron-a"),
         DeviceType::App,
     );
-    assert!(matches!(
-        selected,
-        RegistrationSelection::Existing(row) if row.id == 5
-    ));
+    assert_eq!(selected.map(|row| row.id), Some(5));
 }
 
 #[test]
-fn a_distinct_runtime_gets_a_stable_derived_name() {
+fn a_different_runtime_does_not_reuse_an_occupied_name() {
     let rows = [device_row(
         2,
         device_json(Some("app"), Some("runtime-a"), Some("app-a")),
         1,
     )];
-    let select = || {
-        select_registration_device(
+    assert!(
+        select_existing_registration(
             &rows,
-            &[],
             "local-device",
             Some("runtime-b"),
             Some("app-b"),
             DeviceType::App,
         )
-    };
-    let first = select();
-    let second = select();
-    let (
-        RegistrationSelection::Create { name: first },
-        RegistrationSelection::Create { name: second },
-    ) = (first, second)
-    else {
-        panic!("an occupied name must create a new record");
-    };
-    assert_ne!(first, "local-device");
-    assert!(first.starts_with("local-device-"), "{first}");
+        .is_none()
+    );
+}
+
+#[test]
+fn derived_names_are_stable_and_bounded() {
+    let first = unique_device_name("local-device", "runtime-b", 0);
+    let second = unique_device_name("local-device", "runtime-b", 0);
     assert_eq!(first, second);
+    assert!(first.starts_with("local-device-"), "{first}");
+    let long = unique_device_name(&"a".repeat(100), "runtime-b", 0);
+    assert_eq!(long.chars().count(), 100);
 }
 
 #[test]
@@ -292,43 +276,59 @@ fn a_cloud_record_is_never_restored_as_an_app() {
         device_json(Some("cloud"), Some("runtime-a"), Some("app-a")),
         1,
     )];
-    let selected = select_registration_device(
-        &rows,
-        &[],
-        "local-device",
-        Some("runtime-a"),
-        Some("app-a"),
-        DeviceType::App,
+    assert!(
+        select_existing_registration(
+            &rows,
+            "local-device",
+            Some("runtime-a"),
+            Some("app-a"),
+            DeviceType::App,
+        )
+        .is_none()
     );
-    assert!(matches!(selected, RegistrationSelection::Create { .. }));
 }
 
 #[test]
-fn ambiguous_local_records_create_a_new_free_name() {
+fn ambiguous_local_records_do_not_reuse_a_guessed_row() {
     let rows = vec![
         device_row(2, device_json(Some("local"), None, None), 1),
         device_row(3, device_json(Some("local"), None, None), 1),
     ];
-    let selected = select_registration_device(
-        &rows,
-        &[],
-        "local-device",
-        Some("runtime-c"),
-        None,
-        DeviceType::Local,
+    assert!(
+        select_existing_registration(
+            &rows,
+            "local-device",
+            Some("runtime-c"),
+            None,
+            DeviceType::Local,
+        )
+        .is_none()
     );
-    let RegistrationSelection::Create { name } = selected else {
-        panic!("an ambiguous name must create a new record");
-    };
-    assert!(name.starts_with("local-device-"), "{name}");
 }
 
 #[test]
-fn derived_names_stay_within_the_kind_name_limit() {
-    let device_id = "a".repeat(100);
-    let name = unique_device_name(&device_id, "runtime-a", 0);
-    assert_eq!(name.chars().count(), 100);
-    assert!(name.ends_with(&short_identity_suffix("runtime-a:0")));
+fn selection_prefers_the_submitted_name_among_same_runtime_records() {
+    let mut old = device_row(
+        2,
+        device_json(Some("app"), Some("runtime-a"), Some("local-device")),
+        0,
+    );
+    old.name = "local-device".into();
+    let mut renamed = device_row(
+        3,
+        device_json(Some("app"), Some("runtime-a"), Some("electron-old")),
+        0,
+    );
+    renamed.name = "electron-new".into();
+    let rows = [old, renamed];
+    let selected = select_existing_registration(
+        &rows,
+        "electron-new",
+        Some("runtime-a"),
+        Some("electron-next"),
+        DeviceType::App,
+    );
+    assert_eq!(selected.map(|row| row.id), Some(3));
 }
 
 #[test]
@@ -839,17 +839,14 @@ fn formal_cloud_registration_reuses_a_previously_misclassified_record() {
     };
     assert!(!managed_cloud_registration(&row, &payload).unwrap());
     let rows = [row];
-    let selected = select_registration_device(
-        &rows,
+    let selected = select_existing_registration(
         &rows,
         &payload.device_id,
         payload.runtime_instance_id.as_deref(),
         None,
         DeviceType::Cloud,
-    );
-    let RegistrationSelection::Existing(selected) = selected else {
-        panic!("formal cloud registration reuses the original installation");
-    };
+    )
+    .expect("formal cloud registration reuses the original installation");
     assert_eq!(selected.id, 42);
     let updated: Value = serde_json::from_str(
         &updated_device_json(selected.json.clone(), &payload, None, None).unwrap(),
@@ -928,33 +925,4 @@ fn update_rebinds_a_changed_ipc_identity_on_the_same_runtime() {
     .expect("json");
     assert_eq!(json["spec"]["appDeviceId"], "electron-new");
     assert_eq!(json["spec"]["runtimeInstanceId"], "runtime-a");
-}
-
-#[test]
-fn selection_prefers_the_submitted_name_among_same_runtime_records() {
-    let mut old = device_row(
-        2,
-        device_json(Some("app"), Some("runtime-a"), Some("local-device")),
-        0,
-    );
-    old.name = "local-device".into();
-    let mut renamed = device_row(
-        3,
-        device_json(Some("app"), Some("runtime-a"), Some("electron-old")),
-        0,
-    );
-    renamed.name = "electron-new".into();
-    let rows = [old, renamed];
-    let selected = select_registration_device(
-        &rows,
-        &rows,
-        "electron-new",
-        Some("runtime-a"),
-        Some("electron-next"),
-        DeviceType::App,
-    );
-    assert!(matches!(
-        selected,
-        RegistrationSelection::Existing(row) if row.id == 3
-    ));
 }

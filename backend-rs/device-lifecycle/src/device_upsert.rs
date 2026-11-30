@@ -40,20 +40,6 @@ const DEVICE_BY_NAME_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id A
      WHERE kinds.user_id = ? AND kinds.kind = 'Device' AND kinds.namespace = 'default' \
      AND kinds.name = ? ORDER BY kinds.id";
 
-/// Installation identity across names, including records with a derived Kind name.
-const DEVICES_BY_RUNTIME_QUERY: &str = concat!(
-    "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, ",
-    "kinds.kind AS kinds_kind, kinds.name AS kinds_name, ",
-    "kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, ",
-    "kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, ",
-    "kinds.updated_at AS kinds_updated_at FROM kinds ",
-    "WHERE kinds.user_id = ? AND kinds.kind = 'Device' ",
-    "AND kinds.namespace = 'default' ",
-    "AND JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.runtimeInstanceId')) = 'STRING' ",
-    "AND JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.runtimeInstanceId')) = ? ",
-    "ORDER BY kinds.id",
-);
-
 /// `upsert_device_crd`'s create branch: the user's active Device rows used for
 /// the `isDefault` decision (no name filter, no lock).
 const EXISTING_DEVICES_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
@@ -236,17 +222,14 @@ fn can_reactivate_managed_cloud(
     if same_name.is_empty() {
         return managed.name != payload.device_id;
     }
-    matches!(
-        select_registration_device(
-            same_name,
-            &[],
-            &payload.device_id,
-            payload.runtime_instance_id.as_deref(),
-            payload.app_device_id.as_deref(),
-            DeviceType::Cloud,
-        ),
-        RegistrationSelection::Existing(row) if row.id == managed.id
+    select_existing_registration(
+        same_name,
+        &payload.device_id,
+        payload.runtime_instance_id.as_deref(),
+        payload.app_device_id.as_deref(),
+        DeviceType::Cloud,
     )
+    .is_some_and(|row| row.id == managed.id)
 }
 
 fn select_managed_cloud(
@@ -421,48 +404,63 @@ where
     let devices: Vec<DeviceKindRow> = transaction
         .fetch_all(DEVICE_BY_NAME_QUERY, (user_id, payload.device_id.as_str()))
         .await?;
-    let runtime = payload
-        .runtime_instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let runtime_devices: Vec<DeviceKindRow> = match runtime {
-        Some(runtime) => {
-            transaction
-                .fetch_all(DEVICES_BY_RUNTIME_QUERY, (user_id, runtime))
-                .await?
-        }
-        None => Vec::new(),
-    };
-    // Managed rows are handled by the cloud resolver before the generic upsert.
-    for row in devices.iter().chain(runtime_devices.iter()) {
-        match managed_cloud_registration(row, payload) {
-            Ok(false) => {}
-            Ok(true) => return Err(rejection(managed_cloud_conflict().0)),
-            Err(conflict) => return Err(rejection(conflict.0)),
-        }
-    }
-    let selection = select_registration_device(
+    ensure_no_managed_cloud(&devices, payload)?;
+    let row = if let Some(row) = select_existing_registration(
         &devices,
-        &runtime_devices,
         &payload.device_id,
         payload.runtime_instance_id.as_deref(),
         payload.app_device_id.as_deref(),
         payload.device_type,
-    );
-    let row = match selection {
-        RegistrationSelection::Existing(row) => row.clone(),
-        RegistrationSelection::Create { name } => {
-            return insert_registration(
-                transaction,
-                user_id,
-                payload,
-                runtime_transfer_host,
-                client_ip,
-                &name,
-            )
-            .await;
+    ) {
+        row.clone()
+    } else if devices.is_empty() {
+        return insert_registration(
+            transaction,
+            user_id,
+            payload,
+            runtime_transfer_host,
+            client_ip,
+            &payload.device_id,
+        )
+        .await;
+    } else {
+        let identity = payload
+            .runtime_instance_id
+            .as_deref()
+            .or(payload.app_device_id.as_deref())
+            .unwrap_or(&payload.device_id);
+        let mut selected = None;
+        for attempt in 0..8 {
+            let candidate = unique_device_name(&payload.device_id, identity, attempt);
+            let rows: Vec<DeviceKindRow> = transaction
+                .fetch_all(DEVICE_BY_NAME_QUERY, (user_id, candidate.as_str()))
+                .await?;
+            ensure_no_managed_cloud(&rows, payload)?;
+            if let Some(row) = select_existing_registration(
+                &rows,
+                &candidate,
+                payload.runtime_instance_id.as_deref(),
+                payload.app_device_id.as_deref(),
+                payload.device_type,
+            ) {
+                selected = Some(row.clone());
+                break;
+            }
+            if rows.is_empty() {
+                return insert_registration(
+                    transaction,
+                    user_id,
+                    payload,
+                    runtime_transfer_host,
+                    client_ip,
+                    &candidate,
+                )
+                .await;
+            }
         }
+        selected.ok_or_else(|| {
+            rejection("Unable to allocate a unique device registration name".to_owned())
+        })?
     };
     if let Err(mismatch) = validate_runtime_instance(
         &row.json,
@@ -516,6 +514,17 @@ const RECORD_ROUTE_PREFIX: &str = "app-record-";
 /// so the wrapper rolls back instead of committing an empty transaction.
 fn rejection(message: String) -> brz_mysql::MysqlError {
     brz_mysql::MysqlError::InvalidQuery { reason: message }
+}
+
+fn ensure_no_managed_cloud(rows: &[DeviceKindRow], payload: &RegisterPayload) -> MysqlResult<()> {
+    for row in rows {
+        match managed_cloud_registration(row, payload) {
+            Ok(false) => {}
+            Ok(true) => return Err(rejection(managed_cloud_conflict().0)),
+            Err(conflict) => return Err(rejection(conflict.0)),
+        }
+    }
+    Ok(())
 }
 
 /// The source message for a rolled-back registration, or the database error.
@@ -575,43 +584,30 @@ fn device_insert_error(
     )
 }
 
-/// One registration selection: reuse an owned record or create a free name.
-enum RegistrationSelection<'a> {
-    Existing(&'a DeviceKindRow),
-    Create { name: String },
-}
-
-/// Reuse the installation record when possible, otherwise allocate a free name.
+/// Finds a reusable record among rows with one Kind name.
 ///
-/// Order: exact Runtime and IPC identity, the same Runtime with a changed IPC
-/// identity, a legacy record without Runtime identity, then a new record.
-fn select_registration_device<'a>(
+/// Each name lookup is index-backed. The caller probes derived names in a
+/// bounded loop when another installation owns the logical name.
+fn select_existing_registration<'a>(
     devices: &'a [DeviceKindRow],
-    runtime_devices: &'a [DeviceKindRow],
     device_id: &str,
     runtime_instance_id: Option<&str>,
     app_device_id: Option<&str>,
     device_type: DeviceType,
-) -> RegistrationSelection<'a> {
+) -> Option<&'a DeviceKindRow> {
     let runtime = runtime_instance_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
     let app = app_device_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let candidates = || runtime_devices.iter().chain(devices.iter());
 
     if device_type == DeviceType::Cloud {
         return best_registration_row_named(
-            candidates()
+            devices
+                .iter()
                 .filter(|row| runtime_matches(&row.json, runtime) && app_matches(&row.json, app)),
             device_id,
-        )
-        .map_or_else(
-            || RegistrationSelection::Create {
-                name: device_id.to_owned(),
-            },
-            RegistrationSelection::Existing,
         );
     }
 
@@ -621,35 +617,30 @@ fn select_registration_device<'a>(
         _ => !is_cloud_device(json),
     };
     if let Some(row) = best_registration_row_named(
-        candidates().filter(|row| {
+        devices.iter().filter(|row| {
             compatible(&row.json)
                 && runtime_matches(&row.json, runtime)
                 && app_matches(&row.json, app)
         }),
         device_id,
     ) {
-        return RegistrationSelection::Existing(row);
+        return Some(row);
     }
     if runtime.is_some()
         && let Some(row) = best_registration_row_named(
-            runtime_devices
+            devices
                 .iter()
                 .filter(|row| compatible(&row.json) && runtime_matches(&row.json, runtime)),
             device_id,
         )
     {
-        return RegistrationSelection::Existing(row);
+        return Some(row);
     }
-    if let Some(row) = sole_registration_row(
+    sole_registration_row(
         devices
             .iter()
             .filter(|row| compatible(&row.json) && runtime_is_empty(&row.json)),
-    ) {
-        return RegistrationSelection::Existing(row);
-    }
-    RegistrationSelection::Create {
-        name: create_registration_name(device_id, runtime, app, devices.is_empty()),
-    }
+    )
 }
 
 fn best_registration_row_named<'a>(
@@ -708,19 +699,6 @@ fn app_matches(json: &Value, app: Option<&str>) -> bool {
         == app
 }
 
-fn create_registration_name(
-    device_id: &str,
-    runtime: Option<&str>,
-    app: Option<&str>,
-    name_available: bool,
-) -> String {
-    if name_available {
-        return device_id.to_owned();
-    }
-    let identity = runtime.or(app).unwrap_or(device_id);
-    unique_device_name(device_id, identity, 0)
-}
-
 fn unique_device_name(device_id: &str, identity: &str, attempt: u8) -> String {
     let suffix = short_identity_suffix(&format!("{identity}:{attempt}"));
     let base = truncate_chars(device_id, 100usize.saturating_sub(suffix.len() + 1));
@@ -771,59 +749,43 @@ where
         .filter(|device| is_local_device(&device.json))
         .count();
     let is_first_device = payload.device_type == DeviceType::Local && local_count == 0;
-    let identity = payload
-        .runtime_instance_id
-        .as_deref()
-        .or(payload.app_device_id.as_deref())
-        .unwrap_or(&payload.device_id);
-    let mut name = registration_name.to_owned();
-    for attempt in 0..=3 {
-        let json = create_device_json(
-            payload,
-            runtime_transfer_host,
-            client_ip,
-            is_first_device,
-            &name,
-        );
-        match transaction
-            .execute(INSERT_DEVICE_QUERY, (user_id, name.clone(), json.clone()))
-            .await
-        {
-            Ok(inserted) => {
-                let inserted_id = i64::try_from(inserted.last_insert_id).map_err(|_| {
-                    brz_mysql::MysqlError::InvalidQuery {
-                        reason: "device insert id overflow".into(),
-                    }
-                })?;
-                if inserted_id == 0 {
-                    return Err(brz_mysql::MysqlError::InvalidQuery {
-                        reason: "device insert returned no id".into(),
-                    });
-                }
-                return Ok(inserted_id);
-            }
-            Err(error) if is_duplicate_key(&error) && attempt < 3 => {
-                name = unique_device_name(&payload.device_id, identity, attempt + 1);
-            }
-            Err(error) => {
-                return Err(rejection(device_insert_error(
-                    &error, user_id, &name, &json,
-                )));
-            }
+    let json = create_device_json(
+        payload,
+        runtime_transfer_host,
+        client_ip,
+        is_first_device,
+        registration_name,
+    );
+    let inserted = match transaction
+        .execute(
+            INSERT_DEVICE_QUERY,
+            (user_id, registration_name.to_owned(), json.clone()),
+        )
+        .await
+    {
+        Ok(inserted) => inserted,
+        Err(error) => {
+            return Err(rejection(device_insert_error(
+                &error,
+                user_id,
+                registration_name,
+                &json,
+            )));
         }
+    };
+    let inserted_id = i64::try_from(inserted.last_insert_id).map_err(|_| {
+        brz_mysql::MysqlError::InvalidQuery {
+            reason: "device insert id overflow".into(),
+        }
+    })?;
+    if inserted_id == 0 {
+        return Err(brz_mysql::MysqlError::InvalidQuery {
+            reason: "device insert returned no id".into(),
+        });
     }
-    unreachable!("the bounded duplicate-name retry returns on every path")
+    Ok(inserted_id)
 }
 
-fn is_duplicate_key(error: &brz_mysql::MysqlError) -> bool {
-    matches!(
-        error,
-        brz_mysql::MysqlError::Database {
-            code: Some(1062),
-            ..
-        }
-    )
-}
 /// `device.json.get("spec", {}).get("deviceType", "local") == "local"`.
 fn is_local_device(json: &Value) -> bool {
     match json.get("spec").and_then(|spec| spec.get("deviceType")) {

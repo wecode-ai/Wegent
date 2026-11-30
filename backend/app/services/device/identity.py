@@ -330,6 +330,64 @@ def _create_registration_name(
     return _unique_device_name(device_id, identity)
 
 
+def _registration_rows_by_name(db: Session, user_id: int, name: str) -> list[Kind]:
+    return (
+        db.query(Kind)
+        .filter_by(
+            user_id=user_id,
+            kind="Device",
+            namespace="default",
+            name=name,
+        )
+        .populate_existing()
+        .order_by(Kind.id)
+        .all()
+    )
+
+
+def _select_existing_registration(
+    rows: list[Kind],
+    preferred_name: str,
+    runtime: str | None,
+    app_device_id: str | None,
+    device_type: str | None,
+) -> Kind | None:
+    if not rows:
+        return None
+    if device_type == DeviceType.CLOUD.value:
+        exact = [
+            row
+            for row in rows
+            if _runtime_matches(row, runtime) and _app_matches(row, app_device_id)
+        ]
+        return _best_registration_row(exact, preferred_name)
+
+    def compatible(row: Kind) -> bool:
+        if device_type == DeviceType.APP.value:
+            return _can_restore_as_app(row)
+        return _registration_type(row) != DeviceType.CLOUD.value
+
+    exact = [
+        row
+        for row in rows
+        if compatible(row)
+        and _runtime_matches(row, runtime)
+        and _app_matches(row, app_device_id)
+    ]
+    if exact:
+        return _best_registration_row(exact, preferred_name)
+
+    if runtime:
+        same_runtime = [
+            row for row in rows if compatible(row) and _runtime_matches(row, runtime)
+        ]
+        if same_runtime:
+            return _best_registration_row(same_runtime, preferred_name)
+
+    legacy = [row for row in rows if compatible(row) and _row_runtime(row) is None]
+    return _sole_registration_row(legacy)
+
+
 def find_registration_device(
     db: Session,
     user_id: int,
@@ -343,67 +401,39 @@ def find_registration_device(
     if device_id.startswith(RECORD_ROUTE_PREFIX):
         raise DeviceIdentityConflictError("Device ID uses a reserved routing prefix")
     lock_device_owner(db, user_id)
-    rows = (
-        db.query(Kind)
-        .filter_by(user_id=user_id, kind="Device", namespace="default")
-        .populate_existing()
-        .order_by(Kind.id)
-        .all()
-    )
-    name_rows = [row for row in rows if row.name == device_id]
     runtime = (runtime_instance_id or "").strip() or None
     app_device_id = (app_device_id or "").strip() or None
-    runtime_rows = [row for row in rows if runtime and _runtime_matches(row, runtime)]
-    candidates = runtime_rows + name_rows
 
-    if device_type == DeviceType.CLOUD.value:
-        exact = [
-            row
-            for row in candidates
-            if _runtime_matches(row, runtime) and _app_matches(row, app_device_id)
-        ]
-        return RegistrationTarget(_best_registration_row(exact, device_id), device_id)
+    rows = _registration_rows_by_name(db, user_id, device_id)
+    selected = _select_existing_registration(
+        rows,
+        device_id,
+        runtime,
+        app_device_id,
+        device_type,
+    )
+    if selected is not None:
+        return RegistrationTarget(selected, device_id)
+    if not rows:
+        return RegistrationTarget(None, device_id)
 
-    def compatible(row: Kind) -> bool:
-        if device_type == DeviceType.APP.value:
-            return _can_restore_as_app(row)
-        return _registration_type(row) != DeviceType.CLOUD.value
-
-    exact = [
-        row
-        for row in candidates
-        if compatible(row)
-        and _runtime_matches(row, runtime)
-        and _app_matches(row, app_device_id)
-    ]
-    if exact:
-        return RegistrationTarget(_best_registration_row(exact, device_id), device_id)
-
-    if runtime:
-        same_runtime = [
-            row
-            for row in runtime_rows
-            if compatible(row) and _runtime_matches(row, runtime)
-        ]
-        if same_runtime:
-            return RegistrationTarget(
-                _best_registration_row(same_runtime, device_id), device_id
-            )
-
-    legacy = [row for row in name_rows if compatible(row) and _row_runtime(row) is None]
-    legacy_row = _sole_registration_row(legacy)
-    if legacy_row is not None:
-        return RegistrationTarget(legacy_row, device_id)
-
-    return RegistrationTarget(
-        None,
-        _create_registration_name(
-            device_id,
+    identity = runtime or app_device_id or device_id
+    candidate = device_id
+    for attempt in range(8):
+        candidate = _unique_device_name(device_id, identity, attempt)
+        candidate_rows = _registration_rows_by_name(db, user_id, candidate)
+        selected = _select_existing_registration(
+            candidate_rows,
+            candidate,
             runtime,
             app_device_id,
-            not name_rows,
-        ),
-    )
+            device_type,
+        )
+        if selected is not None:
+            return RegistrationTarget(selected, candidate)
+        if not candidate_rows:
+            return RegistrationTarget(None, candidate)
+    return RegistrationTarget(None, candidate)
 
 
 def owned_active_device(db: Session, user_id: int, device_id: str) -> Kind | None:
