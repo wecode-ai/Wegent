@@ -1,6 +1,7 @@
 import homeImage from '../../assets/workbench-tabs/home.png'
 import homeSelectedImage from '../../assets/workbench-tabs/home-selected.png'
 import assistantImage from '../../assets/workbench-tabs/assistant.png'
+import assistantSelectedImage from '../../assets/workbench-tabs/assistant-selected.png'
 import appsImage from '../../assets/workbench-tabs/apps.png'
 import appsSelectedImage from '../../assets/workbench-tabs/apps-selected.png'
 import { createContext, type ReactNode } from 'react'
@@ -21,7 +22,7 @@ export const workbenchTabs = [
     id: 'assistant',
     label: '助理',
     icon: assistantImage,
-    selectedIcon: assistantImage,
+    selectedIcon: assistantSelectedImage,
   },
   {
     id: 'apps',

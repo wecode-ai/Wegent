@@ -42,6 +42,26 @@ export interface PersonalStandInSettings {
   [key: string]: unknown
 }
 
+export interface AssistantConfigurationProposal {
+  id: string
+  summary: string
+  roleId?: string | null
+  status: 'pending' | 'accepted' | 'rejected'
+  settings: PersonalStandInSettings
+  training?: {
+    before: string
+    after: string
+    cases: Array<{ id: string; scene: string; actual?: string; expected: string }>
+    evaluation: Array<{
+      caseId: string
+      baseline: string
+      candidate: string
+      reason: string
+      confirmationReason?: string
+    }>
+  }
+}
+
 export interface PersonalAssistantAccount {
   revision: string
   retiredRoleIds: string[]

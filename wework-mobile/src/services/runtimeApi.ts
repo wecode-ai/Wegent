@@ -1,4 +1,5 @@
 import type {
+  AssistantConfigurationProposal,
   AssistantDefinitionInput,
   PersonalAssistantAccount,
   PersonalStandInSettings,
@@ -846,18 +847,41 @@ export class RuntimeApi {
   async assistantWork(ownerId: number, deviceId: string, deviceName: string) {
     const [work, inbox] = await Promise.all([
       this.assistantRuntimeWork(deviceId, deviceName),
-      this.requestRuntime<{
-        items: Array<{
-          taskId: string
-          roleId: string
-          title: string
-          updatedAt: string
-          task?: RuntimeTaskSummary | null
-        }>
-        sourceErrors: unknown[]
-      }>('runtime.stand_in.work.list', { userId: ownerId }, deviceId),
+      this.assistantInbox(ownerId, deviceId),
     ])
     return { work, inbox }
+  }
+
+  assistantInbox(ownerId: number, deviceId: string) {
+    return this.requestRuntime<{
+      items: Array<{
+        taskId: string
+        roleId: string
+        title: string
+        updatedAt: string
+        status: 'pending' | 'needs_grouping' | 'sending' | 'sent' | 'failed'
+        messageCount: number
+        source?: { name?: string }
+        task?: RuntimeTaskSummary | null
+      }>
+      sourceErrors: Array<{ error: { code: string; message: string } }>
+    }>('runtime.stand_in.work.list', { userId: ownerId }, deviceId)
+  }
+
+  assistantProposal(userId: number, deviceId: string, roleId?: string) {
+    return this.requestRuntime<AssistantConfigurationProposal | null>(
+      'runtime.stand_in.proposal.get',
+      { userId, roleId },
+      deviceId
+    )
+  }
+
+  resolveAssistantProposal(userId: number, deviceId: string, proposalId: string, accept: boolean) {
+    return this.requestRuntime<PersonalStandInSettings>(
+      'runtime.stand_in.proposal.resolve',
+      { userId, proposalId, accept },
+      deviceId
+    )
   }
 
   assistantConnectionProviders(deviceId: string) {

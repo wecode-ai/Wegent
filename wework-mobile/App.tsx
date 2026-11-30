@@ -191,10 +191,14 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                       key={config ? `${config.apiBaseUrl}\0${userId}` : 'local'}
                       accountScope={config ? `${config.apiBaseUrl}\0${userId}` : 'local'}
                       userId={userId}
-                      userLabel={userLabel}
                       runtime={runtime}
                       bottomDockOffset={bottomDockOffset}
                       onModelPicker={() => navigation.navigate('modelPicker')}
+                      onOpenTask={item => {
+                        enterConversation()
+                        void runtime.openConversation(item)
+                        navigation.navigate('conversation')
+                      }}
                     />
                   )}
                   renderApps={bottomDockOffset => (

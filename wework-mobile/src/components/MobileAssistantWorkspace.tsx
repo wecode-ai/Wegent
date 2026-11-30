@@ -39,6 +39,7 @@ import {
 import type { ConversationItem } from '@/types/runtime'
 import { AssistantConnectionsScreen } from './AssistantConnectionsScreen'
 import { AssistantOverviewScreen } from './AssistantOverviewScreen'
+import { AssistantWorkOverviewScreen } from './AssistantWorkOverviewScreen'
 import { AssistantConversationScreen } from './AssistantConversationScreen'
 import {
   AssistantAvatar,
@@ -50,10 +51,12 @@ import { WorkbenchGlassButton, WorkbenchGlassDock } from './WorkbenchGlassContro
 import { WorkbenchTabActiveContext, WorkbenchTabBarVisibilityContext } from './workbenchTabItems'
 
 type Chat = { kind: 'chat'; assistant: MobileAssistant; item?: ConversationItem; entry: string }
+type WorkOverview = { kind: 'work-overview' }
 type Page =
   | { kind: 'home' | 'connections' }
+  | WorkOverview
   | { kind: 'create'; id: string }
-  | { kind: 'profile'; assistant: MobileAssistant; previous?: Chat }
+  | { kind: 'profile'; assistant: MobileAssistant; previous?: Chat | WorkOverview }
   | { kind: 'overview'; previous: Chat }
   | Chat
 
@@ -63,16 +66,16 @@ export function MobileAssistantWorkspace({
   runtime,
   userId,
   accountScope,
-  userLabel,
   bottomDockOffset,
   onModelPicker,
+  onOpenTask,
 }: {
   runtime: MobileRuntimeState
   userId: number
   accountScope: string
-  userLabel: string
   bottomDockOffset?: number
   onModelPicker(): void
+  onOpenTask(item: ConversationItem): void
 }) {
   const { colors } = useTheme()
   const insets = useSafeAreaInsets()
@@ -177,7 +180,7 @@ export function MobileAssistantWorkspace({
   }, [active, inDetail, page])
   const goHome = () => to({ kind: 'home' })
   const retry = () => refresh(value => value + 1)
-  const profile = (assistant: MobileAssistant, previous?: Chat) =>
+  const profile = (assistant: MobileAssistant, previous?: Chat | WorkOverview) =>
     to({ kind: 'profile', assistant, previous })
   const chat = (assistant: MobileAssistant, item?: ConversationItem) =>
     to({ kind: 'chat', assistant, item, entry: randomUUID() })
@@ -233,6 +236,24 @@ export function MobileAssistantWorkspace({
       />
     )
   }
+  if (page.kind === 'work-overview') {
+    return (
+      <AssistantWorkOverviewScreen
+        api={runtime.api}
+        assistants={directory.assistants}
+        devices={devices}
+        ready={!loading && Boolean(runtime.api)}
+        failure={error ?? directory.failures[0]}
+        top={top}
+        bottom={detailBottom}
+        avatarOf={avatarOf}
+        onBack={goHome}
+        onOpenTask={onOpenTask}
+        onManage={assistant => profile(assistant, page)}
+        onRefresh={retry}
+      />
+    )
+  }
   if (page.kind === 'overview') {
     const assistant =
       directory.assistants.find(
@@ -267,7 +288,7 @@ export function MobileAssistantWorkspace({
         onChat={
           assistant?.deviceId
             ? () => {
-                if (page.kind === 'profile' && page.previous) to(page.previous)
+                if (page.kind === 'profile' && page.previous?.kind === 'chat') to(page.previous)
                 else {
                   const latest = directory.conversations.find(
                     ({ roleId, item }) =>
@@ -363,11 +384,11 @@ export function MobileAssistantWorkspace({
       </ScrollView>
       <View pointerEvents="box-none" style={[styles.header, { top }]}>
         <WorkbenchGlassButton
-          label="查看主助理配置"
-          onPress={primary ? () => profile(primary) : undefined}
-          testID="assistant-account-profile"
+          label="工作概览"
+          onPress={() => to({ kind: 'work-overview' })}
+          testID="assistant-work-overview-entry"
         >
-          <Text>{userLabel.trim().slice(0, 2).toUpperCase() || 'W'}</Text>
+          <Ionicons name="stats-chart-outline" size={22} color={colors.onBackground} />
         </WorkbenchGlassButton>
         <WorkbenchGlassButton
           label="创建助理"

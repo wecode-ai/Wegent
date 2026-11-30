@@ -562,7 +562,7 @@ it('keeps one iOS tab bar mounted and gives the three docks the same screen offs
   const renderHome = vi.fn<React.ComponentProps<typeof IosWorkbenchTabs>['renderHome']>(() => null)
   const renderAssistant = vi.fn((offset?: number) => (
     <MobileAssistantWorkspace
-      userLabel="Demo"
+      onOpenTask={() => {}}
       userId={0}
       accountScope="local"
       runtime={{ devices: [] } as unknown as MobileRuntimeState}
@@ -605,6 +605,11 @@ it('keeps one iOS tab bar mounted and gives the three docks the same screen offs
     expect(find('workbench-tab-apps').props.accessibilityState.selected).toBe(true)
     expect(renderHome).toHaveBeenLastCalledWith(false, dockOffset)
     await act(() => find('workbench-tab-assistant').props.onPress())
+    await act(() => find('assistant-work-overview-entry').props.onPress())
+    expect(find('assistant-work-overview')).toBeDefined()
+    expect(renderer.root.findAllByProps({ testID: 'workbench-tab-bar' })).toHaveLength(0)
+    await act(() => find('assistant-work-back').props.onPress())
+    expect(find('workbench-tab-bar')).toBeDefined()
     await act(() => find('assistant-create').props.onPress())
     expect(renderer.root.findAllByProps({ testID: 'workbench-tab-bar' })).toHaveLength(0)
     await act(() => find('assistant-profile-back').props.onPress())
