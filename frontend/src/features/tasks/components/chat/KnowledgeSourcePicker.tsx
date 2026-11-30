@@ -1363,11 +1363,8 @@ export function KnowledgeSourcePicker({
     const isInternalSource = nativeSource || activeSource === 'group'
 
     if (catalogEnabled || activeSource === 'all') {
-      if (catalogEnabled ? catalog.pending && !catalog.page : loading) {
+      if (!catalogEnabled && loading) {
         return <PickerLoading label={t('picker.loading')} />
-      }
-      if (catalogEnabled && catalog.failed && !catalog.page) {
-        return <PickerError message={t('fetch_error')} onRetry={catalog.retry} />
       }
       if (!catalogEnabled && error) {
         return <PickerError message={error} onRetry={onRetry} />
@@ -1412,14 +1409,20 @@ export function KnowledgeSourcePicker({
                 />
               </div>
             )}
-          <KnowledgeBaseRows
-            items={fallbackItems}
-            query={catalogEnabled ? '' : searchValue}
-            selectedContexts={selectedContexts}
-            activeId={currentId}
-            onOpen={selectInternalKb}
-            onToggle={toggleInternalKnowledgeBase}
-          />
+          {catalogEnabled && catalog.pending && !catalog.page ? (
+            <PickerLoading label={t('picker.loading')} />
+          ) : (
+            (!catalogEnabled || catalog.page) && (
+              <KnowledgeBaseRows
+                items={fallbackItems}
+                query={catalogEnabled ? '' : searchValue}
+                selectedContexts={selectedContexts}
+                activeId={currentId}
+                onOpen={selectInternalKb}
+                onToggle={toggleInternalKnowledgeBase}
+              />
+            )
+          )}
           {catalogEnabled && (catalog.failed || catalog.page?.has_more) && (
             <div className="p-2">
               {catalog.failed ? (

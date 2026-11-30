@@ -464,9 +464,18 @@ export function KnowledgeBaseMultiSelector({
       )
     }
 
-    if (user?.id !== undefined && (catalogOptions.length || catalog.failed)) {
+    const emptyResult = (
+      <div className="py-8 text-center text-sm text-text-muted">
+        {search
+          ? t('common:bot.default_knowledge_bases_no_match', '没有匹配的知识库')
+          : t('common:bot.default_knowledge_bases_no_options', '暂无可用知识库')}
+      </div>
+    )
+
+    if (user?.id !== undefined) {
       return (
         <>
+          {!catalogOptions.length && !catalog.failed && !catalog.page?.has_more && emptyResult}
           {catalogOptions.map(option => (
             <KnowledgeBaseOptionRow
               key={option.id}
@@ -498,13 +507,7 @@ export function KnowledgeBaseMultiSelector({
     }
 
     if (groupedAvailableItems.length === 0) {
-      return (
-        <div className="py-8 text-center text-sm text-text-muted">
-          {search
-            ? t('common:bot.default_knowledge_bases_no_match', '没有匹配的知识库')
-            : t('common:bot.default_knowledge_bases_no_options', '暂无可用知识库')}
-        </div>
-      )
+      return emptyResult
     }
 
     let currentHeaderKey: string | null = null

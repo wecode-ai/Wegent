@@ -13,6 +13,7 @@ import { codeWikiApi } from '@/apis/code-wiki'
 import type {
   AllGroupedKnowledgeResponse,
   BatchPermissionAddResponse,
+  KbGroupInfo,
   KnowledgeBase,
   KnowledgeBaseWithGroupInfo,
   PermissionResponse,
@@ -75,14 +76,23 @@ jest.mock('@/features/knowledge/document/components/KnowledgeDetailPanel', () =>
     selectedKb,
     initialDocPath,
     onPermissionsChanged,
+    groupInfo,
+    onGroupClick,
   }: {
     selectedKb: KnowledgeBase
     initialDocPath?: string
     onPermissionsChanged?: () => void
+    groupInfo?: KbGroupInfo
+    onGroupClick?: (groupId: string, groupType?: string) => void
   }) => (
     <div data-testid="mock-detail-panel">
       {selectedKb.name}
       <span>{initialDocPath}</span>
+      {groupInfo && (
+        <button onClick={() => onGroupClick?.(groupInfo.groupId, groupInfo.groupType)}>
+          {groupInfo.groupName}
+        </button>
+      )}
       <button data-testid="refresh-detail-permissions" onClick={onPermissionsChanged}>
         Refresh
       </button>
@@ -627,6 +637,78 @@ it('keeps the All catalog usable while the grouped navigation request fails', as
   render(<KnowledgeDocumentPageDesktop />)
   expect(await screen.findByTestId('retry-knowledge-navigation')).toBeInTheDocument()
   expect(await screen.findByTestId('kb-row-7')).toBeInTheDocument()
+})
+
+it('keeps catalog-only rows while sorting without effective permissions', async () => {
+  const library = { ...baseKb, id: 81, name: 'Catalog library' }
+  jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+    items: [
+      { ...library, kb_type: 'classic', namespace_level: 'personal', namespace_display_name: null },
+    ],
+    total: 1,
+    returned_count: 1,
+    limit: 50,
+    offset: 0,
+    has_more: false,
+    space_counts: { default: 1 },
+  })
+  const user = userEvent.setup()
+  render(<KnowledgeDocumentPageMobile />)
+
+  expect(await screen.findByTestId('kb-row-81')).toBeInTheDocument()
+  await user.click(screen.getByTestId('knowledge-mobile-filters'))
+  await user.click(screen.getByTestId('knowledge-sort'))
+  expect(screen.getByTestId('knowledge-sort-option-name')).toBeInTheDocument()
+  expect(screen.queryByTestId('knowledge-sort-option-permission')).not.toBeInTheDocument()
+  await user.click(screen.getByTestId('knowledge-sort-option-name'))
+  expect(await screen.findByTestId('kb-row-81')).toBeInTheDocument()
+})
+
+it('reselects a deep-linked library from the catalog and keeps its space after hydration', async () => {
+  const library = { ...baseKb, id: 81, name: 'Catalog library', namespace: 'catalog-team' }
+  data.groups = [
+    {
+      group_name: library.namespace,
+      group_display_name: 'Catalog team',
+      kb_count: 1,
+      knowledge_bases: [row(library, 'group')],
+    },
+  ]
+  mockPathname = '/knowledge/catalog-team/Catalog%20library'
+  mockParams = new URLSearchParams({ kb: '81' })
+  jest.mocked(getKnowledgeBase).mockResolvedValue(library)
+  jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+    items: [
+      {
+        ...library,
+        kb_type: 'classic',
+        namespace_level: 'group',
+        namespace_display_name: 'Catalog team',
+      },
+    ],
+    total: 1,
+    returned_count: 1,
+    limit: 50,
+    offset: 0,
+    has_more: false,
+    space_counts: { [library.namespace]: 1 },
+  })
+  const user = userEvent.setup()
+  render(
+    <KnowledgeDocumentPageMobile
+      initialKbNamespace={library.namespace}
+      initialKbName={library.name}
+    />
+  )
+  expect(await screen.findByTestId('mock-detail-panel')).toHaveTextContent(library.name)
+  expect(getKnowledgeBase).toHaveBeenCalledTimes(1)
+
+  data.groups = []
+  await user.click(screen.getByTestId('refresh-detail-permissions'))
+  await waitFor(() => expect(getKnowledgeBase).toHaveBeenCalledTimes(2))
+  expect(await screen.findByTestId('mock-detail-panel')).toHaveTextContent(library.name)
+  await user.click(screen.getByRole('button', { name: 'Catalog team' }))
+  expect(mockPush).toHaveBeenLastCalledWith('/knowledge?type=document&group=group-catalog-team')
 })
 
 it('retains the mounted detail through a same-scope refresh failure and retries', async () => {

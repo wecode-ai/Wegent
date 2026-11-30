@@ -31,11 +31,17 @@ const mockGetOrganizationNamespace = jest.fn()
 const mockGetFolderTree = jest.fn()
 const mockListDocuments = jest.fn()
 const mockGetBoundKnowledgeBases = jest.fn()
+const mockGetKnowledgeCatalogPage = jest.fn()
 const mockGetDingTalkDocs = jest.fn()
 const mockGetDingTalkSyncStatus = jest.fn()
 const mockGetDingTalkWikispaceNodes = jest.fn()
 const mockGetDingTalkWikispaceSyncStatus = jest.fn()
 let mockIsMobile = false
+let mockCatalogUserId: number | undefined
+
+jest.mock('@/features/common/UserContext', () => ({
+  useUser: () => ({ user: mockCatalogUserId === undefined ? null : { id: mockCatalogUserId } }),
+}))
 
 const mockT = (key: string, options?: { count?: number }) =>
   options?.count !== undefined ? `${key}:${options.count}` : key
@@ -64,6 +70,7 @@ jest.mock('@/apis/knowledge-base', () => ({
 
 jest.mock('@/apis/knowledge', () => ({
   getOrganizationNamespace: (...args: unknown[]) => mockGetOrganizationNamespace(...args),
+  getKnowledgeCatalogPage: (...args: unknown[]) => mockGetKnowledgeCatalogPage(...args),
   getFolderTree: (...args: unknown[]) => mockGetFolderTree(...args),
   listDocuments: (...args: unknown[]) => mockListDocuments(...args),
 }))
@@ -237,6 +244,8 @@ function createAllGroupedResponse({
 describe('ContextSelector organization grouping', () => {
   beforeEach(() => {
     mockIsMobile = false
+    mockCatalogUserId = undefined
+    mockGetKnowledgeCatalogPage.mockReset()
     mockListKnowledgeBases.mockResolvedValue({ items: [] })
     mockGetBoundKnowledgeBases.mockResolvedValue({ items: [] })
     mockGetAllGroupedKnowledgeBases.mockResolvedValue(
@@ -628,65 +637,85 @@ describe('ContextSelector organization grouping', () => {
     })
   })
 
-  it('shows group-chat bound knowledge bases even though they are filtered from normal lists', async () => {
-    const onSelect = jest.fn()
-    mockGetBoundKnowledgeBases.mockResolvedValue({
-      items: [
-        {
-          id: 77,
-          name: 'Bound KB',
-          namespace: 'team-space',
-          display_name: 'Bound KB',
-          description: 'Task bound docs',
-          document_count: 6,
-          bound_by: 'owner',
-          bound_at: '2026-01-01T00:00:00Z',
-        },
-      ],
-    })
-    mockGetAllGroupedKnowledgeBases.mockResolvedValue(
-      createAllGroupedResponse({
-        personal: [
-          createGroupedKnowledgeBase({
+  it.each(['grouped', 'catalog'] as const)(
+    'keeps group-chat bound knowledge bases usable with %s discovery',
+    async source => {
+      const onSelect = jest.fn()
+      let failCatalog: ((error: Error) => void) | undefined
+      if (source === 'catalog') {
+        mockCatalogUserId = 1
+        mockGetKnowledgeCatalogPage.mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              failCatalog = reject
+            })
+        )
+      }
+      mockGetBoundKnowledgeBases.mockResolvedValue({
+        items: [
+          {
             id: 77,
             name: 'Bound KB',
             namespace: 'team-space',
+            display_name: 'Bound KB',
+            description: 'Task bound docs',
             document_count: 6,
-          }),
+            bound_by: 'owner',
+            bound_at: '2026-01-01T00:00:00Z',
+          },
         ],
       })
-    )
+      mockGetAllGroupedKnowledgeBases.mockResolvedValue(
+        createAllGroupedResponse({
+          personal: [
+            createGroupedKnowledgeBase({
+              id: 77,
+              name: 'Bound KB',
+              namespace: 'team-space',
+              document_count: 6,
+            }),
+          ],
+        })
+      )
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={onSelect}
-        onDeselect={jest.fn()}
-        taskId={42}
-        isGroupChat={true}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+      render(
+        <ContextSelector
+          open={true}
+          onOpenChange={jest.fn()}
+          selectedContexts={[]}
+          onSelect={onSelect}
+          onDeselect={jest.fn()}
+          taskId={42}
+          isGroupChat={true}
+        >
+          <button>trigger</button>
+        </ContextSelector>
+      )
 
-    await waitFor(() => {
-      expect(screen.getByText('picker.boundKnowledgeBases')).toBeInTheDocument()
-    })
-    expect(screen.getByTestId('knowledge-picker-kb-77')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByTestId('knowledge-picker-kb-77'))
-    expect(onSelect).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByTestId('knowledge-picker-kb-select-77'))
-    expect(onSelect).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 77,
-        name: 'Bound KB',
-        type: 'knowledge_base',
+      await waitFor(() => {
+        expect(screen.getByText('picker.boundKnowledgeBases')).toBeInTheDocument()
       })
-    )
-  })
+      expect(screen.getByTestId('knowledge-picker-kb-77')).toBeInTheDocument()
+
+      if (source === 'catalog') {
+        await waitFor(() => expect(failCatalog).toBeDefined())
+        expect(screen.getByText('picker.loading')).toBeInTheDocument()
+        await act(async () => failCatalog?.(new Error('catalog offline')))
+        expect(await screen.findByRole('button', { name: 'picker.retry' })).toBeInTheDocument()
+      }
+
+      fireEvent.click(screen.getByTestId('knowledge-picker-kb-77'))
+      expect(onSelect).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId('knowledge-picker-kb-select-77'))
+      expect(onSelect).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 77,
+          name: 'Bound KB',
+          type: 'knowledge_base',
+        })
+      )
+    }
+  )
 
   it('falls back to namespace when a group display name is missing', async () => {
     mockGetAllGroupedKnowledgeBases.mockResolvedValue(

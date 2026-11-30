@@ -15,6 +15,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import {
   collectNavigationKnowledge,
   toKnowledgeBase,
+  type KnowledgeBaseSelection,
   type NavigationKnowledgeBase,
 } from '../navigation'
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
@@ -558,7 +559,7 @@ export function useKnowledgeSidebar({
 
   // Selection management
   const selectKb = useCallback(
-    (kb: KnowledgeBase, fromCatalog = false) => {
+    (kb: KnowledgeBaseSelection, fromCatalog = false) => {
       // Record the intended selection before starting any async work
       if (
         latestSelectedKbIdRef.current === kb.id &&
@@ -593,7 +594,14 @@ export function useKnowledgeSidebar({
           setSelectedKb(prev => {
             if (scopeRef.current !== selectedScope || latestSelectedKbIdRef.current !== kb.id)
               return prev
-            return preserveSavedView(fullKb, savedViews.current, readRevision)
+            const hydrated = preserveSavedView(fullKb, savedViews.current, readRevision)
+            return fullKb.namespace === kb.namespace && kb.namespace_level !== undefined
+              ? {
+                  ...hydrated,
+                  namespace_level: kb.namespace_level,
+                  namespace_display_name: kb.namespace_display_name,
+                }
+              : hydrated
           })
         })
         .catch(error => {
