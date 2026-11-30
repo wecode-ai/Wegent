@@ -15,7 +15,8 @@ import type { WorkspaceNavigationDetail } from '@/lib/navigation'
 import { navigateTo, WORKSPACE_NAVIGATION_EVENT } from '@/lib/navigation'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
-import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { isStandInConversationInstance } from '@/lib/runtime-task-visibility'
+import { findWorkbenchDevice, getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { useDOMEvent, useFocusRequest } from '@wegent/collaboration/dom-events'
@@ -418,7 +419,18 @@ export function StandInOverviewPage({
             standInWorkRole(item) === roleId))
     )
     .sort((a, b) => standInState(b).updatedAt.localeCompare(standInState(a).updatedAt))
-  const conversationTaskId = standInConversationTaskId(props.userId, roleId)
+  const identityTaskId = standInConversationTaskId(props.userId, roleId)
+  const aliases = getUnambiguousWorkbenchDeviceAliases(props.devices)
+  const conversationTaskId =
+    taskReminderItems.find(
+      item =>
+        (aliases.get(item.address.deviceId) ?? item.address.deviceId) ===
+          (conversationDevice
+            ? (aliases.get(conversationDevice) ?? conversationDevice)
+            : undefined) &&
+        item.task.runtimeHandle?.standInIdentityHistorical !== true &&
+        isStandInConversationInstance(item.task, identityTaskId)
+    )?.address.taskId ?? identityTaskId
   const roleItems = items.filter(item => {
     if (roleId && standInWorkRole(item) !== roleId) return false
     const origin = item.task.runtimeHandle?.origin as

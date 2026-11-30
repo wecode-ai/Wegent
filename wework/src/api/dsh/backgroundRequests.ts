@@ -145,6 +145,7 @@ const BACKGROUND_DEVICE_COMMANDS = new Set([
   'git_gitlab_cli_status',
   'git_is_worktree',
   'git_remote_url',
+  'git_push_remote_url',
   'git_status_porcelain',
 ])
 

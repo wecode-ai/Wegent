@@ -13,6 +13,7 @@ function denied() {
 const GIT_READ_FIELDS = new Set([
   'accountId',
   'after',
+  'branch',
   'cursor',
   'entityKind',
   'instance',

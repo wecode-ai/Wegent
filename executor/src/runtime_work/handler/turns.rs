@@ -1809,6 +1809,25 @@ impl RuntimeWorkRpcHandler {
                 .extra
                 .get("origin")
                 .is_some_and(super::super::util::private_stand_in_chat);
+        turn.request.stand_in_private_conversation = self
+            .local_task_link(&turn.local_task_id)
+            .is_some_and(|link| {
+                let origin = &link.runtime_handle["origin"];
+                let submitted = turn.request.extra.get("origin");
+                origin["type"] == "stand_in_identity"
+                    && origin["conversationScope"].is_null()
+                    && origin["deviceId"] == self.device_id
+                    && submitted == Some(origin)
+                    && origin["userId"].as_i64().is_some_and(|user| {
+                        link.runtime_handle["executionRequest"]["user_id"] == user
+                            && self.matches_identity_conversation(
+                                user,
+                                origin["standInId"].as_str(),
+                                &Value::Null,
+                                &turn.local_task_id,
+                            )
+                    })
+            });
         if let Some(payload) = turn.send_payload.as_ref() {
             if !turn.request.new_session {
                 if let Some(link) = self

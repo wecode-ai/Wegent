@@ -533,6 +533,19 @@ pub(crate) fn git_info_for_workspace(
     mut git_info: Option<Value>,
     workspace_path: &str,
 ) -> Option<Value> {
+    if let Some(fields) = git_info.as_mut().and_then(Value::as_object_mut) {
+        // Thread metadata can supply a Git URL when no local origin is found.
+        // Apply the same projection rule to every key used by the workbench.
+        for key in ["originUrl", "origin_url", "repoUrl", "repo_url"] {
+            let Some(value) = fields.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            match crate::local::command::strip_http_userinfo(value) {
+                Some(value) => fields.insert(key.to_owned(), Value::String(value)),
+                None => fields.remove(key),
+            };
+        }
+    }
     let (current_branch, origin_url) = git_workspace_info(workspace_path);
     if current_branch.is_none() && origin_url.is_none() {
         return git_info;
@@ -581,23 +594,106 @@ fn git_directories_at_workspace(workspace_path: &str) -> Option<(PathBuf, PathBu
 
 fn git_origin_url(config: &str) -> Option<String> {
     let mut in_origin = false;
-    for line in config.lines() {
-        let line = line.trim();
+    let mut lines = config.strip_prefix('\u{feff}').unwrap_or(config).lines();
+    while let Some(line) = lines.next() {
+        let mut line = line.trim_start();
         if line.starts_with('[') {
-            in_origin = line.eq_ignore_ascii_case("[remote \"origin\"]");
-            continue;
+            in_origin = false;
+            let Some((origin, rest)) = read_git_config_section(line) else {
+                continue;
+            };
+            in_origin = origin;
+            line = rest.trim_start();
         }
-        if !in_origin {
+        if line.starts_with(['#', ';']) {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim().eq_ignore_ascii_case("url") {
-            return Some(value.trim().to_owned()).filter(|value| !value.is_empty());
+        if in_origin && key.trim().eq_ignore_ascii_case("url") {
+            let value = read_git_config_value(value, &mut lines)?;
+            return crate::local::command::strip_http_userinfo(&value)
+                .filter(|value| !value.is_empty());
+        }
+        if value.ends_with('\\') {
+            // Do not mistake a continuation of another value for a section.
+            read_git_config_value(value, &mut lines)?;
         }
     }
     None
+}
+
+fn read_git_config_section(line: &str) -> Option<(bool, &str)> {
+    let header = line.strip_prefix('[')?;
+    let separator =
+        header.find(|character: char| character == ']' || character.is_ascii_whitespace())?;
+    let (section, rest) = header.split_at(separator);
+    if let Some(rest) = rest.strip_prefix(']') {
+        // Git lowercases subsections only in its deprecated dotted form.
+        return Some((section.eq_ignore_ascii_case("remote.origin"), rest));
+    }
+
+    let quoted = rest.trim_start().strip_prefix('"')?;
+    let mut subsection = String::new();
+    let mut chars = quoted.char_indices();
+    while let Some((index, character)) = chars.next() {
+        match character {
+            '"' => {
+                let rest = quoted[index + 1..].strip_prefix(']')?;
+                return Some((
+                    section.eq_ignore_ascii_case("remote") && subsection == "origin",
+                    rest,
+                ));
+            }
+            '\\' => subsection.push(chars.next()?.1),
+            character => subsection.push(character),
+        }
+    }
+    None
+}
+
+fn read_git_config_value<'a>(mut line: &'a str, lines: &mut std::str::Lines<'a>) -> Option<String> {
+    let mut value = String::new();
+    let mut quoted = false;
+    let mut end = 0;
+    'logical: loop {
+        let mut chars = line.chars();
+        while let Some(character) = chars.next() {
+            match character {
+                '\\' => {
+                    let escaped = match chars.next() {
+                        Some('n') => '\n',
+                        Some('t') => '\t',
+                        Some('b') => '\u{8}',
+                        Some(character @ ('\\' | '"')) => character,
+                        Some(_) => return None,
+                        None => {
+                            line = lines.next()?;
+                            continue 'logical;
+                        }
+                    };
+                    value.push(escaped);
+                    end = value.len();
+                }
+                '"' => quoted = !quoted,
+                '#' | ';' if !quoted => break 'logical,
+                character if !quoted && value.is_empty() && character.is_ascii_whitespace() => {}
+                character => {
+                    value.push(character);
+                    if quoted || !character.is_ascii_whitespace() {
+                        end = value.len();
+                    }
+                }
+            }
+        }
+        break;
+    }
+    if quoted {
+        return None;
+    }
+    value.truncate(end);
+    Some(value)
 }
 
 impl Default for RuntimeTaskLink {
