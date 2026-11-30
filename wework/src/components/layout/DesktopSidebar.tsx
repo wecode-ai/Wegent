@@ -24,6 +24,7 @@ import { DshSidebarNavigationSurface } from '@/features/dsh-runtime/DshSidebarNa
 import { rightWorkspaceDshSidebar } from './workspace-panels/rightWorkspaceDshSidebar'
 
 import { navigateTo } from '@/lib/navigation'
+import { isElectronRuntime } from '@/lib/runtime-environment'
 
 import {
   getRuntimeProjectReorderRequest,
@@ -282,7 +283,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
               testId="new-chat-button"
               onClick={onNewChat}
             />
-            {onOpenStandIn && (
+            {(isElectronRuntime() || onOpenStandIn) && (
               <DesktopSidebarNavItem
                 icon={UserRound}
                 label={t('standIn.title')}
@@ -302,7 +303,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                   </>
                 }
                 selected={activeItem === 'stand-in'}
-                onClick={onOpenStandIn}
+                onClick={onOpenStandIn ?? (() => navigateTo('/stand-in'))}
               />
             )}
           </nav>
