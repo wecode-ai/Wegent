@@ -21,9 +21,9 @@
   "paths": ["wework/e2e/desktop/modules/stand-in-im-connections.mjs"],
   "resources": ["macos-inspector-foreground"],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 46000,
-      "shard": 3,
+      "shard": 6,
       "position": 17000
     }
   }

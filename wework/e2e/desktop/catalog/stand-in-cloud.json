@@ -18,11 +18,14 @@
   "order": 51000,
   "scenario": "./scenarios/stand-in-cloud.scenario.mjs",
   "scenarioOnly": true,
-  "paths": ["wework/e2e/desktop/modules/stand-in-instance-flows.mjs"],
+  "paths": [
+    "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
+    "wework/e2e/desktop/modules/stand-in-assignment-delivery.mjs"
+  ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 45000,
-      "shard": 8,
+      "shard": 5,
       "position": 6000
     }
   }

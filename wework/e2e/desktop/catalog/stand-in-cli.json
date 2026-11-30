@@ -19,9 +19,9 @@
   "scenario": "./scenarios/stand-in-cli.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
-    "core": {
+    "cloud": {
       "order": 34000,
-      "shard": 3,
+      "shard": 4,
       "position": 5000
     }
   }

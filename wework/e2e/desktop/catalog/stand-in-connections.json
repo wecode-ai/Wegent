@@ -19,9 +19,9 @@
   "scenario": "./scenarios/stand-in-connections.scenario.mjs",
   "scenarioOnly": true,
   "ci": {
-    "core": {
+    "cloud": {
       "order": 32000,
-      "shard": 3,
+      "shard": 6,
       "position": 3000
     }
   }

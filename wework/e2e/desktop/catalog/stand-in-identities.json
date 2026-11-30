@@ -25,9 +25,9 @@
     "wework/e2e/desktop/modules/stand-in-local-device-recovery.mjs"
   ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 31000,
-      "shard": 3,
+      "shard": 2,
       "position": 2000
     }
   }

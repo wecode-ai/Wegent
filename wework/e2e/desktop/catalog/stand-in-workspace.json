@@ -23,9 +23,9 @@
     "wework/e2e/desktop/modules/stand-in-instant-open.mjs"
   ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 42000,
-      "shard": 7,
+      "shard": 1,
       "position": 11000
     }
   }
