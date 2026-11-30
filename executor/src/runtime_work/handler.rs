@@ -189,7 +189,7 @@ mod stand_in_assignment_intake;
 mod stand_in_calendar;
 mod stand_in_connection_guidance;
 mod stand_in_context;
-mod stand_in_conversations;
+pub(in crate::runtime_work) mod stand_in_conversations;
 mod stand_in_diagnostics;
 mod stand_in_dispatches;
 mod stand_in_events;

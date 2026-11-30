@@ -21,6 +21,7 @@
     "executor/src/runtime_work/handler/stand_in_proposal_continuations.rs",
     "executor/src/runtime_work/handler/stand_in_read_sources.rs",
     "executor/src/runtime_work/handler/stand_in_task_results.rs",
+    "executor/src/runtime_work/store/identity_conversations.rs",
     "wework/src/lib/runtime-task-visibility*"
   ]
 }

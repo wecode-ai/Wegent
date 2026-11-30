@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest'
-import { isPrimaryStandInConversation, isStandInMemoryReviewTask } from './runtime-task-visibility'
+import {
+  isPrimaryStandInConversation,
+  isStandInConversationInstance,
+  isStandInConversationTaskId,
+  isStandInMemoryReviewTask,
+} from './runtime-task-visibility'
 
 describe('memory review task visibility', () => {
   test('identifies scheduled memory maintenance by its stored origin', () => {
@@ -77,5 +82,36 @@ describe('primary stand-in conversation visibility', () => {
     { ...primary, runtimeHandle: { origin: { type: 'stand_in_identity', userId: '7' } } },
   ])('keeps unrelated and incomplete task identities visible: %j', task => {
     expect(isPrimaryStandInConversation(task)).toBe(false)
+  })
+
+  test('recognizes rotated stand-in sessions and keeps historical restored sessions visible', () => {
+    const rotatedId = `stand-in-chat-7-primary-session-${'a'.repeat(64)}`
+    const rotated = {
+      taskId: rotatedId,
+      runtimeHandle: {
+        origin: {
+          type: 'stand_in_identity',
+          userId: 7,
+          standInId: null,
+          runtimeTaskId: rotatedId,
+          conversationIdentityTaskId: 'stand-in-chat-7-primary',
+        },
+      },
+    }
+    expect(isStandInConversationTaskId(rotatedId, 'stand-in-chat-7-primary')).toBe(true)
+    expect(
+      isStandInConversationTaskId(
+        'stand-in-chat-7-primary-session-short',
+        'stand-in-chat-7-primary'
+      )
+    ).toBe(false)
+    expect(isStandInConversationInstance(rotated, 'stand-in-chat-7-primary')).toBe(true)
+    expect(isPrimaryStandInConversation(rotated)).toBe(true)
+    expect(
+      isPrimaryStandInConversation({
+        ...primary,
+        runtimeHandle: { ...primary.runtimeHandle, standInIdentityHistorical: true },
+      })
+    ).toBe(false)
   })
 })
