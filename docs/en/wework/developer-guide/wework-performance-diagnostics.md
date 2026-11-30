@@ -48,6 +48,10 @@ An idle task starts only when all of these conditions hold:
 
 Pending requests with the same task ID are coalesced, and idle tasks start serially. New user input postpones work that has not started, and a failed pressure probe prevents execution. The scheduler only decides when work may begin; a task must not perform synchronous heavy work on the renderer main thread. File scanning and copying belongs in the Executor blocking pool, directory cleanup uses asynchronous I/O in the Electron main process, and network synchronization remains asynchronous.
 
+The scheduler reserves a single execution slot for both the system-pressure probe and the maintenance task. Requests arriving during the probe stay queued. Temporary-image cleanup processes one directory at a time, and log retention filters entries by name before reading their metadata.
+
+The `idle-filesystem-io` desktop E2E checkpoint measures request counts and peak concurrency from the real Electron filesystem trace. In isolated fixtures, cleanup must scan the temp root once, check the age of each managed directory once, and remove expired images serially. Log retention must preserve fresh logs and leave unrelated file metadata unread. CI retains the count summary in `idle-filesystem-io.json`. These counts measure Electron filesystem requests. Physical disk throughput and system-wide I/O pressure require separate sampling.
+
 After first paint, the bundled plugin marketplace computes a deterministic content SHA-256. When `.wework-content-sha256` in the destination matches the current content, Wework skips the copy. Changed content is replaced through a staging directory, and the hash participates in the Codex local-marketplace registration key. Bundled plugins therefore refresh after a Wework upgrade without recopied content on every launch of the same version.
 
 ## Local RPC Queueing
