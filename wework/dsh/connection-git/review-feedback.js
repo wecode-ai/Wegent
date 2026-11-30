@@ -334,14 +334,22 @@ async function collectReviewFeedback(
     const key = `${kind}:${row.id}`
     const previous = seen.get(key) ?? feedback.seen[key]
     if (approvals && !Array.isArray(row.approved_by)) throw invalid('Invalid GitLab approval state')
-    const approvalState = approvals
-      ? [row.approved, row.approvals_left, row.approved_by.map(entry => entry.user?.id).sort()]
+    const approvalTimes = approvals
+      ? row.approved_by
+          .map(entry => {
+            const time = Date.parse(entry.approved_at)
+            return [entry.user?.id, Number.isFinite(time) ? time : null]
+          })
+          .sort(
+            (left, right) =>
+              String(left[0]).localeCompare(String(right[0])) || (left[1] ?? 0) - (right[1] ?? 0)
+          )
       : undefined
     const digest = fingerprint(
       reviewer
         ? row.state
         : approvals
-          ? approvalState
+          ? [row.approved, row.approvals_left, approvalTimes]
           : threads
             ? row.isResolved
             : comment
@@ -349,6 +357,20 @@ async function collectReviewFeedback(
               : [row.state, row.body, row.submitted_at]
     )
     if (previous?.digest === digest) continue
+    // Older checkpoints recorded only approver IDs. Establish the timestamp
+    // baseline without replaying an unchanged approval after an upgrade.
+    if (
+      approvals &&
+      previous?.digest ===
+        fingerprint([
+          row.approved,
+          row.approvals_left,
+          row.approved_by.map(entry => entry.user?.id).sort(),
+        ])
+    ) {
+      seen.set(key, { ...previous, digest })
+      continue
+    }
     const transitions = (previous?.transitions ?? 0) + 1
     seen.set(key, {
       digest,

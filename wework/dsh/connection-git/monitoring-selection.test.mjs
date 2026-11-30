@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { ConnectionRegistry } from '../plugin-runtime/connections.js'
 import { collectObservation } from '../plugin-runtime/connection-observations.js'
@@ -753,6 +754,8 @@ test('GitLab MR discussions and approval changes share the on-demand review coll
     checkpoint = status.nextCheckpoint
     return cycle()
   }
+  f.state.approvals.approved_by.reverse()
+  assert.deepEqual(await nextCycle(), [])
   const at = new Date().toISOString()
   const manual = { id: 14, body: 'Manual feedback', updated_at: at, author: { id: 7 } }
   const own = { id: 15, body: 'Reply', updated_at: at, author: { id: 7 } }
@@ -780,7 +783,11 @@ test('GitLab MR discussions and approval changes share the on-demand review coll
   })
   root.resolved = true
   f.state.reviewers[0].state = 'reviewed'
-  f.state.approvals = { approved: true, approvals_left: 0, approved_by: [{ user: { id: 8 } }] }
+  f.state.approvals = {
+    approved: true,
+    approvals_left: 0,
+    approved_by: [{ user: { id: 8 }, approved_at: at }],
+  }
   const first = await nextCycle()
   assert.deepEqual(
     first.map(e => e.external.objectKind),
@@ -788,6 +795,21 @@ test('GitLab MR discussions and approval changes share the on-demand review coll
   )
   assert.equal(first[1].external.payload.body, manual.body)
   assert.equal(first[1].senderId, '7')
+  assert.deepEqual(await nextCycle(), [])
+  // Existing durable checkpoints only hashed approval status and approver IDs.
+  checkpoint.reviewFeedback.seen['approvals:1'].digest = createHash('sha256')
+    .update(JSON.stringify([true, 0, [8]]))
+    .digest('hex')
+  assert.deepEqual(await nextCycle(), [])
+  f.state.approvals.approved_by[0].approved_at = at.replace('Z', '+00:00')
+  assert.deepEqual(await nextCycle(), [])
+  f.state.approvals.approved_by[0].approved_at = new Date().toISOString()
+  const reapproved = await nextCycle()
+  assert.deepEqual(
+    reapproved.map(event => event.external.objectKind),
+    ['approvals']
+  )
+  assert.notEqual(reapproved[0].version, first[3].version)
   assert.deepEqual(await nextCycle(), [])
   root.resolved = false
   f.state.reviewers[0].state = 'requested_changes'
