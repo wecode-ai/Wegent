@@ -244,11 +244,15 @@ function AssistantMessageContent({
     }
     setFinalProcessingExpanded(true)
   }
-  const shouldShowThinking = shouldShowAssistantThinkingIndicator({
-    isStreaming,
-    blocks: displayBlocks,
-    hasVisibleContent,
-  })
+  const shouldShowThinking = useMemo(
+    () =>
+      shouldShowAssistantThinkingIndicator({
+        isStreaming,
+        blocks: displayBlocks,
+        hasVisibleContent,
+      }),
+    [displayBlocks, hasVisibleContent, isStreaming]
+  )
   const webSearchSources = isStreaming
     ? []
     : getWebSearchSourceItems(getWebSearchToolBlocks(displayBlocks))
