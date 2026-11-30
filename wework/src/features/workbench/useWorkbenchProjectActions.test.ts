@@ -34,6 +34,9 @@ describe('Git project clone recovery', () => {
     expect(normalizeGitRepositoryUrl('https://github.com/owner/repo.git/')).toBe(
       'https://github.com/owner/repo'
     )
+    expect(normalizeGitRepositoryUrl('https://fixture:synthetic@github.com/owner/repo.git')).toBe(
+      'https://github.com/owner/repo'
+    )
   })
 
   test('accepts an existing checkout of the requested repository and branch', async () => {

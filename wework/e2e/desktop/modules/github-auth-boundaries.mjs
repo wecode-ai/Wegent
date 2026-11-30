@@ -499,6 +499,7 @@ export function createGithubAuthBoundaries({
             {
               protocolIntegration: true,
               realGithubOAuthVerified: false,
+              realGithubPullRequestVerified: false,
               nativeAndSyncedShells: probes.map(({ marker }) => marker),
               processes: await protocol.processes(),
               requests: protocol.state.requests,

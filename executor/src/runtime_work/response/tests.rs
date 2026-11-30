@@ -7,6 +7,16 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn git_origin_url_excludes_http_userinfo() {
+    let config =
+        "[remote \"origin\"]\n url = https://fixture:synthetic@github.com/owner/repo.git\n";
+    assert_eq!(
+        git_origin_url(config).as_deref(),
+        Some("https://github.com/owner/repo.git")
+    );
+}
+
+#[test]
 fn task_projection_reports_thread_routing_from_runtime_capability_not_saved_input() {
     let mut link = RuntimeTaskLink::new_pending(
         "routing-capability".into(),

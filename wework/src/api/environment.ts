@@ -470,17 +470,19 @@ export function parseGitRemote(remoteUrl: string): GitRemoteParts | null {
     return null
   }
 
-  const sshMatch = trimmed.match(/^git@([^:]+):(.+)$/)
-  if (sshMatch) {
+  const sshMatch = trimmed.match(/^(?:[^@/:\\\s]+@)?([^@/:\\\s]+):(.+)$/)
+  if (sshMatch && !trimmed.includes('://') && !/^[a-z]:/i.test(trimmed)) {
     return {
       host: sshMatch[1],
-      repoPath: sshMatch[2],
+      repoPath: sshMatch[2].replace(/^\/+/, ''),
     }
   }
 
   try {
     const url = new URL(trimmed)
     const host = url.protocol === 'ssh:' || url.protocol === 'git+ssh:' ? url.hostname : url.host
+    if (!host || !['https:', 'http:', 'ssh:', 'git+ssh:', 'git:'].includes(url.protocol))
+      return null
     return {
       host,
       repoPath: url.pathname.replace(/^\/+/, ''),

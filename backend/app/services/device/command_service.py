@@ -475,7 +475,13 @@ def is_builtin_native_git_command(
     """Identify native Git commands while preserving explicit overrides."""
     return (
         command_key
-        in {"git_branch", "git_branch_list", "git_clone", "git_push_remote_url"}
+        in {
+            "git_branch",
+            "git_branch_list",
+            "git_clone",
+            "git_remote_url",
+            "git_push_remote_url",
+        }
         and command_key not in configured_commands
     )
 

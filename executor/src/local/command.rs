@@ -72,6 +72,8 @@ impl CommandHandler {
         let started_at = Instant::now();
         log_directory_command_phase(&request, "execute_enter", started_at);
         let current_branch_query = prepare_git_branch_query(&mut request);
+        let origin_remote_query = request.command_key.as_deref() == Some("git_remote_url")
+            && request.command == "git remote get-url origin";
         if request.command_key.as_deref() == Some("project_workspace_root") {
             return CommandResult::ok(
                 crate::workspace_paths::projects_root()
@@ -116,6 +118,9 @@ impl CommandHandler {
         let mut command = process_command(&request);
         command.env_clear();
         command.envs(build_env(&request.env));
+        if origin_remote_query {
+            clear_git_repository_environment(&mut command);
+        }
         log_directory_command_phase(&request, "environment_ready", started_at);
         if let Some(cwd) = request.cwd.as_deref() {
             command.current_dir(cwd);
@@ -169,8 +174,20 @@ impl CommandHandler {
             exit_code = Some(0);
         }
 
+        let stdout = if origin_remote_query {
+            if stdout_truncated {
+                String::new()
+            } else {
+                stdout
+                    .split_inclusive('\n')
+                    .map(strip_http_userinfo)
+                    .collect()
+            }
+        } else {
+            stdout
+        };
         CommandResult {
-            success: exit_code == Some(0),
+            success: exit_code == Some(0) && !(origin_remote_query && stdout_truncated),
             exit_code,
             stdout: Value::String(stdout),
             stderr,
@@ -181,6 +198,27 @@ impl CommandHandler {
             error: None,
         }
     }
+}
+
+fn clear_git_repository_environment(command: &mut Command) {
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG"] {
+        command.env_remove(key);
+    }
+}
+
+pub(crate) fn strip_http_userinfo(value: &str) -> String {
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return value.to_owned();
+    };
+    let protocol = scheme.trim_start_matches([' ', '\t', '"']);
+    if !protocol.eq_ignore_ascii_case("http") && !protocol.eq_ignore_ascii_case("https") {
+        return value.to_owned();
+    }
+    let authority_end = rest.find(['/', '?', '#', '\r', '\n']).unwrap_or(rest.len());
+    let Some((_, host)) = rest[..authority_end].rsplit_once('@') else {
+        return value.to_owned();
+    };
+    format!("{scheme}://{host}{}", &rest[authority_end..])
 }
 
 async fn execute_git_push_remote_url(
@@ -205,10 +243,11 @@ async fn execute_git_push_remote_url(
             .current_dir(request.cwd.as_deref().expect("validated workspace"))
             .stdin(Stdio::null())
             .kill_on_drop(true);
+        clear_git_repository_environment(&mut command);
         async move { command.output().await }
     };
     let read = async {
-        let mut remote = "origin".to_owned();
+        let mut remote = None;
         for key in [
             format!("branch.{branch}.pushRemote"),
             "remote.pushDefault".to_owned(),
@@ -217,15 +256,32 @@ async fn execute_git_push_remote_url(
             let output = git(vec!["config".into(), "--get".into(), key]).await?;
             match output.status.code() {
                 Some(0) => {
-                    remote = String::from_utf8_lossy(&output.stdout)
-                        .trim_end_matches(['\r', '\n'])
-                        .to_owned();
+                    remote = Some(
+                        String::from_utf8_lossy(&output.stdout)
+                            .trim_end_matches(['\r', '\n'])
+                            .to_owned(),
+                    );
                     break;
                 }
                 Some(1) if output.stderr.is_empty() => continue,
                 _ => return Ok(output),
             }
         }
+        let remote = match remote {
+            Some(remote) => remote,
+            None => {
+                let output = git(vec!["remote".into()]).await?;
+                if !output.status.success() {
+                    return Ok(output);
+                }
+                let names = String::from_utf8_lossy(&output.stdout);
+                let mut names = names.lines();
+                match (names.next(), names.next()) {
+                    (Some(name), None) => name.to_owned(),
+                    _ => "origin".to_owned(),
+                }
+            }
+        };
         git(vec![
             "remote".into(),
             "get-url".into(),
@@ -249,7 +305,7 @@ async fn execute_git_push_remote_url(
             CommandResult {
                 success: output.status.success() && !stdout_truncated,
                 exit_code: output.status.code(),
-                stdout: serde_json::json!({"remoteUrl": stdout.trim()}),
+                stdout: serde_json::json!({"remoteUrl": if stdout_truncated || !output.status.success() { String::new() } else { strip_http_userinfo(stdout.trim()) }}),
                 stderr,
                 duration: elapsed_seconds(started_at),
                 timed_out: false,
@@ -425,10 +481,16 @@ mod tests {
             ),
             ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
             ("GIT_CONFIG_COUNT".to_owned(), "0".to_owned()),
+            ("GIT_CONFIG_PARAMETERS".to_owned(), String::new()),
         ]);
         let git = |args: &[&str]| {
             let output = Command::new("git")
                 .args(args)
+                .env_clear()
+                .envs(
+                    std::env::vars()
+                        .filter(|(key, _)| !key.to_ascii_uppercase().starts_with("GIT_")),
+                )
                 .envs(&environment)
                 .current_dir(workspace.path())
                 .output()
@@ -436,24 +498,6 @@ mod tests {
             assert!(output.status.success(), "{:?}", args);
         };
         git(&["init"]);
-        git(&[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/upstream/repo.git",
-        ]);
-        git(&[
-            "remote",
-            "add",
-            "tracking",
-            "https://github.com/tracking/repo.git",
-        ]);
-        git(&[
-            "remote",
-            "add",
-            "default",
-            "https://github.com/default/repo.git",
-        ]);
         git(&[
             "remote",
             "add",
@@ -465,10 +509,10 @@ mod tests {
             "set-url",
             "--push",
             "fork",
-            "git@github.com:fork/repo.git",
+            "https://fixture:synthetic@github.com/fork/repo.git",
         ]);
         let branch = "feature/nested";
-        let request = CommandRequest {
+        let mut request = CommandRequest {
             command_key: Some("git_push_remote_url".into()),
             command: GIT_PUSH_REMOTE_URL_ARGV.join(" "),
             argv: GIT_PUSH_REMOTE_URL_ARGV
@@ -482,6 +526,66 @@ mod tests {
             timeout_seconds: 10.0,
             max_output_bytes: 4096,
         };
+        request.env.insert(
+            "GIT_DIR".into(),
+            workspace
+                .path()
+                .join("foreign-git-dir")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let result = CommandHandler.execute(request.clone()).await;
+        assert!(result.success);
+        assert_eq!(
+            result.stdout["remoteUrl"],
+            "https://github.com/fork/repo.git"
+        );
+        let truncated = CommandHandler
+            .execute(CommandRequest {
+                max_output_bytes: 12,
+                ..request.clone()
+            })
+            .await;
+        assert!(!truncated.success);
+        assert_eq!(truncated.stdout["remoteUrl"], "");
+        git(&[
+            "remote",
+            "set-url",
+            "--push",
+            "fork",
+            "git@github.com:fork/repo.git",
+        ]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://fixture:synthetic@github.com/upstream/repo.git",
+        ]);
+        let origin = CommandHandler
+            .execute(CommandRequest {
+                command_key: Some("git_remote_url".into()),
+                command: "git remote get-url origin".into(),
+                argv: ["git", "remote", "get-url", "origin"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                ..request.clone()
+            })
+            .await;
+        assert!(origin.success);
+        assert_eq!(origin.stdout, "https://github.com/upstream/repo.git\n");
+        git(&[
+            "remote",
+            "add",
+            "tracking",
+            "https://github.com/tracking/repo.git",
+        ]);
+        git(&[
+            "remote",
+            "add",
+            "default",
+            "https://github.com/default/repo.git",
+        ]);
         for (setting, expected) in [
             (None, "https://github.com/upstream/repo.git"),
             (

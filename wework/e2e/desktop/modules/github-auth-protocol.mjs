@@ -58,7 +58,7 @@ export async function createGithubAuthProtocol({ resultDir }) {
     url: `https://github.com/${GITHUB_BRANCH_FIXTURE.upstream}/pull/${GITHUB_BRANCH_FIXTURE.number}`,
     headRefName: GITHUB_BRANCH_FIXTURE.branch,
     headRefOid: 'a'.repeat(40),
-    headRepository: { databaseId: 42 },
+    headRepository: { databaseId: 42, nameWithOwner: GITHUB_BRANCH_FIXTURE.repository },
     repository: { databaseId: 84, nameWithOwner: GITHUB_BRANCH_FIXTURE.upstream },
   })
   const server = createServer((request, response) => {

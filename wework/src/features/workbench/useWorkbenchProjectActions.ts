@@ -89,6 +89,7 @@ interface UseWorkbenchProjectActionsOptions {
 export function normalizeGitRepositoryUrl(value: string): string {
   return value
     .trim()
+    .replace(/^(https?:\/\/)[^/?#]*@/i, '$1')
     .replace(/\/+$/, '')
     .replace(/\.git$/i, '')
 }

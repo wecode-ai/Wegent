@@ -504,7 +504,8 @@ fn git_origin_url(config: &str) -> Option<String> {
             continue;
         };
         if key.trim().eq_ignore_ascii_case("url") {
-            return Some(value.trim().to_owned()).filter(|value| !value.is_empty());
+            return Some(crate::local::command::strip_http_userinfo(value.trim()))
+                .filter(|value| !value.is_empty());
         }
     }
     None
