@@ -157,14 +157,14 @@ pub async fn reconcile_after_register<F, Fut>(
 struct ReconciliationRow {
     id: i64,
     runtime_task_id: String,
-    executor_kind: Option<String>,
+    is_dispatch: bool,
 }
 
 /// Dispatch envelopes span multiple conversations; manager decisions own completion.
 fn reconcile_execution_refs(executions: &[ReconciliationRow]) -> Vec<(i64, String)> {
     executions
         .iter()
-        .filter(|row| row.executor_kind.as_deref() != Some("collaboration_group_dispatch"))
+        .filter(|row| !row.is_dispatch)
         .map(|row| (row.id, row.runtime_task_id.clone()))
         .collect()
 }
@@ -202,13 +202,19 @@ fn reconcile_statement(needs_confirmation_only: bool) -> String {
     } else {
         ""
     };
+    // Most payloads do not contain the dispatch marker. An escaped JSON
+    // string can spell it with Unicode escapes, so parse those payloads too.
+    // Return a numeric predicate: MySQL can encode JSON_UNQUOTE as a BLOB.
     format!(
         "SELECT id, runtime_task_id, \
-         CASE WHEN JSON_VALID(execution_payload) THEN \
-           JSON_UNQUOTE(JSON_EXTRACT(execution_payload, \
+         CASE WHEN LOCATE(_binary'collaboration_group_dispatch', BINARY execution_payload) = 0 \
+                    AND LOCATE(0x5C75, BINARY execution_payload) = 0 THEN 0 \
+         WHEN JSON_VALID(execution_payload) THEN \
+           CAST(JSON_UNQUOTE(JSON_EXTRACT(execution_payload, \
              CASE WHEN JSON_TYPE(JSON_EXTRACT(execution_payload, '$.runtime_selection')) = 'OBJECT' \
-               THEN '$.runtime_selection.executor_kind' ELSE '$.executor_kind' END)) \
-         END AS executor_kind \nFROM loop_item_executions \n\
+               THEN '$.runtime_selection.executor_kind' ELSE '$.executor_kind' END)) AS BINARY) \
+               <=> _binary'collaboration_group_dispatch' \
+         ELSE 0 END AS is_dispatch \nFROM loop_item_executions \n\
          WHERE loop_item_executions.executor_owner_user_id = ? \
          AND loop_item_executions.runtime_device_id = ? \
          AND loop_item_executions.id > ? \

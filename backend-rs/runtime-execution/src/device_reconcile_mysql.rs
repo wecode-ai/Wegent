@@ -37,6 +37,12 @@ pub async fn verify_reconnect_projection(
     for (payload, included) in [
         (r#"{"executor_kind":"collaboration_group_dispatch"}"#, false),
         (
+            r#"{"executor_kind":"collaboration_group_dispat\u0063h"}"#,
+            false,
+        ),
+        (r#"{"executor_kind":"collaboration_group_dispatch "}"#, true),
+        (r#"{"executor_kind":"COLLABORATION_GROUP_DISPATCH"}"#, true),
+        (
             r#"{"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}}"#,
             false,
         ),

@@ -524,11 +524,10 @@ fn the_open_activity_fallback_binds_the_owner_and_every_alias() {
     assert!(matches!(args[4], StatementArg::Int(273)));
 }
 
-/// Non-binding Runtime events skip the second device and execution read: the
-/// first execution read stays, but `handle_runtime_event`'s re-resolution and
-/// re-read never run (`service.py:3243-3248`).
+/// Metadata events skip execution write-back. Chat fallback still resolves
+/// the owner's device aliases and looks up the associated execution.
 #[tokio::test]
-async fn goal_thread_and_turn_events_skip_the_second_execution_read() {
+async fn non_binding_events_only_read_the_execution_for_chat_fallback() {
     for event in [
         "runtime.goal.updated",
         "thread/metadata",
@@ -553,26 +552,20 @@ async fn goal_thread_and_turn_events_skip_the_second_execution_read() {
             .iter()
             .map(|(sql, _)| sql.as_str())
             .collect::<Vec<_>>();
-        // identity + first execution, then the chat projection's candidate and
-        // its fallback. The second identity/execution pair is skipped.
-        assert_eq!(queries.len(), 5, "{event}: {statements:#?}");
+        assert_eq!(queries.len(), 4, "{event}: {statements:#?}");
         assert!(statements[0].contains("FROM kinds"), "{event}");
         assert!(
-            statements[1].contains("FROM loop_item_executions"),
+            statements[1].contains("FROM project_chat_messages"),
             "{event}"
         );
+        assert!(statements[2].contains("FROM kinds"), "{event}");
         assert!(
-            statements[2].contains("FROM project_chat_messages"),
-            "{event}"
-        );
-        assert!(statements[3].contains("FROM kinds"), "{event}");
-        assert!(
-            statements[4].contains("FROM loop_item_executions"),
+            statements[3].contains("FROM loop_item_executions"),
             "{event}"
         );
         assert_eq!(
             queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-            vec![1, 3, 2, 1, 3],
+            vec![1, 2, 1, 3],
             "{event}"
         );
     }
