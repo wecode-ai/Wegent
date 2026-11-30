@@ -7,7 +7,10 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../App'
 import { MobileWorkbenchTabs as IosWorkbenchTabs } from './MobileWorkbenchTabs.ios'
-import { WorkbenchAppsScreen, WorkbenchAssistantScreen } from './WorkbenchTabPages'
+import { WorkbenchAppsScreen } from './WorkbenchTabPages'
+import { MobileAssistantWorkspace } from './MobileAssistantWorkspace'
+import { AssistantProfileForm } from './AssistantProfileForm'
+import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const logout = vi.hoisted(() => vi.fn())
@@ -99,12 +102,19 @@ vi.mock('@/components/TelemetryConsentDialog', () => ({
   TelemetryConsentDialog: 'TelemetryConsentDialog',
 }))
 vi.mock('@/theme', () => ({ lightTheme: {}, darkTheme: {} }))
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'assistant-test-id' }))
+vi.mock('expo-secure-store', () => ({}))
+vi.mock('@/components/AssistantConversationScreen', () => ({
+  AssistantConversationScreen: 'AssistantConversationScreen',
+}))
 vi.mock('expo-status-bar', () => ({ StatusBar: 'StatusBar' }))
 vi.mock('react-native', () => ({
   ScrollView: 'ScrollView',
   View: 'View',
   Image: 'Image',
   Pressable: 'Pressable',
+  TextInput: 'TextInput',
+  Switch: 'Switch',
   BackHandler: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
   Platform: { OS: 'ios' },
   Keyboard: { dismiss: vi.fn() },
@@ -134,6 +144,7 @@ vi.mock('react-native-keyboard-controller', () => ({
 }))
 vi.mock('@react-navigation/native', () => ({
   NavigationContainer: 'NavigationContainer',
+  useIsFocused: () => true,
   useFocusEffect: (effect: Parameters<typeof React.useEffect>[0]) =>
     React.useEffect(effect, [effect]),
 }))
@@ -179,6 +190,7 @@ vi.mock('react-native-paper', () => {
     PaperProvider: 'PaperProvider',
     Portal: 'Portal',
     Snackbar: 'Snackbar',
+    ActivityIndicator: 'ActivityIndicator',
     Text: 'Text',
     useTheme: () => ({ dark: false, colors: {} }),
   }
@@ -526,7 +538,10 @@ it('keeps the home screen mounted and exposes the same tabs on assistant and app
   expect(home.props.active).toBe(false)
 
   await act(() => element('workbench-tab-apps').props.onPress())
-  expect(element('workbench-app-meeting-recording')).toBeDefined()
+  expect(element('workbench-apps')).toBeDefined()
+  expect(renderer.root.findAllByProps({ testID: 'workbench-app-meeting-recording' })).toHaveLength(
+    0
+  )
   expect(element('workbench-tab-apps').props.accessibilityState.selected).toBe(true)
   await act(() => element('workbench-apps-settings').props.onPress())
   expect(navigation.navigate).toHaveBeenCalledWith('settings')
@@ -546,7 +561,14 @@ it('keeps one iOS tab bar mounted and gives the three docks the same screen offs
   let renderer!: ReactTestRenderer
   const renderHome = vi.fn<React.ComponentProps<typeof IosWorkbenchTabs>['renderHome']>(() => null)
   const renderAssistant = vi.fn((offset?: number) => (
-    <WorkbenchAssistantScreen userLabel="Demo" bottomDockOffset={offset} />
+    <MobileAssistantWorkspace
+      userLabel="Demo"
+      userId={0}
+      accountScope="local"
+      runtime={{ devices: [] } as unknown as MobileRuntimeState}
+      bottomDockOffset={offset}
+      onModelPicker={vi.fn()}
+    />
   ))
   const renderApps = vi.fn((offset?: number) => (
     <WorkbenchAppsScreen
@@ -582,13 +604,63 @@ it('keeps one iOS tab bar mounted and gives the three docks the same screen offs
     expect(find('workbench-tab-bar')).toBe(bar)
     expect(find('workbench-tab-apps').props.accessibilityState.selected).toBe(true)
     expect(renderHome).toHaveBeenLastCalledWith(false, dockOffset)
+    await act(() => find('workbench-tab-assistant').props.onPress())
+    await act(() => find('assistant-create').props.onPress())
+    expect(renderer.root.findAllByProps({ testID: 'workbench-tab-bar' })).toHaveLength(0)
+    await act(() => find('assistant-profile-back').props.onPress())
+    expect(find('workbench-tab-bar')).toBeDefined()
 
     keyboard.visible = true
     await act(() => renderer.update(render()))
-    expect(find('workbench-tab-bar')).toBe(bar)
+    expect(find('workbench-tab-bar')).toBeDefined()
     expect(renderHome).toHaveBeenLastCalledWith(false, undefined)
   } finally {
     keyboard.visible = false
     await act(() => renderer?.unmount())
+  }
+})
+
+it('keeps the assistant draft after a failed exit save and retries before opening chat', async () => {
+  const onBack = vi.fn()
+  const onChat = vi.fn()
+  const onSubmit = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValueOnce(undefined)
+  let renderer!: ReactTestRenderer
+  await act(() => {
+    renderer = create(
+      <AssistantProfileForm
+        active
+        assistant={{ id: '@primary', name: '助理', deviceId: 'device', ownerId: 1 }}
+        avatar={1}
+        devices={[]}
+        defaultDeviceId="device"
+        api={{} as React.ComponentProps<typeof AssistantProfileForm>['api']}
+        onBack={onBack}
+        onChat={onChat}
+        onSubmit={onSubmit}
+        bottomInset={0}
+        topInset={0}
+      />
+    )
+  })
+  try {
+    const find = (testID: string) => renderer.root.findAllByProps({ testID }).at(-1)!
+    await act(() => find('assistant-profile-back').props.onPress())
+    expect(onBack).toHaveBeenCalledOnce()
+    expect(onSubmit).not.toHaveBeenCalled()
+    onBack.mockClear()
+
+    await act(() => find('assistant-profile-name').props.onChangeText('新名字'))
+    await act(() => find('assistant-profile-back').props.onPress())
+    expect(onBack).not.toHaveBeenCalled()
+    expect(find('assistant-profile-name').props.value).toBe('新名字')
+    await act(() => find('assistant-profile-chat').props.onPress())
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ name: '新名字' }))
+    expect(onChat).toHaveBeenCalledOnce()
+  } finally {
+    await act(() => renderer.unmount())
   }
 })

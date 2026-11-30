@@ -1,4 +1,11 @@
 import type {
+  AssistantDefinitionInput,
+  PersonalAssistantAccount,
+  PersonalStandInSettings,
+} from '@/domain/mobileAssistant'
+import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
+import type { RuntimeTaskSummary } from '@/types/runtime'
+import type {
   RuntimeLocalProjectUpsertRequest,
   RuntimeLocalProjectUpsertResponse,
   RuntimeWorkspaceRenameRequest,
@@ -762,6 +769,126 @@ export class RuntimeApi {
 
   archiveConversation(address: RuntimeTaskArchiveRequest): Promise<RuntimeTaskArchiveResponse> {
     return this.requestRuntime('runtime.tasks.archive', { ...address }, address.deviceId)
+  }
+
+  async assistantAccount(signal?: AbortSignal): Promise<PersonalAssistantAccount | null> {
+    const response = await this.request<{ assistant: PersonalAssistantAccount | null }>(
+      '/v1/personal-assistant',
+      { signal }
+    )
+    return response.assistant
+  }
+
+  async saveAssistantDefinitions(definitions: AssistantDefinitionInput[], revision?: string) {
+    const response = await this.request<{ assistant: PersonalAssistantAccount }>(
+      '/v1/personal-assistant',
+      {
+        method: revision === undefined ? 'POST' : 'PATCH',
+        body: JSON.stringify(
+          revision === undefined ? { definitions } : { revision, desired: { definitions } }
+        ),
+      }
+    )
+    return response.assistant
+  }
+
+  assistantSettings(ownerId: number, deviceId: string) {
+    return this.requestRuntime<PersonalStandInSettings>(
+      'runtime.stand_in.personal.get',
+      { userId: ownerId },
+      deviceId
+    )
+  }
+
+  saveAssistantSettings(settings: PersonalStandInSettings, deviceId: string) {
+    const {
+      cloudDefinitionRevision,
+      bindableTeams,
+      portableTeam,
+      teamImportVersion,
+      teamCopyVersion,
+      ...configuration
+    } = settings
+    return this.requestRuntime<PersonalStandInSettings>(
+      'runtime.stand_in.personal.save',
+      {
+        userId: settings.userId,
+        settings: configuration,
+      },
+      deviceId
+    )
+  }
+
+  startAssistantConversation(
+    ownerId: number,
+    deviceId: string,
+    roleId: string,
+    message: string,
+    options: Record<string, unknown>
+  ) {
+    return this.requestRuntime<RuntimeTaskAddress>(
+      'runtime.stand_in.conversation',
+      {
+        userId: ownerId,
+        ...(roleId !== '@primary' ? { roleId } : {}),
+        message,
+        options,
+      },
+      deviceId
+    )
+  }
+
+  async assistantRuntimeWork(deviceId: string, deviceName: string) {
+    const work = await this.requestRuntime<unknown>('runtime.tasks.list', {}, deviceId)
+    return adaptRuntimeWorkListResponse(work, deviceId, deviceName)
+  }
+
+  async assistantWork(ownerId: number, deviceId: string, deviceName: string) {
+    const [work, inbox] = await Promise.all([
+      this.assistantRuntimeWork(deviceId, deviceName),
+      this.requestRuntime<{
+        items: Array<{
+          taskId: string
+          roleId: string
+          title: string
+          updatedAt: string
+          task?: RuntimeTaskSummary | null
+        }>
+        sourceErrors: unknown[]
+      }>('runtime.stand_in.work.list', { userId: ownerId }, deviceId),
+    ])
+    return { work, inbox }
+  }
+
+  assistantConnectionProviders(deviceId: string) {
+    return this.requestRuntime<{
+      items: Array<{
+        id: string
+        displayName: string
+        availability: { status: string; accountName?: string }
+      }>
+    }>('runtime.connections.catalog', {}, deviceId)
+  }
+
+  assistantMemories(ownerId: number, deviceId: string) {
+    return this.requestRuntime<{
+      items: Array<{ id: string; content: string; scope: { kind: string; roleId?: string } }>
+    }>('runtime.stand_in.memory.list', { userId: ownerId }, deviceId)
+  }
+
+  assistantLearningReport(ownerId: number, deviceId: string, roleId: string) {
+    return this.requestRuntime<{
+      iterations: number
+      latest: { status: string; evaluatedAt: string; sampleCount: number | null } | null
+    }>(
+      'runtime.stand_in.proposal.get',
+      { userId: ownerId, ...(roleId === '@primary' ? {} : { roleId }), learningReport: true },
+      deviceId
+    )
+  }
+
+  assistantModels(deviceId: string) {
+    return this.requestRuntime<{ models: RunnerModel[] }>('runtime.runner.catalog', {}, deviceId)
   }
 
   private async requestRuntime<T>(

@@ -14,7 +14,8 @@ import { useWegentAuth } from '@/auth/useWegentAuth'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
 import { ConversationListScreen } from '@/components/ConversationListScreen'
 import { MobileWorkbenchTabs } from '@/components/MobileWorkbenchTabs'
-import { WorkbenchAppsScreen, WorkbenchAssistantScreen } from '@/components/WorkbenchTabPages'
+import { WorkbenchAppsScreen } from '@/components/WorkbenchTabPages'
+import { MobileAssistantWorkspace } from '@/components/MobileAssistantWorkspace'
 import { ConversationScreen } from '@/components/ConversationScreen'
 import { ModelPickerScreen } from '@/components/ModelPickerDialog'
 import { ProjectDialog } from '@/components/ProjectDialog'
@@ -186,9 +187,14 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
               {({ navigation }) => (
                 <MobileWorkbenchTabs
                   renderAssistant={bottomDockOffset => (
-                    <WorkbenchAssistantScreen
+                    <MobileAssistantWorkspace
+                      key={config ? `${config.apiBaseUrl}\0${userId}` : 'local'}
+                      accountScope={config ? `${config.apiBaseUrl}\0${userId}` : 'local'}
+                      userId={userId}
                       userLabel={userLabel}
+                      runtime={runtime}
                       bottomDockOffset={bottomDockOffset}
+                      onModelPicker={() => navigation.navigate('modelPicker')}
                     />
                   )}
                   renderApps={bottomDockOffset => (

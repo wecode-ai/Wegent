@@ -1,0 +1,225 @@
+import type { LegendListRef } from '@legendapp/list/react-native'
+import { useKeyboardChatComposerInset } from '@legendapp/list/keyboard'
+import Ionicons from '@expo/vector-icons/Ionicons'
+import { randomUUID } from 'expo-crypto'
+import { useEffect, useRef, useState } from 'react'
+import { Keyboard, StyleSheet, View } from 'react-native'
+import { KeyboardStickyView } from 'react-native-keyboard-controller'
+import { Text, useTheme } from 'react-native-paper'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import type { MobileAssistant } from '@/domain/mobileAssistant'
+import { assistantConversationItem } from '@/domain/mobileAssistant'
+import { modelLabel } from '@/domain/modelSelection'
+import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
+import { showErrorAlert } from '@/services/errorAlerts'
+import type { ConversationItem } from '@/types/runtime'
+import { localRuntimeAttachments } from '../../../packages/chat-core/src/runtime-attachments'
+import { selectedModelExecutionFields } from '../../../packages/collaboration/src/controls/runtimeModelSelection'
+import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
+import { ConversationEdgeMask } from './ConversationEdgeMask'
+import { MessageList } from './MessageList'
+import { WorkbenchGlassButton, WorkbenchGlassTitle } from './WorkbenchGlassControls'
+import { AssistantAvatar } from './AssistantProfileForm'
+
+interface Props {
+  assistant: MobileAssistant
+  avatar: number
+  item?: ConversationItem
+  active: boolean
+  runtime: MobileRuntimeState
+  bottomDockOffset?: number
+  onBack(): void
+  onProfile(): void
+  onSettings(): void
+  onModelPicker(): void
+  onAccepted(item: ConversationItem): void
+}
+
+export function AssistantConversationScreen(props: Props) {
+  const { assistant, runtime, item, active } = props
+  const { colors } = useTheme()
+  const insets = useSafeAreaInsets()
+  const listRef = useRef<LegendListRef>(null)
+  const composerRef = useRef<View>(null)
+  const { onComposerLayout, contentInsetEndAdjustment } = useKeyboardChatComposerInset(
+    listRef,
+    composerRef
+  )
+  const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  useEffect(
+    () => () => {
+      activeRef.current = false
+    },
+    []
+  )
+  const activeTask =
+    item &&
+    runtime.currentAddress?.deviceId === item.address.deviceId &&
+    runtime.currentAddress.taskId === item.address.taskId
+  useEffect(() => {
+    if (active && item && !activeTask) void runtime.openConversation(item)
+  }, [active, activeTask, item, runtime.openConversation])
+
+  const send = async (message: string, options: ComposerSendOptions) => {
+    if (!active || sendingRef.current || !assistant.deviceId) return false
+    if (item) return activeTask ? runtime.send(message, options) : false
+    if (options.attachmentIds.length) {
+      showErrorAlert(new Error('该执行器的助理首条消息不支持云端附件，请先发送文字创建会话。'))
+      return false
+    }
+    if (options.pursueGoal) {
+      showErrorAlert(new Error('请先发送首条消息，再在会话中设置目标。'))
+      return false
+    }
+    sendingRef.current = true
+    setSending(true)
+    try {
+      const address = await runtime.api.startAssistantConversation(
+        assistant.ownerId,
+        assistant.deviceId,
+        assistant.id,
+        message,
+        {
+          ...(runtime.selectedDeviceId === assistant.deviceId && runtime.selectedModel
+            ? selectedModelExecutionFields(runtime.selectedModel, runtime.selectedModelOptions)
+            : {}),
+          ...(assistant.definitionPrompt !== undefined
+            ? { assistantPrompt: assistant.definitionPrompt }
+            : {}),
+          clientUserMessageId: randomUUID(),
+          attachments: localRuntimeAttachments(options.attachments),
+        }
+      )
+      if (address.deviceId !== assistant.deviceId || !address.taskId)
+        throw new Error('助理返回了不匹配的会话地址')
+      const conversation = assistantConversationItem(address, message.trim(), '')
+      props.onAccepted(conversation)
+      return true
+    } catch (error) {
+      if (activeRef.current) showErrorAlert(error, { title: '无法发送助理消息' })
+      return false
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
+
+  const bottom = props.bottomDockOffset ?? Math.max(insets.bottom, 8)
+  const headerTop = Math.max(insets.top, 8)
+  const topInset = headerTop + 62
+  const model = runtime.selectedDeviceId === assistant.deviceId ? runtime.selectedModel : null
+  return (
+    <View style={[styles.page, { paddingBottom: bottom }]}>
+      <MessageList
+        dataKey={item?.address.taskId ?? `assistant-new-${assistant.id}`}
+        contentInsetEndAdjustment={contentInsetEndAdjustment}
+        keyboardOffset={bottom}
+        listRef={listRef}
+        hasMoreBefore={Boolean(activeTask && runtime.hasMoreMessagesBefore)}
+        loading={Boolean(item && (!activeTask || runtime.conversationLoading))}
+        historyLoaded={!item || Boolean(activeTask && runtime.historyLoaded)}
+        loadingMoreBefore={Boolean(activeTask && runtime.loadingMoreMessagesBefore)}
+        messages={activeTask ? runtime.messages : []}
+        running={Boolean(activeTask && (runtime.running || runtime.sending))}
+        onLoadMoreBefore={runtime.loadMoreMessagesBefore}
+        onRequestUserInputSubmit={runtime.respondToUserInput}
+        onRequestUserInputSkip={runtime.skipUserInput}
+        topInset={topInset}
+      />
+      <ConversationEdgeMask edge="top" height={topInset} />
+      <View pointerEvents="box-none" style={[styles.header, { top: headerTop }]}>
+        <WorkbenchGlassButton
+          label="返回助理"
+          onPress={() => {
+            Keyboard.dismiss()
+            props.onBack()
+          }}
+          testID="assistant-chat-back"
+        >
+          <Ionicons name="chevron-back" size={25} color={colors.onBackground} />
+        </WorkbenchGlassButton>
+        <WorkbenchGlassTitle
+          label={`${assistant.name}，助理概览`}
+          testID="assistant-chat-profile"
+          onPress={() => {
+            Keyboard.dismiss()
+            props.onProfile()
+          }}
+          leading={<AssistantAvatar index={props.avatar} size={28} />}
+          title={assistant.name}
+        />
+        <WorkbenchGlassButton
+          label="助理设置"
+          onPress={() => {
+            Keyboard.dismiss()
+            props.onSettings()
+          }}
+          testID="assistant-chat-settings"
+        >
+          <Ionicons name="settings-outline" size={23} color={colors.onBackground} />
+        </WorkbenchGlassButton>
+      </View>
+      <KeyboardStickyView
+        offset={{ opened: bottom }}
+        style={[styles.composer, { bottom }]}
+        pointerEvents="box-none"
+        ref={composerRef}
+        onLayout={onComposerLayout}
+      >
+        <ChatComposer
+          active={active}
+          onFocusRequestHandled={() => {}}
+          disabled={
+            sending || Boolean(activeTask && runtime.sending) || Boolean(item && !activeTask)
+          }
+          emptyContextPlaceholder={`向 ${assistant.name} 提问`}
+          modelLabel={model ? modelLabel(model) : '助理默认模型'}
+          onLoadApps={activeTask ? runtime.loadComposerApps : async () => []}
+          onSelectModel={() => {
+            runtime.selectDevice(assistant.deviceId)
+            props.onModelPicker()
+          }}
+          onClearPlanMode={() =>
+            model &&
+            runtime.selectModel(model, {
+              ...runtime.selectedModelOptions,
+              collaborationMode: 'default',
+            })
+          }
+          onSend={send}
+          onStop={() => (activeTask ? runtime.stop() : Promise.resolve(false))}
+          onSetPlanMode={() =>
+            model &&
+            runtime.selectModel(model, {
+              ...runtime.selectedModelOptions,
+              collaborationMode: 'plan',
+            })
+          }
+          onUploadAttachment={asset => runtime.api.uploadAttachment(asset, assistant.deviceId)}
+          planModeActive={Boolean(
+            model && runtime.selectedModelOptions.collaborationMode === 'plan'
+          )}
+          running={Boolean(activeTask && runtime.running)}
+          stopping={Boolean(activeTask && runtime.stopping)}
+        />
+      </KeyboardStickyView>
+    </View>
+  )
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1 },
+  header: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 16,
+  },
+  composer: { position: 'absolute', left: 0, right: 0 },
+})

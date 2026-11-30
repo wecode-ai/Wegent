@@ -9,6 +9,7 @@ import { ConversationEdgeMask } from './ConversationEdgeMask'
 import { LiquidGlassSurface } from './LiquidGlass'
 import {
   WorkbenchTabActiveContext,
+  WorkbenchTabBarVisibilityContext,
   workbenchTabs,
   type MobileWorkbenchTabsProps,
 } from './workbenchTabItems'
@@ -30,6 +31,8 @@ export function MobileWorkbenchTabs({
   renderApps,
 }: MobileWorkbenchTabsProps) {
   const [selected, setSelected] = useState(0)
+  const [assistantDetail, setAssistantDetail] = useState(false)
+  const hideTabBar = selected === 1 && assistantDetail
   const [pressed, setPressed] = useState<number | null>(null)
   const { bottom } = useSafeAreaInsets()
   const keyboardVisible = useKeyboardState(state => state.isVisible)
@@ -50,56 +53,62 @@ export function MobileWorkbenchTabs({
         {renderHome(selected === 0, keyboardVisible ? undefined : dockBottom)}
       </TabPage>
       <TabPage active={selected === 1} backgroundColor={dark ? '#151515' : colors.surface}>
-        {renderAssistant(dockBottom)}
+        <WorkbenchTabBarVisibilityContext.Provider value={setAssistantDetail}>
+          {renderAssistant(dockBottom)}
+        </WorkbenchTabBarVisibilityContext.Provider>
       </TabPage>
       <TabPage active={selected === 2} backgroundColor={colors.background}>
         {renderApps(dockBottom)}
       </TabPage>
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.mask]}>
-        <ConversationEdgeMask edge="bottom" height={dockBottom} />
-      </View>
-      <View
-        accessibilityRole="tablist"
-        style={[styles.bar, { bottom: navBottom }]}
-        testID="workbench-tab-bar"
-      >
-        <Animated.View pointerEvents="none" style={[styles.indicator, indicator]}>
-          <LiquidGlassSurface
-            colorScheme={dark ? 'dark' : 'light'}
-            fallbackStyle={{ backgroundColor: dark ? '#2b2b2b' : colors.primaryContainer }}
-            isInteractive={false}
-            style={styles.indicatorGlass}
+      {!hideTabBar && (
+        <>
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.mask]}>
+            <ConversationEdgeMask edge="bottom" height={dockBottom} />
+          </View>
+          <View
+            accessibilityRole="tablist"
+            style={[styles.bar, { bottom: navBottom }]}
+            testID="workbench-tab-bar"
           >
-            {null}
-          </LiquidGlassSurface>
-        </Animated.View>
-        {workbenchTabs.map((tab, index) => {
-          const active = index === selected
-          return (
-            <Pressable
-              key={tab.id}
-              accessibilityLabel={tab.label}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: active }}
-              onPressIn={() => setPressed(index)}
-              onPressOut={() => setPressed(null)}
-              onPress={() => {
-                if (active) return
-                Keyboard.dismiss()
-                setSelected(index)
-              }}
-              style={styles.tab}
-              testID={`workbench-tab-${tab.id}`}
-            >
-              <Image
-                accessible={false}
-                source={active ? tab.selectedIcon : tab.icon}
-                style={[styles.icon, { tintColor: active ? colors.onBackground : '#858585' }]}
-              />
-            </Pressable>
-          )
-        })}
-      </View>
+            <Animated.View pointerEvents="none" style={[styles.indicator, indicator]}>
+              <LiquidGlassSurface
+                colorScheme={dark ? 'dark' : 'light'}
+                fallbackStyle={{ backgroundColor: dark ? '#2b2b2b' : colors.primaryContainer }}
+                isInteractive={false}
+                style={styles.indicatorGlass}
+              >
+                {null}
+              </LiquidGlassSurface>
+            </Animated.View>
+            {workbenchTabs.map((tab, index) => {
+              const active = index === selected
+              return (
+                <Pressable
+                  key={tab.id}
+                  accessibilityLabel={tab.label}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  onPressIn={() => setPressed(index)}
+                  onPressOut={() => setPressed(null)}
+                  onPress={() => {
+                    if (active) return
+                    Keyboard.dismiss()
+                    setSelected(index)
+                  }}
+                  style={styles.tab}
+                  testID={`workbench-tab-${tab.id}`}
+                >
+                  <Image
+                    accessible={false}
+                    source={active ? tab.selectedIcon : tab.icon}
+                    style={[styles.icon, { tintColor: active ? colors.onBackground : '#858585' }]}
+                  />
+                </Pressable>
+              )
+            })}
+          </View>
+        </>
+      )}
     </View>
   )
 }

@@ -23,6 +23,23 @@ export function WorkbenchGlassButton(props: GlassControlProps & { size?: number 
   )
 }
 
+export function WorkbenchGlassTitle({
+  title,
+  leading,
+  ...props
+}: Omit<GlassControlProps, 'children'> & { title: string; leading: ReactNode }) {
+  const { colors } = useTheme()
+
+  return (
+    <WorkbenchGlassControl {...props} shape={styles.title} contentStyle={styles.titleContent}>
+      {leading}
+      <Text numberOfLines={1} style={[styles.titleText, { color: colors.onSurface }]}>
+        {title}
+      </Text>
+    </WorkbenchGlassControl>
+  )
+}
+
 export function WorkbenchGlassDock({
   leading,
   trailing,
@@ -113,6 +130,15 @@ export function WorkbenchMenuGlyph() {
 
 const styles = StyleSheet.create({
   round: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' },
+  title: { flexShrink: 1, minWidth: 0, borderRadius: DRAWER_HEADER_BUTTON_SIZE / 2 },
+  titleContent: {
+    minHeight: DRAWER_HEADER_BUTTON_SIZE,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+  },
+  titleText: { fontSize: 16, fontWeight: '600', flexShrink: 1 },
   dock: { width: '100%', height: DRAWER_DOCK_HEIGHT, borderRadius: DRAWER_DOCK_HEIGHT / 2 },
   dockContent: {
     minHeight: DRAWER_DOCK_HEIGHT,

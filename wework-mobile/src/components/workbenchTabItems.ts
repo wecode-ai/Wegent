@@ -6,6 +6,9 @@ import appsSelectedImage from '../../assets/workbench-tabs/apps-selected.png'
 import { createContext, type ReactNode } from 'react'
 
 export const WorkbenchTabActiveContext = createContext<boolean | undefined>(undefined)
+export const WorkbenchTabBarVisibilityContext = createContext<((hidden: boolean) => void) | null>(
+  null
+)
 
 export const workbenchTabs = [
   {

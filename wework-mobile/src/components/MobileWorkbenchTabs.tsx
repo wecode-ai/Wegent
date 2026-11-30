@@ -6,6 +6,7 @@ import { useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import {
+  WorkbenchTabBarVisibilityContext,
   workbenchTabs,
   type WorkbenchTab,
   type MobileWorkbenchTabsProps,
@@ -17,6 +18,7 @@ export function MobileWorkbenchTabs({
   renderApps,
 }: MobileWorkbenchTabsProps) {
   const [tab, setTab] = useState<WorkbenchTab>('home')
+  const [assistantDetail, setAssistantDetail] = useState(false)
   const { bottom, left, right } = useSafeAreaInsets()
   const { colors, dark } = useTheme()
   const keyboardVisible = useKeyboardState(state => state.isVisible)
@@ -26,13 +28,13 @@ export function MobileWorkbenchTabs({
 
   useFocusEffect(
     useCallback(() => {
-      if (tab === 'home') return
+      if (tab === 'home' || (tab === 'assistant' && assistantDetail)) return
       const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
         setTab('home')
         return true
       })
       return () => subscription.remove()
-    }, [tab])
+    }, [tab, assistantDetail])
   )
 
   return (
@@ -40,9 +42,13 @@ export function MobileWorkbenchTabs({
       <View style={[styles.page, tab !== 'home' && styles.hidden]}>
         {renderHome(tab === 'home', keyboardVisible ? undefined : 0)}
       </View>
-      {tab === 'assistant' ? renderAssistant() : null}
+      {tab === 'assistant' ? (
+        <WorkbenchTabBarVisibilityContext.Provider value={setAssistantDetail}>
+          {renderAssistant()}
+        </WorkbenchTabBarVisibilityContext.Provider>
+      ) : null}
       {tab === 'apps' ? renderApps() : null}
-      {keyboardVisible ? null : (
+      {keyboardVisible || (tab === 'assistant' && assistantDetail) ? null : (
         <View
           accessibilityRole="tablist"
           style={[
