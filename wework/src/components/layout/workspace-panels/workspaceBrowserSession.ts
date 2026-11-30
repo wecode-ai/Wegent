@@ -3,7 +3,6 @@ import { pollWorkbenchPresentation } from '@/desktop/workbenchWindowActivity'
 import {
   canUseEmbeddedBrowser,
   consumeEmbeddedBrowserLabelTransfer,
-  setEmbeddedBrowserViewportObserver,
   setEmbeddedBrowserAnnotationOriginalView,
   EMBEDDED_BROWSER_DEBUG_PANEL_VISIBILITY_EVENT,
   EMBEDDED_BROWSER_OCCLUSION_EVENT,
@@ -18,6 +17,7 @@ import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
 import { createBrowserDownloads } from './workspaceBrowserDownloads'
 import { createBrowserNavigation } from './workspaceBrowserNavigation'
 import { createBrowserViewport } from './workspaceBrowserViewport'
+import { createBrowserViewportObserver } from './workspaceBrowserViewportObserver'
 import { createBrowserAnnotations } from './workspaceBrowserAnnotations'
 import { createBrowserActions } from './workspaceBrowserActions'
 import { observeBrowserNativeEvents } from './workspaceBrowserNativeEvents'
@@ -44,7 +44,6 @@ export function createWorkspaceBrowserSession(
   let actions: BrowserSessionActions | null = null
   const listeners = new Set<() => void>()
   let stopEvents: (() => void) | null = null
-  let viewportObserver: { label: string; release: () => void } | null = null
   let overlayObserver: MutationObserver | null = null
   let overlayFrame: number | null = null
   let stopPagePolling: (() => void) | undefined
@@ -342,27 +341,17 @@ export function createWorkspaceBrowserSession(
   }
 
   function observeViewport(label: string) {
-    if (!model.embeddedBrowserAvailable || viewportObserver?.label === label) return
-    viewportObserver?.release()
-    const observerId = crypto.randomUUID()
-    const ready = setEmbeddedBrowserViewportObserver(label, observerId, true).catch(error => {
-      console.error('Failed to register browser viewport observer:', error)
-    })
-    model.runtime.viewportObserverReady = ready
-    viewportObserver = {
-      label,
-      release: () => {
-        void ready
-          .then(() => setEmbeddedBrowserViewportObserver(label, observerId, false))
-          .catch(error => console.error('Failed to release browser viewport observer:', error))
-      },
+    if (!model.embeddedBrowserAvailable) return
+    if (model.runtime.viewportObserver?.label !== label) {
+      model.runtime.viewportObserver?.release()
+      model.runtime.viewportObserver = createBrowserViewportObserver(label)
     }
+    if (model.runtime.nativeBrowserOpen) model.runtime.viewportObserver.register()
   }
 
   function releaseViewportObservation() {
-    viewportObserver?.release()
-    viewportObserver = null
-    model.runtime.viewportObserverReady = null
+    model.runtime.viewportObserver?.release()
+    model.runtime.viewportObserver = null
   }
 
   function stopObservation() {

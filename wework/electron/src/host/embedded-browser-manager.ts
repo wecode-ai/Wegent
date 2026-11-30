@@ -102,6 +102,7 @@ interface BrowserOpenInput {
   bounds: BrowserBounds
   visible: boolean
   navigateExisting: boolean
+  viewportObserver?: { id: string; windowLabel: string }
 }
 
 export interface BrowserHostEvent {
@@ -492,6 +493,14 @@ export class EmbeddedBrowserManager {
 
   async open(input: BrowserOpenInput): Promise<BrowserPageState> {
     const label = requiredLabel(input.label)
+    if (input.viewportObserver) {
+      this.setViewportObserver(
+        label,
+        input.viewportObserver.id,
+        input.viewportObserver.windowLabel,
+        true
+      )
+    }
     const existing = this.entries.get(label)
     if (existing) return this.openExisting(existing, input)
     const contents = await this.waitForAttachedContents(label)

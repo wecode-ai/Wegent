@@ -448,7 +448,8 @@ export async function openEmbeddedBrowser(
   label = DEFAULT_EMBEDDED_BROWSER_LABEL,
   visible = true,
   readyWhenHidden = true,
-  navigateExisting = true
+  navigateExisting = true,
+  viewportObserverId?: string
 ): Promise<EmbeddedBrowserPageState> {
   return invokeDesktopHost<EmbeddedBrowserPageState>('browser.open', {
     label,
@@ -457,6 +458,9 @@ export async function openEmbeddedBrowser(
     visible,
     readyWhenHidden,
     navigateExisting,
+    ...(viewportObserverId && {
+      viewportObserver: { id: viewportObserverId, windowLabel: getDesktopWindowLabel() },
+    }),
   })
 }
 

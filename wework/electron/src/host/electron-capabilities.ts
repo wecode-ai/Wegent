@@ -541,15 +541,23 @@ export function createElectronCapabilityRouter(
     attachments.finish(stringParam(params, 'uploadId'))
   )
   router.register('attachment.abort', params => attachments.abort(stringParam(params, 'uploadId')))
-  router.register('browser.open', params =>
-    browser.open({
+  router.register('browser.open', params => {
+    const observer =
+      params.viewportObserver === undefined ? undefined : recordParam(params, 'viewportObserver')
+    return browser.open({
       label: stringParam(params, 'label'),
       url: stringParam(params, 'url'),
       bounds: browserBoundsParam(params),
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
+      ...(observer && {
+        viewportObserver: {
+          id: stringParam(observer, 'id'),
+          windowLabel: stringParam(observer, 'windowLabel'),
+        },
+      }),
     })
-  )
+  })
   router.register('browser.openExternal', params =>
     openInExternalBrowser(stringParam(params, 'url'))
   )

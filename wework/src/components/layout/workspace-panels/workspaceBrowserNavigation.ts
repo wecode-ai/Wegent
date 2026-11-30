@@ -249,6 +249,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
     const adoptOpenedBrowser = async (initialPageState: EmbeddedBrowserPageState) => {
       model.actions.adoptNativeLabel(initialPageState.nativeLabel, openingLabel)
       model.runtime.nativeBrowserOpen = true
+      model.runtime.viewportObserver?.register()
       const bridgeNavigationPending = model.runtime.activeOpenRequestId !== null
       const pendingUrl = model.runtime.pendingNavigationUrl
       const queuedUrl =
@@ -299,8 +300,6 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         active: model.options.active,
       })
       try {
-        await model.runtime.viewportObserverReady
-        if (isAbandoned()) return
         const host = model.dom.host
         const measuredBounds = model.options.active && host ? getElementBounds(host) : null
         const visible = measuredBounds !== null
@@ -321,26 +320,20 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
           url: openingUrl,
           visible,
         })
-        const pageState = visible
-          ? requestId
-            ? await openEmbeddedBrowser(nativeOpeningUrl, bounds, openingLabel, true, true, false)
-            : await openEmbeddedBrowser(nativeOpeningUrl, bounds, openingLabel)
-          : requestId
-            ? await openEmbeddedBrowser(
-                nativeOpeningUrl,
-                bounds,
-                openingLabel,
-                false,
-                !model.options.active,
-                false
-              )
-            : await openEmbeddedBrowser(
-                nativeOpeningUrl,
-                bounds,
-                openingLabel,
-                false,
-                !model.options.active
-              )
+        const observer =
+          model.runtime.viewportObserver?.label === openingLabel
+            ? model.runtime.viewportObserver
+            : null
+        const opening = openEmbeddedBrowser(
+          nativeOpeningUrl,
+          bounds,
+          openingLabel,
+          visible,
+          visible || !model.options.active,
+          !requestId,
+          observer?.id
+        )
+        const pageState = await (observer?.trackOpen(opening) ?? opening)
         if (isAbandoned()) {
           logBrowserOpenDiagnostic('lifecycle_cancelled', {
             active: model.options.active,
@@ -423,6 +416,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         model.set('invalidTlsCertificate', pageState.invalidTlsCertificate ?? null)
         if (!pageState.url) return
         model.runtime.nativeBrowserOpen = true
+        model.runtime.viewportObserver?.register()
         model.set('currentUrl', pageState.url)
         model.actions.updatePageUrl(pageState.url, pageState.title)
         model.runtime.pendingNavigationUrl = null

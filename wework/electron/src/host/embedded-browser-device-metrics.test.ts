@@ -47,8 +47,8 @@ async function browser(onEvent?: (event: BrowserHostEvent) => void) {
     bounds: { x: 0, y: 0, width: 259, height: 560 },
     visible: true,
     navigateExisting: false,
+    viewportObserver: { id: 'observer', windowLabel: 'main' },
   })
-  manager.setViewportObserver('browser', 'observer', 'main', true)
   return {
     directory,
     manager,
