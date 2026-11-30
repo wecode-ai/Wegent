@@ -183,6 +183,9 @@ pub(crate) fn bind(
     identity: &StandInMcpIdentity,
     mut args: Value,
 ) -> Result<Value, String> {
+    if args["operation"] == "github_branch_status" {
+        return Err("Branch status requires a workbench observation".into());
+    }
     let work = store
         .stand_in_work(
             identity.user,
@@ -285,6 +288,12 @@ mod tests {
             coordinator_batch: None,
         };
         let bound = bind(&store, &identity, json!({"operation":"repository"})).unwrap();
+        assert!(bind(
+            &store,
+            &identity,
+            json!({"operation":"github_branch_status","branch":"main","repositoryId":"42"})
+        )
+        .is_err());
         let mut comment = bound.clone();
         comment["method"] = json!("POST");
         comment["path"] = json!("issues/8/comments");

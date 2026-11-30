@@ -13,6 +13,7 @@ use std::{
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWriteExt;
 use tokio::{io::AsyncReadExt, process::Command};
+mod branch_status;
 mod status;
 
 pub(crate) const PACKAGE: &str = "@wegent/dsh-connection-git/";
@@ -475,6 +476,7 @@ fn decode_reply(raw: &[u8]) -> Result<DecodedReply<'_>, AppIpcError> {
 
 enum ApiBody<'a> {
     Json(&'a Value),
+    GitHubGraphql(&'a Value),
     GitLabGraphql {
         query: &'a str,
         path: &'a str,
@@ -493,8 +495,11 @@ async fn api_request(
     let hostname = instance
         .strip_prefix("https://")
         .ok_or_else(|| GitRequestError::not_sent(invalid("Invalid instance")))?;
+    let github_graphql_read = matches!(&body, Some(ApiBody::GitHubGraphql(_)));
     let serialized = match &body {
-        Some(ApiBody::Json(value)) => Some(serde_json::to_vec(value)),
+        Some(ApiBody::Json(value) | ApiBody::GitHubGraphql(value)) => {
+            Some(serde_json::to_vec(value))
+        }
         _ => None,
     }
     .transpose()
@@ -516,7 +521,7 @@ async fn api_request(
         return Err(GitRequestError::not_sent(rate_limit_failure(instance)));
     }
     let mut command = git_cli_command(platform, std::env::vars().collect());
-    if pr_number.is_some() {
+    if platform == "github" {
         // gh HTTP debug output can contain request and response bodies.
         command.env_remove("GH_DEBUG").env_remove("DEBUG");
     }
@@ -582,13 +587,34 @@ async fn api_request(
             if let Ok(mut limits)=rate_limits().lock(){limits.insert(instance.to_owned(),retry.unwrap_or_else(||chrono::Utc::now().timestamp_millis()+60000));}
             return Err(GitRequestError::not_sent(rate_limit_failure(instance)));
         }
-        if !status.success(){
+        let partial = if github_graphql_read && out.starts_with(b"HTTP/") {
+            github_graphql_partial_response(http_status, status.code(), response_body)
+        } else { None };
+        if !status.success() && partial.is_none(){
             let error = AppIpcError::new(cli_failure_code(http_status,status.code(),&err),"Git operation failed; check account permissions and connectivity. Inspect remote state before repeating a write.");
             return Err(GitRequestError {error, uncertain: !definite_rejection(http_status)});
         }
-        let data=if response_body.is_empty(){json!({"success":true})}else{serde_json::from_slice(response_body).map_err(|_|invalid("Invalid Git CLI JSON response; inspect remote state before repeating a write"))?};
+        let data=if let Some(data)=partial{data}else if response_body.is_empty(){json!({"success":true})}else{serde_json::from_slice(response_body).map_err(|_|invalid("Invalid Git CLI JSON response; inspect remote state before repeating a write"))?};
         Ok(ApiReply{data,poll_interval})
     }).await.map_err(|_|GitRequestError::from(AppIpcError::new("git_cli_timeout","Git request timed out; inspect remote state before repeating a write")))?
+}
+
+fn github_graphql_partial_response(
+    http_status: u16,
+    exit_code: Option<i32>,
+    body: &[u8],
+) -> Option<Value> {
+    // gh reports GraphQL errors as exit 1 even with a successful HTTP response.
+    // Fixed read queries still need to validate the returned account and fields.
+    if http_status != 200 || exit_code != Some(1) {
+        return None;
+    }
+    let data: Value = serde_json::from_slice(body).ok()?;
+    (data["data"].is_object()
+        && data["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty()))
+    .then_some(data)
 }
 
 fn cli_failure_code(http_status: u16, exit_code: Option<i32>, stderr: &[u8]) -> &'static str {
@@ -620,6 +646,15 @@ fn definite_rejection(status: u16) -> bool {
 pub(crate) async fn read(input: Value) -> Result<Value, AppIpcError> {
     let platform = provider(&input)?;
     let instance = instance(&input, platform)?;
+    if input["operation"] == "github_branch_status" {
+        if platform != "github" {
+            return Err(invalid("GitHub branch status requires GitHub"));
+        }
+        let (response, profile) = branch_status::read(&instance, &input).await?;
+        return Ok(
+            json!({"data":response.data,"profile":profile,"pollIntervalSeconds":response.poll_interval}),
+        );
+    }
     if input["operation"] == "change_request_status" {
         let (response, profile) = status::read(platform, &instance, &input).await?;
         return Ok(
@@ -941,6 +976,24 @@ mod tests {
             !definite_rejection(200),
             "A CLI failure must not prove a remote write was unsent"
         );
+    }
+
+    #[test]
+    fn github_read_preserves_only_valid_partial_graphql_responses() {
+        let body = br#"{"data":{"viewer":{"databaseId":7},"repository":null},"errors":[{"type":"NOT_FOUND"}]}"#;
+        assert_eq!(
+            github_graphql_partial_response(200, Some(1), body).unwrap()["data"]["viewer"]
+                ["databaseId"],
+            7
+        );
+        for (status, exit, body) in [
+            (403, Some(1), body.as_slice()),
+            (200, Some(4), body.as_slice()),
+            (200, Some(1), b"{\"data\":{}}".as_slice()),
+            (200, Some(1), b"{\"errors\":[{}]}".as_slice()),
+        ] {
+            assert!(github_graphql_partial_response(status, exit, body).is_none());
+        }
     }
     #[tokio::test]
     async fn preflight_failures_are_definitely_unsent() {

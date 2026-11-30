@@ -2,7 +2,7 @@ import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -15,8 +15,13 @@ import {
   selectShellToolCommand,
   selectTool,
 } from './response-protocol.mjs'
-import { ACTIVE_COMPOSER_SELECTOR } from './shared.mjs'
+import {
+  ACTIVE_COMPOSER_SELECTOR,
+  createSingleRootLocalProject,
+  selectE2EModel,
+} from './shared.mjs'
 import { waitForWindowState } from './native-window-state.mjs'
+import { GITHUB_BRANCH_FIXTURE } from './github-auth-protocol.mjs'
 
 const run = promisify(execFile)
 const target = { pluginKey: 'github', connectorSlug: 'wework-github-cli' }
@@ -143,6 +148,109 @@ export function createGithubAuthBoundaries({
       (await protocol.processes()).filter(item => item.kind === 'codex').at(-1)?.configDir,
       expectedDirectory,
       'Actual app-server process used another credential directory'
+    )
+  }
+  // Exercise the real workbench, provider, Executor and gh against the existing
+  // external GitHub protocol fixture. This is protocol integration coverage.
+  const verifyBranchObservation = async control => {
+    const fixture = GITHUB_BRANCH_FIXTURE
+    const workspace = join(resultDir, 'github-branch-observation')
+    await mkdir(workspace, { recursive: true })
+    const git = args => run('git', args, { cwd: workspace })
+    await git(['init', '-b', fixture.branch])
+    await git([
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.com',
+      'commit',
+      '--allow-empty',
+      '-m',
+      'Fixture',
+    ])
+    await git(['remote', 'add', 'origin', `https://github.com/${fixture.repository}.git`])
+    protocol.state.branchPhase = 'failed'
+    await control.command('restoreMainWindow', 'body')
+    await waitForWindowState(
+      control,
+      state => state.visible,
+      'Branch observer needs a visible window',
+      uiTimeoutMs
+    )
+    if (
+      JSON.parse(await control.command('snapshot', 'body')).testIds.includes('settings-back-button')
+    )
+      await control.command('click', '[data-testid="settings-back-button"]')
+    await control.command('click', '[data-testid="new-chat-button"]')
+    await createSingleRootLocalProject(control, workspace, 'GitHub branch observation', uiTimeoutMs)
+    await selectE2EModel(control)
+    await control.command('click', '[data-testid="execution-mode-button"]')
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="execution-mode-current-workspace-button"]'
+    )
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+      value: 'Verify GitHub branch observation',
+    })
+    await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+    await control.command('waitFor', '[data-testid="message-assistant"]', {
+      text: 'Account authentication fixture ready',
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    const task = JSON.parse(await control.command('getWorkbenchDebugSnapshot')).workbench
+      .currentRuntimeTask
+    assert.equal(await realpath(task.workspacePath), await realpath(workspace))
+    const toggle = '[data-testid="environment-info-button"]'
+    const refresh = async () => {
+      await control.command('waitFor', toggle)
+      if ((await control.command('getAttribute', toggle, { value: 'aria-expanded' })) === 'true')
+        await control.command('click', toggle)
+      await control.command('click', toggle)
+    }
+    const hint = '[data-testid="change-request-lookup-hint"]'
+    const observePhase = async phase =>
+      wait(
+        () => protocol.state.branchRequests.find(request => request.phase === phase),
+        Boolean,
+        `The native source-branch query did not execute for ${phase}`
+      )
+    await refresh()
+    await observePhase('failed')
+    await control.command('waitFor', hint, { text: '暂时无法查询 GitHub 拉取请求状态' })
+    protocol.state.branchPhase = 'account_changed'
+    await refresh()
+    await observePhase('account_changed')
+    await control.command('waitFor', hint, { text: '登录 GitHub CLI（gh auth login）后可查询状态' })
+    protocol.state.branchPhase = 'empty'
+    await refresh()
+    await observePhase('empty')
+    await control.command('waitFor', hint, { visible: false })
+    await control.command('waitFor', '[data-testid="environment-change-request-observation"]', {
+      visible: false,
+    })
+    await control.command('waitFor', '[data-testid="create-pull-request-button"]')
+    protocol.state.branchPhase = 'found'
+    await refresh()
+    await observePhase('found')
+    await control.command('waitFor', '[data-testid="change-request-number"]', {
+      text: `#${fixture.number}`,
+    })
+    await control.command('waitFor', '[data-testid="change-request-title"]', {
+      text: fixture.title,
+    })
+    await control.command('waitFor', hint, { visible: false })
+    protocol.state.branchPhase = 'merged'
+    await refresh()
+    await observePhase('merged')
+    await control.command('waitFor', '[data-testid="change-request-state"]', { text: '已合并' })
+    assert.ok(
+      protocol.state.branchHistoryRequests.some(
+        request =>
+          request.path === `/repos/${fixture.upstream}/pulls` &&
+          request.selection === 'open' &&
+          request.page === '1' &&
+          request.perPage === '1'
+      )
     )
   }
   return {
@@ -366,6 +474,7 @@ export function createGithubAuthBoundaries({
         await control.command('waitFor', '[data-testid="git-hosting-cli-github-status"]', {
           text: '已就绪',
         })
+        await verifyBranchObservation(control)
         await openDetail(control)
         await waitManage(control, '退出登录')
         assert.deepEqual(await directoryDigest(managed), logoutSnapshot)
@@ -382,6 +491,9 @@ export function createGithubAuthBoundaries({
               managedStoreUnchanged: true,
               missingCodeAndPromptTimeoutRecovery: true,
               settingsAndDetailsRefreshed: true,
+              branchObservationRecovered: true,
+              branchRequests: protocol.state.branchRequests,
+              branchHistoryRequests: protocol.state.branchHistoryRequests,
             },
             null,
             2

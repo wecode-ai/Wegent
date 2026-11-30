@@ -1,7 +1,14 @@
 //! Fixed repository-bound GraphQL reads reuse the provider's status projection.
 use super::*;
 
+pub(super) const HEAD_IDENTITY_FIELDS: &str =
+    "headRepository { databaseId } repository { databaseId nameWithOwner }";
+
 pub(super) fn query(input: &Value) -> Result<Value, AppIpcError> {
+    query_with_fields(input, &github_fields()?)
+}
+
+fn query_with_fields(input: &Value, fields: &str) -> Result<Value, AppIpcError> {
     let mut target = input.clone();
     target["operation"] = json!("object");
     target["entityKind"] = json!("change_request");
@@ -12,14 +19,21 @@ pub(super) fn query(input: &Value) -> Result<Value, AppIpcError> {
         .split_once('/')
         .filter(|(_, repository)| !repository.contains('/'))
         .ok_or_else(|| invalid("GitHub requires an exact owner/repository"))?;
+    Ok(
+        json!({"query":format!("query($owner:String!,$repository:String!,$number:Int!) {{ viewer {{ databaseId }} repository(owner:$owner,name:$repository) {{ databaseId pullRequest(number:$number) {{ {fields} }} }} }}"),
+        "variables":{"owner":owner,"repository":repository,"number":input["number"]}}),
+    )
+}
+
+pub(super) fn github_fields() -> Result<String, AppIpcError> {
     let fields: Value = serde_json::from_str(include_str!(
         "../../../../shared/protocol/git-change-request-status-query.json"
     ))
     .map_err(|_| invalid("Invalid bundled GitHub status query"))?;
-    Ok(
-        json!({"query":format!("query($owner:String!,$repository:String!,$number:Int!) {{ viewer {{ databaseId }} repository(owner:$owner,name:$repository) {{ databaseId pullRequest(number:$number) {{ {} }} }} }}",fields["fields"].as_str().unwrap()),
-        "variables":{"owner":owner,"repository":repository,"number":input["number"]}}),
-    )
+    fields["fields"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("Invalid bundled GitHub status fields"))
 }
 
 pub(super) async fn read(
@@ -30,7 +44,22 @@ pub(super) async fn read(
     if platform == "gitlab" {
         return read_merge_request(instance, input).await;
     }
-    let query = query(input)?;
+    read_github(instance, input, query(input)?).await
+}
+
+pub(super) async fn read_branch_history(
+    instance: &str,
+    input: &Value,
+) -> Result<(ApiReply, String), AppIpcError> {
+    let fields = format!("{} {HEAD_IDENTITY_FIELDS}", github_fields()?);
+    read_github(instance, input, query_with_fields(input, &fields)?).await
+}
+
+async fn read_github(
+    instance: &str,
+    input: &Value,
+    query: Value,
+) -> Result<(ApiReply, String), AppIpcError> {
     let mut response = time_read_phase(
         "graphql",
         api_request(
@@ -38,7 +67,7 @@ pub(super) async fn read(
             instance,
             "POST",
             "graphql",
-            Some(ApiBody::Json(&query)),
+            Some(ApiBody::GitHubGraphql(&query)),
             input["number"].as_u64(),
         ),
     )
@@ -211,11 +240,7 @@ fn checked_pull_request(
     input: &Value,
     response: &Value,
 ) -> Result<(Value, String), AppIpcError> {
-    let account = response["data"]["viewer"]["databaseId"]
-        .as_u64()
-        .ok_or_else(|| invalid("Missing account ID"))?;
-    let profile = json!([instance, account.to_string()]).to_string();
-    verify_profile(input, &profile)?;
+    let profile = github_profile(instance, input, &response["data"])?;
     let request = response
         .pointer("/data/repository/pullRequest")
         .filter(|value| value.is_object())
@@ -236,6 +261,18 @@ fn checked_pull_request(
         verify_repository_id(&response["data"]["repository"]["databaseId"], expected)?;
     }
     Ok((request, profile))
+}
+
+pub(super) fn github_profile(
+    instance: &str,
+    input: &Value,
+    data: &Value,
+) -> Result<String, AppIpcError> {
+    let account = positive_id(data["viewer"]["databaseId"].as_u64())
+        .ok_or_else(|| invalid("Missing account ID"))?;
+    let profile = json!([instance, account.to_string()]).to_string();
+    verify_profile(input, &profile)?;
+    Ok(profile)
 }
 
 #[cfg(test)]

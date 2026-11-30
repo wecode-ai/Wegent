@@ -6,7 +6,11 @@ import type { DeviceCommandResponse, DeviceInfo, RuntimeWorkListResponse } from 
 import { describe, expect, it, vi } from 'vitest'
 import { ChangeRequestMonitor } from './changeRequestMonitor'
 import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
-import { connectionObserverReply } from '@/test/connection-observer'
+import {
+  connectionObserverReply,
+  createConnectionObserverFixture,
+} from '@/test/connection-observer'
+import { applySharedChangeRequestSnapshot } from '@/components/layout/workbenchPaneEnvironmentHelpers'
 import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
 
 const devices = [
@@ -634,5 +638,55 @@ describe('ChangeRequestMonitor', () => {
       error: 'git_cli_missing',
     })
     unregister()
+  })
+
+  it('clears a previous lookup error when a branch successfully returns no pull request', async () => {
+    const fixture = createConnectionObserverFixture()
+    let failed = true
+    const collectedAt = Date.now()
+    const executeCommand = vi
+      .fn<DeviceCommandApi['executeCommand']>()
+      .mockImplementation(async (_device, request) => {
+        const reply = fixture(request)
+        if (request.command_key === 'connection_observer_stop') return reply
+        const stdout = reply.stdout as Record<string, unknown>
+        const observation = stdout.observation as Record<string, unknown>
+        observation.resourceStates = []
+        observation.lastCollectedAt = failed ? null : collectedAt
+        observation.errorCode = failed ? 'request_timeout' : null
+        return reply
+      })
+    const monitor = new ChangeRequestMonitor({ executeCommand })
+    monitor.syncConnectionObservations(null, devices)
+    const target = {
+      deviceId: 'local-device',
+      taskId: 'runtime-1',
+      workspacePath: '/repo',
+      remoteUrl: 'https://github.com/fork/repo',
+      branch: 'fix/pr-status',
+    }
+    const unregister = monitor.register(target)
+    try {
+      await monitor.refresh()
+      const environment = { additions: '', deletions: '', executionTarget: 'local' as const }
+      const error = applySharedChangeRequestSnapshot(environment, monitor.getSnapshot(target)!)
+      expect(error.changeRequest?.state).toBe('error')
+      failed = false
+      await monitor.refresh()
+      const recovered = monitor.getSnapshot(target)!
+      expect(recovered).toMatchObject({
+        changeRequest: null,
+        lookupState: 'not_found',
+        stale: false,
+        error: null,
+        observation: { state: 'observing', lastSuccessAt: collectedAt },
+      })
+      expect(applySharedChangeRequestSnapshot(error, recovered)).toMatchObject({
+        changeRequest: { state: 'not_found' },
+        changeRequestObservation: { state: 'observing', stale: false, error: null },
+      })
+    } finally {
+      unregister()
+    }
   })
 })

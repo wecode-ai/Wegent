@@ -278,6 +278,12 @@ export class ChangeRequestUiObserver {
       Number.isFinite(observation.lastCollectedAt)
         ? observation.lastCollectedAt
         : null
+    const emptyBranch =
+      !selected.number &&
+      Boolean(lastSuccess) &&
+      observation.refreshPending !== true &&
+      Array.isArray(observation.resourceStates) &&
+      observation.resourceStates.length === 0
     return {
       target,
       changeRequest,
@@ -286,16 +292,16 @@ export class ChangeRequestUiObserver {
         ? 'found'
         : error
           ? lookupFailure(error)
-          : lastSuccess && !selected.number
+          : emptyBranch
             ? 'not_found'
             : undefined,
-      fetchedAt: state?.observedAt ?? new Date(0).toISOString(),
+      fetchedAt: state?.observedAt ?? new Date(lastSuccess ?? 0).toISOString(),
       stale: Boolean(error),
       error,
       observation: {
         state: error
           ? observationFailureState(error)
-          : observation.refreshPending === true || !lastSuccess || !changeRequest
+          : observation.refreshPending === true || !lastSuccess || (!changeRequest && !emptyBranch)
             ? 'refreshing'
             : 'observing',
         transport: 'connection',
