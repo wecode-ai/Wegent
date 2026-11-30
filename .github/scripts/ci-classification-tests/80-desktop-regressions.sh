@@ -212,14 +212,20 @@ const values = Object.fromEntries(output.trim().split('\n').map(line => {
   return [line.slice(0, offset), line.slice(offset + 1)]
 }))
 const checkpoints = JSON.parse(values.wework_desktop_core_e2e_matrix).include.flatMap(entry => entry.segments.split(','))
-for (const checkpoint of ['stand-in-profile', 'stand-in-permissions', 'collaboration-local-agent-dispatch', 'collaboration-remote-agent-dispatch', 'release-package-startup']) {
+for (const checkpoint of ['collaboration-local-agent-dispatch', 'collaboration-remote-agent-dispatch', 'release-package-startup']) {
   assert(checkpoints.includes(checkpoint), `${path} must select ${checkpoint}`)
 }
 const changesRemotePackage = path.endsWith('/package.json')
-assert.equal(values.wework_desktop_cloud_e2e, String(changesRemotePackage))
+assert.equal(values.wework_desktop_cloud_e2e, 'true')
 const cloudCheckpoints = JSON.parse(values.wework_desktop_cloud_e2e_matrix).include
   .flatMap(entry => entry.segments.split(','))
-assert.deepEqual(cloudCheckpoints, changesRemotePackage ? ['conversation-event-remote-docker'] : [])
+for (const checkpoint of ['stand-in-profile', 'stand-in-permissions']) {
+  assert(cloudCheckpoints.includes(checkpoint), `${path} must select ${checkpoint}`)
+}
+assert.deepEqual(
+  cloudCheckpoints.filter(checkpoint => !checkpoint.startsWith('stand-in')),
+  changesRemotePackage ? ['conversation-event-remote-docker'] : []
+)
 assert.equal(values.wework_desktop_other_e2e, 'false')
 NODE
 done
