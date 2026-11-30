@@ -849,52 +849,66 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
         });
 }
 
-#[tokio::test]
-async fn list_devices_returns_inventory_without_runtime_configuration() {
+#[test]
+fn list_devices_returns_inventory_without_runtime_configuration() {
     let _guard = crate::test_env::lock();
-    let app = axum::Router::new().route(
-        "/api/devices",
-        axum::routing::get(|| async {
-            axum::Json(json!({"items":[{
-                "device_id":"remote-1","name":"Remote","status":"online",
-                "device_type":"remote","bind_shell":"claudecode","is_default":false,
-                "capabilities":["codex"],"config":{"token":"private-token"}
-            }]}))
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut ctx = context("caller");
-    ctx.request.backend_url = Some(format!("http://{}/api", listener.local_addr().unwrap()));
-    ctx.request.auth_token = Some("synthetic-token".into());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-    let result = handler.control_list_devices(&ctx).await.unwrap();
-    assert_eq!(result["items"][0]["device_id"], "remote-1");
-    assert!(result["items"][0].get("config").is_none());
-    assert!(!result.to_string().contains("private-token"));
-    server.abort();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let app = axum::Router::new().route(
+                "/api/devices",
+                axum::routing::get(|| async {
+                    axum::Json(json!({"items":[{
+                        "device_id":"remote-1","name":"Remote","status":"online",
+                        "device_type":"remote","bind_shell":"claudecode","is_default":false,
+                        "capabilities":["codex"],"config":{"token":"private-token"}
+                    }]}))
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut ctx = context("caller");
+            ctx.request.backend_url =
+                Some(format!("http://{}/api", listener.local_addr().unwrap()));
+            ctx.request.auth_token = Some("synthetic-token".into());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let result = handler.control_list_devices(&ctx).await.unwrap();
+            assert_eq!(result["items"][0]["device_id"], "remote-1");
+            assert!(result["items"][0].get("config").is_none());
+            assert!(!result.to_string().contains("private-token"));
+            server.abort();
+        });
 }
 
-#[tokio::test]
-async fn backend_failures_keep_the_actionable_detail() {
+#[test]
+fn backend_failures_keep_the_actionable_detail() {
     let _guard = crate::test_env::lock();
-    let app = axum::Router::new().route(
-        "/api/devices",
-        axum::routing::get(|| async {
-            (
-                axum::http::StatusCode::NOT_FOUND,
-                axum::Json(json!({"detail":"Device catalog unavailable"})),
-            )
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut ctx = context("caller");
-    ctx.request.backend_url = Some(format!("http://{}/api", listener.local_addr().unwrap()));
-    ctx.request.auth_token = Some("synthetic-token".into());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
-    let error = handler.control_list_devices(&ctx).await.unwrap_err();
-    assert_eq!(error.code, "permission_denied");
-    assert!(error.message.contains("Device catalog unavailable"));
-    server.abort();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let app = axum::Router::new().route(
+                "/api/devices",
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::NOT_FOUND,
+                        axum::Json(json!({"detail":"Device catalog unavailable"})),
+                    )
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut ctx = context("caller");
+            ctx.request.backend_url =
+                Some(format!("http://{}/api", listener.local_addr().unwrap()));
+            ctx.request.auth_token = Some("synthetic-token".into());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let error = handler.control_list_devices(&ctx).await.unwrap_err();
+            assert_eq!(error.code, "permission_denied");
+            assert!(error.message.contains("Device catalog unavailable"));
+            server.abort();
+        });
 }

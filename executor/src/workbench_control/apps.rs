@@ -29,7 +29,7 @@ pub(crate) fn present(arguments: Value) -> Result<Value, AppIpcError> {
         ));
     }
     let bound: Vec<_> = catalog
-        .into_iter()
+        .iter()
         .filter(|tool| tools.contains(&tool["name"]))
         .collect();
     Ok(

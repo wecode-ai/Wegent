@@ -79,7 +79,7 @@ impl RuntimeWorkRpcHandler {
             .projects()
             .iter()
             .filter(|project| {
-                query.as_ref().map_or(true, |query| {
+                query.as_ref().is_none_or(|query| {
                     project.key.to_lowercase().contains(query)
                         || project.name.to_lowercase().contains(query)
                         || project.workspace_path.to_lowercase().contains(query)
