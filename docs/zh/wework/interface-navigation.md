@@ -200,7 +200,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 分组 → 页面         | 查找什么 / 显示条件                                                                   | 内部路由                                |
 | ------------------- | ------------------------------------------------------------------------------------- | --------------------------------------- |
 | 个人 → 通用         | 语言、功能模式、实验性功能、启动行为、任务运行、上报诊断细节、存储清理                              | `/settings`                             |
-| 个人 → 云端连接     | Wegent 登录、连接与设备，见[设备与云端工作](./devices.md)                             | `/settings/connections`                 |
+| 个人 → 云端连接     | Wegent 登录、连接与设备，以及[个人默认执行环境](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | 个人 → 外观         | 主题、背景                                                                            | `/settings/appearance`                  |
 | 个人 → 上下文       | 个性与任务上下文偏好                                                                  | `/settings/personal/context`            |
 | 个人 → 模型         | Codex 登录、自定义模型、Catalog，见[模型设置](./user-guide/model-settings.md)         | `/settings/personal/models`             |

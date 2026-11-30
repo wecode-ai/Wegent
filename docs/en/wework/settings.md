@@ -94,6 +94,8 @@ Voice guidance, the model preparation dialog, and the General voice section foll
 
 Open **bottom-left account menu → Settings → Personal → General**, then find **Voice input** below the basic preferences. This section appears when the official voice plugin has loaded; Experimental features is not required. Choose a recognition model and follow the preparation prompts, then return to the task composer microphone to record. Opening settings does not download a model or start recording. See [Voice input](./tasks.md#voice-input) for model choices and transcription controls.
 
+During first-time setup, select the model's preparation status to expand disk, memory, and time estimates along with the preparation steps.
+
 ### System drag panel and stash
 
 <a id="system-drag-controls"></a>
