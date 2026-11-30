@@ -66,13 +66,46 @@ async def resolve_stand_in_target(
     )
     if identity is None:
         return None
-    suffix = f"role-{role_id}" if role_id else "primary"
-    return {
+    target = {
         "deviceId": identity.logical_device_id,
         "runtimeDeviceId": identity.runtime_device_id,
         "roleId": role_id,
-        "taskId": f"stand-in-chat-{user.id}-{suffix}",
     }
+    target["taskId"] = await resolve_current_conversation(user.id, target)
+    return target
+
+
+def _legacy_conversation_task_id(user_id: int, role_id: Any) -> str:
+    suffix = (
+        f"role-{role_id}"
+        if isinstance(role_id, str) and role_id and role_id != "@primary"
+        else "primary"
+    )
+    return f"stand-in-chat-{user_id}-{suffix}"
+
+
+async def resolve_current_conversation(user_id: int, target: dict[str, Any]) -> str:
+    try:
+        result = await runtime_rpc_service.call(
+            user_id=user_id,
+            device_id=target["deviceId"],
+            method="runtime.stand_in.conversation",
+            allow_app_device_stand_in=True,
+            payload={
+                "userId": user_id,
+                "roleId": target["roleId"],
+                "resolveOnly": True,
+            },
+        )
+    except RuntimeRpcError as error:
+        # Older desktop executors reject resolveOnly without a message; preserve their base task ID.
+        if error.code == "bad_request" and "message is required" in str(error).lower():
+            return _legacy_conversation_task_id(user_id, target["roleId"])
+        raise
+    task_id = result.get("conversationTaskId")
+    if not isinstance(task_id, str) or not task_id:
+        raise RuntimeRpcError("Assistant conversation identity unavailable")
+    return task_id
 
 
 def _message_source(session: IMPrivateSession, context: Any) -> dict[str, Any]:
@@ -181,6 +214,7 @@ async def _dispatch(
             "roleId": target["roleId"],
             "message": context.content or "请查看附件",
             "options": {
+                "expectedConversationTaskId": target["taskId"],
                 "attachments": _runtime_attachment_payloads(
                     db, user.id, attachment_ids
                 ),
