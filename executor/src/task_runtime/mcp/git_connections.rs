@@ -90,6 +90,7 @@ pub(super) async fn call(
                     request: &request,
                     text: "",
                     native_id: Some(native_id),
+                    provider_task_id: None,
                     versions: versions
                         .as_ref()
                         .map(|(ghost, memory)| (*ghost, memory.as_str())),
