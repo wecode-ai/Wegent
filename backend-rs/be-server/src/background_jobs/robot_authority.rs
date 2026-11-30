@@ -197,6 +197,7 @@ async fn agent_use_on(
     agent_id: &str,
     mut team_id: i64,
 ) -> Result<()> {
+    let mut authorized_team = None;
     if !agent_id.is_empty() {
         let agent = authority::agent_execution_on(
             query,
@@ -206,12 +207,13 @@ async fn agent_use_on(
             row.assigner_user_id,
         )
         .await?;
-        if let Some(metadata) = agent {
+        if let Some(authority::AuthorizedAgent { metadata, team }) = agent {
             let bound = authority::integer(&metadata["wegent_team_id"]).unwrap_or(0);
             if team_id != 0 && bound != team_id {
                 bail!("Assigned Team binding changed");
             }
             team_id = bound;
+            authorized_team = team;
             if !row.assignment_pending() {
                 let selection = row.selection();
                 let id = selection["runtime_profile_id"]
@@ -232,8 +234,6 @@ async fn agent_use_on(
                         bail!("Runtime profile unavailable")
                     }
                 }
-                // The Source validates readiness only after the second
-                // `require_project_team`, on the Team that check authorized.
             }
         } else if let Ok(id) = agent_id.parse::<i64>() {
             team_id = id;
@@ -242,9 +242,13 @@ async fn agent_use_on(
         }
     }
     if team_id != 0 {
-        let team =
-            authority::team_execution_on(query, &row.cloud_project_id, workspace_id, team_id)
-                .await?;
+        let team = match authorized_team {
+            Some(team) => team,
+            None => {
+                authority::team_execution_on(query, &row.cloud_project_id, workspace_id, team_id)
+                    .await?
+            }
+        };
         if !row.assignment_pending() {
             agents::readiness(app, &team, row.assigner_user_id, None).await?;
         }

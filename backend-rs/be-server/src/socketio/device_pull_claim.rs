@@ -532,27 +532,30 @@ pub(super) async fn select_claimable(
     runner: Option<&DeviceKindRow>,
     rows: Vec<QueueExecutionRow>,
 ) -> anyhow::Result<Option<QueueExecutionRow>> {
-    let mut claimable = Vec::new();
+    let Some(runner) = runner else {
+        return Ok(None);
+    };
+    let scopes = rows
+        .iter()
+        .map(|row| row.execution_scope.clone())
+        .filter(|scope| !scope.is_empty())
+        .collect::<Vec<_>>();
+    let occupied = occupied_execution_scopes(app, &scopes).await?;
     let mut project_reads = HashMap::<_, authority::ProjectReads>::new();
     for row in rows {
+        if occupied.contains(&row.execution_scope) {
+            continue;
+        }
         let reads = project_reads
             .entry(row.cloud_project_id.clone())
             .or_default();
         if claimable_by_device(app, owner_user_id, execution_target_id, runner, &row, reads).await?
             && super::device_pull::workday::eligible(app, &row.execution()).await?
         {
-            claimable.push(row);
+            return Ok(Some(row));
         }
     }
-    let scopes = claimable
-        .iter()
-        .map(|row| row.execution_scope.clone())
-        .filter(|scope| !scope.is_empty())
-        .collect::<Vec<_>>();
-    let occupied = occupied_execution_scopes(app, &scopes).await?;
-    Ok(claimable
-        .into_iter()
-        .find(|row| row.execution_scope.is_empty() || !occupied.contains(&row.execution_scope)))
+    Ok(None)
 }
 
 /// `_execution_is_claimable_by_device` (`service.py:473-525`): current
@@ -562,7 +565,7 @@ async fn claimable_by_device(
     app: &AppState,
     owner_user_id: i64,
     execution_target_id: &str,
-    runner: Option<&DeviceKindRow>,
+    runner: &DeviceKindRow,
     row: &QueueExecutionRow,
     project_reads: &authority::ProjectReads,
 ) -> anyhow::Result<bool> {
@@ -575,9 +578,6 @@ async fn claimable_by_device(
     if !robot_authority::authorized_for_pull(app, &execution, project_reads).await? {
         return Ok(false);
     }
-    let Some(runner) = runner else {
-        return Ok(false);
-    };
     // `_execution_is_claimable_by_device`: `execution_environment_ids` reads
     // the project point record and its workspace/project Device grants (plus
     // the Agent's legacy device reference), not the workspace parent
@@ -747,9 +747,9 @@ pub(super) async fn same_runtime_device(
 async fn occupied_execution_scopes(
     app: &AppState,
     execution_scopes: &[String],
-) -> MysqlResult<Vec<String>> {
+) -> MysqlResult<std::collections::BTreeSet<String>> {
     if execution_scopes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(std::collections::BTreeSet::new());
     }
     #[derive(FromMysqlRow)]
     struct Row {

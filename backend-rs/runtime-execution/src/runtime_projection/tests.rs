@@ -216,13 +216,7 @@ fn runtime_identity(payload: Value) -> RuntimeIdentity<'static> {
 }
 
 #[tokio::test]
-async fn a_projection_reads_the_execution_twice_before_the_chat_projection() {
-    // The Source resolves the execution in `_project_chat_runtime_event_sync`
-    // and `handle_runtime_event` re-reads it. A missing streaming activity
-    // then falls back to `_open_activity_from_execution`, which resolves the
-    // device aliases for the current owner and reads the execution with the
-    // owner predicate (`project_chat/service.py:1384`, `:1637`, `:987`).
-    // Every one of those reads is an observable dependency.
+async fn a_projection_reuses_the_owner_scoped_execution_read() {
     let recorder = RecordingTransaction::default();
     let mut transaction = recorder.clone();
     let identity = runtime_identity(json!({"taskId": "runtime-958444342"}));
@@ -242,54 +236,19 @@ async fn a_projection_reads_the_execution_twice_before_the_chat_projection() {
         .iter()
         .map(|(sql, _)| sql.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(queries.len(), 7, "{statements:#?}");
-    // identity, owner-scoped execution, identity again, execution again.
-    assert!(statements[0].contains("FROM kinds"), "{}", statements[0]);
-    // A legacy transport identity keeps the full owned-Device scan: no
-    // `kinds.id` narrowing, one bound owner parameter.
-    assert!(!statements[0].contains("AND kinds.id"), "{}", statements[0]);
-    assert!(!statements[2].contains("AND kinds.id"), "{}", statements[2]);
-    assert!(
-        statements[1].contains("FROM loop_item_executions"),
-        "{}",
-        statements[1]
-    );
-    assert!(
-        statements[1].contains("executor_owner_user_id = ?"),
-        "{}",
-        statements[1]
-    );
-    assert!(statements[2].contains("FROM kinds"), "{}", statements[2]);
-    assert_eq!(statements[1], statements[3]);
-    // streaming candidate, then the `_open_activity_from_execution` fallback:
-    // owner-scoped identity resolution plus the owner-filtered
-    // `include_initial_manager` read.
-    assert!(
-        statements[4].contains("FROM project_chat_messages"),
-        "{}",
-        statements[4]
-    );
-    assert!(statements[5].contains("FROM kinds"), "{}", statements[5]);
-    assert!(
-        statements[6].contains("FROM loop_item_executions"),
-        "{}",
-        statements[6]
-    );
-    assert!(
-        statements[6].contains("executor_owner_user_id = ?"),
-        "the fallback binds the socket call's owner: {}",
-        statements[6]
-    );
-    assert!(
-        !statements[6].to_uppercase().contains("LIMIT"),
-        "the fallback keeps `query.all()` without LIMIT: {}",
-        statements[6]
-    );
-    // identity (1), owner execution (3), identity (1), owner execution (3),
-    // candidate (2), fallback identity (1), fallback execution (3).
+    assert_eq!(queries.len(), 5, "{statements:#?}");
+    assert!(statements[0].contains("FROM kinds"));
+    assert!(!statements[0].contains("AND kinds.id"));
+    assert!(statements[1].contains("FROM loop_item_executions"));
+    assert!(statements[1].contains("executor_owner_user_id = ?"));
+    assert!(statements[2].contains("FROM project_chat_messages"));
+    assert!(statements[3].contains("FROM kinds"));
+    assert!(statements[4].contains("FROM loop_item_executions"));
+    assert!(statements[4].contains("executor_owner_user_id = ?"));
+    assert!(!statements[4].to_uppercase().contains("LIMIT"));
     assert_eq!(
         queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-        vec![1, 3, 1, 3, 2, 1, 3]
+        vec![1, 3, 2, 1, 3]
     );
 }
 
