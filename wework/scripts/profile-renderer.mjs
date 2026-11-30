@@ -94,6 +94,8 @@ const rendererTimingMarkers = new Set([
   'wework-profile:single-task-end',
   'wework-profile:turn-started',
   'wework-profile:turn-settled',
+  'wework-profile:concurrent-pending-start',
+  'wework-profile:concurrent-pending-end',
 ])
 const rendererThreadName =
   /^(?:CrRendererMain|Compositor|CompositorTileWorker\d*|ThreadPool(?:Foreground|Background)Worker|V8Worker|DedicatedWorker thread|ServiceWorkerThread|Chrome_ChildIOThread)$/
@@ -111,6 +113,12 @@ export function formatRendererThreadTiming(trace, rendererPids) {
   const end = markers.findLast(({ name }) => name === 'wework-profile:single-task-end')?.ts
   const turnStart = markers.find(({ name }) => name === 'wework-profile:turn-started')?.ts
   const turnEnd = markers.findLast(({ name }) => name === 'wework-profile:turn-settled')?.ts
+  const pendingStart = markers.find(
+    ({ name }) => name === 'wework-profile:concurrent-pending-start'
+  )?.ts
+  const pendingEnd = markers.findLast(
+    ({ name }) => name === 'wework-profile:concurrent-pending-end'
+  )?.ts
   const evidenceStart = turnStart === undefined ? start : Math.min(turnStart, start ?? turnStart)
   const evidenceEnd = turnEnd === undefined ? end : Math.max(turnEnd, end ?? turnEnd)
   const traceEvents = rendererEvents.flatMap(({ name, ph, pid, tid, ts, dur, tdur, tts, args }) => {
@@ -126,12 +134,17 @@ export function formatRendererThreadTiming(trace, rendererPids) {
       evidenceEnd !== undefined &&
       ts + dur >= evidenceStart &&
       ts <= evidenceEnd
+    const overlapsPending =
+      pendingStart !== undefined &&
+      pendingEnd !== undefined &&
+      ts + dur >= pendingStart &&
+      ts <= pendingEnd
     if (
       ph !== 'X' ||
       (!rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
       !Number.isFinite(ts) ||
       !Number.isFinite(dur) ||
-      (!overlapsIdle && !overlapsTurn)
+      (!overlapsIdle && !overlapsTurn && !overlapsPending)
     )
       return []
     // Keep only packaged renderer bundle coordinates so hot callbacks can be located.
@@ -163,6 +176,7 @@ export function formatRendererThreadTiming(trace, rendererPids) {
   return {
     idleWindowUs: { start: idleStart ?? null, end: idleEnd ?? null },
     singleTaskWindowUs: { start: start ?? null, end: end ?? null },
+    pendingIssuesWindowUs: { start: pendingStart ?? null, end: pendingEnd ?? null },
     traceEvents,
   }
 }
