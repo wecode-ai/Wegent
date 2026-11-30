@@ -21,6 +21,8 @@ pub struct AppState {
     pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
     /// Explicit Rust task ownership; initialized after deployment-specific injection.
     pub background_jobs: crate::background_jobs::BackgroundJobsClient,
+    pub(crate) robot_admission_cursor:
+        tokio::sync::Mutex<crate::background_jobs::robot::AdmissionCursor>,
     pub video_extensions: Arc<dyn crate::background_jobs::video::VideoExtensions>,
     pub entity_resolvers: crate::permissions::EntityResolvers,
     /// Default-resource Task/Workspace storage, selected by the application.

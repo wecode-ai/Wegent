@@ -4,6 +4,9 @@
 mod activity;
 #[path = "robot_admission.rs"]
 mod admission;
+pub(crate) use admission::AdmissionCursor;
+#[cfg(test)]
+pub(crate) use admission::tests::verify_bounded_scan;
 #[path = "robot_authority.rs"]
 pub(crate) mod authority;
 #[path = "robot_managed.rs"]

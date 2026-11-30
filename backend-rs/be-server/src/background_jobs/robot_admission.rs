@@ -15,7 +15,10 @@ use super::{
 };
 use crate::AppState;
 
-const PAGE_SIZE: usize = 100;
+const MAX_ATTEMPTS: usize = 100;
+// A continuation may still be waiting. Look past one full page of those rows
+// without allowing one device pull to plan the entire backlog.
+const MAX_PAGES: usize = 2;
 const PENDING: &str = "status='queued' AND JSON_TYPE(JSON_EXTRACT(CASE WHEN JSON_VALID(execution_payload) THEN execution_payload ELSE '{}' END,'$.runtime_selection.assignment_request'))='OBJECT'";
 
 pub(super) async fn prepare_one(app: &AppState, id: i64) -> Result<()> {
@@ -32,39 +35,65 @@ pub(super) async fn prepare_one(app: &AppState, id: i64) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn prepare(app: &AppState) -> Result<usize> {
-    let mut after = 0_i64;
-    let mut high_water = i64::MAX;
-    let mut prepared = 0;
-    loop {
-        let rows: Vec<Execution> = app.mysql.fetch_all(
-            format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id>? AND id<=? AND {PENDING} ORDER BY id LIMIT {PAGE_SIZE}"),
-            (after, high_water),
-        ).await?;
-        let page_size = rows.len();
-        for row in rows {
-            after = row.id;
-            if prepare_row(app, row).await? {
-                prepared += 1;
-                if prepared == PAGE_SIZE {
-                    return Ok(prepared);
-                }
-            }
-        }
-        if page_size < PAGE_SIZE || after >= high_water {
-            return Ok(prepared);
-        }
-        if high_water == i64::MAX {
-            let (last_id,): (i64,) = app
-                .mysql
-                .fetch_one("SELECT COALESCE(MAX(id),0) FROM loop_item_executions", ())
-                .await?;
-            high_water = last_id;
-        }
-    }
+/// Each backend rotates over a finite snapshot of execution IDs. Losing the
+/// cursor on restart only repeats work; assignment authority lives in MySQL.
+#[derive(Default)]
+pub(crate) struct AdmissionCursor {
+    after: i64,
+    high_water: Option<i64>,
 }
 
-async fn prepare_row(app: &AppState, row: Execution) -> Result<bool> {
+/// Reserve the page while holding the cursor, then release it before planning.
+/// Slow or cancelled planners never write back an older scan position.
+async fn reserve_page(app: &AppState, limit: usize) -> Result<(Vec<Execution>, bool)> {
+    let mut cursor = app.robot_admission_cursor.lock().await;
+    let rows: Vec<Execution> = app.mysql.fetch_all(
+        format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id>? AND id<=? AND {PENDING} ORDER BY id LIMIT ?"),
+        (cursor.after, cursor.high_water.unwrap_or(i64::MAX), limit as i64),
+    ).await?;
+    if let Some(last) = rows.last().filter(|_| rows.len() == limit) {
+        let high_water = match cursor.high_water {
+            Some(id) => id,
+            None => {
+                let (id,): (i64,) = app
+                    .mysql
+                    .fetch_one("SELECT COALESCE(MAX(id),0) FROM loop_item_executions", ())
+                    .await?;
+                id
+            }
+        };
+        if last.id < high_water {
+            cursor.after = last.id;
+            cursor.high_water = Some(high_water);
+            return Ok((rows, true));
+        }
+    }
+    *cursor = AdmissionCursor::default();
+    Ok((rows, false))
+}
+
+enum Preparation {
+    Waiting,
+    Attempted,
+}
+
+pub(super) async fn prepare(app: &AppState) -> Result<()> {
+    let mut attempts_left = MAX_ATTEMPTS;
+    for _ in 0..MAX_PAGES {
+        let (rows, more) = reserve_page(app, attempts_left).await?;
+        for row in rows {
+            if matches!(prepare_row(app, row).await?, Preparation::Attempted) {
+                attempts_left -= 1;
+            }
+        }
+        if attempts_left == 0 || !more {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn prepare_row(app: &AppState, row: Execution) -> Result<Preparation> {
     if !authority::authorized(app, &row).await? {
         tracing::info!(
             execution_id = row.id,
@@ -72,10 +101,10 @@ async fn prepare_row(app: &AppState, row: Execution) -> Result<bool> {
             "Queued assignment authorization revoked"
         );
         state::cancel(app, &row, "Execution authorization revoked").await?;
-        return Ok(false);
+        return Ok(Preparation::Attempted);
     }
     match plan(app, &row).await {
-        Ok(None) => return Ok(false),
+        Ok(None) => return Ok(Preparation::Waiting),
         Ok(Some(plan)) => {
             let messages=app.mysql.with_transaction(async|tx|{
                     // Preserve the Issue -> execution lock order used by claims.
@@ -100,10 +129,9 @@ async fn prepare_row(app: &AppState, row: Execution) -> Result<bool> {
                     let message=state::prepared_on(tx,app,&update,&plan.status,&plan.payload,plan.owner,plan.team,&plan.environment,&plan.device).await?;
                     Ok(Some(message))
                 }).await?;
-            let Some(messages) = messages else {
-                return Ok(false);
-            };
-            projection::publish(app, messages).await?;
+            if let Some(messages) = messages {
+                projection::publish(app, messages).await?;
+            }
         }
         Err(error) => {
             if authority::infrastructure(&error) {
@@ -117,7 +145,7 @@ async fn prepare_row(app: &AppState, row: Execution) -> Result<bool> {
             state::fail_preparation(app, &row, &error.to_string()).await?;
         }
     }
-    Ok(true)
+    Ok(Preparation::Attempted)
 }
 
 struct Plan {
@@ -415,8 +443,78 @@ fn continued_request(execution_id: i64, source: &Continuation, context: &Value) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) async fn verify_bounded_scan(app: &AppState) -> Result<()> {
+        app.mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.execution_mode','manual_approval') WHERE id='101'", ()).await?;
+        // Unapproved rows reach the Issue lock. Approved rows wait on the
+        // same unfinished continuation without opening a preparation transaction.
+        app.mysql.execute(
+            "INSERT INTO loop_item_executions (id,status,cloud_project_id,loop_item_id,agent_id,assigner_user_id,execution_environment,approval_status,execution_payload,version)
+             WITH RECURSIVE seq(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM seq WHERE id<402)
+             SELECT id,IF(id=100,'running','queued'),'1001','issue-4','101',7,'wegent',IF(id BETWEEN 201 AND 300,'approved',''),
+                    JSON_OBJECT('runtime_selection',JSON_OBJECT('assignment_request',JSON_OBJECT('continuation',JSON_OBJECT('execution_id',100)))),1 FROM seq",
+            (),
+        ).await?;
+
+        let (schema,): (String,) = app.mysql.fetch_one("SELECT DATABASE()", ()).await?;
+        let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")?;
+        let locker = brz_mysql::MysqlService::connect(&format!(
+            "mysql://root@{address}/{schema}?ssl-mode=disabled"
+        ))
+        .await?;
+        locker
+            .with_transaction(async |tx| {
+                let _: (String,) = tx
+                    .fetch_one(
+                        "SELECT id FROM loop_items WHERE id='issue-4' FOR UPDATE",
+                        (),
+                    )
+                    .await?;
+                super::super::prepare_for_pull(app).await.unwrap();
+                assert_eq!(app.robot_admission_cursor.lock().await.after, 200);
+                super::super::prepare_for_pull(app).await.unwrap();
+                assert_eq!(app.robot_admission_cursor.lock().await.after, 400);
+                Ok(())
+            })
+            .await?;
+        locker.close().await;
+        let (pending,): (i64,) = app.mysql.fetch_one("SELECT COUNT(*) FROM loop_item_executions WHERE id>=101 AND status='queued' AND version=1", ()).await?;
+        assert_eq!(pending, 302);
+
+        app.mysql.execute("INSERT INTO loop_item_executions (id,status,execution_payload) SELECT 403,status,execution_payload FROM loop_item_executions WHERE id=402", ()).await?;
+        let (tail, more) = reserve_page(app, MAX_ATTEMPTS).await?;
+        assert_eq!(tail.iter().map(|r| r.id).collect::<Vec<_>>(), [401, 402]);
+        assert!(!more);
+
+        // A fresh instance has independent progress. Simultaneous callers on
+        // this instance reserve disjoint pages even before either planner finishes.
+        let (a, b) = tokio::try_join!(
+            reserve_page(app, MAX_ATTEMPTS),
+            reserve_page(app, MAX_ATTEMPTS)
+        )?;
+        let mut ids: Vec<_> = a.0.into_iter().chain(b.0).map(|r| r.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (101..=300).collect::<Vec<_>>());
+        let mut restarted = crate::app_test_support::app(app.mysql.clone());
+        let mut config = restarted.background_jobs.configuration().clone();
+        config
+            .job_allowlist
+            .insert(super::super::managed_jobs::SCAN.to_string());
+        std::sync::Arc::get_mut(&mut restarted)
+            .unwrap()
+            .background_jobs = crate::background_jobs::BackgroundJobsClient::new(config);
+        assert!(restarted.redis.is_none());
+        app.mysql.execute("UPDATE loop_item_executions SET approval_status='approved' WHERE id BETWEEN 101 AND 402", ()).await?;
+        super::super::prepare_for_pull(&restarted).await?;
+        assert_eq!(restarted.robot_admission_cursor.lock().await.after, 300);
+        assert_eq!(reserve_page(app, MAX_ATTEMPTS).await?.0[0].id, 301);
+        let (last, more) = reserve_page(app, MAX_ATTEMPTS).await?;
+        assert_eq!(last.last().unwrap().id, 403);
+        assert!(!more);
+        Ok(())
+    }
 
     #[test]
     fn reply_reuses_the_original_session_and_configuration_with_fresh_comment_input() {
