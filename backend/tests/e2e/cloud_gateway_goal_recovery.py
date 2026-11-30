@@ -335,6 +335,35 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
         )
         self.assertEqual(self.captured(marker), [])
 
+    def assert_cloud_goal_http_lifecycle(self, address: dict[str, str]) -> None:
+        def goal(operation: str, **fields: Any) -> Any:
+            return checked(
+                self.api.post(
+                    f"/api/runtime-work/goal/{operation}",
+                    headers=bearer(self.owner_token),
+                    json={"address": address, **fields},
+                    timeout=10,
+                )
+            )
+
+        created = goal("set", objective=self.marker, status="paused", tokenBudget=1000)
+        self.assertTrue(created["accepted"], created.get("error"))
+        self.assertEqual(created["taskId"], self.marker)
+        self.assertEqual(created["goal"]["objective"], self.marker)
+        self.assertEqual(created["goal"]["status"], "paused")
+        self.assertEqual(created["goal"]["tokenBudget"], 1000)
+        self.assertEqual(goal("get")["goal"], created["goal"])
+
+        denied = self.api.post(
+            "/api/runtime-work/goal/clear",
+            headers=bearer(self.other_token),
+            json={"address": address},
+        )
+        self.assertEqual(denied.status_code, 404)
+        self.assertEqual(goal("get")["goal"], created["goal"])
+        self.assertTrue(goal("clear")["cleared"])
+        self.assertIsNone(goal("get")["goal"])
+
     def test_expired_goal_recovery_and_live_device_key_changes(self) -> None:
         with self.executor() as executor:
             # The real Backend validates the launch credential. Keep the same claims
@@ -440,6 +469,19 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
                     "/stream-rules/release", json={"matchText": self.marker}
                 )
             )
+
+    def test_cloud_goal_http_lifecycle(self) -> None:
+        with self.executor() as executor:
+            address = self.create_task(executor, self.owner_token)
+            wait_for(
+                "task completion before the HTTP Goal lifecycle",
+                lambda: executor.rpc("runtime.tasks.get", taskId=self.marker)["task"][
+                    "status"
+                ]
+                == "done",
+                30,
+            )
+            self.assert_cloud_goal_http_lifecycle(address)
 
 
 if __name__ == "__main__":
