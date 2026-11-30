@@ -162,6 +162,8 @@ Recover personal plugin account sync: **Left sidebar → Plugins → Personal cr
 
 For installation, individual Skills and authorization, see [Plugins and Skills](./plugins-and-skills.md). **Plugins → Manage plugins → Codex plugins → plugin name** opens the same detail page as the marketplace. For device management, see [Devices and cloud work](./devices.md); for roles and sources, [My assistants](./personal-stand-in.md). Detailed workflows stay in their owning topics rather than being duplicated here.
 
+While browsing **Plugins** or **Applications** in the desktop app, select [**My assistants**](./personal-stand-in.md) in the left sidebar to open the assistant page.
+
 Internal routes below support version maintenance and automated checks; they are not website URLs. Use the click paths for navigation.
 
 | Click path                  | Purpose and conditions                                                                                                                                                                                                        | Internal route |
