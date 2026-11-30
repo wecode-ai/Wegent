@@ -85,6 +85,8 @@ where
         payload: Value,
     ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
         Box::pin(async move {
+            // Ordered sync records intents before taking its own publication lease.
+            drop(crate::services::capability_activation::begin_execution().await);
             self.apply_sync(payload).await.unwrap_or_else(|error| {
                 json!({
                     "success": false,

@@ -471,6 +471,15 @@ impl AppIpcServer {
                 "The connection collector cannot use task, model or shell operations",
             ));
         }
+        if (method.starts_with("executor.plugins.") && method != "executor.plugins.device_route")
+            || method.starts_with("executor.plugin_auth.")
+            || method == "executor.codex_home.config.update"
+            || method == "executor.codex_home.import_external_content"
+            || method == "executor.codex_home.initialize"
+        {
+            // These operations may take their own activation lease during publication.
+            drop(crate::services::capability_activation::begin_execution().await);
+        }
         if self.connection_read_only && method == "runtime.connections.host" {
             // The caller can publish its address, never its own tool authority.
             if !params.is_object() {
@@ -1051,9 +1060,20 @@ impl AppIpcServer {
         token: &str,
         owner_token: &str,
     ) -> Result<(), String> {
+        self.serve_local_endpoint_with_ready(endpoint, token, owner_token, || {})
+            .await
+    }
+
+    pub(crate) async fn serve_local_endpoint_with_ready(
+        &self,
+        endpoint: &str,
+        token: &str,
+        owner_token: &str,
+        on_listening: impl FnOnce() + Send,
+    ) -> Result<(), String> {
         validate_local_endpoint_credentials(endpoint, token)?;
         validate_local_endpoint_credentials(endpoint, owner_token)?;
-        self.serve_platform_endpoint(endpoint, token, owner_token)
+        self.serve_platform_endpoint(endpoint, token, owner_token, on_listening)
             .await
     }
 
@@ -1063,12 +1083,14 @@ impl AppIpcServer {
         endpoint: &str,
         token: &str,
         owner_token: &str,
+        on_listening: impl FnOnce() + Send,
     ) -> Result<(), String> {
         let (_lease, listener) = unix_endpoint::bind(Path::new(endpoint))?;
         write_executor_log_line(&format_executor_log(
             "app IPC local endpoint listening",
             &[("transport", "unix".to_owned())],
         ));
+        on_listening();
         let (owner_closed_tx, mut owner_closed_rx) = mpsc::channel::<()>(1);
         loop {
             let (stream, _) = tokio::select! {
@@ -1106,6 +1128,7 @@ impl AppIpcServer {
         endpoint: &str,
         token: &str,
         owner_token: &str,
+        on_listening: impl FnOnce() + Send,
     ) -> Result<(), String> {
         if !endpoint.starts_with(r"\\.\pipe\") {
             return Err("app IPC named pipe must use the \\\\.\\pipe\\ prefix".to_owned());
@@ -1116,6 +1139,7 @@ impl AppIpcServer {
             "app IPC local endpoint listening",
             &[("transport", "named-pipe".to_owned())],
         ));
+        on_listening();
         let (owner_closed_tx, mut owner_closed_rx) = mpsc::channel::<()>(1);
         loop {
             tokio::select! {
