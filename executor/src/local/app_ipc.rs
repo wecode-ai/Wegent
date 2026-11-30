@@ -3493,6 +3493,7 @@ fn is_git_workspace_inspection_command(command_key: &str) -> bool {
             | "git_diff_last_commit"
             | "git_status_porcelain"
             | "git_remote_url"
+            | "git_push_remote_url"
     )
 }
 
@@ -3697,6 +3698,11 @@ fn local_app_command(command_key: &str) -> Option<LocalAppCommandDefinition> {
         "git_status_porcelain" => Some(command_definition(
             "git status --porcelain",
             &["git", "status", "--porcelain"],
+            None,
+        )),
+        "git_push_remote_url" => Some(command_definition(
+            "git remote get-url --push",
+            super::command::GIT_PUSH_REMOTE_URL_ARGV,
             None,
         )),
         "git_remote_url" => Some(command_definition(
