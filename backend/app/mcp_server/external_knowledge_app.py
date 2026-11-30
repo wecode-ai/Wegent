@@ -12,12 +12,14 @@ from functools import partial
 from typing import Any, AsyncIterator
 
 from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
+from mcp.types import JSONRPCNotification, JSONRPCRequest
+from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.rate_limit import (
@@ -450,9 +452,25 @@ class _ExternalKnowledgeProtocolMiddleware:
             await self.app(scope, receive, send)
             return
 
-        await _handle_unsupported_mcp_protocol(
+        initialize_body = await _handle_unsupported_mcp_protocol(
             request, scope, receive, send, requested_version
         )
+        if initialize_body is None:
+            return
+
+        async def receive_initialize() -> Message:
+            nonlocal initialize_body
+            if initialize_body is None:
+                return await receive()
+            message: Message = {
+                "type": "http.request",
+                "body": initialize_body,
+                "more_body": False,
+            }
+            initialize_body = None
+            return message
+
+        await self.app(scope, receive_initialize, send)
 
 
 async def _handle_unsupported_mcp_protocol(
@@ -461,7 +479,8 @@ async def _handle_unsupported_mcp_protocol(
     receive: Receive,
     send: Send,
     requested_version: str,
-) -> None:
+) -> bytes | None:
+    """Respond to unsupported requests or forward a legacy initialize body."""
     content_length = request.headers.get("content-length")
     try:
         content_length_value = int(content_length) if content_length else 0
@@ -492,12 +511,13 @@ async def _handle_unsupported_mcp_protocol(
             status_code=400,
         )
         return
-    if (
-        not isinstance(payload, dict)
-        or payload.get("jsonrpc") != "2.0"
-        or not isinstance(payload.get("method"), str)
-        or ("id" in payload and type(payload["id"]) not in (int, str))
-    ):
+    try:
+        message = (
+            JSONRPCNotification.model_validate(payload, strict=True)
+            if isinstance(payload, dict) and "id" not in payload
+            else JSONRPCRequest.model_validate(payload, strict=True)
+        )
+    except ValidationError:
         await _send_json_response(
             scope,
             receive,
@@ -506,12 +526,15 @@ async def _handle_unsupported_mcp_protocol(
             status_code=400,
         )
         return
-    if "id" not in payload:
+    if isinstance(message, JSONRPCNotification):
         await Response(status_code=202)(scope, receive, send)
         return
 
+    if message.method == "initialize":
+        return bytes(body)
+
     status_code, response_payload = _unsupported_protocol_response(
-        payload, requested_version
+        message, requested_version
     )
     await _send_json_response(
         scope, receive, send, response_payload, status_code=status_code
@@ -519,10 +542,10 @@ async def _handle_unsupported_mcp_protocol(
 
 
 def _unsupported_protocol_response(
-    payload: dict[str, Any], requested_version: str
+    message: JSONRPCRequest, requested_version: str
 ) -> tuple[int, dict[str, Any]]:
-    request_id = payload.get("id")
-    if payload.get("method") == MCP_SERVER_DISCOVER_METHOD:
+    request_id = message.id
+    if message.method == MCP_SERVER_DISCOVER_METHOD:
         return 200, {
             "jsonrpc": "2.0",
             "id": request_id,

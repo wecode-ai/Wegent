@@ -56,6 +56,8 @@ The external knowledge MCP is intended for trusted systems and must not be expos
 
 The code also provides Redis-backed rate limiting for the external MCP transport, using `REDIS_URL` as storage. This limiter is controlled by external MCP settings and is not affected by the global OpenAPI `RATE_LIMIT_ENABLED` switch. Protocol discovery runs before transport quota accounting. A newer client that probes `server/discover` with an unsupported protocol version receives an explicit advertisement of the legacy handshake versions, allowing it to negotiate `2025-11-25` without consuming a business request:
 
+Clients that send `initialize` directly still negotiate their handshake version through the SDK using `params.protocolVersion`.
+
 | Config | Default | Description |
 | --- | --- | --- |
 | `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_ENABLED` | `true` | Enables external MCP transport rate limiting |

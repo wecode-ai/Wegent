@@ -667,6 +667,18 @@ def test_external_knowledge_mcp_future_discovery_advertises_legacy_protocol():
             )
         ]
     )
+    headers = {
+        "Authorization": "Bearer trusted-token",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "server/discover",
+        "Accept": "application/json, text/event-stream",
+    }
+    probe = {
+        "jsonrpc": "2.0",
+        "id": "server-discover-probe-1",
+        "method": "server/discover",
+        "params": {"_meta": {}},
+    }
 
     with (
         patch.object(settings, "EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_ENABLED", True),
@@ -686,20 +698,9 @@ def test_external_knowledge_mcp_future_discovery_advertises_legacy_protocol():
     ):
         app = _build_external_knowledge_mcp_app()
         client = TestClient(app)
-        response = client.post(
-            "/sse",
-            headers={
-                "Authorization": "Bearer trusted-token",
-                "MCP-Protocol-Version": "2026-07-28",
-                "Mcp-Method": "server/discover",
-                "Accept": "application/json, text/event-stream",
-            },
-            json={
-                "jsonrpc": "2.0",
-                "id": "server-discover-probe-1",
-                "method": "server/discover",
-                "params": {"_meta": {}},
-            },
+        response = client.post("/sse", headers=headers, json=probe)
+        invalid_response = client.post(
+            "/sse", headers=headers, json={**probe, "params": 7}
         )
 
     assert response.status_code == 200
@@ -709,6 +710,8 @@ def test_external_knowledge_mcp_future_discovery_advertises_legacy_protocol():
     assert result["cacheScope"] == "private"
     assert result["ttlMs"] > 0
     assert result["resultType"] == "complete"
+    assert invalid_response.status_code == 400
+    assert invalid_response.json()["error"]["code"] == -32600
     rate_limit_check.assert_not_called()
 
 
@@ -763,6 +766,52 @@ def test_external_knowledge_mcp_future_discovery_works_when_mounted():
     assert response.status_code == 200
     assert "2025-11-25" in response.json()["result"]["supportedVersions"]
     rate_limit_check.assert_not_called()
+
+
+def test_external_knowledge_mcp_initialize_negotiates_new_header_version():
+    from mcp.server.fastmcp import FastMCP
+
+    server = FastMCP(
+        "fixture",
+        stateless_http=True,
+        json_response=True,
+        streamable_http_path="/",
+    )
+    with (
+        patch(
+            "app.mcp_server.external_knowledge_app.external_knowledge_mcp_server",
+            server,
+        ),
+        patch(
+            "app.mcp_server.server._external_auth_handler",
+            return_value=ExternalKnowledgeUser(id=7, user_name="alice"),
+        ),
+        TestClient(
+            _build_external_knowledge_mcp_app(), base_url="http://localhost:8000"
+        ) as client,
+    ):
+        response = client.post(
+            "/sse",
+            headers={
+                "Authorization": "Bearer trusted-token",
+                "MCP-Protocol-Version": "2026-07-28",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2026-07-28",
+                    "capabilities": {},
+                    "clientInfo": {"name": "fixture", "version": "1.0"},
+                },
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == 7
+    assert response.json()["result"]["protocolVersion"] == "2025-11-25"
 
 
 def test_external_knowledge_mcp_unsupported_protocol_skips_rate_limit():

@@ -56,6 +56,8 @@ flowchart LR
 
 代码层对 external MCP transport 提供 Redis-backed 基础限流，使用 `REDIS_URL` 作为存储。该限流由 external MCP 自己的开关控制，不受全局 OpenAPI `RATE_LIMIT_ENABLED` 影响。协议发现先于业务限流执行，新客户端使用不支持的版本调用 `server/discover` 时，服务端会明确告知可用旧版握手版本，使客户端改走 `2025-11-25`，且不会消耗业务请求额度：
 
+直接发送 `initialize` 的客户端仍由 MCP SDK 按 `params.protocolVersion` 协商握手版本。
+
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
 | `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_ENABLED` | `true` | 是否开启 external MCP transport 限流 |
