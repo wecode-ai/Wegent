@@ -55,6 +55,7 @@ import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 import { getRuntimeWorkDeviceNamesById, getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
 import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
+import { WORKSPACE_TAB_LIST_ID } from '@/features/workspace-tabs/workspaceTabs'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { AiChatModal } from './AiChatModal'
 import { CloudTodoBoardCard, type CloudTodoBoardTaskBinding } from './CloudTodoBoardCard'
@@ -240,6 +241,10 @@ export function WeworkSharedProject({
   const projectHost = useMemo<CollaborationHostAdapter>(
     () => ({
       settingsPages: DesktopProjectSettingsPages,
+      issueCreateDialog: {
+        suspended: workspaceActive === false,
+        persistentElements: [`#${WORKSPACE_TAB_LIST_ID}`],
+      },
       renderBoardToolbarAction: onOpenProjectConversation
         ? () => (
             <Tooltip label={t('workbench.project_space_chat.open')} side="bottom">
@@ -350,6 +355,7 @@ export function WeworkSharedProject({
     }),
     [
       session,
+      workspaceActive,
       personalIssue,
       focusedItemId,
       devices,

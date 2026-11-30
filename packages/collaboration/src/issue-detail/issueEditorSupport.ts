@@ -21,6 +21,7 @@ import type {
   CollaborationMember,
   CollaborationProject,
   CollaborationStatus,
+  IssueCreateDialogOptions,
 } from '../types'
 export function cn(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(' ')
@@ -263,6 +264,7 @@ export function scheduleRangeLabel(
 }
 interface IssueDraftFormProps {
   mode: 'create'
+  dialogOptions?: IssueCreateDialogOptions
   initialParent: CloudLoopItem | null
   initialStatus: CloudLoopItem['status']
   initialTitle?: string

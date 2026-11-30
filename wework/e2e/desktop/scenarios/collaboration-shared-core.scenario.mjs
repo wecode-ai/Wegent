@@ -1,6 +1,12 @@
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
-import { verifyCollaborationBoardIssueModal } from '../modules/collaboration-board-issue.mjs'
-import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
+import {
+  clickControlWithMouse,
+  verifyCollaborationBoardIssueModal,
+} from '../modules/collaboration-board-issue.mjs'
+import {
+  inCollaborationSidebar,
+  revealCollaborationSidebarElement,
+} from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -16,6 +22,7 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { createBoardReplyModelRegression } from '../modules/board-reply-model.mjs'
 import { createProjectOnlyNavigationRegression } from '../modules/project-only-navigation.mjs'
 import { createProjectSpacePickerRegression } from '../modules/project-space-picker.mjs'
+import { getSingleElementMetrics } from '../modules/conversation-layout.mjs'
 import { verifyIssueConversationDrawers } from '../modules/issue-conversation-drawers.mjs'
 import { verifyCollaborationIssueHome } from '../modules/collaboration-issue-home.mjs'
 import { verifyCollaborationMemberSettings } from '../modules/collaboration-member-settings.mjs'
@@ -25,6 +32,7 @@ import {
   verifyPrivateProjectCreation,
   verifyProjectCreateDialogUi,
 } from '../modules/project-create-dialog-regression.mjs'
+import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import {
   selectProjectBoardGrouping,
   verifyPersonalBoardGrouping,
@@ -60,6 +68,7 @@ const ACTIVE_WORKBENCH_SELECTOR = '[data-workspace-tab-content][aria-hidden="fal
 const WORKSPACE_NAME = '协作共享核心空间'
 const PROJECT_NAME = '协作共享核心验收'
 const ISSUE_TITLE = '验证共享协作主流程'
+const ISSUE_DESCRIPTION = '验证共享界面、评论、分配与 Wework 本地 Task 创建桥。'
 const COMMENT_BODY = 'Wework 真实桌面 E2E 评论'
 const HUMAN_ASSIGNMENT_COMMENT = '请处理需求确认'
 const HUMAN_WORKFLOW_STEP = '需求确认'
@@ -69,6 +78,62 @@ const AGENT_NAME = '协作核心 Codex'
 const TERMINAL_STATUS_ISSUE_TITLE = '验证终态任务不再显示执行中'
 const FIXED_TASK_TAB_CONTENT = '[data-testid="workspace-tab-content-fixed-task"]'
 const FIXED_TASK_TAB_SELECT = '[data-testid="workspace-tab-select-fixed-task"]'
+const BOARD_SIDEBAR_ICON = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-platform-sidebar"] svg`
+
+async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
+  const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
+  const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
+  const filter = selector => control.command('getComputedStyleValue', selector, { value: 'filter' })
+  assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
+
+  await withProjectRenderer(async (client, target) => {
+    const send = (method, params) => client({ action: 'command', target, method, params })
+    await send('Page.bringToFront')
+    await clickControlWithMouse(control, send, FIXED_TASK_TAB_SELECT)
+    await control.command('waitFor', `${FIXED_TASK_TAB_SELECT}[aria-selected="true"]`, {
+      timeoutMs,
+    })
+    await control.command('waitFor', taskSidebar, { visible: true, timeoutMs })
+    assert.equal(
+      await filter(`${taskSidebar} svg`),
+      'none',
+      'Issue dialog blurred the Tasks sidebar'
+    )
+    const newTask = await getSingleElementMetrics(
+      control,
+      `${taskSidebar} [data-testid="new-chat-button"]`,
+      'Tasks sidebar new task button'
+    )
+    assert.equal(newTask.hitTestVisible, true, 'Inactive Issue dialog blocked the Tasks sidebar')
+
+    await clickControlWithMouse(control, send, boardTab)
+  })
+  await control.command('waitFor', panel, { visible: true, timeoutMs })
+  assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
+  assert.equal(
+    await control.command('getValue', `${panel} [data-testid="cloud-todo-title"]`),
+    ISSUE_TITLE,
+    'Issue title was lost after switching tabs'
+  )
+  assert.equal(
+    await control.command('getValue', `${panel} [data-testid="cloud-todo-detail-description"]`),
+    ISSUE_DESCRIPTION,
+    'Issue description was lost after switching tabs'
+  )
+  const createGroup = await getSingleElementMetrics(
+    control,
+    inCollaborationSidebar(
+      '[data-testid="collaboration-workspace-create"]',
+      ACTIVE_WORKBENCH_SELECTOR
+    ),
+    'Board sidebar create group button'
+  )
+  assert.ok(
+    createGroup.visibleIntersection,
+    'Board sidebar create group button is outside the viewport'
+  )
+  assert.equal(createGroup.hitTestVisible, false, 'Issue dialog stopped blocking the Board sidebar')
+}
 
 async function verifyCurrentTableAssignment(control, scoped, issueId, assigneeName, timeoutMs) {
   await control.command('click', scoped('[data-testid="cloud-todo-detail-close"]'))
@@ -763,8 +828,9 @@ export function createDesktopScenario({
           value: ISSUE_TITLE,
         })
         await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
-          value: '验证共享界面、评论、分配与 Wework 本地 Task 创建桥。',
+          value: ISSUE_DESCRIPTION,
         })
+        await verifyIssueDraftTabSwitch(control, createIssuePanel, DEFAULT_STEP_TIMEOUT_MS)
         await control.command('click', scoped('[data-testid="cloud-todo-create-confirm"]'))
         issue = await waitForApiValue(
           async () => {
@@ -779,6 +845,11 @@ export function createDesktopScenario({
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
           timeoutMs: uiTimeoutMs,
         })
+        assert.equal(
+          await control.command('getComputedStyleValue', BOARD_SIDEBAR_ICON, { value: 'filter' }),
+          'none',
+          'Issue creation blur remained after submitting the draft'
+        )
         await capture(control, 'collaboration-shared-core-04-issue-created.png')
 
         await control.command('waitFor', scoped('[data-testid="cloud-todo-detail"]'), {

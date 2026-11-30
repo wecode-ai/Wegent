@@ -14,13 +14,13 @@ const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const scoped = selector => `${CONTENT} ${selector}`
 const modalStep = { timeoutMs: 2_000 }
 
-async function clickSidebarControlWithMouse(control, send, selector, blocked) {
+export async function clickControlWithMouse(control, send, selector, blocked = false) {
   const { visibleIntersection, hitTestVisible } = await getSingleElementMetrics(
     control,
     selector,
     selector
   )
-  assert.ok(visibleIntersection, `Sidebar control is outside the viewport: ${selector}`)
+  assert.ok(visibleIntersection, `Control is outside the viewport: ${selector}`)
   assert.equal(hitTestVisible, !blocked, `Unexpected pointer hit testing on ${selector}`)
   const { left, right, top, bottom } = visibleIntersection
   const x = Math.round((left + right) / 2)
@@ -46,7 +46,7 @@ async function verifyCoveredSidebarClick(control, send, sidebarControl) {
   await control.command('waitFor', `${title}:focus`, modalStep)
   await control.command('nativePress', title, { key: 'Tab' })
   await control.command('waitFor', `${dialog} :focus`, modalStep)
-  await clickSidebarControlWithMouse(control, send, sidebarControl, true)
+  await clickControlWithMouse(control, send, sidebarControl, true)
   if (Number(await control.command('getElementCount', dialog))) {
     await control.command('click', `${dialog} [data-testid="cloud-todo-modal-close"]`)
   }
@@ -76,7 +76,7 @@ export async function verifyCollaborationBoardIssueModal(control, workspaceId) {
       0,
       'The covered sidebar opened the group creation dialog'
     )
-    await clickSidebarControlWithMouse(control, send, createGroup, false)
+    await clickControlWithMouse(control, send, createGroup)
     await control.command('waitFor', createGroupDialog, { visible: true, ...modalStep })
     await control.command('click', scoped('[data-testid="collaboration-workspace-create-cancel"]'))
     await control.command('waitFor', createGroupDialog, { visible: false, ...modalStep })
@@ -87,7 +87,7 @@ export async function verifyCollaborationBoardIssueModal(control, workspaceId) {
       'true',
       'The covered sidebar collapsed the group'
     )
-    await clickSidebarControlWithMouse(control, send, toggleGroup, false)
+    await clickControlWithMouse(control, send, toggleGroup)
     await control.command('waitFor', `${toggleGroup}[aria-expanded="false"]`, modalStep)
     await control.command('click', toggleGroup)
     await control.command('waitFor', expandedGroup, modalStep)
