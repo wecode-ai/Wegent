@@ -54,12 +54,14 @@ flowchart LR
 
 The external knowledge MCP is intended for trusted systems and must not be exposed directly to the public internet. Deployments should use an API Gateway, Nginx, or Ingress allowlist for `/mcp/knowledge-external` and `/api/mcp/knowledge-external`, for example allowing only internal network ranges or fixed caller egress IPs.
 
-The code also provides Redis-backed rate limiting for the external MCP transport, using `REDIS_URL` as storage. This limiter is controlled by external MCP settings and is not affected by the global OpenAPI `RATE_LIMIT_ENABLED` switch:
+The code also provides Redis-backed rate limiting for the external MCP transport, using `REDIS_URL` as storage. This limiter is controlled by external MCP settings and is not affected by the global OpenAPI `RATE_LIMIT_ENABLED` switch. Protocol discovery runs before transport quota accounting. A newer client that probes `server/discover` with an unsupported protocol version receives an explicit advertisement of the legacy handshake versions, allowing it to negotiate `2025-11-25` without consuming a business request:
 
 | Config | Default | Description |
 | --- | --- | --- |
 | `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_ENABLED` | `true` | Enables external MCP transport rate limiting |
-| `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_REQUESTS` | `120` | Requests allowed per window |
+| `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_REQUESTS` | `120` | Requests allowed per forwarded client in a window |
+| `EXTERNAL_KNOWLEDGE_MCP_TOKEN_RATE_LIMIT_REQUESTS` | `1200` | Requests allowed per token across all forwarded clients in a window |
+| `EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER` | Empty | Optional trusted gateway header containing a single client IP address |
 | `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_WINDOW_SECONDS` | `60` | Rate limit window in seconds |
 | `EXTERNAL_KNOWLEDGE_MCP_SEARCH_RATE_LIMIT_ENABLED` | `true` | Enables search tool rate limiting |
 | `EXTERNAL_KNOWLEDGE_MCP_SEARCH_RATE_LIMIT_REQUESTS` | `30` | Search requests allowed per window |
@@ -72,7 +74,9 @@ The code also provides Redis-backed rate limiting for the external MCP transport
 | `EXTERNAL_KNOWLEDGE_MCP_DOWNLOAD_RATE_LIMIT_REQUESTS` | `20` | Download requests allowed per window after token verification |
 | `EXTERNAL_KNOWLEDGE_MCP_DOWNLOAD_RATE_LIMIT_WINDOW_SECONDS` | `60` | Download rate limit window after token verification, in seconds |
 
-The transport limiter checks both client IP and `Authorization` token hash dimensions. If either dimension exceeds the limit, the request returns `rate_limited`. The search tool also has a user-ID-based limit. The document file endpoint uses independent limits: before token verification, it first applies a global client IP hash limit, then a client IP hash plus document ID limit; after token verification, it limits by authenticated user ID and document ID. When rate limiting is enabled but Redis is unavailable, requests return `rate_limit_unavailable` and do not continue to expensive retrieval or file loading work. Raw tokens are never stored in Redis keys. Production deployments should still keep gateway allowlists and rate limits to stop abnormal traffic before it reaches the application.
+Transport quotas apply per client and across all clients sharing a token. The application uses the client address supplied by the ASGI server. Proxy deployments can use Uvicorn's `FORWARDED_ALLOW_IPS` to configure trusted proxy addresses. If the gateway always overwrites a header with a single verified client IP and the backend is reachable only through that gateway, set `EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER` to its name, for example `X-Full-Forwarded-For`. A missing or invalid value uses the ASGI client address.
+
+Rate-limited transport and download responses include `Retry-After` for the current fixed window. The search tool has a user ID quota. Downloads use separate quotas by client IP and client IP plus document ID before token verification, then by authenticated user ID and document ID after verification. Requests subject to rate limiting return `rate_limit_unavailable` if Redis is unavailable. Redis keys store hashes of addresses and tokens. Keep gateway allowlists and rate limits in production.
 
 ## Authentication
 
