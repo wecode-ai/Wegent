@@ -45,7 +45,7 @@ fn query(input: &Value) -> Result<Value, AppIpcError> {
         .as_str()
         .filter(|branch| {
             !branch.trim().is_empty()
-                && branch.len() <= 512
+                && branch.encode_utf16().count() <= 512
                 && !branch.chars().any(char::is_control)
         })
         .ok_or_else(|| invalid("Select an exact source branch"))?;
@@ -325,6 +325,13 @@ mod tests {
         assert_eq!(
             query(&input).unwrap()["variables"],
             json!({"owner":"fork","repository":"repo","ref":"refs/heads/fix/topic"})
+        );
+        let unicode_branch = format!("{}fix", format!("{}/", "界".repeat(60)).repeat(3));
+        let mut unicode_input = input.clone();
+        unicode_input["branch"] = json!(unicode_branch);
+        assert_eq!(
+            query(&unicode_input).unwrap()["variables"]["ref"],
+            format!("refs/heads/{unicode_branch}")
         );
         let data = json!({"data":{"viewer":{"databaseId":7},"repository":{"databaseId":42,"nameWithOwner":"fork/repo"}}});
         let (source, _) = bound_repository(instance, &input, &data).unwrap();

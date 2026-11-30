@@ -17,6 +17,7 @@ import {
 } from './response-protocol.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_SEND_BUTTON_SELECTOR,
   createSingleRootLocalProject,
   selectE2EModel,
 } from './shared.mjs'
@@ -201,6 +202,7 @@ export function createGithubAuthBoundaries({
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
       value: 'Verify GitHub branch observation',
     })
+    await control.command('waitFor', `${ACTIVE_SEND_BUTTON_SELECTOR}:not(:disabled)`)
     await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
     await control.command('waitFor', '[data-testid="message-assistant"]', {
       text: 'Account authentication fixture ready',
