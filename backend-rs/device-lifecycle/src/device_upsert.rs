@@ -443,7 +443,6 @@ where
             let rows: Vec<DeviceKindRow> = transaction
                 .fetch_all(DEVICE_BY_NAME_QUERY, (user_id, candidate.as_str()))
                 .await?;
-            ensure_no_managed_cloud(&rows, payload)?;
             let matching_rows: Vec<DeviceKindRow> = rows
                 .iter()
                 .filter(|row| {
@@ -451,6 +450,7 @@ where
                 })
                 .cloned()
                 .collect();
+            ensure_no_managed_cloud(&matching_rows, payload)?;
             if let Some(row) = select_existing_registration(
                 &matching_rows,
                 &candidate,

@@ -82,6 +82,12 @@ export function createDesktopScenario({ resultDir, workbenchReadyTimeoutMs }) {
     assert.ok(rebound, 'A changed IPC identity must reuse the original record')
     assert.equal(rebound.execution_target_id, original.cloudRouteId)
     assert.equal(rebound.runtime_instance_id, original.runtimeInstanceId)
+    assert.equal(rebound.app_device_id, 'electron-conflicting-app')
+    const sameRuntime = (await cloud.devices()).filter(
+      device => device.runtime_instance_id === original.runtimeInstanceId
+    )
+    assert.equal(sameRuntime.length, 1)
+    assert.equal(sameRuntime[0].id, original.cloudRecordId)
 
     const other = await cloud.startAppDeviceContender(
       original.registrationDeviceId,
