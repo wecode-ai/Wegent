@@ -104,13 +104,15 @@ export function createAgentRoutingCatalog(client: HttpClient, readCatalog?: Read
             return { models: result.models, catalog_error: result.errors?.join(', ') || null }
           }
           // Preserve APP/shared access and the server's last reported offline catalogs.
-          const rows = await cache.get(
-            `/v1/resources/execution-environments:catalog:${projectId ?? ''}`,
-            () =>
-              client.get<RunnerEnvironment[]>(
-                `/v1/resources/execution-environments${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`
-              )
-          )
+          const key = `/v1/resources/execution-environments:catalog:${projectId ?? ''}:${target.id}`
+          const rows = await cache.get(key, () => {
+            const query = new URLSearchParams()
+            if (projectId) query.set('project_id', projectId)
+            query.set('device_id', target.id)
+            return client.get<RunnerEnvironment[]>(
+              `/v1/resources/execution-environments?${query.toString()}`
+            )
+          })
           const row = rows.find(row => row.id === target.id)
           if (!row) throw new Error('Runner is no longer available')
           return { models: row.models, catalog_error: row.catalog_error }

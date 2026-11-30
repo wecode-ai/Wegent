@@ -31,10 +31,13 @@ impl RuntimeWorkRpcHandler {
                 return Ok(existing);
             }
         }
-        let binding = match self
-            .control_prepare_creation_binding(context, &args, &mut intent)
-            .await
-        {
+        let binding_result = if backend_owned {
+            self.control_apply_backend_project_space(&args, &mut intent)
+        } else {
+            self.control_prepare_creation_binding(context, &args, &mut intent)
+                .await
+        };
+        let binding = match binding_result {
             Ok(binding) => binding,
             Err(error) => {
                 if let Some(key) = request_key.as_deref() {
@@ -80,13 +83,15 @@ impl RuntimeWorkRpcHandler {
                     if let Some(key) = request_key.as_deref() {
                         self.creation_journal_remove(&device, key)?;
                     }
-                    self.control_rollback_creation_binding(
-                        context,
-                        binding.as_ref(),
-                        &device,
-                        &task,
-                    )
-                    .await?;
+                    if !backend_owned {
+                        self.control_rollback_creation_binding(
+                            context,
+                            binding.as_ref(),
+                            &device,
+                            &task,
+                        )
+                        .await?;
+                    }
                 }
                 if !rejected {
                     if let Some(key) = request_key.as_deref() {
@@ -104,15 +109,19 @@ impl RuntimeWorkRpcHandler {
             if let Some(key) = request_key.as_deref() {
                 self.creation_journal_remove(&device, key)?;
             }
-            self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
-                .await?;
+            if !backend_owned {
+                self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
+                    .await?;
+            }
         }
         let Some(fields) = result.as_object_mut() else {
             if let Some(key) = request_key.as_deref() {
                 self.creation_journal_remove(&device, key)?;
             }
-            self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
-                .await?;
+            if !backend_owned {
+                self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
+                    .await?;
+            }
             return Err(AppIpcError::new(
                 "invalid_response",
                 "Invalid creation response",
@@ -124,8 +133,10 @@ impl RuntimeWorkRpcHandler {
             if let Some(key) = request_key.as_deref() {
                 self.creation_journal_remove(&device, key)?;
             }
-            self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
-                .await?;
+            if !backend_owned {
+                self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
+                    .await?;
+            }
             return Err(AppIpcError::new(
                 "invalid_response",
                 "Runtime created a different conversation from the requested binding",

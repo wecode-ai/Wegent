@@ -3603,6 +3603,8 @@ class LoopItemService:
         cloud_project_id: int,
         values: LoopItemTaskBind,
         user_id: int,
+        *,
+        commit: bool = True,
     ) -> LoopItemTaskBinding:
         """Associate a runtime Task with a cloud project without choosing a TODO."""
 
@@ -3637,8 +3639,11 @@ class LoopItemService:
                         ),
                         **metadata_updates,
                     }
-                db.commit()
-                db.refresh(active)
+                if commit:
+                    db.commit()
+                    db.refresh(active)
+                else:
+                    db.flush()
                 return active
             active.unlinked_at = self._now()
         binding = LoopItemTaskBinding(
@@ -3655,9 +3660,24 @@ class LoopItemService:
             or None,
         )
         db.add(binding)
-        db.commit()
-        db.refresh(binding)
+        if commit:
+            db.commit()
+            db.refresh(binding)
+        else:
+            db.flush()
         return binding
+
+    def unbind_runtime_task(
+        self,
+        db: Session,
+        *,
+        item_id: str | None,
+        values: LoopItemTaskBind,
+        user_id: int,
+    ) -> None:
+        """Remove a runtime task binding after a failed Backend dispatch."""
+
+        self._unbind_task_bindings(db, values, user_id, item_id=item_id)
 
     def find_cloud_context(
         self,

@@ -479,12 +479,13 @@ def create_workspace_project(
 @resources_router.get("/execution-environments")
 async def list_runner_catalog(
     project_id: str | None = None,
+    device_id: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
 ):
     from app.services.runner_catalog import environment_catalog
 
-    return await environment_catalog(db, current_user.id, project_id)
+    return await environment_catalog(db, current_user.id, project_id, device_id)
 
 
 @router.post("/{workspace_id}/runners", status_code=201)

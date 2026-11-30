@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.core.constants import CLIENT_ORIGIN_WEWORK
-from app.models.delivery import CloudProject, LoopItem
+from app.models.delivery import CloudProject, LoopItem, LoopItemTaskBinding
 from app.models.kind import Kind
 from app.models.project import Project
 from app.models.task import TaskResource
@@ -39,6 +39,50 @@ def authorized_issue(test_db, test_user):
     test_db.add(issue)
     test_db.commit()
     return project, issue
+
+
+def test_runtime_creation_binding_is_transactional_for_backend_projects(
+    test_db, test_user, authorized_issue
+):
+    from app.schemas.delivery import LoopItemTaskBind
+    from app.services import runtime_work_service
+    from app.services.loop_items.service import loop_item_service
+
+    project, issue = authorized_issue
+    values = LoopItemTaskBind(
+        deviceId="device-1",
+        taskId="runtime-1",
+        taskTitle="bound runtime task",
+        executionContext={"runtime": "codex", "workspacePath": "/repo"},
+    )
+
+    runtime_work_service._bind_runtime_task_project_space(
+        test_db,
+        test_user.id,
+        SimpleNamespace(
+            store="backend",
+            space_id=str(project.id),
+            item_id=issue.id,
+        ),
+        values,
+    )
+
+    binding = (
+        test_db.query(LoopItemTaskBinding)
+        .filter(LoopItemTaskBinding.task_id == "runtime-1")
+        .one()
+    )
+    assert binding.loop_item_id == issue.id
+    assert binding.unlinked_at is None
+
+    loop_item_service.unbind_runtime_task(
+        test_db,
+        item_id=issue.id,
+        values=values,
+        user_id=test_user.id,
+    )
+    test_db.refresh(binding)
+    assert binding.unlinked_at is not None
 
 
 @pytest.fixture
@@ -6222,3 +6266,79 @@ def test_context_transport_follows_compiled_team_runtime(
             "<application_context>\n[project]\nProject reference\n"
             "</application_context>\n\nUser request"
         )
+
+
+@pytest.mark.asyncio
+async def test_create_runtime_task_unbinds_when_dispatch_is_rejected(
+    test_db, test_user, monkeypatch
+):
+    from app.schemas.runtime_work import (
+        RuntimeProjectSpaceBinding,
+        RuntimeTaskCreateRequest,
+        RuntimeTaskCreateResponse,
+    )
+    from app.services import runtime_work_service
+
+    compiled = runtime_work_service.CompiledRuntimeTaskCreate(
+        target=runtime_work_service.RuntimeTaskTarget(
+            device_id="device-1",
+            workspace_path="/repo",
+        ),
+        payload={
+            "taskId": "runtime-1",
+            "runtime": "codex",
+            "title": "rejected task",
+        },
+    )
+    monkeypatch.setattr(
+        runtime_work_service,
+        "compile_runtime_task_create",
+        lambda **kwargs: compiled,
+    )
+    bind = Mock()
+    monkeypatch.setattr(
+        runtime_work_service,
+        "_bind_runtime_task_project_space",
+        bind,
+    )
+    unbind = Mock()
+    monkeypatch.setattr(
+        runtime_work_service.loop_item_service,
+        "unbind_runtime_task",
+        unbind,
+    )
+    dispatch = AsyncMock(
+        return_value=RuntimeTaskCreateResponse(
+            accepted=False,
+            deviceId="device-1",
+            taskId="runtime-1",
+            workspacePath="/repo",
+            runtime="codex",
+        )
+    )
+    monkeypatch.setattr(
+        runtime_work_service,
+        "_dispatch_compiled_runtime_task",
+        dispatch,
+    )
+
+    response = await runtime_work_service.create_runtime_task(
+        db=test_db,
+        user_id=test_user.id,
+        request=RuntimeTaskCreateRequest(
+            taskId="runtime-1",
+            runtime="codex",
+            message="create",
+            title="rejected task",
+            projectSpace=RuntimeProjectSpaceBinding(
+                space_id="42",
+                item_id="ISSUE-1",
+                store="backend",
+            ),
+        ),
+    )
+
+    bind.assert_called_once()
+    dispatch.assert_awaited_once()
+    unbind.assert_called_once()
+    assert response.accepted is False

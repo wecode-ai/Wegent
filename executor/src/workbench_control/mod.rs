@@ -250,10 +250,16 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
                     .is_some_and(|status| {
                         matches!(status, "pending" | "needs_attention" | "rejected")
                     });
+            let serialized = value.to_string();
             let content = if operation == "list_connection_event_providers" && !failed {
                 json!([])
             } else {
-                json!([{"type": "text", "text": value.to_string()}])
+                let text = if serialized.len() > 8 * 1024 {
+                    "Structured result is available in structuredContent.".to_owned()
+                } else {
+                    serialized
+                };
+                json!([{"type": "text", "text": text}])
             };
             let mut result =
                 json!({"content": content, "structuredContent": value, "isError": failed});
