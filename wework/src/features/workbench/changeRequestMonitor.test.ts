@@ -20,6 +20,10 @@ const devices = [
   },
 ] as DeviceInfo[]
 
+function pushRemoteReply(remoteUrl: string): DeviceCommandResponse {
+  return { success: true, stdout: { remoteUrl }, stderr: '' }
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>(res => {
@@ -347,8 +351,16 @@ describe('ChangeRequestMonitor', () => {
     } as unknown as RuntimeWorkListResponse
   }
 
-  it('uses an active PR observation for a workspace branch before any UI lookup', async () => {
-    const executeCommand = vi.fn<DeviceCommandApi['executeCommand']>()
+  it('shares an active PR observation only after resolving the push remote', async () => {
+    let remoteUrl = 'git@github.com:org/repo.git'
+    const fixture = createConnectionObserverFixture()
+    const executeCommand = vi
+      .fn<DeviceCommandApi['executeCommand']>()
+      .mockImplementation(async (_device, request) =>
+        request.command_key === 'git_push_remote_url'
+          ? pushRemoteReply(remoteUrl)
+          : fixture(request)
+      )
     const monitor = new ChangeRequestMonitor({ executeCommand })
     monitor.syncConnectionObservations(observationWork(), devices)
     const target = {
@@ -362,7 +374,19 @@ describe('ChangeRequestMonitor', () => {
     try {
       await monitor.refresh()
       expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Shared observation')
-      expect(executeCommand).not.toHaveBeenCalled()
+      expect(executeCommand.mock.calls.map(([, request]) => request.command_key)).toEqual([
+        'git_push_remote_url',
+      ])
+      remoteUrl = 'git@github.com:fork/repo.git'
+      await monitor.refresh()
+      expect(monitor.getSnapshot(target)?.changeRequest?.url).toBe(
+        'https://github.com/fork/repo/pull/1'
+      )
+      expect(executeCommand.mock.calls.map(([, request]) => request.command_key)).toEqual([
+        'git_push_remote_url',
+        'git_push_remote_url',
+        'connection_observer_start',
+      ])
     } finally {
       stop()
     }
@@ -587,8 +611,13 @@ describe('ChangeRequestMonitor', () => {
     const firstResponse = deferred<DeviceCommandResponse>()
     const executeCommand = vi
       .fn<DeviceCommandApi['executeCommand']>()
-      .mockReturnValueOnce(firstResponse.promise)
-      .mockResolvedValue({ success: true, stdout: [] })
+      .mockImplementation(async (_device, request) =>
+        request.command_key === 'git_push_remote_url'
+          ? pushRemoteReply('https://github.com/wecode-ai/Wegent.git')
+          : request.command_key === 'connection_observer_start'
+            ? firstResponse.promise
+            : connectionObserverReply(request)
+      )
     const monitor = new ChangeRequestMonitor({ executeCommand })
     monitor.syncConnectionObservations(null, devices)
     const unregister = monitor.register({
@@ -598,25 +627,31 @@ describe('ChangeRequestMonitor', () => {
       remoteUrl: 'https://github.com/wecode-ai/Wegent.git',
       branch: 'fix/pr-status',
     })
-    await vi.waitFor(() => expect(executeCommand).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(executeCommand).toHaveBeenCalledTimes(2))
 
     const refresh = monitor.refresh({ shareInflight: false })
-    firstResponse.resolve({ success: true, stdout: [] })
+    firstResponse.resolve(connectionObserverReply(executeCommand.mock.calls[1][1]))
     await refresh
 
-    expect(executeCommand).toHaveBeenCalledTimes(2)
+    expect(executeCommand.mock.calls.map(([, request]) => request.command_key)).toEqual([
+      'git_push_remote_url',
+      'connection_observer_start',
+      'git_push_remote_url',
+      'connection_observer_refresh',
+    ])
     unregister()
   })
 
   it('keeps structured lookup failures when preserving a previous snapshot', async () => {
     const executeCommand = vi
       .fn<DeviceCommandApi['executeCommand']>()
-      .mockImplementationOnce(async (_device, request) => connectionObserverReply(request))
-      .mockResolvedValueOnce({
-        success: false,
-        stdout: '',
-        stderr: 'git_cli_missing',
-      })
+      .mockImplementation(async (_device, request) =>
+        request.command_key === 'git_push_remote_url'
+          ? pushRemoteReply('https://github.com/wecode-ai/Wegent.git')
+          : request.command_key === 'connection_observer_start'
+            ? connectionObserverReply(request)
+            : { success: false, stdout: '', stderr: 'git_cli_missing' }
+      )
     const monitor = new ChangeRequestMonitor({ executeCommand })
     monitor.syncConnectionObservations(null, devices)
     const target = {
@@ -627,8 +662,7 @@ describe('ChangeRequestMonitor', () => {
       branch: 'fix/pr-status',
     }
     const unregister = monitor.register(target)
-    await vi.waitFor(() => expect(executeCommand).toHaveBeenCalledTimes(1))
-
+    await monitor.refresh()
     await monitor.refresh()
 
     expect(monitor.getSnapshot(target)).toMatchObject({
@@ -647,6 +681,8 @@ describe('ChangeRequestMonitor', () => {
     const executeCommand = vi
       .fn<DeviceCommandApi['executeCommand']>()
       .mockImplementation(async (_device, request) => {
+        if (request.command_key === 'git_push_remote_url')
+          return pushRemoteReply('https://github.com/fork/repo')
         const reply = fixture(request)
         if (request.command_key === 'connection_observer_stop') return reply
         const stdout = reply.stdout as Record<string, unknown>

@@ -19,6 +19,7 @@ export interface TaskChangeRequestTarget {
 
 export interface TaskChangeRequestSnapshot {
   target: TaskChangeRequestTarget
+  sourceRemoteUrl?: string
   changeRequest: ChangeRequest | null
   fetchedAt: string
   provider?: ChangeRequestProvider

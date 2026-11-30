@@ -198,7 +198,7 @@ export async function createGithubAuthProtocol({ resultDir }) {
       const page = params.get('page')
       const perPage = params.get('per_page')
       const selection = params.get('state')
-      state.branchHistoryRequests.push({ path, head, page, perPage, selection })
+      state.branchHistoryRequests.push({ path, head, page, perPage, selection, account })
       if (head !== `wework-e2e-fork:${GITHUB_BRANCH_FIXTURE.branch}`)
         return json(response, 400, { message: 'Expected the exact historical head' })
       if (page !== '1') return json(response, 400, { message: 'History reads must be bounded' })

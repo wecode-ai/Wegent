@@ -168,7 +168,16 @@ export function createGithubAuthBoundaries({
       '-m',
       'Fixture',
     ])
-    await git(['remote', 'add', 'origin', `https://github.com/${fixture.repository}.git`])
+    await git(['remote', 'add', 'origin', `https://github.com/${fixture.upstream}.git`])
+    await git(['remote', 'add', 'fork', `https://github.com/${fixture.upstream}.git`])
+    await git([
+      'remote',
+      'set-url',
+      '--push',
+      'fork',
+      `https://github.com/${fixture.repository}.git`,
+    ])
+    await git(['config', `branch.${fixture.branch}.pushRemote`, 'fork'])
     protocol.state.branchPhase = 'failed'
     await control.command('restoreMainWindow', 'body')
     await waitForWindowState(
@@ -208,12 +217,14 @@ export function createGithubAuthBoundaries({
       await control.command('click', toggle)
     }
     const hint = '[data-testid="change-request-lookup-hint"]'
-    const observePhase = async phase =>
-      wait(
+    const observePhase = async phase => {
+      const request = await wait(
         () => protocol.state.branchRequests.find(request => request.phase === phase),
         Boolean,
         `The native source-branch query did not execute for ${phase}`
       )
+      assert.equal(request.account, 'synced', `Branch query used the wrong account in ${phase}`)
+    }
     await refresh()
     await observePhase('failed')
     await control.command('waitFor', hint, { text: '暂时无法查询 GitHub 拉取请求状态' })
@@ -243,6 +254,8 @@ export function createGithubAuthBoundaries({
     await refresh()
     await observePhase('merged')
     await control.command('waitFor', '[data-testid="change-request-state"]', { text: '已合并' })
+    assert.ok(protocol.state.branchRequests.every(request => request.account === 'synced'))
+    assert.ok(protocol.state.branchHistoryRequests.every(request => request.account === 'synced'))
     assert.ok(
       protocol.state.branchHistoryRequests.some(
         request =>

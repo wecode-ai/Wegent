@@ -534,6 +534,27 @@ export async function removeGitWorktree(
   })
 }
 
+export async function resolveGitPushRemoteUrl(
+  api: DeviceCommandApi,
+  deviceId: string,
+  path: string,
+  branch: string
+): Promise<string> {
+  const response = await api.executeCommand(deviceId, {
+    command_key: 'git_push_remote_url',
+    path,
+    args: [branch],
+    timeout_seconds: 10,
+    max_output_bytes: 4096,
+  })
+  const output = outputAsRecord(response.stdout)
+  if (!response.success || response.stdout_truncated || typeof output?.remoteUrl !== 'string')
+    throw new Error('git_push_remote_unavailable')
+  const remote = parseGitRemote(output.remoteUrl)
+  if (!remote?.host || !remote.repoPath) throw new Error('git_push_remote_unavailable')
+  return `https://${remote.host}/${remote.repoPath}`
+}
+
 async function runGitCommand(
   api: DeviceCommandApi,
   deviceId: string,

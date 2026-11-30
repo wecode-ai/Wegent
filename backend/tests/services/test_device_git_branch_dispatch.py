@@ -44,6 +44,29 @@ def branch_socket(
 
 
 @pytest.mark.asyncio
+async def test_push_remote_lookup_is_dispatched_natively(
+    branch_socket: AsyncMock,
+) -> None:
+    result = await command_service.execute_configured_device_command(
+        db=object(),
+        user_id=7,
+        device_id="branch-device",
+        command_key="git_push_remote_url",
+        path="/workspace/repo",
+        args=["feature/nested"],
+        command_config={},
+    )
+
+    branch_socket.assert_awaited_once()
+    event, payload = branch_socket.await_args.args
+    assert event == "device:execute_command"
+    assert payload["command_key"] == "git_push_remote_url"
+    assert payload["argv"] == ["git", "remote", "get-url", "--push", "feature/nested"]
+    assert payload["cwd"] == "/workspace/repo"
+    assert result["success"] is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("command_key", ["git_branch", "git_branch_list", "git_clone"])
 @pytest.mark.parametrize("config_source", ["global", "request"])
 @pytest.mark.parametrize(

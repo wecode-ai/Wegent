@@ -71,6 +71,12 @@ async fn read_api(
     time_read_phase(phase, api(platform, instance, "GET", path, None)).await
 }
 
+fn git_cli_environment() -> HashMap<String, String> {
+    wegent_subprocess::environment::merge_process_environment(
+        std::env::vars().chain(crate::services::git_credentials::environment()),
+    )
+}
+
 fn git_cli_command(platform: &str, environment: HashMap<String, String>) -> Command {
     let name = if platform == "github" { "gh" } else { "glab" };
     let environment = wegent_subprocess::environment::merge_process_environment(environment);
@@ -520,7 +526,7 @@ async fn api_request(
     {
         return Err(GitRequestError::not_sent(rate_limit_failure(instance)));
     }
-    let mut command = git_cli_command(platform, std::env::vars().collect());
+    let mut command = git_cli_command(platform, git_cli_environment());
     if platform == "github" {
         // gh HTTP debug output can contain request and response bodies.
         command.env_remove("GH_DEBUG").env_remove("DEBUG");
@@ -693,7 +699,7 @@ pub(crate) async fn read(input: Value) -> Result<Value, AppIpcError> {
             instance,
             input["repository"].as_str().unwrap_or("")
         );
-        let mut command = git_cli_command(platform, std::env::vars().collect());
+        let mut command = git_cli_command(platform, git_cli_environment());
         if platform == "github" {
             command.args([
                 "run",
