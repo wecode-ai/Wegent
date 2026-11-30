@@ -1,26 +1,11 @@
 import type { WorkspaceStandInSettings } from '@wegent/collaboration'
+import { dequal } from 'dequal'
 import type {
   RuntimeCommandApprovalMode,
   RuntimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
 
 export const STAND_IN_DINGTALK_PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
-
-export type StandInDelegationTemplate = 'document' | 'schedule' | 'process'
-
-export interface StandInDingTalkDelegation {
-  version: number
-  authorized?: boolean
-  paused: boolean
-  profile?: string
-  accountId?: string
-  accountName?: string
-  organizationId?: string
-  organizationName?: string
-  accountInvalidated?: boolean
-  templates: Record<StandInDelegationTemplate, boolean>
-  action?: 'prepare' | 'enable' | 'pause' | 'resume'
-}
 
 export interface StandInProjectRef {
   id: string
@@ -66,6 +51,13 @@ export interface StandInProjectPolicy extends StandInProjectRef {
   policy: StandInHandlingPolicy
 }
 
+export type StandInProjectTrigger = 'both' | 'assignment' | 'mention'
+export type StandInProjectScopeKind = 'projects' | 'participating' | 'independent'
+
+export interface StandInProjectTagFilter extends StandInProjectRef {
+  tags: string[]
+}
+
 export interface StandInTaskPermissions {
   permissionMode: RuntimePermissionMode
   commandApproval?: RuntimeCommandApprovalMode
@@ -75,17 +67,30 @@ export interface StandInIdentity extends Partial<
   Pick<WorkspaceStandInSettings, 'model' | 'modelOptions' | 'workspace'>
 > {
   enabled: boolean
+  teamRef?: string | null
   selfLearningEnabled?: boolean
   prompt: string
   preferences: string
+  dingTalkConnectionMode?: 'confirmed'
   taskPermissions?: StandInTaskPermissions
-  delegation?: StandInDingTalkDelegation
   calendar?: { policy: StandInHandlingPolicy }
   connections?: StandInSourceConnection[]
   collaboration?: StandInRole['collaboration']
 }
 
+export function primaryWithConnectionMode<T extends StandInIdentity>(
+  previous: StandInIdentity | undefined,
+  next: T
+): T {
+  const dingtalk = (identity: StandInIdentity | undefined) =>
+    (identity?.connections ?? []).filter(source => source.providerId === STAND_IN_DINGTALK_PROVIDER)
+  return dequal(dingtalk(previous), dingtalk(next))
+    ? next
+    : { ...next, dingTalkConnectionMode: 'confirmed' }
+}
+
 export interface StandInRole extends WorkspaceStandInSettings {
+  teamRef?: string | null
   id: string
   selfLearningEnabled?: boolean
   name: string
@@ -99,9 +104,13 @@ export interface StandInRole extends WorkspaceStandInSettings {
     allProjects: boolean
     includeIndependentIssues?: boolean
     includeParticipatingIssues?: boolean
+    projectTrigger?: StandInProjectTrigger
+    participatingTrigger?: StandInProjectTrigger
     projects: StandInProjectRef[]
     excludedProjects: StandInProjectRef[]
     tags: string[]
+    tagFilters?: Partial<Record<StandInProjectScopeKind, string[]>>
+    projectTagFilters?: StandInProjectTagFilter[]
     policy?: StandInHandlingPolicy
     projectPolicies?: StandInProjectPolicy[]
   }
@@ -185,6 +194,16 @@ export type StandInConversationScope =
   | `shared:${number}:${StandInShareDefinition['kind']}:${string}`
 
 export interface PersonalStandInSettings {
+  referencedTeamPrompt?: string
+  teamCopyVersion?: number
+  teamImportVersion?: number
+  portableTeam?: {
+    system_prompt?: string
+    name: string
+    collaboration_model: string
+    bot: Record<string, unknown>[]
+  }
+  bindableTeams?: { id: string; name: string }[]
   cloudDefinitionRevision?: string
   userId: number
   executionDeviceId: string
@@ -298,6 +317,16 @@ export function roleSelectsProject(
   )
 }
 
+export function standInProjectTags(
+  source: StandInRole['collaboration'],
+  project: StandInProjectRef
+): string[] {
+  const filter = source.projectTagFilters?.find(
+    row => row.id === project.id && row.store === project.store
+  )
+  return filter?.tags ?? source.tagFilters?.projects ?? source.tags
+}
+
 export function standInRoleName(role: StandInRole, index: number, fallback: string): string {
   return role.name?.trim() || `${fallback}${index ? ` ${index + 1}` : ''}`
 }
@@ -323,6 +352,9 @@ export function disconnectStandInProject(
       ...source,
       projects,
       excludedProjects,
+      ...(source.projectTagFilters && {
+        projectTagFilters: source.projectTagFilters.filter(row => !matches(row)),
+      }),
     },
   }
 }

@@ -795,6 +795,10 @@ async def send_runtime_message(
     if request.resource_event_keys is not None:
         payload["resourceEventKeys"] = request.resource_event_keys
     _apply_runtime_user_message_identity(payload, request)
+    if request.guidance_correction is not None:
+        payload["guidanceCorrection"] = request.guidance_correction.model_dump(
+            by_alias=True
+        )
     attachments = _runtime_attachment_payloads(db, user_id, request.attachment_ids)
     if attachments:
         payload["attachments"] = attachments
@@ -963,8 +967,29 @@ async def send_runtime_guidance(
         "message": request.message,
     }
     attachments = _runtime_attachment_payloads(db, user_id, request.attachment_ids)
+    if set(request.attachment_ids) - {attachment["id"] for attachment in attachments}:
+        return RuntimeGuidanceResponse(
+            success=False,
+            accepted=False,
+            taskId=address.local_task_id,
+            code="guidance_attachment_unavailable",
+            error="One or more attachments are unavailable",
+        )
     if attachments:
+        from app.services.auth import create_task_token
+
+        user = _get_user(db, user_id)
         payload["attachments"] = attachments
+        payload["attachmentDownload"] = {
+            "backendUrl": settings.BACKEND_INTERNAL_URL,
+            "authToken": create_task_token(
+                task_id=0,
+                subtask_id=0,
+                user_id=user.id,
+                user_name=user.user_name,
+                expires_delta_minutes=15,
+            ),
+        }
     if request.client_guidance_id:
         payload["clientGuidanceId"] = request.client_guidance_id
     if request.conversation_context is not None:
@@ -4448,7 +4473,9 @@ def _build_direct_wework_runtime_execution_request(
     model_config = dict(request.runtime_model_config or runtime_model_config or {})
     first_bot = request.bot[0] if request.bot else {}
     origin = request.origin if isinstance(request.origin, dict) else {}
+    group_execution = _project_group_execution(request)
     auth_token = create_task_token(
+        project_group_execution=group_execution,
         task_id=0,
         subtask_id=0,
         user_id=user.id,
@@ -4500,11 +4527,16 @@ def _build_direct_wework_runtime_execution_request(
         attachments=[],
         auth_token=auth_token,
         backend_url=settings.BACKEND_INTERNAL_URL,
-        skill_identity_token=create_skill_identity_token(
-            user_id=user.id,
-            user_name=user.user_name,
-            runtime_type="executor",
-            runtime_name=f"wework-runtime-{task_id}",
+        task_data={"project_group_execution": True} if group_execution else None,
+        skill_identity_token=(
+            None
+            if group_execution
+            else create_skill_identity_token(
+                user_id=user.id,
+                user_name=user.user_name,
+                runtime_type="executor",
+                runtime_name=f"wework-runtime-{task_id}",
+            )
         ),
         runtime_permission_profile=":danger-full-access",
     )
@@ -4679,6 +4711,14 @@ def _request_execution_workspace(
     return workspace if isinstance(workspace, dict) else {}
 
 
+def _project_group_execution(request: RuntimeTaskCreateRequest) -> bool:
+    origin = request.origin or {}
+    parent = str(origin.get("collaboration_dispatch_execution_id") or "")
+    return origin.get("dispatch_kind") == "collaboration_group" or (
+        parent.isascii() and parent.isdecimal() and int(parent) > 0
+    )
+
+
 def _runtime_model_override(
     db: Session,
     user_id: int,
@@ -4691,6 +4731,7 @@ def _runtime_model_override(
         model_id=request.model_id,
         model_type=request.model_type,
         model_options=request.model_options,
+        project_group_execution=_project_group_execution(request),
     )
 
 
@@ -4702,6 +4743,7 @@ def _runtime_model_override_values(
     model_id: Optional[str],
     model_type: Optional[str],
     model_options: dict[str, Any],
+    project_group_execution: bool = False,
 ) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
     """Resolve one model selection without coupling it to a request container."""
 
@@ -4739,6 +4781,7 @@ def _runtime_model_override_values(
             model_type=model_type,
             namespace=namespace,
             resource_user_id=resource_user_id,
+            project_group_execution=project_group_execution,
         )
         if config is None:
             raise HTTPException(

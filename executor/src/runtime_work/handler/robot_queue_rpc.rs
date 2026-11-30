@@ -50,7 +50,7 @@ impl RuntimeWorkRpcHandler {
             loop {
                 interval.tick().await;
                 ticks = ticks.wrapping_add(1);
-                if ticks % LOCAL_ISSUE_HEARTBEAT_TICKS == 0 {
+                if ticks.is_multiple_of(LOCAL_ISSUE_HEARTBEAT_TICKS) {
                     handler.heartbeat_local_issue_executions();
                     for link in handler.local_task_links(false) {
                         handler.sync_public_issue_replies(&link.local_task_id);
@@ -477,8 +477,17 @@ impl RuntimeWorkRpcHandler {
                 "queued" | "pending" => Some("queued"),
                 "failed" | "error" => Some("failed"),
                 "cancelled" | "canceled" | "interrupted" => Some("cancelled"),
-                "done" | "completed" | "succeeded" => Some("succeeded"),
-                _ if link.completed_at.is_some() => Some("succeeded"),
+                _ if matches!(link.status.as_str(), "done" | "completed" | "succeeded")
+                    || link.completed_at.is_some() =>
+                {
+                    Some(
+                        if personal_pipeline::project_pipeline_has_next_stage(link) {
+                            "running"
+                        } else {
+                            "succeeded"
+                        },
+                    )
+                }
                 _ => None,
             }
         }
