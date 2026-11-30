@@ -16,7 +16,7 @@ pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str
     if super::external_work::applies(request) {
         Some(super::external_work::reviewer(request))
     } else {
-        owner_conversation(request).then_some("auto_review")
+        (owner_conversation(request) && !request.owner_stand_in_chat).then_some("auto_review")
     }
 }
 
@@ -27,10 +27,12 @@ pub(super) fn configure_identity_review(
     if !owner_conversation(request) {
         return;
     }
-    launch.thread_config.insert(
-        "approvals_reviewer".into(),
-        Value::String("auto_review".into()),
-    );
+    if !request.owner_stand_in_chat {
+        launch.thread_config.insert(
+            "approvals_reviewer".into(),
+            Value::String("auto_review".into()),
+        );
+    }
     launch.thread_config.insert(
         "auto_review.extra_policy".into(),
         Value::String(format!(
@@ -101,6 +103,11 @@ pub(super) fn stand_in_mcp_approval_overrides(
     }
     let mut result = Vec::new();
     for (name, tools) in servers {
+        if request.owner_stand_in_chat
+            && name != crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
+        {
+            continue;
+        }
         // Collaboration tools enforce access and dispatch roles on the server.
         // The task permission determines native approval. The live browser preference
         // belongs exclusively to the host browser's per-operation confirmation policy.

@@ -2801,8 +2801,14 @@ async fn drive_codex_turn(
                     &response,
                     launch_config.model_provider.as_deref(),
                 )?;
-                if external_work::applies(request) {
-                    log_executor_event("codex source sandbox applied", &[
+                let external_review = external_work::applies(request);
+                if external_review || request.owner_stand_in_chat {
+                    let event = if external_review {
+                        "codex source sandbox applied"
+                    } else {
+                        "codex private assistant sandbox applied"
+                    };
+                    log_executor_event(event, &[
                         ("task_id", request.task_id.clone()),
                         ("thread_id", thread_id.clone()),
                         ("profile", response["activePermissionProfile"].to_string()),
@@ -2810,8 +2816,9 @@ async fn drive_codex_turn(
                         ("reviewer", response["approvalsReviewer"].to_string()),
                         ("workspace_roots", response["runtimeWorkspaceRoots"].to_string()),
                     ]);
-                    if response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
-                        || response["approvalsReviewer"] != external_work::reviewer(request)
+                    if external_review
+                        && (response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
+                            || response["approvalsReviewer"] != external_work::reviewer(request))
                     {
                         return Err("Codex did not apply the required source permissions and reviewer".into());
                     }
@@ -2991,7 +2998,7 @@ async fn drive_codex_turn(
         let runtime_notifications = client.existing_process().await?.notifications;
         let wait_for_goal_continuation = state.goal_is_active();
         let expected_client_user_message_id = request_client_user_message_id(request);
-        let auto_approve_mcp_tool_calls = codex_auto_approve_mcp_tool_calls(request);
+        let mcp_tool_approval = codex_mcp_tool_approval(request);
 
         let mut turn_fields = codex_turn_fields(request, &thread_id);
         let active_turn_id = if awaits_initial_goal_turn || awaits_event_goal_turn || resume_goal_only || restored_quota_goal {
@@ -3065,7 +3072,7 @@ async fn drive_codex_turn(
                 active_turn_finished,
                 overload_turn_recovering,
                 wait_for_goal_continuation,
-                auto_approve_mcp_tool_calls,
+                mcp_tool_approval,
                 auto_approve_commands: codex_auto_approve_commands(request),
                 stand_in_single_approval: crate::runtime_work::stand_in_requires_confirmation(request),
             },
@@ -3222,7 +3229,7 @@ struct SharedTurnNotificationOptions {
     active_turn_started: Option<CodexActiveTurnCallback>,
     active_turn_finished: Option<CodexActiveTurnFinishedCallback>,
     wait_for_goal_continuation: bool,
-    auto_approve_mcp_tool_calls: bool,
+    mcp_tool_approval: McpToolApproval,
     auto_approve_commands: bool,
     stand_in_single_approval: bool,
 }
@@ -3636,11 +3643,10 @@ async fn read_shared_turn_notifications(
                 .await?;
             continue;
         }
-        if prepare_runtime_notification(
-            &mut message,
-            options.auto_approve_mcp_tool_calls,
-            options.stand_in_single_approval,
-        ) {
+        let auto_approve_mcp_tool_calls = options.mcp_tool_approval.auto_approve(&message);
+        let single_approval = options.stand_in_single_approval
+            && options.mcp_tool_approval.requires_single_approval(&message);
+        if prepare_runtime_notification(&mut message, auto_approve_mcp_tool_calls, single_approval) {
             if let Some(sender) = &options.notifications {
                 let _ = sender.send(message.clone());
             }
@@ -3684,7 +3690,7 @@ async fn read_shared_turn_notifications(
                 &message,
                 request_user_input_answers.clone(),
                 response_error_tx.clone(),
-                options.auto_approve_mcp_tool_calls,
+                auto_approve_mcp_tool_calls,
             )?;
             continue;
         }
@@ -3721,7 +3727,7 @@ async fn read_shared_turn_notifications(
                 &message,
                 request_user_input_answers.clone(),
                 response_error_tx.clone(),
-                options.auto_approve_mcp_tool_calls,
+                auto_approve_mcp_tool_calls,
                 options
                     .notifications
                     .as_ref()
@@ -6979,9 +6985,10 @@ pub(crate) const CODEX_WORKSPACE_PERMISSION_PROFILE: &str = ":workspace";
 
 pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value {
     let sandbox_approval = external_work::applies(request)
-        || crate::runtime_work::stand_in_requires_confirmation(request)
+        || (!request.owner_stand_in_chat
+            && crate::runtime_work::stand_in_requires_confirmation(request))
         || codex_full_access_command_approval(request).is_some();
-    if sandbox_approval || codex_has_full_access(request) {
+    if sandbox_approval {
         json!({
             "granular": {
                 "sandbox_approval": sandbox_approval,
@@ -7000,8 +7007,38 @@ fn codex_has_full_access(request: &ExecutionRequest) -> bool {
     codex_runtime_permission_profile(request) == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
 }
 
-fn codex_auto_approve_mcp_tool_calls(request: &ExecutionRequest) -> bool {
-    codex_has_full_access(request) && !external_work::applies(request)
+#[derive(Clone, Copy)]
+enum McpToolApproval {
+    Native,
+    Automatic,
+    AutomaticExceptAssistant,
+}
+
+impl McpToolApproval {
+    fn auto_approve(self, message: &Value) -> bool {
+        match self {
+            Self::Native => false,
+            Self::Automatic => true,
+            Self::AutomaticExceptAssistant => message_params(message)["serverName"]
+                .as_str()
+                .is_some_and(|server| server != crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME),
+        }
+    }
+
+    fn requires_single_approval(self, message: &Value) -> bool {
+        !matches!(self, Self::AutomaticExceptAssistant)
+            || (is_mcp_tool_call_approval_request(message) && !self.auto_approve(message))
+    }
+}
+
+fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
+    if !codex_has_full_access(request) || external_work::applies(request) {
+        McpToolApproval::Native
+    } else if request.owner_stand_in_chat {
+        McpToolApproval::AutomaticExceptAssistant
+    } else {
+        McpToolApproval::Automatic
+    }
 }
 
 fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str> {
@@ -7021,9 +7058,7 @@ fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str
         .and_then(Value::as_str)
     {
         Some(mode @ ("manual" | "ai" | "automatic")) => Some(mode),
-        _ => (requested_codex_permission_profile(request)
-            == Some(CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE))
-        .then_some("manual"),
+        _ => Some("ai"),
     }
 }
 
@@ -7061,12 +7096,12 @@ pub(crate) fn prepare_codex_runtime_notification(
     request: &ExecutionRequest,
     message: &mut Value,
 ) -> bool {
+    let mcp_approval = codex_mcp_tool_approval(request);
+    let auto_approve_mcp_tool_calls = mcp_approval.auto_approve(message);
+    let single_approval = crate::runtime_work::stand_in_requires_confirmation(request)
+        && mcp_approval.requires_single_approval(message);
     automatic_command_approval_id(message, codex_auto_approve_commands(request)).is_none()
-        && prepare_runtime_notification(
-            message,
-            codex_auto_approve_mcp_tool_calls(request),
-            crate::runtime_work::stand_in_requires_confirmation(request),
-        )
+        && prepare_runtime_notification(message, auto_approve_mcp_tool_calls, single_approval)
 }
 
 fn prepare_runtime_notification(
@@ -7084,7 +7119,7 @@ fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str 
     if let Some(profile) = external_work::profile(request) {
         return profile;
     }
-    if crate::runtime_work::stand_in_requires_confirmation(request) {
+    if !request.owner_stand_in_chat && crate::runtime_work::stand_in_requires_confirmation(request) {
         return CODEX_READ_ONLY_PERMISSION_PROFILE;
     }
     match requested_codex_permission_profile(request) {

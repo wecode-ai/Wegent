@@ -154,7 +154,7 @@ Wework Composer 为本地 Codex 任务提供三种权限模式，并把选择保
 
 明确指定完整访问的请求使用 granular approval policy，启用 `sandbox_approval` 和 `mcp_elicitations`，关闭 `rules`、`skill_approval` 和 `request_permissions`。MCP elicitation 是插件主动发起的业务交互，不属于命令、文件或权限提升等执行安全审批，因此不能通过 `approvalPolicy: "never"` 一并关闭。
 
-高危命令的处理方式保存在任务的 `modelSelection.options.commandApproval`。人工确认是默认选项，AI 审核使用 Codex 原生 `auto_review`。自动执行只会单次批准 Codex 风险检测产生的命令请求，规则限制和额外授权请求仍由原有审批策略处理。
+高危命令的处理方式保存在任务的 `modelSelection.options.commandApproval`。默认使用 Codex 原生 `auto_review` 审核高危命令。自动执行只会单次批准 Codex 风险检测产生的命令请求，规则限制和额外授权请求仍由原有审批策略处理。
 
 Wework 的 Claude Code 普通对话通过非交互子进程运行，无法展示或完成 Claude CLI 自带的审批提示。因此，Claude Code 设置中的 `default` 在这条执行路径上会映射为 `bypassPermissions`；用户明确选择的 `acceptEdits`、`plan`、`auto` 或 `bypassPermissions` 仍会原样传递。交互式本地终端不经过这项映射。
 
