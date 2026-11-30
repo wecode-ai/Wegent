@@ -20,6 +20,7 @@ export function createDesktopScenario(options) {
       await control.command('waitFor', stopButton)
       await control.command('fill', COMPOSER_SELECTOR, { value: GUIDANCE })
       await control.command('waitFor', `${sendButton}:enabled`)
+      await control.command('waitFor', stopButton)
       await control.command(
         'clickWhenEnabled',
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-mode-menu-button"]`
@@ -29,6 +30,7 @@ export function createDesktopScenario(options) {
         text: GUIDANCE,
       })
       await control.command('waitFor', stopButton)
+      assert.equal(Number(await control.command('getElementCount', sendButton)), 0)
       const debug = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const messages = JSON.parse(
         await control.command('getRuntimeConversationMessages', 'body', {
