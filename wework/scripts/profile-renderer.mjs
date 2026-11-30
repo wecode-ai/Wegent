@@ -94,6 +94,10 @@ const rendererTimingMarkers = new Set([
   'wework-profile:single-task-end',
   'wework-profile:turn-started',
   'wework-profile:turn-settled',
+  'wework-profile:concurrent-conversation-start',
+  'wework-profile:concurrent-conversation-end',
+  'wework-profile:concurrent-pending-start',
+  'wework-profile:concurrent-pending-end',
 ])
 const rendererThreadName =
   /^(?:CrRendererMain|Compositor|CompositorTileWorker\d*|ThreadPool(?:Foreground|Background)Worker|V8Worker|DedicatedWorker thread|ServiceWorkerThread|Chrome_ChildIOThread)$/
@@ -113,25 +117,39 @@ export function formatRendererThreadTiming(trace, rendererPids) {
   const turnEnd = markers.findLast(({ name }) => name === 'wework-profile:turn-settled')?.ts
   const evidenceStart = turnStart === undefined ? start : Math.min(turnStart, start ?? turnStart)
   const evidenceEnd = turnEnd === undefined ? end : Math.max(turnEnd, end ?? turnEnd)
+  const concurrentConversationStart = markers.find(
+    ({ name }) => name === 'wework-profile:concurrent-conversation-start'
+  )?.ts
+  const concurrentConversationEnd = markers.findLast(
+    ({ name }) => name === 'wework-profile:concurrent-conversation-end'
+  )?.ts
+  const concurrentPendingStart = markers.find(
+    ({ name }) => name === 'wework-profile:concurrent-pending-start'
+  )?.ts
+  const concurrentPendingEnd = markers.findLast(
+    ({ name }) => name === 'wework-profile:concurrent-pending-end'
+  )?.ts
+  const windows = [
+    [idleStart, idleEnd],
+    [evidenceStart, evidenceEnd],
+    [concurrentConversationStart, concurrentConversationEnd],
+    [concurrentPendingStart, concurrentPendingEnd],
+  ]
   const traceEvents = rendererEvents.flatMap(({ name, ph, pid, tid, ts, dur, tdur, tts, args }) => {
     if (!Number.isInteger(tid)) return []
     if (ph === 'M' && name === 'thread_name' && rendererThreadName.test(args?.name))
       return [{ name, ph, pid, tid, ts: 0, args: { name: args.name } }]
     if (ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts))
       return [{ name, ph, pid, tid, ts, s: 't' }]
-    const overlapsIdle =
-      idleStart !== undefined && idleEnd !== undefined && ts + dur >= idleStart && ts <= idleEnd
-    const overlapsTurn =
-      evidenceStart !== undefined &&
-      evidenceEnd !== undefined &&
-      ts + dur >= evidenceStart &&
-      ts <= evidenceEnd
+    const overlapsMeasuredWindow = windows.some(
+      ([start, end]) => start !== undefined && end !== undefined && ts + dur >= start && ts <= end
+    )
     if (
       ph !== 'X' ||
       (!rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
       !Number.isFinite(ts) ||
       !Number.isFinite(dur) ||
-      (!overlapsIdle && !overlapsTurn)
+      !overlapsMeasuredWindow
     )
       return []
     // Keep only packaged renderer bundle coordinates so hot callbacks can be located.
@@ -163,6 +181,14 @@ export function formatRendererThreadTiming(trace, rendererPids) {
   return {
     idleWindowUs: { start: idleStart ?? null, end: idleEnd ?? null },
     singleTaskWindowUs: { start: start ?? null, end: end ?? null },
+    concurrentConversationWindowUs: {
+      start: concurrentConversationStart ?? null,
+      end: concurrentConversationEnd ?? null,
+    },
+    concurrentPendingWindowUs: {
+      start: concurrentPendingStart ?? null,
+      end: concurrentPendingEnd ?? null,
+    },
     traceEvents,
   }
 }
@@ -573,6 +599,10 @@ async function measureConcurrentTasks({
       pendingIssues: cpuPercent(pendingSamples[0], pendingEnd),
       pendingPeakTenSecondCpu: peakTenSecondCpu(pendingSamples),
     },
+    concurrentCpuSamples: {
+      foregroundConversation: foregroundSamples,
+      pendingIssues: pendingSamples,
+    },
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
 }
@@ -889,13 +919,16 @@ export function createDesktopScenario({
         resultDir,
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
+      let concurrentCpuSamples = null
       const finishRecording = () =>
         stopPerformanceRecording(
           client,
           resultDir,
           target,
           reportPath,
-          threadTiming ? trace => formatRendererThreadTiming(trace, pids) : undefined
+          threadTiming
+            ? trace => ({ ...formatRendererThreadTiming(trace, pids), concurrentCpuSamples })
+            : undefined
         )
       const sampleProcesses = async phase => {
         const snapshot = JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
@@ -1100,7 +1133,11 @@ export function createDesktopScenario({
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
-        const { concurrentCpuPercent, foregroundWindow } = await measureConcurrentTasks({
+        const {
+          concurrentCpuPercent,
+          foregroundWindow,
+          concurrentCpuSamples: measuredCpuSamples,
+        } = await measureConcurrentTasks({
           control,
           workspacePath,
           uiTimeoutMs,
@@ -1115,6 +1152,7 @@ export function createDesktopScenario({
           finishConcurrent,
           streamMilestones,
         })
+        concurrentCpuSamples = measuredCpuSamples
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
           (sum, count) => sum + count * measuredToolBatch,
@@ -1151,6 +1189,7 @@ export function createDesktopScenario({
             end: { ...end, ...endMetrics },
           },
           concurrentCpuPercent,
+          concurrentCpuSamples,
           turnUpdates,
           heapSamples: samples,
           processSamples,

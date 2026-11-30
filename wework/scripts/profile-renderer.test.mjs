@@ -45,11 +45,22 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25 },
       { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30 },
       { ...primary, ph: 'X', name: 'RunTask', ts: 31, dur: 8, tdur: 7 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, args },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 41, dur: 4, tdur: 3, args },
+      { ...primary, ph: 'X', name: 'ResourceSendRequest', ts: 42, dur: 2, args },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 50 },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 51, dur: 4, tdur: 3 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60 },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3, args },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70 },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 71, dur: 4 },
     ],
   }
   expect(formatRendererThreadTiming(trace, [10])).toEqual({
     idleWindowUs: { start: 1, end: 4 },
     singleTaskWindowUs: { start: 15, end: 25 },
+    concurrentConversationWindowUs: { start: 40, end: 50 },
+    concurrentPendingWindowUs: { start: 60, end: 70 },
     traceEvents: [
       { ...primary, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'CrRendererMain' } },
       { ...worker, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'V8Worker' } },
@@ -72,6 +83,12 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 15, dur: 5 },
       { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25, s: 't' },
       { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, s: 't' },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 41, dur: 4, tdur: 3 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 50, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60, s: 't' },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70, s: 't' },
     ],
   })
 })
