@@ -49,6 +49,9 @@ const PYTHON_RUNTIME_STARTUP_PEERS = [
   'model-routing',
   'human-interactions',
   'runtime-task-queue',
+  'desktop-device-identity',
+  'stand-in',
+  'goal-state-sync',
 ]
 
 export function linuxCoreCheckpointResources(checkpoint) {
