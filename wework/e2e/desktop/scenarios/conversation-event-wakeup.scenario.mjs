@@ -786,8 +786,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
               'Confirmed CI success must keep the review wait armed'
             )
           }
-          const deadline =
-            Date.now() + (phase === 'pause' ? 17000 : phase === 'review_feedback' ? 0 : 1500)
+          const deadline = Date.now() + (phase === 'pause' ? 17000 : 1500)
           while (Date.now() < deadline) {
             assert.equal(modelRequests, requestsBefore, 'Waiting must not poll through model turns')
             await new Promise(resolve => setTimeout(resolve, 100))

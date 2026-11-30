@@ -98,26 +98,57 @@ pub(super) async fn read_branch_history(
 async fn read_github(
     instance: &str,
     input: &Value,
-    query: Value,
+    request: Value,
     include_summary: bool,
 ) -> Result<(ApiReply, String), AppIpcError> {
-    let mut response = time_read_phase(
+    let mut response = github_reply(instance, input, &request).await?;
+    let summary_bubbled = include_summary && needs_core_status(&response.data);
+    if summary_bubbled {
+        // GraphQL non-null propagation can erase the PR on an optional field error.
+        // Validate the available identity, then independently fetch required CI fields.
+        github_profile(instance, input, &response.data["data"])?;
+        if let Some(expected) = input.get("repositoryId") {
+            let observed = &response.data["data"]["repository"]["databaseId"];
+            if !response.data["data"]["repository"].is_null() {
+                verify_repository_id(observed, expected)?;
+            }
+        }
+        let mut core = input.clone();
+        core["includeReviewFeedback"] = json!(false);
+        response = github_reply(instance, input, &query(&core)?).await?;
+    }
+    let (mut request, profile) = checked_pull_request(
+        instance,
+        input,
+        &response.data,
+        include_summary && !summary_bubbled,
+        true,
+    )?;
+    if summary_bubbled {
+        request["reviewFeedbackSummaryUnavailable"] = json!(true);
+    }
+    response.data = request;
+    Ok((response, profile))
+}
+
+async fn github_reply(
+    instance: &str,
+    input: &Value,
+    query: &Value,
+) -> Result<ApiReply, AppIpcError> {
+    time_read_phase(
         "graphql",
         api_request(
             "github",
             instance,
             "POST",
             "graphql",
-            Some(ApiBody::GitHubGraphql(&query)),
+            Some(ApiBody::GitHubGraphql(query)),
             input["number"].as_u64(),
         ),
     )
     .await
-    .map_err(|failure| failure.error)?;
-    let (request, profile) =
-        checked_pull_request(instance, input, &response.data, include_summary, true)?;
-    response.data = request;
-    Ok((response, profile))
+    .map_err(|failure| failure.error)
 }
 
 const GITLAB_STATUS_QUERY: &str = "query($path: ID!, $iid: String!) {
@@ -287,6 +318,33 @@ fn pull_request_error_field(error: &Value) -> Option<&str> {
     path[2].as_str()
 }
 
+fn allowed_pr_errors(response: &Value, include_summary: bool, allow_head_repository: bool) -> bool {
+    response["errors"].is_null()
+        || response["errors"].as_array().is_some_and(|errors| {
+            errors.iter().all(|error| {
+                pull_request_error_field(error).is_some_and(|field| {
+                    (allow_head_repository && field == "headRepository")
+                        || (include_summary && REVIEW_SUMMARY_FIELDS.contains(&field))
+                })
+            })
+        })
+}
+
+fn has_summary_error(response: &Value) -> bool {
+    response["errors"].as_array().is_some_and(|errors| {
+        errors.iter().any(|error| {
+            pull_request_error_field(error)
+                .is_some_and(|field| REVIEW_SUMMARY_FIELDS.contains(&field))
+        })
+    })
+}
+
+fn needs_core_status(response: &Value) -> bool {
+    response["data"]["repository"]["pullRequest"].is_null()
+        && has_summary_error(response)
+        && allowed_pr_errors(response, true, true)
+}
+
 fn checked_pull_request(
     instance: &str,
     input: &Value,
@@ -299,19 +357,7 @@ fn checked_pull_request(
         .pointer("/data/repository/pullRequest")
         .filter(|value| value.is_object())
         .filter(|value| value["number"] == input["number"])
-        .filter(|_| {
-            // Preserve valid CI data when only fields optional for this read failed.
-            // Branch history validates its required head repository identity separately.
-            response["errors"].is_null()
-                || response["errors"].as_array().is_some_and(|errors| {
-                    errors.iter().all(|error| {
-                        pull_request_error_field(error).is_some_and(|field| {
-                            (allow_head_repository && field == "headRepository")
-                                || (include_summary && REVIEW_SUMMARY_FIELDS.contains(&field))
-                        })
-                    })
-                })
-        })
+        .filter(|_| allowed_pr_errors(response, include_summary, allow_head_repository))
         .cloned()
         .ok_or_else(|| {
             AppIpcError::new(
@@ -322,14 +368,7 @@ fn checked_pull_request(
     if let Some(expected) = input.get("repositoryId") {
         verify_repository_id(&response["data"]["repository"]["databaseId"], expected)?;
     }
-    if include_summary
-        && response["errors"].as_array().is_some_and(|errors| {
-            errors.iter().any(|error| {
-                pull_request_error_field(error)
-                    .is_some_and(|field| REVIEW_SUMMARY_FIELDS.contains(&field))
-            })
-        })
-    {
+    if include_summary && has_summary_error(response) {
         let fields = request.as_object_mut().unwrap();
         for field in REVIEW_SUMMARY_FIELDS {
             fields.remove(*field);
@@ -461,6 +500,14 @@ mod tests {
         let (mixed, _) = checked_pull_request(instance, &input, &response, true, true).unwrap();
         assert_eq!(mixed["statusCheckRollup"]["state"], "SUCCESS");
         assert_eq!(mixed["reviewFeedbackSummaryUnavailable"], true);
+        let mut bubbled = response.clone();
+        bubbled["data"]["repository"]["pullRequest"] = Value::Null;
+        assert!(needs_core_status(&bubbled));
+        bubbled["errors"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":["repository","pullRequest","statusCheckRollup"]}));
+        assert!(!needs_core_status(&bubbled));
         assert!(checked_pull_request(instance, &input, &response, false, true).is_err());
 
         response["data"]["repository"]["databaseId"] = json!(43);

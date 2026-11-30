@@ -31,11 +31,12 @@ impl RuntimeWorkRpcHandler {
         } else {
             Box::new(comments.iter())
         };
+        let instance = super::super::git_connections::instance(&input, platform)?;
         let ids: Vec<_> = notes
             .filter_map(|comment| {
                 super::super::git_connections::comment_event_id(
                     platform,
-                    input["instance"].as_str().unwrap_or_default(),
+                    &instance,
                     input["repository"].as_str().unwrap_or_default(),
                     comment,
                     false,

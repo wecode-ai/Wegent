@@ -51,19 +51,32 @@ fn git_review_collection_is_requested_by_active_shared_consumers() {
         review["subscription"]["task_id"] = json!("review");
         review["subscription"]["match"] =
             json!({"$any":[{"/external/eventType":"tracked.review_feedback"}]});
+        let mut later = review.clone();
+        later["subscription"]["task_id"] = json!("later-review");
+        later["subscription"]["source"]["enabledAfter"] = json!("2026-11-15T00:00:02Z");
+        later["subscription"]["match"] =
+            json!({"$any":[{"$not":{"/external/eventType":"tracked.status"}}]});
         run(&mut state, checks, 0);
         let active = run(&mut state, review, 0);
+        let later = run(&mut state, later, 0);
         assert_eq!(state["observations"].as_object().unwrap().len(), 1);
         let lease = run(&mut state, json!({"action":"claim"}), 1);
         let request = json!({"action":"read_lease","observationId":lease["observation"]["id"],"leaseId":lease["lease"]["id"]});
-        assert_eq!(
-            run(&mut state, request.clone(), 2)["includeReviewFeedback"],
-            true
-        );
+        let first = run(&mut state, request.clone(), 2);
+        assert_eq!(first["includeReviewFeedback"], true);
+        assert_eq!(first["reviewFeedbackSince"], "2026-11-15T00:00:00Z");
         run(
             &mut state,
             json!({"action":"cancel","subscriptionId":active["subscriptionId"]}),
             3,
+        );
+        let still_active = run(&mut state, request.clone(), 4);
+        assert_eq!(still_active["includeReviewFeedback"], true);
+        assert_eq!(still_active["reviewFeedbackSince"], "2026-11-15T00:00:02Z");
+        run(
+            &mut state,
+            json!({"action":"cancel","subscriptionId":later["subscriptionId"]}),
+            4,
         );
         assert_eq!(run(&mut state, request, 4)["includeReviewFeedback"], false);
         let mut commit = commit_input(&lease, json!({"id":"status","eventType":"git.event"}));

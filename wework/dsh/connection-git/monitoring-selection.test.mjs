@@ -105,7 +105,10 @@ function fixture(platform) {
         } else if (input.operation === 'change_request_review_threads') {
           data = {
             url: `https://github.com/org/repo/pull/${input.number}`,
-            reviewThreads: { nodes: state.threads ?? [], pageInfo: { hasNextPage: false } },
+            reviewThreads: {
+              nodes: state.threads ?? [],
+              pageInfo: state.threadPageInfo ?? { hasNextPage: false },
+            },
           }
         } else assert.fail('Unexpected operation: ' + input.operation)
         return {
@@ -730,7 +733,19 @@ test('GitLab MR discussions and approval changes share the on-demand review coll
     checkpoint = page.nextCheckpoint
     return [...events, ...page.events]
   }
-  assert.deepEqual(await cycle(), [])
+  f.state.approvals = {
+    approved: false,
+    approved_by: [
+      { user: { id: 8 }, approved_at: OLD },
+      { user: { id: 9 }, approved_at: reviewFeedbackSince },
+    ],
+  }
+  const initial = await cycle()
+  assert.deepEqual(
+    initial.map(event => event.external.objectKind),
+    ['approvals']
+  )
+  assert.equal(initial[0].at, reviewFeedbackSince)
   const nextCycle = async () => {
     t.mock.timers.tick(60_000)
     const status = await collect(checkpoint)
@@ -937,6 +952,7 @@ test('check and comment failures preserve independent progress and same-second f
   t.mock.timers.tick(45_000)
   f.state.threads[0].isResolved = true
   await collect()
+  assert.equal(f.calls.at(-1).includeReviewFeedback, undefined)
   assert.equal((await collect()).resourceStates[0].checkDetailsErrorCode, 'request_timeout')
   assert.equal((await collect()).resourceStates[0].reviewFeedbackErrorCode, 'request_timeout')
   assert.deepEqual((await collect()).events, [])
@@ -1008,5 +1024,82 @@ for (const platform of ['github', 'gitlab']) {
       code: 'connector_auth_required',
     })
     await assert.rejects(collect(true), { code: 'connector_auth_required' })
+  })
+}
+
+test('GitLab discussion batches resume the validated note position', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const f = fixture('gitlab')
+  const provider = createProvider('gitlab')
+  const source = {
+    ...(await f.discover([pr(1)])),
+    observeCurrentStatus: true,
+    enabledAfter: new Date().toISOString(),
+  }
+  const notes = Array.from({ length: 205 }, (_, index) => ({
+    id: index + 1,
+    body: 'Note ' + index,
+    updated_at: source.enabledAfter,
+  }))
+  f.state.discussions = [{ id: 'large-discussion', individual_note: false, notes }]
+  let checkpoint = {}
+  const collect = async () => {
+    const page = await provider.collect(f.ctx, { source, checkpoint, includeReviewFeedback: true })
+    checkpoint = page.nextCheckpoint
+    return page
+  }
+  await collect()
+  const first = await collect()
+  assert.equal(first.events.length, 100)
+  assert.equal(checkpoint.reviewFeedback.phases.discussions.discussionResume.note, 100)
+  // Other independent endpoints get a turn before the next discussion batch.
+  await collect()
+  await collect()
+  const second = await collect()
+  assert.equal(second.events.length, 100)
+  assert.equal(checkpoint.reviewFeedback.phases.discussions.discussionResume.note, 200)
+  const third = await collect()
+  assert.deepEqual(
+    [...first.events, ...second.events, ...third.events].map(event => event.external.payload.id),
+    notes.map(note => note.id)
+  )
+  assert.equal(checkpoint.reviewFeedback.phases.discussions.discussionResume, undefined)
+})
+
+for (const badCursor of ['same-cursor', '']) {
+  test(`an invalid GitHub thread cursor (${badCursor || 'empty'}) backs off only the thread phase`, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    const f = fixture('github')
+    const provider = createProvider('github')
+    const source = {
+      ...(await f.discover([pr(1)])),
+      observeCurrentStatus: true,
+      enabledAfter: new Date().toISOString(),
+    }
+    f.state.threads = [{ id: 'thread', isResolved: false }]
+    f.state.threadPageInfo = { hasNextPage: true, endCursor: 'same-cursor' }
+    let checkpoint = {}
+    const collect = async () => {
+      const page = await provider.collect(f.ctx, {
+        source,
+        checkpoint,
+        includeReviewFeedback: true,
+      })
+      checkpoint = page.nextCheckpoint
+      return page
+    }
+    await collect()
+    for (let phase = 0; phase < 4; phase++) await collect()
+    assert.equal(checkpoint.reviewFeedback.phases.review_thread.cursor, 'same-cursor')
+    f.state.threadPageInfo.endCursor = badCursor
+    const failed = await collect()
+    assert.equal(failed.resourceStates[0].reviewFeedbackErrorCode, 'source_read_cursor_invalid')
+    assert.equal(checkpoint.reviewFeedback.phases.review_thread.cursor, undefined)
+    assert.ok(checkpoint.reviewFeedback.seen['review_thread:thread'])
+    f.state.threadPageInfo = { hasNextPage: false }
+    t.mock.timers.tick(60_000)
+    f.state.issueComments = [{ id: 91, body: 'New comment', updated_at: new Date().toISOString() }]
+    await collect()
+    assert.equal((await collect()).events[0].external.payload.id, 91)
   })
 }

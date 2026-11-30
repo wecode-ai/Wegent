@@ -217,6 +217,7 @@ export function createTrackedCollector(helpers) {
       return statusPage(events)
     }
     if (statusWait && !readChecks) {
+      const querySummary = reviewEnabled && (!github || !(next.reviewSummaryRetryAt > now))
       let data
       try {
         const response = await ctx.git.read(
@@ -226,11 +227,15 @@ export function createTrackedCollector(helpers) {
             profile: source.profile,
             operation: 'change_request_status',
             repositoryId: source.id,
-            ...(reviewEnabled ? { includeReviewFeedback: true } : {}),
+            ...(querySummary ? { includeReviewFeedback: true } : {}),
           },
           { signal: collectionSignal() }
         )
         data = response.data
+        if (github && querySummary) {
+          if (data.reviewFeedbackSummaryUnavailable) next.reviewSummaryRetryAt = Date.now() + 60_000
+          else delete next.reviewSummaryRetryAt
+        }
       } catch (error) {
         if (
           !reviewOpen() ||
@@ -283,7 +288,7 @@ export function createTrackedCollector(helpers) {
           next,
           platform,
           reviewFeedbackSince ?? source.enabledAfter,
-          data.reviewFeedbackSummaryUnavailable
+          github && (!querySummary || data.reviewFeedbackSummaryUnavailable)
             ? undefined
             : fingerprint(
                 github

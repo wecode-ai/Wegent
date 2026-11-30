@@ -7,15 +7,24 @@ const OVERLAP_MS = 60_000
 const PHASES = ['issue_comment', 'review_comment', 'review', 'review_thread']
 const GITLAB_PHASES = ['discussions', 'reviewers', 'approvals']
 
-function* gitlabDiscussionRows(discussions, invalid) {
-  for (const discussion of discussions) {
+function* gitlabDiscussionRows(discussions, invalid, resume) {
+  for (let i = resume?.discussion ?? 0; i < discussions.length; i++) {
+    const discussion = discussions[i]
     if (typeof discussion.id !== 'string' || !Array.isArray(discussion.notes))
       throw invalid('Invalid GitLab discussion')
-    const notes = discussion.notes.filter(note => !privateGitLabPost(note) && !note.system)
-    for (const note of notes) {
-      yield { kind: discussion.individual_note ? 'issue_comment' : 'review_comment', row: note }
+    const start = i === resume?.discussion ? resume.note : 0
+    for (let j = start; j < discussion.notes.length; j++) {
+      const note = discussion.notes[j]
+      if (privateGitLabPost(note) || note.system) continue
+      yield {
+        kind: discussion.individual_note ? 'issue_comment' : 'review_comment',
+        row: note,
+        resume: { discussion: i, note: j + 1 },
+      }
     }
-    const resolvable = notes.filter(note => note.resolvable === true)
+    const resolvable = discussion.notes.filter(
+      note => !privateGitLabPost(note) && !note.system && note.resolvable === true
+    )
     if (resolvable.length) {
       if (resolvable.some(note => typeof note.resolved !== 'boolean'))
         throw invalid('Invalid GitLab discussion resolution')
@@ -26,9 +35,36 @@ function* gitlabDiscussionRows(discussions, invalid) {
           isResolved: resolvable.every(note => note.resolved),
           noteId: resolvable[0].id,
         },
+        resume: { discussion: i + 1, note: 0 },
       }
     }
   }
+}
+
+function paginationError(message) {
+  return Object.assign(new Error(message), { code: 'source_read_cursor_invalid' })
+}
+
+function secondPrecision(at) {
+  return typeof at === 'string' && /T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/i.test(at)
+}
+
+function atOrAfterActivation(at, activation) {
+  const parsed = Date.parse(at)
+  return (
+    Number.isFinite(parsed) &&
+    parsed >= (secondPrecision(at) ? Math.floor(activation / 1000) * 1000 : activation)
+  )
+}
+
+function latestApprovalAt(approvers, activation) {
+  return approvers.reduce((latest, entry) => {
+    const at = entry.approved_at
+    return atOrAfterActivation(at, activation) &&
+      (latest === undefined || Date.parse(at) > Date.parse(latest))
+      ? at
+      : latest
+  }, undefined)
 }
 
 function phasesFor(platform) {
@@ -43,7 +79,7 @@ function initialPhases(feedback, platform, now) {
   )
   const active = phases[names[feedback.phase ?? 0]]
   if (active) {
-    for (const key of ['until', 'page', 'cursor', 'boundary'])
+    for (const key of ['until', 'page', 'cursor', 'boundary', 'discussionResume'])
       if (feedback[key] !== undefined) active[key] = feedback[key]
   }
   for (const key of ['since', 'phase', 'until', 'page', 'cursor', 'boundary', 'errorPhase'])
@@ -74,7 +110,8 @@ export function scheduleReviewFeedback(next, platform, since, summary) {
     for (const progress of Object.values(feedback.phases)) {
       if (Date.parse(progress.since) < Date.parse(since)) {
         progress.since = since
-        for (const key of ['until', 'page', 'cursor', 'boundary']) delete progress[key]
+        for (const key of ['until', 'page', 'cursor', 'boundary', 'discussionResume'])
+          delete progress[key]
         progress.nextAt = Math.min(progress.nextAt, now)
       }
     }
@@ -161,6 +198,7 @@ export async function pollReviewFeedback(ctx, platform, source, next, target, he
       delete previous.page
       delete previous.cursor
       delete previous.boundary
+      delete previous.discussionResume
     }
   }
   updateReviewDeadline(feedback)
@@ -266,9 +304,13 @@ async function collectReviewFeedback(
     for (const [key, value] of seen) feedback.seen[key] = value
     return events
   }
+  // Validate the discussion page once per response before jumping to its saved position.
+  const discussionDigest = progress.discussionResume ? fingerprint(rows) : undefined
+  if (progress.discussionResume && progress.discussionResume.digest !== discussionDigest)
+    throw paginationError('GitLab discussion page changed; restart the read')
   const candidates =
     phase === 'discussions'
-      ? gitlabDiscussionRows(rows, invalid)
+      ? gitlabDiscussionRows(rows, invalid, progress.discussionResume)
       : rows.map(row => ({
           kind: phase,
           row: approvalsPage
@@ -277,7 +319,7 @@ async function collectReviewFeedback(
               ? { ...row, id: row?.user?.id }
               : row,
         }))
-  for (const { kind, row } of candidates) {
+  for (const { kind, row, resume } of candidates) {
     const threads = kind === 'review_thread'
     const approvals = kind === 'approvals'
     const reviewer = kind === 'reviewers'
@@ -313,16 +355,20 @@ async function collectReviewFeedback(
       transitions,
       ...(comment ? { updatedAt: row.updated_at ?? row.created_at } : {}),
     })
-    const at =
-      threads || approvals || reviewer || (kind === 'review' && previous)
-        ? new Date(now).toISOString()
-        : (row.updated_at ?? row.submitted_at ?? row.created_at)
-    const secondPrecision =
-      typeof at === 'string' && /T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/i.test(at)
     const activation = Date.parse(feedback.activationAfter ?? source.enabledAfter)
+    // Approvals with a native timestamp inside the activation window are new,
+    // even when their first read establishes the state baseline.
+    const initialApprovalAt =
+      approvals && !previous && !progress.baselineComplete
+        ? latestApprovalAt(row.approved_by, activation)
+        : undefined
+    const at =
+      initialApprovalAt ??
+      (threads || approvals || reviewer || (kind === 'review' && previous)
+        ? new Date(now).toISOString()
+        : (row.updated_at ?? row.submitted_at ?? row.created_at))
     const stateOnly = threads || approvals || reviewer
-    // Current-state objects have no source timestamp. Establish a silent first baseline.
-    if (stateOnly && !previous && !progress.baselineComplete) continue
+    if (stateOnly && !previous && !progress.baselineComplete && !initialApprovalAt) continue
     if (
       stateOnly &&
       !previous &&
@@ -333,12 +379,7 @@ async function collectReviewFeedback(
           : !row.approved_by.length && row.approved !== true)
     )
       continue
-    if (
-      !stateOnly &&
-      (!Number.isFinite(Date.parse(at)) ||
-        Date.parse(at) < (secondPrecision ? Math.floor(activation / 1000) * 1000 : activation))
-    )
-      continue
+    if (!stateOnly && !atOrAfterActivation(at, activation)) continue
     if (kind === 'review' && row.state === 'PENDING') continue
     const canonical = comment
       ? canonicalCommentId(platform, source, target.repository, row)
@@ -351,7 +392,9 @@ async function collectReviewFeedback(
             source,
             target.repository,
             kind,
-            [feedback.generation, transitions, digest],
+            initialApprovalAt
+              ? [digest, initialApprovalAt]
+              : [feedback.generation, transitions, digest],
             reviewer ? `${target.number}:${row.id}` : row.id
           )
         : objectVersion(
@@ -374,7 +417,7 @@ async function collectReviewFeedback(
         platform,
         ...parseProfile(source.profile),
         eventType: 'tracked.review_feedback',
-        ...(secondPrecision ? { timestampPrecision: 'second' } : {}),
+        ...(secondPrecision(at) ? { timestampPrecision: 'second' } : {}),
         entityKind: 'change_request',
         entityId: target.number,
         repositoryPath: target.repository,
@@ -393,13 +436,15 @@ async function collectReviewFeedback(
         payload: row,
       },
     })
-    // GitLab discussions can contain more than one page of notes. Commit a bounded event batch
-    // and revisit the same page; durable note versions suppress already processed rows.
+    // GitLab discussions can contain more than one bounded event batch.
     if (!github && events.length >= PAGE_SIZE) {
+      if (resume)
+        progress.discussionResume = { ...resume, digest: discussionDigest ?? fingerprint(rows) }
       progress.nextAt = Date.now()
       return finishPage()
     }
   }
+  delete progress.discussionResume
   const hasMore = threadPage
     ? result.data.reviewThreads.pageInfo?.hasNextPage
     : !approvalsPage && !reviewersPage && rows.length === PAGE_SIZE
@@ -407,7 +452,7 @@ async function collectReviewFeedback(
     if (threadPage) {
       const cursor = result.data.reviewThreads.pageInfo.endCursor
       if (typeof cursor !== 'string' || !cursor || cursor === progress.cursor)
-        throw invalid('Invalid review thread cursor')
+        throw paginationError('Invalid review thread cursor')
       progress.cursor = cursor
     } else progress.page = page + 1
   } else {

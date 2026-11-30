@@ -51,9 +51,11 @@ pub(super) fn valid_activation(source: &Value) -> bool {
 }
 
 pub(super) fn apply(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
-    super::validation::validate(state)?;
+    let action = text(input, "action")?;
+    let review_demand =
+        super::validation::validate_with_review_demand(state, action == "read_lease")?;
     super::collector::upgrade_validated(state);
-    match text(input, "action")? {
+    match action {
         "attach" => attach(state, input, now),
         "observe" => super::observers::observe(state, input, now),
         "renew_observer" => super::observers::renew(state, input, now),
@@ -79,28 +81,9 @@ pub(super) fn apply(state: &mut Value, input: &Value, now: i64) -> Result<Value>
         "fail" => fail(state, input, now),
         "read_lease" => {
             let row = leased(state, input, now)?.clone();
-            let review_feedback_since =
-                if wegent_protocol::connection_events::is_git_status_observation(&row["source"]) {
-                    state["subscriptions"]
-                        .as_object()
-                        .unwrap()
-                        .values()
-                        .filter(|subscription| {
-                            subscription["observationId"] == row["id"]
-                                && subscription["status"] == "armed"
-                                && wegent_protocol::connection_events::requests_review_feedback(
-                                    &subscription["intent"]["match"],
-                                )
-                        })
-                        .filter_map(|subscription| {
-                            let at = &subscription["activation"]["enabledAfter"];
-                            Some((event_time(at)?, at.clone()))
-                        })
-                        .min_by_key(|(at, _)| *at)
-                        .map(|(_, at)| at)
-                } else {
-                    None
-                };
+            let review_feedback_since = review_demand
+                .get(row["id"].as_str().unwrap())
+                .map(|(_, at)| at.clone());
             Ok(
                 json!({"observation":row, "includeReviewFeedback":review_feedback_since.is_some(),"reviewFeedbackSince":review_feedback_since}),
             )

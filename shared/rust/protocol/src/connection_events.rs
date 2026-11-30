@@ -96,11 +96,27 @@ pub fn event_identity(source: &Value, event: &Value) -> Value {
 }
 
 pub fn requests_review_feedback(filter: &Value) -> bool {
-    filter["/external/eventType"] == "tracked.review_feedback"
-        || filter["$any"].as_array().is_some_and(|branches| {
+    let fixed = [
+        ("/eventType", "git.event"),
+        ("/external/eventType", "tracked.review_feedback"),
+        ("/external/entityKind", "change_request"),
+    ];
+    // Other payload predicates can refine demand, but must not exclude possible
+    // review events merely because they omit an explicit event-type equality.
+    let allows = |branch: &Value| {
+        fixed.iter().all(|(field, expected)| {
+            branch.get(*field).is_none_or(|value| value == *expected)
+                && branch
+                    .get("$not")
+                    .and_then(negated_condition)
+                    .is_none_or(|(pointer, value)| pointer != *field || value != *expected)
+        })
+    };
+    allows(filter)
+        && filter.get("$any").is_none_or(|branches| {
             branches
-                .iter()
-                .any(|branch| branch["/external/eventType"] == "tracked.review_feedback")
+                .as_array()
+                .is_some_and(|branches| branches.iter().any(allows))
         })
 }
 
@@ -449,6 +465,33 @@ mod tests {
             &corrupt_intent,
             &json!(true)
         ));
+    }
+
+    #[test]
+    fn review_demand_respects_common_and_alternative_event_types() {
+        for (filter, expected) in [
+            (json!({}), true),
+            (json!({"/eventType":"document.updated"}), false),
+            (json!({"/external/eventType":"tracked.status"}), false),
+            (
+                json!({"$any":[{"$not":{"/external/eventType":"tracked.status"}}]}),
+                true,
+            ),
+            (
+                json!({"$any":[{"$not":{"/external/eventType":"tracked.review_feedback"}}]}),
+                false,
+            ),
+            (
+                json!({"/external/eventType":"tracked.status","$any":[{"/external/eventType":"tracked.review_feedback"}]}),
+                false,
+            ),
+            (
+                json!({"$any":[{"/external/eventType":"tracked.status"},{"/external/objectKind":"review_thread"}]}),
+                true,
+            ),
+        ] {
+            assert_eq!(requests_review_feedback(&filter), expected, "{filter}");
+        }
     }
 
     #[test]
