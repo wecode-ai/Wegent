@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 1199,
+      "max": 1799
+    },
+    "mysqlRowsExamined": {
+      "expected": 339,
+      "max": 509
+    },
+    "redisCommands": {
+      "expected": 12777,
+      "max": 19166
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 35500,
   "scenario": "./scenarios/stand-in-memory-learning.scenario.mjs",
   "scenarioOnly": true,

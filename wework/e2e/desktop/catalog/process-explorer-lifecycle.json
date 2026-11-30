@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 172500,
   "scenario": "./scenarios/process-explorer-lifecycle.scenario.mjs",
   "scenarioOnly": true,

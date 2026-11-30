@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 83010,
   "scenario": "./scenarios/archived-fork-cleanup.scenario.mjs",
   "scenarioOnly": true,

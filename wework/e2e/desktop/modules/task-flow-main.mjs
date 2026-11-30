@@ -3,9 +3,12 @@ import {
   verifyLocalExecutorUsesCloudSocketUrl,
 } from './cloud-environment.mjs'
 
+import { startResourceBudget } from '../resource-budget-report.mjs'
+
 import { tmpdir } from 'node:os'
 import { startAsyncResourceDiagnostics } from '../../../../.github/scripts/node-async-resource-diagnostics.mjs'
 import { closeExitedProcessOutput, flushProcessOutput } from '../process-output.mjs'
+import { processIsAlive } from '../process-lifecycle.mjs'
 import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS } from '../upgrade-suite.mjs'
@@ -1247,6 +1250,7 @@ async function main() {
   let phase = 'startup'
   let desktopScenarioVerified = false
   let testFailed = false
+  let finishResourceBudget
   const stopAsyncDiagnostics = startAsyncResourceDiagnostics(
     join(resultDir, 'node-async-resource-diagnostics.jsonl')
   )
@@ -1258,6 +1262,16 @@ async function main() {
     desktopScenario = await loadDesktopScenario(process.env.WEWORK_E2E_DESKTOP_SCENARIO_MODULE, {
       appIdentifier,
       checkpoint: SELECTED_DESKTOP_SEGMENT,
+      async measureCheckpoint(checkpoint, run) {
+        const finish = await startResourceBudget(checkpoint, cloudEnvironment, resultDir)
+        try {
+          await run()
+        } catch (error) {
+          await finish({ failed: true }).catch(console.error)
+          throw error
+        }
+        await finish()
+      },
       captureScreenshot: (control, name, selector, options) =>
         captureVerificationScreenshot(control, name, selector, options),
       codexSqliteHome,
@@ -1757,6 +1771,14 @@ async function main() {
       /^https?:/,
       'The Electron desktop controller did not connect from its local renderer origin'
     )
+    const budgetCheckpoint = SELECTED_DESKTOP_SEGMENT ?? (MEMORY_ONLY ? 'macos-memory' : null)
+    if (budgetCheckpoint) {
+      finishResourceBudget = await startResourceBudget(
+        budgetCheckpoint,
+        cloudEnvironment,
+        resultDir
+      )
+    }
     if (usesNativeCloudInspector) {
       assert.ok(cloudEnvironment, 'Native desktop login requires the real Backend environment')
       nativeCloudLogin = nativeCloudAuthorizationFixture(
@@ -4837,6 +4859,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     // Anchor the follow-up measurement to the failure itself; the diagnostic
     // captures below can consume several seconds of wall-clock time.
     const failedAt = Date.now()
+    const finish = finishResourceBudget
+    finishResourceBudget = undefined
+    await finish?.({ failed: true }).catch(console.error)
     if (String(error).includes('Timed out delivering UI action')) {
       // Sample the stalled renderer without retrying or relaxing the failed command.
       const stopProfile = await startRendererCpuProfile(
@@ -4998,7 +5023,20 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         })
       }
     }
-    await runTeardownStep('desktop application', async () => stopDesktopAppProcess(app))
+    if (finishResourceBudget) {
+      await runTeardownStep('resource budget', finishResourceBudget)
+    }
+    await runTeardownStep('desktop application', async () => {
+      try {
+        if (process.platform === 'linux' && !testFailed && app && processIsAlive(app.pid)) {
+          // Host quit waits for its managed runtime, including Codex writers
+          // in separate process groups, before exiting.
+          await control.command('quitApp', 'body', { exitProcessId: app.pid })
+        }
+      } finally {
+        await stopDesktopAppProcess(app)
+      }
+    })
     await runTeardownStep('native cloud authorization', async () => nativeCloudLogin?.restore())
     // Scenario fixtures can still need the controller, proxies, and backend during cleanup.
     await runTeardownStep('desktop scenario', async () => desktopScenario?.cleanup?.())
@@ -5060,12 +5098,14 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       }
     } else {
       if (teardownFailures.length > 0) {
-        throw new AggregateError(
+        const error = new AggregateError(
           teardownFailures.map(failure => failure.error),
           `Desktop E2E teardown failed: ${teardownFailures
-            .map(failure => failure.label)
-            .join(', ')}`
+            .map(failure => `${failure.label}: ${failure.error}`)
+            .join('; ')}`
         )
+        await writeFile(join(resultDir, 'failure.txt'), `${error.stack ?? error.message}\n`)
+        throw error
       }
       if (cleanupError) throw cleanupError
     }
