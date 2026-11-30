@@ -116,38 +116,50 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
   const event = (
     id,
     text,
-    topicId = phase === 'workflow_conflict' ? WORKFLOW_CONFLICT_TOPIC : 'release-document'
+    topicId = phase === 'review_feedback'
+      ? PREEXISTING_CHECKS_TOPIC
+      : phase === 'workflow_conflict'
+        ? WORKFLOW_CONFLICT_TOPIC
+        : 'release-document'
   ) => ({
     id,
-    eventType: phase === 'workflow_conflict' ? 'git.event' : 'message.received',
+    eventType: ['review_feedback', 'workflow_conflict'].includes(phase)
+      ? 'git.event'
+      : 'message.received',
     topicId,
     text,
     at: new Date().toISOString(),
-    ...(phase === 'workflow'
+    ...(phase === 'review_feedback'
       ? {
-          objectId: WORKFLOW_CONFLICT_TOPIC,
+          objectId: PREEXISTING_CHECKS_TOPIC,
           version: id,
-          external: {
-            eventType: 'tracked.workflow_run',
-            payload: {
-              id: 44231414768,
-              head_sha: 'a'.repeat(40),
-              status: 'completed',
-              conclusion: 'failure',
-            },
-          },
+          external: { eventType: 'tracked.review_feedback', payload: { body: 'Review feedback' } },
         }
-      : phase === 'workflow_conflict'
+      : phase === 'workflow'
         ? {
             objectId: WORKFLOW_CONFLICT_TOPIC,
             version: id,
             external: {
-              eventType: 'tracked.workflow_run_pr_conflict',
-              url: 'https://github.com/org/repo/pull/17',
-              payload: { id: 44231414768, head_sha: 'a'.repeat(40), run_attempt: 1 },
+              eventType: 'tracked.workflow_run',
+              payload: {
+                id: 44231414768,
+                head_sha: 'a'.repeat(40),
+                status: 'completed',
+                conclusion: 'failure',
+              },
             },
           }
-        : {}),
+        : phase === 'workflow_conflict'
+          ? {
+              objectId: WORKFLOW_CONFLICT_TOPIC,
+              version: id,
+              external: {
+                eventType: 'tracked.workflow_run_pr_conflict',
+                url: 'https://github.com/org/repo/pull/17',
+                payload: { id: 44231414768, head_sha: 'a'.repeat(40), run_attempt: 1 },
+              },
+            }
+          : {}),
   })
 
   async function verifyWorkflowReplay(control, getTask, originalEvent) {
@@ -428,6 +440,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
 
         for (const story of [
           'ordinary',
+          'review_feedback',
           'workflow',
           'workflow_conflict',
           'goal',
@@ -438,7 +451,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
         ]) {
           phase = story
           await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
-            value: `${MARKER}_${phase} ${['ordinary', 'workflow', 'workflow_conflict'].includes(phase) ? '' : '请创建持续目标，'}请订阅文档变化并在变化后继续。`,
+            value: `${MARKER}_${phase} ${['ordinary', 'review_feedback', 'workflow', 'workflow_conflict'].includes(phase) ? '' : '请创建持续目标，'}请订阅文档变化并在变化后继续。`,
           })
           await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, { enabled: true })
           await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
@@ -682,6 +695,19 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           // A negative observation window verifies that unrelated events and a
           // user pause never start model turns. This is not a UI readiness delay.
           events.push(event(`${phase}-ignored`, 'Unrelated document signal', 'unrelated-document'))
+          if (phase === 'review_feedback') {
+            const success = event('review-settled-ci', 'Already confirmed CI success')
+            success.external = {
+              eventType: 'tracked.status',
+              headSha: PREEXISTING_CHECKS_HEAD,
+              objectKind: 'settled_ci_probe',
+              payload: {
+                headRefOid: PREEXISTING_CHECKS_HEAD,
+                statusCheckRollup: { state: 'SUCCESS' },
+              },
+            }
+            events.push(success)
+          }
           if (phase === 'workflow_conflict') {
             const stale = event('workflow-conflict-stale', 'Conflict on a stale head')
             stale.external.payload.head_sha = 'b'.repeat(40)
@@ -703,6 +729,23 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
             }
           }
           await saveEvents()
+          if (phase === 'review_feedback') {
+            await waitForValue(
+              getTask,
+              result =>
+                result.task.runtimeHandle?.connectionEventSubscriptions?.some(
+                  item =>
+                    item.subscription_key === `${MARKER}_${phase}` &&
+                    item.resource_events?.some(
+                      event =>
+                        event.topicId === PREEXISTING_CHECKS_TOPIC &&
+                        event.external?.objectKind === 'settled_ci_probe'
+                    )
+                ),
+              'The real collector must capture the previously confirmed CI success',
+              30000
+            )
+          }
           if (phase === 'workflow' || phase === 'workflow_conflict') {
             const savedAt = Date.now()
             await waitForValue(
@@ -730,7 +773,21 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
               30000
             )
           }
-          const deadline = Date.now() + (phase === 'pause' ? 17000 : 1500)
+          if (phase === 'review_feedback') {
+            assert.equal(
+              (await getTask()).task.runtimeHandle?.connectionEventSubscriptions?.find(
+                item => item.subscription_key === `${MARKER}_${phase}`
+              )?.status,
+              'armed'
+            )
+            assert.equal(
+              modelRequests,
+              requestsBefore,
+              'Confirmed CI success must keep the review wait armed'
+            )
+          }
+          const deadline =
+            Date.now() + (phase === 'pause' ? 17000 : phase === 'review_feedback' ? 0 : 1500)
           while (Date.now() < deadline) {
             assert.equal(modelRequests, requestsBefore, 'Waiting must not poll through model turns')
             await new Promise(resolve => setTimeout(resolve, 100))

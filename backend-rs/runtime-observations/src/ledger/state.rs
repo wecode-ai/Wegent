@@ -77,7 +77,34 @@ pub(super) fn apply(state: &mut Value, input: &Value, now: i64) -> Result<Value>
         "claim" => claim(state, now),
         "renew" => renew(state, input, now),
         "fail" => fail(state, input, now),
-        "read_lease" => Ok(json!({"observation":leased(state,input,now)?})),
+        "read_lease" => {
+            let row = leased(state, input, now)?.clone();
+            let review_feedback_since =
+                if wegent_protocol::connection_events::is_git_status_observation(&row["source"]) {
+                    state["subscriptions"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .filter(|subscription| {
+                            subscription["observationId"] == row["id"]
+                                && subscription["status"] == "armed"
+                                && wegent_protocol::connection_events::requests_review_feedback(
+                                    &subscription["intent"]["match"],
+                                )
+                        })
+                        .filter_map(|subscription| {
+                            let at = &subscription["activation"]["enabledAfter"];
+                            Some((event_time(at)?, at.clone()))
+                        })
+                        .min_by_key(|(at, _)| *at)
+                        .map(|(_, at)| at)
+                } else {
+                    None
+                };
+            Ok(
+                json!({"observation":row, "includeReviewFeedback":review_feedback_since.is_some(),"reviewFeedbackSince":review_feedback_since}),
+            )
+        }
         "commit" => commit(state, input, now),
         "claim_delivery" => claim_delivery(state, now),
         "renew_delivery" => renew_delivery(state, input, now),
@@ -447,7 +474,20 @@ fn finish_collection(row: &mut Value, page: &Value, now: i64) -> Result<()> {
                 .min(3_600_000)
         })
         .unwrap_or(15_000);
-    row["nextPollAt"] = json!(if refresh_pending { 0 } else { now + delay });
+    let git_deadline = if error.is_none()
+        && wegent_protocol::connection_events::is_git_status_observation(&row["source"])
+    {
+        page["nextPollAt"]
+            .as_i64()
+            .map(|deadline| deadline.clamp(now, now + delay))
+    } else {
+        None
+    };
+    row["nextPollAt"] = json!(if refresh_pending {
+        0
+    } else {
+        git_deadline.unwrap_or(now + delay)
+    });
     row["collectedForceVersion"] = row["lease"]["forceVersion"].clone();
     row["lease"] = Value::Null;
     Ok(())
@@ -514,6 +554,14 @@ fn commit(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
     row["lastCollectedAt"] = json!(now);
     finish_collection(row, page, now)?;
     row["lastCommit"] = json!({"leaseId":input["leaseId"],"accepted":true,"sequence":sequence,"pageFingerprint":hash(page)});
+    if wegent_protocol::connection_events::is_git_status_observation(&row["source"])
+        && page["nextPollAt"].is_i64()
+        && row["nextPollAt"]
+            .as_i64()
+            .is_some_and(|deadline| deadline <= now)
+    {
+        row["lastCommit"]["continueCollection"] = json!(true);
+    }
     let receipt = row["lastCommit"].clone();
     let mut deliveries = Vec::new();
     for subscription in state["subscriptions"]

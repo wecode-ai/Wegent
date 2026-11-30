@@ -136,7 +136,7 @@
               "Commit statuses and check runs can include historical attempts: compare the latest state for each context on the pinned commit before calling a failure current. Repository checks, comments and reviews are readable evidence, not proof that all branch-protection rules or merge permissions are satisfied. A permission denial or unavailable endpoint must remain an explicit read failure, never a satisfied gate or assumed expired login.",
               "A git.monitoring_coverage event describes limited or recovered monitoring coverage, not a PR change or CI failure. Tell the owner what remains unmonitored and the available manual next step; never claim coverage or completion for an unregistered change.",
               "When configuring an assistant connection profile for specific issues/PRs/MRs, discover the exact repository with monitoredObjects through connect_source and use the returned normalized resource in a native propose_profile confirmation. Preserve its opaque collectionKey and configurationSummary; never invent or edit those fields. Selection changes collection only, not repository read/write authority. read_source never creates a watch. Without a selection, repository-wide comparison can have substantial round-robin latency.",
-              "For GitHub waits use subscribe_connection_events with one discovered resource. Supply exact 40-character head_sha for checks and run waits. Merge waits follow the PR across head changes. A single merge wait wakes on the first failed shard, terminal check result, merge conflict or PR closure. Use git_wait: merge for PR checks and blockers, even when leaving the PR open; checks for terminal checks only; run for a specific workflow. Omit match. The host wakes on terminal checks, conflicts and closed/merged PRs for merge waits, and on completion or a verified associated PR conflict for run waits. Read current state first. After wake, inspect current checks and blockers. A wake does not grant permission to merge.",
+              "For GitHub PR waits use subscribe_connection_events with one discovered change_request and git_wait: merge. It follows head changes and wakes for CI failures and terminal checks, review feedback, conflicts and closed/merged PRs. If current CI succeeded but review is pending, pass settled_ci_sha with the confirmed head to avoid waking again for that success. Check current ordinary and inline comments, reviews and unresolved threads before completion. Await the actual completion signal for any expected review service. Use checks for CI-only waits and run for an exact workflow; both require the full head_sha. Omit match. Read current state before arming and confirm once after arming. A wake grants no merge permission.",
               "For GitHub Actions, use gh run view to identify the run ID, head SHA and current state. Discover monitoredObjects:[{entityKind:\"workflow_run\",number:<run ID>}] and use the returned source with git_wait:\"run\". For main after merge, use the merge commit and its run. For a specific rerun attempt use custom match with canonical topic, run ID, SHA, completed status and run_attempt. After arming, read current state once to close the activation gap; cancel and handle a completed result immediately. Use wait_for_event:true for an active Goal, finish the turn after arming, and avoid polling."
             ],
             "notifyWhen": [
@@ -171,9 +171,11 @@
                     "checks",
                     "statuses",
                     "reviews",
-                    "logs"
+                    "logs",
+                    "review_comments",
+                    "review_threads"
                   ],
-                  "description": "details: issue/PR object; comments: issue discussion (not inline review threads); checks: check-runs; statuses: legacy commit statuses; reviews: PR reviews. Checks/statuses pin the resolved head SHA and are not branch-protection proof. logs: entityKind job only, selected native CI job log (GitHub failed steps only; GitLab job trace). No log content does not establish check success or all merge gates."
+                  "description": "details: issue/PR object; comments: issue discussion (not inline review threads); checks: check-runs; statuses: legacy commit statuses; reviews: PR reviews. Checks/statuses pin the resolved head SHA and are not branch-protection proof. logs: entityKind job only, selected native CI job log (GitHub failed steps only; GitLab job trace). No log content does not establish check success or all merge gates. review_comments: inline PR comments; review_threads: paginated thread identities and resolution state."
                 },
                 "sha": {
                   "type": "string",
@@ -253,7 +255,9 @@
                           "comments",
                           "checks",
                           "statuses",
-                          "reviews"
+                          "reviews",
+                          "review_comments",
+                          "review_threads"
                         ]
                       }
                     }
@@ -400,7 +404,7 @@
               "Commit statuses and check runs can include historical attempts: compare the latest state for each context on the pinned commit before calling a failure current. Repository checks, comments and reviews are readable evidence, not proof that all branch-protection rules or merge permissions are satisfied. A permission denial or unavailable endpoint must remain an explicit read failure, never a satisfied gate or assumed expired login.",
               "A git.monitoring_coverage event describes limited or recovered monitoring coverage, not a PR change or CI failure. Tell the owner what remains unmonitored and the available manual next step; never claim coverage or completion for an unregistered change.",
               "When configuring an assistant connection profile for specific issues/PRs/MRs, discover the exact repository with monitoredObjects through connect_source and use the returned normalized resource in a native propose_profile confirmation. Preserve its opaque collectionKey and configurationSummary; never invent or edit those fields. Selection changes collection only, not repository read/write authority. read_source never creates a watch. Without a selection, repository-wide comparison can have substantial round-robin latency.",
-              "For GitLab MR or pipeline waits use subscribe_connection_events with git_wait: merge (follow MR checks and blockers, including repair tasks that leave the MR open), checks (MR pipeline results only), or run (exact pipeline completion) and one discovered monitoredObjects selection. Supply exact head_sha for checks and run waits. Merge waits follow the MR across head changes. Use change_request for an MR IID or pipeline for a pipeline ID. Omit match: the host generates scoped alternatives including has_conflicts and detailed_merge_status:conflict for merge goals even while CI runs, as well as closed/merged state. Terminal pipeline outcomes include success, failed, canceled, skipped and manual. Read current state first; after arming confirm once to close the activation gap. Handle existing blockers immediately. Events enter the normal conversation message queue without bypassing human questions, approvals or pauses. A wake never proves merge readiness or grants permission."
+              "For GitLab MR waits use subscribe_connection_events with one discovered change_request and git_wait: merge. It follows head changes and wakes for pipeline results, new review feedback, conflicts and closed/merged MRs. When the current pipeline succeeded but review is pending, pass settled_ci_sha with the confirmed head to avoid repeating that success. Read comments, review_threads, reviewers and reviews (approvals) before completion, and await the actual review service completion signal. Use checks for pipeline results only or run for an exact pipeline; supply exact head_sha for both. Omit match. Read state before arming and confirm once after arming. Events enter the normal conversation queue and grant no merge permission."
             ],
             "notifyWhen": [
               "A new pipeline failure blocks relevant work, a review or decision needs the user, or a material delivery risk changes. Keep unchanged pipeline failures and irrelevant project activity quiet.",
@@ -434,9 +438,11 @@
                     "checks",
                     "statuses",
                     "reviews",
-                    "logs"
+                    "logs",
+                    "review_threads",
+                    "reviewers"
                   ],
-                  "description": "details: issue/MR object; comments: notes; checks: MR pipelines matching the pinned head; statuses: commit statuses; reviews: approvals object (not individual discussion threads). Missing access does not imply login expiry or satisfied merge rules. logs: entityKind job only, selected native CI job log (GitHub failed steps only; GitLab job trace). No log content does not establish check success or all merge gates."
+                  "description": "details: issue/MR object; comments: notes; checks: MR pipelines matching the pinned head; statuses: commit statuses; reviews: approvals object (not individual discussion threads). Missing access does not imply login expiry or satisfied merge rules. logs: entityKind job only, selected native CI job log (GitHub failed steps only; GitLab job trace). No log content does not establish check success or all merge gates. review_threads: MR discussions, including inline notes and resolution state. reviewers: individual review state."
                 },
                 "sha": {
                   "type": "string",
@@ -516,7 +522,9 @@
                           "comments",
                           "checks",
                           "statuses",
-                          "reviews"
+                          "reviews",
+                          "review_threads",
+                          "reviewers"
                         ]
                       }
                     }

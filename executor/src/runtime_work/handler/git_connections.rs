@@ -2,6 +2,65 @@
 use super::*;
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn read_connected_git(&self, input: Value) -> Result<Value, AppIpcError> {
+        let platform = match input["providerId"].as_str() {
+            Some("@wegent/dsh-connection-git/github") => "github",
+            Some("@wegent/dsh-connection-git/gitlab") => "gitlab",
+            _ => "",
+        };
+        if input["reviewFeedbackComment"] != true || platform.is_empty() {
+            return super::super::git_connections::read(input).await;
+        }
+        let mut result = super::super::git_connections::read(input.clone()).await?;
+        let Some(owner) = self
+            .backend_connection_snapshot()?
+            .and_then(|connection| connection.authenticated_user_id)
+        else {
+            return Ok(result);
+        };
+        let Some(comments) = result["data"].as_array() else {
+            return Ok(result);
+        };
+        let profile = result["profile"].as_str().unwrap_or_default().to_owned();
+        let notes: Box<dyn Iterator<Item = &Value>> = if platform == "gitlab" {
+            Box::new(
+                comments
+                    .iter()
+                    .flat_map(|discussion| discussion["notes"].as_array().into_iter().flatten()),
+            )
+        } else {
+            Box::new(comments.iter())
+        };
+        let ids: Vec<_> = notes
+            .filter_map(|comment| {
+                super::super::git_connections::comment_event_id(
+                    platform,
+                    input["instance"].as_str().unwrap_or_default(),
+                    input["repository"].as_str().unwrap_or_default(),
+                    comment,
+                    false,
+                )
+            })
+            .collect();
+        if ids.is_empty() {
+            return Ok(result);
+        }
+        let path = self.task_store_path.clone();
+        let echoes = tokio::task::spawn_blocking(move || {
+            LocalTaskStore::open(path.as_ref())?.git_sent_events(owner, &profile, &ids)
+        })
+        .await
+        .map_err(|_| {
+            AppIpcError::new(
+                "git_echo_lookup_failed",
+                "Git comment receipt lookup failed",
+            )
+        })?
+        .map_err(super::stand_in::settings_error)?;
+        result["echoEventIds"] = json!(echoes);
+        Ok(result)
+    }
+
     pub(super) async fn bound_git_work_args(
         &self,
         identity: &crate::task_runtime::mcp::StandInMcpIdentity,

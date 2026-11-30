@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ConnectionRegistry } from '../plugin-runtime/connections.js'
 import { collectObservation } from '../plugin-runtime/connection-observations.js'
-import { createProvider } from './provider.js'
+import { createConnectionRuntime } from '../plugin-runtime/connection-runtime.js'
+import { runCloudObservation } from '../plugin-runtime/cloud-observations.js'
+import { createProvider, normalizeWebhook } from './provider.js'
 import { bindGitProvider } from './runtime-bridge.js'
 
 const HEAD = 'a'.repeat(40)
@@ -30,6 +32,8 @@ function fixture(platform) {
           return { profile, login: 'alice', instance: `https://${platform}.com` }
         assert.equal(input.profile, profile)
         assert.equal(input.repository, 'org/repo')
+        if (input.operation === 'change_request_status' && state.statusError)
+          throw state.statusError
         let data
         if (input.operation === 'repository')
           data = {
@@ -54,6 +58,7 @@ function fixture(platform) {
             sha: HEAD,
             head_pipeline: { sha: state.pipelineSha, status: state.changed ? 'failed' : 'success' },
             web_url: `https://${platform}.com/org/repo/${platform === 'github' ? 'pull' : '-/merge_requests'}/${input.number}`,
+            ...(platform === 'gitlab' ? state.nativeStatus : {}),
           }
         } else if (input.operation === 'change_request_status')
           data = {
@@ -79,9 +84,35 @@ function fixture(platform) {
           data = platform === 'github' ? { check_runs: [check] } : [check]
         } else if (input.operation === 'comments')
           data = state.changed ? [{ id: 8, body: 'New follow-up', updated_at: NEW }] : []
-        else if (input.operation === 'api') data = []
-        else assert.fail('Unexpected operation: ' + input.operation)
-        return { data, profile }
+        else if (input.operation === 'api') {
+          if (state.feedbackError) throw state.feedbackError
+          if (input.path.startsWith('issues/') && state.issueCommentError)
+            throw state.issueCommentError
+          if (platform === 'gitlab' && input.path.endsWith('/approvals') && state.approvalError)
+            throw state.approvalError
+          data =
+            platform === 'gitlab' && input.path.includes('/discussions')
+              ? (state.discussions ?? [])
+              : platform === 'gitlab' && input.path.endsWith('/reviewers')
+                ? (state.reviewers ?? [])
+                : platform === 'gitlab' && input.path.endsWith('/approvals')
+                  ? (state.approvals ?? { approved_by: [] })
+                  : input.path.startsWith('issues/')
+                    ? (state.issueComments ?? [])
+                    : input.path.includes('/comments')
+                      ? (state.reviewComments ?? [])
+                      : (state.reviews ?? [])
+        } else if (input.operation === 'change_request_review_threads') {
+          data = {
+            url: `https://github.com/org/repo/pull/${input.number}`,
+            reviewThreads: { nodes: state.threads ?? [], pageInfo: { hasNextPage: false } },
+          }
+        } else assert.fail('Unexpected operation: ' + input.operation)
+        return {
+          data,
+          profile,
+          ...(state.echoEventIds ? { echoEventIds: state.echoEventIds } : {}),
+        }
       },
     },
   }
@@ -440,8 +471,333 @@ test('a pending PR refreshes its aggregate after 15 seconds and emits the termin
   assert.equal(done.resourceStates[0].data.statusCheckRollup.state, 'SUCCESS')
   assert.equal(done.events[0].external.eventType, 'tracked.status')
   assert.equal(done.events[0].external.payload.statusCheckRollup.state, 'SUCCESS')
+  assert.equal(done.events[0].external.payload.ciSuccessTransition, true)
   assert.equal(done.nextPollAt, undefined)
   assert.equal(done.nextCheckpoint.nextCheckAt, Date.now() + 60_000)
+})
+
+test('review feedback is collected on demand without losing CI status or replaying old versions', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const f = fixture('github')
+  const providerId = '@wegent/dsh-connection-git/github'
+  const runtime = createConnectionRuntime({
+    dependencies: { inventory: async () => [] },
+    satisfies: () => true,
+    request: async () => {
+      throw new Error('No dependency request expected')
+    },
+  })
+  t.after(() => runtime.dispose())
+  t.after(
+    await runtime.registry.register({ effect() {} }, new URL('./package.json', import.meta.url), {
+      github: bindGitProvider(providerId, createProvider('github'), (_method, input) =>
+        f.ctx.git.read(input)
+      ),
+      gitlab: createProvider('gitlab'),
+    })
+  )
+  const source = {
+    ...(await f.discover([pr(1)])),
+    observeCurrentStatus: true,
+    enabledAfter: OLD,
+  }
+  let reviewFeedbackSince = new Date().toISOString()
+  f.state.threads = [{ id: 'thread', isResolved: false }]
+  const collect = (checkpoint, includeReviewFeedback = true) =>
+    runtime.collect(source.providerId, {
+      source,
+      checkpoint,
+      includeReviewFeedback,
+      reviewFeedbackSince,
+    })
+  const sidebar = await collect({}, false)
+  assert.equal(f.calls.at(-1).includeReviewFeedback, undefined)
+  let checkpoint = (await collect(sidebar.nextCheckpoint)).nextCheckpoint
+  assert.equal(checkpoint.reviewFeedback?.activationAfter, reviewFeedbackSince)
+  const cycle = async () => {
+    const events = []
+    for (let phase = 0; phase < 4; phase++) {
+      const page = await collect(checkpoint)
+      assert.equal(page.resourceStates[0].data.statusCheckRollup.state, 'SUCCESS')
+      checkpoint = page.nextCheckpoint
+      events.push(...page.events)
+    }
+    return events
+  }
+  const current = await cycle()
+  assert.deepEqual(current, [])
+  const nextCycle = async () => {
+    t.mock.timers.tick(60_000)
+    const status = await collect(checkpoint)
+    assert.equal(status.events[0].external.eventType, 'tracked.status')
+    checkpoint = status.nextCheckpoint
+    return cycle()
+  }
+  const at = new Date().toISOString()
+  const own = { id: 6, body: 'Acknowledged', updated_at: at, user: { id: 7 } }
+  f.state.echoEventIds = [
+    normalizeWebhook('github', source, {
+      id: 'receipt',
+      eventType: 'pull_request_review_comment',
+      receivedAt: at,
+      payload: { pull_request: { number: 1 }, comment: own },
+    }).id,
+  ]
+  f.state.reviewComments = [
+    { id: 5, body: 'Fix boundary', updated_at: at, user: { id: 8, type: 'Bot' } },
+    own,
+  ]
+  f.state.issueComments = [
+    { id: 7, body: 'Manual feedback on the same account', updated_at: at, user: { id: 7 } },
+  ]
+  f.state.reviews = [
+    { id: 8, body: 'Changes requested', state: 'CHANGES_REQUESTED', submitted_at: at },
+  ]
+  f.state.threads[0].isResolved = true
+  const first = await nextCycle()
+  assert.deepEqual(
+    first.map(event => event.external.objectKind),
+    ['issue_comment', 'review_comment', 'review', 'review_thread']
+  )
+  assert.ok(first.every(event => event.external.eventType === 'tracked.review_feedback'))
+  assert.equal(first[1].senderId, '8')
+  assert.equal(first[0].senderId, '7')
+  f.state.threads[0].isResolved = false
+  const reopened = await nextCycle()
+  assert.equal(reopened.length, 1)
+  assert.equal(reopened[0].external.objectKind, 'review_thread')
+  assert.deepEqual(await nextCycle(), [])
+  f.state.reviewComments[0].body = 'Edited feedback'
+  f.state.reviewComments[0].updated_at = new Date().toISOString()
+  const edited = await nextCycle()
+  assert.equal(edited.length, 1)
+  assert.notEqual(edited[0].version, first[1].version)
+  f.state.threads[0].isResolved = true
+  const resolved = await nextCycle()
+  assert.equal(resolved.length, 1)
+  assert.equal(resolved[0].external.payload.isResolved, true)
+  checkpoint = JSON.parse(JSON.stringify(checkpoint))
+  f.state.threads[0].isResolved = false
+  const reopenedAgain = await nextCycle()
+  assert.notEqual(reopenedAgain[0].version, reopened[0].version)
+  t.mock.timers.tick(60_000)
+  checkpoint = (await collect(checkpoint)).nextCheckpoint
+  f.state.feedbackError = Object.assign(new Error('read failed'), { code: 'request_timeout' })
+  const failed = await collect(checkpoint)
+  assert.equal(failed.resourceStates[0].reviewFeedbackErrorCode, 'request_timeout')
+  assert.equal(failed.resourceStates[0].data.statusCheckRollup.state, 'SUCCESS')
+  assert.equal(
+    failed.nextCheckpoint.reviewFeedback.phases.issue_comment.since,
+    checkpoint.reviewFeedback.phases.issue_comment.since
+  )
+  checkpoint = failed.nextCheckpoint
+  delete f.state.feedbackError
+  // A sidebar retains the observation while review demand is absent.
+  checkpoint = (await collect(checkpoint, false)).nextCheckpoint
+  assert.equal(checkpoint.reviewFeedback, undefined)
+  t.mock.timers.tick(3_600_000)
+  f.state.threads[0].isResolved = true
+  f.state.reviews[0].body = 'Edited while no review wait was active'
+  f.state.issueComments[0].updated_at = new Date().toISOString()
+  t.mock.timers.tick(3_600_000)
+  reviewFeedbackSince = new Date().toISOString()
+  checkpoint = (await collect(checkpoint)).nextCheckpoint
+  assert.equal(checkpoint.reviewFeedback.activationAfter, reviewFeedbackSince)
+  assert.deepEqual(await cycle(), [])
+  f.state.threads[0].isResolved = false
+  assert.equal((await nextCycle())[0].external.objectKind, 'review_thread')
+
+  // Also detect an idle gap when no sidebar poll recorded the disabled demand.
+  t.mock.timers.tick(3_600_000)
+  f.state.threads[0].isResolved = true
+  reviewFeedbackSince = new Date().toISOString()
+  checkpoint = (await collect(checkpoint)).nextCheckpoint
+  assert.deepEqual(await cycle(), [])
+  f.state.threads[0].isResolved = false
+  assert.equal((await nextCycle())[0].external.objectKind, 'review_thread')
+  // The same unresolved thread must remain quiet after observation reclamation.
+  reviewFeedbackSince = new Date().toISOString()
+  checkpoint = (await collect({})).nextCheckpoint
+  assert.deepEqual(await cycle(), [])
+  t.mock.timers.tick(60_000)
+  checkpoint = (await collect(checkpoint)).nextCheckpoint
+  f.state.issueCommentError = Object.assign(new Error('Account changed'), {
+    code: 'git_account_changed',
+  })
+  await assert.rejects(collect(checkpoint), { code: 'git_account_changed' })
+})
+
+test('pending CI refreshes at its existing deadline while review pages are due', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const f = fixture('github')
+  f.state.nativeStatus = { statusCheckRollup: { state: 'PENDING' } }
+  const provider = createProvider('github')
+  const source = {
+    ...(await f.discover([pr(1)])),
+    observeCurrentStatus: true,
+    enabledAfter: new Date().toISOString(),
+  }
+  const collect = checkpoint =>
+    provider.collect(f.ctx, { source, checkpoint, includeReviewFeedback: true })
+  const started = Date.now()
+  const status = await collect({})
+  const checks = await collect(status.nextCheckpoint)
+  assert.equal(f.calls.at(-1).operation, 'checks')
+  const feedback = await collect(checks.nextCheckpoint)
+  assert.match(f.calls.at(-1).path, /^issues\/1\/comments\?since=/)
+  assert.equal(feedback.nextCheckpoint.statusDueAt, started + 15_000)
+  t.mock.timers.tick(15_000)
+  f.state.nativeStatus.statusCheckRollup.state = 'SUCCESS'
+  const success = await collect(feedback.nextCheckpoint)
+  assert.equal(f.calls.at(-1).operation, 'change_request_status')
+  assert.equal(success.events[0].external.payload.ciSuccessTransition, true)
+  t.mock.timers.tick(60_000)
+  const steady = await collect(success.nextCheckpoint)
+  assert.equal(steady.events[0].external.payload.statusCheckRollup.state, 'SUCCESS')
+  assert.equal(steady.events[0].external.payload.ciSuccessTransition, undefined)
+})
+
+test('GitLab MR discussions and approval changes share the on-demand review collector', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const f = fixture('gitlab')
+  const source = {
+    ...(await f.discover([pr(1)])),
+    observeCurrentStatus: true,
+    enabledAfter: OLD,
+  }
+  const reviewFeedbackSince = new Date().toISOString()
+  const runtime = createConnectionRuntime({
+    dependencies: { inventory: async () => [] },
+    satisfies: () => true,
+    request: async () => {
+      throw new Error('No dependency request expected')
+    },
+  })
+  t.after(() => runtime.dispose())
+  t.after(
+    await runtime.registry.register({ effect() {} }, new URL('./package.json', import.meta.url), {
+      github: createProvider('github'),
+      gitlab: bindGitProvider(source.providerId, createProvider('gitlab'), (_method, input) =>
+        f.ctx.git.read(input)
+      ),
+    })
+  )
+  const collect = (checkpoint, includeReviewFeedback = true) =>
+    runCloudObservation(
+      async (action, input) => {
+        if (action === 'read_lease')
+          return {
+            ownerId: 7,
+            observation: {
+              source,
+              checkpoint,
+              lease: { forceVersion: 0 },
+              collectedForceVersion: 0,
+            },
+            includeReviewFeedback,
+            reviewFeedbackSince,
+          }
+        assert.equal(action, 'commit')
+        return input.page
+      },
+      runtime.collect,
+      { expectedOwnerId: 7 }
+    )
+  const root = {
+    id: 13,
+    body: 'Existing review',
+    updated_at: OLD,
+    author: { id: 9 },
+    resolvable: true,
+    resolved: false,
+  }
+  f.state.discussions = [{ id: 'discussion', individual_note: false, notes: [root] }]
+  f.state.reviewers = [{ user: { id: 8 }, state: 'unreviewed' }]
+  const sidebar = await collect({}, false)
+  assert.equal(f.calls.at(-1).operation, 'change_request_status')
+  assert.equal(sidebar.nextCheckpoint.reviewFeedback, undefined)
+  let checkpoint = (await collect(sidebar.nextCheckpoint)).nextCheckpoint
+  assert.equal(checkpoint.reviewFeedback?.activationAfter, reviewFeedbackSince)
+  const cycle = async () => {
+    let page = await collect(checkpoint)
+    assert.match(f.calls.at(-1).path, /merge_requests\/1\/discussions/)
+    const events = [...page.events]
+    page = await collect(page.nextCheckpoint)
+    assert.equal(f.calls.at(-1).path, 'merge_requests/1/reviewers')
+    events.push(...page.events)
+    page = await collect(page.nextCheckpoint)
+    assert.equal(f.calls.at(-1).path, 'merge_requests/1/approvals')
+    checkpoint = page.nextCheckpoint
+    return [...events, ...page.events]
+  }
+  assert.deepEqual(await cycle(), [])
+  const nextCycle = async () => {
+    t.mock.timers.tick(60_000)
+    const status = await collect(checkpoint)
+    assert.equal(status.events[0].external.eventType, 'tracked.status')
+    checkpoint = status.nextCheckpoint
+    return cycle()
+  }
+  const at = new Date().toISOString()
+  const manual = { id: 14, body: 'Manual feedback', updated_at: at, author: { id: 7 } }
+  const own = { id: 15, body: 'Reply', updated_at: at, author: { id: 7 } }
+  f.state.echoEventIds = [
+    normalizeWebhook('gitlab', source, {
+      id: 'own-note',
+      eventType: 'Note Hook',
+      receivedAt: at,
+      payload: {
+        object_kind: 'note',
+        merge_request: { iid: 1 },
+        object_attributes: { ...own, note: own.body },
+      },
+    }).id,
+  ]
+  f.state.discussions.push({
+    id: 'individual',
+    individual_note: true,
+    notes: [
+      manual,
+      own,
+      { id: 16, body: 'Internal', updated_at: at, internal: true },
+      { id: 17, body: 'System', updated_at: at, system: true },
+    ],
+  })
+  root.resolved = true
+  f.state.reviewers[0].state = 'reviewed'
+  f.state.approvals = { approved: true, approvals_left: 0, approved_by: [{ user: { id: 8 } }] }
+  const first = await nextCycle()
+  assert.deepEqual(
+    first.map(e => e.external.objectKind),
+    ['review_thread', 'issue_comment', 'reviewers', 'approvals']
+  )
+  assert.equal(first[1].external.payload.body, manual.body)
+  assert.equal(first[1].senderId, '7')
+  assert.deepEqual(await nextCycle(), [])
+  root.resolved = false
+  f.state.reviewers[0].state = 'requested_changes'
+  root.updated_at = new Date().toISOString()
+  root.body = 'Updated review'
+  const reopened = await nextCycle()
+  assert.deepEqual(
+    reopened.map(e => e.external.objectKind),
+    ['review_comment', 'review_thread', 'reviewers']
+  )
+  assert.equal(reopened[1].external.payload.isResolved, false)
+  assert.notEqual(reopened[1].version, first[0].version)
+  f.state.approvalError = Object.assign(new Error('approvals unavailable'), {
+    code: 'git_permission_denied',
+  })
+  await nextCycle()
+  assert.equal(
+    checkpoint.resourceStates['https://gitlab.com/org/repo/-/merge_requests/1']
+      .reviewFeedbackErrorCode,
+    'git_permission_denied'
+  )
+  manual.body = 'Another comment edit'
+  manual.updated_at = new Date().toISOString()
+  const updated = await nextCycle()
+  assert.ok(updated.some(e => e.external.payload.body === manual.body))
 })
 
 test('GitLab MR waits use only the project-bound aggregate read', async () => {
@@ -470,9 +826,31 @@ test('GitLab MR waits use only the project-bound aggregate read', async () => {
       ['change_request_status', source.id, 1],
     ]
   )
+  f.state.nativeStatus = { head_pipeline: { id: 10, sha: HEAD, status: 'success' } }
+  const success = await provider.collect(f.ctx, {
+    source,
+    checkpoint: second.nextCheckpoint,
+    force: true,
+  })
+  assert.equal(success.events[0].external.payload.ciSuccessTransition, true)
+  const steady = await provider.collect(f.ctx, {
+    source,
+    checkpoint: success.nextCheckpoint,
+    force: true,
+  })
+  assert.equal(steady.events[0].external.payload.ciSuccessTransition, undefined)
+  f.state.nativeStatus = { head_pipeline: { id: 11, sha: HEAD, status: 'success' } }
+  const rerun = await provider.collect(f.ctx, {
+    source,
+    checkpoint: steady.nextCheckpoint,
+    force: true,
+  })
+  assert.equal(rerun.events[0].external.payload.ciSuccessTransition, true)
 })
 
-test('a later check timeout leaves the committed PR status readable', async () => {
+test('check and comment failures preserve independent progress and same-second feedback', async t => {
+  const started = Math.floor(Date.now() / 1000) * 1000 + 500
+  t.mock.timers.enable({ apis: ['Date'], now: started })
   const f = fixture('github')
   f.state.changed = true
   f.state.nativeStatus = { statusCheckRollup: { state: 'PENDING' } }
@@ -481,9 +859,36 @@ test('a later check timeout leaves the committed PR status readable', async () =
     observeCurrentStatus: true,
     enabledAfter: OLD,
   }
+  const runtime = createConnectionRuntime({
+    dependencies: { inventory: async () => [] },
+    satisfies: () => true,
+    request: async () => {
+      throw new Error('Unexpected dependency request')
+    },
+  })
+  t.after(() => runtime.dispose())
+  t.after(
+    await runtime.registry.register({ effect() {} }, new URL('./package.json', import.meta.url), {
+      github: bindGitProvider(source.providerId, createProvider('github'), (_method, input) =>
+        f.ctx.git.read(input)
+      ),
+      gitlab: createProvider('gitlab'),
+    })
+  )
+  const reviewFeedbackSince = new Date().toISOString()
+  let checkpoint = {}
+  const collect = async () => {
+    const result = await runtime.collect(source.providerId, {
+      source,
+      checkpoint,
+      includeReviewFeedback: true,
+      reviewFeedbackSince,
+    })
+    checkpoint = result.nextCheckpoint
+    return result
+  }
   f.calls.length = 0
-  const status = await f.step(source, {})
-  assert.equal(status.hasMore, false)
+  const status = await collect()
   assert.equal(status.events[0].external.eventType, 'tracked.status')
   assert.equal(status.resourceStates[0].data.statusCheckRollup.state, 'PENDING')
   assert.deepEqual(
@@ -491,29 +896,117 @@ test('a later check timeout leaves the committed PR status readable', async () =
     ['change_request_status']
   )
 
-  f.state.checkError = Object.assign(new Error('Timed out'), { code: 'request_timeout' })
-  await assert.rejects(f.step(source, status.nextCheckpoint), { code: 'request_timeout' })
-  assert.equal(
-    status.nextCheckpoint.resourceStates[status.resourceStates[0].topicId].data.headRefOid,
-    HEAD
-  )
+  const timeout = Object.assign(new Error('Timed out'), { code: 'request_timeout' })
+  f.state.checkError = timeout
+  f.state.issueCommentError = timeout
+  const sameSecond = new Date(started - 500).toISOString().replace('.000Z', 'Z')
+  f.state.issueComments = [{ id: 11, body: 'Delayed ordinary comment', updated_at: sameSecond }]
+  f.state.reviewComments = [
+    { id: 12, body: 'Same-second suggestion', updated_at: sameSecond },
+    { id: 13, body: 'Before activation', updated_at: new Date(started - 1500).toISOString() },
+  ]
+  f.state.reviews = [
+    { id: 14, body: 'Review submitted', submitted_at: sameSecond, state: 'COMMENTED' },
+  ]
+  f.state.threads = [{ id: 'thread', isResolved: false }]
 
+  const failedChecks = await collect()
+  assert.equal(failedChecks.resourceStates[0].checkDetailsErrorCode, 'request_timeout')
+  assert.equal(failedChecks.resourceStates[0].data.headRefOid, HEAD)
+  assert.equal(failedChecks.nextPollAt, started)
+  const failedComments = await collect()
+  assert.equal(failedComments.resourceStates[0].reviewFeedbackErrorCode, 'request_timeout')
+  const originalWatermark = checkpoint.reviewFeedback.phases.issue_comment.since
+  const inline = await collect()
+  assert.deepEqual(
+    inline.events.map(event => event.external.payload.id),
+    [12]
+  )
+  assert.equal(inline.events[0].external.timestampPrecision, 'second')
+  assert.equal(inline.events[0].at, sameSecond)
+  assert.equal((await collect()).events[0].external.payload.id, 14)
+  assert.deepEqual((await collect()).events, [])
+  assert.equal(checkpoint.reviewFeedback.phases.issue_comment.since, originalWatermark)
+
+  t.mock.timers.tick(15_000)
+  f.state.nativeStatus.reviewFeedbackSummaryUnavailable = true
+  const refreshed = await collect()
+  assert.equal(refreshed.events[0].external.payload.statusCheckRollup.state, 'PENDING')
+  assert.equal(refreshed.nextPollAt, started + 30_000)
+  // A second cycle with persistent errors still allows unrelated review feedback.
+  t.mock.timers.tick(45_000)
+  f.state.threads[0].isResolved = true
+  await collect()
+  assert.equal((await collect()).resourceStates[0].checkDetailsErrorCode, 'request_timeout')
+  assert.equal((await collect()).resourceStates[0].reviewFeedbackErrorCode, 'request_timeout')
+  assert.deepEqual((await collect()).events, [])
+  assert.deepEqual((await collect()).events, [])
+  assert.equal((await collect()).events[0].external.payload.isResolved, true)
+  assert.equal(checkpoint.reviewFeedback.phases.issue_comment.since, originalWatermark)
+
+  // Both failed reads recover using their own saved progress.
+  t.mock.timers.tick(60_000)
   delete f.state.checkError
-  const checks = await f.step(source, status.nextCheckpoint)
-  assert.equal(checks.hasMore, false)
+  delete f.state.issueCommentError
+  await collect()
+  const checks = await collect()
   assert.equal(checks.events[0].external.eventType, 'tracked.checks')
   assert.equal(checks.events[0].external.payload.conclusion, 'failure')
+  assert.equal(checks.resourceStates[0].checkDetailsErrorCode, undefined)
+  const ordinary = await collect()
   assert.deepEqual(
-    f.calls.map(call => call.operation),
-    ['change_request_status', 'checks', 'checks']
+    ordinary.events.map(event => event.external.payload.id),
+    [11]
   )
-  assert.equal(f.calls[2].repositoryId, source.id)
+  assert.equal(ordinary.resourceStates[0].reviewFeedbackErrorCode, undefined)
+  assert.ok(
+    Date.parse(checkpoint.reviewFeedback.phases.issue_comment.since) > Date.parse(originalWatermark)
+  )
+  assert.deepEqual((await collect()).events, [])
+  assert.deepEqual((await collect()).events, [])
+  assert.deepEqual((await collect()).events, [])
 
-  const overdue = structuredClone(status.nextCheckpoint)
-  overdue.resourceStates[status.resourceStates[0].topicId].observedAt = OLD
-  f.state.checkError = Object.assign(new Error('Timed out'), { code: 'request_timeout' })
-  f.state.nativeStatus.statusCheckRollup.state = 'SUCCESS'
-  const refreshed = await f.step(source, overdue)
-  assert.equal(f.calls.at(-1).operation, 'change_request_status')
-  assert.equal(refreshed.resourceStates[0].data.statusCheckRollup.state, 'SUCCESS')
+  t.mock.timers.tick(60_000)
+  f.state.statusError = timeout
+  f.state.issueComments[0].body = 'Updated while status is unavailable'
+  f.state.issueComments[0].updated_at = new Date().toISOString()
+  const failedStatus = await collect()
+  assert.equal(failedStatus.resourceStates[0].errorCode, 'request_timeout')
+  const updated = await collect()
+  assert.equal(updated.events[0].external.payload.body, f.state.issueComments[0].body)
+  assert.equal(updated.resourceStates[0].data.statusCheckRollup.state, 'PENDING')
 })
+
+for (const platform of ['github', 'gitlab']) {
+  test(platform + ' first status failure does not manufacture a CI success transition', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    const f = fixture(platform)
+    const provider = createProvider(platform)
+    const source = {
+      ...(await f.discover([pr(1)])),
+      observeCurrentStatus: true,
+      enabledAfter: new Date().toISOString(),
+    }
+    let checkpoint = {}
+    const collect = async (force = false) => {
+      const page = await provider.collect(f.ctx, {
+        source,
+        checkpoint,
+        includeReviewFeedback: true,
+        force,
+      })
+      checkpoint = page.nextCheckpoint
+      return page
+    }
+    f.state.statusError = Object.assign(new Error('Timeout'), { code: 'request_timeout' })
+    assert.equal((await collect()).resourceStates[0].errorCode, 'request_timeout')
+    delete f.state.statusError
+    const recovered = await collect(true)
+    assert.equal(recovered.events[0].external.payload.conclusion, 'success')
+    assert.equal(recovered.events[0].external.payload.ciSuccessTransition, undefined)
+    f.state.statusError = Object.assign(new Error('Login expired'), {
+      code: 'connector_auth_required',
+    })
+    await assert.rejects(collect(true), { code: 'connector_auth_required' })
+  })
+}

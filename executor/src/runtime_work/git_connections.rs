@@ -475,6 +475,7 @@ fn decode_reply(raw: &[u8]) -> Result<DecodedReply<'_>, AppIpcError> {
 
 enum ApiBody<'a> {
     Json(&'a Value),
+    GitHubStatus(&'a Value),
     GitLabGraphql {
         query: &'a str,
         path: &'a str,
@@ -493,8 +494,11 @@ async fn api_request(
     let hostname = instance
         .strip_prefix("https://")
         .ok_or_else(|| GitRequestError::not_sent(invalid("Invalid instance")))?;
+    let allow_partial_summary = matches!(&body, Some(ApiBody::GitHubStatus(_)));
     let serialized = match &body {
-        Some(ApiBody::Json(value)) => Some(serde_json::to_vec(value)),
+        Some(ApiBody::Json(value) | ApiBody::GitHubStatus(value)) => {
+            Some(serde_json::to_vec(value))
+        }
         _ => None,
     }
     .transpose()
@@ -583,6 +587,15 @@ async fn api_request(
             return Err(GitRequestError::not_sent(rate_limit_failure(instance)));
         }
         if !status.success(){
+            // gh can exit 1 on GraphQL field errors even with a successful HTTP response.
+            // Only the fixed status query may retain a partial response; identity is checked by status::read.
+            if allow_partial_summary && status.code() == Some(1) && http_status == 200 && out.starts_with(b"HTTP/") {
+                if let Ok(data) = serde_json::from_slice::<Value>(response_body) {
+                    if status::summary_only_errors(&data) {
+                        return Ok(ApiReply { data, poll_interval });
+                    }
+                }
+            }
             let error = AppIpcError::new(cli_failure_code(http_status,status.code(),&err),"Git operation failed; check account permissions and connectivity. Inspect remote state before repeating a write.");
             return Err(GitRequestError {error, uncertain: !definite_rejection(http_status)});
         }
@@ -622,6 +635,12 @@ pub(crate) async fn read(input: Value) -> Result<Value, AppIpcError> {
     let instance = instance(&input, platform)?;
     if input["operation"] == "change_request_status" {
         let (response, profile) = status::read(platform, &instance, &input).await?;
+        return Ok(
+            json!({"data":response.data,"profile":profile,"pollIntervalSeconds":response.poll_interval}),
+        );
+    }
+    if input["operation"] == "change_request_review_threads" && platform == "github" {
+        let (response, profile) = status::read_review_threads(&instance, &input).await?;
         return Ok(
             json!({"data":response.data,"profile":profile,"pollIntervalSeconds":response.poll_interval}),
         );
@@ -703,7 +722,7 @@ pub(crate) async fn read(input: Value) -> Result<Value, AppIpcError> {
     bound["accountId"] = json!(id);
     bound["login"] = json!(login);
     let path = endpoint(platform, &bound)?;
-    if input["operation"] == "checks" {
+    if matches!(input["operation"].as_str(), Some("checks" | "api")) {
         if let Some(expected) = input.get("repositoryId") {
             let repository_path = endpoint(
                 platform,
@@ -806,7 +825,7 @@ pub(crate) async fn write(input: Value) -> Result<Value, GitRequestError> {
     Ok(result)
 }
 
-fn comment_event_id(
+pub(super) fn comment_event_id(
     platform: &str,
     instance: &str,
     repository: &str,

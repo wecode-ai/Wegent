@@ -83,6 +83,11 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
             ON loop_items(project_space);
         CREATE INDEX IF NOT EXISTS ix_loop_items_deleted_at
             ON loop_items(deleted_at);
+        CREATE INDEX IF NOT EXISTS ix_loop_items_git_sent_event
+            ON loop_items(json_extract(metadata,'$.userId'),
+                          json_extract(metadata,'$.action.profile'),
+                          json_extract(metadata,'$.result.canonicalEventId'))
+            WHERE resource_type='stand_in_git_operation' AND json_extract(metadata,'$.status')='succeeded';
         CREATE TABLE IF NOT EXISTS loop_item_executions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             loop_item_id TEXT NOT NULL,

@@ -16,10 +16,45 @@ pub(super) fn query(input: &Value) -> Result<Value, AppIpcError> {
         "../../../../shared/protocol/git-change-request-status-query.json"
     ))
     .map_err(|_| invalid("Invalid bundled GitHub status query"))?;
+    let feedback = if input["includeReviewFeedback"] == true {
+        "reviewDecision comments { totalCount } reviews { totalCount } reviewThreads { totalCount }"
+    } else {
+        ""
+    };
     Ok(
-        json!({"query":format!("query($owner:String!,$repository:String!,$number:Int!) {{ viewer {{ databaseId }} repository(owner:$owner,name:$repository) {{ databaseId pullRequest(number:$number) {{ {} }} }} }}",fields["fields"].as_str().unwrap()),
+        json!({"query":format!("query($owner:String!,$repository:String!,$number:Int!) {{ viewer {{ databaseId }} repository(owner:$owner,name:$repository) {{ databaseId pullRequest(number:$number) {{ {} {} }} }} }}",fields["fields"].as_str().unwrap(), feedback),
         "variables":{"owner":owner,"repository":repository,"number":input["number"]}}),
     )
+}
+
+pub(super) async fn read_review_threads(
+    instance: &str,
+    input: &Value,
+) -> Result<(ApiReply, String), AppIpcError> {
+    let mut request = query(input)?;
+    let cursor = input.get("cursor").filter(|cursor| !cursor.is_null());
+    if cursor.is_some_and(|cursor| {
+        cursor
+            .as_str()
+            .is_none_or(|value| value.is_empty() || value.len() > 2048)
+    }) {
+        return Err(invalid("Invalid review thread cursor"));
+    }
+    request["query"] = json!("query($owner:String!,$repository:String!,$number:Int!,$cursor:String) { viewer { databaseId } repository(owner:$owner,name:$repository) { databaseId pullRequest(number:$number) { number url reviewThreads(first:100,after:$cursor) { nodes { id isResolved isOutdated comments(first:1) { nodes { databaseId url } } } pageInfo { hasNextPage endCursor } } } } }");
+    request["variables"]["cursor"] = cursor.cloned().unwrap_or(Value::Null);
+    let mut response = api_request(
+        "github",
+        instance,
+        "POST",
+        "graphql",
+        Some(ApiBody::Json(&request)),
+        input["number"].as_u64(),
+    )
+    .await
+    .map_err(|failure| failure.error)?;
+    let (data, profile) = checked_pull_request(instance, input, &response.data, false)?;
+    response.data = data;
+    Ok((response, profile))
 }
 
 pub(super) async fn read(
@@ -31,6 +66,12 @@ pub(super) async fn read(
         return read_merge_request(instance, input).await;
     }
     let query = query(input)?;
+    let include_summary = input["includeReviewFeedback"] == true;
+    let body = if include_summary {
+        ApiBody::GitHubStatus(&query)
+    } else {
+        ApiBody::Json(&query)
+    };
     let mut response = time_read_phase(
         "graphql",
         api_request(
@@ -38,18 +79,19 @@ pub(super) async fn read(
             instance,
             "POST",
             "graphql",
-            Some(ApiBody::Json(&query)),
+            Some(body),
             input["number"].as_u64(),
         ),
     )
     .await
     .map_err(|failure| failure.error)?;
-    let (request, profile) = checked_pull_request(instance, input, &response.data)?;
+    let (request, profile) =
+        checked_pull_request(instance, input, &response.data, include_summary)?;
     response.data = request;
     Ok((response, profile))
 }
 
-const GITLAB_STATUS_QUERY: &str = "+    query($path: ID!, $iid: String!) {
+const GITLAB_STATUS_QUERY: &str = "query($path: ID!, $iid: String!) {
       currentUser { id }
       project(fullPath: $path) {
         id
@@ -206,24 +248,46 @@ fn sanitized_stderr(stderr: &[u8]) -> String {
         .collect()
 }
 
+const REVIEW_SUMMARY_FIELDS: &[&str] = &["reviewDecision", "comments", "reviews", "reviewThreads"];
+
+pub(super) fn summary_only_errors(response: &Value) -> bool {
+    response["errors"].as_array().is_some_and(|errors| {
+        !errors.is_empty()
+            && errors.iter().all(|error| {
+                error["path"].as_array().is_some_and(|path| {
+                    path.len() >= 3
+                        && path[0] == "repository"
+                        && path[1] == "pullRequest"
+                        && path[2]
+                            .as_str()
+                            .is_some_and(|field| REVIEW_SUMMARY_FIELDS.contains(&field))
+                })
+            })
+    })
+}
+
 fn checked_pull_request(
     instance: &str,
     input: &Value,
     response: &Value,
+    include_summary: bool,
 ) -> Result<(Value, String), AppIpcError> {
     let account = response["data"]["viewer"]["databaseId"]
         .as_u64()
         .ok_or_else(|| invalid("Missing account ID"))?;
     let profile = json!([instance, account.to_string()]).to_string();
     verify_profile(input, &profile)?;
-    let request = response
+    let partial_summary = include_summary && summary_only_errors(response);
+    let mut request = response
         .pointer("/data/repository/pullRequest")
         .filter(|value| value.is_object())
         .filter(|value| value["number"] == input["number"])
         .filter(|_| {
-            response["errors"]
-                .as_array()
-                .is_none_or(|errors| errors.is_empty())
+            partial_summary
+                || response["errors"].is_null()
+                || response["errors"]
+                    .as_array()
+                    .is_some_and(|errors| errors.is_empty())
         })
         .cloned()
         .ok_or_else(|| {
@@ -234,6 +298,13 @@ fn checked_pull_request(
         })?;
     if let Some(expected) = input.get("repositoryId") {
         verify_repository_id(&response["data"]["repository"]["databaseId"], expected)?;
+    }
+    if partial_summary {
+        let fields = request.as_object_mut().unwrap();
+        for field in REVIEW_SUMMARY_FIELDS {
+            fields.remove(*field);
+        }
+        fields.insert("reviewFeedbackSummaryUnavailable".into(), json!(true));
     }
     Ok((request, profile))
 }
@@ -292,20 +363,52 @@ mod tests {
             "viewer":{"databaseId":7},
             "repository":{"databaseId":42,"pullRequest":{"number":1,"state":"OPEN"}}
         }});
-        let (status, observed_profile) = checked_pull_request(instance, &input, &response).unwrap();
+        let (status, observed_profile) =
+            checked_pull_request(instance, &input, &response, false).unwrap();
         assert_eq!(status["state"], "OPEN");
         assert_eq!(observed_profile, profile);
 
         response["data"]["repository"]["databaseId"] = json!(43);
-        assert!(checked_pull_request(instance, &input, &response).is_err());
+        assert!(checked_pull_request(instance, &input, &response, false).is_err());
         response["data"]["repository"]["databaseId"] = json!(42);
         response["data"]["viewer"]["databaseId"] = json!(8);
         assert_eq!(
-            checked_pull_request(instance, &input, &response)
+            checked_pull_request(instance, &input, &response, false)
                 .unwrap_err()
                 .code,
             "git_account_changed"
         );
+    }
+
+    #[test]
+    fn optional_review_summary_errors_keep_only_verified_ci_status() {
+        let instance = "https://github.com";
+        let profile = json!([instance, "7"]).to_string();
+        let input = json!({"number":1,"profile":profile,"repositoryId":"42"});
+        let mut response = json!({"data":{
+            "viewer":{"databaseId":7},
+            "repository":{"databaseId":42,"pullRequest":{"number":1,"state":"OPEN",
+                "statusCheckRollup":{"state":"SUCCESS"},"comments":null,"reviews":{"totalCount":2}}}
+        },"errors":[{"path":["repository","pullRequest","comments","totalCount"]}]});
+        assert!(summary_only_errors(&response));
+        let (status, _) = checked_pull_request(instance, &input, &response, true).unwrap();
+        assert_eq!(status["statusCheckRollup"]["state"], "SUCCESS");
+        assert_eq!(status["reviewFeedbackSummaryUnavailable"], true);
+        assert!(status.get("reviews").is_none());
+        assert!(checked_pull_request(instance, &input, &response, false).is_err());
+
+        response["data"]["repository"]["databaseId"] = json!(43);
+        assert!(checked_pull_request(instance, &input, &response, true).is_err());
+        response["data"]["repository"]["databaseId"] = json!(42);
+        for path in [
+            json!(["repository", "pullRequest", "statusCheckRollup"]),
+            json!(["viewer", "databaseId"]),
+            Value::Null,
+        ] {
+            response["errors"][0]["path"] = path;
+            assert!(!summary_only_errors(&response));
+            assert!(checked_pull_request(instance, &input, &response, true).is_err());
+        }
     }
 
     #[test]

@@ -720,8 +720,13 @@ pub(super) fn source_accepts_message(source: &Value, message: &Value) -> bool {
         .as_str()
         .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
         .is_some_and(|enabled| {
-            message_time(&message["at"])
-                .is_ok_and(|received| received >= enabled.timestamp_millis())
+            message_time(&message["at"]).is_ok_and(|received| {
+                wegent_protocol::connection_events::matches_activation_time(
+                    message,
+                    enabled.timestamp_millis(),
+                    received,
+                )
+            })
         })
 }
 
