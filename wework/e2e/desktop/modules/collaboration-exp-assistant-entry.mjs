@@ -9,6 +9,7 @@ const accountSetup = '[data-testid="personal-assistant-account-setup"]'
 const experience = '[data-testid="stand-in-experience"]'
 const legacy = '[data-testid="stand-in-overview"]'
 const input = `${experience} [data-testid="collaboration-exp-assistant-input"]`
+const dashboard = '[data-testid="stand-in-dashboard-open"]'
 const startup = '[data-testid="workbench-startup"]'
 const loading = '[data-testid="stand-in-preference-loading"]'
 const retry = '[data-testid="stand-in-preference-retry"]'
@@ -129,6 +130,13 @@ const mutationRules = [
   })),
 ]
 
+export async function openAssistantDashboard(control) {
+  await control.command('waitFor', `${dashboard}, ${input}`, { visible: true })
+  if ((await control.command('getElementCount', dashboard, { visible: true })) !== '0')
+    await control.command('clickWhenEnabled', dashboard)
+  await control.command('waitFor', input, { visible: true })
+}
+
 export async function verifyAssistantEntrySingleton(control, readBinding) {
   const gates = runtimeTransportGates(control)
   const armMutations = async afterReload => {
@@ -136,8 +144,9 @@ export async function verifyAssistantEntrySingleton(control, readBinding) {
       await gates.arm({ ...rule, kind: 'request', hold: false, afterReload })
   }
   const binding = await readBinding()
-  assert.equal(binding.status, 'active')
+  assert.equal(binding.status, 'unbound')
   const assertSingle = async (activePage, activeSubscriptions) => {
+    if (activePage === input) await openAssistantDashboard(control)
     await control.command('waitFor', activePage, { visible: true })
     assert.equal(await control.command('getElementCount', workspace), '1')
     assert.equal(
@@ -159,7 +168,7 @@ export async function verifyAssistantEntrySingleton(control, readBinding) {
   try {
     await armMutations(false)
     await assertSingle(input, 1)
-    await control.command('navigate', 'body', { value: '/stand-in?view=messages' })
+    await control.command('navigate', 'body', { value: '/stand-in?view=scheduled' })
     await assertSingle(legacy, 0)
     await evaluate('history.back()')
     await assertSingle(input, 1)

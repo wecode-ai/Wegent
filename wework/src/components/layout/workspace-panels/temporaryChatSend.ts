@@ -92,6 +92,7 @@ interface TemporaryChatSendContext extends Pick<
   setGoalDraftActive: Dispatch<SetStateAction<boolean>>
   setAcceptedSourceMessageIds: TemporaryChatSessionCommands['setAcceptedSourceMessageIds']
   sessionCommands: TemporaryChatSessionCommands
+  onValidSubmit?(): void
 }
 
 export async function sendTemporaryChatMessage(
@@ -168,6 +169,7 @@ export async function sendTemporaryChatMessage(
   if (historySource && !scopedHistory.available) return false
   if (nativeConversation && sessionCommands.nativeSubmissionPending()) return false
   if (!canSendWithCurrentModel()) return false
+  if (!standalone) context.onValidSubmit?.()
   setError(null)
   const transactionalDraft =
     !standalone && nativeConversation && address ? draft?.beginSubmission : undefined

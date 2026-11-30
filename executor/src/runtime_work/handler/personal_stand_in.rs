@@ -3,103 +3,9 @@ use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::personal_stand_in::{
     collaboration_scope_tags, project_role, role_project_matches,
-    role_receives_participating_issues, stand_in_connection, stand_in_identities,
-    IssueIntakeTrigger, DINGTALK_PROVIDER,
+    role_receives_participating_issues, stand_in_identities, IssueIntakeTrigger,
+    VerifiedPersonalSettings,
 };
-
-fn active_dingtalk_delegation(primary: &Value) -> bool {
-    primary["enabled"] == true
-        && primary["delegation"]["authorized"] == true
-        && primary["delegation"]["paused"] == false
-}
-
-fn enabled_dingtalk_sources(primary: &Value) -> impl Iterator<Item = &Value> {
-    primary["connections"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|source| {
-            source["providerId"] == DINGTALK_PROVIDER
-                && source["delegated"] == true
-                && source["paused"] != true
-        })
-}
-
-fn needs_dingtalk_read_preflight(primary: &Value, previous: &Value) -> bool {
-    if !active_dingtalk_delegation(primary) {
-        return false;
-    }
-    let delegation = &primary["delegation"];
-    let before = &previous["delegation"];
-    !active_dingtalk_delegation(previous)
-        || primary["model"] != previous["model"]
-        || ["profile", "accountId", "organizationId"]
-            .into_iter()
-            .any(|key| delegation[key] != before[key])
-        || ["document", "schedule", "process"]
-            .into_iter()
-            .any(|key| delegation["templates"][key] == true && before["templates"][key] != true)
-        || enabled_dingtalk_sources(primary).any(|source| {
-            !stand_in_connection(previous, source)
-                .is_some_and(|row| row["delegated"] == true && row["paused"] == false)
-        })
-}
-
-pub(super) fn verified_dingtalk_readiness<'a>(
-    readiness: &'a Value,
-    expected: &Value,
-    read: bool,
-) -> Result<&'a Value, AppIpcError> {
-    let identity = &readiness["identity"];
-    let organization = &identity["organizationId"];
-    if readiness["status"] == "permissions_required" {
-        return Err(AppIpcError::new(
-            "dingtalk_permissions_required",
-            "Check the message permissions for the selected DingTalk conversations",
-        ));
-    }
-    if readiness["status"] == "auth_required" {
-        return Err(AppIpcError::new(
-            "connector_auth_required",
-            "Reconnect the selected DingTalk account",
-        ));
-    }
-    if readiness["status"] == "identity_required"
-        || (readiness["status"] == "ready"
-            && (identity["profile"] != expected["profile"]
-                || identity["accountId"] != expected["accountId"]
-                || organization.as_str().map_or(true, str::is_empty)
-                || (!expected["organizationId"].is_null()
-                    && organization != &expected["organizationId"])))
-    {
-        return Err(AppIpcError::new(
-            "dingtalk_identity_changed",
-            "Confirm the DingTalk account and organization again",
-        ));
-    }
-    if readiness["status"] != "ready" || (read && readiness["permissions"]["read"] != "verified") {
-        return Err(AppIpcError::new(
-            "dingtalk_not_ready",
-            "Check the DingTalk authorization and message permissions before enabling",
-        ));
-    }
-    Ok(identity)
-}
-
-fn unique_native_codex_default(catalog: &Value) -> Option<Value> {
-    let mut defaults = catalog["models"].as_array()?.iter().filter(|model| {
-        model["runtime"] == "codex" && model["is_default"] == true && model["source"] != "cloud"
-    });
-    let model = defaults.next()?;
-    if defaults.next().is_some() {
-        return None;
-    }
-    Some(json!({
-        "runtime": "codex",
-        "provider": model["provider"],
-        "model_id": model["model_id"],
-    }))
-}
 
 pub(super) fn issue_role_config(
     role: &Value,
@@ -109,7 +15,7 @@ pub(super) fn issue_role_config(
     participant: bool,
     trigger: Option<IssueIntakeTrigger>,
 ) -> Option<Value> {
-    let allows = |scope| trigger.map_or(true, |trigger| trigger.matches(role, scope));
+    let allows = |scope| trigger.is_none_or(|trigger| trigger.matches(role, scope));
     let project_matches = role_project_matches(role, project, kind) && allows("projectTrigger");
     let participation = participant
         && role_receives_participating_issues(role)
@@ -174,7 +80,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Vec<Value>, AppIpcError> {
         let participant = if roles.iter().any(|role| {
             role_receives_participating_issues(role)
-                && trigger.map_or(true, |event| event.matches(role, "participatingTrigger"))
+                && trigger.is_none_or(|event| event.matches(role, "participatingTrigger"))
         }) {
             if kind == "local" {
                 let store =
@@ -594,6 +500,11 @@ impl RuntimeWorkRpcHandler {
             .as_i64()
             .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let workspace_owner = self
+            .backend_connection_snapshot()?
+            .as_ref()
+            .and_then(|c| c.authenticated_user_id)
+            == Some(user);
         if save {
             if let Some(route) = payload.get("delegationRoute") {
                 if payload.get("transferRoleId").is_some() {
@@ -614,6 +525,10 @@ impl RuntimeWorkRpcHandler {
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
             let mut settings = payload["settings"].clone();
+            if let Some(fields) = settings.as_object_mut() {
+                fields.remove("transferredTeamDefinition");
+                fields.remove("portableTeam");
+            }
             if let Some(transfer) = payload.get("transferRoleId") {
                 let invalid =
                     || AppIpcError::new("bad_request", "Invalid transferred stand-in role");
@@ -633,109 +548,122 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_object_mut)
                     .ok_or_else(invalid)?;
                 role.remove("taskPermissions");
+                if let Some(definition) = payload.get("portableTeam") {
+                    self.verify_local_stand_in_owner(user)?;
+                    role.remove("teamRef");
+                    settings["transferredTeamDefinition"] =
+                        json!({"roleId":id,"definition":definition});
+                }
             }
-            let normalized = store
-                .validate_personal_stand_in_settings(user, &self.device_id, settings.clone())
+            let copy_team_role_id = payload
+                .get("copyTeamRoleId")
+                .map(|role| {
+                    role.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+                        AppIpcError::new("bad_request", "Invalid assistant Team copy")
+                    })
+                })
+                .transpose()?;
+            if copy_team_role_id.is_some() {
+                self.verify_local_stand_in_owner(user)?;
+            }
+            let owned_team = payload.get("ownedTeam");
+            if owned_team.is_some() {
+                self.verify_local_stand_in_owner(user)?;
+                if user != 0 && !workspace_owner {
+                    return Err(AppIpcError::new(
+                        "permission_denied",
+                        "Connect the Team owner account to configure local grants",
+                    ));
+                }
+                if payload.get("transferRoleId").is_some() {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Configure local grants after the Team transfer",
+                    ));
+                }
+            }
+            store
+                .validate_personal_settings_for_device_owner(
+                    user,
+                    &self.device_id,
+                    settings.clone(),
+                    workspace_owner,
+                )
                 .map_err(settings_error)?;
-            let verified_account = self
-                .preflight_dingtalk_delegation(user, &mut settings, &normalized, &previous)
-                .await?;
             self.preflight_git_connections(&settings, &previous).await?;
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
             let connection = self.backend_connection_snapshot()?;
-            let saved = store
-                .save_personal_stand_in_with_verified_dingtalk_account_for_backend(
+            store
+                .save_verified_personal_settings(
                     user,
                     &self.device_id,
                     connection.as_ref().map(|entry| entry.backend_url.as_str()),
                     settings,
-                    verified_account.as_ref(),
+                    VerifiedPersonalSettings {
+                        workspace_owner,
+                        owned_team,
+                        copy_team_role_id,
+                        copy_team_prompt: payload["copyTeamPrompt"].as_bool(),
+                    },
                 )
-                .map_err(settings_error)?;
-            Ok(saved)
-        } else {
-            store
-                .read_personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)
-        }
-    }
-
-    pub(super) async fn preflight_dingtalk_delegation(
-        &self,
-        user: i64,
-        settings: &mut Value,
-        normalized: &Value,
-        previous: &Value,
-    ) -> Result<Option<Value>, AppIpcError> {
-        let primary = &normalized["primary"];
-        let before = &previous["primary"];
-        if primary["dingTalkConnectionMode"] == "confirmed" {
-            return Ok(None);
-        }
-        let delegation = &primary["delegation"];
-        let preparing = settings["primary"]["delegation"]["action"] == "prepare";
-        let verify_read = needs_dingtalk_read_preflight(primary, before);
-        if preparing || delegation != &before["delegation"] || verify_read {
-            self.verify_local_stand_in_owner(user)?;
-        }
-        if !preparing && !verify_read {
-            return Ok(None);
-        }
-        if !self.stand_in_role_runs_here(primary) {
-            return Err(AppIpcError::new(
-                "dingtalk_device_mismatch",
-                "Select the local executor to configure DingTalk delegation",
-            ));
-        }
-        let mut input = json!({"readiness":true,"profile":delegation["profile"]});
-        if verify_read {
-            input["sources"] = json!(enabled_dingtalk_sources(primary)
-                .map(|source| json!({"id":source["id"],"kind":source["kind"]}))
-                .collect::<Vec<_>>());
-        }
-        let readiness = self
-            .connection_call("check", Some(DINGTALK_PROVIDER), input)
-            .await?;
-        let identity = verified_dingtalk_readiness(&readiness, delegation, verify_read)?;
-        if verify_read {
-            let selected_model = primary
-                .get("model")
-                .filter(|model| !model.is_null())
-                .unwrap_or(&before["model"]);
-            settings["primary"]["model"] = self.preflight_dingtalk_model(selected_model).await?;
-        }
-        Ok(Some(identity.clone()))
-    }
-
-    async fn preflight_dingtalk_model(&self, selection: &Value) -> Result<Value, AppIpcError> {
-        let catalog = self.runner_catalog().await?;
-        let model = if selection.is_null() {
-            unique_native_codex_default(&catalog).unwrap_or(Value::Null)
         } else {
-            selection.clone()
-        };
-        if model["runtime"] != "codex" {
-            return Err(AppIpcError::new(
-                "dingtalk_model_unavailable",
-                "Select an available Codex model for DingTalk delegation",
-            ));
+            let mut settings = store
+                .read_personal_stand_in(user, &self.device_id)
+                .map_err(settings_error)?;
+            if payload["checkTeamCopy"] == true {
+                settings["teamCopyVersion"] = json!(1);
+            }
+            settings["teamImportVersion"] = json!(1);
+            if let Some(role_id) = payload["exportTeamRoleId"].as_str() {
+                // A stopped installation-local identity can migrate to its connected account.
+                let stopped_local_source =
+                    user == 0 && settings["lifecycle"]["status"] == "stopped" && {
+                        let binding = self.stand_in_binding(json!({"operation": "get"}))?;
+                        binding["status"] == "stopped"
+                            && binding["target"]["userId"] == 0
+                            && binding["target"]["deviceId"].as_str()
+                                == Some(self.device_id.as_str())
+                    };
+                if !stopped_local_source {
+                    self.verify_local_stand_in_owner(user)?;
+                }
+                settings["portableTeam"] = store
+                    .portable_personal_team(user, &self.device_id, role_id)
+                    .map_err(settings_error)?;
+            }
+            if let Some(role_id) = payload["promptTeamRoleId"].as_str() {
+                self.verify_local_stand_in_owner(user)?;
+                let role = if role_id == "@primary" {
+                    settings.get("primary")
+                } else {
+                    settings["roles"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|role| role["id"] == role_id)
+                };
+                let reference = role
+                    .and_then(|role| role["teamRef"].as_str())
+                    .filter(|id| id.starts_with("LA-"))
+                    .ok_or_else(|| {
+                        AppIpcError::new("bad_request", "Role no longer references a local Team")
+                    })?;
+                let team = store
+                    .personal_execution_team(user, reference)
+                    .map_err(settings_error)?;
+                settings["referencedTeamPrompt"] =
+                    json!(team["system_prompt"].as_str().unwrap_or_default());
+            }
+            if payload["includeTeams"] == true {
+                self.verify_local_stand_in_owner(user)?;
+                settings["bindableTeams"] = json!(store
+                    .bindable_personal_teams(user, workspace_owner)
+                    .map_err(settings_error)?);
+            }
+            Ok(settings)
         }
-        let environment = json!({"mode":"fixed","environment_id":self.device_id});
-        let policy = json!({"mode":"fixed","model":model});
-        crate::task_runtime::runner_routing::validate_policies(Some(&environment), Some(&policy))
-            .map_err(settings_error)?;
-        let mut routing = json!({"runnerPolicy":{
-            "runtime":"codex","execution_policy":environment,"model_policy":policy
-        }});
-        crate::task_runtime::runner_routing::resolve_pending(
-            &mut routing,
-            Some(&catalog),
-            &self.device_id,
-        )
-        .map_err(settings_error)?;
-        self.materialize_runner_cloud_models(&mut routing).await?;
-        Ok(model)
     }
 
     pub(super) async fn prepare_connection_boundaries(
@@ -861,7 +789,7 @@ pub(super) fn matching_personal_roles<'a>(configs: &'a [Value], issue: &Value) -
 }
 
 pub(super) fn issue_tags_match(config: &Value, issue: &Value) -> bool {
-    config["tags"].as_array().map_or(true, |wanted| {
+    config["tags"].as_array().is_none_or(|wanted| {
         wanted.is_empty()
             || issue["tags"]
                 .as_array()
@@ -941,61 +869,6 @@ fn assistant_share_ref(payload: &Value) -> Result<(&str, &str), AppIpcError> {
         ));
     }
     Ok((kind, source))
-}
-
-#[cfg(test)]
-mod delegation_preflight_tests {
-    use super::*;
-
-    #[test]
-    fn only_activation_or_widening_requires_read_preflight() {
-        let active = json!({
-            "enabled": true,
-            "delegation": {
-                "authorized": true, "paused": false, "profile": "org:user", "accountId": "account",
-                "templates": {"document": true, "schedule": false, "process": true}
-            },
-            "connections": [{
-                "providerId": DINGTALK_PROVIDER, "delegated": true, "paused": false,
-                "profile": "org:user", "kind": "group", "id": "selected"
-            }]
-        });
-        let mut draft = active.clone();
-        draft["delegation"]["paused"] = json!(true);
-        assert!(!needs_dingtalk_read_preflight(&draft, &active));
-        assert!(needs_dingtalk_read_preflight(&active, &draft));
-        draft = active.clone();
-        draft["delegation"]["templates"]["document"] = json!(false);
-        assert!(!needs_dingtalk_read_preflight(&draft, &active));
-        draft["delegation"]["templates"]["schedule"] = json!(true);
-        assert!(needs_dingtalk_read_preflight(&draft, &active));
-        draft = active.clone();
-        draft["connections"][0]["id"] = json!("another");
-        assert!(needs_dingtalk_read_preflight(&draft, &active));
-    }
-
-    #[test]
-    fn account_verification_does_not_supply_message_access() {
-        let account = json!({"profile":"org:user","accountId":"account","organizationId":"org"});
-        let mut readiness =
-            json!({"status":"ready","identity":account,"permissions":{"read":"unchecked"}});
-        assert!(verified_dingtalk_readiness(&readiness, &account, false).is_ok());
-        assert_eq!(
-            verified_dingtalk_readiness(&readiness, &account, true)
-                .unwrap_err()
-                .code,
-            "dingtalk_not_ready"
-        );
-        readiness["permissions"]["read"] = json!("verified");
-        assert!(verified_dingtalk_readiness(&readiness, &account, true).is_ok());
-        readiness["identity"]["organizationId"] = json!("other");
-        assert_eq!(
-            verified_dingtalk_readiness(&readiness, &account, true)
-                .unwrap_err()
-                .code,
-            "dingtalk_identity_changed"
-        );
-    }
 }
 
 #[cfg(test)]

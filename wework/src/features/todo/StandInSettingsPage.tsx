@@ -6,6 +6,7 @@ import {
   roleSelectsProject,
   standInRoleName,
 } from '@/api/personalStandIn'
+import { StandInTeamCopyDialog } from './StandInTeamCopyDialog'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -39,8 +40,10 @@ import { saveStandInRoleDevice } from './saveStandInRoleDevice'
 import { StandInComposer } from './StandInComposer'
 import type { StandInConnectionNavigationHandle } from './StandInConnectionSettings'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
+import { StandInCreateTeam } from './StandInCreateTeam'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInProjectSetup } from './StandInProjectSetup'
+import { useReferencedTeamPrompt } from './useReferencedTeamPrompt'
 import { StandInRequirements } from './StandInRequirements'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
@@ -50,11 +53,12 @@ import {
   rebaseConnectionDraft,
 } from './standInConnectionSettingsModel'
 import { projectRefKey, updateProjectSource } from './standInProjects'
-import { createStandInRoleDraft } from './standInRoleDraft'
+import { createStandInRoleDraft, editedReferencedTeam } from './standInRoleDraft'
 import {
   StandInSettingsActions,
   StandInSettingsEntry,
   StandInSettingsError,
+  StandInSettingsChatGuide,
   StandInSettingsHeader,
   StandInSettingsPanel,
   StandInSettingsShortcuts,
@@ -79,6 +83,7 @@ export interface StandInSettingsHandle {
 interface StandInSettingsPageProps {
   shortcuts?: StandInSettingsShortcut[]
   footerLeading?: ReactNode
+  onOpenChat?(): void
   api: SharedWorkspaceApi
   projects: CollaborationProject[]
   services: WorkbenchServices
@@ -107,6 +112,7 @@ export function StandInSettingsPage({ ref, ...props }: StandInSettingsPageProps)
 function StandInSettingsEditor({
   shortcuts,
   footerLeading,
+  onOpenChat,
   projects,
   services,
   devices,
@@ -161,9 +167,8 @@ function StandInSettingsEditor({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [selectedId, setSelectedId] = useState(initialProfileId ?? '')
   const [createdRoleId, setCreatedRoleId] = useState<string>()
-  const [view, setView] = useState<View>(
-    initialCalendar ? 'connections' : initialProject ? 'project' : 'main'
-  )
+  const rootView = initialCreate ? 'create' : initialProject ? 'project' : 'main'
+  const [view, setView] = useState<View>(initialCalendar ? 'connections' : rootView)
   const [history, setHistory] = useState<{ view: View; draft: PersonalStandInSettings | null }[]>(
     []
   )
@@ -174,10 +179,12 @@ function StandInSettingsEditor({
   }
   const [notice, setNotice] = useState(false)
   const [roleNameError, setRoleNameError] = useState(false)
-  const [seenInitialRoleId, setSeenInitialRoleId] = useState<string>()
-  if (initialRoleCreation && seenInitialRoleId !== initialRoleCreation.roleId) {
-    setSeenInitialRoleId(initialRoleCreation.roleId)
-    setHistory(current => [...current, { view, draft: initialRoleCreation.baseline }])
+  const [initialCreateDraft, setInitialCreateDraft] = useState<{
+    roleId: string
+    draft: PersonalStandInSettings
+  }>()
+  if (initialRoleCreation && draft && initialCreateDraft?.roleId !== initialRoleCreation.roleId) {
+    setInitialCreateDraft({ roleId: initialRoleCreation.roleId, draft })
     setSelectedId(initialRoleCreation.roleId)
     setCreatedRoleId(initialRoleCreation.roleId)
     setView('create')
@@ -204,6 +211,13 @@ function StandInSettingsEditor({
     draft?.roles.find(role => role.id === (initialProject ? projectRoleId : selectedId)) ??
     draft?.roles[0]
   const previousRole = saved?.roles.find(row => row.id === role?.id)
+  const teamPrompt = useReferencedTeamPrompt(
+    services.standInApi,
+    userId,
+    state.loadedDeviceId,
+    previousRole?.id,
+    previousRole?.teamRef
+  )
   const changingDevice =
     role &&
     (previousRole
@@ -259,8 +273,12 @@ function StandInSettingsEditor({
     },
     [onCalendarViewChange]
   )
-  const dirty =
-    Boolean(draft && saved && !dequal(draft, saved)) || scheduleDirty || connectionDraftDirty
+  const unsavedInitialRole =
+    initialCreateDraft && !saved?.roles.some(row => row.id === initialCreateDraft.roleId)
+  const settingsBaseline = unsavedInitialRole ? initialCreateDraft.draft : saved
+  const roleDirty =
+    Boolean(draft && settingsBaseline && !dequal(draft, settingsBaseline)) || teamPrompt.edited
+  const dirty = roleDirty || scheduleDirty || connectionDraftDirty
   const { runtimeWork, runtimeError, retryRuntimeWork } = useStandInRuntimeWork(
     services.runtimeWorkApi,
     executionDeviceId,
@@ -285,31 +303,25 @@ function StandInSettingsEditor({
     if (saving) return
     setCalendarEntry(false)
     setRoleNameError(false)
-    if (view !== (initialProject ? 'project' : 'main')) {
+    if (view !== rootView) {
       const entry = history.at(-1)
       setHistory(current => current.slice(0, -1))
-      setView(entry?.view ?? (initialProject ? 'project' : 'main'))
+      setView(entry?.view ?? rootView)
     } else if (dirty) setConfirmDiscard(true)
     else onCancel?.()
   }
-  const navigation = useStandInPanelNavigation(
-    Boolean(draft && saved && !dequal(draft, saved)),
-    saving,
-    () => setConfirmDiscard(true)
-  )
+  const navigation = useStandInPanelNavigation(roleDirty, saving, () => setConfirmDiscard(true))
+  const requestRoleLeave = useStableEvent(navigation.requestLeave)
   const requestLeave = useStableEvent((action: () => void) => {
-    if (connectionRef.current)
-      connectionRef.current.requestLeave(discarded =>
-        discarded ? action() : navigation.requestLeave(action)
-      )
-    else navigation.requestLeave(action)
+    if (connectionRef.current) connectionRef.current.requestLeave(() => requestRoleLeave(action))
+    else requestRoleLeave(action)
   })
   const close = () =>
     connectionRef.current ? connectionRef.current.requestLeave(closeView) : closeView()
   const closeSettings = () => requestLeave(() => onCancel?.())
   const cancelView = () => {
     const nestedCreation = view === 'create' && !initialCreate
-    if (!nestedCreation && (onCancel || view === (initialProject ? 'project' : 'main'))) {
+    if (!nestedCreation && (onCancel || view === rootView)) {
       closeSettings()
       return
     }
@@ -320,7 +332,7 @@ function StandInSettingsEditor({
       setSelectedId(previous?.roles.some(row => row.id === selectedId) ? selectedId : '')
       setRoleNameError(false)
       setHistory(current => current.slice(0, -1))
-      setView(entry?.view ?? (initialProject ? 'project' : 'main'))
+      setView(entry?.view ?? rootView)
     }
     if (connectionRef.current) connectionRef.current.requestLeave(cancelChanges)
     else cancelChanges()
@@ -331,9 +343,10 @@ function StandInSettingsEditor({
   }))
   const savedRole = saved?.roles.find(row => row.id === role?.id)
   const scopeView = view === 'connections' && connectionScopeTitle ? connectionView : null
-  const save = async (disconnectProject = false) => {
+  const [pendingTeamCopy, setPendingTeamCopy] = useState<boolean | null>(null)
+  const save = async (disconnectProject = false, copyTeam = false) => {
     if (!draft || !role || moving || connectionDraftDirty) return
-    if (!saved?.roles.some(value => value.id === role.id) && !role.name.trim()) {
+    if (!savedRole && !role.name.trim()) {
       if (view === 'project') openView('create')
       else if (view === 'advanced' || view === 'connections') closeView()
       setRoleNameError(true)
@@ -353,7 +366,7 @@ function StandInSettingsEditor({
             ...connectionConfigurationChanges(savedRole, role, scopeView),
           }
         : null
-    const value =
+    let value =
       scopeSettings && saved
         ? {
             ...saved,
@@ -392,8 +405,21 @@ function StandInSettingsEditor({
                 ),
               }
             : draft
+    const editedPrompt = !scopeSettings && teamPrompt.edited ? teamPrompt.prompt : undefined
+    if (editedPrompt !== undefined)
+      value = {
+        ...value,
+        roles: value.roles.map(row =>
+          row.id === role.id ? { ...row, prompt: editedPrompt } : row
+        ),
+      }
     const changedRole = value.roles.find(row => row.id === role.id)!
+    if (!copyTeam && (editedPrompt !== undefined || editedReferencedTeam(savedRole, changedRole))) {
+      setPendingTeamCopy(disconnectProject)
+      return
+    }
     const definitionChange = {
+      ...(copyTeam ? { copyTeam: true, copyTeamPrompt: editedPrompt !== undefined } : {}),
       kind: role.id === createdRoleId ? ('create' as const) : ('update' as const),
       roleId: role.id,
     }
@@ -448,7 +474,7 @@ function StandInSettingsEditor({
       }
       setHistory(entries => entries.map(entry => ({ ...entry, draft: remainingDraft })))
       connectionRef.current?.returnToScopeList()
-    } else if (view !== 'main') setView('main')
+    } else if (view !== rootView) setView(rootView)
     else onSaved?.(result.roles.find(row => row.id === role.id) ?? result.roles[0])
   }
   const createRole = useCallback(() => {
@@ -479,11 +505,7 @@ function StandInSettingsEditor({
   const receivingSources = Boolean(
     role?.enabled && ((projectConfigured && role.collaboration.enabled) || role.connections?.length)
   )
-  const canDeleteRole =
-    initialProfileId &&
-    !initialProject &&
-    view === 'main' &&
-    saved?.roles.some(row => row.id === role?.id)
+  const canDeleteRole = initialProfileId && !initialProject && view === 'main' && savedRole
 
   const deviceControl = role && (
     <StandInDeviceSelect
@@ -499,6 +521,7 @@ function StandInSettingsEditor({
         updateRole(role.id, current => ({
           ...current,
           executionDeviceId: value,
+          ...(!savedRole && current.teamRef ? { teamRef: null, prompt: '' } : {}),
           model: undefined,
           modelOptions: undefined,
           workspace: undefined,
@@ -521,10 +544,7 @@ function StandInSettingsEditor({
           {
             label: t('standIn.workspace.role_profile'),
             testId: 'stand-in-path-settings',
-            onClick:
-              view !== 'connections' && view !== (initialProject ? 'project' : 'main')
-                ? close
-                : undefined,
+            onClick: view !== 'connections' && view !== rootView ? close : undefined,
           },
           ...(view === 'connections'
             ? [
@@ -568,7 +588,7 @@ function StandInSettingsEditor({
         }
         disabled={saving}
         back={
-          view !== (initialProject ? 'project' : 'main')
+          view !== rootView
             ? {
                 testId:
                   view === 'connections' && connectionDetailOpen
@@ -580,11 +600,21 @@ function StandInSettingsEditor({
                 },
               }
             : onCancel
-              ? { testId: 'stand-in-settings-back', onClick: closeSettings }
+              ? {
+                  testId: initialCreate ? 'stand-in-back' : 'stand-in-settings-back',
+                  onClick: closeSettings,
+                }
               : undefined
         }
         close={onCancel ? { testId: 'stand-in-close', onClick: closeSettings } : undefined}
       />
+      {onOpenChat && !initialProject && (view === 'main' || view === 'create') && (
+        <StandInSettingsChatGuide
+          create={view === 'create'}
+          disabled={saving || loading}
+          onOpenChat={onOpenChat}
+        />
+      )}
       {!loading && draft && initialProject && (view === 'project' || view === 'create') && (
         <div className={view === 'create' ? 'mb-4' : undefined}>
           <StandInProjectSetup
@@ -621,6 +651,24 @@ function StandInSettingsEditor({
       ) : draft && role ? (
         <>
           <div className={calendarOpen ? 'flex min-h-0 flex-1 flex-col' : 'space-y-4'}>
+            {view === 'create' && services.standInApi && executionDeviceId && (
+              <StandInCreateTeam
+                api={services.standInApi}
+                userId={userId}
+                deviceId={executionDeviceId}
+                teamRef={role.teamRef}
+                disabled={saving}
+                onSelect={team => {
+                  setRoleNameError(false)
+                  changeRole({
+                    ...role,
+                    teamRef: team?.id ?? null,
+                    prompt: team ? '' : role.prompt,
+                    name: role.name.trim() || team?.name || '',
+                  })
+                }}
+              />
+            )}
             {(view === 'main' || view === 'create') && (
               <label className="grid gap-2">
                 <span className="text-text-secondary">
@@ -666,18 +714,28 @@ function StandInSettingsEditor({
                 {t('standIn.personal.current_project', { project: initialProject.name })}
               </p>
             )}
-            {(view === 'main' || view === 'create') && (
+            {(view === 'main' || (view === 'create' && !role.teamRef)) && (
               <div className="space-y-2">
                 <h2 className="font-medium">{t('standIn.personal.requirements')}</h2>
-                <StandInRequirements
-                  key={role.id}
-                  role={role}
-                  runtimeWork={runtimeWork}
-                  services={services}
-                  onChange={update => updateRole(role.id, update)}
-                  disabled={saving}
-                  onSave={() => void save()}
-                />
+                {teamPrompt.error != null && (
+                  <StandInSettingsError
+                    error={getStandInErrorMessage(teamPrompt.error, 'load_environment_failed')}
+                    retry={{ testId: 'stand-in-team-prompt-retry', onClick: teamPrompt.retry }}
+                  />
+                )}
+                {teamPrompt.ready && (
+                  <StandInRequirements
+                    key={role.id}
+                    role={role}
+                    referencedPrompt={teamPrompt.linked ? teamPrompt.prompt : undefined}
+                    onReferencedPromptChange={teamPrompt.linked ? teamPrompt.setPrompt : undefined}
+                    runtimeWork={runtimeWork}
+                    services={services}
+                    onChange={update => updateRole(role.id, update)}
+                    disabled={saving}
+                    onSave={() => void save()}
+                  />
+                )}
               </div>
             )}
             {(view === 'main' || (view === 'create' && !initialProject)) && (
@@ -819,6 +877,15 @@ function StandInSettingsEditor({
                 {t('standIn.saved')}
               </p>
             )}
+            <StandInTeamCopyDialog
+              open={pendingTeamCopy !== null}
+              onClose={() => setPendingTeamCopy(null)}
+              onConfirm={() => {
+                const disconnect = pendingTeamCopy === true
+                setPendingTeamCopy(null)
+                void save(disconnect, true)
+              }}
+            />
             <ConfirmDialog
               open={confirmDiscard}
               destructive
@@ -833,8 +900,10 @@ function StandInSettingsEditor({
                 setConfirmDiscard(false)
               }}
               onConfirm={() => {
-                setDraft(saved)
-                setSelectedId(saved?.roles.some(row => row.id === selectedId) ? selectedId : '')
+                const previous = saved
+                setDraft(previous)
+                teamPrompt.resetPrompt()
+                setSelectedId(previous?.roles.some(row => row.id === selectedId) ? selectedId : '')
                 setRoleNameError(false)
                 setConfirmDiscard(false)
                 navigation.confirmLeave(() => onCancel?.())
@@ -865,6 +934,7 @@ function StandInSettingsEditor({
               prefix="stand-in"
               busy={saving}
               leading={
+                savedRole &&
                 !connectionDetailOpen &&
                 (footerLeading || canDeleteRole) && (
                   <>

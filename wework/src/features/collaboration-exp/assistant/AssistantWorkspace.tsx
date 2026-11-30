@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { MarkdownServicesProvider } from '@wegent/collaboration/markdown'
+import { Button } from '@/components/ui/button'
 import type { CollaborationProject } from '@wegent/collaboration'
 import type { StandInBindingTarget } from '@/api/standIn'
 import { StandInOnboarding } from '@/features/todo/StandInOnboarding'
@@ -34,6 +35,8 @@ interface AssistantWorkspaceProps {
   projects: CollaborationProject[]
   localDeviceId: string
   devices: DeviceInfo[]
+  onSelectDevice(deviceId: string): Promise<void>
+  onOpenWelcome?(): void
   headerActions?: ReactNode
   onClose(): void
 }
@@ -69,7 +72,11 @@ export default function AssistantWorkspace(props: AssistantWorkspaceProps) {
             userId={props.binding.userId}
             deviceId={props.binding.deviceId}
             active={props.active}
-            bypass={Boolean(props.conversation)}
+            bypass={Boolean(
+              props.onOpenWelcome ||
+              props.conversation ||
+              (props.localDeviceId && props.binding.deviceId !== props.localDeviceId)
+            )}
             configuration={{
               settings: onboarding.saved,
               loading: onboarding.loading,
@@ -77,6 +84,8 @@ export default function AssistantWorkspace(props: AssistantWorkspaceProps) {
               projects: props.projects,
               localDeviceId: props.localDeviceId,
               devices: props.devices,
+              executionDeviceId: props.binding.deviceId,
+              onSelectDevice: props.onSelectDevice,
               services,
               onSave: onboarding.save,
               onReload: onboarding.reload,
@@ -102,12 +111,15 @@ function AssistantWorkspaceContent({
   active,
   binding,
   conversation,
+  onOpenWelcome,
+  services: assistantServices,
   headerActions,
 }: AssistantWorkspaceProps) {
   const { state, services } = useWorkbench()
   const tabs = useOptionalWorkspaceTabs()
   const cloud = useOptionalCloudConnection()
   const { t, i18n } = useTranslation('collaborationExp')
+  const { t: common } = useTranslation('common')
   const locale = i18n.language.startsWith('zh') ? 'zh-CN' : 'en'
   const sources = useExperienceSources(services, state.user, cloud.isConnected, locale)
   const viewer = Number(state.user?.id ?? binding.userId)
@@ -118,7 +130,7 @@ function AssistantWorkspaceContent({
     { relevance: 'all' }
   ).flatMap(row => row.conversations.items)
   const [panel, setPanel] = useState<AssistantHomePanel>(null)
-  const assistantSource = useAssistantSourceState(active, true, binding)
+  const assistantSource = useAssistantSourceState(active, true, binding, assistantServices)
   const taskSearch = tabs?.tabs
     .find(tab => tab.id === COLLABORATION_EXP_TAB_ID)
     ?.contentRoute.split('?')[1]
@@ -154,6 +166,17 @@ function AssistantWorkspaceContent({
       defaultWidth: 900,
       actions: (
         <>
+          {onOpenWelcome && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-testid="stand-in-dashboard-welcome"
+              onClick={onOpenWelcome}
+            >
+              {common('standIn.personal.default_role')}
+            </Button>
+          )}
           <AssistantHomeToolbar panel={panel} onPanelChange={setPanel} />
           {headerActions}
         </>

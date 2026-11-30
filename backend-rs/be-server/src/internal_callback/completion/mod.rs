@@ -14,11 +14,14 @@
 //! This module ports that subsystem. The Redis half lives in
 //! [`super::session`]; this module owns the MySQL writes and the handler fan-out.
 //!
-//! Every step runs inline in the request, awaited, exactly like the source:
-//! the event bus dispatches handlers with `asyncio.gather`, so they are part of
-//! the request rather than detached work.
+//! Completion handlers run inline and are awaited. Subscription runtime
+//! deletion is admitted after commit to the process-owned responses supervisor,
+//! so slow executor-manager HTTP cannot delay delivery or later handlers.
 mod events;
 mod handlers;
+pub(crate) use handlers::subscription::CleanupJob as SubscriptionCleanupJob;
+#[cfg(test)]
+pub(crate) use handlers::{code_wiki, subscription};
 mod sql;
 
 #[cfg(test)]
@@ -223,7 +226,7 @@ pub(crate) async fn complete_with_delivery<M: Mysql, R: Redis>(
     status: &str,
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
-    delivery: Delivery,
+    delivery: Delivery<'_>,
     source: Option<&Value>,
 ) -> MysqlResult<Option<TerminalCompletion>> {
     let (task_table, _) = resolve_tables(ctx.app, ctx.tables, event.task_id).await?;
@@ -363,7 +366,7 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
     device_attempt: Option<&DeviceAttempt<'_>>,
-    delivery: Option<(Delivery, Option<&Value>)>,
+    delivery: Option<(Delivery<'_>, Option<&Value>)>,
 ) -> MysqlResult<Option<TerminalCompletion>> {
     let final_result = collect::collect_completed_result(
         &ctx.storage(),

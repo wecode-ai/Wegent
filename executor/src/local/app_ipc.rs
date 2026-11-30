@@ -1271,7 +1271,6 @@ impl AppIpcServer {
             self.connection_read_admission.clone(),
         );
         loop {
-            frame.clear();
             tokio::select! {
                 writer = &mut writer_task => {
                     return match writer {
@@ -1287,10 +1286,12 @@ impl AppIpcServer {
                         writer_task.abort();
                         return Ok(());
                     }
-                    let request_line = match std::str::from_utf8(&frame) {
-                        Ok(line) => line.to_owned(),
+                    // A live event can interrupt the read after consuming a prefix.
+                    // Only take the buffer when the read has finished.
+                    let request_line = match String::from_utf8(std::mem::take(&mut frame)) {
+                        Ok(line) => line,
                         Err(error) => {
-                            log_invalid_app_ipc_frame(&frame, error);
+                            log_invalid_app_ipc_frame(error.as_bytes(), error.utf8_error());
                             continue;
                         }
                     };
@@ -1933,10 +1934,10 @@ where
         after_sequence: request.as_ref().map_or(0, |request| request.after_sequence),
         replay_existing: request
             .as_ref()
-            .map_or(true, |request| request.replay_existing),
+            .is_none_or(|request| request.replay_existing),
         receive_events: request
             .as_ref()
-            .map_or(true, |request| request.receive_events),
+            .is_none_or(|request| request.receive_events),
     }))
 }
 
@@ -2848,12 +2849,22 @@ async fn handle_task_runtime_request(method: &str, params: Value) -> Result<Valu
             let project_id = required_task_string(&params, "project_id")?;
             serialize_task_value(
                 runtime
-                    .list_chat_agents(project_id)
+                    .list_chat_agents_with_archived(
+                        project_id,
+                        params["include_archived"].as_bool().unwrap_or(false),
+                    )
                     .map_err(task_runtime_error)?,
             )
         }
         "chat_agents.create" => {
             let project_id = required_task_string(&params, "project_id")?;
+            if let Some(team_ref) = params.pointer("/agent/team_ref").and_then(Value::as_str) {
+                return serialize_task_value(
+                    runtime
+                        .bind_chat_agent(project_id, team_ref)
+                        .map_err(task_runtime_error)?,
+                );
+            }
             let input = task_input::<ChatAgentCreate>(&params, "agent")?;
             serialize_task_value(
                 runtime
@@ -3526,7 +3537,7 @@ fn app_ipc_request_metadata(line: &str) -> AppIpcRequestMetadata {
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_owned);
             let admissible = message.get("type").and_then(Value::as_str) == Some("request")
-                && message.get("params").map_or(true, Value::is_object);
+                && message.get("params").is_none_or(Value::is_object);
             AppIpcRequestMetadata {
                 request_id,
                 method,
@@ -4481,6 +4492,37 @@ mod tests {
                 "{command_key} must run through the native handler, not the shell registry"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn live_events_preserve_a_partially_read_app_ipc_request() {
+        let server = AppIpcServer::new();
+        let event_tx = server.event_tx.clone();
+        let (client, executor) = duplex(128);
+        let (client_reader, mut client_writer) = split(client);
+        let (executor_reader, executor_writer) = split(executor);
+        let serving =
+            tokio::spawn(async move { server.serve_io(executor_reader, executor_writer).await });
+        let mut lines = BufReader::new(client_reader).lines();
+        let read_line =
+            |line: Option<String>| serde_json::from_str::<Value>(&line.unwrap()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            lines.next_line().await.unwrap().unwrap();
+            let prefix = format!(
+                r#"{{"type":"request","id":"fragmented","method":"executor.health","params":{{"padding":"{}"#,
+                "x".repeat(256)
+            );
+            client_writer.write_all(prefix.as_bytes()).await.unwrap();
+            event_tx.send(json!({"type":"event","event":"test.interleaved"})).unwrap();
+            assert_eq!(read_line(lines.next_line().await.unwrap())["event"], "test.interleaved");
+            client_writer.write_all(b"\"}}\n").await.unwrap();
+            let response = read_line(lines.next_line().await.unwrap());
+            assert_eq!(response["id"], "fragmented");
+            assert_eq!(response["ok"], true);
+            client_writer.shutdown().await.unwrap();
+            serving.await.unwrap().unwrap();
+        }).await;
+        result.expect("live event and fragmented request should both complete");
     }
 
     #[tokio::test]

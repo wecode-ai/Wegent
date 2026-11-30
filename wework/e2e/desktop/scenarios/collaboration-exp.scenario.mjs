@@ -21,6 +21,7 @@ import {
 } from '../modules/collaboration-exp-issue-flows.mjs'
 import { verifyCollaborationExpViewports } from '../modules/collaboration-exp-viewport-flows.mjs'
 import {
+  openAssistantDashboard,
   verifyAssistantEntrySingleton,
   verifyAssistantPreferenceGate,
 } from '../modules/collaboration-exp-assistant-entry.mjs'
@@ -169,8 +170,6 @@ export function createDesktopScenario({
       cloud = environment
       await request('/api/admin/setup-complete', {})
       cloudUser = await request('/api/users/me')
-      // Team management opens the cloud account's settings for a device-owned role.
-      await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken)
       const ownerName = `collaboration-exp-owner-${process.pid}`
       const password = 'collaboration-exp-permission-fixture'
       await request('/api/admin/users', {
@@ -247,6 +246,11 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
+      await initializeFixtureAssistant(
+        cloud.backendUrl,
+        cloud.authToken,
+        JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId
+      )
       const initialPreferences = JSON.parse(await control.command('getAppPreferences', 'body'))
       let previousSize
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
@@ -656,6 +660,10 @@ export function createDesktopScenario({
           join(electronUserDataDirectory, 'app-preferences.json')
         )
         await control.command('navigate', 'body', { value: '/collaboration-exp?view=assistant' })
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-welcome-advanced"][aria-label="设置我的助理"]'
+        )
         const onboardingModel = '[data-testid="stand-in-onboarding-model"]'
         await control.command('waitFor', onboardingModel, { visible: true })
         const redirected = JSON.parse(await control.command('snapshot', 'body')).location
@@ -669,7 +677,7 @@ export function createDesktopScenario({
         await control.command('navigate', 'body', { value: '/' })
         await click(control, `${ACTIVE} [data-testid="personal-stand-in-button"]`)
         const assistantInput = `${ASSISTANT} [data-testid="collaboration-exp-assistant-input"]`
-        await control.command('waitFor', assistantInput, { visible: true })
+        await openAssistantDashboard(control)
         const assistantLocation = JSON.parse(await control.command('snapshot', 'body')).location
         assert.ok(new URL(assistantLocation).pathname.endsWith('/stand-in'))
         await control.command('navigate', 'body', {
@@ -677,7 +685,7 @@ export function createDesktopScenario({
         })
         await control.command('waitFor', `${ACTIVE} [data-testid="stand-in-route-error"]`)
         await click(control, `${ACTIVE} [data-testid="stand-in-route-return"]`)
-        await control.command('waitFor', assistantInput, { visible: true })
+        await openAssistantDashboard(control)
         const beforeLocal = await localIssueIdentities()
         const beforeCloud = await request(`/api/v1/cloud-projects/${cloudProject.id}/loop-items`)
         const beforeShared = await comments()

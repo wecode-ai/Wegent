@@ -25,6 +25,9 @@ import {
   type StandInOnboardingConfiguration,
 } from './StandInOnboardingSetup'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
+import { useStandInModels } from './useStandInModels'
+import { standInSettingsForChat } from './personalStandInSettingsResource'
+import { dequal } from 'dequal'
 
 const examples = [
   { id: 'daily_brief', icon: Sunrise },
@@ -40,15 +43,22 @@ type StandInOnboardingProps = {
   userId: number
   deviceId: string
   active?: boolean
+  startOnDemand?: boolean
   bypass?: boolean
   guideOpen?: boolean
   onGuideClose?(): void
   onOpenConversation?(): void
   onExampleSelect?(prompt: string): void
   onClose?(): void
-  onActivate?(): Promise<boolean>
   configuration: StandInOnboardingConfiguration
-  children(resumeSetup?: ReactNode): ReactNode
+  children(resumeSetup?: ReactNode, launch?: StandInLaunch): ReactNode
+}
+
+export interface StandInLaunch {
+  busy: boolean
+  error?: string
+  start(): Promise<boolean>
+  openAdvanced?(): void
 }
 
 export function StandInOnboarding(props: StandInOnboardingProps) {
@@ -67,18 +77,19 @@ function StandInOnboardingContent({
   userId,
   deviceId,
   active = true,
+  startOnDemand = false,
   bypass = false,
   guideOpen = false,
   onGuideClose,
   onOpenConversation,
   onExampleSelect,
   onClose,
-  onActivate,
   children,
   configuration,
 }: StandInOnboardingProps) {
   const { t, i18n } = useTranslation('common')
   const scopeId = useId()
+  const [setup, setSetup] = useState<'runtime' | 'advanced'>()
   const createQuery = (language: string, initialData?: StandInOnboardingResult) => ({
     language,
     resource: createAsyncResource(
@@ -92,25 +103,63 @@ function StandInOnboardingContent({
     setQuery(createQuery(i18n.language, query.resource.getSnapshot().data))
   }
   const resource = query.resource
-  const observationKey = JSON.stringify([bypass, guideOpen])
+  const observationKey = JSON.stringify([bypass, guideOpen, setup])
   const subscribe = useCallback(
     (listener: () => void) => resource.subscribe(listener, observationKey),
     [resource, observationKey]
   )
   const snapshot = useSyncExternalStore(
-    deviceId && active && (!bypass || guideOpen) ? subscribe : subscribeIdleResource,
+    deviceId && active && (!bypass || guideOpen || setup) ? subscribe : subscribeIdleResource,
     resource.getSnapshot,
     getIdleResourceSnapshot
   )
   const result = snapshot.data
   const [completionError, setCompletionError] = useState<{ receipt: unknown; cause: unknown }>()
+  const loadError =
+    snapshot.status === 'error' || snapshot.error !== undefined
+      ? getStandInErrorMessage(snapshot.error)
+      : null
   const error =
-    completionError && completionError.receipt === snapshot.data
+    completionError && completionError.receipt === result
       ? getStandInErrorMessage(completionError.cause)
-      : snapshot.status === 'error' || snapshot.error !== undefined
-        ? getStandInErrorMessage(snapshot.error)
-        : null
+      : loadError
   const [saving, setSaving] = useState(false)
+  const [recovering, setRecovering] = useState(false)
+  const [recoveryError, setRecoveryError] = useState<string>()
+  const [launchPending, setLaunchPending] = useState(false)
+  const settings = configuration.settings
+  const loadLaunchModels = Boolean(
+    startOnDemand && active && settings && !bypass && !result?.state.completed
+  )
+  const launchModels = useStandInModels(
+    configuration.services,
+    {
+      enabled: true,
+      prompt: '',
+      executionDeviceId: deviceId,
+      version: settings?.version ?? 0,
+      model: settings?.primary?.model,
+    },
+    'codex',
+    loadLaunchModels
+  )
+  const lifecycle =
+    settings?.executionDeviceId === deviceId && settings.userId === userId
+      ? settings.lifecycle?.status
+      : undefined
+  const recover = async () => {
+    if (!lifecycle || recovering) return
+    setRecovering(true)
+    setRecoveryError(undefined)
+    try {
+      await api.lifecycle(userId, deviceId, lifecycle === 'stopped' ? 'start' : 'stop')
+      await configuration.onReload()
+    } catch (cause) {
+      setRecoveryError(getStandInErrorMessage(cause))
+    } finally {
+      setRecovering(false)
+    }
+  }
   const [dismissed, setDismissed] = useState(false)
   const [previousActive, setPreviousActive] = useState(active)
   if (previousActive !== active) {
@@ -120,7 +169,11 @@ function StandInOnboardingContent({
   const checking = active && !bypass && !dismissed && !result && !error
   const open =
     active &&
-    (guideOpen || (!bypass && !dismissed && !!(result || error) && !result?.state.completed))
+    !lifecycle &&
+    (guideOpen ||
+      (startOnDemand
+        ? Boolean(setup)
+        : !bypass && !dismissed && !!(result || error) && !result?.state.completed))
   const setupRef = useRef<Pick<StandInSettingsHandle, 'requestLeave'>>(null)
   const [setupBusy, setSetupBusy] = useState(false)
   const [scopeTitle, setScopeTitle] = useState<string | null>(null)
@@ -141,6 +194,7 @@ function StandInOnboardingContent({
       if (saving || setupBusy) return
       setDismissed(true)
       if (guideOpen) onGuideClose?.()
+      else if (startOnDemand) setSetup(undefined)
       else if (leaveWorkspace) onClose?.()
       else onOpenConversation?.()
     }
@@ -162,9 +216,9 @@ function StandInOnboardingContent({
         i18n.language
       )
       if (!resource.hasSubscribers()) return false
-      if (onActivate && !(await onActivate())) return false
       if (openConversation) onOpenConversation?.()
       resource.update(() => completed)
+      setSetup(undefined)
       onGuideClose?.()
       return true
     } catch (cause) {
@@ -174,20 +228,57 @@ function StandInOnboardingContent({
       setSaving(false)
     }
   }
-  const resumeSetup = active && dismissed && !guideOpen && !bypass && !result?.state.completed && (
-    <div className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3">
-      <p className="text-sm text-text-secondary">{t('standIn.onboarding.setup_required')}</p>
-      <Button
-        type="button"
-        size="sm"
-        className="min-h-11 md:min-h-9"
-        data-testid="stand-in-onboarding-resume"
-        onClick={() => setDismissed(false)}
-      >
-        {t('standIn.onboarding.resume_setup')}
-      </Button>
-    </div>
-  )
+  const launch: StandInLaunch | undefined = startOnDemand
+    ? {
+        busy:
+          launchPending ||
+          checking ||
+          configuration.loading ||
+          (loadLaunchModels && launchModels.loading),
+        error: error ?? configuration.error ?? undefined,
+        openAdvanced:
+          !bypass && !lifecycle && result && !result.state.completed && !loadError
+            ? () => setSetup('advanced')
+            : undefined,
+        async start() {
+          if (launchPending || lifecycle || configuration.loading) return false
+          if (bypass || result?.state.completed) return true
+          if (!result || loadError) return false
+          const model = launchModels.resolve(launchModels.selectedModel)
+          if (!settings || !model) {
+            setSetup('runtime')
+            return false
+          }
+          setLaunchPending(true)
+          try {
+            const next = standInSettingsForChat(settings, model)
+            if (!dequal(next, settings) && !(await configuration.onSave(next))) return false
+            return await complete(false)
+          } finally {
+            setLaunchPending(false)
+          }
+        },
+      }
+    : undefined
+  const resumeSetup = !startOnDemand &&
+    active &&
+    dismissed &&
+    !guideOpen &&
+    !bypass &&
+    !result?.state.completed && (
+      <div className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3">
+        <p className="text-sm text-text-secondary">{t('standIn.onboarding.setup_required')}</p>
+        <Button
+          type="button"
+          size="sm"
+          className="min-h-11 md:min-h-9"
+          data-testid="stand-in-onboarding-resume"
+          onClick={() => setDismissed(false)}
+        >
+          {t('standIn.onboarding.resume_setup')}
+        </Button>
+      </div>
+    )
   return (
     <>
       <div
@@ -196,8 +287,40 @@ function StandInOnboardingContent({
         aria-hidden={open || undefined}
         data-testid="stand-in-onboarding-content"
       >
-        {result || dismissed || bypass || !active ? children(resumeSetup || undefined) : null}
-        {checking && !guideOpen ? (
+        {active && lifecycle && (
+          <div className="flex flex-wrap items-center gap-2 px-5 py-2">
+            <p>
+              {t(
+                lifecycle === 'stopped'
+                  ? 'standIn.instance.stopped'
+                  : 'standIn.instance.stop_pending'
+              )}
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              className="min-h-11 md:min-h-8"
+              data-testid="stand-in-resume-device"
+              disabled={recovering}
+              onClick={() => void recover()}
+            >
+              {t(
+                lifecycle === 'stopped'
+                  ? 'standIn.instance.resume_device'
+                  : 'standIn.instance.retry_stop'
+              )}
+            </Button>
+            {recoveryError && (
+              <p role="alert" className="text-error">
+                {recoveryError}
+              </p>
+            )}
+          </div>
+        )}
+        {startOnDemand || result || dismissed || bypass || !active
+          ? children(resumeSetup || undefined, launch)
+          : null}
+        {checking && !guideOpen && !startOnDemand ? (
           <p role="status" className="p-5 text-sm text-text-secondary">
             {t('standIn.onboarding.loading')}
           </p>
@@ -262,7 +385,7 @@ function StandInOnboardingContent({
                     disabled={saving || setupBusy}
                     onClick={() => leaveSetup(guideOpen)}
                   >
-                    {t(guideOpen ? 'standIn.close' : 'standIn.onboarding.exit')}
+                    {t(guideOpen || startOnDemand ? 'standIn.close' : 'standIn.onboarding.exit')}
                   </Button>
                 )}
               </header>
@@ -283,6 +406,7 @@ function StandInOnboardingContent({
                         : t('standIn.onboarding.back_to_setup')
                     }
                     footerSlot={footerSlot}
+                    runtimeOnly={setup === 'runtime'}
                     onScopeTitleChange={scopeTitleChanged}
                   />
                 ) : result ? (

@@ -5,9 +5,11 @@ import { MobileDrawer } from '@/components/layout/MobileDrawer'
 import { useDesktopSidebarCollapsed } from '@/components/layout/useDesktopSidebarCollapsed'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
-import { DeviceSection } from '@/components/settings/ConnectionsSettingsPage'
+import { DeviceSection } from '@/components/settings/DeviceSection'
+import { createSettingsDeviceCollection } from '@/components/settings/settingsDeviceCollection'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/features/auth/useAuth'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useIsMobile } from '@/hooks/useIsMobile'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -16,14 +18,8 @@ import { isElectronRuntime } from '@/lib/runtime-environment'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import type { RuntimeProjectWork } from '@/types/api'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Cloud } from 'lucide-react'
-import { FolderGit2 } from 'lucide-react'
-import { Menu } from 'lucide-react'
-import { Plus } from 'lucide-react'
-import { Settings } from 'lucide-react'
-import { useCallback } from 'react'
-import { useState } from 'react'
-import { useSyncExternalStore } from 'react'
+import { Cloud, FolderGit2, Menu, Monitor, Plus, Settings } from 'lucide-react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 
 function getCloudProjectWorkspace(
   projectWork: RuntimeProjectWork,
@@ -38,7 +34,6 @@ function getCloudProjectWorkspace(
   )
 }
 
-/** Keep remote device management separate from the desktop app's local recovery. */
 export function CloudWorkPage() {
   const { t } = useTranslation('common')
   const { logout } = useAuth()
@@ -104,6 +99,27 @@ export function CloudWorkPage() {
       }),
     [inventory, state.devices, state.runtimeWork?.projects, refreshDevices]
   )
+  const cloudConnection = useOptionalCloudConnection()
+  const computerCollection = useMemo(
+    () => createSettingsDeviceCollection(cloudConnection),
+    [cloudConnection]
+  )
+  const computerSnapshot = useSyncExternalStore(
+    computerCollection.subscribe,
+    computerCollection.getSnapshot,
+    computerCollection.getServerSnapshot
+  )
+  // Task inventory omits App registrations that do not allow remote task access.
+  const registeredComputers = (computerSnapshot.data ?? []).flatMap(device => {
+    if (device.device_type === 'local') return [device]
+    if (device.device_type === 'app' && device.execution_target_id) {
+      return [{ ...device, device_id: device.execution_target_id }]
+    }
+    return []
+  })
+  const currentRuntimeInstanceId = isDesktop
+    ? state.devices.find(device => device.device_type === 'local')?.runtime_instance_id
+    : null
   const { cloudDevices, cloudDeviceIds, cloudProjects } = useSyncExternalStore(
     subscribe,
     inventory.getSnapshot
@@ -300,11 +316,51 @@ export function CloudWorkPage() {
                     </Button>
                   </div>
                 )}
+                {cloudConnection.isConnected &&
+                  computerSnapshot.status !== 'error' &&
+                  registeredComputers.length === 0 && (
+                    <p role="status" className="mb-4 text-sm text-text-secondary">
+                      {t(
+                        computerSnapshot.data === undefined
+                          ? 'workbench.cloud_work_computers_loading'
+                          : 'workbench.cloud_work_computers_empty'
+                      )}
+                    </p>
+                  )}
+                {computerSnapshot.status === 'error' && (
+                  <div role="alert" className="mb-4 flex items-center justify-between gap-2">
+                    <p className="text-sm text-destructive">
+                      {t('workbench.cloud_work_computers_load_failed')}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 md:min-h-8"
+                      data-testid="cloud-work-computers-retry"
+                      onClick={() => void computerCollection.reload()}
+                    >
+                      {t('workbench.retry')}
+                    </Button>
+                  </div>
+                )}
+                {registeredComputers.length > 0 && (
+                  <div className="mb-4">
+                    <DeviceSection
+                      key={cloudConnection.serviceKey}
+                      title={t('workbench.cloud_work_registered_computers')}
+                      devices={registeredComputers}
+                      currentRuntimeInstanceId={currentRuntimeInstanceId}
+                      onChanged={computerCollection.reload}
+                      icon={Monitor}
+                    />
+                  </div>
+                )}
                 {cloudDevices.length > 0 ? (
                   <DeviceSection
                     title={t('workbench.cloud_work_available_devices', '云端与远程设备')}
                     devices={cloudDevices}
-                    onChanged={() => void refreshDevices()}
+                    onChanged={refreshDevices}
                     icon={Cloud}
                   />
                 ) : (
