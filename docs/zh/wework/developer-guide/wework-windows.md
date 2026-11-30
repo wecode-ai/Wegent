@@ -92,6 +92,7 @@ pnpm --filter wework typecheck
 pnpm --dir wework/electron typecheck
 pnpm --dir wework/electron test
 node --test wework/scripts/windows-native-runtime.test.mjs
+node --test wework/scripts/windows-installer-lifecycle.test.mjs
 pnpm --dir wework/electron build:release
 ```
 
@@ -135,6 +136,17 @@ Windows x64 的正式安装器、代码签名和 Electron YAML 更新清单由
 `.github/workflows/wework-app.yml` 在 `windows-latest` 上生成。Windows arm64 在
 `windows-11-arm` 上生成独立安装器与组件更新目录；首个 arm64 发布没有旧客户端，因此不生成
 Electron updater YAML 通道。
+
+Windows arm64 发布门禁还会用 `/S` 将实际交付的 NSIS 包安装到 `RUNNER_TEMP`
+下的隔离目录。它同时读取原生与 32 位注册表视图中的安装记录，校验产品名、版本、
+安装目录和卸载器归属，再确认主程序、Executor、DWS、Codex 与 Codex code-mode
+host 都是 ARM64 PE。随后通过真实的 `release-package-startup` 桌面场景启动已安装
+应用，覆盖 Controller 握手以及包内原生 DSH 和 sidecar 资源。脚本无论启动结果
+如何都会调用注册的卸载器，并要求安装记录与安装目录同时消失；结构化生命周期证据
+和日志在失败时也会上传。
+
+该门禁验证当前 Windows arm64 包的首次安装、启动和卸载。x64 到 arm64 的迁移、
+NSIS 原地升级和回滚仍由各自的升级证据要求覆盖。
 
 ## 常见问题
 

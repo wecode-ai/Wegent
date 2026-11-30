@@ -106,6 +106,7 @@ pnpm --filter wework typecheck
 pnpm --dir wework/electron typecheck
 pnpm --dir wework/electron test
 node --test wework/scripts/windows-native-runtime.test.mjs
+node --test wework/scripts/windows-installer-lifecycle.test.mjs
 pnpm --dir wework/electron build:release
 ```
 
@@ -159,6 +160,21 @@ Electron YAML update manifest on `windows-latest`. It creates the separate
 Windows arm64 installer and component update catalogs on `windows-11-arm`; the
 first arm64 release has no legacy clients and therefore no Electron updater YAML
 channel.
+
+The Windows arm64 release gate also installs the delivered NSIS package with
+`/S` into an isolated directory below `RUNNER_TEMP`. It reads the install record
+from native and 32-bit registry views, checks the product name, version,
+installation directory, and uninstaller ownership, then verifies the main app,
+Executor, DWS, Codex, and Codex code-mode host as ARM64 PE files. The same test
+starts the installed application through the real `release-package-startup`
+desktop scenario, including the Controller handshake and packaged native DSH
+and sidecar resources. The script always invokes the registered uninstaller and
+requires both its install record and installation directory to disappear.
+Structured lifecycle evidence and logs are uploaded even when startup fails.
+
+This gate verifies first installation, startup, and uninstallation of the
+current Windows arm64 package. Existing x64-to-arm64 migration, in-place NSIS
+upgrades, and rollback retain their separate upgrade evidence requirements.
 
 ## Troubleshooting
 

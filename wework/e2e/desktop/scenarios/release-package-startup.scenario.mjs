@@ -156,6 +156,7 @@ export function apply(ctx) {
 
 async function assertReleasePackageResources(resultDir) {
   const appBinary = resolve(process.env.WEWORK_E2E_APP_BIN ?? '')
+  const installedRelease = process.env.WEWORK_E2E_INSTALLED_RELEASE === '1'
   const resourcesRoot =
     process.platform === 'darwin'
       ? resolve(appBinary, '..', '..', 'Resources')
@@ -193,13 +194,15 @@ async function assertReleasePackageResources(resultDir) {
   )
 
   if (process.env.WEWORK_E2E_REQUIRE_RELEASE_PACKAGE !== '1') {
-    return components
+    return { components, installedRelease: false }
   }
-  assert.match(
-    appBinary,
-    /release-installer/,
-    `Release startup E2E was not given a formal release binary: ${appBinary}`
-  )
+  if (!installedRelease) {
+    assert.match(
+      appBinary,
+      /release-installer/,
+      `Release startup E2E was not given a formal release binary: ${appBinary}`
+    )
+  }
   if (process.platform === 'darwin') await assertMacosMicrophoneSigning(appBinary)
   const roots = await packagedComponentRoots({
     appBinary,
@@ -250,7 +253,7 @@ async function assertReleasePackageResources(resultDir) {
       )
     ),
   ])
-  return components
+  return { components, installedRelease }
 }
 
 async function assertMacosMicrophoneSigning(appBinary) {
@@ -323,7 +326,8 @@ export async function createDesktopScenario({
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
 }) {
-  const packagedComponents = await assertReleasePackageResources(resultDir)
+  const { components: packagedComponents, installedRelease } =
+    await assertReleasePackageResources(resultDir)
   const hostUpdateCompression = await assertCompressedHostUpdatePackage(
     packagedComponents.appVersion
   )
@@ -343,6 +347,7 @@ export async function createDesktopScenario({
   )
 
   return {
+    installedRelease,
     usesReleasePackageRuntimeAssets: true,
 
     async verify(control) {
@@ -418,6 +423,7 @@ export async function createDesktopScenario({
 
     diagnostics() {
       return {
+        installedRelease,
         nativeDshPluginCompatibility: true,
         seededNativeDshProfile: true,
         hostUpdateCompression,

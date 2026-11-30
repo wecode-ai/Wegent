@@ -253,7 +253,7 @@ jobs:
     needs: prepare-release
     if: needs.prepare-release.outputs.release_kind != 'none'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.platform == 'windows' && matrix.arch == 'arm64' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -363,7 +363,7 @@ jobs:
         shell: bash
         run: |
           # Compile and validate the launcher before timed runtime probes; Node sorts test files.
-          tests=(wework/scripts/build-launcher.test.mjs wework/scripts/windows-native-runtime.test.mjs wework/e2e/desktop/modules/macos-status-item.test.mjs wework/e2e/desktop/modules/release-startup-owner.test.mjs wework/scripts/upgrade-credentials.test.mjs)
+          tests=(wework/scripts/build-launcher.test.mjs wework/scripts/windows-native-runtime.test.mjs wework/scripts/windows-installer-lifecycle.test.mjs wework/e2e/desktop/modules/macos-status-item.test.mjs wework/e2e/desktop/modules/release-startup-owner.test.mjs wework/scripts/upgrade-credentials.test.mjs)
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo install -m 644 .github/ci/wework-electron.apparmor /etc/apparmor.d/wework-electron-ci
             sudo apparmor_parser --replace /etc/apparmor.d/wework-electron-ci
@@ -615,6 +615,30 @@ jobs:
           path: ${{ runner.temp }}/wework-release-assets/*
           if-no-files-found: error
           compression-level: 0
+
+      - name: Verify Windows arm64 installer lifecycle
+        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
+        timeout-minutes: 30
+        shell: pwsh
+        env:
+          WEWORK_PACKAGE_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "wework-release-assets\WeWork_$env:WEWORK_PACKAGE_VERSION`_windows_arm64-setup.exe"
+          node wework/scripts/verify-windows-installer-lifecycle.mjs `
+            $installer `
+            $env:WEWORK_PACKAGE_VERSION `
+            (Join-Path $env:RUNNER_TEMP 'wework-arm64-lifecycle-install') `
+            (Join-Path $env:RUNNER_TEMP 'wework-arm64-lifecycle-evidence')
+
+      - name: Upload Windows arm64 installer lifecycle evidence
+        if: always() && matrix.platform == 'windows' && matrix.arch == 'arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-arm64-installer-lifecycle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wework-arm64-lifecycle-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 6
 
       - name: Share exact macOS x64 package identity
         if: matrix.platform == 'macos' && matrix.arch == 'x64'
