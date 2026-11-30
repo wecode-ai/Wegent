@@ -126,14 +126,8 @@ where
             .call(REGISTER_EVENT, self.registration_payload(), timeout)
             .await?;
         if !ack_success(&response) {
-            // Other registration failures can contain raw database diagnostics.
-            match ack_payload(&response).and_then(|payload| payload.get("error")).and_then(Value::as_str) {
-                Some(message @ (
-                    "Registration failed: App device identity changed; reconnect using the original installation identity"
-                    | "Registration failed: Device name is already registered; configure a unique persistent device ID for this installation"
-                )) => return Err(message.to_owned()),
-                _ => return Ok(None),
-            }
+            // Registration failures can contain raw database diagnostics.
+            return Ok(None);
         }
         let route_id = ack_payload(&response)
             .and_then(|payload| payload.get("device_route_id"))
