@@ -285,7 +285,7 @@ impl Evaluation<'_> {
         };
         // Some compatible model routes do not forward the transport output schema.
         request.prompt = json!(format!(
-            "{instruction}\n{scoring}\nReturn exactly one JSON object matching this schema. Do not include markdown fences or surrounding prose.\n{schema}\n\n{input}"
+            "{instruction}\n{scoring}\nReturn exactly one JSON object matching this schema. Do not include markdown fences or surrounding prose. Schema: {schema}\n\n{input}"
         ));
         request.extra.insert("output_schema".into(), schema);
         let (stop, cancellation) = oneshot::channel();
