@@ -387,7 +387,7 @@ pub fn non_binding_runtime_event(event_name: &str) -> bool {
 pub async fn handle_runtime_event<T: MysqlTransaction>(
     transaction: &mut T,
     activities: &impl ProjectionActivities<T>,
-    row: ExecutionRow,
+    row: &ExecutionRow,
     identity: &RuntimeIdentity<'_>,
     messages: &mut Vec<Message>,
 ) -> MysqlResult<Option<ExecutionRow>> {
@@ -460,7 +460,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             )
         }
         None => {
-            let origin = activity::execution_origin_context(&row);
+            let origin = activity::execution_origin_context(row);
             let answer = origin
                 .get("human_request_id")
                 .and_then(Value::as_str)
@@ -481,7 +481,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             } else {
                 None
             };
-            let updated = accept_observation(transaction, &row, seq.unwrap_or(0), now).await?;
+            let updated = accept_observation(transaction, row, seq.unwrap_or(0), now).await?;
             if updated != 1 {
                 return Ok(None);
             }
@@ -492,7 +492,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
                 .get("subtaskId")
                 .or_else(|| identity.payload.get("subtask_id"))
                 .and_then(Value::as_str);
-            bind_activity_runtime_turn(transaction, &row, turn_id).await?;
+            bind_activity_runtime_turn(transaction, row, turn_id).await?;
             if let Some((request, message)) = answer
                 && let Some(issue) = locked_issue.filter(|issue| {
                     Some(issue.cloud_project_id.as_str()) == row.cloud_project_id.as_deref()
@@ -515,7 +515,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
                 version: row.version.map(|version| version + 1),
                 last_event_seq: seq,
                 started_at: Some(row.observed_start(now)),
-                ..row
+                ..row.clone()
             }));
         }
     };
@@ -528,15 +528,12 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     {
         return Ok(None);
     }
-    if activity::linked_activity(transaction, &row)
-        .await?
-        .is_none()
-    {
-        activity::open_runtime_activity(transaction, activities, &row).await?;
+    if activity::linked_activity(transaction, row).await?.is_none() {
+        activity::open_runtime_activity(transaction, activities, row).await?;
     }
     let updated = transition_terminal(
         transaction,
-        &row,
+        row,
         status,
         &error,
         note.as_deref(),
@@ -552,7 +549,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     }
     if status == "completed"
         && let Some(result) = note.as_deref()
-        && execution_intent(&row)["origin_context"]["dispatch_role"] == "member"
+        && execution_intent(row)["origin_context"]["dispatch_role"] == "member"
     {
         transaction
             .execute(
@@ -570,7 +567,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     *messages = activity::finish_runtime_activity(
         transaction,
         activities,
-        &row,
+        row,
         status,
         note.as_deref().unwrap_or(&error),
         seq,
@@ -581,7 +578,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
         status: Some(status.to_owned()),
         version: row.version.map(|version| version + 1),
         last_event_seq: seq,
-        ..row
+        ..row.clone()
     }))
 }
 
@@ -884,24 +881,16 @@ async fn project_in_transaction<T: MysqlTransaction>(
     let event_name = identity.event_name.to_owned();
     let ids = owned_identity_ids(transaction, user_id, device_id).await?;
     let non_binding = non_binding_runtime_event(&event_name);
-    // Metadata notifications cannot change an execution or its Issue version.
-    // The chat projection and human-reply paths still resolve their own data.
+    // Metadata cannot change an execution. Keep the device identity for the
+    // human-reply and chat paths without fetching an unused execution.
     let execution = if non_binding {
         None
     } else {
         execution_for_runtime(transaction, &ids, &task_id, Some(user_id), false).await?
     };
     let previous_version = lifecycle::item_version(transaction, execution.as_ref()).await?;
-    let handle_row = if non_binding {
-        None
-    } else {
-        // `handle_runtime_event` re-resolves the device and re-reads the same
-        // execution; both reads are observable Source dependencies.
-        let handle_ids = owned_identity_ids(transaction, user_id, device_id).await?;
-        execution_for_runtime(transaction, &handle_ids, &task_id, Some(user_id), false).await?
-    };
     let mut messages = Vec::new();
-    let matched = match handle_row {
+    let matched = match execution.as_ref() {
         Some(row) => {
             handle_runtime_event(transaction, activities, row, identity, &mut messages).await?
         }
