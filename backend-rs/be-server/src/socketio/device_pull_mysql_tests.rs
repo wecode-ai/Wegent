@@ -2,12 +2,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::device_identity::device_identity_ids;
 use brz_mysql::{MysqlRow, MysqlService};
 
 pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     seed_pull_schema(&mysql).await;
     verify_explicit_device_grants(&mysql).await;
-    let app = crate::app_test_support::app(mysql.clone());
+    let mut app = crate::app_test_support::app(mysql.clone());
+    let endpoint: std::net::SocketAddr = std::env::var("WEGENT_TEST_REDIS_ADDRESS")
+        .expect("set disposable Redis fixture address")
+        .parse()
+        .unwrap();
+    assert!(endpoint.ip().is_loopback());
+    std::sync::Arc::get_mut(&mut app).unwrap().redis = Some(
+        brz_redis::RedisService::single(endpoint.to_string())
+            .await
+            .unwrap(),
+    );
+    crate::background_jobs::robot::refresh_ready_for_test(&app)
+        .await
+        .unwrap();
     let command = PullCommand {
         owner_user_id: 7,
         runtime_device_id: "runner",
@@ -44,17 +58,101 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         .await
         .unwrap()
         .unwrap();
+    let online_key = crate::device_online_state::online_key(
+        7,
+        &identity_from_device(&runner).unwrap().runtime_device_id,
+    );
+    app.redis
+        .as_ref()
+        .unwrap()
+        .set(online_key.as_str(), r#"{"socket_id":"fixture"}"#)
+        .await
+        .unwrap();
+    crate::background_jobs::robot::refresh_ready_for_test(&app)
+        .await
+        .unwrap();
+    let window = crate::background_jobs::robot::ready::window(
+        app.redis.as_ref(),
+        runner.id,
+        command.environment,
+        command.dispatch_protocol_version,
+    )
+    .await
+    .unwrap();
+    let indexed = claim::indexed_rows(&app, &window).await.unwrap();
+    assert_eq!(
+        indexed.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![4, 5]
+    );
+    window.discard(app.redis.as_ref(), &[4]).await;
+    crate::background_jobs::robot::refresh_ready_for_test(&app)
+        .await
+        .unwrap();
+    let after_retry = crate::background_jobs::robot::ready::window(
+        app.redis.as_ref(),
+        runner.id,
+        command.environment,
+        command.dispatch_protocol_version,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        after_retry
+            .executions()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        vec![5]
+    );
+    mysql
+        .execute(
+            "UPDATE loop_item_executions SET next_dispatch_at=UTC_TIMESTAMP(6) WHERE id=4",
+            (),
+        )
+        .await
+        .unwrap();
+    crate::background_jobs::robot::refresh_ready_for_test(&app)
+        .await
+        .unwrap();
+    let repaired = crate::background_jobs::robot::ready::window(
+        app.redis.as_ref(),
+        runner.id,
+        command.environment,
+        command.dispatch_protocol_version,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        repaired.executions().map(|(id, _)| id).collect::<Vec<_>>(),
+        vec![4, 5]
+    );
+    verify_due_redispatch(&app, &repaired).await;
+    app.redis
+        .as_ref()
+        .unwrap()
+        .del(online_key.as_str())
+        .await
+        .unwrap();
     let queued = claim::queue_rows(&app, 7, &device_identity_ids(&runner), command.environment)
         .await
         .unwrap();
     assert_eq!(queued.len(), 6);
-    let candidate = claim::select_claimable(&app, 7, "runner", Some(&runner), queued)
-        .await
-        .unwrap()
-        .unwrap();
+    let legacy = claim::select_claimable(
+        &app,
+        7,
+        "runner",
+        Some(&runner),
+        queued,
+        claim::CandidateSource::Queue,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let candidate = indexed.into_iter().next().unwrap();
+    assert_eq!(candidate.id, legacy.id);
     // The first Developer's scope is occupied. The next candidate is a
     // Viewer in the same project and still needs its own authorization.
     assert_eq!(candidate.id, 4);
+    verify_offline_pool_failover(&app, &runner, &candidate).await;
     let prepared = claim::prepare_candidate(&app, &candidate, &runner, "runner")
         .await
         .unwrap()
@@ -160,6 +258,133 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     ).await.unwrap();
     assert_eq!(title, "Collect runtime evidence");
     verify_cleanup_intents(&app).await;
+    crate::background_jobs::robot::ready::verify_window(app.redis.as_ref().unwrap()).await;
+}
+
+async fn verify_due_redispatch(
+    app: &AppState,
+    original_window: &crate::background_jobs::robot::ready::Window,
+) {
+    let redis = app.redis.as_ref().unwrap();
+    app.mysql.execute(
+        "INSERT INTO kinds (id,user_id,name,kind,namespace,is_active,json) \
+         VALUES (2003,7,'runner-two','Device','default',true,JSON_OBJECT('spec',JSON_OBJECT('runtimeInstanceId','runtime-two')))",
+        (),
+    ).await.unwrap();
+    app.mysql.execute(
+        "INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,role) \
+         VALUES ('Device',2003,'workspace','2001','approved','Developer'),('Device',2003,'project','1001','approved','Developer')",
+        (),
+    ).await.unwrap();
+    let key = crate::device_online_state::online_key(7, "runner-two");
+    redis
+        .set(key.as_str(), r#"{"socket_id":"fixture-two"}"#)
+        .await
+        .unwrap();
+    app.mysql.execute(
+        "UPDATE loop_item_executions SET execution_device_id='', next_dispatch_at=UTC_TIMESTAMP(6) WHERE id=5",
+        (),
+    ).await.unwrap();
+    crate::background_jobs::robot::refresh_ready_for_test(app)
+        .await
+        .unwrap();
+    let new_window = crate::background_jobs::robot::ready::window(Some(redis), 2003, "local", 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        claim::indexed_rows(app, &new_window)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>(),
+        [5]
+    );
+    assert_eq!(
+        claim::indexed_rows(app, original_window)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>(),
+        [4]
+    );
+    redis.del(key.as_str()).await.unwrap();
+    app.mysql
+        .execute(
+            "DELETE FROM resource_members WHERE resource_type='Device' AND resource_id=2003",
+            (),
+        )
+        .await
+        .unwrap();
+    app.mysql
+        .execute("DELETE FROM kinds WHERE id=2003", ())
+        .await
+        .unwrap();
+}
+
+async fn verify_offline_pool_failover(
+    app: &AppState,
+    runner: &crate::device_identity::DeviceKindRow,
+    candidate: &claim::QueueExecutionRow,
+) {
+    use crate::background_jobs::project::runner_failover;
+    let mut execution = candidate.execution();
+    execution.execution_device_id.clear();
+    execution.execution_payload = json!({
+        "runtime_selection": {"runner_routing": {"execution_policy":{"mode":"project_pool"}}},
+    })
+    .to_string();
+    let bound = runner.id.to_string();
+    assert!(
+        runner_failover::permits_on(app, &mut &app.mysql, &execution, &bound)
+            .await
+            .unwrap()
+    );
+
+    let identity = identity_from_device(runner).unwrap();
+    let key = crate::device_online_state::online_key(7, &identity.runtime_device_id);
+    let redis = app.redis.as_ref().unwrap();
+    redis
+        .set(key.as_str(), r#"{"socket_id":"fixture"}"#)
+        .await
+        .unwrap();
+    assert!(
+        !runner_failover::permits_on(app, &mut &app.mysql, &execution, &bound)
+            .await
+            .unwrap()
+    );
+    redis.del(key.as_str()).await.unwrap();
+
+    app.mysql
+        .execute(
+            "UPDATE loop_item_executions SET status='running' WHERE id=?",
+            (candidate.id,),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !runner_failover::permits_on(app, &mut &app.mysql, &execution, &bound)
+            .await
+            .unwrap()
+    );
+    app.mysql
+        .execute(
+            "UPDATE loop_item_executions SET status='queued' WHERE id=?",
+            (candidate.id,),
+        )
+        .await
+        .unwrap();
+
+    execution.execution_payload = json!({
+        "runtime_selection": {"runner_routing": {"execution_policy":{"mode":"fixed"}}},
+    })
+    .to_string();
+    assert!(
+        !runner_failover::permits_on(app, &mut &app.mysql, &execution, &bound)
+            .await
+            .unwrap()
+    );
 }
 
 async fn verify_explicit_device_grants(mysql: &MysqlService) {
@@ -267,11 +492,10 @@ async fn seed_pull_schema(mysql: &MysqlService) {
             let name = name.strip_prefix("loop_item_executions.").unwrap();
             let data_type = match name {
                 "id" => "BIGINT PRIMARY KEY",
-                "executor_owner_user_id"
-                | "assigner_user_id"
-                | "team_id"
-                | "version"
-                | "priority_weight" => "BIGINT",
+                "executor_owner_user_id" | "assigner_user_id" | "team_id" | "version" => "BIGINT",
+                "priority_weight" => "INTEGER NOT NULL DEFAULT 0",
+                "status" => "VARCHAR(24)",
+                "execution_environment" => "VARCHAR(16)",
                 "queued_at" | "start_requested_at" | "completed_at" | "claimed_at"
                 | "heartbeat_at" | "lease_expires_at" => "DATETIME",
                 _ => "TEXT",
@@ -289,6 +513,10 @@ async fn seed_pull_schema(mysql: &MysqlService) {
         )
         .await
         .unwrap();
+    mysql.execute(
+        "ALTER TABLE loop_item_executions ADD COLUMN dispatch_device_id BIGINT NOT NULL DEFAULT 0,      ADD COLUMN next_dispatch_at DATETIME(6) NOT NULL DEFAULT '1970-01-01 00:00:00',      ADD INDEX idx_exec_dispatch_due (status, execution_environment, next_dispatch_at, id)",
+        (),
+    ).await.unwrap();
 }
 
 async fn seed_candidates(mysql: &MysqlService) {

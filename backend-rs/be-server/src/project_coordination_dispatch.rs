@@ -214,7 +214,7 @@ async fn put_command(
             "The project group or AI leader configuration changed",
         ));
     }
-    commit_command(
+    let result = commit_command(
         &state.mysql,
         &project,
         &assignment,
@@ -223,7 +223,13 @@ async fn put_command(
         &digest,
         command_id,
     )
-    .await
+    .await?;
+    if result["execution"]["status"] == "queued"
+        && let Some(execution_id) = result["execution"]["id"].as_i64()
+    {
+        crate::background_jobs::robot::wake_after_enqueue(state, execution_id).await;
+    }
+    Ok(result)
 }
 
 fn validate_unassigned_issue(issue: &store::Node, input: &Value) -> Result<(), FastApiError> {

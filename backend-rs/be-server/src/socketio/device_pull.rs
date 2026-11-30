@@ -29,7 +29,7 @@
 use std::sync::Arc;
 
 #[path = "device_pull_workday.rs"]
-pub(super) mod workday;
+pub(crate) mod workday;
 
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use brz_redis::{Redis, SetExpiration, SetOptions};
@@ -38,8 +38,7 @@ use chrono::{NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
 
 use crate::device_identity::{
-    device_identity_ids, identity_from_device, resolve_owned_device_alias,
-    resolve_owned_device_alias_on,
+    identity_from_device, resolve_owned_device_alias, resolve_owned_device_alias_on,
 };
 use crate::json_compat::python_str;
 use crate::socketio::device::DeviceType;
@@ -177,32 +176,73 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
             return Ok(delivery(reserved.id, &prepared.runtime_task_id, payload));
         }
     }
+    let redis = app.redis.as_ref();
+    let indexed_route = if let Some(id) =
+        crate::device_identity::record_id_from_route(command.execution_target_id)
+    {
+        let window = crate::background_jobs::robot::ready::window(
+            redis,
+            id,
+            command.environment,
+            command.dispatch_protocol_version,
+        )
+        .await?;
+        if window.is_empty() {
+            return Ok(json!({"success": true, "task": null}));
+        }
+        Some(window)
+    } else {
+        None
+    };
     let runner = resolve_owned_device_alias(
         &app.mysql,
         command.owner_user_id,
         command.execution_target_id,
     )
     .await?;
-    let identities = runner
-        .as_ref()
-        .map(device_identity_ids)
-        .unwrap_or_else(|| vec![command.execution_target_id.to_owned()]);
-    let mut queued =
-        claim::queue_rows(app, command.owner_user_id, &identities, command.environment).await?;
-    // `claim_next_for_device`'s post-queue filters: only a row whose current
-    // authority, device set, route/affinity and execution scope allow it may
-    // be claimed.
-    queued.retain(|row| supports_dispatch(command, row));
+    let Some(runner) = runner.as_ref() else {
+        return Ok(json!({"success": true, "task": null}));
+    };
+    let window = match indexed_route {
+        Some(window) => window,
+        None => {
+            crate::background_jobs::robot::ready::window(
+                redis,
+                runner.id,
+                command.environment,
+                command.dispatch_protocol_version,
+            )
+            .await?
+        }
+    };
+    let identities = crate::device_identity::device_identity_ids(runner);
+    let mut queued = claim::indexed_rows(app, &window).await?;
+    queued.retain(|row| {
+        (row.executor_owner_user_id == command.owner_user_id || row.execution().routed())
+            && (row.execution_device_id.is_empty()
+                || (row.execution_environment == command.environment
+                    && identities.contains(&row.execution_device_id)))
+            && supports_dispatch(command, row)
+    });
     let candidate = claim::select_claimable(
         app,
         command.owner_user_id,
         command.execution_target_id,
-        runner.as_ref(),
+        Some(runner),
         queued,
+        claim::CandidateSource::ReadyIndex,
     )
     .await?;
+    // Everything before the selected candidate was rejected or became stale.
+    // Retire those entries from this generation so later pulls make progress.
+    let rejected: Vec<_> = window
+        .executions()
+        .map(|(id, _)| id)
+        .take_while(|id| candidate.as_ref().is_none_or(|row| row.id != *id))
+        .collect();
+    window.discard(redis, &rejected).await;
+    let selected_id = candidate.as_ref().map(|row| row.id);
     if let Some(candidate) = candidate
-        && let Some(runner) = runner.as_ref()
         && let Some(mut prepared) =
             claim::prepare_candidate(app, &candidate, runner, command.runtime_device_id).await?
     {
@@ -230,6 +270,7 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
                     &detail,
                 )
                 .await?;
+                window.discard(redis, &[candidate.id]).await;
                 return Ok(json!({"success": false, "error": detail, "task": null}));
             }
         };
@@ -246,8 +287,12 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
                 runtime_task_id = prepared.runtime_task_id,
                 "Queued Runtime execution claimed"
             );
+            window.discard(redis, &[candidate.id]).await;
             return Ok(delivery(candidate.id, &prepared.runtime_task_id, payload));
         }
+    }
+    if let Some(id) = selected_id {
+        window.discard(redis, &[id]).await;
     }
     Ok(json!({"success": true, "task": null}))
 }
