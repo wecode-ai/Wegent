@@ -8,6 +8,7 @@ import { startResourceBudget } from '../resource-budget-report.mjs'
 import { tmpdir } from 'node:os'
 import { startAsyncResourceDiagnostics } from '../../../../.github/scripts/node-async-resource-diagnostics.mjs'
 import { closeExitedProcessOutput, flushProcessOutput } from '../process-output.mjs'
+import { processIsAlive, waitForOwnedProcessExit } from '../process-lifecycle.mjs'
 import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS } from '../upgrade-suite.mjs'
@@ -5025,7 +5026,20 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     if (finishResourceBudget) {
       await runTeardownStep('resource budget', finishResourceBudget)
     }
-    await runTeardownStep('desktop application', async () => stopDesktopAppProcess(app))
+    await runTeardownStep('desktop application', async () => {
+      try {
+        if (process.platform === 'linux' && !testFailed && app && processIsAlive(app.pid)) {
+          // Let the host stop its runtime before signaling the group. Native
+          // Codex can own a separate process group and write SQLite on shutdown.
+          const snapshot = JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
+          assert.equal(snapshot.applicationPid, app.pid, 'Shutdown snapshot must belong to this host')
+          await control.command('quitApp', 'body', { exitProcessId: app.pid })
+          await waitForOwnedProcessExit(snapshot)
+        }
+      } finally {
+        await stopDesktopAppProcess(app)
+      }
+    })
     await runTeardownStep('native cloud authorization', async () => nativeCloudLogin?.restore())
     // Scenario fixtures can still need the controller, proxies, and backend during cleanup.
     await runTeardownStep('desktop scenario', async () => desktopScenario?.cleanup?.())
@@ -5087,12 +5101,14 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       }
     } else {
       if (teardownFailures.length > 0) {
-        throw new AggregateError(
+        const error = new AggregateError(
           teardownFailures.map(failure => failure.error),
           `Desktop E2E teardown failed: ${teardownFailures
-            .map(failure => failure.label)
-            .join(', ')}`
+            .map(failure => `${failure.label}: ${failure.error}`)
+            .join('; ')}`
         )
+        await writeFile(join(resultDir, 'failure.txt'), `${error.stack ?? error.message}\n`)
+        throw error
       }
       if (cleanupError) throw cleanupError
     }
