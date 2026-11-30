@@ -54,8 +54,12 @@ export function useIssueComposerViewport(enabled: boolean) {
       }
       if (oversized && !wasOversized && wasSticky) {
         const focused = document.activeElement
-        if (focused instanceof HTMLElement && composer.contains(focused))
-          focused.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        // A failed submission can drop focus before the composer leaves its sticky position.
+        const target =
+          focused instanceof HTMLElement && composer.contains(focused)
+            ? focused
+            : composer.querySelector<HTMLElement>('[role="alert"]')
+        target?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       }
     }
     const observer = new ResizeObserver(update)
