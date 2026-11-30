@@ -22,7 +22,15 @@ import { ActivityIndicator, Portal, Text, useTheme, type MD3Theme } from 'react-
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { buildConversationList, type ConversationProjectGroup } from '@/domain/conversationList'
-import { DRAWER_HEADER_HEIGHT, drawerBottomOffset, drawerTopPadding } from '@/domain/drawerLayout'
+import {
+  DRAWER_DOCK_HEIGHT,
+  DRAWER_DOCK_HORIZONTAL_INSET,
+  DRAWER_EDGE_INSET,
+  DRAWER_HEADER_HEIGHT,
+  DRAWER_HEADER_HORIZONTAL_INSET,
+  drawerBottomOffset,
+  drawerTopPadding,
+} from '@/domain/drawerLayout'
 import {
   mobileCreatableDevices,
   mobileProjectCreatableDevices,
@@ -35,7 +43,13 @@ import type {
   RuntimeProjectWork,
   RuntimeTaskAddress,
 } from '@/types/runtime'
-import { LiquidGlassButton, LiquidGlassSurface } from './LiquidGlass'
+import { LiquidGlassSurface } from './LiquidGlass'
+import {
+  WorkbenchGlassButton,
+  WorkbenchGlassDock,
+  WorkbenchMenuGlyph,
+} from './WorkbenchGlassControls'
+import { WorkbenchTabContent } from './WorkbenchTabContent'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
 import {
   beginMobileDiagnostic,
@@ -46,6 +60,8 @@ import {
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 
 interface ConversationListScreenProps {
+  active?: boolean
+  bottomDockOffset?: number
   userLabel?: string
   failures: RuntimeFailureAction[]
   onRetryFailure: (failure: RuntimeFailureAction) => Promise<void>
@@ -100,14 +116,14 @@ type DrawerItem =
 
 type DrawerSection = 'pinned' | 'projects' | 'tasks'
 
-const BOTTOM_CONTROL_HEIGHT = 48
 const SEARCH_LINE_HEIGHT = 22
 const searchVerticalInset = (44 - SEARCH_LINE_HEIGHT) / 2
 
 export function ConversationListScreen(props: ConversationListScreenProps) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
-  const focused = useIsFocused()
+  const navigationFocused = useIsFocused()
+  const focused = navigationFocused && (props.active ?? true)
   const recording = useSyncExternalStore(subscribeDiagnostics, diagnosticsEnabled)
   const keyboardVisible = useKeyboardState(state => state.isVisible)
   const styles = useMemo(() => createStyles(theme.colors), [theme.colors])
@@ -442,20 +458,13 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           </LiquidGlassSurface>
         ) : (
           <>
-            <LiquidGlassButton
-              accessibilityLabel="打开侧边栏"
-              colorScheme={glassColorScheme}
-              contentStyle={styles.roundButton}
-              fallbackStyle={styles.glassFallback}
+            <WorkbenchGlassButton
+              label="打开侧边栏"
               onPress={() => setSidebarVisible(true)}
-              style={styles.roundGlass}
               testID="drawer-close"
             >
-              <View style={styles.menuGlyph}>
-                <View style={[styles.menuGlyphLine, styles.menuGlyphLineLong]} />
-                <View style={styles.menuGlyphLine} />
-              </View>
-            </LiquidGlassButton>
+              <WorkbenchMenuGlyph />
+            </WorkbenchGlassButton>
             <Pressable
               accessibilityLabel="Wework 更多选项"
               accessibilityRole="button"
@@ -469,13 +478,9 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             </Pressable>
           </>
         )}
-        <LiquidGlassButton
-          accessibilityLabel={searchVisible ? '关闭搜索' : '搜索聊天记录'}
-          colorScheme={glassColorScheme}
-          contentStyle={styles.roundButton}
-          fallbackStyle={styles.glassFallback}
+        <WorkbenchGlassButton
+          label={searchVisible ? '关闭搜索' : '搜索聊天记录'}
           onPress={searchVisible ? closeSearch : () => setSearchVisible(true)}
-          style={styles.roundGlass}
           testID="drawer-search-toggle"
         >
           <Ionicons
@@ -483,7 +488,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             name={searchVisible ? 'close' : 'search-outline'}
             size={27}
           />
-        </LiquidGlassButton>
+        </WorkbenchGlassButton>
       </View>
 
       <WorkbenchSidebar
@@ -579,178 +584,189 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
         </Portal>
       ) : null}
 
-      <FlatList
-        contentContainerStyle={styles.list}
-        onLayout={
-          recording
-            ? event =>
-                recordMobileDiagnostic('[MobileStartup] Conversation list layout', {
-                  width: event.nativeEvent.layout.width,
-                  height: event.nativeEvent.layout.height,
-                  loading: props.loading,
-                  snapshotReady: Boolean(props.snapshotReady),
-                })
-            : undefined
-        }
-        data={props.loading ? [] : drawerItems}
-        ListHeaderComponent={props.showDeviceFilters === false ? null : deviceStrip}
-        ListEmptyComponent={props.loading ? <ActivityIndicator style={styles.loader} /> : null}
-        keyExtractor={item => item.key}
-        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          <RefreshControl
-            onRefresh={() => void props.onRefresh()}
-            refreshing={props.refreshing}
-            testID="conversation-list-refresh"
-            tintColor={theme.colors.onSurfaceVariant}
-          />
-        }
-        renderItem={({ item }) => {
-          if (item.type === 'section') {
-            return (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ expanded: item.expanded }}
-                onPress={() => toggleSection(item.section)}
-                style={({ pressed }) => [
-                  styles.sectionHeader,
-                  item.section === 'tasks' && styles.tasksSectionHeader,
-                  pressed && styles.rowPressed,
-                ]}
-                testID={`section-${item.section}-toggle`}
-              >
-                <Text style={styles.sectionTitle} variant="titleMedium">
-                  {item.title}
-                </Text>
-                <Ionicons
-                  color={theme.colors.onSurfaceVariant}
-                  name={item.expanded ? 'chevron-down' : 'chevron-forward'}
-                  size={18}
-                />
-              </Pressable>
-            )
+      <WorkbenchTabContent>
+        <FlatList
+          contentContainerStyle={[
+            styles.list,
+            props.bottomDockOffset
+              ? { paddingBottom: props.bottomDockOffset + DRAWER_DOCK_HEIGHT + DRAWER_EDGE_INSET }
+              : null,
+          ]}
+          onLayout={
+            recording
+              ? event =>
+                  recordMobileDiagnostic('[MobileStartup] Conversation list layout', {
+                    width: event.nativeEvent.layout.width,
+                    height: event.nativeEvent.layout.height,
+                    loading: props.loading,
+                    snapshotReady: Boolean(props.snapshotReady),
+                  })
+              : undefined
           }
-          if (item.type === 'project') {
-            const canCreateWorkspace = Boolean(
-              item.workspace && creatableDeviceIds.has(item.workspace.deviceId)
-            )
-            return (
-              <View style={styles.projectRow}>
+          data={props.loading ? [] : drawerItems}
+          ListHeaderComponent={props.showDeviceFilters === false ? null : deviceStrip}
+          ListEmptyComponent={props.loading ? <ActivityIndicator style={styles.loader} /> : null}
+          keyExtractor={item => item.key}
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              onRefresh={() => void props.onRefresh()}
+              refreshing={props.refreshing}
+              testID="conversation-list-refresh"
+              tintColor={theme.colors.onSurfaceVariant}
+            />
+          }
+          renderItem={({ item }) => {
+            if (item.type === 'section') {
+              return (
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => toggleProject(item.key)}
-                  style={({ pressed }) => [styles.projectMain, pressed && styles.rowPressed]}
-                  testID={`project-${item.name}`}
+                  accessibilityState={{ expanded: item.expanded }}
+                  onPress={() => toggleSection(item.section)}
+                  style={({ pressed }) => [
+                    styles.sectionHeader,
+                    item.section === 'tasks' && styles.tasksSectionHeader,
+                    pressed && styles.rowPressed,
+                  ]}
+                  testID={`section-${item.section}-toggle`}
                 >
+                  <Text style={styles.sectionTitle} variant="titleMedium">
+                    {item.title}
+                  </Text>
                   <Ionicons
-                    color={theme.colors.onBackground}
-                    name={item.expanded ? 'folder-open-outline' : 'folder-outline'}
-                    size={23}
+                    color={theme.colors.onSurfaceVariant}
+                    name={item.expanded ? 'chevron-down' : 'chevron-forward'}
+                    size={18}
                   />
-                  <View style={styles.projectLabel}>
-                    <Text numberOfLines={1} style={styles.projectName} variant="titleMedium">
-                      {item.name}
-                    </Text>
-                    {item.projectWork?.project.pinned ? (
-                      <Ionicons
-                        name="pin-outline"
-                        size={16}
-                        color={theme.colors.onSurfaceVariant}
-                      />
-                    ) : null}
-                    {item.detail ? (
-                      <Text numberOfLines={1} style={styles.projectDetail}>
-                        {item.detail}
+                </Pressable>
+              )
+            }
+            if (item.type === 'project') {
+              const canCreateWorkspace = Boolean(
+                item.workspace && creatableDeviceIds.has(item.workspace.deviceId)
+              )
+              return (
+                <View style={styles.projectRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => toggleProject(item.key)}
+                    style={({ pressed }) => [styles.projectMain, pressed && styles.rowPressed]}
+                    testID={`project-${item.name}`}
+                  >
+                    <Ionicons
+                      color={theme.colors.onBackground}
+                      name={item.expanded ? 'folder-open-outline' : 'folder-outline'}
+                      size={23}
+                    />
+                    <View style={styles.projectLabel}>
+                      <Text numberOfLines={1} style={styles.projectName} variant="titleMedium">
+                        {item.name}
                       </Text>
-                    ) : null}
-                  </View>
-                </Pressable>
-                {item.projectWork && props.projectActions ? (
-                  <ProjectMenu project={item.projectWork} actions={props.projectActions} />
-                ) : null}
-                <Pressable
-                  accessibilityLabel={`在 ${item.name} 中新建聊天`}
-                  accessibilityRole="button"
-                  accessibilityState={{ disabled: !canCreateWorkspace }}
-                  disabled={!canCreateWorkspace}
-                  onPress={() => props.onNewConversation(item.workspace)}
-                  style={styles.projectComposeGlass}
-                  testID={`workspace-new-${item.workspace?.deviceId ?? 'none'}-${item.workspace?.workspacePath ?? item.name}`}
-                >
-                  <Ionicons
-                    color={
-                      canCreateWorkspace ? theme.colors.onSurfaceVariant : theme.colors.outline
-                    }
-                    name="create-outline"
-                    size={22}
-                  />
-                </Pressable>
+                      {item.projectWork?.project.pinned ? (
+                        <Ionicons
+                          name="pin-outline"
+                          size={16}
+                          color={theme.colors.onSurfaceVariant}
+                        />
+                      ) : null}
+                      {item.detail ? (
+                        <Text numberOfLines={1} style={styles.projectDetail}>
+                          {item.detail}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                  {item.projectWork && props.projectActions ? (
+                    <ProjectMenu project={item.projectWork} actions={props.projectActions} />
+                  ) : null}
+                  <Pressable
+                    accessibilityLabel={`在 ${item.name} 中新建聊天`}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: !canCreateWorkspace }}
+                    disabled={!canCreateWorkspace}
+                    onPress={() => props.onNewConversation(item.workspace)}
+                    style={styles.projectComposeGlass}
+                    testID={`workspace-new-${item.workspace?.deviceId ?? 'none'}-${item.workspace?.workspacePath ?? item.name}`}
+                  >
+                    <Ionicons
+                      color={
+                        canCreateWorkspace ? theme.colors.onSurfaceVariant : theme.colors.outline
+                      }
+                      name="create-outline"
+                      size={22}
+                    />
+                  </Pressable>
+                </View>
+              )
+            }
+            if (item.type === 'conversation') {
+              const conversation = item.conversation
+              const key = JSON.stringify([
+                conversation.address.deviceId,
+                conversation.address.taskId,
+              ])
+              return (
+                <ConversationListRow
+                  conversation={conversation}
+                  selected={
+                    props.currentAddress?.deviceId === conversation.address.deviceId &&
+                    props.currentAddress.taskId === conversation.address.taskId
+                  }
+                  actions={props.conversationActions?.(conversation)}
+                  open={openSwipeKey === key}
+                  onOpen={() => setOpenSwipeKey(key)}
+                  onClose={() => setOpenSwipeKey(current => (current === key ? null : current))}
+                  onSwipeStart={() => {
+                    Keyboard.dismiss()
+                    setOpenSwipeKey(current => (current === key ? current : null))
+                  }}
+                  onSelect={props.onSelectConversation}
+                />
+              )
+            }
+            return (
+              <View style={styles.empty}>
+                <Text style={styles.rowTitle} variant="titleMedium">
+                  {onlineDeviceIds.size ? '暂无会话' : '暂无在线 Executor'}
+                </Text>
+                <Text style={styles.muted} variant="bodyMedium">
+                  {onlineDeviceIds.size
+                    ? '当前范围内还没有会话'
+                    : '请先在电脑端启动 Wework executor'}
+                </Text>
               </View>
             )
-          }
-          if (item.type === 'conversation') {
-            const conversation = item.conversation
-            const key = JSON.stringify([conversation.address.deviceId, conversation.address.taskId])
-            return (
-              <ConversationListRow
-                conversation={conversation}
-                selected={
-                  props.currentAddress?.deviceId === conversation.address.deviceId &&
-                  props.currentAddress.taskId === conversation.address.taskId
-                }
-                actions={props.conversationActions?.(conversation)}
-                open={openSwipeKey === key}
-                onOpen={() => setOpenSwipeKey(key)}
-                onClose={() => setOpenSwipeKey(current => (current === key ? null : current))}
-                onSwipeStart={() => {
-                  Keyboard.dismiss()
-                  setOpenSwipeKey(current => (current === key ? current : null))
-                }}
-                onSelect={props.onSelectConversation}
-              />
-            )
-          }
-          return (
-            <View style={styles.empty}>
-              <Text style={styles.rowTitle} variant="titleMedium">
-                {onlineDeviceIds.size ? '暂无会话' : '暂无在线 Executor'}
-              </Text>
-              <Text style={styles.muted} variant="bodyMedium">
-                {onlineDeviceIds.size ? '当前范围内还没有会话' : '请先在电脑端启动 Wework executor'}
-              </Text>
-            </View>
-          )
-        }}
-        onScrollBeginDrag={() => setOpenSwipeKey(null)}
-        showsVerticalScrollIndicator={false}
-        testID="conversation-list"
-      />
+          }}
+          onScrollBeginDrag={() => setOpenSwipeKey(null)}
+          showsVerticalScrollIndicator={false}
+          testID="conversation-list"
+        />
+      </WorkbenchTabContent>
 
       {!searchVisible ? (
         <View
           style={[
             styles.bottomDock,
-            { bottom: drawerBottomOffset(insets.bottom, keyboardVisible) },
+            {
+              bottom: props.bottomDockOffset ?? drawerBottomOffset(insets.bottom, keyboardVisible),
+            },
           ]}
         >
-          <LiquidGlassButton
-            accessibilityLabel="新聊天"
-            colorScheme={glassColorScheme}
-            contentStyle={styles.askContent}
+          <WorkbenchGlassDock
+            label="新聊天"
             disabled={!canCreate}
-            fallbackStyle={styles.glassFallback}
             onPress={() => props.onNewConversation()}
-            style={styles.askGlass}
             testID="drawer-new-conversation"
-          >
-            <Ionicons
-              color={canCreate ? theme.colors.onBackground : theme.colors.onSurfaceVariant}
-              name="add"
-              size={26}
-            />
-            <Text style={styles.askPlaceholder}>向 Wework 提问</Text>
-          </LiquidGlassButton>
+            placeholder="向 Wework 提问"
+            leading={
+              <Ionicons
+                color={canCreate ? theme.colors.onBackground : theme.colors.onSurfaceVariant}
+                name="add"
+                size={26}
+              />
+            }
+          />
         </View>
       ) : null}
     </KeyboardAvoidingView>
@@ -807,7 +823,7 @@ function createStyles(colors: MD3Theme['colors']) {
     panel: { flex: 1, backgroundColor: colors.background },
     header: {
       height: DRAWER_HEADER_HEIGHT,
-      paddingHorizontal: 16,
+      paddingHorizontal: DRAWER_HEADER_HORIZONTAL_INSET,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
@@ -822,17 +838,6 @@ function createStyles(colors: MD3Theme['colors']) {
     },
     headerTitle: { fontSize: 17, fontWeight: '600', color: colors.onBackground },
     glassFallback: { backgroundColor: colors.surface, borderColor: colors.outlineVariant },
-    roundGlass: { width: 44, height: 44, borderRadius: 22 },
-    roundButton: {
-      width: '100%',
-      height: '100%',
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: 22,
-    },
-    menuGlyph: { width: 22, gap: 7, alignItems: 'flex-start' },
-    menuGlyphLine: { width: 14, height: 2, borderRadius: 2, backgroundColor: colors.onBackground },
-    menuGlyphLineLong: { width: 22 },
     actionsBackdrop: { position: 'absolute', inset: 0 },
     actionsPositioner: { position: 'absolute', alignSelf: 'center', width: 240 },
     actionsGlass: { padding: 8, borderRadius: 28, overflow: 'hidden' },
@@ -917,16 +922,11 @@ function createStyles(colors: MD3Theme['colors']) {
       padding: 32,
     },
     muted: { color: colors.onSurfaceVariant, textAlign: 'center' },
-    bottomDock: { position: 'absolute', left: 36, right: 36 },
-    askGlass: { height: BOTTOM_CONTROL_HEIGHT, borderRadius: BOTTOM_CONTROL_HEIGHT / 2 },
-    askContent: {
-      minHeight: BOTTOM_CONTROL_HEIGHT,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-      paddingHorizontal: 14,
+    bottomDock: {
+      position: 'absolute',
+      left: DRAWER_DOCK_HORIZONTAL_INSET,
+      right: DRAWER_DOCK_HORIZONTAL_INSET,
     },
-    askPlaceholder: { color: colors.onSurfaceVariant, fontSize: 17, flex: 1 },
     searchGlass: { height: 44, borderRadius: 22, flex: 1 },
     searchBox: {
       height: 44,

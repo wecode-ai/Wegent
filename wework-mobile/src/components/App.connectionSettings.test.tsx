@@ -6,6 +6,8 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../App'
+import { MobileWorkbenchTabs as IosWorkbenchTabs } from './MobileWorkbenchTabs.ios'
+import { WorkbenchAppsScreen, WorkbenchAssistantScreen } from './WorkbenchTabPages'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const logout = vi.hoisted(() => vi.fn())
@@ -100,16 +102,41 @@ vi.mock('@/theme', () => ({ lightTheme: {}, darkTheme: {} }))
 vi.mock('expo-status-bar', () => ({ StatusBar: 'StatusBar' }))
 vi.mock('react-native', () => ({
   ScrollView: 'ScrollView',
+  View: 'View',
+  Image: 'Image',
+  Pressable: 'Pressable',
+  BackHandler: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
+  Platform: { OS: 'ios' },
   Keyboard: { dismiss: vi.fn() },
   StyleSheet: { create: (styles: unknown) => styles },
   useColorScheme: () => 'light',
 }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  ReduceMotion: { System: 'system' },
+  useAnimatedStyle: (callback: () => unknown) => callback(),
+  withSpring: (value: number) => value,
+  withTiming: (value: number) => value,
+}))
+vi.mock('@/components/ConversationEdgeMask', () => ({
+  ConversationEdgeMask: 'ConversationEdgeMask',
+}))
 vi.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: 'SafeAreaProvider',
   SafeAreaView: 'SafeAreaView',
+  useSafeAreaInsets: () => ({ top: 62, bottom: 34, left: 0, right: 0 }),
 }))
-vi.mock('react-native-keyboard-controller', () => ({ KeyboardProvider: 'KeyboardProvider' }))
-vi.mock('@react-navigation/native', () => ({ NavigationContainer: 'NavigationContainer' }))
+const keyboard = vi.hoisted(() => ({ visible: false }))
+vi.mock('react-native-keyboard-controller', () => ({
+  KeyboardProvider: 'KeyboardProvider',
+  useKeyboardState: (select: (state: { isVisible: boolean }) => boolean) =>
+    select({ isVisible: keyboard.visible }),
+}))
+vi.mock('@react-navigation/native', () => ({
+  NavigationContainer: 'NavigationContainer',
+  useFocusEffect: (effect: Parameters<typeof React.useEffect>[0]) =>
+    React.useEffect(effect, [effect]),
+}))
 vi.mock('@react-navigation/native-stack', () => ({
   createNativeStackNavigator: () => ({
     Navigator: 'Navigator',
@@ -161,7 +188,11 @@ vi.mock('@/components/ConversationListScreen', () => ({
   ConversationListScreen: 'ConversationListScreen',
 }))
 vi.mock('@/components/ConversationScreen', () => ({ ConversationScreen: 'ConversationScreen' }))
-vi.mock('@/components/LiquidGlass', () => ({ LiquidGlassButton: 'LiquidGlassButton' }))
+vi.mock('@/components/LiquidGlass', () => ({
+  LiquidGlassButton: 'LiquidGlassButton',
+  LiquidGlassSurface: 'LiquidGlassSurface',
+}))
+vi.mock('@/components/WorkbenchSidebar', () => ({ WorkbenchSidebar: 'WorkbenchSidebar' }))
 vi.mock('@/components/ModelPickerDialog', () => ({ ModelPickerScreen: 'ModelPickerScreen' }))
 vi.mock('@/components/ProjectDialog', () => ({ ProjectDialog: 'ProjectDialog' }))
 vi.mock('@/components/files/FilePreviewProvider', () => ({
@@ -477,4 +508,87 @@ describe('conversation focus request ownership', () => {
     await act(() => transition())
     expect(conversation().props.composerFocusRequest).toBe(0)
   })
+})
+
+it('keeps the home screen mounted and exposes the same tabs on assistant and apps', async () => {
+  let renderer!: ReactTestRenderer
+  await act(() => {
+    renderer = create(<App />)
+  })
+  const element = (id: string) => renderer.root.findByProps({ testID: id })
+  const list = () => renderer.root.findByType('ConversationListScreen' as never)
+  const home = list()
+  expect(element('workbench-tab-home').props.accessibilityState.selected).toBe(true)
+  await act(() => element('workbench-tab-assistant').props.onPress())
+  expect(element('workbench-assistant')).toBeDefined()
+  expect(element('workbench-tab-assistant').props.accessibilityState.selected).toBe(true)
+  expect(list()).toBe(home)
+  expect(home.props.active).toBe(false)
+
+  await act(() => element('workbench-tab-apps').props.onPress())
+  expect(element('workbench-app-meeting-recording')).toBeDefined()
+  expect(element('workbench-tab-apps').props.accessibilityState.selected).toBe(true)
+  await act(() => element('workbench-apps-settings').props.onPress())
+  expect(navigation.navigate).toHaveBeenCalledWith('settings')
+  await act(() => element('workbench-tab-home').props.onPress())
+  expect(list()).toBe(home)
+  expect(home.props.active).toBe(true)
+
+  keyboard.visible = true
+  await act(() => renderer.update(<App />))
+  expect(renderer.root.findAllByProps({ testID: 'workbench-tab-bar' })).toHaveLength(0)
+  expect(home.props.bottomDockOffset).toBeUndefined()
+  keyboard.visible = false
+  await act(() => renderer.unmount())
+})
+
+it('keeps one iOS tab bar mounted and gives the three docks the same screen offset', async () => {
+  let renderer!: ReactTestRenderer
+  const renderHome = vi.fn<React.ComponentProps<typeof IosWorkbenchTabs>['renderHome']>(() => null)
+  const renderAssistant = vi.fn((offset?: number) => (
+    <WorkbenchAssistantScreen userLabel="Demo" bottomDockOffset={offset} />
+  ))
+  const renderApps = vi.fn((offset?: number) => (
+    <WorkbenchAppsScreen
+      bottomDockOffset={offset}
+      failures={[]}
+      onRetryFailure={vi.fn()}
+      onSettings={vi.fn()}
+      userLabel="Demo"
+    />
+  ))
+  const render = () => (
+    <IosWorkbenchTabs
+      renderHome={renderHome}
+      renderAssistant={renderAssistant}
+      renderApps={renderApps}
+    />
+  )
+  try {
+    await act(() => {
+      renderer = create(render())
+    })
+    const find = (testID: string) => renderer.root.findByProps({ testID })
+    const bar = find('workbench-tab-bar')
+    const dockOffset = renderHome.mock.lastCall?.[1]
+    expect(dockOffset).toEqual(expect.any(Number))
+    expect(renderAssistant).toHaveBeenLastCalledWith(dockOffset)
+    expect(renderApps).toHaveBeenLastCalledWith(dockOffset)
+    const assistantControls = find('workbench-assistant').findByProps({ pointerEvents: 'box-none' })
+    const appsControls = find('workbench-apps').findByProps({ pointerEvents: 'box-none' })
+    expect(assistantControls.props.style).toEqual(appsControls.props.style)
+    expect(assistantControls.props.style[0].position).toBe('absolute')
+    await act(() => find('workbench-tab-apps').props.onPress())
+    expect(find('workbench-tab-bar')).toBe(bar)
+    expect(find('workbench-tab-apps').props.accessibilityState.selected).toBe(true)
+    expect(renderHome).toHaveBeenLastCalledWith(false, dockOffset)
+
+    keyboard.visible = true
+    await act(() => renderer.update(render()))
+    expect(find('workbench-tab-bar')).toBe(bar)
+    expect(renderHome).toHaveBeenLastCalledWith(false, undefined)
+  } finally {
+    keyboard.visible = false
+    await act(() => renderer?.unmount())
+  }
 })
