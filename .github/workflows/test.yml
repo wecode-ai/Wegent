@@ -589,6 +589,24 @@ jobs:
         working-directory: ./executor
         run: cargo test --all-features
 
+      - name: Verify packaged personal coordination over the native pipes
+        run: |
+          fixture="$RUNNER_TEMP/personal-coordination"
+          mkdir -p "$fixture/wework"
+          npm install --prefix "$fixture/wework" --ignore-scripts --no-save --package-lock=false pnpm@11.7.0 tar@7.5.20
+          export PATH="$fixture/wework/node_modules/.bin:$PATH"
+          cp -R wework/harness-runtime wework/scripts "$fixture/wework/"
+          ln -s "$PWD/wework/dsh" "$fixture/wework/dsh"
+          export WEWORK_HARNESS_RUNTIME_CACHE_ROOT="$fixture/runtime-cache"
+          node "$fixture/wework/scripts/prepare-harness-runtime.mjs" --materialize
+          node "$fixture/wework/scripts/package-connection-runtime.mjs" \
+            "$WEWORK_HARNESS_RUNTIME_CACHE_ROOT/harness-runtime-dev" "$(command -v node)" \
+            "$fixture/connection-runtime"
+          cd executor
+          ln -s "$CARGO_TARGET_DIR/debug/wegent-executor" "$fixture/executor"
+          WEGENT_TEST_COORDINATION_EXECUTOR="$fixture/executor" \
+            cargo test -p wegent-executor --all-features --lib packaged_worker_routes -- --ignored --nocapture
+
       - name: Verify event Goal activation with the managed native Codex binary
         run: bash .github/scripts/verify-native-event-goal.sh
 

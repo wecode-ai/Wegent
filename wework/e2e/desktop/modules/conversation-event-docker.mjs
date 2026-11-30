@@ -227,6 +227,12 @@ export async function createConversationEventDocker({
         'The real Docker device must register online',
         timeoutMs
       )
+      await waitForValue(
+        () => execute('docker', ['logs', id]),
+        ({ stderr }) => stderr.includes('[wework-coordination] remote worker ready'),
+        'The delivered personal coordination worker must connect to the Docker Executor',
+        timeoutMs
+      )
       return id
     },
     async destroy() {

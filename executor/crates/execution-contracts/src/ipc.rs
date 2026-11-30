@@ -93,6 +93,21 @@ pub trait RuntimeWorkHandler: Send + Sync {
         })
     }
 
+    /// Dispatch from the private worker endpoint with a native-owned account identity.
+    fn handle_personal_coordination_rpc<'a>(
+        &'a self,
+        _owner: i64,
+        _method: &'a str,
+        _payload: Value,
+    ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Personal coordination is unavailable",
+            ))
+        })
+    }
+
     fn reconcile_bound_task_statuses<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async {})
     }

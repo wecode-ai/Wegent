@@ -298,6 +298,18 @@ where
     }
 }
 
+const PERSONAL_COORDINATION_CAPABILITIES: &[&str] = &[
+    "executor",
+    "runtime.command-receipts-v1",
+    "runtime.coordination-v1",
+];
+const PERSONAL_COORDINATION_METHODS: &[&str] = &[
+    "executor.protocol.describe",
+    "runtime.coordination.contexts",
+    "runtime.coordination.snapshot",
+    "runtime.coordination.commit",
+];
+
 #[derive(Clone)]
 pub struct AppIpcServer {
     device_id: String,
@@ -313,6 +325,7 @@ pub struct AppIpcServer {
     history_read_admission: Arc<ReadAdmission>,
     connection_read_admission: Arc<ReadAdmission>,
     connection_read_only: bool,
+    personal_coordination_owner: Option<i64>,
     connection_provider_declarations: Arc<Vec<Value>>,
 }
 
@@ -334,6 +347,7 @@ impl Default for AppIpcServer {
             history_read_admission: new_history_read_admission(),
             connection_read_admission: new_connection_read_admission(),
             connection_read_only: false,
+            personal_coordination_owner: None,
             connection_provider_declarations: Arc::new(Vec::new()),
         }
     }
@@ -346,6 +360,11 @@ impl AppIpcServer {
 
     pub(crate) fn with_connection_read_only(mut self) -> Self {
         self.connection_read_only = true;
+        self
+    }
+
+    pub(crate) fn with_personal_coordination_owner(mut self, owner: i64) -> Self {
+        self.personal_coordination_owner = Some(owner);
         self
     }
 
@@ -466,6 +485,27 @@ impl AppIpcServer {
     }
 
     pub async fn dispatch(&self, method: &str, mut params: Value) -> Result<Value, AppIpcError> {
+        if let Some(owner) = self.personal_coordination_owner {
+            if !PERSONAL_COORDINATION_METHODS.contains(&method) {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "The worker can only use personal coordination operations",
+                ));
+            }
+            return if method == "executor.protocol.describe" {
+                Ok(self.protocol_description())
+            } else {
+                let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
+                    AppIpcError::new(
+                        "runtime_unavailable",
+                        "Personal coordination is unavailable",
+                    )
+                })?;
+                handler
+                    .handle_personal_coordination_rpc(owner, method, params)
+                    .await
+            };
+        }
         if self.connection_read_only && !connection_read_scope::allows(method, &params) {
             return Err(AppIpcError::new(
                 "permission_denied",
@@ -987,8 +1027,8 @@ impl AppIpcServer {
             "protocol_version": APP_IPC_PROTOCOL_VERSION,
             "capabilities": APP_IPC_CAPABILITIES,
         });
-        if self.connection_read_only {
-            payload["capabilities"] = json!(["executor", "runtime.connections"]);
+        if let Some((capabilities, _)) = self.private_endpoint_scope() {
+            payload["capabilities"] = json!(capabilities);
         }
         if let Some(runtime_instance_id) = &self.runtime_instance_id {
             payload["runtime_instance_id"] = Value::String(runtime_instance_id.clone());
@@ -1026,18 +1066,38 @@ impl AppIpcServer {
                     .collect::<Vec<_>>(),
             },
         });
-        if self.connection_read_only {
-            description["capabilities"] = json!(["executor", "runtime.connections"]);
-            description["renderer_methods"] = json!(connection_read_scope::METHODS);
-            description["transports"] = json!(["local-endpoint-ndjson"]);
+        if let Some((capabilities, methods)) = self.private_endpoint_scope() {
+            description["capabilities"] = json!(capabilities);
+            description["renderer_methods"] = json!(methods);
+            description["transports"] = if self.personal_coordination_owner.is_some() {
+                json!(["stdio-ndjson"])
+            } else {
+                json!(["local-endpoint-ndjson"])
+            };
             description["features"]["events"] = json!(false);
             description["features"]["event_resume"] = json!(false);
             description["features"]["request_cancellation_methods"] =
                 json!(read_requests::cancellable_read_methods()
-                    .filter(|method| connection_read_scope::METHODS.contains(method))
+                    .filter(|method| methods.contains(method))
                     .collect::<Vec<_>>());
         }
         description
+    }
+
+    fn private_endpoint_scope(&self) -> Option<(&'static [&'static str], &'static [&'static str])> {
+        if self.personal_coordination_owner.is_some() {
+            Some((
+                PERSONAL_COORDINATION_CAPABILITIES,
+                PERSONAL_COORDINATION_METHODS,
+            ))
+        } else if self.connection_read_only {
+            Some((
+                &["executor", "runtime.connections"],
+                connection_read_scope::METHODS,
+            ))
+        } else {
+            None
+        }
     }
 
     pub async fn serve_stdio(&self) -> Result<(), String> {
@@ -1236,7 +1296,7 @@ impl AppIpcServer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let receive_events = receive_events && !self.connection_read_only;
+        let receive_events = receive_events && self.private_endpoint_scope().is_none();
         self.event_hub.ensure_started();
         let (priority_write_tx, mut priority_write_rx) =
             mpsc::channel::<Value>(APP_IPC_WRITE_BUFFER_CAPACITY);
