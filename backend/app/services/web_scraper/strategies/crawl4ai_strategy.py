@@ -63,7 +63,7 @@ class _CrawlDocumentResponses:
     merge_iframes: Callable[[Any], Awaitable[Any]] | None
     page: Any = None
     statuses: dict[Any, int] = field(default_factory=dict)
-    failed_responses: int = 0
+    failed_responses: dict[Any, int] = field(default_factory=dict)
     iframes_changed_during_merge: bool = False
     extracted_url: str | None = None
     extracted_status: int | None = None
@@ -78,11 +78,12 @@ class _CrawlDocumentResponses:
         if status in REDIRECT_STATUS_CODES and response.headers.get("location"):
             return
         try:
-            self.statuses[request.frame] = status
+            frame = request.frame
         except PlaywrightError:
             return
+        self.statuses[frame] = status
         if not 200 <= status < 300:
-            self.failed_responses += 1
+            self.failed_responses[frame] = self.failed_responses.get(frame, 0) + 1
 
     def status_for(self, frame) -> int | None:
         # A newly created iframe can receive its response before committing its URL.
@@ -108,7 +109,8 @@ async def merge_crawl4ai_refresh_iframes(page, **kwargs):
     if responses is None or responses.merge_iframes is None:
         return page
 
-    failed_responses = responses.failed_responses
+    failed_responses = responses.failed_responses.copy()
+    removed_frames = set()
     for iframe in await page.query_selector_all("iframe"):
         frame = await iframe.content_frame()
         if frame is None:
@@ -116,11 +118,13 @@ async def merge_crawl4ai_refresh_iframes(page, **kwargs):
         status = responses.status_for(frame)
         if status is not None and not 200 <= status < 300:
             await iframe.evaluate("element => element.remove()")
+            removed_frames.add(frame)
 
     await responses.merge_iframes(page)
-    # The library combines frame HTML without retaining its HTTP provenance.
-    responses.iframes_changed_during_merge = (
-        responses.failed_responses != failed_responses
+    # Only frames removed before the native merge are known to be absent from its HTML.
+    responses.iframes_changed_during_merge = any(
+        frame not in removed_frames and count != failed_responses.get(frame, 0)
+        for frame, count in responses.failed_responses.items()
     )
     return page
 
