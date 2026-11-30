@@ -264,11 +264,12 @@ async fn codex_app_server_engine_drives_thread_and_turn_over_json_rpc() {
     assert_eq!(messages[2]["params"]["model"], "gpt-5");
     assert_eq!(messages[2]["params"]["cwd"], "/tmp/wegent/project");
     assert_eq!(messages[2]["params"]["permissions"], ":danger-full-access");
+    assert_eq!(messages[2]["params"]["approvalsReviewer"], "auto_review");
     assert_eq!(
         messages[2]["params"]["approvalPolicy"],
         json!({
             "granular": {
-                "sandbox_approval": false,
+                "sandbox_approval": true,
                 "rules": false,
                 "skill_approval": false,
                 "request_permissions": false,
@@ -303,11 +304,12 @@ async fn codex_app_server_engine_drives_thread_and_turn_over_json_rpc() {
         json!({"type": "text", "text": "implement feature", "text_elements": []})
     );
     assert_eq!(messages[3]["params"]["permissions"], ":danger-full-access");
+    assert_eq!(messages[3]["params"]["approvalsReviewer"], "auto_review");
     assert_eq!(
         messages[3]["params"]["approvalPolicy"],
         json!({
             "granular": {
-                "sandbox_approval": false,
+                "sandbox_approval": true,
                 "rules": false,
                 "skill_approval": false,
                 "request_permissions": false,
@@ -1874,7 +1876,7 @@ while IFS= read -r line; do
           printf '%s\n' '{{"method":"thread/goal/updated","params":{{"threadId":"thread-1","goal":{{"status":"complete"}}}}}}'
           printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"thread-1","turn":{{"id":"goal-turn","status":"completed"}}}}}}'
         fi
-        printf '{{"id":%s,"result":{{"modelProvider":"~","thread":{{"id":"thread-1","modelProvider":"~"}}}}}}\n' "$request_id"
+        printf '{{"id":%s,"result":{{"modelProvider":"~","approvalsReviewer":"auto_review","activePermissionProfile":{{"id":":danger-full-access"}},"thread":{{"id":"thread-1","modelProvider":"~"}}}}}}\n' "$request_id"
       fi
       ;;
     *'"method":"thread/start"'*)

@@ -3440,7 +3440,7 @@ fn thread_launch_params_always_include_space_routing() {
 }
 
 #[test]
-fn codex_full_access_permission_profile_is_applied_by_default() {
+fn codex_defaults_to_full_access_with_ai_review() {
     let request = ExecutionRequest::default();
     let launch_config = CodexLaunchConfig::default();
     let thread_start = thread_start_params(&request, &launch_config);
@@ -3453,11 +3453,12 @@ fn codex_full_access_permission_profile_is_applied_by_default() {
             params["permissions"],
             CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
         );
+        assert_eq!(params["approvalsReviewer"], "auto_review");
         assert_eq!(
             params["approvalPolicy"],
             json!({
                 "granular": {
-                    "sandbox_approval": false,
+                    "sandbox_approval": true,
                     "rules": false,
                     "skill_approval": false,
                     "request_permissions": false,
@@ -5019,6 +5020,35 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         .unwrap()
         .contains(external_work::SOURCE_CONTENT_INSTRUCTIONS));
     assert!(!codex_has_full_access(&request));
+    let owner_request = ExecutionRequest {
+        owner_stand_in_chat: true,
+        ..request.clone()
+    };
+    assert_eq!(
+        codex_runtime_permission_profile(&owner_request),
+        codex_runtime_permission_profile(&ExecutionRequest::default()),
+    );
+    assert_eq!(
+        codex_runtime_approval_policy(&owner_request),
+        codex_runtime_approval_policy(&ExecutionRequest::default()),
+    );
+    assert_eq!(
+        turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
+        "auto_review"
+    );
+    let mcp_approval = codex_mcp_tool_approval(&owner_request);
+    assert!(mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_browser"}})));
+    assert!(!mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_stand_in"}})));
+    assert!(!mcp_approval.auto_approve(&json!({"params":{}})));
+    let mut explicit_request = owner_request.clone();
+    explicit_request.extra.insert(
+        "runtime_permission_profile".into(),
+        json!(CODEX_WORKSPACE_PERMISSION_PROFILE),
+    );
+    assert_eq!(
+        codex_runtime_permission_profile(&explicit_request),
+        CODEX_WORKSPACE_PERMISSION_PROFILE,
+    );
     assert!(launch.config_overrides.contains(
         &"mcp_servers.wework_stand_in.tools.schedule_task.approval_mode=\"writes\"".into()
     ));

@@ -1027,7 +1027,10 @@ impl RuntimeWorkRpcHandler {
                 });
             }
         }
-        if config["handlingPolicy"]["askBeforeAct"] == true && payload["runtime"] != "claude_code" {
+        if config["handlingPolicy"]["askBeforeAct"] == true
+            && payload["runtime"] != "claude_code"
+            && !super::super::util::private_stand_in_chat(&payload["origin"])
+        {
             payload["executionRequest"]["runtime_permission_profile"] = json!(":read-only");
         }
         if config

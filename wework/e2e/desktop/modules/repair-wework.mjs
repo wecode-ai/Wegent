@@ -1,3 +1,4 @@
+import { selectRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from './executor-rpc.mjs'
 import { execFileSync } from 'node:child_process'
@@ -286,6 +287,7 @@ console.log('Repair verified at ' + git('-C', 'repair-worktree', 'rev-parse', 'H
           })
 
           await selectE2EModel(control)
+          if (index === 1) await selectRiskyCommandApproval(control, 'automatic')
           await control.command(
             'clickWhenEnabled',
             `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
