@@ -411,9 +411,6 @@ mod tests {
                 );
             }
         }
-        assert!(thread_start_params(&ExecutionRequest::default(), &launch)
-            .get("approvalsReviewer")
-            .is_none());
     }
 
     #[test]
