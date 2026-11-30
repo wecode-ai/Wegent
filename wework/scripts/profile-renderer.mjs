@@ -942,6 +942,7 @@ export function createDesktopScenario({
         resultDir,
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
+      let concurrentCpuEvidence = null
       const finishRecording = () =>
         stopPerformanceRecording(
           client,
@@ -949,7 +950,10 @@ export function createDesktopScenario({
           target,
           reportPath,
           threadTiming
-            ? (trace, profile) => formatRendererThreadTiming(trace, pids, profile, rendererOrigin)
+            ? (trace, profile) => ({
+                ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
+                concurrentCpuSamples: concurrentCpuEvidence,
+              })
             : undefined
         )
       const sampleProcesses = async phase => {
@@ -1175,6 +1179,7 @@ export function createDesktopScenario({
             finishConcurrent,
             streamMilestones,
           })
+        concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
           (sum, count) => sum + count * measuredToolBatch,
