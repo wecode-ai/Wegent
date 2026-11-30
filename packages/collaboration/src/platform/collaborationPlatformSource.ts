@@ -392,8 +392,11 @@ export function createCollaborationPlatformSource(
         if (!isCurrent()) return
         const projects = projectNavigation(collections, true)
         const target = projects.find(project => project.id === location.projectId)
+        // A partial project response can arrive before the workspace list. Keep the
+        // resolved parent until the complete refresh can confirm its access scope.
         const workspace =
-          collections.workspaces.find(candidate => candidate.id === workspaceId) ?? null
+          collections.workspaces.find(candidate => candidate.id === workspaceId) ??
+          (target && state.workspace?.id === workspaceId ? state.workspace : null)
         const parentContext = target?.workspace_context
         if (!workspace && !parentContext) return
         if (location.projectId && !target) return
