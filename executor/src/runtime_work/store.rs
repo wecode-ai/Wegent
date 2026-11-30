@@ -24,6 +24,7 @@ const INDEX_VERSION: u64 = 1;
 const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const DELETED_ARCHIVED_TASK_ID_MAX_COUNT: usize = 2_000;
 const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
+    "standInIdentityHistorical",
     "answeredAsyncQuestions",
     "mcpAppContexts",
     "cloudProjectId",
@@ -87,6 +88,8 @@ struct RuntimeWorkIndex {
     role_children: BTreeMap<RoleChildKey, BTreeSet<String>>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
+    identity_conversations: HashMap<String, String>,
+    identity_conversation_instances: HashMap<String, String>,
     deleted_issue_wakeups: HashMap<String, Vec<String>>,
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
@@ -105,6 +108,10 @@ fn workspace_task_key(path: &str) -> String {
 impl RuntimeWorkIndex {
     fn advance_task_revision(&self, link: &mut RuntimeTaskLink) {
         if let Some(previous) = self.tasks.get(&link.local_task_id) {
+            // A native archive/restore receipt may arrive after the role starts a new conversation.
+            if previous.runtime_handle["standInIdentityHistorical"] == true {
+                link.runtime_handle["standInIdentityHistorical"] = Value::Bool(true);
+            }
             MetadataSnapshot::capture(previous).advance(link);
         } else if link.snapshot_revision.is_none() {
             link.snapshot_revision = Some(next_snapshot_revision(None));
@@ -148,6 +155,7 @@ impl RuntimeWorkIndex {
                     .insert(id.clone());
             }
         }
+        self.reconstruct_missing_identity_conversations();
     }
 
     fn remove_workspace_task(&mut self, workspace: &str, id: &str) {
@@ -180,6 +188,8 @@ struct PersistedRuntimeWorkIndex {
     tasks: HashMap<String, PersistedRuntimeTask>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
+    identity_conversations: HashMap<String, String>,
+    identity_conversation_instances: HashMap<String, String>,
     deleted_issue_wakeups: HashMap<String, Vec<String>>,
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
@@ -1029,6 +1039,8 @@ fn persisted_index_into_runtime(persisted: PersistedRuntimeWorkIndex) -> Runtime
             .collect(),
         workspaces: persisted.workspaces,
         issue_conversations: persisted.issue_conversations,
+        identity_conversations: persisted.identity_conversations,
+        identity_conversation_instances: persisted.identity_conversation_instances,
         deleted_issue_wakeups: persisted.deleted_issue_wakeups,
         deleted_role_attempts: persisted.deleted_role_attempts,
         deleted_archived_task_ids: persisted.deleted_archived_task_ids,
@@ -1051,6 +1063,8 @@ fn merge_persisted_index(current: &mut RuntimeWorkIndex, persisted: PersistedRun
     current.version = persisted.version;
     current.workspaces = persisted.workspaces;
     current.issue_conversations = persisted.issue_conversations;
+    current.identity_conversations = persisted.identity_conversations;
+    current.identity_conversation_instances = persisted.identity_conversation_instances;
     current.deleted_issue_wakeups = persisted.deleted_issue_wakeups;
     current.deleted_role_attempts = persisted.deleted_role_attempts;
     current.deleted_archived_task_ids = persisted.deleted_archived_task_ids;
@@ -1069,6 +1083,8 @@ fn serialize_index(index: &RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Erro
             .collect(),
         workspaces: index.workspaces.clone(),
         issue_conversations: index.issue_conversations.clone(),
+        identity_conversations: index.identity_conversations.clone(),
+        identity_conversation_instances: index.identity_conversation_instances.clone(),
         deleted_issue_wakeups: index.deleted_issue_wakeups.clone(),
         deleted_role_attempts: index.deleted_role_attempts.clone(),
         deleted_archived_task_ids,
@@ -1152,6 +1168,7 @@ fn executor_home() -> PathBuf {
 #[cfg(test)]
 mod tests;
 
+mod identity_conversations;
 mod issue_conversations;
 mod role_children;
 mod task_materialization;

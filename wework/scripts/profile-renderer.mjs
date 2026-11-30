@@ -94,6 +94,10 @@ const rendererTimingMarkers = new Set([
   'wework-profile:single-task-end',
   'wework-profile:turn-started',
   'wework-profile:turn-settled',
+  'wework-profile:concurrent-conversation-start',
+  'wework-profile:concurrent-conversation-end',
+  'wework-profile:concurrent-pending-start',
+  'wework-profile:concurrent-pending-end',
 ])
 const rendererThreadName =
   /^(?:CrRendererMain|Compositor|CompositorTileWorker\d*|ThreadPool(?:Foreground|Background)Worker|V8Worker|DedicatedWorker thread|ServiceWorkerThread|Chrome_ChildIOThread)$/
@@ -113,25 +117,30 @@ export function formatRendererThreadTiming(trace, rendererPids) {
   const turnEnd = markers.findLast(({ name }) => name === 'wework-profile:turn-settled')?.ts
   const evidenceStart = turnStart === undefined ? start : Math.min(turnStart, start ?? turnStart)
   const evidenceEnd = turnEnd === undefined ? end : Math.max(turnEnd, end ?? turnEnd)
+  const concurrentWindow = phase => ({
+    start: markers.find(({ name }) => name === `wework-profile:${phase}-start`)?.ts ?? null,
+    end: markers.findLast(({ name }) => name === `wework-profile:${phase}-end`)?.ts ?? null,
+  })
+  const concurrentConversationWindowUs = concurrentWindow('concurrent-conversation')
+  const concurrentPendingWindowUs = concurrentWindow('concurrent-pending')
+  const windows = [
+    { start: idleStart, end: idleEnd },
+    { start: evidenceStart, end: evidenceEnd },
+    concurrentConversationWindowUs,
+    concurrentPendingWindowUs,
+  ].filter(window => Number.isFinite(window.start) && Number.isFinite(window.end))
   const traceEvents = rendererEvents.flatMap(({ name, ph, pid, tid, ts, dur, tdur, tts, args }) => {
     if (!Number.isInteger(tid)) return []
     if (ph === 'M' && name === 'thread_name' && rendererThreadName.test(args?.name))
       return [{ name, ph, pid, tid, ts: 0, args: { name: args.name } }]
     if (ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts))
       return [{ name, ph, pid, tid, ts, s: 't' }]
-    const overlapsIdle =
-      idleStart !== undefined && idleEnd !== undefined && ts + dur >= idleStart && ts <= idleEnd
-    const overlapsTurn =
-      evidenceStart !== undefined &&
-      evidenceEnd !== undefined &&
-      ts + dur >= evidenceStart &&
-      ts <= evidenceEnd
     if (
       ph !== 'X' ||
       (!rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
       !Number.isFinite(ts) ||
       !Number.isFinite(dur) ||
-      (!overlapsIdle && !overlapsTurn)
+      !windows.some(window => ts + dur >= window.start && ts <= window.end)
     )
       return []
     // Keep only packaged renderer bundle coordinates so hot callbacks can be located.
@@ -163,6 +172,8 @@ export function formatRendererThreadTiming(trace, rendererPids) {
   return {
     idleWindowUs: { start: idleStart ?? null, end: idleEnd ?? null },
     singleTaskWindowUs: { start: start ?? null, end: end ?? null },
+    concurrentConversationWindowUs,
+    concurrentPendingWindowUs,
     traceEvents,
   }
 }

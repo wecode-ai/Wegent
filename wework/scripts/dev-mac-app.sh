@@ -9,6 +9,7 @@ ENV_FILE="$PROJECT_DIR/.env"
 ELECTRON_ARGS=()
 MANAGED_SOURCE_EXECUTOR="false"
 IMPORT_LEGACY_DEVELOPMENT_HISTORY="0"
+ISOLATE_WORKBENCH="${WEWORK_DEV_ISOLATE_WORKBENCH:-0}"
 MANAGED_DWS_BINARY="false"
 MANAGED_HARNESS_RUNTIME="false"
 MANAGED_SOURCE_EXECUTOR_BINARY=""
@@ -27,12 +28,15 @@ Usage: bash wework/scripts/dev-mac-app.sh [options] [-- electron-options]
 
 Options:
   --executor-isolation      Use persistent development data (always enabled).
+  --isolate-workbench       Isolate workbench/runtime/codex data per worktree
+                            for running multiple dev apps concurrently.
   --import-legacy-development-history
                             Copy old development history once; stop old dev apps first.
   -h, --help                Show this help message.
 
 Environment:
   VITE_WEGENT_BACKEND_URL          Backend URL. Defaults to WEWORK_HOST/BACKEND_PORT.
+  WEWORK_DEV_ISOLATE_WORKBENCH     Set to 1 to isolate workbench/runtime data per worktree.
   WEWORK_DEV_USER_DATA_DIR         Override within the development app data directory.
   WEWORK_DEV_APP_IDENTIFIER        Override the application identity for this launch.
   WEWORK_DEV_EXECUTOR_PATH         Executor command. Defaults to the compiled worktree binary.
@@ -51,6 +55,10 @@ EOF
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --isolate-workbench)
+      ISOLATE_WORKBENCH="1"
+      shift
+      ;;
     --import-legacy-development-history)
       IMPORT_LEGACY_DEVELOPMENT_HISTORY="1"
       shift
@@ -85,6 +93,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 REQUESTED_IMPORT_LEGACY_DEVELOPMENT_HISTORY="$IMPORT_LEGACY_DEVELOPMENT_HISTORY"
+REQUESTED_ISOLATE_WORKBENCH="$ISOLATE_WORKBENCH"
 if [ -f "$ENV_FILE" ]; then
   set -a
   # shellcheck disable=SC1090
@@ -92,6 +101,13 @@ if [ -f "$ENV_FILE" ]; then
   set +a
 fi
 IMPORT_LEGACY_DEVELOPMENT_HISTORY="$REQUESTED_IMPORT_LEGACY_DEVELOPMENT_HISTORY"
+if [ "$REQUESTED_ISOLATE_WORKBENCH" = "1" ] || [ "$REQUESTED_ISOLATE_WORKBENCH" = "true" ]; then
+  ISOLATE_WORKBENCH="1"
+elif [ "${WEWORK_DEV_ISOLATE_WORKBENCH:-0}" = "1" ] || [ "${WEWORK_DEV_ISOLATE_WORKBENCH:-0}" = "true" ]; then
+  ISOLATE_WORKBENCH="1"
+else
+  ISOLATE_WORKBENCH="0"
+fi
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -232,6 +248,7 @@ export WEWORK_USER_DATA_DIR
 # Development owns a separate data directory and must not enter that release.
 wework_clear_release_environment
 export WEWORK_IMPORT_LEGACY_DEVELOPMENT_HISTORY="$IMPORT_LEGACY_DEVELOPMENT_HISTORY"
+export WEWORK_DEV_ISOLATE_WORKBENCH="$ISOLATE_WORKBENCH"
 unset WEWORK_DEV_APP_IDENTIFIER
 unset WEWORK_DEV_USER_DATA_DIR
 export VITE_WEWORK_DEV_TITLE="$WEWORK_DEV_TITLE"
@@ -298,7 +315,22 @@ print_configuration() {
   echo "  WEWORK_EXECUTOR_PATH=$WEWORK_EXECUTOR_PATH"
   echo "  WEGENT_EXECUTOR_BINARY=${WEGENT_EXECUTOR_BINARY:-<managed by command>}"
   echo "  CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-<Cargo default>}"
-  echo "  Development data: $HOME/.wegent/development/workbench (shared by dev worktrees)"
+  if [ "$ISOLATE_WORKBENCH" = "1" ]; then
+    local isolated_id
+    isolated_id="$(
+      node -e "
+        const { createHash } = require('node:crypto')
+        const { resolve } = require('node:path')
+        process.stdout.write(
+          createHash('sha256').update(resolve(process.argv[1])).digest('hex').slice(0, 16)
+        )
+      " "$PROJECT_DIR"
+    )"
+    echo "  WEWORK_DEV_ISOLATE_WORKBENCH=1"
+    echo "  Development data: $HOME/.wegent/development/worktrees/$isolated_id/workbench (isolated for this worktree)"
+  else
+    echo "  Development data: $HOME/.wegent/development/workbench (shared by dev worktrees)"
+  fi
   echo "  WEWORK_HARNESS_RUNTIME_ASSET_CACHE_ROOT=$WEWORK_HARNESS_RUNTIME_ASSET_CACHE_ROOT"
   echo "  WEWORK_HARNESS_RUNTIME_ROOT=$WEWORK_HARNESS_RUNTIME_ROOT"
   echo "  WEWORK_COMPONENT_RESOURCES_ROOT=$WEWORK_COMPONENT_RESOURCES_ROOT"
