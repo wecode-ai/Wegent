@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, toNamespacedPath } from 'node:path'
 import { writeDiagnosticFile } from '../../../scripts/ai-verify-devtools.mjs'
 import { waitForValue } from '../modules/wait.mjs'
@@ -42,7 +52,8 @@ async function readTrace(path) {
 
 export async function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) {
   const directory = await realpath(resultDir)
-  const temp = join(directory, 'io-temp')
+  // Chromium creates its singleton socket below TMPDIR, subject to the Unix socket path limit.
+  const temp = await mkdtemp(join(tmpdir(), 'ww-io-'))
   const logs = join(executorHome, 'logs')
   const tracePath = join(directory, 'idle-filesystem-raw-trace.json')
   const stale = Array.from({ length: STALE_IMAGES }, (_, index) => `${IMAGE_PREFIX}stale-${index}`)
@@ -52,7 +63,6 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
   const freshLog = join(logs, 'io-fixture-active.log')
   const unrelatedLog = join(logs, 'io-fixture-keep.json')
   const imagePaths = [temp]
-  await mkdir(temp)
   await mkdir(logs, { recursive: true })
   for (const name of [...stale, fresh, unrelated]) {
     const path = join(temp, name)
@@ -125,7 +135,10 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
       return { images, logFiles }
     },
     async cleanup() {
-      await rm(tracePath, { force: true })
+      await Promise.all([
+        rm(tracePath, { force: true }),
+        rm(temp, { recursive: true, force: true }),
+      ])
     },
   }
 }
