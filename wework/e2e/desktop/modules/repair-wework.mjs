@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { modelRequestTexts } from './model-tool-output.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
+import { withTimeout } from './wait.mjs'
 import {
   assistantMessage,
   createSse,
@@ -39,6 +40,7 @@ const STEP_TIMEOUT = 10_000
 export function createRepairWeWorkFlow(workspacePath) {
   let mode = null
   let inspectedTaskId
+  let diagnosticsVerified
   let questionSent = false
   let fixture
   let revision
@@ -170,6 +172,7 @@ export function createRepairWeWorkFlow(workspacePath) {
         } finally {
           await file.close()
         }
+        diagnosticsVerified.resolve()
         events = selectedToolCall(
           'repair-wework-checkout',
           selectTool(body, 'exec_command', {
@@ -316,10 +319,19 @@ console.log('Repair verified at ' + git('-C', 'repair-worktree', 'rev-parse', 'H
           assert.equal(live.codex.processRunning, true)
           const option = `${CARD} [data-testid^="request-user-input-option-"][data-testid$="-${index}"]`
           assert.ok((await control.command('getText', option)).includes(label))
+          if (index === 1) diagnosticsVerified = Promise.withResolvers()
           await control.command('clickWhenEnabled', option, { timeoutMs: STEP_TIMEOUT })
+          if (index === 1) {
+            // Chromium writes a real heap snapshot before the Executor starts its checkout.
+            await withTimeout(
+              diagnosticsVerified.promise,
+              45_000,
+              'The repair flow did not return and verify the renderer diagnostics and heap snapshot'
+            )
+          }
           await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, {
             text: RESULTS[index],
-            timeoutMs: index === 0 ? STEP_TIMEOUT : 30_000,
+            timeoutMs: STEP_TIMEOUT,
           })
           if (index === 0) {
             await assert.rejects(access(join(fixture, 'checkout')), { code: 'ENOENT' })
