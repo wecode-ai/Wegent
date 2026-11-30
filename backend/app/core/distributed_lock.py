@@ -140,8 +140,8 @@ class DistributedLock:
         Callers must also check ``lease.owned()`` before committing a fenced
         write. Release and renewal can never affect a replacement owner's lock.
         """
-        if extend_interval_seconds <= 0:
-            raise ValueError("Lease renewal interval must be positive")
+        if extend_interval_seconds < 0:
+            raise ValueError("Lease renewal interval must be nonnegative")
         lease = self.owned_lock(
             f"{LOCK_KEY_PREFIX}{lock_name}", expire_seconds=expire_seconds
         )
@@ -158,13 +158,16 @@ class DistributedLock:
                     logger.warning("Lost owned lease %s", lock_name, exc_info=True)
                     return
 
-        watchdog = Thread(target=renew, daemon=True)
-        watchdog.start()
+        watchdog = None
+        if 0 < extend_interval_seconds < expire_seconds:
+            watchdog = Thread(target=renew, daemon=True)
+            watchdog.start()
         try:
             yield lease
         finally:
-            stopped.set()
-            watchdog.join(timeout=1)
+            if watchdog is not None:
+                stopped.set()
+                watchdog.join(timeout=1)
             try:
                 lease.release()
             except redis.exceptions.LockNotOwnedError:

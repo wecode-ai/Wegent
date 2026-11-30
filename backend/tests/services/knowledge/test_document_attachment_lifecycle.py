@@ -712,10 +712,12 @@ def test_document_mutation_preserves_source_and_sibling_content(
     [
         "short_body",
         "draft",
+        "draft_changed_splitter",
         "unindexed",
         "shared_unindexed",
         "failed_unindexed",
         "blank",
+        "http_failure",
         "dispatch_failure",
     ],
 )
@@ -733,6 +735,8 @@ def test_web_refresh_keeps_live_body_until_publish(
     from app.services.web_scraper.scraper_service import WebScraperService
     from tests.utils.retrieval_resources import embedding_model_kind, retriever_kind
 
+    staged_draft = outcome in {"draft", "draft_changed_splitter"}
+    fetch_failed = outcome in {"blank", "http_failure"}
     kb.json = {
         "spec": {
             "retrievalConfig": {
@@ -832,7 +836,8 @@ def test_web_refresh_keeps_live_body_until_publish(
     external = InternalScrapeResult(
         url=document.source_config["url"],
         markdown="  " if outcome == "blank" else body,
-        status_code=200,
+        status_code=500 if outcome == "http_failure" else 200,
+        success=outcome != "http_failure",
     )
     service._crawl4ai_strategy.scrape = AsyncMock(return_value=external)
     service._playwright_strategy.scrape = AsyncMock(return_value=external)
@@ -853,16 +858,18 @@ def test_web_refresh_keeps_live_body_until_publish(
     monkeypatch.setattr(
         "app.tasks.knowledge_tasks.index_document_task.apply_async", dispatch
     )
-    if outcome in {"blank", "dispatch_failure"}:
-        with pytest.raises(ValueError if outcome == "blank" else RuntimeError):
+    if fetch_failed or outcome == "dispatch_failure":
+        with pytest.raises(ValueError if fetch_failed else RuntimeError):
             asyncio.run(refresh_web_document(test_db, test_user, document.id))
+        if fetch_failed:
+            dispatch.assert_not_called()
         test_db.refresh(document)
         assert document.index_status == DocumentIndexStatus.SUCCESS
         assert "_web_refresh" not in document.source_config
     else:
         result = asyncio.run(
             refresh_web_document(
-                test_db, test_user, document.id, trigger_indexing=outcome != "draft"
+                test_db, test_user, document.id, trigger_indexing=not staged_draft
             )
         )
         assert result["success"]
@@ -894,11 +901,19 @@ def test_web_refresh_keeps_live_body_until_publish(
             prepare_document_index_enqueue,
         )
 
-        if outcome == "draft":
+        if staged_draft:
             from app.services.knowledge.web_publication import (
+                config_fingerprint,
                 prepare_web_reindex_candidate,
             )
 
+            if outcome == "draft_changed_splitter":
+                draft_fingerprint = document.source_config["_web_refresh"][
+                    "config_fingerprint"
+                ]
+                document.splitter_config = {"chunk_size": 128}
+                test_db.commit()
+                assert draft_fingerprint != config_fingerprint(kb, document, test_db)
             decision = prepare_document_index_enqueue(
                 test_db, document.id, allow_if_success=True
             )
@@ -911,6 +926,10 @@ def test_web_refresh_keeps_live_body_until_publish(
                 requested_by=test_user.id,
             )
         candidate = document.source_config["_web_refresh"]
+        if staged_draft:
+            assert candidate["config_fingerprint"] == config_fingerprint(
+                kb, document, test_db
+            )
         assert mark_document_index_started(
             test_db, document.id, document.index_generation
         ).should_execute
@@ -934,7 +953,7 @@ def test_web_refresh_keeps_live_body_until_publish(
         # A retired attachment survives a failed cleanup and is removed on retry.
         from app.services.knowledge.web_version_cleanup import cleanup_retired_versions
 
-        if outcome == "draft":
+        if staged_draft:
             # No cleanup record may be synthesized from the current retriever.
             assert "web_index_version" not in source.type_data
             return
@@ -970,7 +989,7 @@ def test_web_refresh_keeps_live_body_until_publish(
         assert bodies[1]["fixture"] == b"derived fixture"
         assert test_db.get(SubtaskContext, document.attachment_id) is not None
     test_db.refresh(document)
-    if outcome in {"blank", "dispatch_failure"}:
+    if fetch_failed or outcome == "dispatch_failure":
         assert document.attachment_id == source.id
         assert (
             context_service.get_attachment_binary_data(test_db, source) == b"original"

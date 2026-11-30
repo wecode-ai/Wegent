@@ -313,6 +313,49 @@ def test_web_domain_wait_preserves_deadline_and_allows_batch_progress(
         assert document.is_active and document.status == "enabled"
 
 
+def test_capped_domain_delay_preserves_retry_budget(monkeypatch):
+    from celery.exceptions import Retry
+
+    from app.services.knowledge.web_refresh import WebRefreshDomainBusy
+    from app.tasks import web_auto_update_tasks as tasks
+
+    task = tasks.refresh_web_document_task
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.side_effect = [
+        SimpleNamespace(index_generation=3, user_id=2),
+        SimpleNamespace(id=2),
+    ]
+    monkeypatch.setattr(tasks.settings, "WEB_AUTO_UPDATE_SCHEDULE_ENABLED", True)
+    monkeypatch.setattr(tasks, "SessionLocal", lambda: nullcontext(db))
+    monkeypatch.setattr(
+        tasks,
+        "refresh_web_document",
+        AsyncMock(side_effect=WebRefreshDomainBusy("Domain is busy")),
+    )
+    monkeypatch.setattr(tasks, "uniform", lambda a, b: 0)
+    monkeypatch.setattr(task, "default_retry_delay", 600)
+    monkeypatch.setattr(task, "apply_async", MagicMock())
+    deadline = datetime.now(timezone.utc) + timedelta(hours=12)
+    task.push_request(
+        id="web-1",
+        retries=144,
+        expires=deadline,
+        called_directly=False,
+        args=(),
+        kwargs={},
+    )
+    try:
+        with pytest.raises(Retry) as retried:
+            task.run(1, 3)
+    finally:
+        task.pop_request()
+
+    assert retried.value.when == 300
+    assert retried.value.sig.options["retries"] == 145
+    assert retried.value.sig.options["expires"] == deadline
+    assert retried.value.sig.kwargs["document_lock_retries"] == 0
+
+
 @pytest.mark.parametrize("failure", ["fetch", "startup_timeout"])
 def test_web_refresh_closes_browser_on_each_task_event_loop(monkeypatch, failure):
     import crawl4ai
@@ -599,17 +642,25 @@ def test_index_document_task_marks_skip_result_as_failed():
     assert result["index_generation"] == 5
 
 
-def test_index_document_task_routes_indexing_through_gateway():
+@pytest.mark.parametrize("renewal_interval", [0, 30])
+def test_index_document_task_routes_indexing_through_gateway(renewal_interval):
     start_decision = MagicMock(should_execute=True, reason="started")
     success_finalize_mock = MagicMock(return_value=True)
     task_db = MagicMock()
     indexing_db = MagicMock()
+    lease = MagicMock()
 
     with _task_request_context(retries=0), ExitStack() as stack:
         stack.enter_context(
             patch(
-                "app.tasks.knowledge_tasks.distributed_lock.owned_watchdog_context",
-                return_value=_lock_context(True),
+                "app.tasks.knowledge_tasks.KNOWLEDGE_INDEX_LOCK_EXTEND_INTERVAL_SECONDS",
+                renewal_interval,
+            )
+        )
+        stack.enter_context(
+            patch(
+                "app.tasks.knowledge_tasks.distributed_lock.owned_lock",
+                return_value=lease,
             )
         )
         stack.enter_context(
@@ -679,6 +730,8 @@ def test_index_document_task_routes_indexing_through_gateway():
         result = index_document_task.run(**_task_kwargs())
 
     assert result["status"] == "success"
+    lease.acquire.assert_called_once_with(blocking=False)
+    lease.release.assert_called_once_with()
     mock_resolve.assert_called_once()
     mock_get_rag_gateway.assert_called_once()
     mock_gateway.index_document.assert_awaited_once_with(
