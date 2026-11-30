@@ -154,18 +154,18 @@ export async function createDesktopScenario({
       const originsBackup = `${origins}.startup-original`
       let originsPreserved
       try {
-        await restartDesktopApp(async () => {
-          originsPreserved = await readFile(origins)
-          await rename(origins, originsBackup)
-          await mkdir(origins)
-        })
-        await control.command('waitFor', '[data-testid="app-shell"]', {
-          timeoutMs: workbenchReadyTimeoutMs,
+        await restartDesktopApp({
+          async afterStop() {
+            originsPreserved = await readFile(origins)
+            await rename(origins, originsBackup)
+            await mkdir(origins)
+          },
+          expectStartupFailure: origins,
         })
         assert.deepEqual(await readFile(originsBackup), originsPreserved)
         await writeFile(
           join(resultDir, 'startup-origin-history-result.json'),
-          JSON.stringify({ workbenchAvailable: true, originalHistoryPreserved: true })
+          JSON.stringify({ startupRecoveryVisible: true, originalHistoryPreserved: true })
         )
       } finally {
         if (originsPreserved) {
@@ -180,21 +180,21 @@ export async function createDesktopScenario({
       const damaged = '{damaged-durable-state'
       try {
         // Inject damage only after all host writers stop, as for a damaged file on launch.
-        await restartDesktopApp(async () => {
-          original = await readFile(durableState)
-          await writeFile(durableState, damaged)
-        })
-        await control.command('waitFor', '[data-testid="app-shell"]', {
-          timeoutMs: workbenchReadyTimeoutMs,
+        await restartDesktopApp({
+          async afterStop() {
+            original = await readFile(durableState)
+            await writeFile(durableState, damaged)
+          },
+          expectStartupFailure: durableState,
         })
         assert.equal(
           await readFile(durableState, 'utf8'),
           damaged,
-          'Opening the UI replaced damaged user data'
+          'Opening the recovery screen replaced damaged user data'
         )
         await writeFile(
           join(resultDir, 'startup-read-only-result.json'),
-          JSON.stringify({ workbenchAvailable: true, originalDataPreserved: true })
+          JSON.stringify({ startupRecoveryVisible: true, originalDataPreserved: true })
         )
       } finally {
         if (original) {
