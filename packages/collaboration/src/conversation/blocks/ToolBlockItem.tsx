@@ -210,6 +210,8 @@ export function ToolBlockItem({
 
   const { icon, label } = getBlockLabel(block, translate)
   const workspaceFilePath = getWorkspaceFilePath(block)
+  // A settled compact row has only the two-rem header until its details open.
+  const canSkipOffscreenLayout = compact && !isRunning && !expanded
   const labelContent = (
     <>
       {icon}
@@ -228,7 +230,7 @@ export function ToolBlockItem({
 
   return (
     <div
-      className="min-w-0 overflow-x-clip text-sm"
+      className={`min-w-0 overflow-x-clip text-sm ${canSkipOffscreenLayout ? '[contain-intrinsic-block-size:2rem] [content-visibility:auto]' : ''}`}
       data-processing-block-id={block.id}
     >
       <div
