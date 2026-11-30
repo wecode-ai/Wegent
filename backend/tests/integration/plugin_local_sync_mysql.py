@@ -14,7 +14,6 @@ from alembic import command
 from alembic.config import Config
 from app.core.config import settings
 from app.models.kind import Kind
-from app.models.loop_item_execution import LoopItemExecution
 from app.models.user import User
 from app.services.device.plugin_sync_protocol import (
     load_versioned_plugin_payload,
@@ -84,8 +83,14 @@ def verify(engine, url):
         # Provide the tables consumed by migrations after the fixture's revision.
         User.__table__.create(engine)
         Kind.__table__.create(engine)
-        LoopItemExecution.__table__.create(engine)
         create_legacy_share_links(engine)
+        with engine.begin() as db:
+            db.exec_driver_sql(
+                "CREATE TABLE loop_item_executions ("
+                "id BIGINT NOT NULL PRIMARY KEY,"
+                "status VARCHAR(24) NOT NULL,"
+                "execution_environment VARCHAR(16) NOT NULL)"
+            )
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
