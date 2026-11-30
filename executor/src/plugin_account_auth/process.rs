@@ -352,6 +352,7 @@ fn native_environment() -> Vec<(String, String)> {
                 key.to_ascii_uppercase().as_str(),
                 "PATH"
                     | "HOME"
+                    | "WEGENT_EXECUTOR_HOME"
                     | "USERPROFILE"
                     | "APPDATA"
                     | "LOCALAPPDATA"

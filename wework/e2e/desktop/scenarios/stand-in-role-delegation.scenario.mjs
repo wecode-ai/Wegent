@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, realpath } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
-import { ACTIVE_WORKBENCH_SELECTOR } from '../modules/shared.mjs'
+import { ACTIVE_WORKBENCH_SELECTOR, DEFAULT_MODEL_ID } from '../modules/shared.mjs'
 import {
   shellCommandPollResponse,
   shellCommandResponse,
@@ -98,6 +98,7 @@ function writeProbe(file) {
 
 export function createDesktopScenario({
   captureScreenshot,
+  executorHome,
   uiTimeoutMs,
   modelResponseTimeoutMs,
   resultDir,
@@ -180,6 +181,20 @@ export function createDesktopScenario({
     // The permission probes need an actual filesystem sandbox. Without a
     // Windows backend, Codex asks for approval before running the probe.
     codexConfigToml: process.platform === 'win32' ? '[windows]\nsandbox = "unelevated"\n' : '',
+    async prepareApp() {
+      const capabilities = join(executorHome, 'capabilities')
+      await mkdir(capabilities, { recursive: true })
+      await writeFile(
+        join(capabilities, 'model-catalog-overrides.json'),
+        JSON.stringify([
+          {
+            slug: DEFAULT_MODEL_ID,
+            fields: { experimental_supported_tools: ['request_user_input_async'] },
+          },
+        ])
+      )
+      await rm(join(executorHome, 'codex', 'models_cache.json'), { force: true })
+    },
     async handleHttp(request, response, url) {
       if (browserChecks.handleHttp(request, response, url)) return true
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
@@ -897,6 +912,7 @@ export function createDesktopScenario({
 
         await browserChecks.verify({
           control,
+          rpc,
           uiTimeoutMs,
           modelResponseTimeoutMs,
           writingTaskId,

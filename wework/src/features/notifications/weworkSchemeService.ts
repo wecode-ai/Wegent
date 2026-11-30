@@ -13,6 +13,8 @@ import { navigateWorkspaceTab } from '@/features/workspace-tabs/workspaceNavigat
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind } from '@/features/workspace-tabs/workspaceTabs'
 import { parseWeworkScheme, weworkDestinationRoute } from './scheme'
+import { standInConversationTaskId } from '@/api/personalStandIn'
+import { isStandInConversationInstance } from '@/lib/runtime-task-visibility'
 import { openRuntimeInteractionsTab } from './runtimeInteractionsNavigation'
 import { getDshApps, resolveDshApp } from '@/features/dsh-runtime/dshApps'
 import { subscribeDshSlot, WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
@@ -42,6 +44,7 @@ function openAuxiliaryRoute(tabs: WorkspaceTabsContextValue, title: string, cont
 export interface WeworkSchemeInput {
   tabs: WorkspaceTabsContextValue
   openPlatformTask?: NonNullable<WorkbenchServices['runtimeWorkApi']>['openPlatformTask']
+  readStandInTask?: NonNullable<WorkbenchServices['standInApi']>['readTask']
   connection: CloudConnectionContextValue | null
   experiment: AppPreferenceFeatureState
   t: TFunction<'common'>
@@ -264,6 +267,52 @@ export function createWeworkSchemeService() {
       })
       input.tabs.selectTab(experimentTab.id, { contentRoute })
       return true
+    }
+    if (
+      destination.kind === 'task' &&
+      destination.taskId.startsWith('stand-in-chat-') &&
+      input.readStandInTask
+    ) {
+      const readTask = input.readStandInTask
+      const userId = cloud?.user?.id
+      const apiBaseUrl = cloud?.apiBaseUrl
+      const isCurrent = () =>
+        input &&
+        revision === generation &&
+        order === navigationOrder &&
+        input.connection?.user?.id === userId &&
+        input.connection?.apiBaseUrl === apiBaseUrl
+      const sameConnectivity = () => input?.connection?.isConnected === cloud?.isConnected
+      const { deviceId, taskId } = destination
+      const result = await readTask(deviceId, taskId).catch(() => null)
+      if (!input || !isCurrent()) return true
+      const task = result?.task
+      const origin = task?.runtimeHandle?.origin as Record<string, unknown> | undefined
+      if (
+        sameConnectivity() &&
+        task &&
+        origin?.type === 'stand_in_identity' &&
+        typeof origin.userId === 'number' &&
+        origin.conversationScope == null &&
+        task.runtimeHandle?.standInIdentityHistorical !== true
+      ) {
+        const roleId = typeof origin.standInId === 'string' ? origin.standInId : undefined
+        const identity = standInConversationTaskId(origin.userId, roleId)
+        if (isStandInConversationInstance(task, identity)) {
+          const current = await readTask(deviceId, identity, {
+            resolveIdentityConversation: true,
+          }).catch(() => null)
+          if (!input || !isCurrent()) return true
+          if (sameConnectivity() && current?.task?.taskId === taskId) {
+            navigateWorkspaceTab(
+              input.tabs,
+              'task',
+              `/stand-in?${new URLSearchParams({ deviceId, userId: String(origin.userId), profileId: roleId ?? '@primary' })}`
+            )
+            return true
+          }
+        }
+      }
     }
     navigateWorkspaceTab(
       input.tabs,
