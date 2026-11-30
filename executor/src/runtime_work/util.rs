@@ -506,6 +506,12 @@ pub(crate) fn calendar_allows_full_access(request: &ExecutionRequest) -> bool {
     }
 }
 
+pub(super) fn private_stand_in_chat(origin: &Value) -> bool {
+    origin["type"] == "stand_in_identity"
+        && origin["initiatedBy"] == "stand_in_identity"
+        && origin["conversationScope"].is_null()
+}
+
 pub(crate) fn stand_in_requires_confirmation(request: &ExecutionRequest) -> bool {
     if request
         .extra

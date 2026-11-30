@@ -1,4 +1,5 @@
 import {
+  DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
   DEFAULT_RUNTIME_PERMISSION_MODE,
   RUNTIME_COMMAND_APPROVAL_MODES,
   type RuntimeCommandApprovalMode,
@@ -35,7 +36,7 @@ export type ComposerPermissionControls = Pick<
 export function PermissionModeSelector({
   translate: t,
   value = DEFAULT_RUNTIME_PERMISSION_MODE,
-  commandApproval = 'manual',
+  commandApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
   onCommandApprovalChange,
   disabled = false,
   iconOnly = false,
