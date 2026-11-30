@@ -1952,6 +1952,49 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(api.projects.list).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['Owner', 'project-only'])(
+    'keeps the resolved project workspace scope while navigation results arrive separately (%s)',
+    async role => {
+      const sharedProject = {
+        ...project,
+        workspace_context: { id: workspace.id, public_id: 'workspace-public', name: workspace.name },
+      }
+      const { api } = createApi({
+        initialProjects: [sharedProject],
+        initialWorkspaces: role === 'Owner' ? [workspace] : [],
+      })
+      const start = { ...initialLocation, workspaceId: workspace.id, projectId: project.id }
+      const renderProject = ({ workspace: context }: CollaborationProjectRendererContext) => (
+        <output data-testid="project-workspace-role">
+          {context && 'access_role' in context ? context.access_role : 'project-only'}
+        </output>
+      )
+      const page = (refreshKey: string) => (
+        <PlatformHarness api={api} start={start} renderProject={renderProject} refreshKey={refreshKey} />
+      )
+      await render(page('initial'))
+      const renderedProject = byTestId('project-workspace-role')
+      expect(renderedProject.textContent).toBe(role)
+
+      let finishProjectLoad!: (value: CollaborationProject[]) => void
+      vi.mocked(api.projects.list).mockImplementationOnce(
+        () => new Promise(resolve => (finishProjectLoad = resolve))
+      )
+      let finishWorkspaceLoad!: (value: CollaborationWorkspace[]) => void
+      vi.mocked(api.workspaces!.list).mockImplementationOnce(
+        () => new Promise(resolve => (finishWorkspaceLoad = resolve))
+      )
+      await render(page('refresh'))
+      expect(byTestId('project-workspace-role')).toBe(renderedProject)
+
+      await act(async () => finishProjectLoad([sharedProject]))
+      expect(byTestId('project-workspace-role').textContent).toBe(role)
+
+      await act(async () => finishWorkspaceLoad([]))
+      expect(byTestId('project-workspace-role').textContent).toBe('project-only')
+    }
+  )
+
   it('closes compact navigation after selecting a destination or pressing Escape', async () => {
     const { api } = createApi()
     await render(<PlatformHarness api={api} />)
