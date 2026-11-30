@@ -1181,6 +1181,34 @@ async fn independent_stand_in_does_not_resolve_old_agents_or_require_a_backend()
     }
 }
 
+#[test]
+fn connected_account_name_is_scoped_to_its_owner() {
+    let handler = RuntimeWorkRpcHandler::new("mac", "unused").with_backend_connection(Arc::new(
+        Mutex::new(Some(ConnectionConfig {
+            backend_url: "https://backend.example.com".into(),
+            auth_token: "session-token".into(),
+            authenticated_user_id: Some(7),
+            authenticated_user_name: Some("yansheng3".into()),
+            ..Default::default()
+        })),
+    ));
+
+    assert_eq!(
+        handler.authenticated_user_name_for(Some(7)).as_deref(),
+        Some("yansheng3")
+    );
+    assert!(handler.authenticated_user_name_for(Some(8)).is_none());
+
+    let request = ExecutionRequest {
+        extra: json!({"user_id": "7"}).as_object().unwrap().clone(),
+        ..ExecutionRequest::default()
+    };
+    assert_eq!(
+        super::super::runtime_owner::request_user_id(&request),
+        Some(7)
+    );
+}
+
 #[tokio::test]
 async fn personal_settings_project_view_retains_the_requested_storage_kind() {
     let root = tempfile::tempdir().unwrap();
