@@ -926,6 +926,7 @@ fn connection_snapshot_from_config(config: &LocalBackendConfig) -> Option<Connec
         auth_token: auth_token.to_owned(),
         runtime_auth_token: config.runtime_auth_token.clone(),
         authenticated_user_id: None,
+        authenticated_user_name: None,
     })
 }
 

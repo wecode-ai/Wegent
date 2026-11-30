@@ -37,6 +37,8 @@ flowchart LR
 
 Wegent 托管 Issue 执行使用默认启用的原生作业 `wegent.managed_issue.scan` 和 `wegent.managed_issue.execute`。扫描按队列轮询周期运行，通过独立分布式锁创建真实 Task；执行前及状态投影继续校验当前授权。该链路不依赖可选的 Python 作业迁移开关。显式设置 `WEGENT_RS_JOB_ALLOWLIST` 时，需包含这两个作业；调度和嵌入式 worker 的现有开关仍然有效。
 
+Executor 任务入队提交后，Rust 将执行 ID 按优先级和入队顺序写入目标设备的 Redis 有序集合。轮询最多检查八条候选，领取事务复查当前授权和执行占用。原生作业 `robot_queue.refresh_ready` 通过 MySQL 到期索引分批处理尚未领取的执行，包括旧写入路径和 Redis 写入失败的任务。项目设备池可改派给符合条件的在线设备，固定设备继续使用配置的目标。部署若显式设置 `WEGENT_RS_JOB_ALLOWLIST`，需要在调度器和 worker 上加入 `robot_queue.refresh_ready`。
+
 普通指派无需填写额外提示词：托管 Task 使用统一的项目、Issue 与执行编号引用，附加指令和续聊评论保留为补充正文。每个 Task 轮次通过可续租的执行锁保护；进程在提交 `RUNNING` 后中断，持久化作业重新投递时可恢复同一轮次，不能仅凭 `RUNNING` 跳过。HTTP Executor 复用自动流水线的轮次幂等键，Chat 消费者恢复前清理旧流缓存并保留终态恢复；终态和身份不匹配的轮次不会重新派发。
 
 视频和研究类轮询任务在外部提交前持久化交接记录。已保存视频任务 ID 的轮次由现有视频轮询恢复；交接中断且没有可恢复任务 ID 时，执行明确失败并说明接收结果未知，不会自动再次提交给不支持请求去重的提供方。

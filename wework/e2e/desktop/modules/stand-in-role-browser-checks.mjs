@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { selectedToolCall } from './model-tool-calls.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR, selectE2EModel } from './shared.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import { waitForAttribute } from './workspace-flows.mjs'
@@ -8,6 +9,8 @@ import {
   assistantMessage,
   mcpToolRequestEvents,
   requestContainsToolOutput,
+  selectTool,
+  toolOutputText,
 } from './response-protocol.mjs'
 
 const READ_ONLY_BROWSER_FOLLOW_UP = '请核验只读模式下的浏览器打开审批。'
@@ -18,6 +21,12 @@ const BROWSER_APPROVAL_FOLLOW_UP = '请核验委派任务的浏览器页面与�
 const BROWSER_APPROVAL_RESULT = '委派任务浏览器已按浏览器设置完成确认与清理。'
 const BROWSER_FULL_CONTROL_FOLLOW_UP = '开启浏览器完全控制后再次核验浏览器清理。'
 const BROWSER_FULL_CONTROL_RESULT = '开启完全控制后浏览器已直接完成清理。'
+const ASYNC_PERMISSION_PROMPT = '请先询问我是否继续核验测试网页。'
+const ASYNC_PERMISSION_QUESTION = '是否继续核验测试网页？'
+const ASYNC_PERMISSION_CALL = 'role-browser-async-question'
+const ASYNC_PERMISSION_WAITING = '等待网页核验确认。'
+const ASYNC_PERMISSION_ANSWER = '继续核验原测试网页'
+const ASYNC_PERMISSION_RESULT = '回答问题后已打开测试网页。'
 const ORDINARY_BROWSER_APPROVAL_PROMPT = '请核验普通完整访问任务的浏览器页面与清理确认。'
 const ORDINARY_BROWSER_APPROVAL_RESULT = '普通完整访问任务浏览器已按设置完成确认与清理。'
 const ORDINARY_BROWSER_FULL_CONTROL_PROMPT = '普通完整访问任务开启浏览器完全控制后再次核验清理。'
@@ -49,6 +58,7 @@ export function createStandInRoleBrowserChecks(reply) {
   let readOnlyBrowserReported = false
   let browserFollowUpReported = false
   let browserFullControlReported = false
+  let asyncPermissionReported = false
   let browserFixtureRequests = 0
   let browserFixtureUrl
   const browserTool = (body, name, id, args = {}) =>
@@ -76,6 +86,39 @@ export function createStandInRoleBrowserChecks(reply) {
       return false
     },
     handleModel(body, latest, response) {
+      if (latest.includes(ASYNC_PERMISSION_ANSWER)) {
+        const call = 'role-browser-async-answer-open'
+        if (!requestContainsToolOutput(body, call)) {
+          reply(
+            response,
+            browserTool(body, 'browser_open_and_inspect', call, {
+              url: `${browserFixtureUrl}?scope=role-async-answer`,
+            })
+          )
+        } else {
+          assert.ok(readMcpToolOutput(body, call).includes('Combined: open_and_inspect ok=true'))
+          reply(response, [assistantMessage(ASYNC_PERMISSION_RESULT)])
+        }
+        return true
+      }
+      if (latest.includes(ASYNC_PERMISSION_PROMPT)) {
+        const answer = toolOutputText(body, ASYNC_PERMISSION_CALL)
+        if (answer === null) {
+          reply(
+            response,
+            selectedToolCall(
+              ASYNC_PERMISSION_CALL,
+              selectTool(body, 'request_user_input_async', {
+                questions: [{ title: ASYNC_PERMISSION_QUESTION }],
+              })
+            )
+          )
+        } else {
+          assert.deepEqual(JSON.parse(answer), { accepted: true })
+          reply(response, [assistantMessage(ASYNC_PERMISSION_WAITING)])
+        }
+        return true
+      }
       if (
         latest.includes(READ_ONLY_BROWSER_FOLLOW_UP) ||
         latest.includes(ORDINARY_READ_ONLY_BROWSER_PROMPT)
@@ -238,6 +281,17 @@ export function createStandInRoleBrowserChecks(reply) {
       return false
     },
     handleDelegatedResult({ child, writingTaskId, resultId, reported, results, latest, response }) {
+      if (child === writingTaskId && JSON.stringify(results).includes(ASYNC_PERMISSION_RESULT)) {
+        assert.equal(asyncPermissionReported, false, 'The resumed task must report once')
+        assert.ok(latest.includes('status=done,'), 'The resumed task must complete successfully')
+        asyncPermissionReported = true
+        reply(response, [])
+        return true
+      }
+      if (child === writingTaskId && JSON.stringify(results).includes(ASYNC_PERMISSION_WAITING)) {
+        reply(response, [])
+        return true
+      }
       if (child === writingTaskId && JSON.stringify(results).includes(READ_ONLY_BROWSER_RESULT)) {
         assert.equal(readOnlyBrowserReported, false, 'The read-only browser check reports once')
         assert.ok(reported.has(child), 'The original branch must have reported first')
@@ -276,6 +330,7 @@ export function createStandInRoleBrowserChecks(reply) {
     },
     async verify({
       control,
+      rpc,
       uiTimeoutMs,
       modelResponseTimeoutMs,
       reopenDelegatedTask,
@@ -577,6 +632,69 @@ export function createStandInRoleBrowserChecks(reply) {
         Boolean,
         modelResponseTimeoutMs,
         'The full-control browser follow-up must report to the original conversation'
+      )
+
+      // Exercise a new native turn after the question-producing turn has settled.
+      const composer = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`
+      const question = `${mcpApprovalCard}:has([data-testid="request-user-input-custom-question_1"])`
+      await control.command('fill', composer, { value: ASYNC_PERMISSION_PROMPT })
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+      )
+      await control.command('waitFor', question, {
+        text: ASYNC_PERMISSION_QUESTION,
+        visible: true,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const readTask = async () => (await rpc('runtime.tasks.get', { taskId: writingTaskId })).task
+      const awaiting = await storyUntil(
+        readTask,
+        task =>
+          task.status === 'done' &&
+          task.running !== true &&
+          task.interactionStatus === 'awaitingUserReply',
+        modelResponseTimeoutMs,
+        'The delegated question must settle before the owner answers'
+      )
+      const answerOffset = (await readFile(executorLog, 'utf8')).length
+      await control.command(
+        'fill',
+        `${question} [data-testid="request-user-input-custom-question_1"]`,
+        {
+          value: ASYNC_PERMISSION_ANSWER,
+        }
+      )
+      await control.command(
+        'clickWhenEnabled',
+        `${question} [data-testid="request-user-input-submit-button"]`
+      )
+      await waitForNativeProfile(writingTaskId, ':danger-full-access', answerOffset)
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`,
+        {
+          text: ASYNC_PERMISSION_RESULT,
+          timeoutMs: modelResponseTimeoutMs,
+        }
+      )
+      const answered = await storyUntil(
+        readTask,
+        task => task.status === 'done' && task.running !== true && !task.interactionStatus,
+        modelResponseTimeoutMs,
+        'The delegated answer must finish in the original task'
+      )
+      assert.equal(answered.threadId, awaiting.threadId)
+      assert.equal(
+        browserFixtureRequests,
+        5,
+        'The browser must navigate using the original task grant'
+      )
+      await storyUntil(
+        () => Promise.resolve(asyncPermissionReported),
+        Boolean,
+        modelResponseTimeoutMs,
+        'The resumed task must report to the original conversation'
       )
     },
   }

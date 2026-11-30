@@ -7,6 +7,96 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn git_origin_url_excludes_http_userinfo() {
+    let workspace = tempfile::tempdir().unwrap();
+    let git_dir = workspace.path().join(".git");
+    fs::create_dir(&git_dir).unwrap();
+    fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let workspace_path = workspace.path().to_str().unwrap();
+
+    for (configured, expected) in [
+        (
+            "https://fixture:synthetic@github.com/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "https://fixture:synthetic\\\n@github.com/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "\"https://fixture:synthetic\\\r\n  @github.com:8443/owner/repo.git\" # comment\\\n",
+            Some("https://github.com:8443/owner/repo.git"),
+        ),
+        (
+            "ht\"tps\"://fixture:synthetic\\\n\\\n@github.com/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "https:////fixture:synthetic@GITHUB.COM:443/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "git@github.com:owner/repo.git\n",
+            Some("git@github.com:owner/repo.git"),
+        ),
+        ("\"../repo with spaces\"\n", Some("../repo with spaces")),
+        ("https://fixture:synthetic\\\n", None),
+        ("https://fixture:synthetic # comment\n", None),
+        (
+            "\"https://fixture:synthetic\\n@github.com/owner/repo.git\"\n",
+            None,
+        ),
+    ] {
+        fs::write(
+            git_dir.join("config"),
+            format!("[remote \"origin\"]\n url = {configured}"),
+        )
+        .unwrap();
+        let info = git_info_for_workspace(None, workspace_path).unwrap();
+        assert_eq!(info["currentBranch"], "main");
+        assert_eq!(info["originUrl"].as_str(), expected);
+    }
+
+    for (config, expected) in [
+        (
+            "[remote \"Origin\"]\nurl = https://example.invalid/other.git\n",
+            None,
+        ),
+        (
+            "[core]\nstate = continued\\\n[remote \"origin\"]\nurl = https://example.invalid/other.git\n[remote \"Origin\"]\nurl = https://example.invalid/capitalized.git\n[REMOTE\t\"origin\"] # comment\nurl = https://example.invalid/repo.git\n",
+            Some("https://example.invalid/repo.git"),
+        ),
+        (
+            "[remote.ORIGIN]\nurl = https://example.invalid/repo.git\n",
+            Some("https://example.invalid/repo.git"),
+        ),
+        (
+            "\u{feff}[remote \"ori\\gin\"] url = https://example.invalid/repo.git\n",
+            Some("https://example.invalid/repo.git"),
+        ),
+    ] {
+        fs::write(git_dir.join("config"), config).unwrap();
+        let info = git_info_for_workspace(None, workspace_path).unwrap();
+        assert_eq!(info["originUrl"].as_str(), expected);
+    }
+
+    let metadata = json!({
+        "originUrl": "https:////fixture:synthetic@GITHUB.COM/owner/repo.git",
+        "origin_url": "https://fixture:synthetic",
+        "repoUrl": "git@github.com:owner/repo.git",
+        "repo_url": "../repo with spaces",
+        "sha": "head",
+    });
+    let missing_workspace = workspace.path().join("missing");
+    let info = git_info_for_workspace(Some(metadata), missing_workspace.to_str().unwrap()).unwrap();
+    assert_eq!(info["originUrl"], "https://github.com/owner/repo.git");
+    assert!(info.get("origin_url").is_none());
+    assert_eq!(info["repoUrl"], "git@github.com:owner/repo.git");
+    assert_eq!(info["repo_url"], "../repo with spaces");
+    assert_eq!(info["sha"], "head");
+}
+
+#[test]
 fn task_projection_reports_thread_routing_from_runtime_capability_not_saved_input() {
     let mut link = RuntimeTaskLink::new_pending(
         "routing-capability".into(),

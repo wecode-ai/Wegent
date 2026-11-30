@@ -43,12 +43,14 @@ fn personal_bearer_key(authorization: Option<&str>) -> Option<&str> {
 #[derive(Serialize)]
 struct RuntimeOwner {
     id: i64,
+    user_name: String,
 }
 
 #[brz_http_server::get("/api/devices/runtime-owner")]
 async fn read_runtime_owner(#[auth] owner: DeviceApiKeyOwner) -> RuntimeOwner {
     RuntimeOwner {
         id: owner.0.user_id,
+        user_name: owner.0.user_name,
     }
 }
 

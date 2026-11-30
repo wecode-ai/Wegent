@@ -861,6 +861,7 @@ fn coordination_manager_round_retains_enabling_identity_instead_of_device_accoun
         socket_url: "wss://backend.example.com".into(),
         auth_token: "device-owner-session".into(),
         authenticated_user_id: None,
+        authenticated_user_name: None,
         runtime_auth_token: "device-owner-runtime".into(),
     })));
     let handler =
