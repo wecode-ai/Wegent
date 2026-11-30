@@ -12,20 +12,25 @@ use serde_json::Value;
 use crate::socketio::auth::{self, Identity};
 use crate::socketio::chat_session::{CLIENT_ORIGIN_WEWORK, ChatSession};
 use crate::socketio::device_lifecycle;
-use crate::socketio::mcp_app_ownership::Ownership;
 use crate::socketio::runtime::SocketRuntime;
 use crate::socketio::session::DeviceSession;
 use crate::state::AppState;
+use wegent_runtime_work::Ownership;
 
 #[derive(Debug)]
 pub(super) struct AuthenticatedUser {
     identity: Identity,
+    credential_expires_at: Option<i64>,
 }
 
 impl AuthenticatedUser {
     /// The authenticated connection identity.
     pub(super) fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    pub(super) fn credential_expires_at(&self) -> Option<i64> {
+        self.credential_expires_at
     }
 }
 
@@ -40,7 +45,10 @@ async fn authorize_jwt(
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     let _ = &credential;
-    Ok(AuthenticatedUser { identity })
+    Ok(AuthenticatedUser {
+        identity,
+        credential_expires_at: auth::token_expiry(token),
+    })
 }
 
 #[brz_socket_io::middleware]
@@ -62,7 +70,10 @@ async fn authorize_device(
     let identity = auth::verify(app, token(&credential)?)
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
-    Ok(AuthenticatedUser { identity })
+    Ok(AuthenticatedUser {
+        identity,
+        credential_expires_at: None,
+    })
 }
 
 fn token(credential: &Value) -> Result<&str, ClientError> {
@@ -123,10 +134,8 @@ async fn terminal(
 
 #[brz_socket_io::namespace("/wework-runtime", middleware = authorize_jwt)]
 async fn runtime(#[auth] user: &AuthenticatedUser) -> Result<Accept<Ownership>, ClientError> {
-    Ok(
-        Accept::new(Ownership::new())
-            .join(format!("wework-runtime:user:{}", user.identity.user_id)),
-    )
+    Ok(Accept::new(Ownership::default())
+        .join(format!("wework-runtime:user:{}", user.identity.user_id)))
 }
 
 #[brz_socket_io::disconnect(namespace = "/wework-runtime")]
@@ -135,7 +144,12 @@ async fn runtime_disconnected(
     #[auth] user: &AuthenticatedUser,
     #[inject(app)] app: &AppState,
 ) -> Result<(), ClientError> {
-    session.disconnect(app, user.identity.user_id).await;
+    session
+        .disconnect(
+            &crate::runtime_work::request_services(app),
+            user.identity.user_id,
+        )
+        .await;
     Ok(())
 }
 

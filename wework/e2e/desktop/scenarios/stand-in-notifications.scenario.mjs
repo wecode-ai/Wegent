@@ -1,3 +1,4 @@
+import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import { createStandInImConnectionsStory } from '../modules/stand-in-im-connections.mjs'
 import { verifyIssueAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
 import {
@@ -50,6 +51,21 @@ async function assertInboxReady(control) {
     '0',
     'The real notification API must load without an error banner'
   )
+}
+
+export async function prepareNotificationHitTesting(control, content, issueId, notificationRow) {
+  // Establish the Issue explicitly; reload may restore it or leave the board without one.
+  await control.command('clickWhenEnabled', notificationRow)
+  // Dismissal follows this row's mark-read and local Issue navigation, even if an Issue was open.
+  await control.command('waitFor', '[data-testid="wework-notifications-popover"]', {
+    visible: false,
+  })
+  const issue = `${content} [data-testid="cloud-todo-detail"]`
+  await control.command('waitFor', issue, { text: issueId })
+  await control.command('clickWhenEnabled', `${content} [data-testid="cloud-todo-detail-close"]`)
+  await control.command('waitFor', issue, { visible: false })
+  // The clipped exit frame can be invisible while its modal layer still owns hit testing.
+  await control.command('waitFor', `${content}:not(:has([data-testid="cloud-todo-detail"]))`)
 }
 
 export function createDesktopScenario({
@@ -111,6 +127,10 @@ export function createDesktopScenario({
       await imStory.verify(control)
       assert.ok(userId, 'The scenario must use its authenticated backend identity')
       await ensureExperimentalFeaturesEnabled(control)
+      await seedStandInRoleFixture(
+        (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
+        userId
+      )
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
@@ -266,6 +286,22 @@ export function createDesktopScenario({
       await control.command('waitFor', '[data-testid="wework-notifications-popover"]', {
         visible: false,
       })
+      const detail = `${CONTENT} [data-testid="cloud-todo-detail"]`
+      const closeIssueDrawer = async () => {
+        await control.command(
+          'clickWhenEnabled',
+          `${CONTENT} [data-testid="cloud-todo-detail-close"]`
+        )
+        // A clipped exit frame is invisible before the modal releases its route and inert scope.
+        await control.command('waitFor', `${CONTENT}:not(:has([data-testid="cloud-todo-detail"]))`)
+      }
+      // Establish the active board and its Issue before dismissing the modal.
+      // A single DOM sample after reload can precede restoration of the board tab.
+      await control.command('activateSystemNotification', 'body', { value: completionAlert.url })
+      await control.command('waitFor', detail, { text: issue.id, timeoutMs: uiTimeoutMs })
+      await closeIssueDrawer()
+      await openCollaborationNotifications(control)
+      await prepareNotificationHitTesting(control, CONTENT, issue.id, notificationRow)
       for (const target of ['icon', 'edge', 'bottom', 'processing-space']) {
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
         await openCollaborationNotifications(control)
@@ -314,12 +350,7 @@ export function createDesktopScenario({
         await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail"]`, {
           text: issue.id,
         })
-        await control.command('click', `${CONTENT} [data-testid="cloud-todo-detail-close"]`)
-        await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail"]`, {
-          visible: false,
-        })
-        // A clipped exit frame is invisible before the modal releases its route and inert scope.
-        await control.command('waitFor', `${CONTENT}:not(:has([data-testid="cloud-todo-detail"]))`)
+        await closeIssueDrawer()
       }
       await control.command('activateSystemNotification', 'body', { value: completionAlert.url })
       await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail"]`, {

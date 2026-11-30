@@ -694,8 +694,11 @@
       "confirm_disconnect_title": "Disconnect app",
       "confirm_disconnect": "Disconnecting “{{name}}” requires authorizing again before it can be used. Disconnect?",
       "retry": "Retry",
-      "retry_succeeded": "Connection restored",
-      "retry_failed": "Retry failed; the upstream is still unavailable",
+      "refresh": "Refresh",
+      "refresh_needed": "Refresh needed",
+      "refresh_hint": "Wegent tries to refresh authorization automatically when a task uses this app. You can also refresh it now.",
+      "refresh_succeeded": "Connection refreshed",
+      "refresh_failed": "Failed to refresh connection",
       "upstream_error": "Upstream error: {{message}}",
       "missing_slug_title": "Missing connector app",
       "missing_slug_description": "The authorization link did not include a connector app.",
@@ -821,6 +824,14 @@
       "cancel": "Cancel",
       "approve": "Authorize",
       "authorization_failed": "Authorization failed"
+    },
+    "connector_authorize": {
+      "title": "Authorize a Connector",
+      "description": "Connect {{slug}} to your Wegent account {{user}}.",
+      "invalid": "This authorization link is invalid or expired. Request a new link from the calling app.",
+      "wrong_account": "This link belongs to another Wegent account. Switch accounts to continue.",
+      "switch_account": "Switch account",
+      "complete": "Authorization complete. Return to the app that sent you here to continue."
     },
     "oauth_authorize": {
       "invalid_title": "Invalid OAuth authorization link",

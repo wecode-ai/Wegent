@@ -101,6 +101,39 @@ describe('createLocalAppServices', () => {
     expect(request).toHaveBeenCalledWith('runtime.connections.catalog', {})
   })
 
+  test('keeps the selected DingTalk profile on readiness and resource requests', async () => {
+    const request = vi.fn()
+    const services = createLocalAppServices({
+      request,
+      subscribe: vi.fn().mockResolvedValue(vi.fn()),
+    })
+    const providerId = 'connection/dingtalk'
+    const profile = 'team:alice'
+    const sources = [{ id: 'room', kind: 'group' as const }]
+    await services.standInApi!.connectionReadiness('device', providerId, profile, sources)
+    await services.standInApi!.searchConnectionResources(
+      'device',
+      providerId,
+      'group',
+      'Team',
+      undefined,
+      undefined,
+      profile
+    )
+    expect(request).toHaveBeenNthCalledWith(1, 'runtime.connections.readiness', {
+      providerId,
+      profile,
+      sources,
+    })
+    expect(request).toHaveBeenNthCalledWith(2, 'runtime.connections.resources', {
+      providerId,
+      profile,
+      kind: 'group',
+      query: 'Team',
+      cursor: undefined,
+    })
+  })
+
   test('loads project plugins from disk without either online Codex catalog', async () => {
     const listFromDisk = vi
       .spyOn(codexPlugins, 'listLocalInstalledPluginsFromDisk')
@@ -336,6 +369,7 @@ describe('createLocalAppServices', () => {
       version: 1,
       assigneeType: 'group',
       assigneeId: 'human-group-1',
+      runnerSelection: { recovery_from_environment_id: 'local-device' },
     })
 
     expect(request.mock.calls.filter(([method]) => method === 'chat_agents.list')).toEqual([
@@ -461,22 +495,13 @@ describe('createLocalAppServices', () => {
           : []),
       ],
     })
-    expect(updates[2]).toMatchObject({
+    expect(updates[2]).toEqual({
+      version: 1,
       assignee_group_id: 'human-group-1',
       execution_payload: {
-        dispatchKind: 'collaboration_group',
-        dispatchTaskId: 'LOCAL-1',
-        memberRuntimeProfiles: [
-          expect.objectContaining({
-            memberIds: ['worker'],
-            agentId: 'worker',
-          }),
-        ],
+        runnerSelection: { recovery_from_environment_id: 'local-device' },
       },
     })
-    expect(
-      (updates[2].execution_payload as Record<string, unknown>).managerRuntimeRequest
-    ).toBeUndefined()
   })
 
   test('resolves a hidden cloud assignment model for its execution fields', async () => {
@@ -659,6 +684,41 @@ describe('createLocalAppServices', () => {
         transportLabel: 'Cloud',
       })
     ).toThrow('Cloud runtime user identity is required')
+  })
+
+  test('coalesces concurrent archive calls and only sends the task identity and cleanup intent', async () => {
+    const started = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<{ accepted: boolean }>()
+    const request = vi.fn(() => {
+      started.resolve()
+      return response.promise
+    })
+    const api = createRuntimeWorkApiFromIpc(request, async () => 'device-1')
+    const address = {
+      deviceId: 'device-1',
+      taskId: 'runtime-1',
+      workspacePath: '/project',
+      runtimeHandle: { messages: [{ content: 'x'.repeat(1024 * 1024) }] },
+      cleanupWorktree: true,
+    }
+    const first = api.archiveConversation(address)
+    await started.promise
+    const duplicate = api.archiveConversation(address)
+    response.resolve({ accepted: true })
+    await expect(Promise.all([first, duplicate])).resolves.toEqual([
+      { accepted: true },
+      { accepted: true },
+    ])
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.tasks.archive',
+      {
+        deviceId: 'device-1',
+        taskId: 'runtime-1',
+        workspacePath: '/project',
+        cleanupWorktree: true,
+      },
+      'device-1'
+    )
   })
 
   test.each([undefined, 'completed-turn'])(
@@ -3255,12 +3315,17 @@ describe('createLocalAppServices', () => {
         modelType: 'runtime',
       },
     })
-    expect(request).toHaveBeenCalledWith('device.execute_command', {
-      deviceId: 'device-uuid',
-      command_key: 'git_is_worktree',
-      args: ['/Users/me/project'],
-      timeout_seconds: 15,
-    })
+    expect(request).toHaveBeenCalledWith(
+      'device.execute_command',
+      {
+        deviceId: 'device-uuid',
+        command_key: 'git_is_worktree',
+        args: ['/Users/me/project'],
+        timeout_seconds: 15,
+      },
+      undefined,
+      { priority: 'foreground' }
+    )
     expect(request).not.toHaveBeenCalledWith('runtime.worktrees.prepare', expect.anything())
     expect(createPayload).toEqual(
       expect.objectContaining({
@@ -5423,6 +5488,7 @@ describe('createLocalAppServices', () => {
 
       const result = api.sendRuntimeMessage({
         address: { deviceId: 'local-device', taskId: 'task-1' },
+        clientUserMessageId: 'queued-answer',
         message: 'allow_once',
         [responseField]: requestUserInputResponse,
       })
@@ -5433,6 +5499,7 @@ describe('createLocalAppServices', () => {
           {
             taskId: 'task-1',
             address: { deviceId: 'device-uuid', taskId: 'task-1' },
+            clientUserMessageId: 'queued-answer',
             message: 'allow_once',
             requestUserInputResponse,
           },
@@ -5443,6 +5510,56 @@ describe('createLocalAppServices', () => {
       await expect(result).resolves.toEqual({ accepted: true })
     }
   )
+
+  test('preserves question attachment records while model preparation is stalled', async () => {
+    const request = vi.fn().mockResolvedValue({ accepted: true })
+    const prepareLocalModelCatalog = vi.fn(() => new Promise<void>(() => {}))
+    const api = createRuntimeWorkApiFromIpc(request, async () => 'device-uuid', {
+      prepareLocalModelCatalog,
+    })
+    const attachment = {
+      id: -45,
+      filename: 'brief.txt',
+      file_size: 12,
+      mime_type: 'text/plain',
+      status: 'ready' as const,
+      file_extension: '.txt',
+      created_at: '2026-11-20T00:00:00.000Z',
+      local_path: '/tmp/brief.txt',
+    }
+    const response = {
+      delivery: 'async' as const,
+      requestId: 42,
+      itemId: 'item-1',
+      interactionScope: 'turn-1',
+      answers: { goal: { answers: ['Review the brief'], attachments: [attachment] } },
+    }
+
+    const result = api.sendRuntimeMessage({
+      address: { deviceId: 'local-device', taskId: 'task-1' },
+      message: 'Review the brief',
+      requestUserInputResponse: response,
+      attachmentIds: [81],
+      attachments: [attachment],
+    })
+
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        'runtime.tasks.send',
+        {
+          taskId: 'task-1',
+          address: { deviceId: 'device-uuid', taskId: 'task-1' },
+          message: 'Review the brief',
+          requestUserInputResponse: response,
+          attachmentIds: [81],
+          attachments: [attachment],
+        },
+        'device-uuid'
+      )
+    )
+    expect(prepareLocalModelCatalog).not.toHaveBeenCalled()
+    await expect(result).resolves.toEqual({ accepted: true })
+  })
 
   test('normalizes local runtime goal requests before IPC', async () => {
     const request = vi.fn().mockResolvedValue({

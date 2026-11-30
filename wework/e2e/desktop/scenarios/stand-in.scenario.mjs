@@ -1,3 +1,4 @@
+import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import { waitForStandInSchedulerCycle } from '../modules/stand-in-flows.mjs'
 import {
   openStandInActivity,
@@ -11,6 +12,7 @@ import {
 } from '../modules/stand-in-flows.mjs'
 import { verifyProjectIntakeBoundary } from '../modules/stand-in-project-intake-boundary.mjs'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -187,6 +189,22 @@ export async function createDesktopScenario({
       )
       await control.command('click', `${CONTENT} [data-testid="stand-in-open"]`)
       await control.command('waitFor', '[data-testid="stand-in-project-select"]')
+      await control.command('select', '[data-testid="stand-in-project-select"]', { value: '__new' })
+      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
+      assert.equal(
+        await control.command('getValue', '[data-testid="stand-in-role-name"]'),
+        `${PROJECT} 助理`,
+        'An account with no roles can start creating its first role from a project'
+      )
+      await control.command('click', '[data-testid="stand-in-close"]')
+      await control.command('click', '[data-testid="stand-in-discard"]')
+      await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
+      await seedStandInRoleFixture(
+        (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
+        USER_ID
+      )
+      await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
+      await control.command('waitFor', '[data-testid="stand-in-project-summary"]')
       assert.equal(
         await control.command('getValue', '[data-testid="stand-in-project-select"]'),
         'default'
@@ -431,6 +449,11 @@ export async function createDesktopScenario({
       const expected = structuredClone(legacy)
       delete expected.roles[0].agentId
       delete expected.roles[0].agentProject
+      expected.primary.teamRef =
+        'stand-in-team-' +
+        createHash('sha256')
+          .update(JSON.stringify([USER_ID, '@primary']))
+          .digest('hex')
       delete expected.primary.agentId
       delete expected.primary.agentProject
       expected.roles[0].collaboration.allProjects = false
@@ -467,8 +490,10 @@ export async function createDesktopScenario({
           assert.ok(Number.isFinite(Date.parse(identity.enabledAfter)))
           return identity.enabledAfter
         }
+        const { teamImportVersion, ...persistedSettings } = migrated
+        assert.equal(teamImportVersion, 1)
         assert.deepEqual(saved, {
-          ...migrated,
+          ...persistedSettings,
           version: migrated.version + 1,
           primary: {
             ...migrated.primary,
@@ -510,7 +535,7 @@ export async function createDesktopScenario({
             { userId: USER_ID },
             uiTimeoutMs
           ),
-          saved,
+          { ...saved, teamImportVersion },
           'Repeated reads must not change the migrated settings'
         )
       } finally {

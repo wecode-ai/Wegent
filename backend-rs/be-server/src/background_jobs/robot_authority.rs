@@ -11,7 +11,7 @@ use super::{
     model::{COLUMNS, Execution},
     state,
 };
-use crate::AppState;
+use crate::{AppState, device_identity::DeviceKindRow};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 pub(super) async fn sweep(app: &AppState) -> Result<Vec<Execution>> {
@@ -43,12 +43,20 @@ pub(crate) async fn authorized(app: &AppState, row: &Execution) -> Result<bool> 
     authorized_on(app, &mut &app.mysql, row, None).await
 }
 
-pub(crate) async fn authorized_for_pull(
+pub(crate) struct ClaimingDevice<'a> {
+    pub owner_id: i64,
+    pub record: &'a DeviceKindRow,
+}
+
+pub(crate) async fn authorized_for_claim_on(
     app: &AppState,
+    query: &mut impl MysqlQuery,
     row: &Execution,
-    project_reads: &authority::ProjectReads,
+    locked_issue: Option<&Node>,
+    project_reads: Option<&authority::ProjectReads>,
+    claimant: ClaimingDevice<'_>,
 ) -> Result<bool> {
-    check_authority(app, &mut &app.mysql, row, None, Some(project_reads)).await
+    check_authority(app, query, row, locked_issue, project_reads, Some(claimant)).await
 }
 
 /// Validate the current local Issue and revocable grants using the caller's
@@ -59,7 +67,7 @@ pub(crate) async fn authorized_on(
     row: &Execution,
     locked_issue: Option<&Node>,
 ) -> Result<bool> {
-    check_authority(app, query, row, locked_issue, None).await
+    check_authority(app, query, row, locked_issue, None, None).await
 }
 
 async fn check_authority(
@@ -68,8 +76,9 @@ async fn check_authority(
     row: &Execution,
     locked_issue: Option<&Node>,
     project_reads: Option<&authority::ProjectReads>,
+    claimant: Option<ClaimingDevice<'_>>,
 ) -> Result<bool> {
-    match require_on(app, query, row, locked_issue, project_reads).await {
+    match require_on(app, query, row, locked_issue, project_reads, claimant).await {
         Ok(()) => Ok(true),
         Err(error) if infrastructure(&error) => Err(error),
         Err(_) => Ok(false),
@@ -92,6 +101,7 @@ async fn require_on(
     row: &Execution,
     locked_issue: Option<&Node>,
     project_reads: Option<&authority::ProjectReads>,
+    claimant: Option<ClaimingDevice<'_>>,
 ) -> Result<()> {
     let access = authority::execution_access_with_reads_on(
         query,
@@ -108,7 +118,7 @@ async fn require_on(
         Some(issue) => issue,
         None => {
             fetched = issues::load_execution_issue(
-                app,
+                &app.project_issues(),
                 &project,
                 &row.loop_item_id,
                 row.assigner_user_id,
@@ -126,7 +136,8 @@ async fn require_on(
     )
     .await?;
     let context = row.context();
-    if context["comment_continue_task_id"].as_str().is_some()
+    if (context["comment_continue_task_id"].as_str().is_some()
+        || context["dispatch_protocol_version"] == 2)
         && context["dispatch_kind"] == "collaboration_group"
         && !groups::current_dispatch(&issue.metadata.0, &context)
     {
@@ -149,41 +160,52 @@ async fn require_on(
         row.team_id,
     )
     .await?;
-    if row.execution_environment != "wegent" {
-        let device = if row.runtime_device_id.is_empty() {
-            &row.execution_device_id
-        } else {
-            &row.runtime_device_id
-        };
-        if !device.is_empty() {
-            // `_device_authorized`: the environment consent first, then the
-            // reported Runtime identity.
-            let environments = authority::execution_environment_ids_with_reads_on(
-                query,
-                &row.cloud_project_id,
-                &row.agent_id,
-                project_reads,
-            )
-            .await?;
-            let device = crate::device_identity::resolve_owned_device_alias_on(
-                query,
-                row.executor_owner_user_id,
-                device,
-            )
-            .await?
-            .context("Device unavailable")?;
-            if !environments.contains(&device.id)
-                && !row.permits_personal_device(
-                    super::super::project::device_access::personal_owner(
-                        row.executor_owner_user_id,
-                        &device.json,
-                    ),
-                    device.id,
-                )
-            {
-                bail!("Device authorization revoked")
-            }
-        }
+    let bound = if row.runtime_device_id.is_empty() {
+        &row.execution_device_id
+    } else {
+        &row.runtime_device_id
+    };
+    let check_bound = row.execution_environment != "wegent" && !bound.is_empty();
+    if !check_bound && claimant.is_none() {
+        return Ok(());
+    }
+
+    let environments = authority::execution_environment_ids_with_reads_on(
+        query,
+        &row.cloud_project_id,
+        &row.agent_id,
+        project_reads,
+    )
+    .await?;
+    if check_bound {
+        let device = crate::device_identity::resolve_owned_device_alias_on(
+            query,
+            row.executor_owner_user_id,
+            bound,
+        )
+        .await?
+        .context("Device unavailable")?;
+        require_device(row, &environments, row.executor_owner_user_id, &device)?;
+    }
+    if let Some(claimant) = claimant {
+        require_device(row, &environments, claimant.owner_id, claimant.record)?;
+    }
+    Ok(())
+}
+
+fn require_device(
+    row: &Execution,
+    environments: &std::collections::BTreeSet<i64>,
+    owner_id: i64,
+    device: &DeviceKindRow,
+) -> Result<()> {
+    if !environments.contains(&device.id)
+        && !row.permits_personal_device(
+            super::super::project::device_access::personal_owner(owner_id, &device.json),
+            device.id,
+        )
+    {
+        bail!("Device authorization revoked");
     }
     Ok(())
 }
@@ -196,6 +218,7 @@ async fn agent_use_on(
     agent_id: &str,
     mut team_id: i64,
 ) -> Result<()> {
+    let mut authorized_team = None;
     if !agent_id.is_empty() {
         let agent = authority::agent_execution_on(
             query,
@@ -205,15 +228,20 @@ async fn agent_use_on(
             row.assigner_user_id,
         )
         .await?;
-        if let Some(agent) = agent {
-            team_id = authority::integer(&agent.metadata.0["wegent_team_id"]).unwrap_or(0);
+        if let Some(authority::AuthorizedAgent { metadata, team }) = agent {
+            let bound = authority::integer(&metadata["wegent_team_id"]).unwrap_or(0);
+            if team_id != 0 && bound != team_id {
+                bail!("Assigned Team binding changed");
+            }
+            team_id = bound;
+            authorized_team = team;
             if !row.assignment_pending() {
                 let selection = row.selection();
                 let id = selection["runtime_profile_id"]
                     .as_str()
                     .filter(|id| !id.is_empty())
                     .or_else(|| {
-                        agent.metadata.0["default_runtime_profile_id"]
+                        metadata["default_runtime_profile_id"]
                             .as_str()
                             .filter(|id| !id.is_empty())
                     });
@@ -227,8 +255,6 @@ async fn agent_use_on(
                         bail!("Runtime profile unavailable")
                     }
                 }
-                // The Source validates readiness only after the second
-                // `require_project_team`, on the Team that check authorized.
             }
         } else if let Ok(id) = agent_id.parse::<i64>() {
             team_id = id;
@@ -237,11 +263,15 @@ async fn agent_use_on(
         }
     }
     if team_id != 0 {
-        let team =
-            authority::team_execution_on(query, &row.cloud_project_id, workspace_id, team_id)
-                .await?;
+        let team = match authorized_team {
+            Some(team) => team,
+            None => {
+                authority::team_execution_on(query, &row.cloud_project_id, workspace_id, team_id)
+                    .await?
+            }
+        };
         if !row.assignment_pending() {
-            agents::readiness(app, &team, row.assigner_user_id).await?;
+            agents::readiness(app, &team, row.assigner_user_id, None).await?;
         }
     }
     Ok(())
@@ -254,12 +284,37 @@ async fn group_on(
     workspace: i64,
 ) -> Result<()> {
     let context = row.context();
-    let snapshot = &context["collaboration_group"];
+    let root;
+    let snapshot = if context["dispatch_protocol_version"] == 2
+        && context["dispatch_role"] == "member"
+    {
+        let id = wegent_project_coordination::project_group_access::coordination_key(
+            "issue_coordination",
+            &[
+                &row.cloud_project_id,
+                &row.loop_item_id,
+                context["dispatch_id"]
+                    .as_str()
+                    .context("Missing collaboration dispatch")?,
+            ],
+        );
+        let (document,): (brz_mysql::Json<serde_json::Value>,) = query.fetch_optional(
+            "SELECT metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination'",(id,)
+        ).await?.context("Collaboration dispatch unavailable")?;
+        root = document;
+        &root.0["group"]
+    } else {
+        &context["collaboration_group"]
+    };
     if !snapshot.is_object() {
         return Ok(());
     }
     groups::authorize_snapshot_on(query, &row.cloud_project_id, snapshot, row.assigner_user_id)
         .await?;
+    if context["dispatch_protocol_version"] == 2 {
+        // Membership authorization covers the snapshot; readiness belongs to the selected assignee.
+        return Ok(());
+    }
     let mut members = vec![&snapshot["leader"]];
     if let Some(others) = snapshot["members"].as_array() {
         members.extend(others);

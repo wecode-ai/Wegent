@@ -1,4 +1,4 @@
-import { X } from 'lucide-react'
+import { X, type LucideIcon } from 'lucide-react'
 import { SearchableSelect, type SearchableSelectOption } from '../controls/SearchableSelect'
 import { ComposerContextButton } from '../composer/ComposerContextButton'
 import { composerIconActionDensity } from '../controls/recipes'
@@ -8,6 +8,9 @@ export function IssueCommentActionPicker({
   testId,
   label,
   placeholder = label,
+  icon: Icon,
+  currentLabel,
+  unavailableLabel,
   value,
   options,
   disabled,
@@ -19,6 +22,9 @@ export function IssueCommentActionPicker({
   testId: string
   label: string
   placeholder?: string
+  icon?: LucideIcon
+  currentLabel?: string
+  unavailableLabel?: string
   value: string
   options: SearchableSelectOption[]
   disabled: boolean
@@ -28,12 +34,17 @@ export function IssueCommentActionPicker({
   onChange(value: string): void
 }) {
   const selected = options.find(option => option.value === value)
+  const name = value ? (unavailableLabel ?? selected?.label ?? value) : currentLabel
   return (
-    <span className={`task-detail-comment-action-chip${value ? ' is-selected' : ''}`}>
+    <span
+      className={`task-detail-comment-action-chip${value ? ' is-selected' : ''}${name ? ' has-action-value' : ''}`}
+    >
       <SearchableSelect
         testId={testId}
-        accessibleLabel={value ? `${label}: ${selected?.label ?? value}` : placeholder}
+        accessibleLabel={name ? `${label}: ${name}` : placeholder}
+        triggerTitle={unavailableLabel}
         value={value}
+        activateSelected={Boolean(unavailableLabel)}
         onChange={onChange}
         disabled={disabled}
         searchPlaceholder={searchLabel}
@@ -41,14 +52,23 @@ export function IssueCommentActionPicker({
         appearance="composer"
         className="task-detail-comment-action-picker"
         triggerContent={
-          value ? (
-            <>
-              <span className="min-w-0 truncate">{label}</span>
-              <span className="min-w-0 truncate">{selected?.label ?? value}</span>
-            </>
-          ) : (
-            <span className="min-w-0 truncate">{placeholder}</span>
-          )
+          <>
+            {Icon ? (
+              <Icon
+                aria-hidden="true"
+                className="task-detail-comment-action-icon h-4 w-4 shrink-0"
+              />
+            ) : null}
+            {name ? (
+              <span className="task-detail-comment-action-value min-w-0 truncate" title={name}>
+                {name}
+              </span>
+            ) : (
+              <span className="task-detail-comment-action-label min-w-0 truncate">
+                {placeholder}
+              </span>
+            )}
+          </>
         }
         options={options}
       />

@@ -179,6 +179,7 @@ export interface RuntimeSubagentActivityPayload {
 export interface RuntimeSupervisorEventPayload {
   deviceId?: string;
   taskId?: string;
+  task?: import("./runtime-task-api-types").RuntimeTaskSummary;
   supervisor: RuntimeSupervisorState | null;
 }
 
@@ -293,6 +294,15 @@ export interface ChatStreamHandlers {
   onRuntimeTransportReplaced?: (
     payload: RuntimeTransportReplacedPayload,
   ) => void;
-  onWeworkNotification?: () => void;
+  onWeworkNotification?: (payload?: {
+    id: string;
+    stored: boolean;
+    standInStartFailure?: {
+      userId: number;
+      itemTitle: string;
+      code: string;
+      url: string;
+    };
+  }) => void;
   onProjectTaskAssigned?: (payload: ProjectTaskAssignedPayload) => void;
 }

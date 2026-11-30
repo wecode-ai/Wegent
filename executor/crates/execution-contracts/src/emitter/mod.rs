@@ -24,6 +24,8 @@ pub struct EventEnvelope {
     pub executor_namespace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub validation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_attempt_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +42,7 @@ pub struct ResponsesEventBuilder {
     executor_session: Option<Value>,
     timing: Option<Value>,
     validation_id: Option<String>,
+    execution_attempt_id: Option<String>,
     // Clones belong to one execution; the prepared engine publishes data for
     // the runner's final callback without sharing state between requests.
     completed_file_change_fields: Arc<Mutex<Option<Value>>>,
@@ -66,6 +69,7 @@ impl ResponsesEventBuilder {
             executor_session: None,
             timing: None,
             validation_id: None,
+            execution_attempt_id: None,
             completed_file_change_fields: Arc::new(Mutex::new(None)),
         }
     }
@@ -100,6 +104,21 @@ impl ResponsesEventBuilder {
         self
     }
 
+    pub fn with_execution_attempt_id(mut self, attempt: Option<&str>) -> Self {
+        self.execution_attempt_id = attempt.map(str::to_owned);
+        self
+    }
+
+    pub fn with_timing_boundary(mut self, key: &str, value: i64) -> Self {
+        if !self.timing.as_ref().is_some_and(Value::is_object) {
+            self.timing = Some(json!({}));
+        }
+        if let Some(timing) = self.timing.as_mut().and_then(Value::as_object_mut) {
+            timing.insert(key.to_owned(), json!(value));
+        }
+        self
+    }
+
     pub fn with_validation_id(mut self, validation_id: Option<&str>) -> Self {
         self.validation_id = validation_id
             .map(str::trim)
@@ -117,16 +136,6 @@ impl ResponsesEventBuilder {
             data["shell_type"] = json!(shell_type);
         }
         self.envelope("response.created", data)
-    }
-
-    pub fn with_timing_boundary(mut self, key: &str, value: i64) -> Self {
-        if !self.timing.as_ref().is_some_and(Value::is_object) {
-            self.timing = Some(json!({}));
-        }
-        if let Some(timing) = self.timing.as_mut().and_then(Value::as_object_mut) {
-            timing.insert(key.to_owned(), json!(value));
-        }
-        self
     }
 
     pub fn response_completed(&self, content: &str) -> EventEnvelope {
@@ -492,6 +501,7 @@ impl ResponsesEventBuilder {
             executor_name: self.executor_name.clone(),
             executor_namespace: self.executor_namespace.clone(),
             validation_id: self.validation_id.clone(),
+            execution_attempt_id: self.execution_attempt_id.clone(),
         }
     }
 

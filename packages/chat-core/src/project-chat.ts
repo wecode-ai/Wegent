@@ -46,7 +46,7 @@ export interface ProjectChatMessage {
 }
 
 function runtimeSequence(message: ProjectChatMessage): bigint {
-  const sequence = message.metadata.runtime_event_sequence
+  const sequence = message.metadata.externalReplyRevision ?? message.metadata.runtime_event_sequence
   return typeof sequence === 'string' && /^[1-9]\d{0,19}$/.test(sequence)
     ? BigInt(sequence)
     : BigInt(0)
@@ -249,7 +249,10 @@ export function createProjectChatClient(
       const latestMessages = new Map<string, ProjectChatMessage>()
       const resolvedSources = new Map<
         string,
-        Pick<ProjectChatMessage, 'traceRef' | 'traceState' | 'runtimeAddress'>
+        Pick<
+          ProjectChatMessage,
+          'traceRef' | 'traceState' | 'runtimeAddress' | 'metadata'
+        >
       >()
       const sourceReads = new Map<string, Promise<void>>()
       const resolveSource = (message: ProjectChatMessage, revision: number) => {
@@ -279,25 +282,37 @@ export function createProjectChatClient(
                 row.projectId === projectId &&
                 (row.taskId ?? undefined) === taskId,
             )
-            console.debug('[Project chat source] Exact message read', {
+            console.debug('[Project chat source] Exact message read', JSON.stringify({
               messageId: message.messageId,
               matched: Boolean(resolved),
               superseded,
               traceMatches: resolved?.traceRef === message.traceRef,
               traceState: resolved?.traceState,
               hasRuntimeAddress: Boolean(resolved?.runtimeAddress),
-            })
+              hasWorkflowTitle: Boolean(resolved?.metadata.workflow_task_title),
+              liveSequence: latestMessages.get(message.messageId)?.metadata.runtime_event_sequence,
+            }))
             if (superseded) return
             const latest = latestMessages.get(message.messageId)
             if (resolved && latest && latest.traceRef === message.traceRef) {
-              resolvedSources.set(message.messageId, {
+              // Restore the authorized title without replacing live stream metadata.
+              const source = {
                 traceRef: resolved.traceRef,
                 traceState: resolved.traceState,
                 runtimeAddress: resolved.runtimeAddress,
-              })
+                metadata:
+                  typeof resolved.metadata.workflow_task_title === 'string'
+                    ? {
+                        workflow_task_title:
+                          resolved.metadata.workflow_task_title,
+                      }
+                    : {},
+              }
+              resolvedSources.set(message.messageId, source)
               onMessage({
                 ...latest,
-                ...resolvedSources.get(message.messageId),
+                ...source,
+                metadata: { ...source.metadata, ...latest.metadata },
               })
             }
           })
@@ -320,7 +335,20 @@ export function createProjectChatClient(
       const handler = (message: ProjectChatMessage) => {
         if (!inScope(message)) return
         const previous = latestMessages.get(message.messageId)
-        if (previous && !acceptsProjectChatMessage(previous, message)) return
+        const accepted = !previous || acceptsProjectChatMessage(previous, message)
+        if (message.metadata.externalInvocation === true) {
+          console.debug(
+            '[Project chat] External reply received',
+            JSON.stringify({
+              messageId: message.messageId,
+              revision: message.metadata.externalReplyRevision,
+              previousRevision: previous?.metadata.externalReplyRevision,
+              contentLength: message.content.length,
+              accepted,
+            }),
+          )
+        }
+        if (!accepted) return
         const revision = (revisions.get(message.messageId) ?? 0) + 1
         revisions.set(message.messageId, revision)
         resolvedSources.delete(message.messageId)
@@ -332,8 +360,12 @@ export function createProjectChatClient(
         if (!inScope(message)) return
         const source = resolvedSources.get(message.messageId)
         const latest =
-          source?.traceRef === message.traceRef
-            ? { ...message, ...source }
+          source && source.traceRef === message.traceRef
+            ? {
+                ...message,
+                ...source,
+                metadata: { ...source.metadata, ...message.metadata },
+              }
             : message
         const previous = latestMessages.get(message.messageId)
         const isDelta = message.metadata.contentMode !== 'snapshot'

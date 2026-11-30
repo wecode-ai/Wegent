@@ -47,10 +47,51 @@ pub(crate) struct RuntimeSupervisorState {
     pub last_content_hash: Option<String>,
     pub last_error: Option<String>,
     pub suggestions: Vec<RuntimeSupervisorSuggestion>,
+    #[serde(default = "legacy_supervisor_completion_review")]
+    pub completion_review: Option<RuntimeSupervisorCompletionReview>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum RuntimeSupervisorCompletionReview {
+    Legacy,
+    Reviewed {
+        completion_id: String,
+        approved: bool,
+    },
+}
+
+fn legacy_supervisor_completion_review() -> Option<RuntimeSupervisorCompletionReview> {
+    Some(RuntimeSupervisorCompletionReview::Legacy)
+}
+
+impl RuntimeSupervisorState {
+    pub fn reviewed_completion(&self, completion_id: &str) -> Option<bool> {
+        match &self.completion_review {
+            Some(RuntimeSupervisorCompletionReview::Reviewed {
+                completion_id: reviewed,
+                approved,
+            }) if reviewed == completion_id => Some(*approved),
+            _ => None,
+        }
+    }
 }
 
 fn default_supervisor_interval_seconds() -> u64 {
     30
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(crate) struct ExecutionBackend {
+    #[serde(default)]
+    pub task_id: Option<String>,
+    pub url: String,
+    pub owner: i64,
+    pub device: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -81,6 +122,10 @@ pub(crate) struct RuntimeTaskLink {
     pub runtime_handle: Value,
     #[serde(skip)]
     pub execution_state: Option<super::lifecycle::NativeExecutionState>,
+    #[serde(skip)]
+    pub gateway_binding: Option<crate::agents::model_gateway::GatewayBinding>,
+    #[serde(skip)]
+    pub execution_backend: Option<ExecutionBackend>,
     pub parent: Option<Value>,
     pub ephemeral: bool,
     pub runtime_project_key: Option<String>,
@@ -104,6 +149,64 @@ pub(crate) struct RuntimeTaskLink {
 }
 
 impl RuntimeTaskLink {
+    pub fn supervisor_completion_id(&self) -> Option<String> {
+        let supervisor = self.supervisor.as_ref()?;
+        let completed_at = self.completed_at?;
+        if supervisor.mode != "auto"
+            || supervisor.status == "disabled"
+            || self.running
+            || self.status != "done"
+        {
+            return None;
+        }
+        Some(
+            self.runtime_handle["lastTurnId"]
+                .as_str()
+                .map(|turn_id| format!("turn:{turn_id}"))
+                .unwrap_or_else(|| format!("completed-at:{completed_at}")),
+        )
+    }
+
+    fn supervisor_completion_pending(&self) -> bool {
+        self.supervisor_completion_id()
+            .is_some_and(|completion_id| {
+                self.supervisor
+                    .as_ref()
+                    .and_then(|supervisor| supervisor.reviewed_completion(&completion_id))
+                    != Some(true)
+            })
+    }
+
+    pub fn restore_legacy_supervisor_review(&mut self) {
+        let completion_id = self.supervisor_completion_id();
+        let completed_at = self.completed_at;
+        let Some(supervisor) = self.supervisor.as_mut() else {
+            return;
+        };
+        if !matches!(
+            supervisor.completion_review,
+            Some(RuntimeSupervisorCompletionReview::Legacy)
+        ) {
+            return;
+        }
+        // Keep already checked idle tasks idle across upgrades. New task snapshots
+        // persist an explicit null until the specific completed turn is reviewed.
+        supervisor.completion_review = completion_id
+            .filter(|_| {
+                completed_at
+                    .zip(supervisor.last_evaluated_at)
+                    .is_some_and(|(completed, evaluated)| evaluated >= completed)
+                    && supervisor.last_content_hash.is_some()
+                    && supervisor.last_error.is_none()
+            })
+            .map(
+                |completion_id| RuntimeSupervisorCompletionReview::Reviewed {
+                    completion_id,
+                    approved: true,
+                },
+            );
+    }
+
     pub fn new_pending(local_task_id: String, workspace_path: String, title: String) -> Self {
         Self::new_pending_with_runtime(local_task_id, workspace_path, title, "codex")
     }
@@ -139,6 +242,8 @@ impl RuntimeTaskLink {
             completed_at: None,
             runtime_handle: json!({ "runtime": runtime }),
             execution_state: None,
+            gateway_binding: None,
+            execution_backend: None,
             parent: None,
             ephemeral: false,
             runtime_project_key: None,
@@ -187,6 +292,8 @@ impl RuntimeTaskLink {
             completed_at: None,
             runtime_handle,
             execution_state: None,
+            gateway_binding: None,
+            execution_backend: None,
             parent: Some(parent),
             ephemeral: false,
             runtime_project_key: None,
@@ -320,6 +427,12 @@ impl RuntimeTaskLink {
             execution_state: local_link
                 .as_ref()
                 .and_then(|link| link.execution_state.clone()),
+            execution_backend: local_link
+                .as_ref()
+                .and_then(|link| link.execution_backend.clone()),
+            gateway_binding: local_link
+                .as_ref()
+                .and_then(|link| link.gateway_binding.clone()),
             parent: local_link.as_ref().and_then(|link| link.parent.clone()),
             ephemeral: local_link.as_ref().is_some_and(|link| link.ephemeral),
             runtime_project_key: local_link
@@ -350,6 +463,12 @@ impl RuntimeTaskLink {
         }
     }
 
+    pub(crate) fn has_platform_history(&self) -> bool {
+        self.execution_backend
+            .as_ref()
+            .is_some_and(|binding| binding.task_id.is_some())
+    }
+
     pub fn list_summary(&self) -> Self {
         Self {
             snapshot_revision: self.snapshot_revision.clone(),
@@ -374,6 +493,8 @@ impl RuntimeTaskLink {
             completed_at: self.completed_at,
             runtime_handle: Value::Object(runtime_handle_list_summary_map(&self.runtime_handle)),
             execution_state: self.execution_state.clone(),
+            gateway_binding: self.gateway_binding.clone(),
+            execution_backend: self.execution_backend.clone(),
             parent: self.parent.clone(),
             ephemeral: self.ephemeral,
             runtime_project_key: self.runtime_project_key.clone(),
@@ -505,6 +626,8 @@ impl Default for RuntimeTaskLink {
             completed_at: None,
             runtime_handle: json!({}),
             execution_state: None,
+            gateway_binding: None,
+            execution_backend: None,
             parent: None,
             ephemeral: false,
             runtime_project_key: None,
@@ -678,6 +801,10 @@ pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
     let native_state = crate::runtime_work::lifecycle::native_execution_state(&link);
     let runtime_handle = runtime_handle_with_thread_id(&link);
     let mut task = Map::new();
+    task.insert(
+        "supervisorCompletionPending".to_owned(),
+        Value::Bool(link.supervisor_completion_pending()),
+    );
     task.insert(
         "modelSelection".to_owned(),
         runtime_handle
@@ -875,6 +1002,11 @@ fn runtime_task_address(link: &RuntimeTaskLink, device_id: &str) -> Value {
 
 fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
     let mut runtime_handle = runtime_handle_list_summary_map(&link.runtime_handle);
+    use super::stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
+    runtime_handle.remove(TASK_PERMISSIONS);
+    if let Some(permissions) = task_permissions(link) {
+        runtime_handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
+    }
     runtime_handle.remove("modelProviderRouting");
     if let Some(routing) = model_provider_routing(&link.runtime) {
         runtime_handle.insert("modelProviderRouting".to_owned(), json!(routing));
@@ -900,6 +1032,18 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
                 .collect()
         })
         .unwrap_or_default();
+    if let Some(state) = runtime_handle.get("personalPipeline") {
+        let count = state["members"]
+            .as_array()
+            .map(|members| members.len() as u64)
+            .or_else(|| state["count"].as_u64());
+        summary.insert(
+            "personalPipeline".into(),
+            json!({
+                "root":state["root"], "stage":state["stage"], "phase":state["phase"], "count":count
+            }),
+        );
+    }
     if let Some(presentations) = runtime_handle["userMessagePresentations"].as_array() {
         summary.remove("latestUserMessageSource");
         if let Some(turn) = runtime_handle["lastTurnId"].as_str() {
@@ -936,6 +1080,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
         "message"
             | "cloudTranscript"
             | "collaborationMemberRuntimeProfiles"
+            | "personalPipeline"
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"

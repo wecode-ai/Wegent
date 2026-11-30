@@ -1,3 +1,4 @@
+import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import type { AssistantInteractionRequest } from '@wegent/collaboration'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
 import { type PrivateHistorySource } from '@/features/collaboration-exp/private/privateConversationHistory'
@@ -41,16 +42,18 @@ export interface TemporaryChatPanelProps {
   onAddressChange?: (address: RuntimeTaskAddress | null) => void
   runtimeContext?: Pick<
     RuntimeSendRequest,
-    'cloudProjectId' | 'origin' | 'additionalContext' | 'conversationContext'
+    'cloudProjectId' | 'origin' | 'additionalContext' | 'conversationContext' | 'assistantPrompt'
   >
   sendEphemeral?: boolean
   emptyStateText?: string
   placeholder?: string
   showExecutionTools?: boolean
+  showModelSelector?: boolean
   hideProcessing?: boolean
-  assistantMessageStyle?: 'plain' | 'bubble'
+  isAssistantView?: boolean
   markReadWhenActive?: boolean
   nativeConversation?: boolean
+  allowMessagesDuringApproval?: boolean
   modelControls?: ConversationModelControls
   allowInitialGoal?: boolean
   expanded?: boolean
@@ -64,7 +67,12 @@ export interface TemporaryChatPanelProps {
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   composerHeader?: ReactNode
+  renderComposerToolbarLeading?(starterVisible: boolean): ReactNode
+  renderStarter?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
+  starterOpen?: boolean
+  onValidSubmit?(): void
   contentFooter?: ReactNode
+  renderMessageGaps?: (messages: WorkbenchMessage[]) => ReadonlyMap<string, ReactNode>
   onRestoreConversation?: () => void
   onFillSelectionToAnswer?: (text: string) => void
   initialScrollPosition?: 'restore' | 'latest'

@@ -543,10 +543,10 @@ test.describe('Collaboration cloud capabilities', () => {
         .getByTestId('cloud-todo-detail-description')
         .fill('Created and edited through the shared Issue editor.')
       const issueCreateResponse = page.waitForResponse(response => {
-        const pathname = new URL(response.url()).pathname
         return (
           response.request().method() === 'POST' &&
-          pathname.endsWith(`/cloud-projects/${project.id}/loop-items`)
+          new URL(response.url()).pathname === '/api/v1/loop-items' &&
+          response.request().postDataJSON()?.project_id === project.id
         )
       })
       const issueDetailNavigation = page.waitForURL(url =>
@@ -891,6 +891,9 @@ test.describe('Collaboration cloud capabilities', () => {
       await page.goto(collaborationProjectPath(workspace.id, project.id, { view: 'manage' }))
 
       await page.getByTestId('collaboration-project-settings-members').click()
+      await expect(page).toHaveURL(url => url.searchParams.get('section') === 'members', {
+        timeout: 10_000,
+      })
       await page.getByTestId('cloud-project-members-toggle').click()
       await page.getByTestId('cloud-member-search').fill(REGULAR_USER.username)
       await chooseCollaborationOption(page, page.getByTestId('cloud-member-role'), {

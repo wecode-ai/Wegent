@@ -4,7 +4,48 @@
 
 use super::*;
 
+pub(super) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str = "remote_personal_runtime_identity";
+
+fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
+    let request_key = if payload.get("executionRequest").is_some() {
+        "executionRequest"
+    } else {
+        "execution_request"
+    };
+    if let Some(request) = payload.get_mut(request_key).and_then(Value::as_object_mut) {
+        request.insert("runtime_auth_token".into(), json!(token));
+        request.insert(REMOTE_PERSONAL_RUNTIME_IDENTITY.into(), json!(true));
+    }
+}
+
 impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
+    fn running_platform_task_ids(&self, scope: &str) -> Vec<String> {
+        self.active_platform_tasks(scope)
+    }
+
+    fn submit_platform_turn<'a>(
+        &'a self,
+        session: String,
+        subtask: String,
+        turn: Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>,
+        shell: Arc<dyn wegent_execution_contracts::ipc::ShellTurn>,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<
+        'a,
+        Result<wegent_execution_contracts::RunnerResult, AppIpcError>,
+    > {
+        Box::pin(self.admit_platform_turn(session, subtask, turn, shell))
+    }
+
+    fn cancel_platform_turn<'a>(
+        &'a self,
+        session: String,
+        subtask: Option<String>,
+        remember: bool,
+        suspended: wegent_execution_contracts::ipc::CancelSuspendedTurn,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<'a, bool> {
+        Box::pin(self.stop_platform_turn(session, subtask, remember, suspended))
+    }
+
     fn connection_service_owner<'a>(
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Result<i64, AppIpcError>> + Send + 'a>> {
@@ -80,7 +121,56 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             {
                 self.verify_runtime_user(&payload).await?;
             }
+            if data["appTaskAccessScope"] == "stand-in-owner" {
+                let owner = data["standInOwnerUserId"].as_i64().filter(|id| *id > 0);
+                let denied = || {
+                    AppIpcError::new(
+                        "permission_denied",
+                        "The requested assistant owner must match the connected account",
+                    )
+                };
+                let owner = owner.ok_or_else(denied)?;
+                let mut connection = self.require_runtime_connection()?;
+                let connected_owner = if connection.authenticated_user_id.is_none() {
+                    let initialization = self.task_send_gate("stand-in-owner:connection");
+                    let _initializing = initialization.lock().await;
+                    connection = self.require_runtime_connection()?;
+                    if connection.authenticated_user_id.is_none() {
+                        self.initialize_connection_service_owner().await?
+                    } else {
+                        Self::connected_runtime_user(&connection).await?
+                    }
+                } else {
+                    Self::connected_runtime_user(&connection).await?
+                };
+                if owner != connected_owner {
+                    return Err(denied());
+                }
+                match method.as_str() {
+                    "runtime.stand_in.device_identity" => {}
+                    "runtime.tasks.get" => {
+                        let task_id = payload["taskId"].as_str().ok_or_else(denied)?;
+                        if !task_id.starts_with(&format!("stand-in-chat-{owner}-")) {
+                            return Err(denied());
+                        }
+                        let Some(task) = self.local_task_link(task_id) else {
+                            return Ok(json!({"success": true, "task": null}));
+                        };
+                        let origin = &task.runtime_handle["origin"];
+                        if origin["type"] != "stand_in_identity"
+                            || origin["userId"].as_i64() != Some(owner)
+                        {
+                            return Err(denied());
+                        }
+                    }
+                    _ if payload["userId"].as_i64() != Some(owner) => return Err(denied()),
+                    _ => {}
+                }
+            }
             self.bind_submitted_interface(&method, &mut payload, data.get("modelBinding"))?;
+            if let Some(token) = data["personalRuntimeToken"].as_str() {
+                bind_personal_runtime_token(&mut payload, token);
+            }
             self.dispatch(&method, payload).await
         })
     }
@@ -97,6 +187,12 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                     "unsupported_codex_app_server_method",
                     format!("Unsupported Codex app-server method: {method}"),
                 ));
+            }
+            if method == "marketplace/remove" && data["params"].get("confirmedPluginIds").is_some()
+            {
+                return self
+                    .remove_marketplace_with_plugins(data["params"].clone())
+                    .await;
             }
             // Bundled reconciliation rewrites the same complete configuration that
             // marketplace RPCs update. Keep an accepted native edit out of that window.
@@ -127,6 +223,7 @@ impl RuntimeWorkRpcHandler {
             .cloned()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
+        super::plugin_marketplace::check_marketplace_write(&method, &params).await?;
         if method == "app/list" {
             log_executor_event(
                 "codex app catalog read started",

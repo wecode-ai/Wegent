@@ -25,6 +25,7 @@ const sharedSkill: UnifiedSkill = {
   publication_status: 'archived',
   availability: { inMyDefault: false },
 }
+const anchor = { getBoundingClientRect: () => ({ top: 20, bottom: 46, left: 20 }) }
 
 describe.each(['button', 'autocomplete'] as const)('%s skill selection', entry => {
   it('selects the clicked record when two namespaces contain the same name', async () => {
@@ -47,7 +48,7 @@ describe.each(['button', 'autocomplete'] as const)('%s skill selection', entry =
         <SkillAutocomplete
           {...props}
           query=""
-          position={{ top: 0, left: 0 }}
+          anchor={anchor}
           onSelect={onSelect}
           onClose={jest.fn()}
         />
@@ -83,7 +84,7 @@ describe.each(['button', 'autocomplete'] as const)('%s skill selection', entry =
         <SkillAutocomplete
           {...props}
           query=""
-          position={{ top: 0, left: 0 }}
+          anchor={anchor}
           onSelect={onSelect}
           onClose={jest.fn()}
         />
@@ -102,4 +103,62 @@ describe.each(['button', 'autocomplete'] as const)('%s skill selection', entry =
     expect(onSelect).toHaveBeenCalledWith(sharedSkill)
     expect(sharedSkill.namespace).toBe('default')
   })
+})
+
+it.each(['{Enter}', ' '])('activates the focused skill after ArrowDown with %s', async key => {
+  const user = userEvent.setup()
+  const onSelect = jest.fn()
+  const secondSkill = { ...sharedSkill, id: 9, name: 'second-skill' }
+  render(
+    <SkillAutocomplete
+      skills={[sharedSkill, secondSkill]}
+      teamSkillNames={[sharedSkill.name, secondSkill.name]}
+      preloadedSkillNames={[]}
+      query=""
+      anchor={anchor}
+      isChatShell={false}
+      onSelect={onSelect}
+      onClose={jest.fn()}
+    />
+  )
+
+  await user.tab()
+  expect(screen.getByRole('button', { name: /ps-agent-recagent/ })).toHaveFocus()
+  await user.keyboard('{ArrowDown}')
+  expect(screen.getByRole('button', { name: /second-skill/ })).toHaveFocus()
+  await user.keyboard(key)
+  expect(onSelect).toHaveBeenCalledWith(secondSkill)
+})
+
+it('lets Enter activate a control outside the open skill menu', async () => {
+  const user = userEvent.setup()
+  const onSelect = jest.fn()
+  const onClose = jest.fn()
+  const onOutsideActivate = jest.fn()
+  render(
+    <>
+      <SkillAutocomplete
+        skills={[sharedSkill]}
+        teamSkillNames={[]}
+        preloadedSkillNames={[]}
+        query=""
+        anchor={anchor}
+        isChatShell={false}
+        onSelect={onSelect}
+        onClose={onClose}
+      />
+      <button type="button" onClick={onOutsideActivate}>
+        Outside action
+      </button>
+    </>
+  )
+
+  await user.tab()
+  expect(screen.getByTestId('slash-skill-option')).toHaveFocus()
+  expect(onClose).not.toHaveBeenCalled()
+  await user.tab()
+  expect(onClose).toHaveBeenCalledTimes(1)
+  await user.keyboard('{Enter}')
+  expect(onOutsideActivate).toHaveBeenCalledTimes(1)
+  expect(onSelect).not.toHaveBeenCalled()
 })

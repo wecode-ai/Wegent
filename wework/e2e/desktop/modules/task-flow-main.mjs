@@ -20,7 +20,12 @@ import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import { verifyMcpElicitationInFullAccess } from './mcp-elicitation-flow.mjs'
 import { MCP_URL_TIMEOUT_MS, MCP_FORM_TIMEOUT_MS } from './mcp-elicitation-evidence.mjs'
 import { verifyPendingTaskAcrossTabs } from './pending-task-tab-flow.mjs'
-import { prepareStandInOnboardingFixture } from './stand-in-onboarding-fixture.mjs'
+import { verifyProjectMenuPointerInput } from './sidebar-hover.mjs'
+import {
+  createStandInFixtureSession,
+  initializeFixtureAssistant,
+  prepareStandInOnboardingFixture,
+} from './stand-in-onboarding-fixture.mjs'
 
 import {
   createCheckpointTaskFixture,
@@ -65,6 +70,7 @@ import {
   toolDetailsMcpConfigToml,
   setMatrixUpstreamProtocol,
   verifyCloudProjectFlow,
+  verifyCloudWorkDeviceRenames,
   verifyConnectedModelsOnLocalExecution,
   verifyDisabledRemoteSessionCapabilities,
   verifyWeworkAppDeviceRegistrationFlow,
@@ -145,6 +151,7 @@ import { collectCodexSqliteDiagnostics } from './codex-sqlite-diagnostics.mjs'
 import { collectPluginRuntimeDiagnostics } from './plugin-runtime-diagnostics.mjs'
 import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
 import { startRendererCpuProfile } from './renderer-cpu-profile.mjs'
+import { verifyWorkspaceReviewRefresh } from './workspace-review-refresh-flow.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SWITCH_MODEL_RETRY_SELECTOR,
@@ -1285,11 +1292,17 @@ async function main() {
     console.log(`Using real Codex: ${codexVersion}`)
     let executorBinary
     const scenarioRequiresCloudEnvironment = desktopScenario?.requiresCloudEnvironment === true
+    const assistantCheckpoint =
+      DESKTOP_SEGMENT?.startsWith('stand-in-') ||
+      ['stand-in', 'coordination-runtime', 'dots-closed-loops'].includes(DESKTOP_SEGMENT)
+    const localAssistantStory = assistantCheckpoint && !scenarioRequiresCloudEnvironment
+    let assistantFixtureToken
     if (
       CLOUD_ONLY ||
       CLOUD_FEATURES_ONLY ||
       CLOUD_VISION_ONLY ||
       DESKTOP_SEGMENT === 'remote-device-onboarding' ||
+      assistantCheckpoint ||
       scenarioRequiresCloudEnvironment
     ) {
       cloudEnvironment = new RealCloudEnvironment({
@@ -1309,6 +1322,8 @@ async function main() {
       })
       const [builtExecutor] = await Promise.all([buildExecutor(), cloudEnvironment.startBackend()])
       executorBinary = builtExecutor
+      if (localAssistantStory)
+        assistantFixtureToken = await createStandInFixtureSession(cloudEnvironment)
       if (CLOUD_ONLY && SELECTED_DESKTOP_SEGMENT === 'conversation-state') {
         cloudHistorySearch = createCloudHistorySearchVerification()
         await cloudHistorySearch.prepareCloud(cloudEnvironment)
@@ -1330,7 +1345,7 @@ async function main() {
     desktopScenario?.setExecutorBinary?.(executorBinary)
     const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary)
     const desktopApp =
-      cloudEnvironment && desktopScenario?.requiresRemoteExecutor !== false
+      cloudEnvironment && !localAssistantStory && desktopScenario?.requiresRemoteExecutor !== false
         ? (
             await Promise.all([
               desktopAppPromise,
@@ -1448,6 +1463,7 @@ async function main() {
       WEWORK_APP_CONFIG_DIR: join(homePath, 'app-config'),
       WEWORK_E2E_CLOUD_BACKEND_URL: cloudEnvironment?.backendUrl ?? control.url,
       WEWORK_E2E_CLOUD_TOKEN:
+        assistantFixtureToken ??
         cloudEnvironment?.authToken ??
         desktopScenario?.authToken ??
         'wework-desktop-e2e-cloud-token',
@@ -1830,12 +1846,31 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     if (desktopScenario && DESKTOP_SCENARIO_ONLY) {
       phase = 'desktop-extension-scenario'
       if (
+        cloudEnvironment &&
+        assistantCheckpoint &&
+        !desktopScenario?.verifiesStandInAccountMigration &&
+        !['stand-in-cloud-device', 'stand-in-role-delegation-cross-device'].includes(
+          DESKTOP_SEGMENT
+        )
+      ) {
+        await initializeFixtureAssistant(
+          cloudEnvironment.backendUrl,
+          assistantFixtureToken ?? cloudEnvironment.authToken,
+          JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId
+        )
+      }
+      if (
         !desktopScenario.verifiesStandInOnboarding &&
         (DESKTOP_SEGMENT.startsWith('stand-in') ||
           DESKTOP_SEGMENT === 'application-menu' ||
           DESKTOP_SEGMENT.startsWith('coordination-'))
       ) {
-        await prepareStandInOnboardingFixture(control, cloudEnvironment, WORKBENCH_READY_TIMEOUT_MS)
+        await prepareStandInOnboardingFixture(
+          control,
+          cloudEnvironment,
+          WORKBENCH_READY_TIMEOUT_MS,
+          assistantFixtureToken
+        )
       }
       await desktopScenario.verify(control)
       if (DESKTOP_SEGMENT === 'local-harness') {
@@ -1918,6 +1953,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         interactiveSessions: { codeServer: false, terminal: false },
       })
       await verifyDisabledRemoteSessionCapabilities(control, cloudEnvironment, generatedDevice)
+      await verifyCloudWorkDeviceRenames(control, cloudEnvironment, generatedDevice.deviceId)
       console.log(
         `Wework desktop remote-device onboarding checkpoint passed. Evidence: ${resultDir}`
       )
@@ -2426,11 +2462,14 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           testId.startsWith('project-menu-') && !projectMenusBeforeProjectAiSettings.has(testId)
       )
       assert.ok(projectMenuTestId, 'The project AI settings fixture identity was not found')
+      const projectId = projectMenuTestId.slice('project-menu-'.length)
+      phase = 'project-menu-pointer-input'
+      await verifyProjectMenuPointerInput(control, projectId, DEFAULT_STEP_TIMEOUT_MS)
       await verifyProjectAiSettings({
         codexHome,
         composerSelector: ACTIVE_COMPOSER_SELECTOR,
         control,
-        projectId: projectMenuTestId.slice('project-menu-'.length),
+        projectId,
         setPhase: value => {
           phase = value
         },
@@ -4412,6 +4451,17 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         'true',
         'The review tab was not active after switching back to the first task'
       )
+      await verifyWorkspaceReviewRefresh({
+        control,
+        resultDir,
+        workspacePath,
+        activeTaskWorkbenchSelector,
+        setPhase: value => {
+          phase = value
+        },
+      })
+      phase = 'workspace-resources-restored'
+
       await control.command('click', linkedFileTabSelector)
       await control.command('waitFor', '[data-testid="workspace-markdown-preview"]', {
         target: activeTaskWorkbenchSelector,

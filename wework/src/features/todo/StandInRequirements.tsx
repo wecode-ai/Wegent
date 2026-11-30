@@ -4,36 +4,51 @@ import { useStandInComposerCatalog } from './useStandInComposerCatalog'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { StandInRole } from '@/api/personalStandIn'
 import { useTranslation } from '@/hooks/useTranslation'
+import { runtimeProjectKey } from '@/lib/runtime-project'
+import type { RuntimeWorkListResponse } from '@/types/api'
+import { standInProjectWorkspace } from './useStandInRuntimeWork'
 
 export function StandInRequirements({
   role,
+  referencedPrompt,
+  onReferencedPromptChange,
+  runtimeWork,
   services,
   onChange,
   disabled,
   onSave,
 }: {
+  referencedPrompt?: string
+  onReferencedPromptChange?(prompt: string): void
   role: StandInRole
+  runtimeWork?: RuntimeWorkListResponse | null
   services: WorkbenchServices
   onChange(update: (current: StandInRole) => StandInRole): void
   disabled: boolean
   onSave(): void
 }) {
   const { t } = useTranslation('common')
+  const project = runtimeWork?.projects.find(
+    row => runtimeProjectKey(row.project) === role.workspace?.projectKey
+  )
+  const workspace = project && standInProjectWorkspace(project, role.executionDeviceId)
   const catalog = useStandInComposerCatalog(
     {
       deviceId: role.executionDeviceId,
       scope: 'workspace',
-      workspacePath: role.workspace?.workspacePath ?? null,
+      workspacePath: workspace?.workspacePath ?? null,
     },
     services,
     t
   )
+  const editPrompt =
+    onReferencedPromptChange ?? ((prompt: string) => onChange(current => ({ ...current, prompt })))
   return (
     <ComposerCatalogContext.Provider value={catalog}>
       <BufferedChatInput
-        value={role.prompt}
-        onChange={prompt => onChange(current => ({ ...current, prompt }))}
-        onDraftEdit={prompt => onChange(current => ({ ...current, prompt }))}
+        value={referencedPrompt ?? role.prompt}
+        onChange={editPrompt}
+        onDraftEdit={editPrompt}
         onSubmit={() => onSave()}
         disabled={disabled}
         clearOnSubmit={false}

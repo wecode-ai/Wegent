@@ -1,14 +1,19 @@
 import type { UserMessageServices } from './UserMessage'
+import type { RenderMessageVisualization } from './AssistantMessage'
 import { MessageListMessage } from './MessageListMessage'
+import { hideAnsweredQuestionSummaries } from './answeredQuestionPresentation'
 import { isStandInActivityMessage, isCompletedStandInActivityTrace } from './standInActivity'
 import {
   isCancelledAssistantMessage,
   shouldHideFailedAssistantContent,
   getDisplayProcessingBlocks,
 } from './assistantMessagePresentation'
-import { Fragment, memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useDocumentEvent, useWindowEvent, useElementTypography } from '../dom-events'
-import { createMessageTextSelectionState } from './messageTextSelectionState'
+import {
+  createMessageTextSelectionState,
+  type ConversationShareSelectionContext,
+} from './messageTextSelectionState'
 import { createMessageListViewportPort } from './messageListViewportPort'
 import { defaultRangeExtractor, type Range as VirtualRange } from '@tanstack/react-virtual'
 import type { CSSProperties, ReactNode, RefObject } from 'react'
@@ -37,6 +42,7 @@ import {
 } from './messagePretextLayout'
 import type { AssistantPlanOpenRequest } from './AssistantPlanCard'
 import { getConversationVirtualMeasurements } from './conversationViewportCache'
+import type { ConversationLayoutChangeReason } from './scrollableMessageTypes'
 import { SelectionActionsPopover } from './SelectionActionsPopover'
 import {
   useConversationVirtualizer,
@@ -51,30 +57,29 @@ import {
 } from '../markdown/MarkdownWindowingScope'
 
 export interface MessageListProps {
-  assistantMessageStyle?: 'plain' | 'bubble'
   showProcessingStatus?: boolean
   userMessageServices: UserMessageServices
   virtualize?: boolean
   useContentVisibility?: boolean
   onVirtualMeasurement?: (details: VirtualMessageMeasurement) => void
-  renderVisualization?: (
-    part: { file: string; mode?: 'wide'; title?: string },
-    message: WorkbenchMessage
-  ) => ReactNode
+  renderVisualization?: RenderMessageVisualization
   messages: WorkbenchMessage[]
   turns?: RuntimeConversationTurn[]
   scrollElementRef?: RefObject<HTMLDivElement | null>
   scrollTailHeight?: number
   initialDistanceFromBottomPx?: number
   onBeforeUserMessageToggle?: () => void
-  onVirtualLayoutChange?: () => void
+  onVirtualLayoutChange?: (reason?: ConversationLayoutChangeReason) => void
+  layoutRevision?: string
   className?: string
   conversationKey?: string | number | null
   isWaitingForAssistant?: boolean
+  waitingIndicatorStyle?: 'dots'
   disableContentVisibility?: boolean
   forceVirtualMessageId?: string | null
   searchMessageId?: string
   devices?: Array<{ device_id: string; status: string }>
+  onContinueInNewConversation?: () => void
   onRetryFailedMessage?: (message: WorkbenchMessage) => void
   onSwitchModelForFailedMessage?: (message: WorkbenchMessage) => void
   onLoadFileChangesDiff?: (
@@ -107,6 +112,7 @@ export interface MessageListProps {
   onForkMessage?: (message: WorkbenchMessage) => Promise<void> | void
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
+  onShareSelectionAsIssue?: (text: string, context: ConversationShareSelectionContext) => void
   onAddSelectionToConversation?: (text: string) => void
   onAskSelectionInSidebar?: (text: string) => void
   onFillSelectionToAnswer?: (text: string) => void
@@ -125,7 +131,7 @@ export interface MessageListProps {
 const EMPTY_TURNS: RuntimeConversationTurn[] = []
 const EMPTY_DEVICES: NonNullable<MessageListProps['devices']> = []
 const VIRTUAL_MESSAGE_OVERSCAN = 2
-const VIRTUAL_MESSAGE_FULL_MEASUREMENT_COUNT = VIRTUAL_MESSAGE_OVERSCAN * 2 + 1
+const FULLY_RENDERED_MESSAGE_COUNT = VIRTUAL_MESSAGE_OVERSCAN * 2 + 1
 const MESSAGE_LIST_GAP_PX = 16
 const MESSAGE_LIST_PADDING_TOP_PX = 32
 const MESSAGE_LIST_PADDING_BOTTOM_PX = 8
@@ -144,7 +150,6 @@ export const MessageList = memo(function MessageList({
   useContentVisibility = false,
   onVirtualMeasurement,
   renderVisualization,
-  assistantMessageStyle,
   showProcessingStatus,
   messages,
   turns = EMPTY_TURNS,
@@ -153,13 +158,16 @@ export const MessageList = memo(function MessageList({
   scrollTailHeight = 0,
   onBeforeUserMessageToggle,
   onVirtualLayoutChange,
+  layoutRevision,
   className,
   conversationKey,
   isWaitingForAssistant = false,
+  waitingIndicatorStyle,
   disableContentVisibility = false,
   forceVirtualMessageId = null,
   searchMessageId,
   devices = EMPTY_DEVICES,
+  onContinueInNewConversation,
   onRetryFailedMessage,
   onSwitchModelForFailedMessage,
   onLoadFileChangesDiff,
@@ -177,6 +185,7 @@ export const MessageList = memo(function MessageList({
   onForkMessage,
   hideRequestUserInputBlocks,
   hiddenRequestUserInputIds,
+  onShareSelectionAsIssue,
   onAddSelectionToConversation,
   onAskSelectionInSidebar,
   onFillSelectionToAnswer,
@@ -195,7 +204,8 @@ export const MessageList = memo(function MessageList({
   const nativeTypography = useElementTypography(
     listRef,
     MESSAGE_LAYOUT_CSS_PROPERTIES,
-    virtualize && scrollElementRef !== undefined
+    virtualize && scrollElementRef !== undefined,
+    layoutRevision
   )
   const layout = useMemo(
     () => ({
@@ -208,12 +218,12 @@ export const MessageList = memo(function MessageList({
     [nativeTypography, initialTypography, fontEpoch]
   )
   const layoutWidth = layout.width
-  const layoutKey = JSON.stringify([
-    layout.width,
+  const layoutPropertiesKey = JSON.stringify([
     className ?? null,
     layout.typography,
     layout.fontEpoch,
   ])
+  const layoutKey = JSON.stringify([layoutWidth, layoutPropertiesKey])
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [submittingEditMessageId, setSubmittingEditMessageId] = useState<string | null>(null)
   const resolvedMessages = useMemo(() => resolveAsyncRequestUserInputAnswers(messages), [messages])
@@ -226,6 +236,10 @@ export const MessageList = memo(function MessageList({
     [turns]
   )
   const visibleMessages = useMemo(() => {
+    const displayMessages =
+      showProcessingStatus === false
+        ? hideAnsweredQuestionSummaries(resolvedMessages)
+        : resolvedMessages
     const userTurns = new Set(
       resolvedMessages
         .filter(message => message.role === 'user' && !isStandInActivityMessage(message))
@@ -237,8 +251,10 @@ export const MessageList = memo(function MessageList({
         .map(message => message.turnId)
         .filter(turnId => turnId && !userTurns.has(turnId))
     )
-    return resolvedMessages.filter(message => {
+    return displayMessages.filter((message, index) => {
       if (isStandInActivityMessage(message)) return false
+      const questionSummaryRemoved = message !== resolvedMessages[index]
+      if (questionSummaryRemoved && !shouldRenderMessage(message, false)) return false
       if (message.turnId && activityTurns.has(message.turnId) && message.role === 'assistant') {
         const turn = runtimeTurnsById.get(message.turnId)
         if (message.status !== 'done' || (turn && turn.status !== 'done')) return true
@@ -252,9 +268,9 @@ export const MessageList = memo(function MessageList({
           return true
         if (isCompletedStandInActivityTrace(message)) return false
       }
-      return shouldRenderMessage(message)
+      return questionSummaryRemoved || shouldRenderMessage(message)
     })
-  }, [resolvedMessages, runtimeTurnsById])
+  }, [resolvedMessages, runtimeTurnsById, showProcessingStatus])
   // Native crash history may retain an open status; only its latest root turn is live.
   const latestNativeTurnId = turns[findLastIndex(turns, turn => turn.id !== null)]?.id
   const lastAssistantMessageIdByTurn = useMemo(() => {
@@ -280,21 +296,33 @@ export const MessageList = memo(function MessageList({
     submittingEditMessageId === editableLastUserMessageId ? submittingEditMessageId : null
   const shouldShowWaitingIndicator =
     isWaitingForAssistant &&
-    !resolvedMessages.some(
-      message => message.role === 'assistant' && message.status === 'streaming'
-    )
-  const virtualMessages = virtualize && scrollElementRef !== undefined
+    // Outcome views hide the thinking indicator inside streaming assistant messages.
+    (showProcessingStatus === false ||
+      waitingIndicatorStyle === 'dots' ||
+      !resolvedMessages.some(
+        message => message.role === 'assistant' && message.status === 'streaming'
+      ))
+  const rowCount = visibleMessages.length + (shouldShowWaitingIndicator ? 1 : 0)
+  const hasViewportRows = virtualize && scrollElementRef !== undefined
+  // The complete list already fits within the virtualizer's render budget.
+  // Keep the same row nodes and let the browser size them directly.
+  const virtualMessages = hasViewportRows && rowCount > FULLY_RENDERED_MESSAGE_COUNT
   // Validate the actual column before hydrating sizes or preparing the transcript.
   const virtualLayoutReady = virtualMessages && layoutWidth > 0
-  const virtualMeasurementKey = conversationKey == null ? null : String(conversationKey)
-  const measurementLayout = useMemo(
-    () => ({
-      key: layoutKey,
-      messages: new Map(
-        visibleMessages.map(message => [message.id, getMessageLayoutSignature(message)])
+  const virtualMeasurementKey =
+    virtualMessages && conversationKey != null ? String(conversationKey) : null
+  const measurementSignatures = useMemo(
+    () =>
+      new Map(
+        virtualMessages
+          ? visibleMessages.map(message => [message.id, getMessageLayoutSignature(message)])
+          : []
       ),
-    }),
-    [layoutKey, visibleMessages]
+    [visibleMessages, virtualMessages]
+  )
+  const measurementLayout = useMemo(
+    () => ({ key: layoutKey, messages: measurementSignatures }),
+    [layoutKey, measurementSignatures]
   )
   const initialMeasurementsCache = useMemo(
     () =>
@@ -303,23 +331,10 @@ export const MessageList = memo(function MessageList({
         : (getConversationVirtualMeasurements(virtualMeasurementKey, measurementLayout) ?? []),
     [measurementLayout, virtualMeasurementKey]
   )
-  const messageIntrinsicHeights = useMemo(() => {
-    if (!virtualLayoutReady) return new Map<string, number>()
-    const measuredSizes = new Map(initialMeasurementsCache.map(item => [item.key, item.size]))
-    return new Map(
-      visibleMessages.map(message => [
-        message.id,
-        measuredSizes.get(message.id) ??
-          getMessagePretextIntrinsicHeight(message, layoutWidth, layout.typography),
-      ])
-    )
-  }, [
-    initialMeasurementsCache,
-    layoutWidth,
-    layout.typography,
-    virtualLayoutReady,
-    visibleMessages,
-  ])
+  const measuredSizes = useMemo(
+    () => new Map(initialMeasurementsCache.map(item => [item.key, item.size])),
+    [initialMeasurementsCache]
+  )
   const listLayoutClass = className
     ? 'mx-auto flex min-w-0 shrink-0 flex-col gap-4 pb-2 pt-8'
     : 'mx-auto flex w-full min-w-0 max-w-3xl shrink-0 flex-col gap-4 px-6 pb-2 pt-8'
@@ -334,23 +349,43 @@ export const MessageList = memo(function MessageList({
     () => findLastIndex(visibleMessages, message => message.status === 'streaming'),
     [visibleMessages]
   )
+  const sizingKey = (message: WorkbenchMessage) =>
+    message.status === 'streaming' ? undefined : measurementLayout.messages.get(message.id)
+  const readRows = () =>
+    visibleMessages.map(message => ({
+      id: message.id,
+      size: sizingKey(message),
+    }))
+  const [previousRows, setRows] = useState(readRows)
+  const rowsChanged =
+    previousRows.length !== visibleMessages.length ||
+    visibleMessages.some(
+      (message, index) =>
+        message.id !== previousRows[index].id || sizingKey(message) !== previousRows[index].size
+    )
+  const geometryRows = rowsChanged ? readRows() : previousRows
+  if (rowsChanged) setRows(geometryRows)
+  // TanStack rebuilds its geometry when the key reader changes. Streamed text
+  // updates keep the same rows and ResizeObserver supplies their real sizes.
   const getItemKey = useCallback(
-    (index: number) => visibleMessages[index]?.id ?? 'assistant-waiting',
-    [visibleMessages]
+    (index: number) => geometryRows[index]?.id ?? 'assistant-waiting',
+    [geometryRows]
   )
   const estimateSize = useCallback(
-    (index: number) =>
-      index === visibleMessages.length
-        ? 32
-        : Math.ceil(messageIntrinsicHeights.get(visibleMessages[index].id) ?? 220),
-    [messageIntrinsicHeights, visibleMessages]
+    (index: number) => {
+      const message = visibleMessages[index]
+      if (!message) return 32
+      if (!virtualLayoutReady) return 220
+      return Math.ceil(
+        measuredSizes.get(message.id) ??
+          getMessagePretextIntrinsicHeight(message, layoutWidth, layout.typography)
+      )
+    },
+    [measuredSizes, layoutWidth, layout.typography, virtualLayoutReady, visibleMessages]
   )
   const rangeExtractor = useCallback(
     (range: VirtualRange) => {
-      const indexes =
-        range.count <= VIRTUAL_MESSAGE_FULL_MEASUREMENT_COUNT
-          ? Array.from({ length: range.count }, (_, index) => index)
-          : defaultRangeExtractor(range)
+      const indexes = defaultRangeExtractor(range)
       const forcedIndexes = [
         ...new Set([forcedVirtualMessageIndex, streamingVirtualMessageIndex]),
       ].filter(index => index >= 0 && !indexes.includes(index))
@@ -358,14 +393,21 @@ export const MessageList = memo(function MessageList({
     },
     [forcedVirtualMessageIndex, streamingVirtualMessageIndex]
   )
-  const measureElement = useMessageRowMeasure(onVirtualMeasurement)
+  const [viewportPort] = useState(createMessageListViewportPort)
+  const recordMeasurement = useCallback(
+    (row: HTMLElement, width: number, size: number) => {
+      viewportPort.recordMeasurement(row, width, size, layoutWidth, measurementLayout)
+    },
+    [viewportPort, layoutWidth, measurementLayout]
+  )
+  const measureElement = useMessageRowMeasure(onVirtualMeasurement, recordMeasurement, layoutWidth)
   const {
     virtualizer: messageVirtualizer,
     tailHeight,
     scrollMargin,
     viewportReady,
   } = useConversationVirtualizer({
-    count: visibleMessages.length + (shouldShowWaitingIndicator ? 1 : 0),
+    count: rowCount,
     enabled: virtualLayoutReady,
     getItemKey,
     estimateSize,
@@ -396,19 +438,18 @@ export const MessageList = memo(function MessageList({
     messageVirtualizer,
     virtualLayoutReady
   )
-  const [viewportPort] = useState(createMessageListViewportPort)
   const markdownWindowingState = useMemo(() => {
     const scope = createMarkdownWindowingScope(
       scrollElementRef,
-      element => viewportPort.chunkLayout(scope, element),
+      (element, materialized) => viewportPort.chunkLayout(scope, element, materialized),
       layout.typography.rootFontSize,
       onNativeScrollRange
     )
-    return { conversationKey, layoutKey, scope }
+    return { conversationKey, scope }
   }, [
     conversationKey,
     scrollElementRef,
-    layoutKey,
+    layoutPropertiesKey,
     layout.typography.rootFontSize,
     viewportPort,
     onNativeScrollRange,
@@ -416,7 +457,10 @@ export const MessageList = memo(function MessageList({
   useMarkdownWindowingViewport(markdownWindowingState.scope)
 
   const hasSelectionActions = Boolean(
-    onAddSelectionToConversation || onAskSelectionInSidebar || onFillSelectionToAnswer
+    onShareSelectionAsIssue ||
+    onAddSelectionToConversation ||
+    onAskSelectionInSidebar ||
+    onFillSelectionToAnswer
   )
   const selectionState = useMemo(
     () =>
@@ -449,20 +493,33 @@ export const MessageList = memo(function MessageList({
   })
   useWindowEvent('scroll', () => selectionState.update(true), {
     capture: true,
-    enabled: observeSelection,
+    enabled: observeSelection && (isTextSelectionActive || textSelection !== null),
   })
   useWindowEvent('blur', () => selectionState.update(), {
     enabled: observeSelection,
   })
-  const attachList = (element: HTMLDivElement | null) => {
-    listRef.current = element
-    if (!element) return
-    const release = selectionState.attach(element)
-    const releaseViewport = viewportPort.bind(element, {
+  const attachList = useCallback(
+    (element: HTMLDivElement | null) => {
+      listRef.current = element
+      if (!element) return
+      const release = selectionState.attach(element)
+      const releaseViewport = viewportPort.attach(element)
+      return () => {
+        listRef.current = null
+        release()
+        releaseViewport()
+      }
+    },
+    [selectionState, viewportPort]
+  )
+  useLayoutEffect(() => {
+    viewportPort.update({
       scope: markdownWindowingState.scope,
       virtual: virtualMessages,
       ready: virtualLayoutReady,
       layoutKey,
+      layoutWidth,
+      layoutPropertiesKey,
       measurementKey: virtualMeasurementKey,
       measurementLayout,
       virtualizer: messageVirtualizer,
@@ -474,12 +531,7 @@ export const MessageList = memo(function MessageList({
       measureRows,
       onLayoutChange: onVirtualLayoutChange,
     })
-    return () => {
-      listRef.current = null
-      release()
-      releaseViewport()
-    }
-  }
+  })
 
   const applySelectionAction = (action: (text: string) => void) => {
     if (!textSelection) return
@@ -518,6 +570,18 @@ export const MessageList = memo(function MessageList({
         textSelection.conversationKey === conversationKey && (
           <SelectionActionsPopover
             position={{ left: textSelection.left, top: textSelection.top }}
+            onShareAsIssue={
+              onShareSelectionAsIssue
+                ? () =>
+                    applySelectionAction(text =>
+                      onShareSelectionAsIssue(text, {
+                        ...textSelection,
+                        messages,
+                        turns,
+                      })
+                    )
+                : undefined
+            }
             onAddToConversation={
               onAddSelectionToConversation
                 ? () => applySelectionAction(onAddSelectionToConversation)
@@ -547,9 +611,9 @@ export const MessageList = memo(function MessageList({
               ),
             } satisfies CSSProperties,
           }))
-        : visibleMessages.map((_, index) => ({
+        : Array.from({ length: rowCount }, (_, index) => ({
             index,
-            key: visibleMessages[index].id,
+            key: visibleMessages[index]?.id ?? 'assistant-waiting',
             style: undefined,
           }))
       ).map(row => {
@@ -559,13 +623,14 @@ export const MessageList = memo(function MessageList({
           return (
             <article
               key={row.key}
-              data-index={index}
-              data-message-row
+              data-index={hasViewportRows ? index : undefined}
+              data-message-row={hasViewportRows ? true : undefined}
               style={row.style}
               className="min-w-0"
+              role={waitingIndicatorStyle === 'dots' ? undefined : 'status'}
               data-testid="message-assistant-waiting"
             >
-              <AssistantThinkingIndicator />
+              <AssistantThinkingIndicator variant={waitingIndicatorStyle} />
             </article>
           )
         const nextMessage = visibleMessages[index + 1]
@@ -601,7 +666,6 @@ export const MessageList = memo(function MessageList({
               isHistoricalTurn={isHistoricalTurn}
               userMessageServices={userMessageServices}
               renderVisualization={renderVisualization}
-              assistantMessageStyle={assistantMessageStyle}
               showProcessingStatus={showProcessingStatus}
               conversationKey={conversationKey}
               devices={devices}
@@ -615,6 +679,7 @@ export const MessageList = memo(function MessageList({
               onOpenWorkspaceFile={onOpenWorkspaceFile}
               onOpenLocalSkillFile={onOpenLocalSkillFile}
               onEditLastUserMessage={onEditLastUserMessage}
+              onContinueInNewConversation={onContinueInNewConversation}
               onRetryFailedMessage={onRetryFailedMessage}
               onSwitchModelForFailedMessage={onSwitchModelForFailedMessage}
               onLoadFileChangesDiff={onLoadFileChangesDiff}
@@ -637,7 +702,7 @@ export const MessageList = memo(function MessageList({
           </MarkdownWindowingDisabledContext.Provider>
         )
         const gap = renderGapAfterMessage?.(message, nextMessage)
-        return virtualMessages ? (
+        return hasViewportRows ? (
           <div key={row.key} data-index={index} data-message-row style={row.style}>
             {searchableArticle}
             {gap}
@@ -665,11 +730,6 @@ export const MessageList = memo(function MessageList({
           }}
         />
       )}
-      {!virtualMessages && shouldShowWaitingIndicator && (
-        <article className="min-w-0" data-testid="message-assistant-waiting">
-          <AssistantThinkingIndicator />
-        </article>
-      )}
     </div>
   )
   return (
@@ -679,9 +739,10 @@ export const MessageList = memo(function MessageList({
   )
 })
 
-function shouldRenderMessage(message: WorkbenchMessage): boolean {
+function shouldRenderMessage(message: WorkbenchMessage, allowEmptyStreaming = true): boolean {
   if (message.role !== 'assistant') return true
-  if (message.status === 'streaming' || message.status === 'failed') return true
+  if ((allowEmptyStreaming && message.status === 'streaming') || message.status === 'failed')
+    return true
   if (isCancelledAssistantMessage(message)) return true
   if (message.fileChanges) return true
   if (message.references?.length || message.memoryCitations?.length) {

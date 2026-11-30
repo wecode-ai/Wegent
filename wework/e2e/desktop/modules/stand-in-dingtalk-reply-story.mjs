@@ -10,9 +10,8 @@ import { createSourceStoryModel } from './stand-in-source-story-model.mjs'
 import { readStoryTaskEvidence } from './stand-in-private-story-evidence.mjs'
 import {
   STORY_CHAT,
-  STORY_PRIMARY,
   STORY_USER,
-  assertStoryPrimaryOutcome,
+  assertStoryOutcome,
   openStoryPrimary,
   restoreSourceStory,
   startSourceStory,
@@ -21,6 +20,7 @@ import {
 
 const MARKER = 'SOURCE_REPLY_STORY'
 const ROLE = 'source-reply-story'
+const ROLE_CHAT = `stand-in-chat-${STORY_USER}-role-${ROLE}`
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
 const CARD = '[data-testid="request-user-input-card"]'
 export const REPLY_STORY_VALUES = Object.fromEntries(
@@ -236,6 +236,9 @@ export function createDingTalkReplyStory(options) {
         await control.command('fill', `${STORY_CHAT} [data-testid="chat-message-input"]`, {
           value: `${MARKER}-OWNER：看到这个群的新@时准备回复，每次发送让我确认。`,
         })
+        await control.command('waitFor', `${STORY_CHAT} [data-testid="send-message-button"]`, {
+          enabled: true,
+        })
         await control.command('press', `${STORY_CHAT} [data-testid="chat-message-input"]`, {
           key: 'Enter',
         })
@@ -255,11 +258,12 @@ export function createDingTalkReplyStory(options) {
           'clickWhenEnabled',
           '[data-testid="request-user-input-option-__mcp_approval-0"]'
         )
-        await assertStoryPrimaryOutcome(
+        await assertStoryOutcome(
           control,
           rpc,
           REPLY_STORY_VALUES[1].fact,
-          options.modelResponseTimeoutMs
+          options.modelResponseTimeoutMs,
+          ROLE
         )
         const firstTask = await rpc('runtime.tasks.get', { taskId: firstWork.taskId })
         assert.equal(firstTask.task.status, 'done')
@@ -268,11 +272,11 @@ export function createDingTalkReplyStory(options) {
         assert.equal(firstEvidence.completion.turnId, firstEvidence.lastTurnId)
         assert.deepEqual(firstEvidence.completion.generation.reportTo, {
           userId: STORY_USER,
-          taskId: STORY_PRIMARY,
+          taskId: ROLE_CHAT,
         })
         assert.ok(
           firstEvidence.receipt,
-          'The one-time reply outcome must have a durable primary-delivery receipt'
+          'The one-time reply outcome must have a durable delivery receipt for the handling assistant'
         )
         const afterOnce = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
         assert.equal(
@@ -298,11 +302,12 @@ export function createDingTalkReplyStory(options) {
           'clickWhenEnabled',
           '[data-testid="request-user-input-option-__mcp_approval-1"]'
         )
-        await assertStoryPrimaryOutcome(
+        await assertStoryOutcome(
           control,
           rpc,
           '本次回复已取消，未发送。',
-          options.modelResponseTimeoutMs
+          options.modelResponseTimeoutMs,
+          ROLE
         )
         await openStoryPrimary(control)
         await control.command('fill', `${STORY_CHAT} [data-testid="chat-message-input"]`, {
@@ -323,20 +328,29 @@ export function createDingTalkReplyStory(options) {
           'The model must receive the persisted proposal before reviewing its grant'
         )
         assert.equal(model.proposalSubmitted, true)
+        const beforeGrant = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
         assert.equal(
-          (await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })).roles.find(
-            item => item.id === ROLE
-          ).connections[0].policy.askBeforeAct,
+          beforeGrant.roles.find(item => item.id === ROLE).connections[0].policy.askBeforeAct,
           true
         )
         await control.command('clickWhenEnabled', '[data-testid="stand-in-proposal-open"]')
         await options.captureScreenshot(control, 'source-story-dingtalk-continuous-proposal.png')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-proposal-accept"]')
-        const granted = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
-        assert.equal(
-          granted.roles.find(item => item.id === ROLE).connections[0].policy.askBeforeAct,
-          false
+        const granted = await storyUntil(
+          async () => {
+            const settings = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
+            const source = settings.roles
+              .find(item => item.id === ROLE)
+              ?.connections.find(
+                item => item.providerId === PROVIDER && item.id === page.items[0].id
+              )
+            return { version: settings.version, askBeforeAct: source?.policy.askBeforeAct }
+          },
+          value => value.version > beforeGrant.version && value.askBeforeAct === false,
+          options.modelResponseTimeoutMs,
+          'The accepted continuing grant must persist on the same source before the next mention'
         )
+        assert.equal(granted.askBeforeAct, false)
         model.continuous = true
         model.phase = 3
         await publish(3)
@@ -359,11 +373,12 @@ export function createDingTalkReplyStory(options) {
           options.modelResponseTimeoutMs,
           'A confirmed continuous grant must complete the new source work without another user decision'
         )
-        await assertStoryPrimaryOutcome(
+        await assertStoryOutcome(
           control,
           rpc,
           REPLY_STORY_VALUES[3].fact,
-          options.modelResponseTimeoutMs
+          options.modelResponseTimeoutMs,
+          ROLE
         )
         const sent = await replies()
         assert.ok(automaticWork, 'The new mention must have its own actual source work')
@@ -380,7 +395,7 @@ export function createDingTalkReplyStory(options) {
         assert.equal(automaticEvidence.completion.turnId, automaticEvidence.lastTurnId)
         assert.deepEqual(automaticEvidence.completion.generation.reportTo, {
           userId: STORY_USER,
-          taskId: STORY_PRIMARY,
+          taskId: ROLE_CHAT,
         })
         assert.ok(
           automaticEvidence.receipt,
@@ -410,16 +425,14 @@ export function createDingTalkReplyStory(options) {
           2,
           'Replayed mentions must never repeat external replies'
         )
-        await assertStoryPrimaryOutcome(
+        await assertStoryOutcome(
           control,
           rpc,
           REPLY_STORY_VALUES[3].fact,
-          options.modelResponseTimeoutMs
+          options.modelResponseTimeoutMs,
+          ROLE
         )
-        await options.captureScreenshot(
-          control,
-          'source-story-dingtalk-automatic-primary-result.png'
-        )
+        await options.captureScreenshot(control, 'source-story-dingtalk-automatic-role-result.png')
         await writeFile(
           join(options.resultDir, 'dingtalk-reply-story-evidence.json'),
           JSON.stringify(

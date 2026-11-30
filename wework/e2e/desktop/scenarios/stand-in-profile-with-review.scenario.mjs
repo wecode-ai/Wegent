@@ -1,3 +1,4 @@
+import { addAllProjectScopes, openProjectScopeDetails } from '../modules/stand-in-flows.mjs'
 import {
   openStandInExamples,
   openStandInSettings,
@@ -5,6 +6,8 @@ import {
 import assert from 'node:assert/strict'
 import { createDesktopScenario as createProfile } from './stand-in-profile.scenario.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { focusLayers, readFocusPaint } from '../modules/focus-paint.mjs'
+import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { ensureExperimentalFeaturesDisabled } from '../modules/preferences-automation-flows.mjs'
 import { openConnectionTypePicker } from '../modules/stand-in-flows.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
@@ -47,8 +50,12 @@ export function onboardingArrangementIds(items) {
 /** Checks first-use connection setup separately from the existing help examples. */
 async function verifyGuideExamples(control, completed = false) {
   if (!completed) {
+    const advanced = '[data-testid="stand-in-welcome-advanced"][aria-label="设置我的助理"]'
+    await control.command('waitFor', `${advanced}, ${GUIDE}`, { visible: true })
+    if ((await control.command('getElementCount', GUIDE, { visible: true })) === '0')
+      await control.command('clickWhenEnabled', advanced)
     await control.command('waitFor', '[data-testid="stand-in-connection-type-picker"]')
-    await control.command('waitFor', '[data-testid="stand-in-onboarding-continue"]:enabled')
+    await control.command('waitFor', '[data-testid="stand-in-onboarding-complete"]:enabled')
     assert.equal(
       await control.command(
         'getElementCount',
@@ -57,7 +64,7 @@ async function verifyGuideExamples(control, completed = false) {
       '0'
     )
     assert.equal(
-      await control.command('getElementCount', '[data-testid="stand-in-onboarding-complete"]'),
+      await control.command('getElementCount', '[data-testid="stand-in-onboarding-summary"]'),
       '0'
     )
     return
@@ -71,13 +78,20 @@ async function verifyGuideExamples(control, completed = false) {
   ]) {
     await control.command('waitFor', `button[data-testid="stand-in-onboarding-example-${example}"]`)
   }
-  assert.equal(
+  const exampleLayout = JSON.parse(
     await control.command(
-      'getElementCount',
-      `${GUIDE} button[data-testid^="stand-in-onboarding-example-"]`
-    ),
-    '5'
+      'getElementMetrics',
+      `${GUIDE}, ${GUIDE} button[data-testid^="stand-in-onboarding-example-"]`,
+      { value: 'includeText' }
+    )
   )
+  assert.equal(exampleLayout.length, 6)
+  for (const item of exampleLayout) {
+    assert.ok(
+      item.clientWidth > 0 && item.scrollWidth <= item.clientWidth + 1,
+      `${item.testId} must fit horizontally (scroll: ${item.scrollWidth}, client: ${item.clientWidth})`
+    )
+  }
   for (const selector of [
     `${GUIDE} input[type="checkbox"]`,
     `${GUIDE} input[type="time"]`,
@@ -91,6 +105,46 @@ async function verifyGuideExamples(control, completed = false) {
     completed ? '0' : '1',
     'Only first-run onboarding has a completion action; reopened examples do not repeat setup'
   )
+}
+
+async function verifyGuideExampleFocus(control) {
+  const example = '[data-testid="stand-in-onboarding-example-daily_brief"]'
+  await withProjectRenderer(async (client, target) => {
+    const capture = async () => {
+      const response = await client({
+        action: 'command',
+        target,
+        method: 'Runtime.evaluate',
+        params: {
+          returnByValue: true,
+          awaitPromise: true,
+          expression: `(async () => {
+            const button = document.querySelector(${JSON.stringify(example)})
+            const nodes = [button, button.parentElement]
+            await Promise.allSettled(nodes.flatMap(node => node.getAnimations().map(a => a.finished)))
+            return { focused: button.matches(':focus'), layers: nodes.map(${readFocusPaint}) }
+          })()`,
+        },
+      })
+      return response.result.value
+    }
+    const unfocused = await capture()
+    assert.equal(unfocused.focused, false, 'The guide example must start unfocused')
+    await control.command('nativePress', '[data-testid="stand-in-onboarding-close"]', {
+      key: 'Tab',
+    })
+    await control.command('waitFor', `${example}:focus-visible`)
+    const focused = await capture()
+    assert.equal(focused.focused, true)
+    assert.equal(
+      focused.layers.reduce(
+        (count, paint, index) => count + focusLayers(paint, unfocused.layers[index]),
+        0
+      ),
+      1,
+      'The first guide example should have a single keyboard focus indicator'
+    )
+  })
 }
 
 async function openCalendarReviewTemplate(control) {
@@ -248,32 +302,16 @@ export function createDesktopScenario(options) {
         initialScheduleIds,
         'Closing the introduction must not create any arrangement beyond the native memory default'
       )
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await verifyGuideExamples(control)
       const beforeSetup = await rpc('runtime.stand_in.personal.get', { userId: USER })
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-onboarding-continue"]')
-      await control.command('waitFor', '[data-testid="stand-in-onboarding-summary"]')
-      await control.command('click', '[data-testid="stand-in-onboarding-back"]')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-add-projects-connection"]')
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-source-collaboration"]')
-      await control.command('click', '[data-testid="stand-in-all-projects"]')
+      await addAllProjectScopes(control)
       assert.deepEqual(
         await rpc('runtime.stand_in.personal.get', { userId: USER }),
         beforeSetup,
-        'Selecting a connection must remain a draft until final confirmation'
+        'Selecting a scope must remain a draft until saving'
       )
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-onboarding-continue"]')
-      await control.command('waitFor', '[data-testid="stand-in-onboarding-summary"]', {
-        text: '所有',
-      })
-      await control.command('click', '[data-testid="stand-in-onboarding-back"]')
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-add-projects-connection"]')
-      await control.command('waitFor', '[data-testid="stand-in-all-projects"][aria-checked="true"]')
-      await control.command('click', '[data-testid="stand-in-source-collaboration"]')
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-onboarding-continue"]')
-      await control.command('waitFor', '[data-testid="stand-in-onboarding-summary"]', {
-        text: '还没有连接应用',
-      })
+      const saveConnection = '[data-testid="stand-in-onboarding-save-connections"]'
       const concurrentSettings = await rpc('runtime.stand_in.personal.save', {
         userId: USER,
         settings: {
@@ -286,7 +324,7 @@ export function createDesktopScenario(options) {
           },
         },
       })
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-onboarding-complete"]')
+      await control.command('clickWhenEnabled', saveConnection)
       await control.command('waitFor', '[data-testid="stand-in-onboarding-setup"] [role="alert"]')
       assert.equal(
         (await rpc('runtime.stand_in.onboarding.get', { userId: USER })).state.completed,
@@ -298,18 +336,51 @@ export function createDesktopScenario(options) {
         '[data-testid="stand-in-onboarding-settings-retry"]'
       )
       await control.command('clickWhenEnabled', '[data-testid="stand-in-onboarding-discard"]')
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-onboarding-continue"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-add-projects-connection"]')
+      await addAllProjectScopes(control)
+      await control.command('waitFor', saveConnection, { enabled: true })
+      await options.captureScreenshot(control, 'onboarding-project-scope-before-save.png', GUIDE)
+      await control.command('clickWhenEnabled', saveConnection)
+      await control.command('waitFor', '[data-testid="stand-in-project-open-scope-projects"]')
+      await control.command('waitFor', saveConnection, { visible: false })
+      assert.equal(
+        await control.command('getElementCount', '[data-testid="stand-in-onboarding-complete"]'),
+        '0'
+      )
+      const savedConnection = await rpc('runtime.stand_in.personal.get', { userId: USER })
+      assert.equal(savedConnection.primary.collaboration.allProjects, true)
+      assert.equal(savedConnection.primary.enabled, false)
+      assert.equal(
+        (await rpc('runtime.stand_in.onboarding.get', { userId: USER })).state.completed,
+        false
+      )
+      await options.captureScreenshot(control, 'onboarding-project-scope-saved.png', GUIDE)
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="stand-in-onboarding-connections-back"]'
+      )
       await control.command('clickWhenEnabled', '[data-testid="stand-in-onboarding-complete"]')
       await control.command('waitFor', GUIDE, { visible: false })
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
       await control.command('waitFor', '[data-testid="stand-in-details-open"]')
       const afterSetup = await rpc('runtime.stand_in.personal.get', { userId: USER })
+      const roleSelector = '[data-testid="stand-in-role-selector"]'
+      await control.command('waitFor', `${roleSelector} [data-testid="stand-in-primary-open"]`, {
+        text: '默认助理',
+      })
       assert.equal(
-        afterSetup.primary.enabled,
-        true,
-        'No connections must still allow enabling the stand-in'
+        await control.command(
+          'getElementCount',
+          `${roleSelector} [data-testid^="stand-in-overview-role-"]`
+        ),
+        '0',
+        'First-time setup must display only the primary stand-in'
       )
+      assert.deepEqual(afterSetup.roles, [], 'First-time setup must not save a scenario role')
+      assert.equal(afterSetup.primary.enabled, true, 'Starting chat enables the stand-in')
       assert.equal(afterSetup.primary.preferences, 'E2E concurrent settings')
-      assert.equal(afterSetup.primary.collaboration.enabled, false)
+      assert.equal(afterSetup.primary.collaboration.enabled, true)
+      assert.equal(afterSetup.primary.collaboration.allProjects, true)
       assert.equal(afterSetup.primary.connections?.length ?? 0, 0)
       assert.deepEqual(
         afterSetup.roles.map(role => ({ ...role, version: 0 })),
@@ -325,21 +396,30 @@ export function createDesktopScenario(options) {
         initialScheduleIds,
         'Completing the guide must not create any arrangement beyond the native memory default'
       )
-      // Connecting later reuses the same settings UI without repeating setup.
+      // Changing the connection later reuses the same settings UI without repeating setup.
       await openStandInSettings(control)
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-add-projects-connection"]')
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-source-collaboration"]')
+      await openProjectScopeDetails(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-list-mode"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-list-mode-off"]')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
+      await control.command('waitFor', '[data-testid="stand-in-path-scope"]', {
+        visible: false,
+      })
+      await control.command('waitFor', '[data-testid="stand-in-project-add-scope"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
       await control.command('waitFor', '[data-testid="stand-in-primary-profile"]', {
         visible: false,
       })
       const connectedLater = await rpc('runtime.stand_in.personal.get', { userId: USER })
       assert.equal(connectedLater.primary.enabled, true)
       assert.equal(connectedLater.primary.collaboration.enabled, true)
+      assert.equal(connectedLater.primary.collaboration.allProjects, false)
       assert.equal(connectedLater.primary.collaboration.policy.immediate, false)
       await openStandInExamples(control)
       await verifyGuideExamples(control, true)
+      await verifyGuideExampleFocus(control)
       await control.command('clickWhenEnabled', '[data-testid="stand-in-onboarding-close"]')
       await control.command('waitFor', GUIDE, { visible: false })
       assert.equal(
@@ -440,6 +520,7 @@ export function createDesktopScenario(options) {
       })
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
       await openCalendarReviewTemplate(control)
       assert.equal(
         await control.command('getValue', '[data-testid="automation-name-input"]'),

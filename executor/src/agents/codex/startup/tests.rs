@@ -17,6 +17,7 @@ fn shared_client() -> CodexAppServerClient {
 
 fn options(cancellation: Option<oneshot::Receiver<()>>) -> SharedTurnNotificationOptions {
     SharedTurnNotificationOptions {
+        defer_interactive_forms: false,
         recover_usage_limits: false,
         runtime_notifications: None,
         overload_turn_recovering: None,
@@ -29,7 +30,7 @@ fn options(cancellation: Option<oneshot::Receiver<()>>) -> SharedTurnNotificatio
         active_turn_started: None,
         active_turn_finished: None,
         wait_for_goal_continuation: false,
-        auto_approve_mcp_tool_calls: false,
+        mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
         auto_approve_commands: false,
         stand_in_single_approval: false,
     }

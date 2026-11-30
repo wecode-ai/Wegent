@@ -1,7 +1,6 @@
 import type { SetStateAction } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import type { RuntimeWorkListResponse } from '@/types/api'
 import type { Automation, AutomationRun } from '@/types/automation'
 import { automationDraftFromAutomation, type AutomationDraft } from './automationDraft'
 
@@ -38,17 +37,20 @@ export function createAutomationPageSource(owner: Owner) {
     draftError: null,
     dismissedReadErrors: [],
   }
-  const observers = new Set<{ notify(): void; dirty?(value: boolean): void }>()
+  const observers = new Set<{
+    notify(): void
+    onEditorChange?(open: boolean, dirty: boolean): void
+  }>()
   let generation = 0
   let navigationVersion = 0
   let initialResolved = false
-  let runtimeWork: RuntimeWorkListResponse | null = null
   const patch = (change: Partial<PageState>) => {
     const previous = state
     state = { ...state, ...change }
     if (previous.selectedAutomationId !== state.selectedAutomationId) navigationVersion++
     for (const observer of observers) {
-      if (previous.dirty !== state.dirty) observer.dirty?.(state.dirty)
+      if (previous.dirty !== state.dirty || Boolean(previous.draft) !== Boolean(state.draft))
+        observer.onEditorChange?.(Boolean(state.draft), state.dirty)
       observer.notify()
     }
   }
@@ -98,7 +100,7 @@ export function createAutomationPageSource(owner: Owner) {
           patch({
             selectedAutomationId: initial.id,
             editing: initial,
-            draft: automationDraftFromAutomation(initial, runtimeWork),
+            draft: automationDraftFromAutomation(initial),
             dirty: false,
           })
       },
@@ -182,20 +184,19 @@ export function createAutomationPageSource(owner: Owner) {
     catalog,
     runsFor,
     getSnapshot: () => state,
-    subscribe(notify: () => void, onDirtyChange?: (dirty: boolean) => void) {
-      const observer = { notify, dirty: onDirtyChange }
+    subscribe(notify: () => void, onEditorChange?: (open: boolean, dirty: boolean) => void) {
+      const observer = { notify, onEditorChange }
       observers.add(observer)
-      onDirtyChange?.(state.dirty)
+      onEditorChange?.(Boolean(state.draft), state.dirty)
       return () => {
         observers.delete(observer)
-        onDirtyChange?.(false)
+        onEditorChange?.(false, false)
         queueMicrotask(() => {
           if (!observers.size) generation++
         })
       }
     },
-    subscribeCatalog(notify: () => void, work: RuntimeWorkListResponse | null) {
-      runtimeWork = work
+    subscribeCatalog(notify: () => void) {
       let active = true
       const stop = catalog.subscribe(() => {
         if (active) notify()

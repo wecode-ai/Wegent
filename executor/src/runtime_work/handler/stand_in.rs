@@ -4,6 +4,7 @@ use super::stand_in_workspace::apply_stand_in_workspace;
 use super::*;
 use crate::agents::normalize_reasoning_effort_alias;
 use crate::runtime_work::response::local_task_json;
+use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 
 fn scheduler_interval(variable: &str, default: Duration) -> Duration {
     std::env::var(variable)
@@ -163,12 +164,12 @@ impl RuntimeWorkRpcHandler {
             let mut settings = store
                 .stand_in_settings(
                     &project,
+                    project_store,
                     user_id,
                     payload["standInId"].as_str().unwrap_or("default"),
                 )
                 .map_err(settings_error)?;
             settings["executionDeviceId"] = json!(self.device_id);
-            settings["projectStore"] = json!(project_store);
             return Ok(settings);
         }
         let mut settings = payload["settings"].clone();
@@ -242,6 +243,7 @@ impl RuntimeWorkRpcHandler {
         let mut config = store
             .stand_in_settings(
                 &project,
+                kind,
                 user,
                 payload["standInId"]
                     .as_str()
@@ -419,6 +421,20 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         });
+        let share_handler = self.clone();
+        runtime.spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if let Err(error) = share_handler.flush_assistant_shares().await {
+                    log_executor_event(
+                        "Assistant share synchronization failed",
+                        &[("code", error.code)],
+                    );
+                }
+            }
+        });
         let receipt_handler = self.clone();
         runtime.spawn(async move {
             let mut interval = tokio::time::interval(poll_interval);
@@ -540,7 +556,18 @@ impl RuntimeWorkRpcHandler {
 
     async fn poll_local_stand_in(&self, configs: &[Value]) -> Result<(), AppIpcError> {
         let project = configs[0]["projectId"].as_str().unwrap_or_default();
+        let user = configs[0]["userId"].as_i64().unwrap_or_default();
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let participant_ids = if configs
+            .iter()
+            .any(crate::task_runtime::personal_stand_in::role_receives_participating_issues)
+        {
+            store
+                .participating_issue_ids(project, &[0, user])
+                .map_err(settings_error)?
+        } else {
+            Default::default()
+        };
         for issue in store.list_tasks(project).map_err(settings_error)? {
             if issue.assignee_user_id != configs[0]["userId"].as_i64() {
                 continue;
@@ -561,11 +588,24 @@ impl RuntimeWorkRpcHandler {
             }
             let eligible: Vec<Value> = configs
                 .iter()
+                .filter_map(|config| {
+                    super::personal_stand_in::issue_role_config(
+                        config,
+                        user,
+                        project,
+                        "local",
+                        participant_ids.contains(&issue.id),
+                        Some(IssueIntakeTrigger::Assignment),
+                    )
+                })
                 .filter(|config| {
                     self.stand_in_issue_runs_here(config, &issue_value)
-                        && assignment_after_enable(&json!({"created_at":assignment["at"]}), config)
+                        && issue_after_enable(
+                            &json!({"created_at":assignment["at"]}),
+                            config,
+                            &issue_value,
+                        )
                 })
-                .cloned()
                 .collect();
             if eligible.is_empty() {
                 continue;
@@ -718,7 +758,7 @@ impl RuntimeWorkRpcHandler {
         };
         let eligible_configs: Vec<Value> = matching
             .into_iter()
-            .filter(|config| assignment_after_enable(assignment, config))
+            .filter(|config| issue_after_enable(assignment, config, issue))
             .cloned()
             .collect();
         let eligible =
@@ -855,26 +895,38 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         config: &Value,
     ) -> Result<Value, AppIpcError> {
-        let agent = {
-            let has_reasoning = super::creation::normalized_model_options(&config["modelOptions"])
-                .get("reasoning")
-                .is_some_and(Value::is_string);
-            (config["model"].is_object() || has_reasoning).then(|| json!({
-                "id":"stand-in", "name":"Stand-in", "runtime":config["model"]["runtime"].as_str().unwrap_or("codex"),
-                "execution_policy":{"mode":"fixed","environment_id":self.device_id},
-                "model_policy":{"mode":"user_select"}, "system_prompt":"", "additional_skills":[], "plugins":[], "mcp_servers":{}
-            }))
-        };
-        self.prepare_stand_in_execution_with_agent(payload, config, agent)
-            .await
+        let user = config["userId"]
+            .as_i64()
+            .ok_or_else(|| AppIpcError::new("bad_request", "Stand-in owner is missing"))?;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let reference = config["teamRef"].as_str().ok_or_else(|| {
+            AppIpcError::new(
+                "stand_in_team_missing",
+                "Stand-in has no saved Team binding",
+            )
+        })?;
+        let mut agent = store
+            .personal_execution_team(user, reference)
+            .map_err(settings_error)?;
+        if agent["execution_policy"].is_object() || agent["model_policy"].is_object() {
+            agent = self.normalize_stand_in_agent(agent).await?;
+        } else {
+            agent["execution_policy"] = json!({"mode":"fixed","environment_id":self.device_id});
+            agent["model_policy"] = json!({"mode":"user_select"});
+        }
+        super::dispatch::boxed_rpc(|| {
+            self.prepare_stand_in_execution_with_agent(payload, config, agent)
+        })
+        .await
     }
 
     pub(super) async fn prepare_stand_in_execution_with_agent(
         &self,
         mut payload: Value,
         config: &Value,
-        agent: Option<Value>,
+        agent: Value,
     ) -> Result<Value, AppIpcError> {
+        payload["runtime"] = agent["runtime"].clone();
         let mut options = config
             .get("modelOptions")
             .map(super::creation::normalized_model_options)
@@ -887,7 +939,11 @@ impl RuntimeWorkRpcHandler {
         {
             *effort = json!(normalize_reasoning_effort_alias(effort.as_str().unwrap()));
         }
-        if let Some(agent) = agent {
+        if config["model"].is_object()
+            || options.contains_key("reasoning")
+            || agent["model_policy"]["mode"] == "fixed"
+            || payload["origin"]["type"] == "project_coordinator"
+        {
             let catalog = self.runner_catalog().await?;
             apply_stand_in_agent(
                 &mut payload,
@@ -927,16 +983,13 @@ impl RuntimeWorkRpcHandler {
             }
             self.materialize_runner_cloud_models(&mut payload).await?;
         } else {
-            let mut request = ExecutionRequest {
-                prompt: payload["message"].clone(),
-                bot: json!([{"name":"Stand-in","shell_type":"Codex"}]),
-                new_session: true,
-                ..Default::default()
-            };
-            request
-                .extra
-                .insert("origin".into(), payload["origin"].clone());
-            payload["executionRequest"] = json!(request);
+            super::stand_in_agent::copy_stand_in_team(&mut payload, &agent)?;
+            crate::task_runtime::runner_routing::resolve_pending(
+                &mut payload,
+                None,
+                &self.device_id,
+            )
+            .map_err(settings_error)?;
         }
         if !options.is_empty() {
             let target = payload
@@ -959,26 +1012,27 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "Invalid stand-in execution request"))?;
         super::creation::apply_creation_options(&mut request, &payload)?;
         payload["executionRequest"] = json!(request);
-        // Stand-ins and direct Wework profiles do not execute as Backend Teams.
-        payload["executionRequest"]["team_id"] = json!(0);
+        payload["executionRequest"]["team_ref"] = agent["id"].clone();
+        if let Some(mode) = agent["collaboration_model"].as_str() {
+            payload["executionRequest"]["collaboration_model"] = json!(mode);
+        }
         payload["executionRequest"]["user_id"] = config["userId"].clone();
         if matches!(
             payload["origin"]["type"].as_str(),
             Some("connection_work" | "dingtalk_work" | "stand_in_schedule")
         ) {
             if let Some(user) = config["userId"].as_i64() {
+                let (task, _) =
+                    super::stand_in_task_results::automatic_result_target(user, &payload["origin"]);
                 payload["executionRequest"]["standInReportTo"] = json!({
-                    "userId":user,"taskId":super::stand_in_conversations::conversation_task_id(user,None)
+                    "userId":user,"taskId":task
                 });
             }
         }
-        if config["handlingPolicy"]["askBeforeAct"] == true {
-            if payload["runtime"] == "claude_code" {
-                return Err(AppIpcError::new(
-                    "confirmation_runtime_unsupported",
-                    "Choose Codex for execution-before-confirmation controls",
-                ));
-            }
+        if config["handlingPolicy"]["askBeforeAct"] == true
+            && payload["runtime"] != "claude_code"
+            && !super::super::util::private_stand_in_chat(&payload["origin"])
+        {
             payload["executionRequest"]["runtime_permission_profile"] = json!(":read-only");
         }
         if config
@@ -994,16 +1048,35 @@ impl RuntimeWorkRpcHandler {
 }
 
 pub(super) fn assignment_after_enable(assignment: &Value, config: &Value) -> bool {
+    event_after_enable(
+        &assignment["created_at"],
+        &config["enabledAfter"],
+        config["projectStore"] == "cloud",
+    )
+}
+
+pub(super) fn issue_after_enable(event: &Value, config: &Value, issue: &Value) -> bool {
+    match config["issueScopeTags"].as_array() {
+        Some(scopes) => scopes.iter().any(|scope| {
+            super::personal_stand_in::issue_tags_match(scope, issue)
+                && event_after_enable(
+                    &event["created_at"],
+                    &scope["enabledAfter"],
+                    config["projectStore"] == "cloud",
+                )
+        }),
+        None => assignment_after_enable(event, config),
+    }
+}
+
+fn event_after_enable(event: &Value, boundary: &Value, cloud: bool) -> bool {
     let parse = |value: &Value| {
         value
             .as_str()
             .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
     };
-    match (
-        parse(&assignment["created_at"]),
-        parse(&config["enabledAfter"]),
-    ) {
-        (Some(assigned), Some(enabled)) if config["projectStore"] == "cloud" => {
+    match (parse(event), parse(boundary)) {
+        (Some(assigned), Some(enabled)) if cloud => {
             // MySQL assignment records have second precision; compare the same precision.
             assigned.timestamp() >= enabled.timestamp()
         }

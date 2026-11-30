@@ -29,6 +29,7 @@ mod issue_badges;
 pub mod milestones;
 mod my_work;
 mod ordering;
+mod personal_team_project;
 #[path = "project_coordination.rs"]
 mod project_coordination;
 #[path = "project_coordination_commands.rs"]
@@ -52,9 +53,6 @@ use super::model::{
 mod local_automation;
 pub(super) use local_automation::on_status_changed;
 pub(super) use project_status::runtime_transition_status;
-
-#[path = "runner_dispatch.rs"]
-mod runner_dispatch;
 
 #[cfg(test)]
 #[path = "runner_routing_tests.rs"]
@@ -89,6 +87,9 @@ pub mod personal_stand_in;
 #[path = "stand_in_lifecycle.rs"]
 mod stand_in_lifecycle;
 
+#[path = "stand_in_ghost_proposals.rs"]
+mod stand_in_ghost_proposals;
+pub use stand_in_ghost_proposals::GHOST_LEARNING_AXES;
 #[path = "stand_in_proposals.rs"]
 mod stand_in_proposals;
 
@@ -97,8 +98,20 @@ mod stand_in_memories;
 #[path = "stand_in_memory_progress.rs"]
 mod stand_in_memory_progress;
 
+#[path = "stand_in_collected_observations.rs"]
+mod stand_in_collected_observations;
 #[path = "stand_in_inbox.rs"]
 mod stand_in_inbox;
+#[path = "stand_in_rework.rs"]
+mod stand_in_rework;
+#[path = "stand_in_rework_verification.rs"]
+mod stand_in_rework_verification;
+#[path = "stand_in_training_connections.rs"]
+mod stand_in_training_connections;
+pub use stand_in_collected_observations::connection_message_millis;
+pub use stand_in_training_connections::{
+    AcceptedReply, DeliveryRole, IdentityReplyItem, ObservedReply,
+};
 
 #[path = "stand_in_processing.rs"]
 mod stand_in_processing;
@@ -141,6 +154,8 @@ pub enum TaskRuntimeError {
     TaskNotFound,
     #[error("task changed")]
     VersionConflict,
+    #[error("Continuation requires a successful specialist turn and delivery of its result to the parent conversation")]
+    StandInRoleTurnIncomplete,
     #[error("This request reached its specialist task limit")]
     StandInRoleRequestLimit,
     #[error("This delegation branch or request has been cancelled")]
@@ -401,10 +416,12 @@ use binding_rows::insert_chat_agent;
 use binding_rows::local_workflow_stage_snapshot;
 use binding_rows::map_task_binding;
 use binding_rows::validate_local_workflow_task_binding;
-use collaboration::collaboration_agent;
 use collaboration::collaboration_group;
 use collaboration::dispatch_collaboration_group_assignment;
 use collaboration::record_assignment_change;
+use collaboration::{
+    collaboration_agent, has_active_project_team_binding, has_project_team_binding,
+};
 use execution_payload::cancel_active_executions;
 use execution_payload::local_execution_runtime_payload;
 use execution_payload::update_agent_comment;

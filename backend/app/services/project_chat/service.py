@@ -5,6 +5,7 @@
 
 import hashlib
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -203,7 +204,7 @@ def bot_runtime(row: ProjectChatAgent) -> str:
 
     metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
     runtime = metadata.get(BOT_RUNTIME_KEY)
-    if runtime not in {"codex", "claude_code", "wegent"}:
+    if runtime not in {"codex", "claude_code", "wegent", "external"}:
         raise ValueError(f"Project chat agent '{row.id}' has no valid runtime")
     return runtime
 
@@ -296,7 +297,11 @@ def compiled_bot_config(
         )
 
     if config["runtime"] != "wegent":
-        return config
+        if "teamRef" not in (row.metadata_json or {}):
+            return config
+        from app.services.project_agent_teams import project_team_config
+
+        return project_team_config(db, row, config)
 
     team_id = config.get("wegent_team_id")
     if not isinstance(team_id, int):
@@ -570,6 +575,7 @@ class ProjectChatService:
         project_id: str,
         request: ProjectChatAgentCreate,
     ) -> ProjectChatAgentView:
+        started = time.perf_counter()
         project = self._require_scope(
             db,
             user_id=user_id,
@@ -579,6 +585,10 @@ class ProjectChatService:
         )
         from app.services.runner_routing import validate_agent_policies
 
+        logger.info(
+            "Project Agent creation stage=scope elapsed_ms=%.1f",
+            (time.perf_counter() - started) * 1000,
+        )
         validate_agent_policies(
             db,
             user_id=user_id,
@@ -588,6 +598,10 @@ class ProjectChatService:
             runtime=request.runtime,
         )
         if request.runtime == "wegent":
+            logger.info(
+                "Project Agent creation stage=policies elapsed_ms=%.1f",
+                (time.perf_counter() - started) * 1000,
+            )
             self._authorize_team_binding(
                 db,
                 project,
@@ -597,6 +611,10 @@ class ProjectChatService:
             )
             from app.services.project_automation_domain import runnable_wegent_team
 
+            logger.info(
+                "Project Agent creation stage=authorization elapsed_ms=%.1f",
+                (time.perf_counter() - started) * 1000,
+            )
             runnable_wegent_team(
                 db,
                 user_id,
@@ -610,6 +628,10 @@ class ProjectChatService:
             runtime_profile_service.require_owned(
                 db, request.default_runtime_profile_id, user_id
             )
+        logger.info(
+            "Project Agent creation stage=dependencies elapsed_ms=%.1f",
+            (time.perf_counter() - started) * 1000,
+        )
         workspace_binding = ProjectChatWorkspaceBindingView(
             type="standalone",
             status="ready",
@@ -697,6 +719,10 @@ class ProjectChatService:
         }
         db.add(row)
         db.flush()
+        logger.info(
+            "Project Agent creation stage=flushed elapsed_ms=%.1f",
+            (time.perf_counter() - started) * 1000,
+        )
         if request.runtime != "wegent":
             from app.services.collaboration_permissions import (
                 collaboration_permission_service,
@@ -707,7 +733,16 @@ class ProjectChatService:
             )
         self._commit(db)
         db.refresh(row)
-        return self.agent_to_view(row, db=db, viewer_user_id=user_id)
+        logger.info(
+            "Project Agent creation stage=persisted elapsed_ms=%.1f",
+            (time.perf_counter() - started) * 1000,
+        )
+        result = self.agent_to_view(row, db=db, viewer_user_id=user_id)
+        logger.info(
+            "Project Agent creation stage=view elapsed_ms=%.1f",
+            (time.perf_counter() - started) * 1000,
+        )
+        return result
 
     def update_agent(
         self,
@@ -736,7 +771,17 @@ class ProjectChatService:
             row.name = request.name
             row.title = request.name
         metadata = dict(row.metadata_json or {})
-        runtime = request.runtime or bot_runtime(row)
+        current_runtime = bot_runtime(row)
+        if current_runtime == "external" and request.model_fields_set - {
+            "version",
+            "name",
+            "status",
+        }:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "External agents use their own connection settings",
+            )
+        runtime = request.runtime or current_runtime
         team_id = (
             request.wegent_team_id
             if "wegent_team_id" in request.model_fields_set
@@ -944,6 +989,7 @@ class ProjectChatService:
         *,
         user_id: int,
         request: ProjectChatSubscribe,
+        reconcile_ai_state: bool = True,
     ) -> list[ProjectChatMessageView]:
         self._require_scope(
             db,
@@ -975,8 +1021,11 @@ class ProjectChatService:
             )
             rows.reverse()
         reconciled = False
-        for row in rows:
-            reconciled = self._reconcile_ai_run_projection(db, row=row) or reconciled
+        if reconcile_ai_state:
+            for row in rows:
+                reconciled = (
+                    self._reconcile_ai_run_projection(db, row=row) or reconciled
+                )
         if reconciled:
             self._commit(db)
             for row in rows:
@@ -3002,7 +3051,11 @@ class ProjectChatService:
             },
             type=row.message_type,
             content=row.content,
-            metadata=row.metadata_json if isinstance(row.metadata_json, dict) else {},
+            metadata={
+                key: value
+                for key, value in metadata.items()
+                if key not in {"submission_result", "request_digest"}
+            },
             trigger_message_id=row.trigger_message_id or None,
             reply_to_message_id=row.reply_to_message_id or None,
             root_message_id=row.thread_root_message_id or None,
@@ -3042,7 +3095,7 @@ class ProjectChatService:
                     else view.type
                 ),
                 "metadata": shared_message_metadata(
-                    row.metadata_json, include_runtime=runtime_shared
+                    view.metadata, include_runtime=runtime_shared
                 ),
                 "runtime_address": view.runtime_address if runtime_shared else None,
                 "trace_state": (

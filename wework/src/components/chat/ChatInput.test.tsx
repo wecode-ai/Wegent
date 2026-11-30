@@ -434,6 +434,33 @@ describe('ChatInput', () => {
     expect(form).toHaveAttribute('data-short-expanded', 'true')
   })
 
+  test.each(['desktop', 'compact'] as const)(
+    'keeps the %s composer in send mode when the assistant view hides pause',
+    async variant => {
+      const onSubmit = vi.fn()
+      const props = {
+        value: '',
+        onChange: vi.fn(),
+        onSubmit,
+        onPause: vi.fn(),
+        disabled: false,
+        variant,
+        isStreaming: true,
+      }
+      const { rerender } = render(<ChatInput {...props} showPauseButton={false} />)
+
+      expect(screen.getByTestId('send-message-button')).toBeDisabled()
+      expect(screen.queryByTestId('pause-response-button')).not.toBeInTheDocument()
+
+      rerender(<ChatInput {...props} value="继续修复" showPauseButton={false} />)
+      await userEvent.click(screen.getByTestId('send-message-button'))
+      expect(onSubmit).toHaveBeenCalledWith('继续修复')
+
+      rerender(<ChatInput {...props} />)
+      expect(screen.getByTestId('pause-response-button')).toBeEnabled()
+    }
+  )
+
   test('shows desktop send button for a draft while the assistant is streaming', async () => {
     const onSubmit = vi.fn()
 
@@ -523,16 +550,25 @@ describe('ChatInput', () => {
     expect(
       screen.getByTestId('send-after-turn-option').querySelector('.lucide-clock-3')
     ).toBeInTheDocument()
+    const shortcutSelector = '[data-slot="menu-shortcut"]'
     const sendAfterTurnOption = screen.getByTestId('send-after-turn-option')
-    expect(sendAfterTurnOption.querySelector('.lucide-corner-down-left')).toBeInTheDocument()
-    expect(
-      screen.getByTestId('guide-current-turn-option').querySelector('.lucide-corner-down-left')
-    ).not.toBeInTheDocument()
-    expect(screen.getByTestId('interrupt-and-send-option')).toHaveTextContent(/⇧|Shift/)
-    expect(
-      within(screen.getByTestId('interrupt-and-send-option')).getByLabelText('Enter')
-    ).toBeInTheDocument()
-    await userEvent.click(screen.getByTestId('interrupt-and-send-option'))
+    const sendAfterTurnShortcuts = sendAfterTurnOption.querySelectorAll(shortcutSelector)
+    expect(sendAfterTurnShortcuts).toHaveLength(1)
+    expect(sendAfterTurnShortcuts[0]).toHaveTextContent(/↩|Enter/)
+    expect(sendAfterTurnOption).toHaveAttribute('aria-keyshortcuts', 'Enter')
+
+    const guideOption = screen.getByTestId('guide-current-turn-option')
+    expect(guideOption.querySelectorAll(shortcutSelector)).toHaveLength(0)
+    expect(guideOption).not.toHaveAttribute('aria-keyshortcuts')
+
+    const interruptOption = screen.getByTestId('interrupt-and-send-option')
+    const interruptShortcuts = interruptOption.querySelectorAll(shortcutSelector)
+    expect(interruptShortcuts).toHaveLength(1)
+    expect(interruptShortcuts[0]).toHaveTextContent(/⌘⇧↩|Ctrl\+Shift\+Enter/)
+    expect(interruptOption.getAttribute('aria-keyshortcuts')).toMatch(
+      /^(Meta|Control)\+Shift\+Enter$/
+    )
+    await userEvent.click(interruptOption)
 
     expect(onSubmit).toHaveBeenCalledWith('立即改方向', { interruptWhenBusy: true })
   })
@@ -1096,6 +1132,40 @@ describe('ChatInput', () => {
 
     expect(setSelectedModelOption).toHaveBeenCalledWith('permissionMode', 'read-only')
   })
+
+  test.each(['desktop', 'compact'] as const)(
+    'uses only task permission controls in the %s composer when command approval is unavailable',
+    async variant => {
+      const onChangePermission = vi.fn()
+      const setSelectedModelOption = vi.fn()
+      render(
+        <ChatInput
+          value=""
+          onChange={vi.fn()}
+          onSubmit={vi.fn()}
+          disabled={false}
+          variant={variant}
+          projectChat={projectChatControls({
+            selectedModelOptions: { permissionMode: 'read-only' },
+            permissionControls: { value: 'full-access', onChange: onChangePermission },
+            setSelectedModelOption,
+          })}
+        />
+      )
+
+      if (variant === 'compact') await userEvent.click(screen.getByTestId('add-context-button'))
+      await userEvent.click(screen.getByTestId('permission-mode-menu-button'))
+      expect(screen.getByTestId('permission-mode-full-access')).toHaveAttribute(
+        'aria-current',
+        'true'
+      )
+      expect(screen.queryByTestId('command-approval-manual')).not.toBeInTheDocument()
+      await userEvent.click(screen.getByTestId('permission-mode-workspace-write'))
+
+      expect(onChangePermission).toHaveBeenCalledWith('workspace-write')
+      expect(setSelectedModelOption).not.toHaveBeenCalled()
+    }
+  )
 
   test('shows compact pause button while the assistant is streaming', async () => {
     const onPause = vi.fn()

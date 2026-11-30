@@ -2,34 +2,47 @@ import {
   copyDshBrowserAuthentication,
   dshBrowserRequestHeaders,
 } from '../runtime/dsh-browser-auth.js'
-import {
-  app,
-  BrowserWindow,
-  Menu,
-  WebContentsView,
-  session,
-  shell,
-  type ContextMenuParams,
-  type DownloadItem,
-  type MenuItemConstructorOptions,
-  type WebContents,
-} from 'electron'
+import { BrowserWindow, WebContentsView, session, shell, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   BrowserHistoryStore,
   type BrowserHistoryEntry,
   type BrowserHistorySearch,
 } from './browser-history-store.js'
+import { BrowserDownloads } from './browser-downloads.js'
 import { BrowserAgentApprovals, type BrowserApprovalDecision } from './browser-agent-approvals.js'
+import type { DownloadTargetPolicy } from './download-target-policy.js'
+import { createNativeContextMenuActions, installContextMenu } from './image-context-actions.js'
 import { isGeneratedLocalFilePreview, prepareLocalFileNavigation } from './local-file-preview.js'
 import { withDebuggerSession } from './debugger-session.js'
-import { BrowserScriptEvaluator } from './browser-script-evaluator.js'
+import {
+  BrowserScriptEvaluator,
+  type BrowserScriptEvaluationOptions,
+} from './browser-script-evaluator.js'
 import {
   BrowserDeviceMetricsController,
   type BrowserDeviceMetrics,
 } from './browser-device-metrics.js'
+import {
+  approvalTargetChanged,
+  nativeClickPoint,
+  resolveFileInputTarget,
+  resolveNativeClickTarget,
+  sameClickTransform,
+  sameNativeClickTarget,
+  sameTargetPage,
+  type BrowserClickTransform,
+  type BrowserNativeClickTargetSnapshot,
+  type BrowserTargetPage,
+  type BrowserUploadTargetSnapshot,
+} from './browser-approved-targets.js'
+import {
+  BrowserApprovedUploads,
+  type ApprovedUploadFile,
+  type ApprovedUploadSnapshot,
+} from './browser-approved-uploads.js'
 import {
   captureWebContentsDataUrl,
   type WebContentsCaptureOptions,
@@ -69,8 +82,9 @@ interface BrowserEntry {
   previewSourceUrl: string | null
   deviceMetrics: BrowserDeviceMetricsController
   navigationError: BrowserPageState['navigationError']
-  historyId: string | null
+  historyVisit: { id: string | null } | null
   historyGeneration: number
+  navigationRevision: number
   initialNavigation: boolean
   navigationCompletion: Promise<void>
   pendingLocalNavigation?: symbol
@@ -110,14 +124,6 @@ interface BrowserAgentCursorArrivalWaiter {
   moveSequence: number
   resolve: (arrived: boolean) => void
   timeout: NodeJS.Timeout
-}
-
-interface BrowserDownload {
-  id: string
-  item: DownloadItem
-  label: string
-  nativeLabel: string
-  path: string | null
 }
 
 export interface BrowserRequestHeaderRule {
@@ -165,7 +171,7 @@ export class EmbeddedBrowserManager {
     }>
   >()
   private readonly activeTabs = new Map<string, string>()
-  private readonly downloads = new Map<string, BrowserDownload>()
+  readonly downloads: BrowserDownloads
   private readonly agentControlPaused = new Set<string>()
   private readonly agentActive = new Set<string>()
   private readonly agentApprovals = new BrowserAgentApprovals(label =>
@@ -189,6 +195,7 @@ export class EmbeddedBrowserManager {
   >()
   private readonly requestHeaderRules = new Map<string, BrowserRequestHeaderRule>()
   private readonly history: BrowserHistoryStore
+  private readonly approvedUploads = new BrowserApprovedUploads()
   private agentCursorSequence = 0
   private eventSequence = 0
   private historyGeneration = 0
@@ -198,15 +205,24 @@ export class EmbeddedBrowserManager {
     private readonly onEvent: (event: BrowserHostEvent) => void = () => {},
     private readonly openWeworkScheme: (url: string) => void = url => {
       void shell.openExternal(url)
-    }
+    },
+    private readonly downloadPolicy?: Pick<
+      DownloadTargetPolicy,
+      'apply' | 'downloadUrlAs' | 'downloadsFolder'
+    >
   ) {
+    this.downloads = new BrowserDownloads(dataDirectory, event =>
+      this.emit('download', { ...event })
+    )
     this.history = new BrowserHistoryStore(join(dataDirectory, 'browser-history.json'))
     const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
-    browserSession.on('will-download', (_event, item, webContents) => {
+    browserSession.on('will-download', (event, item, webContents) => {
+      this.downloadPolicy?.apply(item, webContents)
+      if (event.defaultPrevented) return
       const entry = [...this.entries.values()].find(
         candidate => candidate.contents.id === webContents.id
       )
-      if (entry) this.trackDownload(entry, item)
+      if (entry) this.downloads.track(entry, item)
     })
     browserSession.webRequest.onBeforeSendHeaders((details, callback) => {
       callback({ requestHeaders: this.requestHeaders(details.url, details.requestHeaders) })
@@ -479,8 +495,9 @@ export class EmbeddedBrowserManager {
       previewSourceUrl: null,
       deviceMetrics: new BrowserDeviceMetricsController(contents),
       navigationError: null,
-      historyId: null,
+      historyVisit: null,
       historyGeneration: this.historyGeneration,
+      navigationRevision: 0,
       initialNavigation: true,
       navigationCompletion: Promise.resolve(),
       scripts: new BrowserScriptEvaluator(contents),
@@ -500,9 +517,23 @@ export class EmbeddedBrowserManager {
       if (contents.isDevToolsOpened()) contents.closeDevTools()
       else contents.openDevTools({ mode: 'detach', activate: true })
     })
-    contents.on('context-menu', (_event, params) => {
-      this.showContextMenu(entry, params)
-    })
+    installContextMenu(
+      contents,
+      'browser',
+      createNativeContextMenuActions(contents, url => this.requestPopupTab(entry.label, url), {
+        canReload: () => Boolean(this.currentVisibleUrl(entry) || entry.requestedUrl),
+        requestAnnotation: (mode, x, y) => {
+          this.emit('annotation-request', {
+            label: entry.label,
+            nativeLabel: entry.nativeLabel,
+            mode,
+            x,
+            y,
+          })
+        },
+        saveUrlAs: url => this.saveUrlAs(entry.label, url),
+      })
+    )
     contents.setWindowOpenHandler(({ url }) => {
       if (url.startsWith('wework://')) {
         this.openWeworkScheme(url)
@@ -531,7 +562,7 @@ export class EmbeddedBrowserManager {
     contents.on('did-stop-loading', emitPageState)
     contents.on('page-title-updated', emitPageState)
     contents.on('page-title-updated', (_event, title) => {
-      if (entry.historyId) void this.history.backfillTitle(entry.historyId, title)
+      if (entry.historyVisit?.id) void this.history.backfillTitle(entry.historyVisit.id, title)
     })
     const commitNavigation = (url: string) => {
       // The host's bootstrap commit can arrive after the requested navigation
@@ -568,9 +599,10 @@ export class EmbeddedBrowserManager {
     })
     contents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
       if (isMainFrame) {
+        entry.navigationRevision += 1
         this.agentApprovals.cancelLabel(entry.label)
         entry.navigationError = null
-        entry.historyId = null
+        entry.historyVisit = null
         entry.historyGeneration = this.historyGeneration
       }
     })
@@ -668,58 +700,164 @@ export class EmbeddedBrowserManager {
   async evaluate(
     label: string,
     expression: string,
-    options: { awaitPromise?: boolean } = {}
+    options: BrowserScriptEvaluationOptions = {}
   ): Promise<unknown> {
     // Hidden guests can execute Electron's script while leaving its isolated-world
     // reply Promise pending. Return the main-world result through Chromium instead.
     return this.required(label).scripts.evaluate(expression, options)
   }
 
-  async uploadFiles(
+  async inspectUploadTarget(
     label: string,
-    selector: string | null,
-    files: string[]
-  ): Promise<{ selector: string }> {
-    const contents = this.required(label).contents
+    selector: string | null
+  ): Promise<BrowserUploadTargetSnapshot> {
+    const entry = this.required(label)
+    const { contents } = entry
+    const page = targetPage(entry)
     return withDebuggerSession(contents, async target => {
-      const effectiveSelector = selector?.trim() || 'input[type="file"]'
-      const { root } = (await target.sendCommand('DOM.getDocument', { depth: 1 })) as {
-        root: { nodeId: number }
+      const resolved = await resolveFileInputTarget(target, selector)
+      if (this.required(label) !== entry || !sameTargetPage(page, targetPage(entry))) {
+        throw approvalTargetChanged('The file input page changed during inspection.')
       }
-      const { nodeId } = (await target.sendCommand('DOM.querySelector', {
-        nodeId: root.nodeId,
-        selector: effectiveSelector,
-      })) as { nodeId: number }
-      if (!nodeId) {
-        throw new Error(
-          `No file input element matches selector "${effectiveSelector}" in the embedded browser.`
-        )
+      return {
+        ...page,
+        selector: resolved.selector,
+        backendNodeId: resolved.backendNodeId,
       }
-      await target.sendCommand('DOM.setFileInputFiles', { files, nodeId })
-      return { selector: effectiveSelector }
     })
   }
 
-  clickAt(label: string, x: number, y: number): void {
-    const contents = this.required(label).contents
-    const point = {
-      x: Math.max(0, Math.round(x)),
-      y: Math.max(0, Math.round(y)),
+  async uploadFiles(
+    label: string,
+    selector: string | null,
+    files: string[],
+    expectedTarget?: BrowserUploadTargetSnapshot,
+    beforeCommit?: () => Promise<void | string[]>,
+    beforeDispatch?: () => void
+  ): Promise<{ selector: string }> {
+    const entry = this.required(label)
+    const { contents } = entry
+    return withDebuggerSession(contents, async target => {
+      const resolve = async () => {
+        try {
+          const resolved = await resolveFileInputTarget(target, selector)
+          if (
+            expectedTarget &&
+            (this.required(label) !== entry ||
+              !sameTargetPage(expectedTarget, targetPage(entry)) ||
+              resolved.selector !== expectedTarget.selector ||
+              resolved.backendNodeId !== expectedTarget.backendNodeId)
+          ) {
+            throw approvalTargetChanged('The approved file input or page changed.')
+          }
+          return resolved
+        } catch (error) {
+          if (!expectedTarget) throw error
+          throw approvalTargetChanged(
+            'The approved file input is no longer available or has changed.'
+          )
+        }
+      }
+      let resolved = await resolve()
+      const committedFiles = (await beforeCommit?.()) ?? files
+      if (expectedTarget) resolved = await resolve()
+      beforeDispatch?.()
+      await target.sendCommand('DOM.setFileInputFiles', {
+        files: committedFiles,
+        nodeId: resolved.nodeId,
+      })
+      return { selector: resolved.selector }
+    })
+  }
+
+  stageApprovedUpload(
+    file: ApprovedUploadFile,
+    signal: AbortSignal
+  ): Promise<ApprovedUploadSnapshot> {
+    return this.approvedUploads.create(file, signal)
+  }
+
+  async inspectNativeClickTarget(
+    label: string,
+    x: number,
+    y: number
+  ): Promise<BrowserNativeClickTargetSnapshot> {
+    const entry = this.required(label)
+    return withDebuggerSession(entry.contents, target =>
+      this.nativeClickTarget(entry, target, nativeClickPoint(x, y))
+    )
+  }
+
+  async clickAt(
+    label: string,
+    x: number,
+    y: number,
+    expectedTarget?: BrowserNativeClickTargetSnapshot,
+    beforeDispatch?: () => void
+  ): Promise<void> {
+    const entry = this.required(label)
+    const { contents } = entry
+    const point = nativeClickPoint(x, y)
+    const move = () => {
+      contents.focus()
+      contents.sendInputEvent({ type: 'mouseMove', ...point })
     }
-    contents.focus()
-    contents.sendInputEvent({ type: 'mouseMove', ...point })
-    contents.sendInputEvent({
-      type: 'mouseDown',
-      ...point,
-      button: 'left',
-      clickCount: 1,
-    })
-    contents.sendInputEvent({
-      type: 'mouseUp',
-      ...point,
-      button: 'left',
-      clickCount: 1,
-    })
+    if (expectedTarget) {
+      await withDebuggerSession(contents, async target => {
+        const verify = async () => {
+          try {
+            const actual = await this.nativeClickTarget(entry, target, point)
+            if (this.required(label) !== entry || !sameNativeClickTarget(actual, expectedTarget)) {
+              throw approvalTargetChanged('The approved click target changed.')
+            }
+          } catch {
+            throw approvalTargetChanged(
+              'The approved click target is no longer available or has changed.'
+            )
+          }
+        }
+        await verify()
+        beforeDispatch?.()
+        this.assertNativeClickContext(label, entry, expectedTarget)
+        move()
+        // Hover or focus can change the hit target before the button events.
+        await verify()
+        beforeDispatch?.()
+        this.assertNativeClickContext(label, entry, expectedTarget)
+        sendNativeClick(contents, point)
+      })
+      return
+    }
+    beforeDispatch?.()
+    move()
+    sendNativeClick(contents, point)
+  }
+
+  private async nativeClickTarget(
+    entry: BrowserEntry,
+    target: { sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown> },
+    point: { x: number; y: number }
+  ): Promise<BrowserNativeClickTargetSnapshot> {
+    const page = targetPage(entry)
+    const transform = targetTransform(entry)
+    const resolved = await resolveNativeClickTarget(target, point, transform.scale)
+    const snapshot = { ...page, ...transform, ...resolved }
+    this.assertNativeClickContext(entry.label, entry, snapshot)
+    return snapshot
+  }
+
+  private assertNativeClickContext(
+    label: string,
+    entry: BrowserEntry,
+    expected: BrowserNativeClickTargetSnapshot
+  ): void {
+    if (
+      this.required(label) !== entry ||
+      !sameTargetPage(expected, targetPage(entry)) ||
+      !sameClickTransform(expected, targetTransform(entry))
+    ) {
+      throw approvalTargetChanged('The approved click target or coordinate transform changed.')
+    }
   }
 
   state(label: string): BrowserPageState {
@@ -768,9 +906,7 @@ export class EmbeddedBrowserManager {
     }
     if (this.agentControlPaused.delete(entry.label)) this.agentControlPaused.add(target)
     this.agentApprovals.cancelLabel(entry.label)
-    for (const download of this.downloads.values()) {
-      if (download.label === entry.label) download.label = target
-    }
+    this.downloads.relabel(entry.label, target)
     this.entries.delete(entry.label)
     entry.label = target
     this.entries.set(target, entry)
@@ -1071,6 +1207,7 @@ export class EmbeddedBrowserManager {
 
   async clearData(kinds: string[] | null): Promise<number> {
     const clearAll = !kinds || kinds.length === 0
+    if (clearAll) this.downloads.clearHistory()
     if (clearAll || kinds.includes('history')) {
       this.historyGeneration += 1
       await this.history.clear()
@@ -1196,40 +1333,30 @@ export class EmbeddedBrowserManager {
     return BrowserWindow.getAllWindows().length + detachedInspectors
   }
 
-  pauseDownload(id: string): void {
-    const download = this.requiredDownload(id)
-    if (download.item.getState() === 'progressing') {
-      download.item.pause()
-      this.emitDownload(download, 'paused')
-    }
+  async openDownloadsFolder(): Promise<void> {
+    if (!this.downloadPolicy) throw new Error('Download folder is unavailable')
+    const path = this.downloadPolicy.downloadsFolder()
+    const info = await stat(path)
+    if (!info.isDirectory()) throw new Error('Download folder is unavailable')
+    const error = await shell.openPath(path)
+    if (error) throw new Error(error)
   }
 
-  resumeDownload(id: string): void {
-    const download = this.requiredDownload(id)
-    if (!download.item.canResume()) {
-      throw new Error(`Embedded browser download cannot resume: ${id}`)
+  saveUrlAs(label: string, url: string): void {
+    const entry = this.required(label)
+    if (this.downloadPolicy) {
+      this.downloadPolicy.downloadUrlAs(entry.contents, url)
+      return
     }
-    download.item.resume()
-    this.emitDownload(download, 'progress')
-  }
-
-  async deleteDownload(id: string): Promise<void> {
-    const download = this.requiredDownload(id)
-    if (download.item.getState() === 'progressing') download.item.cancel()
-    if (download.path) await rm(download.path, { force: true })
-    this.emitDownload(download, 'deleted')
-    this.downloads.delete(id)
+    entry.contents.downloadURL(url)
   }
 
   layoutAll(): void {
     // Renderer-owned <webview> elements follow their DOM layout automatically.
   }
 
-  stop(): void {
-    for (const download of this.downloads.values()) {
-      if (download.item.getState() === 'progressing') download.item.cancel()
-    }
-    this.downloads.clear()
+  stop(): Promise<void> {
+    this.downloads.stop()
     for (const id of [...this.backgroundPages.keys()]) this.closeBackgroundPage(id)
     this.requestHeaderRules.clear()
     this.closeMany([...this.entries.keys()])
@@ -1240,6 +1367,7 @@ export class EmbeddedBrowserManager {
       }
     }
     this.attachmentWaiters.clear()
+    return this.approvedUploads.stop()
   }
 
   private required(label: string): BrowserEntry {
@@ -1247,50 +1375,6 @@ export class EmbeddedBrowserManager {
     const entry = this.entries.get(normalized)
     if (!entry) throw new Error(`Embedded browser is unavailable: ${normalized}`)
     return entry
-  }
-
-  private trackDownload(entry: BrowserEntry, item: DownloadItem): void {
-    const download: BrowserDownload = {
-      id: randomUUID(),
-      item,
-      label: entry.label,
-      nativeLabel: entry.nativeLabel,
-      path: item.getSavePath() || null,
-    }
-    this.downloads.set(download.id, download)
-    this.emitDownload(download, 'started')
-    item.on('updated', (_event, state) => {
-      download.path = item.getSavePath() || download.path
-      this.emitDownload(download, state === 'interrupted' ? 'failed' : 'progress')
-    })
-    item.once('done', (_event, state) => {
-      download.path = item.getSavePath() || download.path
-      this.emitDownload(download, state === 'completed' ? 'finished' : 'failed')
-    })
-  }
-
-  private requiredDownload(id: string): BrowserDownload {
-    const download = this.downloads.get(id)
-    if (!download) {
-      throw new Error(`Embedded browser download is unavailable: ${id}`)
-    }
-    return download
-  }
-
-  private emitDownload(
-    download: BrowserDownload,
-    status: 'started' | 'progress' | 'paused' | 'finished' | 'failed' | 'deleted'
-  ): void {
-    this.emit('download', {
-      id: download.id,
-      label: download.label,
-      nativeLabel: download.nativeLabel,
-      url: download.item.getURL(),
-      path: download.path,
-      status,
-      receivedBytes: download.item.getReceivedBytes(),
-      totalBytes: download.item.getTotalBytes(),
-    })
   }
 
   private emitPageState(entry: BrowserEntry): void {
@@ -1368,15 +1452,11 @@ export class EmbeddedBrowserManager {
 
   private async recordHistoryVisit(entry: BrowserEntry): Promise<void> {
     const url = this.currentVisibleUrl(entry)
-    if (
-      !url ||
-      !isHistoryRecordableUrl(url) ||
-      entry.historyGeneration !== this.historyGeneration
-    ) {
-      return
-    }
-    const historyId = await this.history.recordVisit(url, Date.now(), entry.contents.getTitle())
-    if (entry.historyGeneration === this.historyGeneration) entry.historyId = historyId
+    if (!url || entry.historyGeneration !== this.historyGeneration) return
+    // A completed write belongs to this visit even if another page has since loaded.
+    const visit: { id: string | null } = { id: null }
+    entry.historyVisit = visit
+    visit.id = await this.history.recordVisit(url, Date.now(), entry.contents.getTitle())
   }
 
   private recordNavigationFailure(
@@ -1387,56 +1467,6 @@ export class EmbeddedBrowserManager {
   ): void {
     entry.navigationError = { code, message, url }
     this.emitPageState(entry)
-  }
-
-  private showContextMenu(entry: BrowserEntry, params: ContextMenuParams): void {
-    const contents = entry.contents
-    const labels = embeddedBrowserContextMenuLabels(app.getLocale())
-    const requestAnnotation = (mode: 'quick' | 'batch') => {
-      this.emit('annotation-request', {
-        label: entry.label,
-        nativeLabel: entry.nativeLabel,
-        mode,
-        x: params.x,
-        y: params.y,
-      })
-    }
-    const items: MenuItemConstructorOptions[] = [
-      {
-        label: labels.quickAnnotate,
-        click: () => requestAnnotation('quick'),
-      },
-      {
-        label: labels.annotate,
-        click: () => requestAnnotation('batch'),
-      },
-      { type: 'separator' },
-    ]
-    if (isPlainBrowserContext(params)) {
-      items.push(
-        {
-          label: labels.back,
-          enabled: contents.navigationHistory.canGoBack(),
-          click: () => contents.navigationHistory.goBack(),
-        },
-        {
-          label: labels.forward,
-          enabled: contents.navigationHistory.canGoForward(),
-          click: () => contents.navigationHistory.goForward(),
-        },
-        {
-          label: labels.reload,
-          enabled: Boolean(this.currentVisibleUrl(entry) || entry.requestedUrl),
-          click: () => contents.reload(),
-        },
-        { type: 'separator' }
-      )
-    }
-    items.push({
-      label: labels.inspect,
-      click: () => contents.inspectElement(params.x, params.y),
-    })
-    Menu.buildFromTemplate(items).popup()
   }
 
   private emit(type: BrowserHostEvent['type'], payload: Record<string, unknown>): void {
@@ -1640,58 +1670,34 @@ function validRemoteBrowserUrl(value: string): string {
   return url.toString()
 }
 
+function targetPage(entry: BrowserEntry): BrowserTargetPage {
+  return {
+    contentsId: entry.contents.id,
+    url: entry.contents.getURL(),
+    navigationRevision: entry.navigationRevision,
+  }
+}
+
+function targetTransform(entry: BrowserEntry): BrowserClickTransform {
+  const metrics = entry.deviceMetrics.inputTransform()
+  if (!metrics)
+    throw approvalTargetChanged(
+      'Browser device metrics are changing; inspect the click target again.'
+    )
+  const scale = entry.contents.getZoomFactor() * metrics.scale
+  if (!Number.isFinite(scale) || scale <= 0)
+    throw approvalTargetChanged('The click coordinates could not be verified.')
+  return { scale, metricsRevision: metrics.revision, emulated: metrics.emulated }
+}
+
+function sendNativeClick(contents: WebContents, point: { x: number; y: number }) {
+  contents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 })
+  contents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 })
+}
+
 function isBrowserUrl(value: string): boolean {
   try {
     return ['http:', 'https:', 'file:', 'about:'].includes(new URL(value).protocol)
-  } catch {
-    return false
-  }
-}
-
-interface EmbeddedBrowserContextMenuLabels {
-  quickAnnotate: string
-  annotate: string
-  back: string
-  forward: string
-  reload: string
-  inspect: string
-}
-
-function embeddedBrowserContextMenuLabels(language: string): EmbeddedBrowserContextMenuLabels {
-  if (language.trim().toLowerCase().startsWith('zh')) {
-    return {
-      quickAnnotate: '快速评论',
-      annotate: '评论',
-      back: '返回',
-      forward: '前进',
-      reload: '重新加载',
-      inspect: '检查',
-    }
-  }
-  return {
-    quickAnnotate: 'Quick annotate',
-    annotate: 'Annotate',
-    back: 'Back',
-    forward: 'Forward',
-    reload: 'Reload',
-    inspect: 'Inspect',
-  }
-}
-
-function isPlainBrowserContext(params: ContextMenuParams): boolean {
-  return (
-    !params.isEditable &&
-    params.formControlType === 'none' &&
-    params.mediaType === 'none' &&
-    !params.linkURL &&
-    !params.srcURL &&
-    !params.selectionText.trim()
-  )
-}
-
-function isHistoryRecordableUrl(value: string): boolean {
-  try {
-    return ['http:', 'https:', 'file:'].includes(new URL(value).protocol)
   } catch {
     return false
   }

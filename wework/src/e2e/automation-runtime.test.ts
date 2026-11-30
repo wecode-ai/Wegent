@@ -1,3 +1,7 @@
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { DesktopE2EServer } from '../../e2e/desktop/modules/desktop-server.mjs'
+import * as nativeRuntime from '../../electron/src/host/e2e-runtime-request'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { expandCompletedProcessing } from '../../e2e/desktop/modules/streaming-text-fixture.mjs'
 import type { DesktopControlCommand } from '@/extensions/desktop-control-contract'
@@ -75,6 +79,39 @@ function installNativeModelOwner() {
 }
 
 describe('Electron desktop E2E automation', () => {
+  test.each([
+    { label: 'omitted', value: undefined, params: {} },
+    { label: 'empty', value: '', params: {} },
+    { label: 'whitespace', value: ' \t\n ', params: {} },
+    { label: 'fresh false', value: JSON.stringify({ fresh: false }), params: { fresh: false } },
+    { label: 'fresh true', value: JSON.stringify({ fresh: true }), params: { fresh: true } },
+  ])('forwards fresh owned-process options ($label)', async ({ value, params }) => {
+    const snapshot = { processes: [], degraded: [] }
+    const native = vi.spyOn(desktopHost, 'invokeDesktopHost').mockResolvedValue(snapshot as never)
+    const results: Array<{ ok: boolean; value: string }> = []
+    let polls = 0
+    vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
+      if (url.includes('/commands?')) {
+        if (++polls > 1) return new Response(null, { status: 410 })
+        return new Response(
+          JSON.stringify({
+            id: 'fresh-owned-processes',
+            action: 'getOwnedProcessSnapshot',
+            selector: 'body',
+            ...(value === undefined ? {} : { value }),
+          })
+        )
+      }
+      if (url.endsWith('/results')) results.push(JSON.parse(String(options?.body)))
+      return new Response('{}')
+    })
+    await runDesktopControlClient('http://127.0.0.1:43111', 'main')
+    expect(native).toHaveBeenCalledWith('diagnostics.processSnapshot', params)
+    expect(results).toContainEqual(
+      expect.objectContaining({ ok: true, value: JSON.stringify(snapshot) })
+    )
+  })
+
   test('forwards startup splash size changes through the native host', async () => {
     const previous = { width: 1000, height: 620, maximized: false }
     const native = vi.spyOn(desktopHost, 'invokeDesktopHost').mockResolvedValue(previous as never)
@@ -365,21 +402,177 @@ describe('Electron desktop E2E automation', () => {
     }
   )
 
+  test('dispatches each Runtime control command once even if a poll redelivers it', async () => {
+    const requestRuntime = vi.fn().mockResolvedValue(undefined)
+    const verificationWindow = window as Window & { weworkElectronVerification?: unknown }
+    verificationWindow.weworkElectronVerification = { requestRuntime }
+    const command = { id: 'runtime-request', action: 'fetchLocalRuntime', value: '{}' }
+    const polls = [command, command, { ...command, id: 'next-request' }]
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (!url.includes('/commands?')) return Response.json({})
+      const next = polls.shift()
+      return next ? Response.json(next) : new Response(null, { status: 410 })
+    })
+    try {
+      await runDesktopControlClient('http://127.0.0.1:43111', 'main')
+      expect(requestRuntime.mock.calls.map(([input]) => input.command.id)).toEqual([
+        'runtime-request',
+        'next-request',
+      ])
+    } finally {
+      delete verificationWindow.weworkElectronVerification
+    }
+  })
+
+  test('delivers a Runtime result while Renderer ACK and IPC continuations are blocked', async () => {
+    const nativeFetch = globalThis.fetch
+    const control = new DesktopE2EServer('/workspace')
+    await control.start()
+    let runtimeRequests = 0
+    const runtimeCookies: Array<string | undefined> = []
+    const runtime = createServer((request, response) => {
+      runtimeCookies.push(request.headers.cookie)
+      runtimeRequests += 1
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end('{"running":false}')
+    })
+    runtime.listen(0, '127.0.0.1')
+    await once(runtime, 'listening')
+    const address = runtime.address() as { port: number }
+    let releaseRendererAck!: () => void
+    let releaseIpcContinuation!: () => void
+    const rendererAck = new Promise<void>(resolve => {
+      releaseRendererAck = resolve
+    })
+    const ipcContinuation = new Promise<void>(resolve => {
+      releaseIpcContinuation = resolve
+    })
+    let closing = false
+    let ipcReturned = false
+    let rendererAcks = 0
+    const verificationWindow = window as Window & { weworkElectronVerification?: unknown }
+    verificationWindow.weworkElectronVerification = {
+      async requestRuntime(input: unknown) {
+        const result = await nativeRuntime.completeE2ERuntimeControl(
+          { VITE_WEWORK_E2E: 'true', WEWORK_E2E_CONTROL_URL: control.controlUrl },
+          input,
+          async () => [{ name: 'dsh-auth-test', value: 'fixture-session' }],
+          nativeFetch
+        )
+        await ipcContinuation
+        ipcReturned = true
+        return result
+      },
+    }
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (closing && input.includes('/commands?')) return new Response(null, { status: 410 })
+      const response = await nativeFetch(input, init)
+      if (input.endsWith('/started')) {
+        rendererAcks += 1
+        const read = response.arrayBuffer.bind(response)
+        response.arrayBuffer = async () => {
+          await rendererAck
+          if (closing) throw new Error('Renderer fixture closed')
+          return read()
+        }
+      }
+      return response
+    })
+    const client = runDesktopControlClient(control.controlUrl, 'main')
+    let receipt: string | undefined
+    let commandError: unknown
+    let commandId: string | undefined
+    try {
+      await control.awaitReady()
+      void control
+        .command('fetchLocalRuntime', 'body', {
+          value: JSON.stringify({ url: `http://127.0.0.1:${address.port}/wework/transcript` }),
+          timeoutMs: 100,
+          preserveResultAcrossClientReplacement: true,
+        })
+        .then(
+          value => {
+            receipt = value
+          },
+          error => {
+            commandError = error
+          }
+        )
+      await vi.waitFor(() => expect(runtimeRequests).toBe(1), { timeout: 1000 })
+      await vi.waitFor(() => expect(receipt).toBeDefined(), { timeout: 1000 })
+      commandId = control.commandHistory[0].id
+      expect(JSON.parse(receipt!)).toMatchObject({ status: 200, body: '{"running":false}' })
+      expect(commandError).toBeUndefined()
+      expect(runtimeCookies).toEqual(['dsh-auth-test=fixture-session'])
+      expect(rendererAcks).toBe(0)
+      expect(ipcReturned).toBe(false)
+      expect(
+        control.controlTransportHistory.filter(
+          event => event.event === 'result-received' && event.commandId === commandId
+        )
+      ).toHaveLength(1)
+    } finally {
+      closing = true
+      releaseRendererAck()
+      releaseIpcContinuation()
+      const id = commandId ?? control.commandHistory[0]?.id
+      if (id && control.commandResults.has(id)) {
+        await nativeFetch(`${control.controlUrl}/results`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id,
+            clientId: control.activeControlClientId,
+            ok: false,
+            error: 'Fixture cleanup',
+          }),
+        })
+      }
+      // Retire the client at the server so already-issued polls also receive 410.
+      await nativeFetch(`${control.controlUrl}/ready`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientId: 'cleanup-client',
+          windowLabel: 'main',
+          location: 'http://localhost/',
+        }),
+      })
+      await client
+      delete verificationWindow.weworkElectronVerification
+      runtime.closeAllConnections()
+      await Promise.all([
+        control.close(),
+        new Promise<void>(resolve => runtime.close(() => resolve())),
+      ])
+    }
+  })
+
   test.each([false, true])(
     'allows an authenticated RPC to overlap later commands and reports its failure: %s',
     async failHeldRequest => {
-      let resolveHeld!: (value: unknown) => void
+      let resolveHeld!: (value: Response) => void
       let rejectHeld!: (error: Error) => void
-      const held = new Promise((resolve, reject) => {
+      const held = new Promise<Response>((resolve, reject) => {
         resolveHeld = resolve
         rejectHeld = reject
       })
-      const requestRuntime = vi.fn(async (input: { url: string }) => {
-        if (input.url.endsWith('/held')) return held
+      const nativeRequest: typeof fetch = async (input, options) => {
+        const url = String(input)
+        if (url.startsWith('http://127.0.0.1:43111/')) return fetch(url, options)
+        if (url.endsWith('/held')) return held
         if (failHeldRequest) rejectHeld(new Error('Held RPC failed'))
-        else resolveHeld({ status: 200, body: 'held result' })
-        return { status: 200, body: 'overlapping result' }
-      })
+        else resolveHeld(new Response('held result'))
+        return new Response('overlapping result')
+      }
+      const requestRuntime = vi.fn((input: unknown) =>
+        nativeRuntime.completeE2ERuntimeControl(
+          { VITE_WEWORK_E2E: 'true', WEWORK_E2E_CONTROL_URL: 'http://127.0.0.1:43111' },
+          input,
+          async () => [{ name: 'dsh-auth-test', value: 'fixture-session' }],
+          nativeRequest
+        )
+      )
       const verificationWindow = window as Window & { weworkElectronVerification?: unknown }
       verificationWindow.weworkElectronVerification = { requestRuntime }
       const command = (id: string): DesktopControlCommand => ({
@@ -411,18 +604,68 @@ describe('Electron desktop E2E automation', () => {
         expect(results[0]).toMatchObject({ id: 'origin', ok: true, value: window.location.origin })
         expect(results.find(result => result.id === 'overlapping')).toMatchObject({
           ok: true,
-          value: JSON.stringify({ status: 200, body: 'overlapping result' }),
+          value: JSON.stringify({
+            status: 200,
+            headers: { 'content-type': 'text/plain;charset=UTF-8' },
+            body: 'overlapping result',
+          }),
         })
         expect(results.find(result => result.id === 'held')).toMatchObject(
           failHeldRequest
             ? { ok: false, error: 'Held RPC failed' }
-            : { ok: true, value: JSON.stringify({ status: 200, body: 'held result' }) }
+            : {
+                ok: true,
+                value: JSON.stringify({
+                  status: 200,
+                  headers: { 'content-type': 'text/plain;charset=UTF-8' },
+                  body: 'held result',
+                }),
+              }
         )
       } finally {
         delete verificationWindow.weworkElectronVerification
       }
     }
   )
+
+  test('ignores a polled Runtime command that was already dispatched and completed', async () => {
+    const completed = Promise.withResolvers<void>()
+    const command: DesktopControlCommand = {
+      id: 'delayed-runtime-delivery',
+      action: 'fetchLocalRuntime',
+      selector: 'body',
+      value: JSON.stringify({ url: 'http://127.0.0.1:3000/wework/fixture' }),
+    }
+    const requestRuntime = vi.fn(async (input: nativeRuntime.RuntimeControlInput) => ({
+      id: input.command.id,
+      clientId: input.clientId,
+    }))
+    const verificationWindow = window as Window & { weworkElectronVerification?: unknown }
+    verificationWindow.weworkElectronVerification = { requestRuntime }
+    let polls = 0
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (!url.includes('/commands?')) return new Response('{}')
+      polls++
+      if (polls === 1) return new Response(JSON.stringify(command))
+      if (polls === 2) {
+        // This response was selected before Native acknowledged admission.
+        await completed.promise
+        return new Response(JSON.stringify(command))
+      }
+      return new Response(null, { status: 410 })
+    })
+    try {
+      const client = runDesktopControlClient('http://127.0.0.1:43111', 'main')
+      await vi.waitFor(() => expect(requestRuntime).toHaveBeenCalledOnce())
+      await requestRuntime.mock.results[0].value
+      completed.resolve()
+      await client
+      expect(requestRuntime).toHaveBeenCalledOnce()
+    } finally {
+      completed.resolve()
+      delete verificationWindow.weworkElectronVerification
+    }
+  })
 
   test('registers before polling and stops when the server retires the client', async () => {
     let register!: (response: Response) => void
@@ -689,6 +932,11 @@ describe('Electron desktop E2E automation', () => {
         kind === 'element'
           ? [
               { id: 'start-metrics', action: 'startElementMetricsSampling', value: '10000' },
+              {
+                id: 'recent-widths',
+                action: 'getElementMetricsSample',
+                value: 'recentWidths',
+              },
               { id: 'stop-metrics', action: 'stopElementMetricsSampling' },
             ]
           : [
@@ -721,12 +969,24 @@ describe('Electron desktop E2E automation', () => {
       })
       void runDesktopControlClient('http://127.0.0.1:43111', 'main')
       try {
-        await vi.waitFor(() => expect(results).toHaveLength(2))
+        await vi.waitFor(() => expect(results).toHaveLength(kind === 'element' ? 3 : 2))
         expect(results.every(result => result.ok)).toBe(true)
-        const sample = JSON.parse(results[1].value!)
+        const sample = JSON.parse(results.at(-1)!.value!)
         expect(sample.done).toBe(true)
         expect(sample.frames.length).toBeGreaterThan(0)
         expect(sample.frames.at(-1).time).toBeLessThan(10000)
+        if (kind === 'element') {
+          const status = JSON.parse(results[1].value!)
+          expect(status.done).toBe(false)
+          expect(status.initialWidth).toBe(sample.frames[0].clientWidth)
+          expect(status.recentWidths.length).toBeGreaterThan(0)
+          expect(status.recentWidths.length).toBeLessThanOrEqual(2)
+          expect(status.recentWidths).toEqual(
+            Array(status.recentWidths.length).fill(sample.frames[0].clientWidth)
+          )
+          expect(status).not.toHaveProperty('frames')
+          expect(sample.expired).toBe(false)
+        }
       } finally {
         root.remove()
       }

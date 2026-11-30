@@ -6,6 +6,7 @@ use brz_mysql::{MysqlRow, MysqlService};
 
 pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     seed_pull_schema(&mysql).await;
+    verify_explicit_device_grants(&mysql).await;
     let app = crate::app_test_support::app(mysql.clone());
     let command = PullCommand {
         owner_user_id: 7,
@@ -14,12 +15,31 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         runtime_instance_id: "runtime",
         environment: "local",
         runner_catalog: None,
+        dispatch_protocol_version: 2,
     };
     assert_eq!(
         pull_execution(&app, &command).await.unwrap(),
         json!({"success": true, "task": null, "workspace_cleanup_intents": []}),
     );
+    verify_pull_leaves_pending_assignments_for_admission(&app, &command).await;
     seed_candidates(&mysql).await;
+    mysql
+        .execute(
+            "UPDATE loop_items SET title='Parent Issue' WHERE id='issue-4'",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql
+        .execute(
+            "UPDATE loop_item_executions SET execution_payload=? WHERE id=4",
+            (
+                json!({"origin_context":{"workflow_task_title":"Collect runtime evidence"}})
+                    .to_string(),
+            ),
+        )
+        .await
+        .unwrap();
     let runner = resolve_owned_device_alias(&mysql, 7, "runner")
         .await
         .unwrap()
@@ -134,7 +154,80 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     let reserved = unconfirmed_claim(&app, &command).await.unwrap().unwrap();
     assert_eq!(reserved.id, candidate.id);
     assert_eq!(reserved.runtime_task_id, prepared.runtime_task_id);
+    let (title,): (String,) = mysql.fetch_one(
+        "SELECT task_title FROM loop_items WHERE resource_type='execution' AND loop_item_id='issue-4' AND task_id=?",
+        (reserved.runtime_task_id.as_str(),),
+    ).await.unwrap();
+    assert_eq!(title, "Collect runtime evidence");
     verify_cleanup_intents(&app).await;
+}
+
+async fn verify_explicit_device_grants(mysql: &MysqlService) {
+    use crate::background_jobs::project::authority::execution_environment_ids_on;
+
+    for scope in ["workspace", "project"] {
+        mysql
+            .execute(
+                "UPDATE resource_members SET status='revoked'
+             WHERE resource_type='Device' AND resource_id=2002 AND entity_type=?",
+                (scope,),
+            )
+            .await
+            .unwrap();
+        let devices = execution_environment_ids_on(&mut &*mysql, "1001", "")
+            .await
+            .unwrap();
+        assert!(
+            devices.is_empty(),
+            "{scope} revocation must deny the device"
+        );
+        mysql
+            .execute(
+                "UPDATE resource_members SET status='approved'
+             WHERE resource_type='Device' AND resource_id=2002 AND entity_type=?",
+                (scope,),
+            )
+            .await
+            .unwrap();
+    }
+    let devices = execution_environment_ids_on(&mut &*mysql, "1001", "")
+        .await
+        .unwrap();
+    assert_eq!(devices.into_iter().collect::<Vec<_>>(), [2002]);
+}
+
+async fn verify_pull_leaves_pending_assignments_for_admission(
+    app: &AppState,
+    command: &PullCommand<'_>,
+) {
+    app.mysql
+        .execute(
+            "INSERT INTO loop_item_executions
+         (id,loop_item_id,cloud_project_id,executor_owner_user_id,assigner_user_id,
+          execution_environment,execution_device_id,status,execution_payload,version)
+         VALUES (8,'unrelated','1002',8,8,'local','another-runner','queued',
+                 '{\"runtime_selection\":{\"assignment_request\":{}}}',1)",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        pull_execution(app, command).await.unwrap(),
+        json!({"success": true, "task": null, "workspace_cleanup_intents": []}),
+    );
+    let (status, version): (String, i64) = app
+        .mysql
+        .fetch_one(
+            "SELECT status,version FROM loop_item_executions WHERE id=8",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!((status.as_str(), version), ("queued", 1));
+    app.mysql
+        .execute("DELETE FROM loop_item_executions WHERE id=8", ())
+        .await
+        .unwrap();
 }
 
 async fn verify_cleanup_intents(app: &AppState) {

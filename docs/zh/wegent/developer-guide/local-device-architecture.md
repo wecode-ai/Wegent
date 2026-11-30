@@ -64,6 +64,8 @@ Backend 从 Task Token 对应的 assistant subtask 捕获 executor 名称和 nam
 
 打包后的 Wework Electron app 默认走本地优先模式。该模式不启动前端 Node dev server，也不在本机额外启动一个 HTTP Backend 服务；React 界面运行在 Electron renderer 内，Electron 主进程提供 app 内部命令层。
 
+Core DSH 以固定路径提供内置界面插件的 JavaScript 入口。渲染器在入口 URL 中带上当前构建的源码 SHA，避开同源下旧版本遗留的缓存。入口响应使用 `no-store`，带内容哈希的资源仍可长期缓存，以保证工作台与插件从同一构建加载 React 上下文。
+
 本地优先模式包含 Electron 主进程、executor sidecar 和 core DSH 三个本机运行时角色：
 
 ```mermaid
@@ -502,6 +504,8 @@ Claude Code、Agno 运行时和 Codex 任务 shell 都会收到一组任务身�
 
 项目模式下访问 Claude 或 Codex 模型 API 时，executor 会在直接启动的运行时上下文中加入 `wecode-project: <project_id>` 请求头，并补齐 `wecode-action: wegent`、`wecode-source: wegent-local`、`wecode-executor: <runtime>` 来源标识，其中 Claude Code 使用 `claudecode`，Codex 使用 `codex`。Claude Code 本地模式会先合并 executor 启动进程环境和运行时环境里已有的 `ANTHROPIC_CUSTOM_HEADERS`，再追加 project 标识，并同时写入 `ANTHROPIC_CUSTOM_HEADERS` 与 `DEFAULT_HEADERS`/`default_headers` 环境变量，保证直接 Claude Code 子进程和下游模型网关读取到一致的 header 集合；Codex 在 Wegent 管理 provider 配置时写入 provider 的 `http_headers`，使用个人 Codex 配置且显式指定 provider 时也会对该 provider 注入同一 project 请求头。
 
+Wework 桌面应用启动本地 executor 时，会传入 Electron 报告的应用版本。executor 向模型发送请求时会附上 `x-wework-version`、`x-wework-platform` 和 `x-wework-arch`，分别表示应用版本、操作系统和执行架构。经 Wegent 模型网关的请求使用网关的上游请求头转发机制，模型服务收到相同的字段名。
+
 ### 聊天任务设备解析与 Claude Code 启动上下文
 
 普通聊天 Task 通过本地 executor 执行时，Backend 在创建或继续任务前解析真实派发设备，优先级如下：
@@ -528,37 +532,37 @@ Backend 处理设备回调时，同一 subtask 的队列写回、文本存储、
 ## 🔄 任务执行流程
 
 ```mermaid
-flowchart TB
-    subgraph "前端"
-        UI[聊天界面]
-        DS[设备选择器]
+flowchart LR
+    P["task:execute"] --> A["admit_platform_turn"]
+    L["runtime.tasks.*"] --> B["schedule_turn"]
+    A --> C["submit_turn"]
+    B --> C
+    C --> Q["RuntimeTurnScheduler"]
+    Q --> S["start_authorized_turn"]
+    S --> H["launch_shell_turn"]
+    H --> Claude["Claude Code"]
+    H --> Codex["Codex"]
+```
+
+同一会话有正在运行的 turn 时，新请求在共享队列等待。重派显式取消旧 attempt。Shell 退出后释放容量，平台回执和会话历史仍使用各自的协议。
+
+```mermaid
+sequenceDiagram
+    participant In as Protocol adapter
+    participant R as RuntimeWorkRpcHandler
+    participant J as Command journal
+    participant S as Shell
+    participant O as Event observer
+    In->>R: 接单与防重
+    R->>J: 恢复已接单请求
+    opt New execution
+        R->>S: 启动一个 turn
+        loop
+            S-->>O: 执行事件
+            O-->>In: 按原协议投递
+        end
+        S-->>R: ExecutionOutcome
     end
-
-    subgraph "后端服务"
-        DR[设备路由器]
-        TS[任务服务]
-        WS[WebSocket 处理器]
-    end
-
-    subgraph "本地设备"
-        EX[Executor 客户端]
-        SDK[Claude Code SDK]
-    end
-
-    UI --> DS
-    DS -->|选择设备| UI
-    UI -->|chat:send| WS
-    WS --> DR
-    DR -->|验证在线| TS
-    TS -->|创建子任务| DR
-    DR -->|task:execute| EX
-    EX --> SDK
-    SDK -->|执行| EX
-    EX -->|task:progress| WS
-    WS -->|chat:chunk| UI
-
-    style DR fill:#14B8A6,color:#fff
-    style EX fill:#14B8A6,color:#fff
 ```
 
 ### 本地协作小组编排

@@ -12,7 +12,7 @@ import { AutomationDetailWorkspace } from '@/features/automations/AutomationDeta
 import {
   automationDraftFromAutomation,
   automationModelFields,
-  automationWorkspaceTarget,
+  automationProjectTargetForPath,
   buildAutomationProjectOptions,
   emptyAutomationDraft,
   initialGoalFromAutomationDraft,
@@ -28,7 +28,7 @@ import { buildRuntimeTaskRoute, navigateTo } from '@/lib/navigation'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
-import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
+import { getWorkbenchDeviceIds, resolveWorkbenchDeviceId } from '@/lib/workbench-device'
 import { track } from '@/telemetry/client'
 import type { RuntimeSendRequest, RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
 import type {
@@ -59,6 +59,7 @@ const EMPTY_AUTOMATION_RUNS: AutomationRun[] = []
 
 export interface AutomationNavigationHandle {
   requestLeave(action: () => void): void
+  returnToList?(): void
 }
 
 export function AutomationsPage({
@@ -68,13 +69,13 @@ export function AutomationsPage({
   initialAutomationId,
   detailOnly = false,
   onClose,
-  onDirtyChange,
+  onEditorChange,
   onNavigate,
   ref,
 }: {
   embedded?: boolean
   ref?: Ref<AutomationNavigationHandle>
-  onDirtyChange?(dirty: boolean): void
+  onEditorChange?(open: boolean, dirty: boolean): void
   onNavigate?(action: () => void): void
   standInDeviceId?: string
   initialAutomationId?: string
@@ -160,8 +161,8 @@ export function AutomationsPage({
   }
   const source = owner.source
   const subscribeDraft = useCallback(
-    (notify: () => void) => source.subscribe(notify, onDirtyChange),
-    [source, onDirtyChange]
+    (notify: () => void) => source.subscribe(notify, onEditorChange),
+    [source, onEditorChange]
   )
   const {
     selectedAutomationId,
@@ -189,13 +190,8 @@ export function AutomationsPage({
     loadAutomations,
     loadRuns,
   } = source
-  useImperativeHandle(ref, () => ({ requestLeave }), [requestLeave])
-  const subscribeCatalog = useCallback(
-    (notify: () => void) => source.subscribeCatalog(notify, state.runtimeWork),
-    [source, state.runtimeWork]
-  )
   const catalog = useSyncExternalStore(
-    subscribeCatalog,
+    source.subscribeCatalog,
     source.catalog.getSnapshot,
     source.catalog.getSnapshot
   )
@@ -229,6 +225,7 @@ export function AutomationsPage({
       : null
   const error = operationError ?? listError ?? runsError
   const [query, setQuery] = useState('')
+  const [rowFocusRequest, setRowFocusRequest] = useState<{ id: string }>()
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -261,37 +258,29 @@ export function AutomationsPage({
     })
   }, [automations, query, statusFilter])
 
-  const defaultWorkspacePathForDevice = useCallback(
-    (deviceId: string) => {
-      if (
-        state.currentRuntimeTask?.deviceId === deviceId &&
+  const defaultProjectTargetForDevice = (deviceId: string) => {
+    const projects = state.runtimeWork?.projects ?? []
+    if (state.currentRuntimeTask?.deviceId === deviceId && state.currentRuntimeTask.workspacePath) {
+      return automationProjectTargetForPath(
+        projects,
+        deviceId,
         state.currentRuntimeTask.workspacePath
-      ) {
-        return state.currentRuntimeTask.workspacePath
-      }
-      if (state.standaloneDeviceId === deviceId && state.standaloneWorkspacePath) {
-        return state.standaloneWorkspacePath
-      }
-      const currentProjectWork = state.currentProject
-        ? state.runtimeWork?.projects.find(
-            project => runtimeProjectUiId(project.project) === state.currentProject?.id
-          )
-        : null
-      return currentProjectWork
-        ? (buildAutomationProjectOptions([currentProjectWork], deviceId)[0]?.workspacePath ?? '')
-        : ''
-    },
-    [
-      state.currentProject,
-      state.currentRuntimeTask,
-      state.runtimeWork?.projects,
-      state.standaloneDeviceId,
-      state.standaloneWorkspacePath,
-    ]
-  )
+      )
+    }
+    if (state.standaloneDeviceId === deviceId && state.standaloneWorkspacePath) {
+      return automationProjectTargetForPath(projects, deviceId, state.standaloneWorkspacePath)
+    }
+    const currentProjectWork = projects.find(
+      project => runtimeProjectUiId(project.project) === state.currentProject?.id
+    )
+    return currentProjectWork
+      ? (buildAutomationProjectOptions([currentProjectWork], deviceId)[0]?.target ?? null)
+      : null
+  }
 
   const openCreate = (template?: Partial<AutomationDraft>) =>
     requestLeave(() => {
+      setRowFocusRequest(undefined)
       const device = standInDeviceId
         ? state.devices.find(item => item.device_id === standInDeviceId)
         : localDevices.find(canUseForProjectCreation)
@@ -299,7 +288,7 @@ export function AutomationsPage({
       const nextDraft = emptyAutomationDraft(
         device && (isCloudDevice(device) || isRemoteDevice(device)) ? 'cloud' : 'local',
         deviceId,
-        defaultWorkspacePathForDevice(deviceId),
+        defaultProjectTargetForDevice(deviceId),
         projectChat.selectedModel,
         projectChat.selectedModelOptions
       )
@@ -347,10 +336,11 @@ export function AutomationsPage({
 
   const selectAutomation = (automation: Automation) =>
     requestLeave(() => {
+      setRowFocusRequest(undefined)
       source.resolveInitialSelection()
       setSelectedAutomationId(automation.id)
       setEditing(automation)
-      setDraft(automationDraftFromAutomation(automation, state.runtimeWork))
+      setDraft(automationDraftFromAutomation(automation))
       setDirty(false)
     })
 
@@ -370,7 +360,7 @@ export function AutomationsPage({
             ...current,
             source,
             deviceId,
-            workspacePath: defaultWorkspacePathForDevice(deviceId),
+            projectTarget: defaultProjectTargetForDevice(deviceId),
             conversationMode: 'independent',
           }
         : current
@@ -421,12 +411,18 @@ export function AutomationsPage({
     if (!draft.deviceId) {
       throw new Error(t('todo.automation_target_required', '请选择设备'))
     }
+    const project = draft.conversationMode === 'independent' ? draft.projectTarget : null
     const projectTarget =
-      draft.conversationMode === 'independent'
-        ? buildAutomationProjectOptions(state.runtimeWork?.projects ?? [], draft.deviceId).find(
-            option => option.workspacePath === draft.workspacePath
-          )?.target
-        : null
+      project?.workspacePath &&
+      project.projectId == null &&
+      project.deviceWorkspaceId == null &&
+      !project.runtimeProjectKey
+        ? automationProjectTargetForPath(
+            state.runtimeWork?.projects ?? [],
+            resolveWorkbenchDeviceId(state.devices, draft.deviceId) ?? draft.deviceId,
+            project.workspacePath
+          )
+        : project
     const taskRequest: RuntimeTaskCreateRequest = {
       schemaVersion: 2,
       ...(standInOwner
@@ -435,7 +431,7 @@ export function AutomationsPage({
           ? { standInOwner: editing.taskRequest.standInOwner }
           : {}),
       deviceId: draft.deviceId,
-      ...automationWorkspaceTarget(projectTarget),
+      ...(projectTarget ?? { standaloneChatWorkspace: true }),
       runtime: 'codex',
       message: draft.prompt.trim(),
       title: draft.name.trim(),
@@ -505,6 +501,7 @@ export function AutomationsPage({
       if (detailOnly) {
         onClose?.()
       } else if (standInOwner) {
+        if (editing) setRowFocusRequest({ id: response.automation.id })
         setSelectedAutomationId(null)
         setEditing(null)
         setDraft(null)
@@ -565,8 +562,10 @@ export function AutomationsPage({
 
   const deleteAutomation = async (automation: Automation) => {
     if (!automationApi) return
-    if (!(await requestConfirmation(t('todo.automation_delete_confirm', '删除这个自动化？'))))
-      return
+    const message = standInOwner
+      ? t('standIn.workspace.connection_schedule_delete', { name: automation.name })
+      : t('todo.automation_delete_confirm', '删除这个自动化？')
+    if (!(await requestConfirmation(message))) return
     const isCurrent = source.capture(true)
     if (!isCurrent()) return
     try {
@@ -594,12 +593,14 @@ export function AutomationsPage({
         onClose?.()
         return
       }
+      if (standInOwner && editing) setRowFocusRequest({ id: editing.id })
       source.resolveInitialSelection()
       setSelectedAutomationId(null)
       setEditing(null)
       setDraft(null)
       setDirty(false)
     })
+  useImperativeHandle(ref, () => ({ requestLeave, returnToList: closeDetail }))
   const handleOpenRuntimeTask = async (address: RuntimeTaskAddress) => {
     const isCurrent = source.capture()
     if (!isCurrent()) return
@@ -659,13 +660,14 @@ export function AutomationsPage({
           confirmLabel={t('standIn.personal.discard')}
           cancelLabel={t('standIn.personal.keep_editing')}
           confirmTestId="automation-discard"
+          destructive
           cancelTestId="automation-keep-editing"
           onConfirm={() => {
             const action = pendingNavigation
             setPendingNavigation(null)
             setDraftError(null)
             setDirty(false)
-            setDraft(editing ? automationDraftFromAutomation(editing, state.runtimeWork) : null)
+            setDraft(editing ? automationDraftFromAutomation(editing) : null)
             if (!editing) setSelectedAutomationId(null)
             action?.()
           }}
@@ -793,6 +795,7 @@ export function AutomationsPage({
                   query={query}
                   statusFilter={statusFilter}
                   selectedAutomationId={selectedAutomationId}
+                  rowFocusRequest={rowFocusRequest}
                   locale={locale}
                   loading={loading}
                   error={error}

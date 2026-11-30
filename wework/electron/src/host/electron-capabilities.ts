@@ -42,6 +42,7 @@ import {
 } from './capability-router.js'
 import type { RendererHealthSnapshot } from './renderer-health.js'
 import type { SmartAppManager } from './smart-app-manager.js'
+import { observeSmartAppInstall } from './smart-app-install-diagnostics.js'
 import type { PreferencesStore } from './preferences-store.js'
 import type { RendererStorageStore } from './renderer-storage-store.js'
 import type { OpenAiCatalogStore } from './openai-catalog-store.js'
@@ -247,7 +248,10 @@ export function showElectronNotification(
           })
           navigation.events?.publish('notification-reply', {})
         }
-      : undefined
+      : undefined,
+    () => {
+      navigation.events?.publish('notification-lifecycle', { status: 'failed' })
+    }
   )
 }
 
@@ -299,6 +303,9 @@ export interface ElectronE2EHost {
   processExplorerWindowSnapshot: () => Promise<ProcessExplorerWindowSnapshot>
   setProcessExplorerWindowSize: (width: number, height: number) => void
   closeProcessExplorerWindow: () => void
+  setProcessExplorerWindowHidden: (hidden: boolean) => void
+  spawnProcessExplorerFixture: () => Promise<{ pid: number }>
+  stopProcessExplorerFixture: () => Promise<{ stopped: boolean }>
   dockVisible: () => boolean
   getSystemDragContext: () => { conversationTitle: string | null; presentationId: number | null }
   runtimeDiagnostics: () => {
@@ -389,12 +396,19 @@ export function createElectronCapabilityRouter(
       windowHeight: 0,
       alwaysOnTop: false,
       menuBarVisible: false,
+      visibility: '',
+      summary: '',
+      rows: [],
       testIds: [],
       text: '',
       layout: { viewportWidth: 0, tableClientWidth: 0, tableScrollWidth: 0 },
     }),
     setProcessExplorerWindowSize: () => undefined,
     closeProcessExplorerWindow: () => undefined,
+    setProcessExplorerWindowHidden: () => undefined,
+    spawnProcessExplorerFixture: () =>
+      Promise.reject(new Error('The process explorer fixture is unavailable')),
+    stopProcessExplorerFixture: () => Promise.resolve({ stopped: false }),
     dockVisible: () => true,
     getSystemDragContext: () => ({ conversationTitle: null, presentationId: null }),
     runtimeDiagnostics: () => ({
@@ -617,14 +631,25 @@ export function createElectronCapabilityRouter(
     return browser.capture(label)
   })
   router.register('browser.pauseDownload', params =>
-    browser.pauseDownload(stringParam(params, 'id'))
+    browser.downloads.pause(stringParam(params, 'id'))
   )
   router.register('browser.resumeDownload', params =>
-    browser.resumeDownload(stringParam(params, 'id'))
+    browser.downloads.resume(stringParam(params, 'id'))
   )
   router.register('browser.deleteDownload', params =>
-    browser.deleteDownload(stringParam(params, 'id'))
+    browser.downloads.delete(stringParam(params, 'id'))
   )
+  router.register('browser.listDownloads', () => browser.downloads.list())
+  router.register('browser.removeDownloadRecord', params =>
+    browser.downloads.removeRecord(stringParam(params, 'id'))
+  )
+  router.register('browser.openDownload', params =>
+    browser.downloads.openFile(stringParam(params, 'id'), false)
+  )
+  router.register('browser.revealDownload', params =>
+    browser.downloads.openFile(stringParam(params, 'id'), true)
+  )
+  router.register('browser.openDownloadsFolder', () => browser.openDownloadsFolder())
   router.register('browser.setRequestHeaderRule', params =>
     browser.setRequestHeaderRule({
       id: stringParam(params, 'id'),
@@ -909,6 +934,18 @@ export function createElectronCapabilityRouter(
     assertE2EEnabled('Process Explorer test controls')
     e2eHost.closeProcessExplorerWindow()
   })
+  router.register('e2e.setProcessExplorerWindowHidden', params => {
+    assertE2EEnabled('Process Explorer test controls')
+    e2eHost.setProcessExplorerWindowHidden(booleanParam(params, 'hidden') ?? true)
+  })
+  router.register('e2e.spawnProcessExplorerFixture', () => {
+    assertE2EEnabled('Process Explorer test controls')
+    return e2eHost.spawnProcessExplorerFixture()
+  })
+  router.register('e2e.stopProcessExplorerFixture', () => {
+    assertE2EEnabled('Process Explorer test controls')
+    return e2eHost.stopProcessExplorerFixture()
+  })
   router.register('e2e.setReducedMotion', async params => {
     const contents = e2eHost.captureTarget('main')
     if (!contents || contents.isDestroyed()) {
@@ -1171,6 +1208,7 @@ export function createElectronCapabilityRouter(
       requiredIntegerParam(params, 'length')
     )
   )
+  router.register('notification.isSupported', () => Notification.isSupported())
   router.register('notification.openSettings', async () => {
     const url =
       process.platform === 'darwin'
@@ -1222,7 +1260,15 @@ export function createElectronCapabilityRouter(
   router.register('notification.acknowledgeReply', params =>
     acknowledgeNotificationReply(stringParam(params, 'id'), stringParam(params, 'accountKey'))
   )
-  router.register('preferences.get', () => preferences.read())
+  router.register('preferences.get', async params => {
+    const snapshot = await preferences.readSnapshot()
+    if (params.requireReadable === true && !snapshot.readable)
+      throw new HostCapabilityError(
+        'preferences_unreadable',
+        'Application preferences are unreadable'
+      )
+    return snapshot.preferences
+  })
   const updatePreferences = async (
     preferencePatch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
@@ -1434,15 +1480,21 @@ export function createElectronCapabilityRouter(
       releaseId: requiredIntegerParam(params, 'releaseId'),
     })
   )
-  router.register('smartApps.install', params =>
-    requiredSmartApps(smartApps).install({
-      archivePath: stringParam(params, 'archivePath'),
-      expectedSha256: stringParam(params, 'expectedSha256'),
-      modelKey: nullableStringParam(params, 'modelKey'),
-      smartAppId: nullableIntegerParam(params, 'smartAppId'),
-      releaseId: nullableIntegerParam(params, 'releaseId'),
-    })
-  )
+  router.register('smartApps.install', async params => {
+    const observe = observeSmartAppInstall(process.env)
+    observe?.('handler_received')
+    try {
+      return await requiredSmartApps(smartApps).install({
+        archivePath: stringParam(params, 'archivePath'),
+        expectedSha256: stringParam(params, 'expectedSha256'),
+        modelKey: nullableStringParam(params, 'modelKey'),
+        smartAppId: nullableIntegerParam(params, 'smartAppId'),
+        releaseId: nullableIntegerParam(params, 'releaseId'),
+      })
+    } finally {
+      observe?.('handler_finished')
+    }
+  })
   router.register('smartApps.start', params =>
     requiredSmartApps(smartApps).start({
       installationId: stringParam(params, 'installationId'),
@@ -1650,7 +1702,11 @@ export function registerDesktopServiceCapabilities(
     developer.setProcessExplorerAlwaysOnTop(booleanParam(params, 'alwaysOnTop') ?? false)
   )
   router.register('diagnostics.processSnapshot', async (options: ProcessSnapshotOptions = {}) => {
-    const snapshotOptions = { waitForSystemProcesses: options?.waitForSystemProcesses !== false }
+    if (options?.fresh !== undefined && typeof options.fresh !== 'boolean') invalidParam('fresh')
+    const snapshotOptions = {
+      waitForSystemProcesses: options?.waitForSystemProcesses !== false,
+      ...(options?.fresh === undefined ? {} : { fresh: options.fresh }),
+    }
     if (process.env.VITE_WEWORK_E2E !== 'true')
       return services.processExplorer.snapshot(snapshotOptions)
     const startedAt = Date.now()
@@ -1685,6 +1741,14 @@ export function registerDesktopServiceCapabilities(
   router.register('feedback.confirmBundle', params =>
     services.feedback.confirm(feedbackDecisionParam(params))
   )
+  router.register('feedback.submitBundle', params => {
+    const request = recordParam(params, 'request')
+    return services.feedback.submit(
+      requiredStringValue(request.stagingId, 'request.stagingId'),
+      requiredStringValue(request.title, 'request.title'),
+      requiredStringValue(request.description, 'request.description')
+    )
+  })
   router.register('feedback.discardBundle', params =>
     services.feedback.discard(feedbackDecisionParam(params))
   )
@@ -1936,6 +2000,7 @@ export function registerBrowserHistoryCapabilities(
       endTimeMs: nullableIntegerParam(params, 'endTimeMs') ?? null,
       offset: integerParam(params, 'offset') ?? 0,
       maxResults: integerParam(params, 'maxResults') ?? 100,
+      ...(params.distinctUrls === true && { distinctUrls: true }),
     })
   )
   router.register('browser.historyRemove', params =>

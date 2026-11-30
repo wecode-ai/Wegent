@@ -77,7 +77,9 @@ class LoopItemUpdate(BaseModel):
     position: LoopItemPosition | None = None
     runner_selection: RunnerSelection | None = None
     notify_assignee: bool = True
+    redeliver: bool = False
     version: int = Field(ge=1)
+    archived: bool | None = None
     security_level: Literal["open", "related"] | None = None
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
@@ -102,6 +104,8 @@ class LoopItemUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_assignee(self) -> "LoopItemUpdate":
+        if "archived" in self.model_fields_set and self.archived is None:
+            raise ValueError("archived cannot be null")
         if "security_level" in self.model_fields_set and self.security_level is None:
             raise ValueError("security_level cannot be null")
         values = [
@@ -116,7 +120,20 @@ class LoopItemUpdate(BaseModel):
         ]
         if len(values) > 1:
             raise ValueError("Only one assignee may be selected")
+        if self.redeliver and (
+            not self.assignee_user_id
+            or not self.notify_assignee
+            or self.model_fields_set
+            - {"version", "assignee_user_id", "notify_assignee", "redeliver"}
+        ):
+            raise ValueError(
+                "Redelivery requires only a human assignee and notification"
+            )
         return self
+
+
+class LoopItemDelete(BaseModel):
+    version: int = Field(ge=1)
 
 
 class LoopItemReorder(BaseModel):
@@ -166,6 +183,7 @@ class LoopItemResponse(BaseModel):
     status: str
     assignee_user_id: int | None
     assignee_group_id: str | None = None
+    coordination: dict[str, Any] | None = None
     assignee_group_name: str | None = None
     assignee_name: str | None = None
     assignee_agent_id: str | None = None
@@ -367,6 +385,28 @@ class LoopItemResponse(BaseModel):
         return value
 
 
+class IssueDetailParticipant(BaseModel):
+    user_id: int
+    user_name: str | None
+    direct: bool
+
+
+class IssueDetailResource(IssueResourceParticipant):
+    team_id: int | None = None
+
+
+class IssueDetailEditContext(BaseModel):
+    participants: list[IssueDetailParticipant]
+    resources: list[IssueDetailResource]
+    archived: bool
+    has_shared_source: bool
+
+
+class LoopItemDetailResponse(LoopItemResponse):
+    edit_context: IssueDetailEditContext | None = None
+    related_issues: list[LoopItemResponse] = Field(default_factory=list)
+
+
 class LoopItemListResponse(BaseModel):
     items: list[LoopItemResponse]
 
@@ -535,7 +575,7 @@ class LoopItemTaskBindingResponse(BaseModel):
     cloud_project_id: SnowflakeId
     loop_item_id: str | None
     task_user_id: int
-    device_id: str
+    device_id: str | None
     task_id: str
     task_title: str | None
     backend_task_id: int | None
@@ -556,6 +596,11 @@ class LoopItemTaskBindingResponse(BaseModel):
     linked_by_user_id: int
     linked_at: datetime
     unlinked_at: datetime | None
+
+    @field_validator("cloud_project_id", mode="before")
+    @classmethod
+    def normalize_missing_project(cls, value: object) -> object:
+        return "" if value is None else value
 
     @field_validator("loop_item_id", "task_title", mode="before")
     @classmethod

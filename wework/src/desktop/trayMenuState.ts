@@ -1,7 +1,6 @@
 import {
   getRuntimeChatSidebarTaskItems,
   getRuntimeSidebarTaskItems,
-  getRuntimeTaskAddress,
   sortRuntimeTaskItems,
 } from '@/components/layout/runtimeTaskSidebarHelpers'
 import type {
@@ -13,10 +12,7 @@ import {
   getRuntimeTaskLifecycleKey,
   type RuntimeTaskLifecycleStoreSnapshot,
 } from '@/features/workbench/runtimeTaskLifecycle'
-import {
-  getRuntimeTaskReminderItemKey,
-  type RuntimeTaskReminderState,
-} from '@/features/workbench/runtimeTaskReminders'
+import { type RuntimeTaskReminderState } from '@/features/workbench/runtimeTaskReminders'
 import { createTrayTaskMenuId } from './trayTaskMenuId'
 
 export interface TrayMenuTaskItem {
@@ -63,7 +59,7 @@ export const EMPTY_TRAY_MENU_TASK_GROUPS: TrayMenuTaskGroups = {
 
 export interface TrayMenuTaskGroupOptions {
   reminders?: Pick<RuntimeTaskReminderState, 'unreadTaskKeys' | 'unreadCount' | 'hasRunningTasks'>
-  lifecycle?: RuntimeTaskLifecycleStoreSnapshot
+  lifecycle?: Pick<RuntimeTaskLifecycleStoreSnapshot, 'runningTaskKeys'>
   showUnread?: boolean
   showRunning?: boolean
 }
@@ -100,17 +96,7 @@ function collectRuntimeTaskItems(
     ...item,
     projectName: getProjectDisplayName(null, item.workspace, item.workspace.workspacePath),
   }))
-  const seenTaskKeys = new Set<string>()
-  const sortedItems = sortRuntimeTaskItems([...projectItems, ...chatItems]) as TrayRuntimeTaskItem[]
-
-  return sortedItems.filter(({ workspace, task }) => {
-    const taskKey = `${workspace.deviceId}\n${task.taskId}`
-    if (seenTaskKeys.has(taskKey)) {
-      return false
-    }
-    seenTaskKeys.add(taskKey)
-    return true
-  })
+  return sortRuntimeTaskItems([...projectItems, ...chatItems]) as TrayRuntimeTaskItem[]
 }
 
 function getProjectDisplayName(
@@ -130,24 +116,40 @@ function getTrayTaskTitle(task: RuntimeTaskSummary): string {
   return task.title.trim() || String(task.taskId)
 }
 
-function toTrayMenuTaskItem({
-  workspace,
-  task,
-  projectName,
-}: TrayRuntimeTaskItem): TrayMenuTaskItem {
-  const address = getRuntimeTaskAddress(workspace, task)
+function splitTrayMenuTasks(items: TrayMenuTaskItem[]) {
   return {
-    id: createTrayTaskMenuId(address),
-    title: getTrayTaskTitle(task),
-    projectName,
+    visible: items.slice(0, TRAY_MENU_TASK_LIMIT),
+    more: items.slice(TRAY_MENU_TASK_LIMIT),
   }
 }
 
-function splitTrayMenuTasks(items: TrayRuntimeTaskItem[]) {
-  return {
-    visible: items.slice(0, TRAY_MENU_TASK_LIMIT).map(toTrayMenuTaskItem),
-    more: items.slice(TRAY_MENU_TASK_LIMIT).map(toTrayMenuTaskItem),
+function indexTrayMenuTasks(runtimeWork?: RuntimeWorkListResponse | null) {
+  const byKey = new Map<string, { item: TrayMenuTaskItem; taskId: string; index: number }>()
+  const pinned: TrayMenuTaskItem[] = []
+  const recent: TrayMenuTaskItem[] = []
+  for (const { workspace, task, projectName } of collectRuntimeTaskItems(runtimeWork)) {
+    const address = { deviceId: workspace.deviceId, taskId: task.taskId }
+    const key = getRuntimeTaskLifecycleKey(address)
+    if (byKey.has(key)) continue
+    const item = { id: createTrayTaskMenuId(address), title: getTrayTaskTitle(task), projectName }
+    byKey.set(key, { item, taskId: task.taskId, index: recent.length })
+    recent.push(item)
+    if (isPinnedRuntimeTask(task)) pinned.push(item)
   }
+  return { byKey, pinned: splitTrayMenuTasks(pinned), recent: splitTrayMenuTasks(recent) }
+}
+
+const emptyTrayIndex = indexTrayMenuTasks()
+const trayIndexes = new WeakMap<RuntimeWorkListResponse, ReturnType<typeof indexTrayMenuTasks>>()
+
+function trayIndex(runtimeWork: RuntimeWorkListResponse | null | undefined) {
+  if (!runtimeWork) return emptyTrayIndex
+  let index = trayIndexes.get(runtimeWork)
+  if (!index) {
+    index = indexTrayMenuTasks(runtimeWork)
+    trayIndexes.set(runtimeWork, index)
+  }
+  return index
 }
 
 export function buildTrayMenuTaskGroups(
@@ -155,26 +157,18 @@ export function buildTrayMenuTaskGroups(
   options: TrayMenuTaskGroupOptions = {}
 ): TrayMenuTaskGroups {
   const { reminders, showUnread = true, showRunning = true } = options
-  const items = collectRuntimeTaskItems(runtimeWork)
-  const activeTasks = options.lifecycle
-    ? items.filter(({ workspace, task }) =>
-        options.lifecycle?.runningTaskKeys.has(
-          getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(workspace, task))
-        )
-      )
-    : []
-  const running = showRunning ? activeTasks : []
-  const unread =
-    showUnread && reminders
-      ? items.filter(({ workspace, task }) =>
-          reminders.unreadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
-        )
+  const { byKey, pinned, recent } = trayIndex(runtimeWork)
+  const select = (keys: ReadonlySet<string> | undefined) =>
+    keys
+      ? [...keys]
+          .flatMap(key => byKey.get(key) ?? [])
+          .sort((left, right) => left.index - right.index)
       : []
-  const pinned = items.filter(({ task }) => isPinnedRuntimeTask(task))
-  const runningTasks = splitTrayMenuTasks(running)
-  const unreadTasks = splitTrayMenuTasks(unread)
-  const pinnedTasks = splitTrayMenuTasks(pinned)
-  const recentTasks = splitTrayMenuTasks(items)
+  const activeTasks = select(options.lifecycle?.runningTaskKeys)
+  const running = showRunning ? activeTasks : []
+  const unread = showUnread ? select(reminders?.unreadTaskKeys) : []
+  const runningTasks = splitTrayMenuTasks(running.map(entry => entry.item))
+  const unreadTasks = splitTrayMenuTasks(unread.map(entry => entry.item))
 
   return {
     running: runningTasks.visible,
@@ -184,11 +178,11 @@ export function buildTrayMenuTaskGroups(
     hasRunningTasks: showRunning && activeTasks.length > 0,
     showRunningStatus: showRunning,
     runningCount: running.length,
-    activeTaskIds: activeTasks.map(({ task }) => task.taskId),
+    activeTaskIds: activeTasks.map(({ taskId }) => taskId),
     unreadCount: showUnread ? (reminders?.unreadCount ?? unread.length) : 0,
-    pinned: pinnedTasks.visible,
-    pinnedMore: pinnedTasks.more,
-    recent: recentTasks.visible,
-    recentMore: recentTasks.more,
+    pinned: pinned.visible,
+    pinnedMore: pinned.more,
+    recent: recent.visible,
+    recentMore: recent.more,
   }
 }

@@ -9,6 +9,7 @@ use super::{BuildExecutionRequestInput, KindRow, build_chat_execution_request};
 use crate::sql_test_support::mysql_rows::{MysqlRows, Row, Value as SqlValue};
 use brz_mysql::Json;
 use serde_json::{Value, json};
+use wegent_execution_preparation::skills;
 
 #[test]
 fn a_bot_without_a_model_is_a_400_with_the_source_message() {
@@ -191,6 +192,7 @@ fn chat_input<'a>(team: &'a KindRow, bot: &'a KindRow) -> BuildExecutionRequestI
         executor_namespace: "",
         executor_deleted: false,
         new_session: false,
+        allow_new_session_fallback: false,
         knowledge_base_refs: &[],
         knowledge_base_names: &[],
         web_runtime_guidance: false,
@@ -239,6 +241,43 @@ async fn chat_preserves_configured_skills_with_legacy_shell_metadata() {
 }
 
 #[tokio::test]
+async fn unproven_chat_continuation_carries_the_explicit_fallback_marker() {
+    let (team, mut bot) = chat_agent();
+    let bot_json = json!({
+        "ghostRef": {"name": "analysis-ghost", "namespace": "default"},
+        "modelRef": {"name": "test-model", "namespace": "default"},
+        "shellRef": {"name": "ClaudeCode", "namespace": "default"},
+    });
+    bot.json = Json(json!({"spec": bot_json}));
+    let mut input = chat_input(&team, &bot);
+    input.allow_new_session_fallback = true;
+    let fixture = MysqlRows::start_results(|sql| {
+        if sql.contains("FROM tasks") && sql.contains("WHERE id = ? AND user_id = ?") {
+            let owner = vec![("id", SqlValue::I64(3))];
+            (owner.clone(), vec![owner])
+        } else if sql.contains("kinds.kind = 'Shell'") {
+            coordinate_fixture(sql)
+        } else {
+            skill_fixture(sql, false, false)
+        }
+    })
+    .await;
+    let state = crate::app_test_support::app(fixture.mysql.clone());
+    let request = build_chat_execution_request(&state, &input, false, &[], None, None, None)
+        .await
+        .expect("unproven continuation request");
+
+    assert!(request.new_session);
+    assert!(request.legacy_session_fallback);
+    assert!(
+        fixture
+            .queries()
+            .iter()
+            .any(|sql| sql.contains("FROM subtasks"))
+    );
+}
+
+#[tokio::test]
 async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_current_bot() {
     let leader = stored_kind(
         2,
@@ -280,10 +319,12 @@ async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_curren
         assert_eq!(configs[0]["shell_type"], "ClaudeCode");
         if mode == "coordinate" {
             assert_eq!(configs.len(), 3);
-            assert_eq!(configs[0]["skills"], json!([ANALYSIS_SKILL]));
-            assert_eq!(configs[0]["skill_refs"][ANALYSIS_SKILL]["skill_id"], 11);
+            assert_eq!(configs[0]["skills"], json!([]));
+            assert_eq!(configs[0]["mcp_servers"], json!([]));
+            assert_eq!(configs[1]["skills"], json!([ANALYSIS_SKILL]));
+            assert_eq!(configs[1]["skill_refs"][ANALYSIS_SKILL]["skill_id"], 11);
             assert!(
-                configs[0]["mcp_servers"]
+                configs[1]["mcp_servers"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -454,20 +495,17 @@ async fn coordinate_member_skills_resolve_in_the_team_owner_and_group_scope() {
         (schema, rows)
     })
     .await;
-    let cache = crate::task_skills::kinds::KindCacheStore::<_, brz_redis::RedisService> {
-        mysql: &fixture.mysql,
-        redis: None,
-        erp: None,
-        resolvers: None,
-    };
+    let cache = crate::task_skills::kinds::KindCacheStore::<_, brz_redis::RedisService>::sql(
+        &fixture.mysql,
+    );
     let mut members = [json!({
         "skills": ["personal-tool", "group-tool"],
         "skill_refs": {"group-tool": {"namespace": "reviews"}}
     })];
-    let mut skills = super::super::skills::BotSkills::default();
+    let mut skills = skills::BotSkills::default();
     let tokens = crate::user_mcp_oauth::token_service(7, &fixture.mysql);
 
-    super::super::skills::extend_resolved_skills_from_bot_configs(
+    skills::extend_resolved_skills_from_bot_configs(
         &cache,
         &members,
         &mut skills,
@@ -478,14 +516,14 @@ async fn coordinate_member_skills_resolve_in_the_team_owner_and_group_scope() {
     )
     .await
     .unwrap();
-    super::super::skills::sync_bot_skill_refs(&mut members[0], &skills.skill_refs);
+    skills::sync_bot_skill_refs(&mut members[0], &skills.skill_refs);
 
     assert_eq!(skills.skills[0]["skill_user_id"], 42);
     assert_eq!(skills.skills[1]["skill_user_id"], 43);
     assert_eq!(members[0]["skill_refs"]["personal-tool"]["skill_id"], 21);
     assert_eq!(members[0]["skill_refs"]["group-tool"]["skill_id"], 22);
     let mut servers = Vec::new();
-    super::super::skills::append_coding_mcp(&mut servers, &skills, "ClaudeCode");
+    skills::append_coding_mcp(&mut servers, &skills, "ClaudeCode");
     assert_eq!(servers[0]["url"], "https://personal.invalid");
     assert_eq!(servers[1]["url"], "https://group.invalid");
 }
@@ -592,29 +630,43 @@ async fn a_new_git_chat_without_a_repository_url_fails_before_dispatch() {
     );
 }
 
-/// `_get_model_config` (`request_builder.py:318`), `_get_bot_skills` (`:393`)
-/// and only then `_build_bot_config` (`:415`), whose `_resolve_shell_info`
-/// (`:2219`) is the Shell read. Both flat-config failures return before the
-/// Shell call, so a failed flat config never issues a Shell query.
-#[test]
-fn the_flat_model_config_precedes_the_shell_read() {
-    let source = include_str!("request.rs");
-    let no_model = source
-        .find("None => return Err(flat_model_config_error(None, &input.bot.name)),")
-        .expect("bot-without-model raise");
-    let unresolved = source
-        .find("None => return Err(flat_model_config_error(Some(&model_name), &input.bot.name)),")
-        .expect("model-not-found raise");
-    let skills = source
-        .find("let mut skills = get_bot_skills(")
-        .expect("skill resolution");
-    let shell = source
-        .find("let (shell_type, base_image) = resolve_shell_type(state, input).await?;")
-        .expect("shell resolution");
-    assert!(
-        no_model < unresolved && unresolved < skills && skills < shell,
-        "both flat-model-config failures must return before Skill and Shell reads"
-    );
+#[tokio::test]
+async fn an_invalid_flat_model_fails_before_reading_skills_or_shell() {
+    for (model_ref, message) in [
+        (Value::Null, "Bot analysis-bot has no model configured"),
+        (
+            json!({"name":"missing-model"}),
+            "Model missing-model not found",
+        ),
+    ] {
+        let (team, mut bot) = chat_agent();
+        bot.json.0["spec"]["modelRef"] = model_ref;
+        bot.json.0["spec"]["shellRef"] = json!({"name":"missing-shell"});
+        let fixture = MysqlRows::start_results(|_| (vec![("id", SqlValue::I64(0))], vec![])).await;
+        let state = crate::app_test_support::app(fixture.mysql.clone());
+        let error = build_chat_execution_request(
+            &state,
+            &chat_input(&team, &bot),
+            false,
+            &[],
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("invalid model must abort request construction");
+
+        assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
+        assert_eq!(error.detail_message(), Some(message));
+        for query in fixture.queries() {
+            assert!(
+                !["'Skill'", "'SkillBinding'", "'Shell'"]
+                    .iter()
+                    .any(|kind| query.contains(kind)),
+                "unexpected query: {query}"
+            );
+        }
+    }
 }
 
 /// Source `TaskRequestBuilder.build` resolves `_get_bot_for_subtask` once and
@@ -623,12 +675,12 @@ fn the_flat_model_config_precedes_the_shell_read() {
 /// resolved and the builder must not issue the identical second `kinds` read.
 #[test]
 fn a_resolved_subtask_bot_skips_the_builder_reread() {
-    let source = include_str!("request.rs");
+    let source = include_str!("../../../../execution-request/src/request.rs");
     let guard = source
         .find("let subtask_bot = if input.subtask_bot_resolved {")
         .expect("the resolved-bot guard");
     let read = source
-        .find("super::subtask_bot::bot_by_id(&state.mysql, input.bot_ids.first().copied())")
+        .find("super::subtask_bot::bot_by_id(state.mysql, input.bot_ids.first().copied())")
         .expect("the bot-by-id read");
     assert!(
         guard < read,

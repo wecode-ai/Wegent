@@ -27,8 +27,9 @@ use crate::socketio::chat_session::ChatSession;
 use crate::socketio::chat_trigger::ChatTurn;
 use crate::sql_support::StatementArg;
 use crate::state::AppState;
-use crate::task_detail_api::assembly::extract_display_prompt;
 use crate::task_store::task_update_timestamp;
+use wegent_execution_request::normalize_executor_session;
+use wegent_task_views::task_detail_api::assembly::extract_display_prompt;
 
 use super::chat_support::{access_denied, error_ack, expired, internal_error};
 
@@ -52,7 +53,8 @@ pub(crate) async fn retry(
     } else {
         "web"
     };
-    let mut observation = crate::chat_metrics::RequestObservation::new(entrypoint);
+    let mut observation =
+        wegent_execution_completion::chat_metrics::RequestObservation::new(entrypoint);
     let Some(payload) = RetryPayload::parse(&data) else {
         return Ok(Reply::payload(error_ack("Invalid payload")));
     };
@@ -73,7 +75,10 @@ pub(crate) async fn retry(
     };
     observation.accept();
     match super::chat_trigger::trigger_existing(state, &prepared.turn, user_id).await {
-        Ok(()) => Ok(Reply::payload(json!({"success": true}))),
+        Ok(()) => Ok(Reply::payload(json!({
+            "success": true,
+            "execution_attempt_id": super::chat_trigger::device_attempt_id(&prepared.turn.task_json, payload.subtask_id)
+        }))),
         Err(error) => {
             tracing::error!(
                 ?error,
@@ -177,6 +182,8 @@ struct FailedSubtask {
     executor_name: Option<String>,
     #[mysql(rename = "executor_namespace")]
     executor_namespace: Option<String>,
+    #[mysql(rename = "result")]
+    result: Option<Json<OpaqueJson>>,
     #[mysql(rename = "created_at")]
     created_at: Option<chrono::NaiveDateTime>,
 }
@@ -261,16 +268,34 @@ async fn prepare_retry(
         return Err(RetryFailure::Ack(error_ack("User not found")));
     }
     let bot_ids = team_bot_ids(state, &team).await?;
-    apply_model_override(payload, &mut task_json);
-    reset_subtask_for_retry(
+    let retry_result = failed
+        .result
+        .as_ref()
+        .map(|result| result.0.to_value())
+        .unwrap_or_else(|| json!({}));
+    let retry_session = normalize_executor_session(retry_result.get("executor_session"));
+    let reset = reset_subtask_for_retry(
         state,
         &tables,
         payload,
         &failed.status,
         task_owner,
         &mut task_json,
-    )
-    .await?;
+        retry_session.as_ref(),
+    );
+    if let Some(redis) = &state.redis {
+        use wegent_execution_completion::delivery::{device_delivery_lock_key, with_owned_lease};
+        with_owned_lease(
+            redis,
+            &device_delivery_lock_key(payload.subtask_id),
+            || RetryFailure::Internal,
+            None,
+            |_| reset,
+        )
+        .await?;
+    } else {
+        reset.await?;
+    }
     let message = extract_display_prompt(user_subtask.prompt.as_deref()).unwrap_or_default();
     // Follow-ups reuse the device bound to the Task (`extract_task_device_id`).
     let device_id = task_json
@@ -288,6 +313,7 @@ async fn prepare_retry(
             team_id: team.id,
             bot_ids,
             new_session: false,
+            allow_new_session_fallback: task_owner == user_id,
             message,
             interactive_form_answer: None,
             additional_skills: Vec::new(),
@@ -326,7 +352,7 @@ async fn fetch_failed_subtask(
 ) -> Result<Option<FailedSubtask>, RetryFailure> {
     let statement = format!(
         "SELECT id, task_id, team_id, parent_id, status, message_id, executor_name, \
-         executor_namespace, created_at FROM `{table}` WHERE id = ? AND task_id = ? \
+         executor_namespace, result, created_at FROM `{table}` WHERE id = ? AND task_id = ? \
          AND `role` = 'ASSISTANT' LIMIT 1"
     );
     let mut handle = &state.mysql;
@@ -408,17 +434,32 @@ async fn reset_subtask_for_retry(
     previous_status: &str,
     task_owner: i64,
     task_json: &mut Value,
+    executor_session: Option<&Value>,
 ) -> Result<(), RetryFailure> {
     let subtasks = tables.subtasks.clone();
     let task_table = tables.tasks.clone();
     let now = local_isoformat();
     let row_now = task_update_timestamp();
-    let mut pending = task_json.clone();
-    crate::responses::create::continuation::mark_pending(&mut pending, &local_isoformat());
-    let task_payload = python_json_value(&pending);
-    let reset = state
+    let previous_attempt = super::chat_trigger::device_attempt_id(task_json, payload.subtask_id);
+    let mut nonce = [0u8; 16];
+    getrandom::getrandom(&mut nonce).map_err(|_| RetryFailure::Internal)?;
+    let attempt: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+    let reset_result =
+        executor_session.map(|session| python_json_value(&json!({"executor_session": session})));
+    let pending = state
         .mysql
         .with_transaction(async |transaction| {
+            let row: Option<(Json<Value>,)> = transaction.fetch_optional(
+                format!("SELECT json FROM {task_table} WHERE id=? AND user_id=? AND kind='Task' AND is_active!=0 FOR UPDATE"),
+                (payload.task_id, task_owner)
+            ).await?;
+            let Some((Json(mut pending),)) = row else { return Ok(None) };
+            if super::chat_trigger::device_attempt_id(&pending, payload.subtask_id) != previous_attempt {
+                return Ok(None);
+            }
+            apply_model_override(payload, &mut pending);
+            crate::responses::create::continuation::mark_pending(&mut pending, &now);
+            pending["status"]["executionAttempts"][payload.subtask_id.to_string()] = json!(attempt);
             let updated = transaction
                 .execute(
                     &format!(
@@ -428,7 +469,7 @@ async fn reset_subtask_for_retry(
                     (
                         "PENDING".to_string(),
                         0_i64,
-                        None::<String>,
+                        reset_result,
                         String::new(),
                         now.clone(),
                         payload.subtask_id,
@@ -437,7 +478,7 @@ async fn reset_subtask_for_retry(
                 )
                 .await?;
             if updated.rows_affected == 0 {
-                return Ok(false);
+                return Ok(None);
             }
             // Clear stale cancellation while the reset is still private to this
             // transaction. A cancel for the new attempt can only see PENDING
@@ -456,18 +497,18 @@ async fn reset_subtask_for_retry(
                     &format!(
                         "UPDATE {task_table} SET json=?, updated_at=? WHERE {task_table}.id = ?"
                     ),
-                    (task_payload.clone(), row_now.clone(), payload.task_id),
+                    (python_json_value(&pending), row_now.clone(), payload.task_id),
                 )
                 .await?;
-            Ok(true)
+            Ok(Some(pending))
         })
         .await
         .map_err(|_| RetryFailure::Internal)?;
-    if !reset {
+    let Some(pending) = pending else {
         return Err(RetryFailure::Ack(error_ack(
             "Subtask state changed before retry",
         )));
-    }
+    };
     *task_json = pending;
     let _ = state
         .task_store
@@ -563,12 +604,12 @@ async fn team_bot_ids(
     state: &AppState,
     team: &crate::responses::create::resolution::KindRow,
 ) -> Result<Vec<i64>, RetryFailure> {
-    let cache = crate::task_skills::kinds::KindCacheStore {
-        mysql: &state.mysql,
-        redis: state.redis.as_ref(),
-        erp: Some(state.erp.as_ref()),
-        resolvers: Some(&state.entity_resolvers),
-    };
+    let cache = crate::task_skills::kinds::KindCacheStore::new(
+        &state.mysql,
+        state.redis.as_ref(),
+        state.erp.as_ref(),
+        &state.entity_resolvers,
+    );
     let bots =
         crate::responses::create::resolution::resolve_team_bots(&cache, team.user_id, &team.json.0)
             .await
@@ -587,6 +628,65 @@ fn local_isoformat() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_subtask_retry_read_decodes_session_proof() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as SqlValue};
+
+        let result = json!({
+            "value": "failed answer",
+            "executor_session": {
+                "agent": "Claude Code",
+                "bot_id": 23,
+                "session_id": "session-1",
+                "extra": "ignored"
+            }
+        });
+        let fixture = MysqlRows::start_results(move |sql| {
+            if !sql.starts_with("SELECT id, task_id, team_id") {
+                return (vec![], vec![]);
+            }
+            let columns = sql
+                .strip_prefix("SELECT ")
+                .unwrap()
+                .split(" FROM ")
+                .next()
+                .unwrap();
+            let row = vec![
+                ("id", SqlValue::I64(20)),
+                ("task_id", SqlValue::I64(10)),
+                ("team_id", SqlValue::I64(5)),
+                ("parent_id", SqlValue::I64(19)),
+                ("status", SqlValue::Text("FAILED".into())),
+                ("message_id", SqlValue::I64(2)),
+                ("executor_name", SqlValue::Text("executor-1".into())),
+                ("executor_namespace", SqlValue::Text("default".into())),
+                ("result", SqlValue::Text(result.to_string())),
+                ("created_at", SqlValue::DateTime),
+            ]
+            .into_iter()
+            .filter(|(name, _)| columns.split(',').any(|column| column.trim() == *name))
+            .collect::<Vec<_>>();
+            (row.clone(), vec![row])
+        })
+        .await;
+        let state = crate::app_test_support::app(fixture.mysql.clone());
+        let payload = RetryPayload::parse(&json!({"task_id": 10, "subtask_id": 20})).unwrap();
+        let failed = fetch_failed_subtask(&state, "subtasks", &payload)
+            .await
+            .unwrap_or_else(|_| panic!("failed subtask must decode"))
+            .expect("failed subtask");
+        let result = failed.result.expect("persisted result").0.to_value();
+
+        assert_eq!(
+            normalize_executor_session(result.get("executor_session")),
+            Some(json!({
+                "agent": "Claude Code",
+                "sessionId": "session-1",
+                "botId": 23
+            }))
+        );
+    }
 
     #[tokio::test]
     async fn offline_device_retry_finalizes_pending_subtask_and_task() {
@@ -677,5 +777,27 @@ mod tests {
             retry_image_generation(&json!({"image_config": {"size": null}})),
             None
         );
+    }
+
+    #[test]
+    fn retry_preserves_only_a_structurally_valid_executor_session() {
+        assert_eq!(
+            normalize_executor_session(Some(&json!({
+                "agent": "Claude Code",
+                "bot_id": 23,
+                "session_id": "session-1",
+                "extra": "ignored"
+            }))),
+            Some(json!({
+                "agent": "Claude Code",
+                "sessionId": "session-1",
+                "botId": 23
+            }))
+        );
+        assert_eq!(
+            normalize_executor_session(Some(&json!({"agent": "Codex"}))),
+            None
+        );
+        assert_eq!(normalize_executor_session(None), None);
     }
 }

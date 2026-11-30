@@ -50,7 +50,6 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
-import { DefaultRunnerSetting } from './DefaultRunnerSetting'
 import { ExternalContentImportDialog } from './ExternalContentImportDialog'
 import { GeneralFixedWorkspaceTabs } from './GeneralFixedWorkspaceTabs'
 import { ReplyPredictionSettings } from './ReplyPredictionSettings'
@@ -63,6 +62,8 @@ import {
   SettingsSegmentedControl,
   SettingsSwitch,
 } from './settings-ui'
+
+import { detailedTelemetryPreference, getTelemetryConfig } from '@/telemetry/config'
 
 type BooleanPreferenceKey = {
   [Key in keyof AppPreferencesPatch]-?: AppPreferencesPatch[Key] extends boolean | undefined
@@ -181,9 +182,14 @@ export function GeneralSettingsPage() {
     setError(null)
     try {
       const nextPreferences =
-        key === 'telemetryEnabled'
-          ? await saveTelemetryConsent(value, preferences.telemetryConsentRevision)
-          : await updateAppPreferences({ [key]: value })
+        key === 'detailedTelemetryEnabled'
+          ? await updateAppPreferences(
+              detailedTelemetryPreference(value),
+              preferences.telemetryConsentRevision
+            )
+          : key === 'telemetryEnabled'
+            ? await saveTelemetryConsent(value, preferences.telemetryConsentRevision)
+            : await updateAppPreferences({ [key]: value })
       setPreferences(nextPreferences)
     } catch (saveError) {
       console.error('[Wework] Failed to update app preferences', saveError)
@@ -470,7 +476,6 @@ export function GeneralSettingsPage() {
           {t('workbench.general_settings_title')}
         </div>
         <SettingsGroup className="rounded-xl !bg-background">
-          <DefaultRunnerSetting />
           <SettingsRow
             label={t('workbench.general_settings_mode')}
             description={t('workbench.general_settings_mode_description')}
@@ -818,6 +823,17 @@ export function GeneralSettingsPage() {
             label: t('workbench.general_settings_telemetry'),
             description: t('workbench.general_settings_telemetry_description'),
           })}
+          {preferences.telemetryEnabled &&
+            sessionTelemetryConsent !== false &&
+            getTelemetryConfig().posthogKey &&
+            renderSwitchRow({
+              preferenceKey: 'detailedTelemetryEnabled',
+              testId: 'general-detailed-telemetry-toggle',
+              label: t('workbench.detailed_telemetry_enabled'),
+              description: t('workbench.detailed_telemetry_description', {
+                host: getTelemetryConfig().posthogHost,
+              }),
+            })}
         </SettingsGroup>
         <TelemetryCollectionNotice />
       </section>
@@ -921,6 +937,7 @@ export function GeneralSettingsPage() {
         cancelLabel={t('common.cancel', '取消')}
         confirmLabel={t('workbench.general_settings_mode_confirm_action')}
         confirmTestId="general-workbench-mode-confirm-button"
+        focusCancel
         pending={saving}
         onClose={() => setPendingWorkbenchMode(null)}
         onConfirm={() => void confirmWorkbenchModeChange()}

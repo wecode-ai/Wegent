@@ -610,3 +610,118 @@ async fn runtime_model_personal_keys_use_current_owner_and_permissions() {
     app.stop().await;
     database.close().await;
 }
+
+/// Verify the wire body at the real gateway's provider boundary after CRD routing.
+#[tokio::test]
+#[ignore = "requires disposable MySQL and Redis; invoked by Backend Rust CI"]
+async fn responses_passthrough_preserves_wire_body_after_model_routing() {
+    const REQUEST: &str = r#"{ "model" : "slow-headers", "extension":1.0000,
+        "tools":[{"type":"custom","name":"exec","description":"client contract"}],
+        "input":[{"type":"function_call_output","call_id":"x","output":"a"},
+                 {"type":"function_call_output","call_id":"x","output":"b"}] }"#;
+    let database = super::fixture::Fixture::new().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    seed_models(
+        &database.mysql,
+        &format!("http://{}", listener.local_addr().unwrap()),
+    )
+    .await;
+    let app = HttpApp::start(database.mysql.clone()).await;
+    let provider = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let expected = REQUEST.replace("slow-headers", "provider-model");
+        let mut wire = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let count = stream.read(&mut buffer).await.unwrap();
+            assert_ne!(count, 0);
+            wire.extend_from_slice(&buffer[..count]);
+            if let Some(end) = wire.windows(4).position(|part| part == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&wire[..end]).to_lowercase();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                if wire.len() >= end + 4 + length {
+                    assert_eq!(&wire[end + 4..end + 4 + length], expected.as_bytes());
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                        )
+                        .await
+                        .unwrap();
+                    break;
+                }
+            }
+        }
+    });
+    let http = brz_http::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let response = proxy_builder(&http, &app.url, "headers")
+        .unwrap()
+        .header("x-wegent-request-mode", "passthrough")
+        .body(REQUEST.to_owned())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    provider.await.unwrap();
+    app.stop().await;
+    database.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable MySQL and Redis; invoked by Backend Rust CI"]
+async fn group_inference_credential_selects_only_its_assigned_model() {
+    let database = super::fixture::Fixture::new().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    seed_models(
+        &database.mysql,
+        &format!("http://{}", listener.local_addr().unwrap()),
+    )
+    .await;
+    let provider = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        assert_eq!(
+            model_request(&mut stream).await,
+            "post /v1/headers/responses http/1.1"
+        );
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+    });
+    let app = HttpApp::start(database.mysql.clone()).await;
+    let client = brz_http::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({"sub":"llm-proxy-e2e","scope":"model:inference","model_kind_id":1,"exp":chrono::Utc::now().timestamp()+300}),
+        &jsonwebtoken::EncodingKey::from_secret(JWT_KEY.as_bytes()),
+    ).unwrap();
+    for (name, expected) in [("slow-stream", 403), ("slow-headers[1m]", 200)] {
+        let response = client
+            .post(&app.url)
+            .unwrap()
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-wegent-model-type", "user")
+            .header("x-wegent-model-namespace", "default")
+            .header("x-wegent-model-user-id", "7")
+            .header("content-type", "application/json")
+            .body(json!({"model":name,"input":"llm-proxy-timeout-e2e"}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+    }
+    provider.await.unwrap();
+    app.stop().await;
+    database.close().await;
+}

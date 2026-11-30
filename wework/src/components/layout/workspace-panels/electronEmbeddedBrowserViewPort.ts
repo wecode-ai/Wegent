@@ -27,8 +27,9 @@ export function createElectronEmbeddedBrowserViewPort() {
   let ownership: symbol | null = null
   let cursorHost: HTMLDivElement | null = null
   let measurementFrame: number | null = null
-  const ownsHost = () =>
-    lease !== null && placeholder?.isConnected === true && host?.owner === owner && !host.destroyed
+  // Metadata refs may rebind in one commit; ownership lasts until the native host is released.
+  // A cached task detaches its layout placeholder while its native view stays mounted.
+  const ownsHost = () => host?.owner === owner && !host.destroyed && host.container.isConnected
   function publish() {
     const next = ownsHost() && host ? host.cursorHost : null
     if (cursorHost === next) return

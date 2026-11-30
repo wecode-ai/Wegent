@@ -15,6 +15,7 @@ import {
   useContext,
   useSyncExternalStore,
 } from 'react'
+import { IssueDetailDraftProvider } from '@wegent/collaboration'
 import { PlugZap } from 'lucide-react'
 import { useAuth } from '@/features/auth/useAuth'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
@@ -263,11 +264,6 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
     hasMountedProvider: !iframe,
     hasMountedWorkbench: nativeWorkbenchActive,
   }))
-  // Retained tabs keep their workbench state while hidden. Track each reveal so
-  // the provider can revalidate data that another tab may have changed.
-  const [reveal, setReveal] = useState({ active, revision: 0 })
-  if (reveal.active !== active) setReveal({ active, revision: reveal.revision + (active ? 1 : 0) })
-  const workspaceTabRevealRevision = reveal.revision
   const nextIframe =
     iframe &&
     surfaceHistory.iframe?.src === iframe.src &&
@@ -373,7 +369,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
       {unavailableRouteActive ? <UnavailableWorkspaceRoute path={tabPath} /> : null}
     </>
   )
-  return (
+  const surface = (
     <WorkspaceTabPortalOwner ownerId={tab.id}>
       <Activity mode={active || keepSurfaceActive ? 'visible' : 'hidden'}>
         <div
@@ -415,7 +411,6 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
                   : undefined
               }
               workspaceTabId={tab.id}
-              workspaceTabRevealRevision={workspaceTabRevealRevision}
               composerAppsSourceActive={active && !iframe}
               debugSnapshotEnabled={active && nativeWorkbenchActive}
               consumePluginTrials={active && !iframe}
@@ -463,6 +458,9 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
         </div>
       </Activity>
     </WorkspaceTabPortalOwner>
+  )
+  return (
+    <IssueDetailDraftProvider scope={`${user.id}:${tab.id}`}>{surface}</IssueDetailDraftProvider>
   )
 })
 
@@ -598,6 +596,7 @@ export function AppRoutes({
           ? {
               tabs: workspaceTabs,
               connection: cloudConnection,
+              openPlatformTask: services.runtimeWorkApi?.openPlatformTask,
               experiment: collaborationExperience,
               t,
             }

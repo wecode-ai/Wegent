@@ -1,6 +1,7 @@
 //! Project-addressed views over the personal stand-in; no project-owned settings.
 use super::personal_stand_in::{
-    empty_role, project_role, read_personal, stand_in_identities, validate_role, write_personal,
+    empty_role, project_role, read_personal, role_project_matches, stand_in_identities,
+    validate_role, write_personal,
 };
 use super::*;
 
@@ -8,6 +9,7 @@ impl LocalTaskStore {
     pub fn stand_in_settings(
         &self,
         project_id: &str,
+        project_store: &str,
         user_id: i64,
         stand_in_id: &str,
     ) -> Result<Value, TaskRuntimeError> {
@@ -20,7 +22,9 @@ impl LocalTaskStore {
                     && role["collaboration"]["projects"]
                         .as_array()
                         .is_some_and(|projects| {
-                            projects.iter().any(|project| project["id"] == project_id)
+                            projects.iter().any(|project| {
+                                project["id"] == project_id && project["store"] == project_store
+                            })
                         })
             })
             .or_else(|| identities.iter().find(|role| role["id"] == stand_in_id))
@@ -38,12 +42,11 @@ impl LocalTaskStore {
                 fields.insert("version".into(), personal["version"].clone());
             }
         }
-        let kind = role["collaboration"]["projects"]
-            .as_array()
-            .and_then(|projects| projects.iter().find(|project| project["id"] == project_id))
-            .and_then(|project| project["store"].as_str())
-            .unwrap_or("local");
-        Ok(project_role(&role, user_id, project_id, kind))
+        let mut config = project_role(&role, user_id, project_id, project_store);
+        if !role_project_matches(&role, project_id, project_store) {
+            config["tags"] = json!([]);
+        }
+        Ok(config)
     }
 
     /// Save a project-addressed view into its owning personal document without duplicate persistence.
@@ -72,11 +75,12 @@ impl LocalTaskStore {
             ));
         }
         let previous_personal = personal.clone();
-        let before = personal["roles"]
-            .as_array()
-            .unwrap()
+        let roles = personal["roles"].as_array().unwrap();
+        let index = roles
             .iter()
-            .find(|role| role["id"] == id);
+            .position(|role| role["id"] == id)
+            .unwrap_or(roles.len());
+        let before = roles.get(index);
         let version = before
             .and_then(|role| role["version"].as_i64())
             .unwrap_or(0);
@@ -90,7 +94,23 @@ impl LocalTaskStore {
             source["allProjects"] = json!(false);
         }
         source["enabled"] = json!(true);
-        source["tags"] = value.get("tags").cloned().unwrap_or_else(|| json!([]));
+        let tags = value.get("tags").cloned().unwrap_or_else(|| json!([]));
+        let mut filters = source["projectTagFilters"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        filters.retain(|row| row["id"] != project_id || row["store"] != kind);
+        let project_default = source["tagFilters"]
+            .get("projects")
+            .unwrap_or(&source["tags"]);
+        if &tags != project_default {
+            filters.push(json!({"id": project_id, "store": kind, "tags": tags}));
+        }
+        if filters.is_empty() {
+            source.as_object_mut().unwrap().remove("projectTagFilters");
+        } else {
+            source["projectTagFilters"] = json!(filters);
+        }
         let project = json!({"id":project_id,"store":kind});
         if !source["projects"].as_array().unwrap().contains(&project) {
             source["projects"]
@@ -105,7 +125,7 @@ impl LocalTaskStore {
         value["id"] = json!(id);
         value["name"] = value.get("name").cloned().unwrap_or_else(|| json!(""));
         value["collaboration"] = source;
-        super::personal_stand_in::migrate_agent_binding(&mut value)?;
+        super::personal_stand_in::normalize_stand_in_identity(&mut value, true)?;
         super::personal_stand_in::stamp_stand_in_connections(
             &mut value,
             before.unwrap_or(&Value::Null),
@@ -116,11 +136,16 @@ impl LocalTaskStore {
         value.as_object_mut().unwrap().remove("projectId");
         value.as_object_mut().unwrap().remove("projectStore");
         super::personal_stand_in::stamp_project_enabled(&mut value, before.unwrap_or(&Value::Null));
+        if value.get("teamRef").is_none() {
+            if let Some(reference) = before.and_then(|role| role.get("teamRef")) {
+                value["teamRef"] = reference.clone();
+            }
+        }
         let roles = personal["roles"].as_array_mut().unwrap();
-        if let Some(index) = roles.iter().position(|role| role["id"] == id) {
-            roles[index] = value.clone();
+        if index == roles.len() {
+            roles.push(value);
         } else {
-            roles.push(value.clone());
+            roles[index] = value;
         }
         personal["userId"] = json!(user_id);
         personal["version"] = json!(personal["version"].as_i64().unwrap_or(0) + 1);
@@ -130,7 +155,12 @@ impl LocalTaskStore {
             &previous_personal,
             &personal,
         )?;
-        write_personal(&connection, &personal)?;
+        let personal = write_personal(&connection, &personal)?;
+        super::personal_team_project::refresh_changed_sources(
+            &connection,
+            &previous_personal,
+            &personal,
+        )?;
         super::stand_in_telemetry::configuration_changes(
             &connection,
             user_id,
@@ -138,22 +168,27 @@ impl LocalTaskStore {
             &personal,
         );
         connection.commit()?;
-        Ok(project_role(&value, user_id, project_id, &kind))
+        Ok(project_role(
+            &personal["roles"][index],
+            user_id,
+            project_id,
+            &kind,
+        ))
     }
 }
 
 pub(super) fn validate_execution_settings(value: &Value) -> Result<(), TaskRuntimeError> {
     if let Some(workspace) = value.get("workspace").filter(|value| !value.is_null()) {
-        if !["projectKey", "workspacePath"].iter().all(|key| {
-            workspace[*key]
-                .as_str()
-                .is_some_and(|value| !value.trim().is_empty())
-        }) || !matches!(
-            workspace["executionMode"].as_str(),
-            Some("current_workspace" | "git_worktree")
-        ) || workspace
-            .get("branch")
-            .is_some_and(|branch| !branch.is_null() && !branch.is_string())
+        if !workspace["projectKey"]
+            .as_str()
+            .is_some_and(|value| !value.trim().is_empty())
+            || !matches!(
+                workspace["executionMode"].as_str(),
+                Some("current_workspace" | "git_worktree")
+            )
+            || workspace
+                .get("branch")
+                .is_some_and(|branch| !branch.is_null() && !branch.is_string())
         {
             return Err(TaskRuntimeError::Invalid(
                 "invalid Stand-in workspace".into(),

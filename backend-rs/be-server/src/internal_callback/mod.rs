@@ -14,12 +14,10 @@
 //! streaming state up and publishes `TaskCompletedEvent`. [`completion`] owns
 //! that subsystem; the wrapped emitter's `chat:done` and `task:status` frames
 //! are emitted from here, in the source's order.
-pub(crate) mod block_frames;
-pub(crate) mod channel;
+pub(crate) use wegent_channel_streaming::channel;
 pub(crate) mod completion;
 mod device_dispatch;
 pub(crate) mod dingtalk_card;
-pub(crate) mod dingtalk_stream;
 pub(crate) mod emitter;
 pub(crate) use wegent_execution_events::event;
 pub(crate) use wegent_execution_events::parser;
@@ -29,8 +27,8 @@ pub(crate) use wegent_execution_runtime::session;
 pub(crate) use wegent_python_compat::py_json;
 mod socketio;
 pub(crate) use session::publish_terminal_callback;
+pub(crate) use socketio::ProcessLocalEmit;
 pub(crate) use socketio::publish_terminal_emit;
-pub(crate) mod status_frames;
 pub(crate) mod timing_spans;
 
 pub(crate) use socketio::{
@@ -275,7 +273,7 @@ async fn deliver_terminal_callback(
     let Some(completion::TerminalCompletion {
         result: final_result,
         user_id,
-        task,
+        mut task,
         replay_error,
         replay_source,
     }) = completion
@@ -300,6 +298,17 @@ async fn deliver_terminal_callback(
     } else {
         None
     };
+    if task.auto_advance
+        && advance.is_none()
+        && let Some(current) =
+            pipeline::settle_unavailable_advance(state, event.task_id, event.subtask_id).await?
+    {
+        if current.auto_advance {
+            // An existing RUNNING child can still deliver its terminal receipt.
+            return Ok(false);
+        }
+        task = current;
+    }
     if let Some(error) = replay_error {
         event.error = error;
     }
@@ -323,12 +332,20 @@ async fn deliver_terminal_callback(
     };
     // `WebSocketResultEmitter.emit`'s terminal branch: the event's frame
     // (`chat:done` / `chat:error` / `chat:cancelled`) then `task:status`.
-    emitter::emit_terminal_frames_once(redis, event, user_id, &result, &task, contexts.as_ref())
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "callback terminal frames failed");
-            FastApiError::internal()
-        })?;
+    emitter::emit_terminal_frames_once(
+        redis,
+        event,
+        user_id,
+        &result,
+        &task,
+        contexts.as_ref(),
+        None,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "callback terminal frames failed");
+        FastApiError::internal()
+    })?;
     let has_pending_execution = advance.is_some();
     if let Some(advance) = advance {
         if defer_advance {
@@ -338,14 +355,14 @@ async fn deliver_terminal_callback(
         Box::pin(pipeline::dispatch_next(state, advance)).await?;
     }
 
-    let published = session::publish_terminal_callback(redis, event)
+    let published = session::publish_terminal_callback(redis, event, None)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "terminal callback channel publish failed");
             FastApiError::internal()
         })?;
     completion::acknowledge_delivery(
-        &ctx,
+        &ctx.storage(),
         event.task_id,
         event.subtask_id,
         completion::Delivery::Callback,
@@ -364,7 +381,7 @@ async fn deliver_terminal_callback(
     Ok(published)
 }
 
-async fn prepare_interactive_form_event(
+pub(crate) async fn prepare_interactive_form_event(
     registry: &crate::InteractiveFormRegistry,
     event: &mut event::ExecutionEvent,
 ) {

@@ -1,12 +1,10 @@
 import {
   newStandInRole,
-  standInRoleName,
   type PersonalStandInSettings,
   type StandInProjectRef,
 } from '@/api/personalStandIn'
 
 export interface InitialStandInRoleRequest {
-  defaultRoleName: string
   project?: StandInProjectRef
   projectRoleName?: string
 }
@@ -27,8 +25,15 @@ export function createStandInRoleDraft(
       projects: [request.project],
     }
   }
-  const roles = current.roles.map((row, index) =>
-    row.name ? row : { ...row, name: standInRoleName(row, index, request.defaultRoleName) }
+  return { draft: { ...current, roles: [...current.roles, role] }, role }
+}
+
+export function editedReferencedTeam(
+  previous: { teamRef?: string | null; name?: string; prompt: string } | undefined,
+  next: { name?: string; prompt: string }
+) {
+  return Boolean(
+    previous?.teamRef?.startsWith('LA-') &&
+    (previous.prompt !== next.prompt || previous.name !== next.name)
   )
-  return { draft: { ...current, roles: [...roles, role] }, role }
 }

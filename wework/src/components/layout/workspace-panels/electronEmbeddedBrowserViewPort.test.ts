@@ -34,6 +34,8 @@ test('retains native ownership while coalescing metadata binds and cancels relea
   left = 80
   for (let index = 0; index < 3; index += 1) {
     release()
+    // Cursor refs can bind between metadata ref cleanup and its same-commit replacement.
+    expect(port.getOwnership()).toBe(ownership)
     release = port.bind(placeholder, { ...metadata, interactionBlocked: index === 2 })
   }
   await Promise.resolve()
@@ -46,6 +48,15 @@ test('retains native ownership while coalescing metadata binds and cancels relea
   pending.forEach(callback => callback(0))
   expect(native.style.left).toBe('80px')
   expect(measure).toHaveBeenCalledOnce()
+  const cursorHost = port.getSnapshot()
+  expect(cursorHost?.isConnected).toBe(true)
+  placeholder.remove()
+  release()
+  release = port.bind(placeholder, { ...metadata, active: false })
+  expect(native.style.visibility).toBe('hidden')
+  expect(port.getSnapshot()).toBe(cursorHost)
+  expect(port.getOwnership()).toBe(ownership)
+  document.body.append(placeholder)
   release()
   release = port.bind(placeholder, metadata)
   release()

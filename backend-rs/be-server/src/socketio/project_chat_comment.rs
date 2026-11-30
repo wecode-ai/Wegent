@@ -99,6 +99,10 @@ pub(super) async fn enqueue_root(
                  trigger.reply_to_message_id.as_str()),
             ).await?;
             if let Some(bound) = bound {
+                if bound.metadata()["externalInvocation"] == true && human_request_id.is_none() {
+                    mark_comment_only(tx, trigger.id).await?;
+                    return Ok(Ok(None));
+                }
                 let Some(mut bound) = published_comment_activity(tx, trigger, bound).await? else {
                     return Ok(Err(execution_failed()));
                 };
@@ -112,7 +116,7 @@ pub(super) async fn enqueue_root(
                     let project_id = trigger.project_id.parse().map_err(|_| MysqlError::InvalidQuery {
                         reason: "Invalid project identifier".to_owned(),
                     })?;
-                    let result = crate::runtime_work_transcript_access::comment_manager_dispatch(
+                    let result = wegent_runtime_work::comment_manager_dispatch(
                         &state.mysql, project_id, &trigger.task_id, &bound.agent_id, &metadata,
                     ).await;
                     let Ok(Some((id, device))) = result else {
@@ -130,7 +134,7 @@ pub(super) async fn enqueue_root(
                     let project_id = trigger.project_id.parse().map_err(|_| MysqlError::InvalidQuery {
                         reason: "Invalid project identifier".to_owned(),
                     })?;
-                    let result = crate::runtime_work_transcript_access::comment_member_assignment(
+                    let result = wegent_runtime_work::comment_member_assignment(
                         &state.mysql, project_id, &trigger.task_id, &bound.agent_id,
                         &bound.runtime_device_id, &bound.runtime_task_id, &metadata,
                     ).await;
@@ -184,14 +188,20 @@ pub(super) async fn enqueue_root(
             if original.is_some() {
                 return Ok(Err(execution_failed()));
             }
-            tx.execute("UPDATE project_chat_messages SET metadata=JSON_SET(
-                        IF(JSON_TYPE(metadata)='OBJECT',metadata,JSON_OBJECT()),
-                        '$.execution_dispatch','comment_only') WHERE id=?", (trigger.id,)).await?;
+            mark_comment_only(tx, trigger.id).await?;
             return Ok(Ok(None));
         }
         let agent = authority::agent_on(&mut &mut *tx, &trigger.project_id, agent_id, assigner, true)
             .await.map_err(database_error)?;
         let config = &agent.metadata.0;
+        if config["runtime"] == "external" {
+            if original.is_some() || mentioned.first().copied() != Some(agent_id) {
+                return Ok(Err(ack_error("INVALID_MESSAGE", "Mention the external agent to start a new invocation")));
+            }
+            let id = crate::external_agents::enqueue(tx, &agent, trigger, user_id).await?;
+            new_response = true;
+            return Ok(Ok(Some(id)));
+        }
         let mut owner = if agent.created_by_user_id != 0 { agent.created_by_user_id } else { user_id };
         let mut environment = config["execution_environment"].as_str()
             .filter(|value| matches!(*value, "cloud" | "local" | "wegent")).unwrap_or("local");
@@ -298,13 +308,13 @@ pub(super) async fn enqueue_root(
             runtime_task_id: &execution.runtime_task_id,
             runtime_activity_key: "", status: "pending",
         };
-        let row = tx.execute(messages::INSERT_MESSAGE_SQL, messages::insert_message_args(&message)).await?;
+        let row_id = messages::insert_message_on(tx, &message).await?;
         if let Some(metadata) = human_update {
             tx.execute("UPDATE loop_items SET metadata=?, version=version+1, updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
                 (brz_mysql::Json(metadata), issue.id.as_str())).await?;
         }
         new_response = true;
-        Ok(Ok(Some(row.last_insert_id as i64)))
+        Ok(Ok(Some(row_id)))
     }).await.map_err(|error| {
         tracing::error!(%error, "project comment admission failed");
         execution_failed()
@@ -315,7 +325,26 @@ pub(super) async fn enqueue_root(
     let row = messages::load_message_by_id(state, id)
         .await?
         .ok_or_else(execution_failed)?;
-    if new_response && row.metadata()["collaboration_guidance"] != true {
+    if new_response && row.metadata()["externalInvocation"] == true {
+        use crate::external_agents::socket::{NAMESPACE, WORK_AVAILABLE, room};
+        let room = room(&row.agent_id);
+        crate::socketio::runtime::deliver_local_emit(
+            NAMESPACE,
+            WORK_AVAILABLE,
+            &room,
+            None,
+            &json!({}),
+        )
+        .await;
+        crate::socketio::device_lifecycle::publish_room_event(
+            state,
+            WORK_AVAILABLE,
+            &json!({}),
+            NAMESPACE,
+            &room,
+        )
+        .await;
+    } else if new_response && row.metadata()["collaboration_guidance"] != true {
         if let Err(error) = crate::background_jobs::robot::prepare_and_wake(state).await {
             tracing::warn!(%error, "project comment runner wake failed");
         }
@@ -330,6 +359,17 @@ pub(super) async fn enqueue_root(
         vec![messages::message_view_with_actor(state, user_id, &row).await?],
         new_response,
     ))
+}
+
+async fn mark_comment_only(tx: &mut impl MysqlTransaction, id: i64) -> Result<(), MysqlError> {
+    tx.execute(
+        "UPDATE project_chat_messages SET metadata=JSON_SET(
+         IF(JSON_TYPE(metadata)='OBJECT',metadata,JSON_OBJECT()),
+         '$.execution_dispatch','comment_only') WHERE id=?",
+        (id,),
+    )
+    .await?;
+    Ok(())
 }
 
 async fn guide_active_comment(
@@ -358,8 +398,8 @@ async fn guide_active_comment(
     if active.is_none() || bound.runtime_device_id.is_empty() {
         return Ok(Ok(None));
     }
-    let result = super::runtime_rpc::call(
-        state, execution.executor_owner_user_id, &bound.runtime_device_id,
+    let result = wegent_runtime_work::call_owned_runtime(
+        &crate::runtime_work::request_services(state), execution.executor_owner_user_id, &bound.runtime_device_id,
         "runtime.tasks.guidance",
         json!({
             "taskId": bound.runtime_task_id,
@@ -371,7 +411,7 @@ async fn guide_active_comment(
             ),
             "attachments": attachments,
         }),
-        15, false,
+        15, false, None,
     ).await;
     let accepted = match result {
         Ok(value) if value["accepted"] == true => value,
@@ -383,7 +423,7 @@ async fn guide_active_comment(
         {
             return Ok(Ok(None));
         }
-        Err(super::runtime_rpc::CallFailure::Rpc(error))
+        Err(wegent_runtime_work::CallFailure::Rpc(error))
             if error.code == "remote_control_disabled" =>
         {
             return Ok(Ok(None));
@@ -420,13 +460,8 @@ async fn guide_active_comment(
         runtime_activity_key: "",
         status: "streaming",
     };
-    let row = tx
-        .execute(
-            messages::INSERT_MESSAGE_SQL,
-            messages::insert_message_args(&message),
-        )
-        .await?;
-    Ok(Ok(Some(row.last_insert_id as i64)))
+    let row_id = messages::insert_message_on(tx, &message).await?;
+    Ok(Ok(Some(row_id)))
 }
 
 async fn published_comment_activity(
@@ -458,8 +493,11 @@ async fn published_comment_activity(
     ).await?;
     Ok(source.filter(|source| {
         let source_metadata = source.metadata();
-        source_metadata["activity_type"] == "member_execution"
-            && source_metadata["dispatch_id"] == metadata["dispatch_id"]
+        (source_metadata["activity_type"] == "member_execution"
+            && source_metadata["dispatch_id"] == metadata["dispatch_id"])
+            || (source_metadata["dispatch_role"] == "member"
+                && source_metadata["execution_id"].is_i64()
+                && source_metadata["execution_id"] == metadata["collaboration_member_execution_id"])
     }))
 }
 
@@ -505,48 +543,6 @@ async fn load_comment_attachments(
             })
         })
         .collect())
-}
-
-pub(super) async fn settle_human_reply(
-    tx: &mut impl MysqlTransaction,
-    mut issue: store::Node,
-    request_id: &str,
-    message_id: &str,
-) -> Result<bool, MysqlError> {
-    let Some(target) = issue.metadata.0["human_requests"]
-        .as_array_mut()
-        .and_then(|requests| {
-            requests
-                .iter_mut()
-                .find(|request| request["id"] == request_id)
-        })
-        .filter(|request| {
-            request["status"] == "answering" && request["answer_message_id"] == message_id
-        })
-    else {
-        return Ok(false);
-    };
-    let now = chrono::Utc::now().to_rfc3339();
-    target
-        .as_object_mut()
-        .expect("matched request object")
-        .remove("delivery_error");
-    target["status"] = json!("resolved");
-    target["version"] = json!(target["version"].as_i64().unwrap_or(1) + 1);
-    target["updated_at"] = json!(now);
-    let mut events = target["events"].as_array().cloned().unwrap_or_default();
-    events.push(json!({"type":"accepted","at":now,"message_id":message_id}));
-    target["events"] = json!(events);
-    let recipient = target["recipient_user_id"].as_i64().unwrap_or(0);
-    let responsible = target["responsible_user_id"].as_i64().unwrap_or(0);
-    tx.execute("UPDATE loop_items SET metadata=?, version=version+1, updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
-        (issue.metadata, issue.id.as_str())).await?;
-    tx.execute("DELETE FROM loop_items WHERE resource_type='human_request_index' AND parent_id=? AND name=?",
-        (issue.id.as_str(), request_id)).await?;
-    tx.execute("UPDATE wework_notifications SET is_read=true, read_status_changed_at=UTC_TIMESTAMP(6)
-        WHERE user_id IN (?,?) AND is_read=false AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.humanRequestId'))=?",
-        (recipient, responsible, request_id)).await?;
-    Ok(true)
 }
 
 fn claim_human_reply(

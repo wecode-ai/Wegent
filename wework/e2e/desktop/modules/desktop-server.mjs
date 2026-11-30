@@ -1,3 +1,4 @@
+import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
 import {
   handleRiskyCommandApproval,
   RISKY_COMMAND_APPROVAL_SCENARIOS,
@@ -178,6 +179,9 @@ import {
   GUIDANCE_SCROLL_ACTIVE_PROMPT,
   GUIDANCE_SCROLL_COMPLETION_TEXT,
   GUIDANCE_SCROLL_MESSAGE,
+  GUIDANCE_ATTACHMENT_CONTENT,
+  GUIDANCE_CORRECTION_PROMPT,
+  GUIDANCE_CORRECTION_COMPLETION,
   GUIDANCE_SCROLL_PRE_TOOL_TEXT,
   GUIDANCE_SCROLL_PROMPT,
   GUIDANCE_SCROLL_RESPONSE,
@@ -489,6 +493,47 @@ const HELD_RESPONSE_SCENARIOS = new Set([
   'cloud_device_restart_busy',
 ])
 
+const IMAGE_EDIT_COMPLETION_TEXT = {
+  image_preview_resize: 'Image resize received',
+  side_chat_image_preview_resize: 'Image resize received',
+  image_preview_comment: 'Image comment received',
+  image_preview_markup_save: 'Saved markup received',
+  image_preview_markup_instructions: 'Markup instructions received',
+  image_erase: 'Image erase received',
+}
+
+async function verifyCloudRuntimeIdentity(endpoint, expectedUserId) {
+  const fail = message => {
+    console.error(message)
+    process.exitCode = 1
+  }
+  const token = process.env.WEGENT_RUNTIME_AUTH_TOKEN?.trim()
+  const username = process.env.WEGENT_SKILL_USER_NAME
+  if (!token) return fail('Cloud task Shell did not receive a runtime token')
+  try {
+    const response = await fetch(endpoint, {
+      headers: { Authorization: 'Bearer ' + token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    })
+    if (response.status !== 200)
+      return fail('CI Backend did not accept the task runtime token (HTTP ' + response.status + ')')
+    const { user } = await response.json()
+    if (typeof user !== 'string' || !user) return fail('CI Backend did not return a runtime user')
+    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+    if (
+      claims.type !== 'task_token' ||
+      claims.user_id !== expectedUserId ||
+      !username ||
+      claims.user_name !== username
+    )
+      return fail('CI Backend accepted a task runtime token for a different identity')
+    process.stdout.write(username)
+  } catch {
+    fail('Cloud task Shell could not verify its runtime token with the CI Backend')
+  }
+}
+
 class DesktopE2EServer {
   constructor(
     workspacePath,
@@ -583,16 +628,6 @@ class DesktopE2EServer {
     })
     this.followUpRelease = new Promise(resolvePromise => {
       this.releaseFollowUp = resolvePromise
-    })
-    this.guidanceScrollStage = 'setup'
-    this.guidanceScrollToolRelease = new Promise(resolvePromise => {
-      this.releaseGuidanceScrollTool = resolvePromise
-    })
-    this.guidanceScrollCompletionRelease = new Promise(resolvePromise => {
-      this.releaseGuidanceScrollResponse = resolvePromise
-    })
-    this.guidanceScrollGuidanceArrival = new Promise(resolvePromise => {
-      this.releaseGuidanceScrollGuidanceArrival = resolvePromise
     })
     this.retryCompletionRelease = new Promise(resolvePromise => {
       this.releaseRetryCompletion = resolvePromise
@@ -691,6 +726,10 @@ class DesktopE2EServer {
     this.supervisorInitialRelease = new Promise(resolvePromise => {
       this.releaseSupervisorInitial = resolvePromise
     })
+    this.supervisorReviewGates = {
+      initial: Promise.withResolvers(),
+      final: Promise.withResolvers(),
+    }
     this.supervisorCorrectionStarted = new Promise(resolvePromise => {
       this.resolveSupervisorCorrectionStarted = resolvePromise
     })
@@ -725,10 +764,13 @@ class DesktopE2EServer {
     desktopScenario?.attachServer?.(this.server)
   }
 
-  async start() {
+  async start({
+    modelPort = DESKTOP_MODEL_SERVER_PORT,
+    controlPort = DESKTOP_CONTROL_SERVER_PORT,
+  } = {}) {
     await Promise.all([
-      this.listen(this.server, DESKTOP_MODEL_SERVER_PORT),
-      this.listen(this.controlServer, DESKTOP_CONTROL_SERVER_PORT),
+      this.listen(this.server, modelPort),
+      this.listen(this.controlServer, controlPort),
     ])
     const address = this.server.address()
     const controlAddress = this.controlServer.address()
@@ -832,10 +874,12 @@ class DesktopE2EServer {
   }
 
   fail(error, response) {
-    if (!response.headersSent) {
-      json(response, 500, { error: error instanceof Error ? error.message : String(error) })
-    } else if (!response.writableEnded) {
-      response.destroy(error instanceof Error ? error : undefined)
+    if (response) {
+      if (!response.headersSent) {
+        json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+      } else if (!response.writableEnded) {
+        response.destroy(error instanceof Error ? error : undefined)
+      }
     }
     if (this.fatalError) return
     this.fatalError = error instanceof Error ? error : new Error(String(error))
@@ -898,6 +942,18 @@ class DesktopE2EServer {
     )
   }
 
+  setPersonalRemoteCloudInitialScenario(backendUrl, expectedUserId) {
+    const backend = new URL(backendUrl)
+    assert.ok(
+      backend.protocol === 'http:' && backend.hostname === '127.0.0.1' && backend.port,
+      'The cloud identity probe must use the isolated CI Backend'
+    )
+    assert.ok(Number.isSafeInteger(expectedUserId) && expectedUserId > 0, 'Invalid CI user ID')
+    const endpoint = `${backend.origin}/api/users/me/wegent-runtime`
+    this.personalRemoteCloudIdentityCommand = `node -e "(${verifyCloudRuntimeIdentity})('${endpoint}', ${expectedUserId})"`
+    this.setScenario('cloud_initial')
+  }
+
   setScenario(scenario) {
     assert.ok(
       [
@@ -925,6 +981,7 @@ class DesktopE2EServer {
         'cancellation',
         'send_rejection',
         'guidance_scroll',
+        'guidance_attachment',
         'queue_management',
         'retry',
         'rate_limit',
@@ -940,6 +997,12 @@ class DesktopE2EServer {
         'fresh_chat',
         'attachment_only',
         'pasted_zip_attachment',
+        'image_preview_resize',
+        'side_chat_image_preview_resize',
+        'image_preview_comment',
+        'image_preview_markup_save',
+        'image_preview_markup_instructions',
+        'image_erase',
         'pasted_workspace_paths',
         'dropped_workspace_paths',
         'workspace_selection_streaming',
@@ -963,6 +1026,18 @@ class DesktopE2EServer {
       `Unknown desktop E2E scenario: ${scenario}`
     )
     this.scenario = scenario
+    if (scenario === 'guidance_scroll' || scenario === 'guidance_attachment') {
+      this.guidanceScrollStage = scenario === 'guidance_scroll' ? 'setup' : 'active'
+      this.guidanceScrollToolRelease = new Promise(resolvePromise => {
+        this.releaseGuidanceScrollTool = resolvePromise
+      })
+      this.guidanceScrollCompletionRelease = new Promise(resolvePromise => {
+        this.releaseGuidanceScrollResponse = resolvePromise
+      })
+      this.guidanceScrollGuidanceArrival = new Promise(resolvePromise => {
+        this.releaseGuidanceScrollGuidanceArrival = resolvePromise
+      })
+    }
   }
 
   holdScenarioResponse(scenario) {
@@ -1143,6 +1218,37 @@ class DesktopE2EServer {
     this.releaseSupervisorInitial()
   }
 
+  releaseSupervisorReview(stage) {
+    this.supervisorReviewGates[stage].resolve()
+  }
+
+  async supervisorReview(body, request) {
+    const requestText = JSON.stringify(body)
+    assert.ok(
+      requestText.includes('correction'),
+      'The supervisor evaluator request did not include its structured output schema'
+    )
+    assert.equal(
+      requestText.includes(SUPERVISOR_PROMPT),
+      false,
+      'The supervisor evaluator received the original user transcript instead of recent AI content'
+    )
+    const input = latestModelInputText(body)
+    const corrected = input.includes(SUPERVISOR_CORRECTION_COMPLETION_TEXT)
+    assert.ok(
+      corrected || input.includes(SUPERVISOR_COMPLETION_TEXT),
+      'The supervisor evaluator did not receive the latest assistant progress'
+    )
+    this.recordScenarioRequest('supervisor', request)
+    await this.supervisorReviewGates[corrected ? 'final' : 'initial'].promise
+    return JSON.stringify({
+      correction: corrected ? null : SUPERVISOR_CORRECTION,
+      rationale: corrected
+        ? 'The corrected reply satisfies the constraint.'
+        : 'The completed reply should restate the original constraint.',
+    })
+  }
+
   awaitSupervisorCorrectionResponseStarted() {
     return this.guard(this.supervisorCorrectionStarted)
   }
@@ -1234,6 +1340,7 @@ class DesktopE2EServer {
 
   async commandForClient(clientId, action, selector, options = {}) {
     const {
+      onStarted,
       expectClientReplacement = false,
       exitProcessId,
       preserveResultAcrossClientReplacement = false,
@@ -1260,6 +1367,19 @@ class DesktopE2EServer {
       this.controlWindowsByClient.has(clientId),
       `Desktop control client ${clientId} is not registered`
     )
+    let usesLegacyRuntimeAcknowledgement = false
+    if (action === 'fetchLocalRuntime' && this.desktopScenario?.usesLegacyRuntimeAcknowledgement) {
+      const installed = JSON.parse(
+        await this.commandForClient(clientId, 'getInstalledAppVersion', 'body')
+      )
+      usesLegacyRuntimeAcknowledgement = this.desktopScenario.usesLegacyRuntimeAcknowledgement(
+        installed.version
+      )
+      assert.ok(
+        this.controlWindowsByClient.has(clientId),
+        `Desktop control client ${clientId} was replaced during package identification`
+      )
+    }
     const id = randomUUID()
     const command = {
       id,
@@ -1279,6 +1399,8 @@ class DesktopE2EServer {
         clientId,
         queuedAt: new Date().toISOString(),
         action,
+        value: command.value,
+        usesLegacyRuntimeAcknowledgement,
         resolve: resolvePromise,
         reject,
         resolveDelivery,
@@ -1296,6 +1418,7 @@ class DesktopE2EServer {
         DESKTOP_CONTROL_DELIVERY_TIMEOUT_MS,
         `Timed out delivering UI action ${action} for ${selector}`
       )
+      onStarted?.()
       const completion = await withTimeout(
         this.guard(
           exitProcessId === undefined
@@ -1947,7 +2070,6 @@ class DesktopE2EServer {
       this.scenario === 'supervisor'
     ) {
       const body = await readRequestBody(request)
-      const requestText = JSON.stringify(body)
       assert.equal(
         request.headers.authorization,
         'Bearer wework-desktop-e2e-cloud-token',
@@ -1968,29 +2090,13 @@ class DesktopE2EServer {
         'wework-supervisor',
         'The supervisor model API request did not identify its source'
       )
-      assert.ok(
-        requestText.includes('correction'),
-        'The supervisor evaluator request did not include its structured output schema'
-      )
-      assert.ok(
-        requestText.includes(SUPERVISOR_COMPLETION_TEXT),
-        'The supervisor evaluator did not receive the latest assistant progress'
-      )
-      assert.equal(
-        requestText.includes(SUPERVISOR_PROMPT),
-        false,
-        'The supervisor evaluator received the original user transcript instead of recent AI content'
-      )
-      this.recordScenarioRequest('supervisor', {
+      const outputText = await this.supervisorReview(body, {
         body,
         headers: request.headers,
         pathname: url.pathname,
       })
       json(response, 200, {
-        output_text: JSON.stringify({
-          correction: SUPERVISOR_CORRECTION,
-          rationale: 'The completed reply should restate the original constraint.',
-        }),
+        output_text: outputText,
         model: CLOUD_PUBLIC_MODEL_NAME,
         created_at: '2026-08-12T00:00:00Z',
       })
@@ -2185,6 +2291,16 @@ class DesktopE2EServer {
       if (started.clientId !== pending.clientId) {
         json(response, 409, {
           error: `Command ${started.id} belongs to a different desktop control client`,
+        })
+        return true
+      }
+      const legacyAcknowledgement =
+        pending.usesLegacyRuntimeAcknowledgement &&
+        !Object.hasOwn(started, 'action') &&
+        !Object.hasOwn(started, 'value')
+      if (!legacyAcknowledgement && !matchesRuntimeControlCommand(pending, started)) {
+        json(response, 409, {
+          error: `Command ${started.id} does not match the queued Runtime request`,
         })
         return true
       }
@@ -2993,8 +3109,8 @@ class DesktopE2EServer {
       assert.fail(`Unexpected desktop E2E model stage: ${this.modelStage}`)
     }
 
-    if (this.scenario === 'guidance_scroll') {
-      this.recordScenarioRequest('guidance_scroll', modelRequest)
+    if (this.scenario === 'guidance_scroll' || this.scenario === 'guidance_attachment') {
+      this.recordScenarioRequest(this.scenario, modelRequest)
       if (this.guidanceScrollStage === 'setup') {
         assert.ok(
           JSON.stringify(body).includes(GUIDANCE_SCROLL_PROMPT),
@@ -3046,16 +3162,35 @@ class DesktopE2EServer {
         return
       }
       if (this.guidanceScrollStage === 'awaiting_guidance') {
-        assert.ok(
-          JSON.stringify(body).includes(GUIDANCE_SCROLL_MESSAGE),
-          'The active turn did not apply the queued guidance'
-        )
+        if (this.scenario === 'guidance_scroll') {
+          assert.ok(
+            JSON.stringify(body).includes(GUIDANCE_SCROLL_MESSAGE),
+            'The active turn did not apply the queued guidance'
+          )
+          assert.ok(
+            JSON.stringify(body).includes(GUIDANCE_ATTACHMENT_CONTENT),
+            'The guidance did not deliver the attached file contents to the model'
+          )
+        }
         this.guidanceScrollStage = 'complete'
         this.releaseGuidanceScrollGuidanceArrival()
         await this.guidanceScrollCompletionRelease
         this.writeSse(response, [
           responseCreated(responseId),
           assistantMessage(GUIDANCE_SCROLL_COMPLETION_TEXT),
+          responseCompleted(responseId),
+        ])
+        return
+      }
+      if (this.guidanceScrollStage === 'complete') {
+        assert.ok(
+          latestModelInputText(body).includes(GUIDANCE_CORRECTION_PROMPT),
+          'The new turn did not receive the guidance correction'
+        )
+        this.guidanceScrollStage = 'corrected'
+        this.writeSse(response, [
+          responseCreated(responseId),
+          assistantMessage(GUIDANCE_CORRECTION_COMPLETION),
           responseCompleted(responseId),
         ])
         return
@@ -3136,7 +3271,8 @@ class DesktopE2EServer {
       )
       const tool = selectShellToolCommand(
         body,
-        `node -e "process.stdout.write(process.env.WEGENT_SKILL_USER_NAME || '')"`,
+        this.personalRemoteCloudIdentityCommand ??
+          `node -e "process.stdout.write(process.env.WEGENT_SKILL_USER_NAME || '')"`,
         this.cloudWorkspacePath,
         { yieldTimeMs: 10_000 }
       )
@@ -3159,10 +3295,14 @@ class DesktopE2EServer {
         'The real cloud Codex request did not report its tool output to the model service'
       )
       const identityToolOutput = toolOutputText(body, CLOUD_RUNTIME_IDENTITY_TOOL_CALL_ID) ?? ''
-      assert.match(identityToolOutput, /Process exited with code 0\b/)
-      assert.equal(
-        identityToolOutput.trim().split('\n').at(-1),
-        CLOUD_AUTHENTICATED_USER_NAME,
+      assert.ok(
+        /Process exited with code 0\b/.test(identityToolOutput),
+        this.personalRemoteCloudIdentityCommand
+          ? 'The remote personal task Shell did not authenticate to the CI Backend'
+          : 'The cloud task Shell did not return its authenticated username'
+      )
+      assert.ok(
+        identityToolOutput.trim().split('\n').at(-1) === CLOUD_AUTHENTICATED_USER_NAME,
         'The real cloud executor did not expose the authenticated Wework user identity'
       )
       const stream = streamingTextEvents(responseId, CLOUD_COMPLETION_TEXT)
@@ -4310,23 +4450,9 @@ class DesktopE2EServer {
     }
 
     if (this.scenario === 'supervisor') {
-      this.recordScenarioRequest('supervisor', modelRequest)
-      const requestText = JSON.stringify(body)
       if (body.metadata?.source === 'wework-supervisor') {
         assert.equal(body.stream, false, 'The supervisor evaluator request must not stream')
-        assert.ok(
-          requestText.includes('correction'),
-          'The supervisor evaluator request did not include its structured output schema'
-        )
-        assert.ok(
-          requestText.includes(SUPERVISOR_COMPLETION_TEXT),
-          'The supervisor evaluator did not receive the latest assistant progress'
-        )
-        assert.equal(
-          requestText.includes(SUPERVISOR_PROMPT),
-          false,
-          'The supervisor evaluator received the original user transcript instead of recent AI content'
-        )
+        const outputText = await this.supervisorReview(body, modelRequest)
         json(response, 200, {
           id: responseId,
           object: 'response',
@@ -4341,10 +4467,7 @@ class DesktopE2EServer {
               content: [
                 {
                   type: 'output_text',
-                  text: JSON.stringify({
-                    correction: SUPERVISOR_CORRECTION,
-                    rationale: 'The completed reply should restate the original constraint.',
-                  }),
+                  text: outputText,
                   annotations: [],
                 },
               ],
@@ -4360,6 +4483,8 @@ class DesktopE2EServer {
         })
         return
       }
+      this.recordScenarioRequest('supervisor', modelRequest)
+      const requestText = JSON.stringify(body)
       if (requestText.includes(SUPERVISOR_CORRECTION)) {
         const stream = streamingTextEvents(responseId, SUPERVISOR_CORRECTION_COMPLETION_TEXT)
         response.writeHead(200, {
@@ -4393,11 +4518,11 @@ class DesktopE2EServer {
         Connection: 'keep-alive',
         'Content-Type': 'text/event-stream; charset=utf-8',
       })
-      response.write(
-        createSse([responseCreated(responseId), assistantMessage(SUPERVISOR_COMPLETION_TEXT)])
-      )
+      response.write(createSse([responseCreated(responseId)]))
       await this.supervisorInitialRelease
-      response.end(createSse([responseCompleted(responseId)]))
+      response.end(
+        createSse([assistantMessage(SUPERVISOR_COMPLETION_TEXT), responseCompleted(responseId)])
+      )
       return
     }
 
@@ -4431,6 +4556,55 @@ class DesktopE2EServer {
       this.writeSse(response, [
         responseCreated(responseId),
         assistantMessage(PASTED_ZIP_COMPLETION_TEXT),
+        responseCompleted(responseId),
+      ])
+      return
+    }
+
+    if (
+      this.scenario === 'image_preview_resize' ||
+      this.scenario === 'side_chat_image_preview_resize' ||
+      this.scenario === 'image_preview_comment' ||
+      this.scenario === 'image_preview_markup_save' ||
+      this.scenario === 'image_preview_markup_instructions' ||
+      this.scenario === 'image_erase'
+    ) {
+      const turn = body.input?.findLast?.(item => item.role === 'user')
+      const parts = turn?.content ?? []
+      const editText = parts
+        .filter(part => part.type === 'input_text')
+        .map(part => part.text)
+        .join('\n')
+      const isComment = this.scenario === 'image_preview_comment'
+      const isSavedMarkup = this.scenario === 'image_preview_markup_save'
+      const isMarkupInstructions = this.scenario === 'image_preview_markup_instructions'
+      const isErase = this.scenario === 'image_erase'
+      if (isSavedMarkup) {
+        assert.match(editText, /Preserve this unsent image-edit draft/)
+        assert.match(editText, /[(（]x[:：]\s*50%[,，]\s*y[:：]\s*50%[)）]\s*Review the saved mark/)
+        assert.match(
+          editText,
+          /[(（]x[:：]\s*50%[,，]\s*y[:：]\s*50%[)）]\s*Review the mark saved in Files/
+        )
+      } else if (isComment) {
+        assert.match(editText, /(?:Image|图像) 1[:：]/)
+        assert.match(
+          editText,
+          /1\.\s*[(（]x[:：]\s*50%[,，]\s*y[:：]\s*50%[)）]\s*Inspect this area/
+        )
+      } else if (isMarkupInstructions) {
+        assert.match(editText, /Compare the highlighted regions before editing/)
+      } else if (isErase) {
+        assert.match(editText, /remove the area marked in white/i)
+      } else {
+        assert.match(editText, /aspect ratio 16:9/)
+      }
+      assert.equal(parts.filter(part => part.type === 'input_image').length, isErase ? 2 : 1)
+      if (!isSavedMarkup) assert.doesNotMatch(editText, /Preserve this unsent image-edit draft/)
+      this.recordScenarioRequest(this.scenario, modelRequest)
+      this.writeSse(response, [
+        responseCreated(responseId),
+        assistantMessage(IMAGE_EDIT_COMPLETION_TEXT[this.scenario]),
         responseCompleted(responseId),
       ])
       return

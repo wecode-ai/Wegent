@@ -126,7 +126,7 @@ pub(super) fn remove_superseded_transcript_turns(
 
     messages.retain(|message| {
         transcript_message_turn_id(message)
-            .map_or(true, |turn_id| !superseded_turn_ids.contains(&turn_id))
+            .is_none_or(|turn_id| !superseded_turn_ids.contains(&turn_id))
     });
 }
 
@@ -676,6 +676,15 @@ fn project_conversation_context_messages(messages: &mut Vec<Value>) {
         "messageIndex",
     ];
 
+    let owner_turns: HashSet<String> = messages
+        .iter()
+        .filter(|message| {
+            message["role"] == "user"
+                && message["source"].is_null()
+                && message["sourcedUserInput"] != true
+        })
+        .filter_map(|message| message["turnId"].as_str().map(str::to_owned))
+        .collect();
     messages.retain_mut(|message| {
         let Some(object) = message.as_object_mut() else {
             return false;
@@ -689,7 +698,52 @@ fn project_conversation_context_messages(messages: &mut Vec<Value>) {
         if !visible_role {
             return false;
         }
+        let sourced_input = object.get("role").and_then(Value::as_str) == Some("user")
+            && (object.get("source").is_some_and(|value| !value.is_null())
+                || object.get("sourcedUserInput") == Some(&Value::Bool(true)));
+        let reply_item = object
+            .get("runtimeItems")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .rev()
+                    .find(|item| item["type"] == "assistant_text")
+            })
+            .filter(|item| {
+                item.get("content") == object.get("content")
+                    && item["content"]
+                        .as_str()
+                        .is_some_and(|v| !v.trim().is_empty())
+            })
+            .and_then(|item| {
+                if let Some(final_id) = item["deduplicatedFinalItemId"].as_str() {
+                    return Some((final_id.to_owned(), true));
+                }
+                Some((
+                    item["id"].as_str()?.to_owned(),
+                    item["phase"] == "final_answer",
+                ))
+            });
         object.retain(|key, _| KEYS.contains(&key.as_str()));
+        if sourced_input {
+            object.insert("sourcedUserInput".into(), json!(true));
+        }
+        if object
+            .get("turnId")
+            .and_then(Value::as_str)
+            .is_some_and(|turn| owner_turns.contains(turn))
+        {
+            if let Some((id, explicit_final)) = reply_item {
+                if explicit_final
+                    && object.get("status").and_then(Value::as_str) == Some("done")
+                    && object.get("completedAt").is_some_and(|at| !at.is_null())
+                {
+                    object.insert("nativeFinalReplyItemId".into(), json!(id));
+                }
+                object.insert("nativeReplyItemId".into(), json!(id));
+            }
+        }
         true
     });
 }
@@ -944,33 +998,6 @@ fn normalized_attachments(value: Option<&Value>) -> Vec<Value> {
             Some(Value::Object(normalized))
         })
         .collect()
-}
-
-fn guidance_image_inputs(value: Option<&Value>) -> Vec<Value> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|attachment| {
-            let mime_type = string_field(attachment, "mime_type")
-                .or_else(|| string_field(attachment, "mimeType"))?;
-            if !mime_type.starts_with("image/") {
-                return None;
-            }
-            let path = string_field(attachment, "local_path")
-                .or_else(|| string_field(attachment, "localPath"))?;
-            Some(json!({ "type": "localImage", "path": path }))
-        })
-        .collect()
-}
-
-fn guidance_input_items(message: &str, attachments: Option<&Value>) -> Vec<Value> {
-    let mut inputs = Vec::new();
-    if !message.trim().is_empty() {
-        inputs.push(json!({ "type": "text", "text": message }));
-    }
-    inputs.extend(guidance_image_inputs(attachments));
-    inputs
 }
 
 fn codex_guidance_failure_code(error: &str) -> &'static str {

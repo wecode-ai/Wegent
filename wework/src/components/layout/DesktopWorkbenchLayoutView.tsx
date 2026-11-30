@@ -1,8 +1,17 @@
-import type { PointerEventHandler } from 'react'
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEventHandler,
+} from 'react'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { navigateTo } from '@/lib/navigation'
 import { shouldUseNativeProjectDirectoryPicker } from '@/e2e/automation'
 import { cn } from '@/lib/utils'
 import { DesktopSidebar } from './DesktopSidebar'
+import { DesktopWindowControls } from './DesktopWindowControls'
 import { ProjectCreateDialog } from '@/components/projects/ProjectCreateDialog'
 import { ExistingLocalProjectImportDialog } from '@/components/projects/ExistingLocalProjectImportDialog'
 import {
@@ -17,6 +26,7 @@ import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettin
 import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
 import { TaskBoardView } from '@/features/todo/TaskBoardView'
 import { PersonalStandInWorkspace } from '@/features/todo/PersonalStandInWorkspace'
+import { StandInPreferenceGate } from '@/features/todo/StandInPreferenceGate'
 import { WeworkCollaborationPlatform } from '@/features/todo/WeworkCollaborationPlatform'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { projectSpaceRef } from '@/features/todo/projectSpaceSelection'
@@ -32,7 +42,11 @@ import { readSettingsReturnPath } from '@/features/workspace-tabs/settingsReturn
 import { TitlebarActionsPortal } from '@/components/topnav/TitlebarActionsPortal'
 import { TaskBoardCreateButton } from '@/features/todo/TaskBoardActions'
 import { routePathname } from './desktopWorkbenchLayoutHelpers'
+import { getWorkbenchSplitGroupMemberships } from './workbenchSplitGroups'
 import type { useDesktopWorkbenchLayoutModel } from './useDesktopWorkbenchLayoutModel'
+
+const openStandIn = () => navigateTo('/stand-in')
+
 export function DesktopWorkbenchLayoutView({
   model,
 }: {
@@ -116,6 +130,7 @@ export function DesktopWorkbenchLayoutView({
     setNotice,
     routeWorkItemsOpen,
     standInOpen,
+    standInActive,
     standInRetention,
     taskBoardOpen,
     routedDefaultWorkItemsOpen,
@@ -142,12 +157,43 @@ export function DesktopWorkbenchLayoutView({
     openSettings,
     openSidebarPreview,
     closeSidebarPreview,
+    dismissCompactSidebar,
     updateSidebarCollapsed,
     collapseSidebar,
     sidebarWidth,
     handleSidebarResizeStart,
     toggleRuntimeTaskNotification,
   } = model
+  const standInSurface = useRef<HTMLDivElement>(null)
+  const [focusStandInEntry, setFocusStandInEntry] = useState<number>()
+  useFocusRequest(standInSurface, focusStandInEntry, {
+    enabled:
+      standInActive && effectiveSidebarCollapsed && focusStandInEntry === standInRetention.entryKey,
+    preventScroll: true,
+  })
+  const splitGroupState = splitGroups.state
+  const sidebarSplitGroupMemberships = useMemo(
+    () => getWorkbenchSplitGroupMemberships(splitGroupState, !standInOpen),
+    [splitGroupState, standInOpen]
+  )
+  const toggleSidebar = useCallback(
+    () => updateSidebarCollapsed(!effectiveSidebarCollapsed),
+    [effectiveSidebarCollapsed, updateSidebarCollapsed]
+  )
+  const expandSidebar = useCallback(() => updateSidebarCollapsed(false), [updateSidebarCollapsed])
+  const openSearch = useCallback(() => setSearchOpen(true), [setSearchOpen])
+  const handleOpenStandIn = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      if (window.innerWidth < 768) {
+        const reopens = standInOpen && standInRetention.contentRoute === '/stand-in'
+        const entryKey = standInRetention.entryKey + (reopens ? 0 : 1)
+        setFocusStandInEntry(event.detail === 0 ? entryKey : undefined)
+        dismissCompactSidebar()
+      }
+      openStandIn()
+    },
+    [dismissCompactSidebar, standInOpen, standInRetention.contentRoute, standInRetention.entryKey]
+  )
   const renderDesktopSidebar = ({
     collapsed,
     containerTestId,
@@ -171,8 +217,10 @@ export function DesktopWorkbenchLayoutView({
       runtimeWork={state.runtimeWork}
       runtimeWorkLoad={state.runtimeWorkLoad}
       onRetryRuntimeWork={refreshWorkLists}
-      currentRuntimeTask={activeLocalHarnessSessionId ? null : state.currentRuntimeTask}
-      splitGroupMemberships={splitGroups.memberships}
+      currentRuntimeTask={
+        standInOpen || activeLocalHarnessSessionId ? null : state.currentRuntimeTask
+      }
+      splitGroupMemberships={sidebarSplitGroupMemberships}
       standaloneDeviceId={state.standaloneDeviceId}
       standaloneWorkspacePath={state.standaloneWorkspacePath}
       imNotificationSettings={imNotificationSettings}
@@ -187,7 +235,7 @@ export function DesktopWorkbenchLayoutView({
       activeItem={activeItem}
       taskView={taskBoardOpen ? 'default-work-items' : 'workbench'}
       localHarnessSessions={localHarnessSessions}
-      activeLocalHarnessSessionId={activeLocalHarnessSessionId}
+      activeLocalHarnessSessionId={standInOpen ? null : activeLocalHarnessSessionId}
       collapsed={collapsed}
       containerTestId={containerTestId}
       hideResizeHandle={hideResizeHandle}
@@ -198,13 +246,13 @@ export function DesktopWorkbenchLayoutView({
       onResizeStateChange={setSidebarResizing}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
-      onToggleSidebar={onToggleSidebar ?? (() => updateSidebarCollapsed(!collapsed))}
+      onToggleSidebar={onToggleSidebar ?? toggleSidebar}
       onNewChat={startNewChatOutsideHarness}
-      onOpenStandIn={() => navigateTo('/stand-in')}
+      onOpenStandIn={handleOpenStandIn}
       onStartStandaloneChat={startStandaloneChatOutsideHarness}
       onOpenLocalHarnessSession={openLocalHarnessSession}
       onCloseLocalHarnessSession={closeLocalHarnessSession}
-      onOpenSearch={() => setSearchOpen(true)}
+      onOpenSearch={openSearch}
       onToggleMyWork={toggleMyWork}
       onSelectProject={selectProjectOutsideHarness}
       onStartNewProjectChat={startNewProjectChatOutsideHarness}
@@ -220,9 +268,7 @@ export function DesktopWorkbenchLayoutView({
       onCreatePermanentWorktree={createPermanentWorktree}
       onSelectStandaloneDevice={selectStandaloneDevice}
       onRefreshDevices={onRefreshDevices}
-      onOpenStandaloneFolderProject={(mode, intent = 'project') => {
-        void openStandaloneFolderProject(mode, intent)
-      }}
+      onOpenStandaloneFolderProject={openStandaloneFolderProject}
       onUpdateProjectName={onUpdateProjectName}
       onUpdateLocalRuntimeProject={onUpdateLocalRuntimeProject}
       onRemoveProject={onRemoveProject}
@@ -238,7 +284,7 @@ export function DesktopWorkbenchLayoutView({
       projectDevicePluginApi={services.projectDevicePluginApi}
       projectSpaceApis={availableProjectSpaceApis}
       models={projectChat.models}
-      onOpenSettings={options => openSettings(options)}
+      onOpenSettings={openSettings}
       onLogout={onLogout}
     />
   )
@@ -261,6 +307,7 @@ export function DesktopWorkbenchLayoutView({
             <div
               data-testid="desktop-sidebar-preview"
               aria-hidden={!sidebarPreviewOpen}
+              inert={!sidebarPreviewOpen}
               onPointerEnter={openSidebarPreview}
               onPointerLeave={closeSidebarPreview}
               className={cn(
@@ -276,7 +323,7 @@ export function DesktopWorkbenchLayoutView({
                 hideResizeHandle: true,
                 onPointerEnter: openSidebarPreview,
                 onPointerLeave: closeSidebarPreview,
-                onToggleSidebar: () => updateSidebarCollapsed(false),
+                onToggleSidebar: expandSidebar,
               })}
             </div>
           </>
@@ -298,23 +345,38 @@ export function DesktopWorkbenchLayoutView({
           />
         )}
         <div style={{ display: settingsOpen ? 'none' : 'contents' }} aria-hidden={settingsOpen}>
-          {(standInOpen || standInRetention.visited) && (
+          {standInRetention.visited && (
             <div
-              className="min-h-0 min-w-0 flex-1 flex-col"
-              style={{ display: standInOpen ? 'flex' : 'none' }}
-              aria-hidden={!standInOpen}
-              inert={!standInOpen}
+              ref={standInSurface}
+              className={cn('min-h-0 min-w-0 flex-1 flex-col', standInActive ? 'flex' : 'hidden')}
+              tabIndex={-1}
+              aria-hidden={!standInActive}
+              inert={!standInActive}
             >
-              <PersonalStandInWorkspace
-                contentRoute={standInRetention.contentRoute}
-                entryRequestKey={standInRetention.entryKey}
-                services={services}
-                user={state.user ?? LOCAL_USER}
-                devices={state.devices}
-                active={standInOpen && routeActive && !settingsOpen}
-                onClose={() => navigateTo('/')}
-                onOpenTask={openRuntimeTaskOutsideHarness}
-              />
+              {standInActive && (
+                <DesktopWindowControls
+                  sidebarCollapsed={effectiveSidebarCollapsed}
+                  onToggleSidebar={toggleSidebar}
+                  className={cn('shrink-0', !effectiveSidebarCollapsed && 'md:hidden')}
+                  toggleTestId="stand-in-sidebar-toggle"
+                />
+              )}
+              <StandInPreferenceGate active={standInActive}>
+                {experienceEnabled => (
+                  <PersonalStandInWorkspace
+                    key={String(experienceEnabled)}
+                    contentRoute={standInRetention.contentRoute}
+                    entryRequestKey={standInRetention.entryKey}
+                    experienceEnabled={experienceEnabled}
+                    services={services}
+                    user={state.user ?? LOCAL_USER}
+                    devices={state.devices}
+                    active={standInActive}
+                    onClose={() => navigateTo('/')}
+                    onOpenTask={openRuntimeTaskOutsideHarness}
+                  />
+                )}
+              </StandInPreferenceGate>
             </div>
           )}
           {taskBoardOpen && routeActive && !settingsOpen ? (
@@ -723,6 +785,7 @@ export function DesktopWorkbenchLayoutView({
       />
       <WorkbenchSearchDialog
         open={searchOpen}
+        suspended={!routeActive}
         onClose={() => setSearchOpen(false)}
         onSearchRuntimeWork={onSearchRuntimeWork}
         onOpenRuntimeTask={async address => {

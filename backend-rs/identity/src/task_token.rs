@@ -24,6 +24,28 @@ use crate::config::AuthConfig;
 /// `verify_task_token`'s required `type` claim value.
 const TASK_TOKEN_TYPE: &str = "task_token";
 
+pub fn create_personal_runtime_token(
+    config: &AuthConfig,
+    user_id: i64,
+    user_name: &str,
+) -> Result<String, crate::http_compat::FastApiError> {
+    let now = chrono::Utc::now().timestamp();
+    let hour = 60 * 60;
+    let expires_at = now - now.rem_euclid(hour) + 24 * hour;
+    crate::wework_auth_tokens::create_token(
+        &config.jwt_key,
+        &config.algorithm,
+        serde_json::json!({
+            "type": TASK_TOKEN_TYPE,
+            "task_id": 0,
+            "subtask_id": 0,
+            "user_id": user_id,
+            "user_name": user_name,
+            "exp": expires_at,
+        }),
+    )
+}
+
 /// The authenticated task identity carried by a verified task token.
 pub struct TaskTokenIdentity {
     pub user_id: i64,
@@ -35,6 +57,7 @@ pub struct TaskTokenIdentity {
     pub user_name: String,
     /// `token_info.expire_at` (`payload["exp"]`, `0` when absent).
     pub expire_at: i64,
+    pub project_group_execution: bool,
 }
 
 /// The token claim set.
@@ -51,6 +74,10 @@ struct TaskTokenClaims {
     user_id: i64,
     user_name: String,
     exp: Option<i64>,
+    #[serde(default)]
+    project_group_execution: bool,
+    device_manager_execution_id: Option<i64>,
+    dispatch_id: Option<String>,
 }
 
 /// `extract_token_from_header`: the credential of a two-token
@@ -80,7 +107,21 @@ pub fn verify(config: &AuthConfig, authorization: Option<&str>) -> Option<TaskTo
         subtask_id: claims.subtask_id,
         user_name: claims.user_name,
         expire_at: claims.exp.unwrap_or(0),
+        project_group_execution: claims.project_group_execution
+            || claims.device_manager_execution_id.is_some()
+            || claims
+                .dispatch_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("collaboration-group:")),
     })
+}
+
+/// Personal connection grants belong to the caller only in a personal execution.
+pub fn verify_personal_connector(
+    config: &AuthConfig,
+    authorization: Option<&str>,
+) -> Option<TaskTokenIdentity> {
+    verify(config, authorization).filter(|identity| !identity.project_group_execution)
 }
 
 /// Decode a task token with the active key, then each legacy key.
@@ -133,6 +174,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn personal_runtime_token_uses_the_verified_account_without_task_delegation() {
+        let config = config();
+        let token = create_personal_runtime_token(&config, 42, "account").unwrap();
+        let identity = verify(&config, Some(&format!("Bearer {token}"))).unwrap();
+        assert_eq!(identity.user_id, 42);
+        assert_eq!(identity.user_name, "account");
+        assert_eq!((identity.task_id, identity.subtask_id), (0, 0));
+        assert!(identity.expire_at > chrono::Utc::now().timestamp());
+    }
+
     fn token_for(claims: serde_json::Value) -> String {
         let header = jsonwebtoken::Header::new(Algorithm::HS256);
         let key = EncodingKey::from_secret("test-key".as_bytes());
@@ -169,6 +221,26 @@ mod tests {
         assert_eq!(identity.subtask_id, 9001);
         assert_eq!(identity.user_name, "example-user");
         assert_eq!(identity.expire_at, 1893456000);
+    }
+
+    #[test]
+    fn project_group_tokens_keep_task_authority_without_personal_connector_access() {
+        for (claim, value) in [
+            ("project_group_execution", serde_json::json!(true)),
+            ("device_manager_execution_id", serde_json::json!(42)),
+            (
+                "dispatch_id",
+                serde_json::json!("collaboration-group:42:assignment"),
+            ),
+        ] {
+            let mut claims = task_claims();
+            claims[claim] = value;
+            let header = format!("Bearer {}", token_for(claims));
+            assert!(verify(&config(), Some(&header)).is_some());
+            assert!(verify_personal_connector(&config(), Some(&header)).is_none());
+        }
+        let personal = format!("Bearer {}", token_for(task_claims()));
+        assert!(verify_personal_connector(&config(), Some(&personal)).is_some());
     }
 
     #[test]

@@ -102,6 +102,13 @@ async fn collaboration_chat_inherits_primary_settings_with_separate_persistent_h
         handler.identity_conversation_address(collaboration["taskId"].as_str().unwrap())["taskId"],
         collaboration["taskId"]
     );
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        handler.codex_app_server.request("test/stop", json!({})),
+    )
+    .await
+    .expect("fake Codex stdio server must stop before runtime shutdown")
+    .unwrap();
 }
 
 #[tokio::test]
@@ -333,6 +340,7 @@ fn insert_receipt(handler: &RuntimeWorkRpcHandler, run: &AutomationRun, state: C
     request.extra.insert("user_id".into(), json!(7));
     apply_runtime_payload_metadata(&mut request, &payload);
     let turn = SpawnTurnRequest {
+        platform_command: None,
         task_kind: None,
         local_task_id: task.clone(),
         runtime: "codex".into(),
@@ -598,6 +606,28 @@ async fn manual_calendar_run_routes_immediately_and_reuses_its_original_receipt(
     assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "succeeded");
 }
 
+#[test]
+fn a_locally_enabled_role_provisions_review_when_the_primary_is_paused() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = handler(root.path());
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    store.materialize_implicit_primary(7, "device").unwrap();
+    let mut settings = store.personal_stand_in(7, "device").unwrap();
+    settings["roles"] = json!([crate::test_env::stand_in_role("device")]);
+    settings["primary"]["enabled"] = json!(false);
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["selfLearningEnabled"] = json!(true);
+    settings["roles"][0]["executionDeviceId"] = json!("other");
+    let mut saved = store.save_personal_stand_in(7, "device", settings).unwrap();
+    handler.ensure_memory_review_arrangements().unwrap();
+    assert!(handler.automation_store.list().is_empty());
+
+    saved["roles"][0]["executionDeviceId"] = json!("device");
+    store.save_personal_stand_in(7, "device", saved).unwrap();
+    handler.ensure_memory_review_arrangements().unwrap();
+    assert_eq!(handler.automation_store.list().len(), 1);
+}
+
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // Isolate process-wide model discovery settings.
 async fn memory_review_accepts_paused_intake_but_other_arrangements_do_not() {
@@ -687,8 +717,10 @@ async fn memory_review_accepts_paused_intake_but_other_arrangements_do_not() {
             .unwrap_err();
         assert_eq!(error.code, "model_reasoning_unavailable");
         assert!(saved["primary"]["model"].is_null());
+        let mut primary = saved["primary"].clone();
+        primary["userId"] = json!(7);
         let direct_error = handler
-            .prepare_stand_in_execution(json!({"message":"Direct work"}), &saved["primary"])
+            .prepare_stand_in_execution(json!({"message":"Direct work"}), &primary)
             .await
             .unwrap_err();
         assert_eq!(direct_error.code, "model_reasoning_unavailable");
@@ -820,7 +852,7 @@ async fn memory_review_due_skips_empty_history_and_routes_changed_history_indepe
 }
 
 #[tokio::test]
-async fn calendar_due_enters_personal_intake_with_contents_and_saved_route_policy() {
+async fn calendar_due_routes_directly_with_contents_regardless_of_legacy_timing_policy() {
     for immediate in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let handler = handler(root.path());
@@ -868,17 +900,10 @@ async fn calendar_due_enters_personal_intake_with_contents_and_saved_route_polic
             )
             .await
             .unwrap();
-        assert_eq!(
-            snapshot["events"][0]["processingMode"],
-            if immediate { "immediate" } else { "silent" }
-        );
+        assert_eq!(snapshot["events"][0]["processingMode"], "immediate");
         assert_eq!(
             snapshot["events"][0]["dispatch"],
-            if immediate {
-                json!({"roleId":"@primary"})
-            } else {
-                Value::Null
-            }
+            json!({"roleId":"@primary"})
         );
         let mut changed = handler.automation_store.get("once").unwrap();
         changed.prompt = "Updated event".into();

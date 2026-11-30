@@ -255,6 +255,8 @@ Background account-usage reads must wait for runtime proxy initialization. Tray 
 
 Compatible rollback switches directly. Incompatible rollback after the target opened data requires confirmation before snapshot restoration and preserves newer data separately. Failure before opening mutable data can return directly to the previous release. Snapshots cover registered migration-owned stores, including task SQLite/WAL/SHM, desktop preferences, renderer storage, and transcript-sync state. Never restore repositories, cloud records, or personal credentials. Register additional migrated stores together with restore coverage.
 
+Capture and restore the task database from the effective Executor Home. If an older bridge omitted the database in the default Workbench directory, the target completes the snapshot during stopped preparation. After incompatible rollback, re-upgrade uses the restored database and retains the previous target's writes in the rollback preservation directory.
+
 Plugin configuration changes invalidate preparation. Recheck before switching instead of repairing large installations after restart.
 
 Resolve only the active profile's root pointer before cloning, copying the physical directory while preserving internal dependency links. Copying the root link would let rollback preparation mutate the running release's profile. Pass the resolved source profile to older preparation entries as well, so packages with the old clone implementation still receive an isolated copy.
@@ -318,6 +320,8 @@ Timing reports do not replace exact-package functional verification. When GitHub
 When upgrade tests quit an installed host, they first confirm command execution started and then require the actual host PID to exit. Quitting closes the renderer that sends control results, so a post-exit renderer acknowledgement is not required; an acknowledgement with a still-running host cannot pass either. Explicit command errors and exit timeouts still fail verification, and scenarios must not force-kill the host to satisfy the exit assertion.
 
 When diagnostics need new packages, `build_only=true` produces immutable inputs for a subsequent non-publishing `verification_run_id` replay. This mode cannot publish, start the upgrade matrix, or generate compatibility evidence. Ordinary releases and default dry runs still require the complete upgrade gate.
+
+The upgrade test controller uses the frozen source package version and source commit to identify packages with the original control protocol. Those packages acknowledge the start of `fetchLocalRuntime` with the command and client IDs. Other packages must also echo the queued action and payload. The controller identifies the running package again when the client changes during upgrade or rollback.
 
 `Wework App` accepts `verification_writer_wait_seconds`, an integer from 0 to 600, to observe
 an independently owned native writer during stopped preparation. The default is 0 and adds no

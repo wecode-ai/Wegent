@@ -2,7 +2,7 @@ import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import {
   isRuntimeChatStreamDebugEnabled,
   setRuntimeChatStreamDebugEnabled,
-} from '@/api/runtime/runtimeChatStream'
+} from '@/stream/runtimeStreamDiagnostics'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import { APP_UPDATE_SIMULATE_EVENT } from '@/features/app-update/app-update-context'
 import { DebugPanel, DeveloperCommands, type DeveloperCommand } from './developerCommandSurfaces'
@@ -229,6 +229,7 @@ function closeDebugPanel() {
   emitDebugPanelVisibility(false)
 }
 function emitDebugPanelVisibility(expanded: boolean) {
+  document.body.toggleAttribute('data-wework-debug-panel-expanded', expanded)
   setEmbeddedBrowserOcclusion(DEBUG_PANEL_OCCLUSION_ID, expanded)
   window.dispatchEvent(new CustomEvent(DEBUG_PANEL_VISIBILITY_EVENT, { detail: { expanded } }))
 }

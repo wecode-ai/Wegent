@@ -5,18 +5,38 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { verifyBrowserFullControl } from '../modules/browser-full-control.mjs'
+import {
+  beginBrowserApproval,
+  readEditorFixtureState,
+  verifyBrowserFullControl,
+} from '../modules/browser-full-control.mjs'
 import { createSetupRenderingEvidence } from '../modules/setup-rendering-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { verifyBrowserChromeFocus } from './browser-chrome-focus.mjs'
 import {
   handleBrowserHistoryModelRequest,
   verifyBrowserHistoryResume,
 } from './browser-history-resume-regression.mjs'
 import {
+  handleBrowserDownloadHttp,
+  verifyBrowserDownloadHistory,
+  verifyBrowserDownloadPolicy,
+} from './browser-download-policy-regression.mjs'
+import {
+  verifyInterleavedVideoSettings,
+  verifyRestoredVideoSettings,
+  videoSettingsFixtureHtml,
+} from './browser-video-settings-regression.mjs'
+import {
+  ACTIVE_SEND_BUTTON_SELECTOR,
+  DEFAULT_MODEL_ID,
+  DEFAULT_MODEL_LABEL,
   EMBEDDED_BROWSER_BRIDGE_COLLISION_COMPLETION_TEXT,
   EMBEDDED_BROWSER_BRIDGE_COLLISION_PROMPT,
   FRESH_CHAT_COMPLETION_TEXT,
   FRESH_CHAT_PROMPT,
+  selectE2EModel,
 } from '../modules/shared.mjs'
 
 const ACTIVE_WORKBENCH_SELECTOR =
@@ -115,6 +135,12 @@ function fixtureHtml() {
     <script>
       const input = document.getElementById('agent-name');
       const result = document.getElementById('agent-result');
+      Object.defineProperty(globalThis, '__weworkE2eEditorState', {
+        get() {
+          const editor = document.getElementById('script-editor');
+          return JSON.stringify({ text: editor.value, edits: Number(editor.dataset.edits || 0) });
+        }
+      });
       input.addEventListener('input', () => {
         result.textContent = 'filled: ' + input.value;
       });
@@ -159,10 +185,26 @@ function browserDataCookieFixtureHtml() {
   <head><meta charset="utf-8" /><title>Browser data Cookie fixture</title></head>
   <body>
     <h1>Browser data Cookie fixture</h1>
+    <input id="approval-upload-fixture" type="file" />
     <script>
       if (new URLSearchParams(location.search).get('set') === '1') {
         document.cookie = 'wework_browser_data_e2e=present; Path=/';
       }
+      let uploadInputRevision = 0;
+      Object.defineProperty(globalThis, '__weworkE2eUploadInputRevision', {
+        get: () => String(uploadInputRevision)
+      });
+      Object.defineProperty(globalThis, '__weworkE2eReplaceUploadInput', {
+        set(value) {
+          if (value !== 'replace') return;
+          const old = document.getElementById('approval-upload-fixture');
+          const next = document.createElement('input');
+          next.id = old.id;
+          next.type = 'file';
+          old.replaceWith(next);
+          uploadInputRevision += 1;
+        }
+      });
     </script>
   </body>
 </html>`
@@ -328,40 +370,43 @@ async function verifyPendingApprovalWaitTimeout(bridgeCall, control, timeoutMs) 
   await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { timeoutMs })
 }
 
+async function verifyWaitTimeoutWithoutApproval(bridgeCall, control, timeoutMs) {
+  const result = await bridgeCall({
+    action: 'waitFor',
+    options: { condition: { textVisible: 'WEWORK_APPROVAL_ABSENT_TEXT' } },
+    timeoutMs: 100,
+  })
+  assert.equal(result.ok, false, JSON.stringify(result))
+  assert.equal(result.error?.code, 'wait_timeout', JSON.stringify(result))
+  await control.command('waitFor', BROWSER_AGENT_STATUS_SELECTOR, {
+    text: 'AI 等待页面就绪超时',
+    timeoutMs,
+  })
+  for (const selector of [BROWSER_AGENT_APPROVE_SELECTOR, BROWSER_AGENT_REJECT_SELECTOR]) {
+    await control.command('waitFor', selector, { visible: false, timeoutMs })
+  }
+
+  const inspected = await bridgeCall({ action: 'inspect' })
+  assert.ok(inspected.inspectText.includes('Code editor'))
+  await control.command('waitFor', BROWSER_AGENT_STATUS_SELECTOR, { visible: false, timeoutMs })
+}
+
 async function beginEditorApproval(invoke, control, text, timeoutMs, previousId = '') {
-  let completed = false
-  const pending = invoke({ action: 'fill', selector: '#script-editor', text }).then(
-    result => {
-      completed = true
-      return result
-    },
-    error => {
-      completed = true
-      return { transportError: String(error) }
-    }
-  )
   const selector = previousId
     ? BROWSER_AGENT_APPROVE_SELECTOR + ':not([data-approval-id="' + previousId + '"])'
     : BROWSER_AGENT_APPROVE_SELECTOR
-  await control.command('waitFor', selector, { timeoutMs })
-  const approvalId = await control.command('getAttribute', selector, { value: 'data-approval-id' })
-  assert.ok(approvalId, 'The visible approval must identify its original operation')
-  assert.equal(completed, false, 'The original tool call must await the user decision')
-  return { pending, approvalId, completed: () => completed }
+  return beginBrowserApproval(
+    control,
+    () => invoke({ action: 'fill', selector: '#script-editor', text }),
+    selector,
+    timeoutMs
+  )
 }
 
 async function verifyEditorApprovalPersistence(bridgeCall, control, label, timeoutMs, mcpFill) {
   const editText = 'pipeline regression fixture'
   const first = await beginEditorApproval(mcpFill, control, editText, timeoutMs)
-  const readEditor = async () => {
-    const result = await bridgeCall({
-      action: 'evaluate',
-      expression:
-        '({ text: document.querySelector("#script-editor").value, edits: Number(document.querySelector("#script-editor").dataset.edits || 0) })',
-    })
-    assert.equal(result.ok, true, JSON.stringify(result))
-    return result.value
-  }
+  const readEditor = () => readEditorFixtureState(control, label, timeoutMs)
   assert.deepEqual(await readEditor(), { text: '', edits: 0 })
   const inspected = await bridgeCall({ action: 'inspect' })
   assert.ok(inspected.inspectText.includes('Code editor'))
@@ -374,7 +419,7 @@ async function verifyEditorApprovalPersistence(bridgeCall, control, label, timeo
   await verifyPendingApprovalWaitTimeout(bridgeCall, control, timeoutMs)
   await verifyPendingApprovalTakeover(bridgeCall, control, label, timeoutMs)
   await control.command('click', BROWSER_AGENT_APPROVE_SELECTOR)
-  const edited = await first.pending
+  const edited = await first.result()
   assert.equal(edited.ok, true, JSON.stringify(edited))
   await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { visible: false, timeoutMs })
   assert.deepEqual(await readEditor(), { text: editText, edits: 1 })
@@ -384,7 +429,7 @@ async function verifyEditorApprovalPersistence(bridgeCall, control, label, timeo
 
   const rejected = await beginEditorApproval(bridgeCall, control, 'rejected change', timeoutMs)
   await control.command('click', BROWSER_AGENT_REJECT_SELECTOR)
-  const rejectedResult = await rejected.pending
+  const rejectedResult = await rejected.result()
   assert.equal(rejectedResult.error?.code, 'approval_rejected', JSON.stringify(rejectedResult))
   await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { visible: false, timeoutMs })
   assert.deepEqual(await readEditor(), { text: editText, edits: 1 })
@@ -412,7 +457,7 @@ async function verifyEditorApprovalPersistence(bridgeCall, control, label, timeo
     latest.approvalId
   )
   await control.command('click', BROWSER_AGENT_APPROVE_SELECTOR)
-  const latestResult = await latest.pending
+  const latestResult = await latest.result()
   assert.equal(latestResult.ok, true, JSON.stringify(latestResult))
   assert.equal(
     earlier.completed(),
@@ -425,7 +470,7 @@ async function verifyEditorApprovalPersistence(bridgeCall, control, label, timeo
     { timeoutMs }
   )
   await control.command('click', BROWSER_AGENT_REJECT_SELECTOR)
-  const earlierResult = await earlier.pending
+  const earlierResult = await earlier.result()
   assert.equal(earlierResult.error?.code, 'approval_rejected', JSON.stringify(earlierResult))
   await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { visible: false, timeoutMs })
   assert.deepEqual(await readEditor(), { text: latestText, edits: 2 })
@@ -654,24 +699,27 @@ function parseToolJson(text) {
 }
 
 export function createDesktopScenario({
+  electronUserDataDirectory,
   executorHome,
+  restartDesktopApp,
   resultDir,
   uiTimeoutMs,
   modelResponseTimeoutMs,
   workspacePath,
 }) {
   let cacheResourceRequests = 0
+  const downloadsPath = join(resultDir, 'e2e-downloads')
 
   return {
     appEnvironment: {
-      WEWORK_E2E_RENDERER_CPU_PROFILE_DIRECTORY: resultDir,
-      WEWORK_E2E_RENDERER_CPU_PROFILE_INTERVAL_MS: '5000',
+      WEWORK_E2E_DOWNLOADS_DIR: downloadsPath,
     },
     setExecutorBinary(path) {
       desktopScenarioExecutorBinary = path
     },
     async handleHttp(request, response, url) {
       if (await handleBrowserHistoryModelRequest(request, response, url)) return true
+      if (await handleBrowserDownloadHttp(request, response, url)) return true
       if (request.method === 'GET' && url.pathname === REDIRECT_PATH) {
         response.writeHead(302, { location: FIXTURE_PATH })
         response.end()
@@ -698,12 +746,17 @@ export function createDesktopScenario({
       }
       if (request.method !== 'GET' || url.pathname !== FIXTURE_PATH) return false
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      response.end(fixtureHtml())
+      response.end(
+        url.searchParams.has('video-settings')
+          ? videoSettingsFixtureHtml(READY_TEXT)
+          : fixtureHtml()
+      )
       return true
     },
 
     async verify(control) {
       await ensureExperimentalFeaturesEnabled(control)
+      await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
       const fixtureUrl = `${control.url}${FIXTURE_PATH}`
       const redirectUrl = `${control.url}${REDIRECT_PATH}`
       control.setScenario('embedded_browser_setup')
@@ -730,6 +783,11 @@ export function createDesktopScenario({
             value: EMBEDDED_BROWSER_SETUP_PROMPT,
           }
         )
+        await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, {
+          enabled: true,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
         await control.command(
           'press',
           '[data-testid="chat-message-input"][contenteditable="true"]',
@@ -745,9 +803,25 @@ export function createDesktopScenario({
           `workspace-browser-${taskId.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
           'The fresh local task did not expose its task-scoped embedded browser label'
         )
+        // The setup includes a real browser tool call and a model continuation.
+        // Wait for the same task's completed turn before timing its DOM rendering.
+        await waitForWorkbenchDebugState(
+          control,
+          ({ pane }) =>
+            pane?.currentRuntimeTask?.taskId === taskId &&
+            pane.status?.isBusy === false &&
+            pane.status.taskExecution?.status === 'done' &&
+            pane.messageSummary?.lastMessage?.role === 'assistant' &&
+            pane.messageSummary.lastMessage.status === 'done' &&
+            pane.messageSummary.lastMessage.displayItems?.some(
+              item => item.type === 'assistant_text'
+            ),
+          'The embedded-browser setup model turn did not complete',
+          modelResponseTimeoutMs
+        )
         await control.command('waitFor', '[data-testid="message-assistant"]', {
           text: EMBEDDED_BROWSER_SETUP_COMPLETION_TEXT,
-          timeoutMs: uiTimeoutMs,
+          timeoutMs: modelResponseTimeoutMs,
         })
         setupCompleted = true
       } finally {
@@ -763,7 +837,62 @@ export function createDesktopScenario({
           if (setupCompleted) throw error
         }
       }
-      const bridgeIdentity = await waitForBridgeIdentity(executorHome, uiTimeoutMs)
+      let bridgeIdentity = await waitForBridgeIdentity(executorHome, uiTimeoutMs)
+      const bridgeCall = payload =>
+        withTimeout(
+          callBridge(bridgeIdentity, { label: browserLabel, ...payload }),
+          (payload.timeoutMs ?? uiTimeoutMs) + 5_000,
+          `Timed out waiting for embedded browser bridge action: ${payload.action}`
+        )
+      const restartBrowser = async url => {
+        const previousPid = control.applicationProcessId
+        await restartDesktopApp()
+        assert.notEqual(control.applicationProcessId, previousPid, 'The download host must restart')
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="runtime-local-task-row-${taskId}"]`,
+          {
+            timeoutMs: uiTimeoutMs,
+          }
+        )
+        await waitForRuntimeTask(control, taskId, uiTimeoutMs)
+        bridgeIdentity = await waitForBridgeIdentity(executorHome, uiTimeoutMs)
+        assert.equal((await bridgeCall({ action: 'open', url, timeoutMs: 8_000 })).ok, true)
+        const loaded = await bridgeCall({
+          action: 'waitFor',
+          options: { condition: { selectorVisible: '#download-single' } },
+          timeoutMs: 5_000,
+        })
+        assert.equal(loaded.ok, true, 'The restarted browser must load the download fixture')
+      }
+      const verifyChromeFocus = (searchOverlayOnly = false) =>
+        verifyBrowserChromeFocus({
+          control,
+          bridgeCall,
+          fixtureUrl,
+          address: BROWSER_INPUT_SELECTOR,
+          resultDir,
+          searchOverlayOnly,
+        })
+      if (process.env.WEWORK_E2E_BROWSER_SEARCH_OVERLAY_ONLY === 'true')
+        return verifyChromeFocus(true)
+      if (process.env.WEWORK_E2E_BROWSER_CHROME_FOCUS_ONLY === 'true') return verifyChromeFocus()
+      if (process.env.WEWORK_E2E_DOWNLOAD_HISTORY_ONLY === 'true') {
+        console.log('[desktop-e2e] Running embedded-browser download history')
+        const evidence = await verifyBrowserDownloadHistory({
+          bridgeCall,
+          restartBrowser,
+          control,
+          downloadsPath,
+          electronUserDataDirectory,
+          uiTimeoutMs,
+        })
+        await writeFile(
+          join(resultDir, 'browser-download-history.json'),
+          JSON.stringify(evidence, null, 2)
+        )
+        return
+      }
       const originalBridgeRuntime = await readFile(bridgeIdentity.runtimePath, 'utf8')
       const stopForeignBridge = await startForeignBridgeRuntime(bridgeIdentity.runtimePath)
       try {
@@ -790,12 +919,6 @@ export function createDesktopScenario({
         await writeFile(bridgeIdentity.runtimePath, originalBridgeRuntime, 'utf8')
         await stopForeignBridge()
       }
-      const bridgeCall = payload =>
-        withTimeout(
-          callBridge(bridgeIdentity, { label: browserLabel, ...payload }),
-          (payload.timeoutMs ?? uiTimeoutMs) + 5_000,
-          `Timed out waiting for embedded browser bridge action: ${payload.action}`
-        )
       const firstTaskRowSelector = `[data-testid="runtime-local-task-row-${taskId}"]`
       control.setScenario('fresh_chat')
       await control.command('click', '[data-testid="new-chat-button"]')
@@ -822,13 +945,52 @@ export function createDesktopScenario({
       )
       await control.command('click', firstTaskRowSelector)
       await waitForRuntimeTask(control, taskId, uiTimeoutMs)
+      const videoSettingsUrl = `${fixtureUrl}?video-settings`
+      const verifyTaskSwitchDuringClick = async () => {
+        const secondTaskRow = `[data-testid="runtime-local-task-row-${backgroundTaskId}"]`
+        const evidence = await verifyInterleavedVideoSettings({
+          withTaskBrowser: (label, run) => withBrowserMcp(bridgeIdentity, label, run),
+          parseToolJson,
+          first: browserLabel,
+          second: backgroundBrowserLabel,
+          url: videoSettingsUrl,
+          armTaskSwitch: async () => {
+            const cursor = `[data-wework-browser-webview^="${browserLabel}"] ${BROWSER_AGENT_CURSOR_SELECTOR}`
+            await waitForElementCount(
+              control,
+              cursor,
+              0,
+              uiTimeoutMs,
+              'Old task cursor remained visible'
+            )
+            const started = Promise.withResolvers()
+            const switched = control.command(
+              'clickWhenEnabled',
+              `body:has(${cursor}) ${secondTaskRow}`,
+              { timeoutMs: 5_000, onStarted: started.resolve }
+            )
+            await Promise.race([started.promise, switched])
+            return { switched }
+          },
+          assertSecondActive: () => waitForRuntimeTask(control, backgroundTaskId, 5_000),
+        })
+        await writeFile(
+          join(resultDir, 'interleaved-video-settings.json'),
+          JSON.stringify(evidence, null, 2)
+        )
+        await control.command('click', firstTaskRowSelector)
+        await waitForRuntimeTask(control, taskId, uiTimeoutMs)
+      }
+      if (process.env.WEWORK_E2E_INTERLEAVED_VIDEO_SETTINGS_ONLY === 'true') {
+        return verifyTaskSwitchDuringClick()
+      }
       const backgroundOpenResult = await withTimeout(
         callBridge(
           bridgeIdentity,
           {
             action: 'open',
             label: backgroundBrowserLabel,
-            url: fixtureUrl,
+            url: videoSettingsUrl,
             timeoutMs: 8_000,
           },
           backgroundBrowserLabel
@@ -878,9 +1040,18 @@ export function createDesktopScenario({
       await waitForControlValue(
         control,
         BROWSER_INPUT_SELECTOR,
-        fixtureUrl,
+        videoSettingsUrl,
         uiTimeoutMs,
         'The background browser request was not restored with its runtime task'
+      )
+      await waitForVisibleSingleElement(
+        control,
+        BROWSER_NATIVE_VIEW_SELECTOR,
+        5_000,
+        'Restoring the task did not expand its browser panel'
+      )
+      await withBrowserMcp(bridgeIdentity, backgroundBrowserLabel, callTool =>
+        verifyRestoredVideoSettings(callTool, parseToolJson)
       )
       await control.command('click', '[data-testid="right-workspace-browser-tab-1-close-button"]')
       await control.command('click', firstTaskRowSelector)
@@ -1285,6 +1456,176 @@ export function createDesktopScenario({
         `Cookie fixture evaluation failed: ${JSON.stringify(cookieBeforeClear)}`
       )
       assert.equal(cookieBeforeClear.value, true, 'Cookie fixture did not set its test cookie')
+
+      const uploadApprovalFixture = join(resultDir, 'browser-approval-upload.txt')
+      await writeFile(uploadApprovalFixture, 'Browser approval test fixture', 'utf8')
+      const readProtectedPageState = async () => {
+        const state = await bridgeCall({
+          action: 'evaluate',
+          expression:
+            '({cookiePresent: document.cookie.includes("wework_browser_data_e2e=present"), fileCount: document.querySelector("#approval-upload-fixture").files.length})',
+        })
+        assert.equal(state.ok, true, JSON.stringify(state))
+        return state.value
+      }
+      const originalPageState = { cookiePresent: true, fileCount: 0 }
+      const uploadAction = {
+        action: 'uploadFile',
+        path: uploadApprovalFixture,
+        selector: '#approval-upload-fixture',
+      }
+      const clearAction = { action: 'clearData', kinds: ['cookies'] }
+      const settleProtectedAction = async (action, approved, before, after) => {
+        const pending = await beginBrowserApproval(
+          control,
+          () => bridgeCall(action),
+          BROWSER_AGENT_REJECT_SELECTOR,
+          uiTimeoutMs
+        )
+        let allow = false
+        try {
+          assert.deepEqual(await readProtectedPageState(), before)
+          allow = approved
+        } finally {
+          await control.command(
+            'click',
+            allow ? BROWSER_AGENT_APPROVE_SELECTOR : BROWSER_AGENT_REJECT_SELECTOR
+          )
+        }
+        const result = await pending.result()
+        if (approved) assert.equal(result.ok, true, JSON.stringify(result))
+        else assert.equal(result.error?.code, 'approval_rejected', JSON.stringify(result))
+        assert.deepEqual(await readProtectedPageState(), after)
+        await control.command('waitFor', BROWSER_AGENT_REJECT_SELECTOR, {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
+      await settleProtectedAction(uploadAction, false, originalPageState, originalPageState)
+      await settleProtectedAction(clearAction, false, originalPageState, originalPageState)
+      const uploadedPageState = { cookiePresent: true, fileCount: 1 }
+      await settleProtectedAction(uploadAction, true, originalPageState, uploadedPageState)
+      await settleProtectedAction(clearAction, true, uploadedPageState, {
+        cookiePresent: false,
+        fileCount: 1,
+      })
+      const resetCookie = await bridgeCall({
+        action: 'open',
+        url: `${cookieFixtureUrl}&reset=1`,
+        timeoutMs: 8_000,
+      })
+      assert.equal(resetCookie.ok, true, JSON.stringify(resetCookie))
+      assert.deepEqual(await readProtectedPageState(), originalPageState)
+
+      // Navigation cancels the pending approval; replacing the input is checked at approval time.
+      const navMismatchPending = await beginBrowserApproval(
+        control,
+        () => bridgeCall(uploadAction),
+        BROWSER_AGENT_REJECT_SELECTOR,
+        uiTimeoutMs
+      )
+      let navigationCompleted = false
+      try {
+        const navigated = await bridgeCall({
+          action: 'open',
+          url: cookieVerificationUrl,
+          timeoutMs: 8_000,
+        })
+        assert.equal(navigated.ok, true, JSON.stringify(navigated))
+        navigationCompleted = true
+      } finally {
+        if (
+          !navigationCompleted &&
+          (await control.command('getElementCount', BROWSER_AGENT_REJECT_SELECTOR)) !== '0'
+        ) {
+          await control.command('click', BROWSER_AGENT_REJECT_SELECTOR)
+        }
+      }
+      const navMismatchResult = await navMismatchPending.result()
+      assert.equal(
+        navMismatchResult.error?.code,
+        'approval_cancelled',
+        JSON.stringify(navMismatchResult)
+      )
+      assert.deepEqual(await readProtectedPageState(), originalPageState)
+      await control.command('waitFor', BROWSER_AGENT_REJECT_SELECTOR, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+
+      await bridgeCall({ action: 'open', url: `${cookieFixtureUrl}&reset=2`, timeoutMs: 8_000 })
+      assert.deepEqual(await readProtectedPageState(), originalPageState)
+      const readUploadInputRevision = () =>
+        control.command('getEmbeddedBrowserWindowValue', 'body', {
+          value: JSON.stringify({ label: browserLabel, key: '__weworkE2eUploadInputRevision' }),
+          timeoutMs: uiTimeoutMs,
+        })
+      const rejectedDiagnostic = await bridgeCall({
+        action: 'evaluate',
+        expression: 'globalThis.__weworkE2eReplaceUploadInput = "replace"',
+      })
+      assert.equal(
+        rejectedDiagnostic.error?.code,
+        'read_only_expression_rejected',
+        JSON.stringify(rejectedDiagnostic)
+      )
+      const rejectedWait = await bridgeCall({
+        action: 'waitFor',
+        options: {
+          condition: { expression: 'globalThis.__weworkE2eReplaceUploadInput = "replace"' },
+        },
+        timeoutMs: 5_000,
+      })
+      assert.equal(
+        rejectedWait.error?.code,
+        'read_only_expression_rejected',
+        JSON.stringify(rejectedWait)
+      )
+      assert.equal(
+        await readUploadInputRevision(),
+        '0',
+        'Read-only diagnostics must not change the fixture'
+      )
+      const domMismatchPending = await beginBrowserApproval(
+        control,
+        () => bridgeCall(uploadAction),
+        BROWSER_AGENT_REJECT_SELECTOR,
+        uiTimeoutMs
+      )
+      let inputReplaced = false
+      try {
+        await control.command('setEmbeddedBrowserWindowValue', 'body', {
+          value: JSON.stringify({
+            label: browserLabel,
+            key: '__weworkE2eReplaceUploadInput',
+            value: 'replace',
+          }),
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.equal(
+          await readUploadInputRevision(),
+          '1',
+          'The file input replacement must succeed'
+        )
+        inputReplaced = true
+      } finally {
+        await control.command(
+          'click',
+          inputReplaced ? BROWSER_AGENT_APPROVE_SELECTOR : BROWSER_AGENT_REJECT_SELECTOR
+        )
+      }
+      const domMismatchResult = await domMismatchPending.result()
+      assert.equal(
+        domMismatchResult.error?.code,
+        'approval_target_changed',
+        JSON.stringify(domMismatchResult)
+      )
+      assert.deepEqual(await readProtectedPageState(), originalPageState)
+      await control.command('waitFor', BROWSER_AGENT_REJECT_SELECTOR, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+
       await control.command('click', BROWSER_MORE_BUTTON_SELECTOR)
       await control.command('waitFor', BROWSER_CLEAR_DATA_SELECTOR, {
         enabled: true,
@@ -1576,12 +1917,12 @@ export function createDesktopScenario({
       })
       assert.ok(finalInspect.inspectText.includes(DIRECT_CLICKED_TEXT))
 
-      const pendingDelete = bridgeCall({
-        action: 'click',
-        ref: deleteNode.ref,
-        timeoutMs: 5_000,
-      })
-      await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { timeoutMs: uiTimeoutMs })
+      const pendingDelete = await beginBrowserApproval(
+        control,
+        () => bridgeCall({ action: 'click', ref: deleteNode.ref, timeoutMs: 5_000 }),
+        BROWSER_AGENT_APPROVE_SELECTOR,
+        uiTimeoutMs
+      )
       const deleteApprovalId = await control.command(
         'getAttribute',
         BROWSER_AGENT_APPROVE_SELECTOR,
@@ -1604,7 +1945,7 @@ export function createDesktopScenario({
         'Browser approval remained pending after the user approved it'
       )
 
-      const approvedDeleteResult = await pendingDelete
+      const approvedDeleteResult = await pendingDelete.result()
       assert.equal(
         approvedDeleteResult.ok,
         true,
@@ -1691,10 +2032,12 @@ export function createDesktopScenario({
               })
             )
         )
+        await verifyWaitTimeoutWithoutApproval(bridgeCall, control, uiTimeoutMs)
         await verifyBrowserFullControl(
           control,
           bridgeCall,
           async request => parseToolJson(await callTool('browser_fill', request)),
+          browserLabel,
           uiTimeoutMs
         )
       })
@@ -1872,6 +2215,18 @@ export function createDesktopScenario({
       await control.command('waitFor', TRANSIENT_NOTICE_SELECTOR, {
         text: LOCAL_TOAST_TEXT,
         timeoutMs: uiTimeoutMs,
+      })
+
+      await verifyTaskSwitchDuringClick()
+      await verifyChromeFocus()
+      await verifyBrowserDownloadPolicy({
+        bridgeCall,
+        restartBrowser,
+        control,
+        downloadsPath,
+        electronUserDataDirectory,
+        resultDir,
+        uiTimeoutMs,
       })
 
       await writeFile(

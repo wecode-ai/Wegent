@@ -18,12 +18,14 @@ use super::store::atomic_write_file;
 static CHANGED: OnceLock<Mutex<HashMap<PathBuf, Weak<Notify>>>> = OnceLock::new();
 
 pub(crate) const TASK_METHODS: &[&str] = &[
+    "runtime.tasks.open_platform_task",
     "runtime.tasks.create",
     "runtime.tasks.list",
     "runtime.tasks.search",
     "runtime.tasks.transcript",
     "runtime.tasks.transcript.search",
     "runtime.tasks.send",
+    "runtime.tasks.permissions.set",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
     "runtime.tasks.goal.get",
@@ -118,6 +120,9 @@ impl RemoteTaskAccess {
             "runtime.tasks.send" | "runtime.tasks.transcript" | "runtime.tasks.transcript.search"
         );
         if method == "runtime.runner.catalog"
+            || (access_scope
+                == Some(wegent_protocol::assistant_share::ASSISTANT_SHARE_DEFINITION_SCOPE)
+                && method == wegent_protocol::assistant_share::ASSISTANT_SHARE_DEFINITION_METHOD)
             || (access_scope == Some("project-session") && project_method)
             || (access_scope == Some("stand-in-conversation")
                 && method == "runtime.stand_in.conversation")
@@ -132,6 +137,17 @@ impl RemoteTaskAccess {
                         | "runtime.stand_in.role_task.retry"
                         | "runtime.stand_in.role_task.accept_cancel"
                 ))
+            || (access_scope == Some("stand-in-owner")
+                && matches!(
+                    method,
+                    "runtime.stand_in.personal.get"
+                        | "runtime.stand_in.proposal.get"
+                        | "runtime.stand_in.work.list"
+                        | "runtime.stand_in.conversation"
+                        | "runtime.stand_in.device_identity"
+                        | "runtime.tasks.get"
+                )
+                && self.enabled())
             || (TASK_METHODS.contains(&method) && self.enabled())
         {
             return Ok(());
@@ -151,6 +167,22 @@ fn access_error(message: String) -> AppIpcError {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn owner_assistant_scope_requires_current_consent() {
+        let home = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(home.path().join("remote-task-access.json"));
+        let method = "runtime.stand_in.conversation";
+        assert!(access.authorize(method, Some("stand-in-owner")).is_err());
+        access.update(json!({"enabled": true})).unwrap();
+        assert!(access.authorize(method, None).is_err());
+        assert!(access.authorize(method, Some("stand-in-owner")).is_ok());
+        assert!(access
+            .authorize("runtime.stand_in.personal.save", Some("stand-in-owner"))
+            .is_err());
+        access.update(json!({"enabled": false})).unwrap();
+        assert!(access.authorize(method, Some("stand-in-owner")).is_err());
+    }
 
     #[test]
     fn consent_is_local_persistent_and_revoked_for_existing_readers() {
@@ -184,6 +216,7 @@ mod tests {
         for method in [
             "runtime.tasks.create",
             "runtime.tasks.guidance",
+            "runtime.tasks.permissions.set",
             "runtime.worktrees.capabilities",
             "runtime.worktrees.preflight",
             "runtime.projects.upsert_local",
@@ -199,6 +232,9 @@ mod tests {
         ] {
             assert!(reader.authorize(method, None).is_err());
             assert!(reader.authorize(method, Some("project-session")).is_err());
+            assert!(reader
+                .authorize(method, Some("stand-in-role-task"))
+                .is_err());
             access.update(json!({"enabled": true})).unwrap();
             assert!(reader.authorize(method, None).is_ok());
             assert!(peer.authorize(method, None).is_err());
@@ -235,6 +271,28 @@ mod tests {
         assert!(access
             .authorize("runtime.tasks.list", Some("project-session"))
             .is_err());
+    }
+
+    #[test]
+    fn assistant_definition_scope_does_not_grant_settings_or_tasks() {
+        use wegent_protocol::assistant_share::{
+            ASSISTANT_SHARE_DEFINITION_METHOD as METHOD, ASSISTANT_SHARE_DEFINITION_SCOPE as SCOPE,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(root.path().join("settings.json"));
+        assert!(access.authorize(METHOD, None).is_err());
+        assert!(access
+            .authorize(METHOD, Some("stand-in-role-task"))
+            .is_err());
+        assert!(access.authorize(METHOD, Some(SCOPE)).is_ok());
+        for method in [
+            "runtime.stand_in.personal.get",
+            "runtime.stand_in.share.publish",
+            "runtime.stand_in.share.copy",
+            "runtime.tasks.transcript",
+        ] {
+            assert!(access.authorize(method, Some(SCOPE)).is_err(), "{method}");
+        }
     }
 
     #[test]

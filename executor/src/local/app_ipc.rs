@@ -2,16 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-#[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde_json::{json, Value};
 #[cfg(windows)]
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-#[cfg(unix)]
-use tokio::net::UnixListener;
 use tokio::{
     io::{split, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{broadcast, mpsc, watch, Mutex},
@@ -23,6 +19,8 @@ use super::event_stream::{event_sequence, ExecutorEventHub};
 mod connection_read_scope;
 mod project_listing;
 mod read_requests;
+#[cfg(unix)]
+mod unix_endpoint;
 use crate::{
     agents::resolve_codex_binary,
     local::bundled_plugins::{initialize_bundled_plugin_marketplace, BundledPluginMarketplace},
@@ -1066,18 +1064,7 @@ impl AppIpcServer {
         token: &str,
         owner_token: &str,
     ) -> Result<(), String> {
-        let path = Path::new(endpoint);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("failed to create app IPC socket directory: {error}"))?;
-            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-                .map_err(|error| format!("failed to secure app IPC socket directory: {error}"))?;
-        }
-        remove_stale_unix_socket(path).await?;
-        let listener = UnixListener::bind(path)
-            .map_err(|error| format!("failed to bind app IPC Unix socket: {error}"))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("failed to secure app IPC Unix socket: {error}"))?;
+        let (_lease, listener) = unix_endpoint::bind(Path::new(endpoint))?;
         write_executor_log_line(&format_executor_log(
             "app IPC local endpoint listening",
             &[("transport", "unix".to_owned())],
@@ -1284,7 +1271,6 @@ impl AppIpcServer {
             self.connection_read_admission.clone(),
         );
         loop {
-            frame.clear();
             tokio::select! {
                 writer = &mut writer_task => {
                     return match writer {
@@ -1300,10 +1286,12 @@ impl AppIpcServer {
                         writer_task.abort();
                         return Ok(());
                     }
-                    let request_line = match std::str::from_utf8(&frame) {
-                        Ok(line) => line.to_owned(),
+                    // A live event can interrupt the read after consuming a prefix.
+                    // Only take the buffer when the read has finished.
+                    let request_line = match String::from_utf8(std::mem::take(&mut frame)) {
+                        Ok(line) => line,
                         Err(error) => {
-                            log_invalid_app_ipc_frame(&frame, error);
+                            log_invalid_app_ipc_frame(error.as_bytes(), error.utf8_error());
                             continue;
                         }
                     };
@@ -1353,6 +1341,8 @@ impl AppIpcServer {
                             None,
                         );
                         let timeout_seconds = app_ipc_request_timeout_seconds(method.as_deref());
+                        let git_read = method.as_deref() == Some("runtime.connections.git.read");
+                        let mut admitted_ms = None;
                         let outcome = tokio::select! {
                             biased;
                             _ = wait_for_cancellation(&mut cancellation) => {
@@ -1388,9 +1378,28 @@ impl AppIpcServer {
                                         return Some(error_message(request_id.as_deref(), &error));
                                     }
                                 }
-                                server.handle_line(&request_line).await
+                                admitted_ms = Some(started_at.elapsed().as_millis());
+                                if let Some(id) = request_id.as_ref().filter(|_| git_read) {
+                                    crate::runtime_work::git_connections::GIT_READ_REQUEST_ID
+                                        .scope(id.clone(), server.handle_line(&request_line))
+                                        .await
+                                } else {
+                                    server.handle_line(&request_line).await
+                                }
                             } => response,
                         };
+                        if let Some(id) = request_id.as_ref().filter(|_| git_read) {
+                            let queue_ms =
+                                admitted_ms.unwrap_or_else(|| started_at.elapsed().as_millis());
+                            crate::logging::log_executor_event(
+                                "Git read admission",
+                                &[
+                                    ("request_id", id.clone()),
+                                    ("queue_ms", queue_ms.to_string()),
+                                    ("admitted", admitted_ms.is_some().to_string()),
+                                ],
+                            );
+                        }
 
                         if let Some(response) = outcome {
                             let ok = response.get("ok").and_then(Value::as_bool);
@@ -1925,10 +1934,10 @@ where
         after_sequence: request.as_ref().map_or(0, |request| request.after_sequence),
         replay_existing: request
             .as_ref()
-            .map_or(true, |request| request.replay_existing),
+            .is_none_or(|request| request.replay_existing),
         receive_events: request
             .as_ref()
-            .map_or(true, |request| request.receive_events),
+            .is_none_or(|request| request.receive_events),
     }))
 }
 
@@ -2004,20 +2013,6 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
         );
     }
     difference == 0
-}
-
-#[cfg(unix)]
-async fn remove_stale_unix_socket(path: &Path) -> Result<(), String> {
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("failed to inspect app IPC Unix socket: {error}")),
-    };
-    if !metadata.file_type().is_socket() {
-        return Err("refusing to replace a non-socket app IPC endpoint".to_owned());
-    }
-    std::fs::remove_file(path)
-        .map_err(|error| format!("failed to remove stale app IPC Unix socket: {error}"))
 }
 
 #[cfg(windows)]
@@ -2542,15 +2537,44 @@ async fn handle_task_runtime_request(method: &str, params: Value) -> Result<Valu
             let todo = params.get("todo").unwrap_or(&params);
             let input = serde_json::from_value::<TaskUpdate>(todo.clone())
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+            let redeliver = match todo.get("redeliver") {
+                None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+                Some(Value::Bool(true)) => true,
+                Some(_) => {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "redeliver must be a boolean",
+                    ));
+                }
+            };
+            let start_at = optional_nullable_task_string(todo, "start_at")?;
+            let due_at = optional_nullable_task_string(todo, "due_at")?;
+            if redeliver {
+                if todo
+                    .get("notify_assignee")
+                    .is_some_and(|notify| notify.as_bool() != Some(true))
+                {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Redelivery requires notification",
+                    ));
+                }
+                if start_at.is_some() || due_at.is_some() {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Redelivery requires only the current human assignee",
+                    ));
+                }
+                return serialize_task_value(
+                    runtime
+                        .redeliver_task(project_id, task_id, input)
+                        .await
+                        .map_err(task_runtime_error)?,
+                );
+            }
             serialize_task_value(
                 runtime
-                    .update_task_with_schedule(
-                        project_id,
-                        task_id,
-                        input,
-                        optional_nullable_task_string(todo, "start_at")?,
-                        optional_nullable_task_string(todo, "due_at")?,
-                    )
+                    .update_task_with_schedule(project_id, task_id, input, start_at, due_at)
                     .await
                     .map_err(task_runtime_error)?,
             )
@@ -2825,12 +2849,22 @@ async fn handle_task_runtime_request(method: &str, params: Value) -> Result<Valu
             let project_id = required_task_string(&params, "project_id")?;
             serialize_task_value(
                 runtime
-                    .list_chat_agents(project_id)
+                    .list_chat_agents_with_archived(
+                        project_id,
+                        params["include_archived"].as_bool().unwrap_or(false),
+                    )
                     .map_err(task_runtime_error)?,
             )
         }
         "chat_agents.create" => {
             let project_id = required_task_string(&params, "project_id")?;
+            if let Some(team_ref) = params.pointer("/agent/team_ref").and_then(Value::as_str) {
+                return serialize_task_value(
+                    runtime
+                        .bind_chat_agent(project_id, team_ref)
+                        .map_err(task_runtime_error)?,
+                );
+            }
             let input = task_input::<ChatAgentCreate>(&params, "agent")?;
             serialize_task_value(
                 runtime
@@ -3503,7 +3537,7 @@ fn app_ipc_request_metadata(line: &str) -> AppIpcRequestMetadata {
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_owned);
             let admissible = message.get("type").and_then(Value::as_str) == Some("request")
-                && message.get("params").map_or(true, Value::is_object);
+                && message.get("params").is_none_or(Value::is_object);
             AppIpcRequestMetadata {
                 request_id,
                 method,
@@ -4458,6 +4492,37 @@ mod tests {
                 "{command_key} must run through the native handler, not the shell registry"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn live_events_preserve_a_partially_read_app_ipc_request() {
+        let server = AppIpcServer::new();
+        let event_tx = server.event_tx.clone();
+        let (client, executor) = duplex(128);
+        let (client_reader, mut client_writer) = split(client);
+        let (executor_reader, executor_writer) = split(executor);
+        let serving =
+            tokio::spawn(async move { server.serve_io(executor_reader, executor_writer).await });
+        let mut lines = BufReader::new(client_reader).lines();
+        let read_line =
+            |line: Option<String>| serde_json::from_str::<Value>(&line.unwrap()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            lines.next_line().await.unwrap().unwrap();
+            let prefix = format!(
+                r#"{{"type":"request","id":"fragmented","method":"executor.health","params":{{"padding":"{}"#,
+                "x".repeat(256)
+            );
+            client_writer.write_all(prefix.as_bytes()).await.unwrap();
+            event_tx.send(json!({"type":"event","event":"test.interleaved"})).unwrap();
+            assert_eq!(read_line(lines.next_line().await.unwrap())["event"], "test.interleaved");
+            client_writer.write_all(b"\"}}\n").await.unwrap();
+            let response = read_line(lines.next_line().await.unwrap());
+            assert_eq!(response["id"], "fragmented");
+            assert_eq!(response["ok"], true);
+            client_writer.shutdown().await.unwrap();
+            serving.await.unwrap().unwrap();
+        }).await;
+        result.expect("live event and fragmented request should both complete");
     }
 
     #[tokio::test]

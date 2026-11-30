@@ -1,6 +1,7 @@
 import {
   scheduleDshRequest,
   executorRequestPriority,
+  dshRpcTimeoutMs,
   type DshRequestPriority,
 } from './backgroundRequests'
 import type { DeviceInfo } from '@/types/api'
@@ -11,11 +12,13 @@ import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 
 const EXECUTOR_BASE_PATH = '/wework/executor/v1'
 const executorEventReconnectors = new Set<() => void>()
-const executorEventSubscribers = new Map<symbol, (event: DshExecutorEventEnvelope) => void>()
-const executorEventSubscriberSources = new Map<symbol, string[]>()
+const executorEventSubscribers = new Map<number, (event: DshExecutorEventEnvelope) => void>()
+const executorEventSubscriberSources = new Map<number, string[]>()
+let lastExecutorEventSubscriber = 0
 let disconnectExecutorEventStream: (() => void) | null = null
 const INITIAL_RECONNECT_DELAY_MS = 500
 const MAX_RECONNECT_DELAY_MS = 10_000
+const EVENT_DELIVERY_SLICE_MS = 8
 const modelDiagnosticsDeadline = performance.now() + 30_000
 const modelDiagnosticMethods = new Set([
   'runtime.tasks.list',
@@ -50,6 +53,12 @@ interface DshExecutorEventEnvelope {
   emittedAt: string
   event: string
   payload: Record<string, unknown>
+}
+
+interface PendingExecutorEvent {
+  event: DshExecutorEventEnvelope
+  throughSubscriber: number
+  next?: PendingExecutorEvent
 }
 
 interface DshExecutorErrorBody {
@@ -95,6 +104,7 @@ async function readDshExecutorDescription(): Promise<DshExecutorDescription> {
     // Read live identity without serializing on Chromium HTTP cache entries.
     cache: 'no-store',
     headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(15_000),
   })
   const body = (await response.json()) as DshExecutorDescribeResponse | DshExecutorErrorBody
   if (!response.ok || !('executor' in body)) {
@@ -127,19 +137,23 @@ export function requestDshExecutor<T>(
   params: Record<string, unknown> = {},
   options: DshExecutorRequestOptions = {}
 ): Promise<T> {
+  const requestId = createRequestId('wework-local')
+  const command = method === 'device.execute_command' ? String(params.command_key ?? '') : undefined
   return scheduleDshRequest(
     options.priority ?? executorRequestPriority(method, params),
-    () => performDshExecutorRequest<T>(method, params, options),
-    isCancellableRuntimeRead(method) ? options.signal : undefined
+    () => performDshExecutorRequest<T>(requestId, method, params, options),
+    isCancellableRuntimeRead(method) ? options.signal : undefined,
+    undefined,
+    { requestId, method, ...(command ? { command } : {}) }
   )
 }
 
 async function performDshExecutorRequest<T>(
+  requestId: string,
   method: string,
   params: Record<string, unknown> = {},
   options: DshExecutorRequestOptions = {}
 ): Promise<T> {
-  const requestId = createRequestId('wework-local')
   const startedAt = Date.now()
   const diagnosticCount = modelDiagnosticCounts.get(method) ?? 0
   const diagnose =
@@ -149,7 +163,8 @@ async function performDshExecutorRequest<T>(
   if (diagnose) modelDiagnosticCounts.set(method, diagnosticCount + 1)
   const diagnosticStart = performance.now()
   const transportDiagnostic = (stage: string, details: Record<string, unknown> = {}) => {
-    console.warn(
+    const log = stage === 'dispatch' || stage === 'response_done' ? console.info : console.warn
+    log(
       '[Wework] Executor transport diagnostic ' +
         JSON.stringify({
           requestId,
@@ -167,11 +182,19 @@ async function performDshExecutorRequest<T>(
       ...details,
     })
   }
-  console.debug('[Wework] Executor RPC request started', {
-    request_id: requestId,
-    method,
-  })
   const requestBody = JSON.stringify({ id: requestId, method, params })
+  const bodyBytes = new TextEncoder().encode(requestBody).byteLength
+  const timeoutFailure = (phase: string) => {
+    transportDiagnostic('deadline_exceeded', { phase, bodyBytes })
+    return new DshExecutorTransportError(
+      'transport_timeout',
+      `Executor request ${method} timed out`
+    )
+  }
+  transportDiagnostic('dispatch', { bodyBytes })
+  const callerSignal = isCancellableRuntimeRead(method) ? options.signal : undefined
+  const deadline = AbortSignal.timeout(dshRpcTimeoutMs(method))
+  const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline
   let response: Response
   try {
     diagnostic('fetch_started')
@@ -188,10 +211,11 @@ async function performDshExecutorRequest<T>(
         'x-request-id': requestId,
       },
       body: requestBody,
-      ...(isCancellableRuntimeRead(method) && options.signal ? { signal: options.signal } : {}),
+      signal,
     })
   } catch (error) {
-    if (isCancellableRuntimeRead(method) && options.signal?.aborted) throw error
+    if (callerSignal?.aborted) throw error
+    if (deadline.aborted) throw timeoutFailure('response_headers')
     diagnostic('fetch_failed')
     transportDiagnostic('fetch_failed', {
       errorType: error instanceof Error ? error.name : typeof error,
@@ -205,17 +229,12 @@ async function performDshExecutorRequest<T>(
     throw connectionError(error)
   }
   diagnostic('headers_received', { status: response.status })
-  console.debug('[Wework] Executor RPC response received', {
-    request_id: requestId,
-    method,
-    elapsed_ms: Date.now() - startedAt,
-    status: response.status,
-  })
   let parsedBody: unknown
   try {
     parsedBody = await response.json()
   } catch (error) {
-    if (isCancellableRuntimeRead(method) && options.signal?.aborted) throw error
+    if (callerSignal?.aborted) throw error
+    if (deadline.aborted) throw timeoutFailure('response_body')
     diagnostic('body_parse_failed')
     transportDiagnostic('body_parse_failed', {
       status: response.status,
@@ -251,6 +270,7 @@ async function performDshExecutorRequest<T>(
     })
     throw error
   }
+  transportDiagnostic('response_done', { status: response.status })
   return body.result
 }
 
@@ -272,7 +292,7 @@ function connectionError(error: unknown): unknown {
 export function subscribeDshExecutorEvents(
   listener: (event: DshExecutorEventEnvelope) => void
 ): () => void {
-  const subscription = Symbol('executor-event-subscriber')
+  const subscription = ++lastExecutorEventSubscriber
   executorEventSubscribers.set(subscription, listener)
   const e2e = import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true'
   if (e2e) {
@@ -284,9 +304,9 @@ export function subscribeDshExecutorEvents(
     )
   }
   if (!disconnectExecutorEventStream) {
-    disconnectExecutorEventStream = connectDshExecutorEventStream(event => {
-      for (const [id, subscriber] of [...executorEventSubscribers]) {
-        if (!executorEventSubscribers.has(id)) continue
+    disconnectExecutorEventStream = connectDshExecutorEventStream((event, throughSubscriber) => {
+      for (const [id, subscriber] of executorEventSubscribers) {
+        if (id > throughSubscriber) break
         const startedAt = e2e ? performance.now() : 0
         try {
           subscriber(event)
@@ -322,7 +342,7 @@ export function subscribeDshExecutorEvents(
 
 // All subscribers in a renderer share one SSE connection, leaving HTTP slots for RPCs.
 function connectDshExecutorEventStream(
-  listener: (event: DshExecutorEventEnvelope) => void
+  listener: (event: DshExecutorEventEnvelope, throughSubscriber: number) => void
 ): () => void {
   let cursor = 0
   let source: EventSource | null = null
@@ -330,6 +350,87 @@ function connectDshExecutorEventStream(
   let reconnectTimer: number | null = null
   let reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
   let connected = false
+  // EventSource can dispatch several messages in a browser task, with a
+  // microtask checkpoint (and a React commit) after each listener. Deliver
+  // bursts together so presentation observes the ordered state once per slice.
+  const delivery = new MessageChannel()
+  let head: PendingExecutorEvent | undefined
+  let tail: PendingExecutorEvent | undefined
+  let deliveryScheduled = false
+  function scheduleDelivery() {
+    if (deliveryScheduled) return
+    deliveryScheduled = true
+    delivery.port2.postMessage(null)
+  }
+  delivery.port1.onmessage = () => {
+    const startedAt = performance.now()
+    const deadline = startedAt + EVENT_DELIVERY_SLICE_MS
+    let delivered = 0
+    let lastEvent: DshExecutorEventEnvelope | undefined
+    let turnUpdate:
+      | { status: string; sequence: number; startedAt: number; endedAt: number }
+      | undefined
+    while (head) {
+      const { event, throughSubscriber, next } = head
+      head = next
+      if (!head) tail = undefined
+      const status =
+        import.meta.env.VITE_WEWORK_E2E === 'true' && event.event === 'runtime.turn.updated'
+          ? (event.payload.data as { status?: unknown } | undefined)?.status
+          : undefined
+      const turnStartedAt = status === 'started' || status === 'settled' ? performance.now() : 0
+      listener(event, throughSubscriber)
+      if (status === 'started' || status === 'settled') {
+        turnUpdate = {
+          status,
+          sequence: event.sequence,
+          startedAt: turnStartedAt,
+          endedAt: performance.now(),
+        }
+      }
+      delivered += 1
+      lastEvent = event
+      if (performance.now() >= deadline) break
+    }
+    if (import.meta.env.VITE_WEWORK_E2E === 'true' && lastEvent) {
+      const durationMs = performance.now() - startedAt
+      if (durationMs >= 50) {
+        logRuntimeTaskCreateStage('executor-slow-delivery-slice', {
+          durationMs,
+          delivered,
+          event: lastEvent.event,
+          sequence: lastEvent.sequence,
+          subscriberCount: executorEventSubscribers.size,
+        })
+      }
+    }
+    deliveryScheduled = false
+    if (head) scheduleDelivery()
+    if (turnUpdate) {
+      const turn = turnUpdate
+      const sliceEndedAt = performance.now()
+      // The renderer budget measures the browser task, including its microtasks.
+      // Use the renderer clock so these phases line up with the measured turn.
+      queueMicrotask(() => {
+        logRuntimeTaskCreateStage('executor-turn-delivery-timing', {
+          ...turn,
+          delivered,
+          sliceStartedAt: startedAt,
+          sliceEndedAt,
+          microtaskAt: performance.now(),
+        })
+      })
+    }
+  }
+
+  function enqueue(event: DshExecutorEventEnvelope, throughSubscriber: number) {
+    if (closed) return
+    const entry = { event, throughSubscriber }
+    if (tail) tail.next = entry
+    else head = entry
+    tail = entry
+    scheduleDelivery()
+  }
 
   const scheduleReconnect = () => {
     if (closed || reconnectTimer !== null) return
@@ -390,11 +491,14 @@ function connectDshExecutorEventStream(
       cursor = event.sequence
       reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
       if (event.event === 'executor.stream.cursor') return
+      const throughSubscriber = lastExecutorEventSubscriber
       try {
         if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
-          deliverRuntimeTransport('event', event.event, event, () => listener(event))
+          deliverRuntimeTransport('event', event.event, event, () =>
+            enqueue(event, throughSubscriber)
+          )
         } else {
-          listener(event)
+          enqueue(event, throughSubscriber)
         }
       } catch (error) {
         console.error('[Wework] Executor event listener failed', {
@@ -432,6 +536,9 @@ function connectDshExecutorEventStream(
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
     source?.close()
     source = null
+    delivery.port1.close()
+    delivery.port2.close()
+    head = tail = undefined
   }
 }
 

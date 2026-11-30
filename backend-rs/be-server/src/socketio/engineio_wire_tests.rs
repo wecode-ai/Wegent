@@ -25,8 +25,11 @@ use wegent_terminal::RoomBinding as _;
 use super::callback_sequencer::{
     CallbackSequencer, InFlightRegistry, PublishSink, SequencedCallback,
 };
-use super::device_sync::{ArgsTuple, adapter_emit_job, run_rpc_worker};
-use super::runtime::{EXECUTOR_NAMESPACE, SocketEmitters, SocketRuntime, SocketRuntimeWorkers};
+use super::runtime::{
+    DEVICE_COMMAND_ACK_LIMITS, EXECUTOR_NAMESPACE, SocketEmitters, SocketRuntime,
+    SocketRuntimeWorkers,
+};
+use wegent_socket_adapter::redis_adapter::{ArgsTuple, adapter_emit_job, run_rpc_worker};
 
 use engineio_poll_client::{EventPacket, PollClient};
 use tokio::sync::Mutex as AsyncMutex;
@@ -335,6 +338,47 @@ async fn runtime_rpc_keeps_the_local_clients_real_ack() {
 }
 
 #[tokio::test]
+async fn runtime_rpc_publishes_ack_with_escaped_workspace_identity() {
+    let server = WireServer::start().await;
+    let client = PollClient::connect(&server.addr, EXECUTOR_NAMESPACE, "{}")
+        .await
+        .expect("local executor");
+    let payload = json!({"method": "runtime.tasks.list", "payload": {}});
+    let scope_identity = "[\"project-id\",\"task-id\",\"cloud-question-files-async-http\"]";
+    let mut workspace_bindings = serde_json::Map::new();
+    workspace_bindings.insert(
+        scope_identity.to_owned(),
+        json!({"workspace": "/tmp/question-files"}),
+    );
+    let ack = json!({
+        "success": true,
+        "tasks": [{
+            "id": "task-1",
+            "workspace": "/tmp/question-files",
+        }],
+        "workspace_bindings": workspace_bindings
+    });
+    let (runtime, workers) = SocketRuntime::new();
+    let sink = runtime.adapter_emit_sink(Arc::clone(&server.emitters));
+    let published = install_capability_callbacks(workers.rpc_jobs, Arc::clone(&server.emitters));
+    sink(runtime_rpc_frame(client.socket_id()));
+    tokio::join!(
+        answer_executor_call(&client, "runtime:rpc", &payload, &ack),
+        wait_published(&published, 1),
+    );
+    let callbacks = published.lock().await;
+    assert_eq!(callbacks.len(), 1);
+    assert_eq!(callbacks[0].host_id, "remote-host");
+    assert_eq!(callbacks[0].room, client.socket_id());
+    assert_eq!(callbacks[0].namespace, EXECUTOR_NAMESPACE);
+    assert_eq!(callbacks[0].id, 7);
+    assert_eq!(callbacks[0].ack, ack);
+
+    let _ = server.stop.send(());
+    server.handle.await.expect("server stopped");
+}
+
+#[tokio::test]
 async fn runtime_rpc_keeps_real_local_ack_timeouts_as_errors() {
     let server = WireServer::start().await;
     let client = PollClient::connect(&server.addr, EXECUTOR_NAMESPACE, "{}")
@@ -587,6 +631,7 @@ fn install_capability_callbacks(
         Arc::new(AsyncMutex::new(rpc_jobs)),
         emitters,
         sequencer,
+        DEVICE_COMMAND_ACK_LIMITS,
     ));
     published
 }

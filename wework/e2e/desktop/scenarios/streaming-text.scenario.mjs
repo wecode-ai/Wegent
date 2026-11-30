@@ -4,6 +4,8 @@ import { createComposerLayoutChecks } from '../modules/streaming-text-composer-l
 import { createConversationScrollbarChecks } from '../modules/streaming-text-scrollbar.mjs'
 import { createRichTaskSwitchChecks } from '../modules/streaming-text-rich-task-switch.mjs'
 import { createStreamingCompletionChecks } from '../modules/streaming-text-completion.mjs'
+import { createOversizedEventChecks } from '../modules/streaming-oversized-event.mjs'
+import { createStreamingCommandCancellationChecks } from '../modules/streaming-command-cancellation.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { handleEmptyReplyPrediction, selectTool } from '../modules/response-protocol.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -87,6 +89,12 @@ export function createDesktopScenario({
   subagentTextRelease,
 }) {
   const completion = createStreamingCompletionChecks({ resultDir, uiTimeoutMs })
+  const oversizedEvent = createOversizedEventChecks({ resultDir, uiTimeoutMs })
+  const commandCancellation = createStreamingCommandCancellationChecks({
+    workspacePath,
+    resultDir,
+    uiTimeoutMs,
+  })
   const conversationSwitching = createConversationSwitchingChecks({ uiTimeoutMs, resultDir })
   const backgroundWindowRefresh = createBackgroundWindowRefreshChecks({ uiTimeoutMs })
   const conversationScrollbar = createConversationScrollbarChecks({ resultDir, uiTimeoutMs })
@@ -123,6 +131,7 @@ export function createDesktopScenario({
   let resolveSubagentChildRequestStarted
   let resolveSubagentPartialWritten
   let targetRequest
+  let completionRequestHeaders
   const appendRelease = new Promise(resolve => {
     releaseAppend = resolve
   })
@@ -186,6 +195,9 @@ export function createDesktopScenario({
     cleanup() {
       backgroundWindowRefresh.cleanup()
       completion.cleanup()
+      oversizedEvent.cleanup()
+      commandCancellation.cleanup()
+      conversationScrollbar.cleanup()
       guidanceOrder.cleanup()
     },
     codexConfigToml: '\n[features.multi_agent_v2]\nenabled = true\n',
@@ -255,7 +267,12 @@ export function createDesktopScenario({
       if (await conversationScrollbar.handleModelRequest(body, response, responseId)) return true
       if (await composerLayout.handleModelRequest(body, response, responseId)) return true
       if (await richTaskSwitch.handleModelRequest(body, response, responseId)) return true
-      if (await completion.handleModelRequest(body, response, responseId)) return true
+      if (await oversizedEvent.handleModelRequest(body, response, responseId)) return true
+      if (await completion.handleModelRequest(body, response, responseId)) {
+        completionRequestHeaders = request.headers
+        return true
+      }
+      if (commandCancellation.handleModelRequest(body, response, responseId)) return true
       if (await transcriptIdentity.handleModelRequest(body, response, responseId)) return true
       if (await guidanceOrder.handleModelRequest(body, response, responseId)) return true
       if (await interactiveVisualization.handleModelRequest(body, response, responseId)) return true
@@ -330,6 +347,8 @@ export function createDesktopScenario({
         subagentStage === 'awaiting-wait-output' &&
         requestContainsToolOutputForCall(body, SUBAGENT_WAIT_CALL_ID)
       ) {
+        // Guidance can interrupt wait_agent before the child finishes.
+        await subagentCompletionRelease
         subagentStage = 'complete'
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         response.end(
@@ -575,12 +594,27 @@ export function createDesktopScenario({
         [
           'streaming-content',
           async control => {
+            await oversizedEvent.verify(control)
             await completion.verify(control)
+            assert.match(
+              completionRequestHeaders?.['x-wework-version'] ?? '',
+              /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/,
+              'The upstream model request did not receive the Wework version'
+            )
+            assert.ok(
+              completionRequestHeaders['x-wework-platform'],
+              'The upstream model request did not receive the Wework platform'
+            )
+            assert.ok(
+              completionRequestHeaders['x-wework-arch'],
+              'The upstream model request did not receive the Wework architecture'
+            )
             await verifyContent(control)
             await interactiveVisualization.verify(control)
             await visualizationScroll.verify(control)
             await transcriptIdentity.verify(control)
             await guidanceOrder.verify(control)
+            await commandCancellation.verify(control)
           },
         ],
         [
