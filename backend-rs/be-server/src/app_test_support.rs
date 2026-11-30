@@ -32,6 +32,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
     let oidc_config = config::OidcConfig::default();
     Arc::new(AppState {
         user_info_extension: Arc::new(crate::user_profile::NoUserInfoExtension),
+        robot_admission_cursor: Default::default(),
         completion_app: std::sync::OnceLock::new(),
         callback_subscriptions: None,
         background_jobs: crate::background_jobs::BackgroundJobsClient::new(

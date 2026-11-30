@@ -15,65 +15,148 @@ use super::{
 };
 use crate::AppState;
 
-pub(super) async fn prepare(app: &AppState) -> Result<usize> {
-    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE status='queued' AND JSON_TYPE(JSON_EXTRACT(CASE WHEN JSON_VALID(execution_payload) THEN execution_payload ELSE '{{}}' END,'$.runtime_selection.assignment_request'))='OBJECT' ORDER BY id"),()).await?;
-    let mut prepared = 0;
-    for row in rows {
-        if prepared >= 100 {
+const MAX_ATTEMPTS: usize = 100;
+// A continuation may still be waiting. Look past one full page of those rows
+// without allowing one worker pass to plan the entire backlog.
+const MAX_PAGES: usize = 2;
+const PENDING: &str = "status='queued' AND JSON_TYPE(JSON_EXTRACT(CASE WHEN JSON_VALID(execution_payload) THEN execution_payload ELSE '{}' END,'$.runtime_selection.assignment_request'))='OBJECT'";
+
+pub(super) async fn prepare_one(app: &AppState, id: i64) -> Result<()> {
+    let row = app
+        .mysql
+        .fetch_optional(
+            format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND {PENDING}"),
+            (id,),
+        )
+        .await?;
+    if let Some(row) = row {
+        prepare_row(app, row).await?;
+    }
+    Ok(())
+}
+
+/// Each backend rotates over a finite snapshot of execution IDs. Losing the
+/// cursor on restart only repeats work; assignment authority lives in MySQL.
+#[derive(Default)]
+pub(crate) struct AdmissionCursor {
+    after: i64,
+    high_water: Option<i64>,
+}
+
+/// Reserve the page while holding the cursor, then release it before planning.
+/// Slow or cancelled planners never write back an older scan position.
+async fn reserve_page(app: &AppState, limit: usize) -> Result<(Vec<Execution>, bool)> {
+    let mut cursor = app.robot_admission_cursor.lock().await;
+    let rows: Vec<Execution> = app.mysql.fetch_all(
+        format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id>? AND id<=? AND {PENDING} ORDER BY id LIMIT ?"),
+        (cursor.after, cursor.high_water.unwrap_or(i64::MAX), limit as i64),
+    ).await?;
+    if let Some(last) = rows.last().filter(|_| rows.len() == limit) {
+        let high_water = match cursor.high_water {
+            Some(id) => id,
+            None => {
+                let (id,): (i64,) = app
+                    .mysql
+                    .fetch_one("SELECT COALESCE(MAX(id),0) FROM loop_item_executions", ())
+                    .await?;
+                id
+            }
+        };
+        if last.id < high_water {
+            cursor.after = last.id;
+            cursor.high_water = Some(high_water);
+            return Ok((rows, true));
+        }
+    }
+    *cursor = AdmissionCursor::default();
+    Ok((rows, false))
+}
+
+enum Preparation {
+    Waiting,
+    Attempted,
+}
+
+pub(super) async fn prepare(app: &AppState) -> Result<()> {
+    let mut attempts_left = MAX_ATTEMPTS;
+    for _ in 0..MAX_PAGES {
+        let (rows, more) = reserve_page(app, attempts_left).await?;
+        // The cursor has already reserved this page. Finish it even when one
+        // row fails, then surface the first error before reserving another.
+        let mut first_error = None;
+        for row in rows {
+            match prepare_row(app, row).await {
+                Ok(Preparation::Waiting) => continue,
+                Ok(Preparation::Attempted) => {}
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+            attempts_left -= 1;
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        if attempts_left == 0 || !more {
             break;
         }
-        if !authority::authorized(app, &row).await? {
-            tracing::info!(
-                execution_id = row.id,
-                item_id = row.loop_item_id,
-                "Queued assignment authorization revoked"
-            );
-            state::cancel(app, &row, "Execution authorization revoked").await?;
-            continue;
-        }
-        match plan(app, &row).await {
-            Ok(None) => continue,
-            Ok(Some(plan)) => {
-                let messages=app.mysql.with_transaction(async|tx|{
+    }
+    Ok(())
+}
+
+async fn prepare_row(app: &AppState, row: Execution) -> Result<Preparation> {
+    if !authority::authorized(app, &row).await? {
+        tracing::info!(
+            execution_id = row.id,
+            item_id = row.loop_item_id,
+            "Queued assignment authorization revoked"
+        );
+        state::cancel(app, &row, "Execution authorization revoked").await?;
+        return Ok(Preparation::Attempted);
+    }
+    match plan(app, &row).await {
+        Ok(None) => return Ok(Preparation::Waiting),
+        Ok(Some(plan)) => {
+            let messages=app.mysql.with_transaction(async|tx|{
                     // Preserve the Issue -> execution lock order used by claims.
                     let issue:Option<Node>=tx.fetch_optional(format!("SELECT {} FROM loop_items WHERE id=? AND resource_type='task' FOR UPDATE SKIP LOCKED",store::COLUMNS),(row.loop_item_id.as_str(),)).await?;
-                    let Some(issue) = issue else { return Ok(projection::Effects::default()) };
+                    let Some(issue) = issue else { return Ok(None) };
                     let current:Option<Execution>=tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND status='queued' FOR UPDATE"),(row.id,)).await?;
-                    let Some(current)=current.filter(|current|current.version==row.version&&current.assignment_pending())else{return Ok(projection::Effects::default());};
+                    let Some(current)=current.filter(|current|current.version==row.version&&current.assignment_pending())else{return Ok(None);};
                     let authorized = authority::authorized_on(app, &mut &mut *tx, &current, Some(&issue))
                         .await
                         .map_err(|error| brz_mysql::MysqlError::InvalidQuery { reason: error.to_string() })?;
                     if !authorized {
-                        return Ok(projection::Effects::default());
+                        return Ok(None);
                     }
                     let valid = super::super::project::runner_recovery::revalidate_on(
                         &mut &mut *tx, &issue, &plan.payload["runtime_selection"], current.id,
                     ).await.map_err(|error| brz_mysql::MysqlError::InvalidQuery { reason: error.to_string() })?;
                     if !valid {
-                        return Ok(projection::Effects::default());
+                        return Ok(None);
                     }
                     let mut update=current;
                     if let Some(runtime)=plan.runtime_device.as_ref(){update.runtime_device_id=runtime.clone();}
                     let message=state::prepared_on(tx,app,&update,&plan.status,&plan.payload,plan.owner,plan.team,&plan.environment,&plan.device).await?;
-                    Ok(message)
+                    Ok(Some(message))
                 }).await?;
+            if let Some(messages) = messages {
                 projection::publish(app, messages).await?;
             }
-            Err(error) => {
-                if authority::infrastructure(&error) {
-                    return Err(error);
-                }
-                tracing::info!(
-                    execution_id = row.id,
-                    item_id = row.loop_item_id,
-                    "Queued assignment configuration unavailable"
-                );
-                state::fail_preparation(app, &row, &error.to_string()).await?;
-            }
         }
-        prepared += 1;
+        Err(error) => {
+            if authority::infrastructure(&error) {
+                return Err(error);
+            }
+            tracing::info!(
+                execution_id = row.id,
+                item_id = row.loop_item_id,
+                "Queued assignment configuration unavailable"
+            );
+            state::fail_preparation(app, &row, &error.to_string()).await?;
+        }
     }
-    Ok(prepared)
+    Ok(Preparation::Attempted)
 }
 
 struct Plan {
@@ -371,8 +454,119 @@ fn continued_request(execution_id: i64, source: &Continuation, context: &Value) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) async fn verify_bounded_scan(app: &AppState) -> Result<()> {
+        app.mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.execution_mode','manual_approval') WHERE id='101'", ()).await?;
+        verify_row_error_isolated_to_execution(app).await?;
+        // Unapproved rows reach the Issue lock. Approved rows wait on the
+        // same unfinished continuation without opening a preparation transaction.
+        app.mysql.execute(
+            "INSERT INTO loop_item_executions (id,status,cloud_project_id,loop_item_id,agent_id,assigner_user_id,execution_environment,approval_status,execution_payload,version)
+             WITH RECURSIVE seq(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM seq WHERE id<402)
+             SELECT id,IF(id=100,'running','queued'),'1001','issue-4','101',7,'wegent',IF(id BETWEEN 201 AND 300,'approved',''),
+                    JSON_OBJECT('runtime_selection',JSON_OBJECT('assignment_request',JSON_OBJECT('continuation',JSON_OBJECT('execution_id',100)))),1 FROM seq",
+            (),
+        ).await?;
+
+        let (schema,): (String,) = app.mysql.fetch_one("SELECT DATABASE()", ()).await?;
+        let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")?;
+        let locker = brz_mysql::MysqlService::connect(&format!(
+            "mysql://root@{address}/{schema}?ssl-mode=disabled"
+        ))
+        .await?;
+        locker
+            .with_transaction(async |tx| {
+                let _: (String,) = tx
+                    .fetch_one(
+                        "SELECT id FROM loop_items WHERE id='issue-4' FOR UPDATE",
+                        (),
+                    )
+                    .await?;
+                super::super::prepare_queued_assignments(app).await.unwrap();
+                assert_eq!(app.robot_admission_cursor.lock().await.after, 200);
+                super::super::prepare_queued_assignments(app).await.unwrap();
+                assert_eq!(app.robot_admission_cursor.lock().await.after, 400);
+                Ok(())
+            })
+            .await?;
+        locker.close().await;
+        let (pending,): (i64,) = app.mysql.fetch_one("SELECT COUNT(*) FROM loop_item_executions WHERE id>=101 AND status='queued' AND version=1", ()).await?;
+        assert_eq!(pending, 302);
+
+        app.mysql.execute("INSERT INTO loop_item_executions (id,status,execution_payload) SELECT 403,status,execution_payload FROM loop_item_executions WHERE id=402", ()).await?;
+        let (tail, more) = reserve_page(app, MAX_ATTEMPTS).await?;
+        assert_eq!(tail.iter().map(|r| r.id).collect::<Vec<_>>(), [401, 402]);
+        assert!(!more);
+
+        // A fresh instance has independent progress. Simultaneous callers on
+        // this instance reserve disjoint pages even before either planner finishes.
+        let (a, b) = tokio::try_join!(
+            reserve_page(app, MAX_ATTEMPTS),
+            reserve_page(app, MAX_ATTEMPTS)
+        )?;
+        let mut ids: Vec<_> = a.0.into_iter().chain(b.0).map(|r| r.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (101..=300).collect::<Vec<_>>());
+        let restarted = crate::app_test_support::app(app.mysql.clone());
+        assert!(restarted.redis.is_none());
+        app.mysql.execute("UPDATE loop_item_executions SET approval_status='approved' WHERE id BETWEEN 101 AND 402", ()).await?;
+        super::super::prepare_queued_assignments(&restarted).await?;
+        assert_eq!(restarted.robot_admission_cursor.lock().await.after, 300);
+        assert_eq!(reserve_page(app, MAX_ATTEMPTS).await?.0[0].id, 301);
+        let (last, more) = reserve_page(app, MAX_ATTEMPTS).await?;
+        assert_eq!(last.last().unwrap().id, 403);
+        assert!(!more);
+        Ok(())
+    }
+
+    async fn verify_row_error_isolated_to_execution(app: &AppState) -> Result<()> {
+        app.mysql
+            .execute(crate::app_test_support::PROJECT_CHAT_MESSAGES_DDL, ())
+            .await?;
+        for id in [98, 99] {
+            app.mysql.execute(
+                "INSERT INTO loop_item_executions
+                 (id,status,cloud_project_id,loop_item_id,agent_id,assigner_user_id,execution_environment,execution_payload,version)
+                 VALUES (?,'queued','1001','issue-4','101',7,'wegent',
+                         JSON_OBJECT('runtime_selection',JSON_OBJECT('assignment_request',JSON_OBJECT())),1)",
+                (id,),
+            ).await?;
+        }
+        app.mysql
+            .execute(
+                "CREATE TRIGGER fail_first_preparation BEFORE UPDATE ON loop_item_executions
+             FOR EACH ROW BEGIN IF OLD.id = 98 THEN
+             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'first preparation unavailable';
+             END IF; END",
+                (),
+            )
+            .await?;
+        let error = prepare(app).await.unwrap_err();
+        assert!(format!("{error:#}").contains("first preparation unavailable"));
+        let rows: Vec<(i64, String)> = app
+            .mysql
+            .fetch_all(
+                "SELECT id,status FROM loop_item_executions WHERE id IN (98,99) ORDER BY id",
+                (),
+            )
+            .await?;
+        assert_eq!(
+            rows,
+            [(98, "queued".into()), (99, "pending_approval".into())]
+        );
+        app.mysql
+            .execute("DROP TRIGGER fail_first_preparation", ())
+            .await?;
+        prepare(app).await?;
+        let (status,): (String,) = app
+            .mysql
+            .fetch_one("SELECT status FROM loop_item_executions WHERE id=98", ())
+            .await?;
+        assert_eq!(status, "pending_approval");
+        Ok(())
+    }
 
     #[test]
     fn reply_reuses_the_original_session_and_configuration_with_fresh_comment_input() {

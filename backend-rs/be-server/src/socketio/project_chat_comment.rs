@@ -345,7 +345,10 @@ pub(super) async fn enqueue_root(
         )
         .await;
     } else if new_response && row.metadata()["collaboration_guidance"] != true {
-        if let Err(error) = crate::background_jobs::robot::prepare_and_wake(state).await {
+        if let Some(execution_id) = row.metadata()["execution_id"].as_i64()
+            && let Err(error) =
+                crate::background_jobs::robot::notify_committed_execution(state, execution_id).await
+        {
             tracing::warn!(%error, "project comment runner wake failed");
         }
         tracing::info!(

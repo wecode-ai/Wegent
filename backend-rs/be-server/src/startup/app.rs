@@ -124,6 +124,7 @@ pub async fn build_with_clients(
     );
 
     Ok(AppState {
+        robot_admission_cursor: Default::default(),
         completion_app: std::sync::OnceLock::new(),
         background_jobs: crate::background_jobs::client_from_env()?,
         video_extensions: Arc::new(crate::background_jobs::video::DefaultVideoExtensions),

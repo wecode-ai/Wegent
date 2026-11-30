@@ -20,17 +20,65 @@ pub async fn verify_reconnect_projection(
         (ISSUE, PROJECT, AGENT),
     ).await?;
     let execution_id = inserted.last_insert_id as i64;
-    let pending: Vec<ExecutionRow> = mysql
+    let pending: Vec<ReconciliationRow> = mysql
         .fetch_all(reconcile_statement(true), (7_i64, "fixture-device", 0_i64))
         .await?;
     assert!(pending.is_empty());
-    let reconnecting: Vec<ExecutionRow> = mysql
+    let reconnecting: Vec<ReconciliationRow> = mysql
         .fetch_all(reconcile_statement(false), (7_i64, "fixture-device", 0_i64))
         .await?;
     assert_eq!(
         reconcile_execution_refs(&reconnecting),
         [(execution_id, "fixture-conversation".into())]
     );
+
+    // Legacy top-level selectors, nested selectors and malformed payloads must
+    // classify exactly as runtime_projection::execution_executor_type does.
+    let deep_payload = |depth: usize| {
+        format!(
+            r#"{{"executor_kind":"collaboration_group_dispatch","nested":{}0{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth),
+        )
+    };
+    let deep_dispatch = deep_payload(105);
+    let beyond_parser_limit = deep_payload(150);
+    for (payload, included) in [
+        (r#"{"executor_kind":"collaboration_group_dispatch"}"#, false),
+        (
+            r#"{"executor_kind":"collaboration_group_dispat\u0063h"}"#,
+            false,
+        ),
+        (r#"{"executor_kind":"collaboration_group_dispatch "}"#, true),
+        (r#"{"executor_kind":"COLLABORATION_GROUP_DISPATCH"}"#, true),
+        (
+            r#"{"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}}"#,
+            false,
+        ),
+        (
+            r#"{"runtime_selection":{},"executor_kind":"collaboration_group_dispatch"}"#,
+            true,
+        ),
+        ("invalid-json", true),
+        ("{}", true),
+        (deep_dispatch.as_str(), false),
+        (beyond_parser_limit.as_str(), true),
+    ] {
+        mysql
+            .execute(
+                "UPDATE loop_item_executions SET execution_payload=? WHERE id=?",
+                (payload, execution_id),
+            )
+            .await?;
+        let rows: Vec<ReconciliationRow> = mysql
+            .fetch_all(reconcile_statement(false), (7_i64, "fixture-device", 0_i64))
+            .await?;
+        assert_eq!(
+            reconcile_execution_refs(&rows).len(),
+            usize::from(included),
+            "{payload}"
+        );
+    }
 
     mysql.execute(
         "UPDATE loop_items SET metadata=JSON_OBJECT('ai_state', JSON_OBJECT('run_id', 'fixture-run', 'status', 'running', 'project_chat_message_id', 'missing-activity', 'runtime_task_id', 'fixture-conversation')) WHERE id=?",

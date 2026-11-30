@@ -37,7 +37,6 @@ use crate::execution_aggregate::{
 };
 use crate::execution_intent::{retry_execution_payload, retry_runtime_task_id};
 use crate::json_compat::python_str;
-use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
 use crate::sql_support::StatementArg;
 use wegent_runtime_work::{RuntimeRpcServices, call_runtime_rpc};
 
@@ -51,6 +50,7 @@ const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
 const RECONCILE_TIMEOUT_SECONDS: u64 = 15;
 /// `active_for_device_reconciliation`'s row bound.
 const RECONCILE_LIMIT: usize = 100;
+const DISPATCH_KIND: &str = "collaboration_group_dispatch";
 
 /// The `missing` snapshot of a `cancel_requested` execution.
 const CANCELLED_SNAPSHOT_NOTE: &str = "Runtime no longer reports the cancelled task";
@@ -154,14 +154,35 @@ pub async fn reconcile_after_register<F, Fut>(
     }
 }
 
+#[derive(brz_mysql::FromMysqlRow)]
+struct ReconciliationRow {
+    id: i64,
+    runtime_task_id: String,
+    dispatch_payload: Option<Vec<u8>>,
+}
+
+impl ReconciliationRow {
+    fn is_dispatch(&self) -> bool {
+        let Some(intent) = self
+            .dispatch_payload
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        else {
+            return false;
+        };
+        crate::execution_intent::runtime_selection_ref(&intent)
+            .get("executor_kind")
+            .and_then(Value::as_str)
+            == Some(DISPATCH_KIND)
+    }
+}
+
 /// Dispatch envelopes span multiple conversations; manager decisions own completion.
-fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<(i64, String)> {
+fn reconcile_execution_refs(executions: &[ReconciliationRow]) -> Vec<(i64, String)> {
     executions
         .iter()
-        .filter(|row| {
-            runtime_projection::execution_executor_type(row) != "collaboration_group_dispatch"
-        })
-        .map(|row| (row.id, row.runtime_task_id.clone().unwrap_or_default()))
+        .filter(|row| !row.is_dispatch())
+        .map(|row| (row.id, row.runtime_task_id.clone()))
         .collect()
 }
 
@@ -169,7 +190,7 @@ fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<(i64, String)> {
 async fn load_reconciliation_refs<F, P>(mut fetch_page: F) -> MysqlResult<Vec<(i64, String)>>
 where
     F: FnMut(i64) -> P,
-    P: Future<Output = MysqlResult<Vec<ExecutionRow>>>,
+    P: Future<Output = MysqlResult<Vec<ReconciliationRow>>>,
 {
     let mut references = Vec::new();
     let mut after_id = 0;
@@ -198,8 +219,15 @@ fn reconcile_statement(needs_confirmation_only: bool) -> String {
     } else {
         ""
     };
+    // Return payload bytes only when the literal or a Unicode escape could
+    // encode the dispatch kind. Decode candidates with the same JSON parser
+    // as execution_intent: one oversized or malformed document stays local
+    // to its row and cannot abort the MySQL page.
     format!(
-        "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
+        "SELECT id, runtime_task_id, \
+         CASE WHEN LOCATE(_binary'{DISPATCH_KIND}', BINARY execution_payload) > 0 \
+                OR LOCATE(0x5C75, BINARY execution_payload) > 0 \
+              THEN BINARY execution_payload END AS dispatch_payload \nFROM loop_item_executions \n\
          WHERE loop_item_executions.executor_owner_user_id = ? \
          AND loop_item_executions.runtime_device_id = ? \
          AND loop_item_executions.id > ? \

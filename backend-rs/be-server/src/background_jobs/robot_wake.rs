@@ -35,51 +35,7 @@ pub(super) async fn notify(app: &AppState) -> Result<usize> {
             (),
         )
         .await?;
-    let devices:Vec<Device>=app.mysql.fetch_all("SELECT id,user_id,name,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true",()).await?;
-    let mut targets = BTreeSet::new();
-    for row in rows {
-        if !matches!(row.execution_environment.as_str(), "local" | "cloud") {
-            continue;
-        }
-        if !row.execution_device_id.is_empty() {
-            if row.executor_owner_user_id != 0 {
-                targets.insert((row.executor_owner_user_id, row.execution_device_id.clone()));
-            }
-            continue;
-        }
-        if row.assignment_pending() && !row.routed() {
-            continue;
-        }
-        let allowed = if row.routed() {
-            if !authority::authorized(app, &row).await? {
-                continue;
-            }
-            match routed_candidates(app, &row).await {
-                Ok(ids) => ids,
-                Err(error) if authority::infrastructure(&error) => {
-                    return Err(error);
-                }
-                Err(_) => continue,
-            }
-        } else {
-            routing::allowed_devices(app, &row.cloud_project_id, &row.agent_id).await?
-        };
-        for device in &devices {
-            if !allowed.contains(&device.id)
-                || (!row.routed() && device.user_id != row.executor_owner_user_id)
-            {
-                continue;
-            }
-            let kind = DeviceKindRow {
-                id: device.id,
-                name: device.name.clone(),
-                json: device.json.0.clone(),
-            };
-            if let Some(identity) = identity_from_device(&kind) {
-                targets.insert((device.user_id, identity.runtime_device_id));
-            }
-        }
-    }
+    let mut targets = execution_targets(app, rows).await?;
     // Cancelled cleanup intents also wake their Executor to clear local intent.
     let cleanup:Vec<Node>=app.mysql.fetch_all(format!("SELECT {} FROM loop_items WHERE resource_type='workspace_cleanup' AND (status='cancelled' OR (status IN ('pending','executing') AND due_at IS NOT NULL AND due_at<=UTC_TIMESTAMP(6)))",store::COLUMNS),()).await?;
     for intent in cleanup {
@@ -90,6 +46,24 @@ pub(super) async fn notify(app: &AppState) -> Result<usize> {
         if intent.task_user_id != 0 && !target.is_empty() {
             targets.insert((intent.task_user_id, target.to_owned()));
         }
+    }
+    emit_targets(app, targets).await
+}
+
+pub(super) async fn notify_execution(app: &AppState, execution_id: i64) -> Result<usize> {
+    let rows = app
+        .mysql
+        .fetch_all(
+            format!("SELECT {COLUMNS} FROM loop_item_executions WHERE status='queued' AND id=?"),
+            (execution_id,),
+        )
+        .await?;
+    emit_targets(app, execution_targets(app, rows).await?).await
+}
+
+async fn emit_targets(app: &AppState, targets: BTreeSet<(i64, String)>) -> Result<usize> {
+    if targets.is_empty() {
+        return Ok(0);
     }
     let count = targets.len();
     let redis = app
@@ -119,6 +93,71 @@ pub(super) async fn notify(app: &AppState) -> Result<usize> {
             .await?;
     }
     Ok(count)
+}
+
+async fn execution_targets(
+    app: &AppState,
+    rows: Vec<Execution>,
+) -> Result<BTreeSet<(i64, String)>> {
+    let mut targets = BTreeSet::new();
+    let mut candidates = BTreeSet::new();
+    for row in rows {
+        if !matches!(row.execution_environment.as_str(), "local" | "cloud") {
+            continue;
+        }
+        if !row.execution_device_id.is_empty() {
+            if row.executor_owner_user_id != 0 {
+                targets.insert((row.executor_owner_user_id, row.execution_device_id.clone()));
+            }
+            continue;
+        }
+        if row.assignment_pending() && !row.routed() {
+            continue;
+        }
+        let allowed = if row.routed() {
+            if !authority::authorized(app, &row).await? {
+                continue;
+            }
+            match routed_candidates(app, &row).await {
+                Ok(ids) => ids,
+                Err(error) if authority::infrastructure(&error) => {
+                    return Err(error);
+                }
+                Err(_) => continue,
+            }
+        } else {
+            routing::allowed_devices(app, &row.cloud_project_id, &row.agent_id).await?
+        };
+        let owner = (!row.routed()).then_some(row.executor_owner_user_id);
+        candidates.extend(allowed.into_iter().map(|id| (id, owner)));
+    }
+
+    // One device can be eligible for more than one execution or owner filter.
+    let ids: BTreeSet<_> = candidates.iter().map(|(id, _)| *id).collect();
+    let ids: Vec<_> = ids.into_iter().collect();
+    for batch in ids.chunks(256) {
+        let placeholders = vec!["?"; batch.len()].join(",");
+        let devices: Vec<Device> = app.mysql.fetch_all(
+            format!("SELECT id,user_id,name,json FROM kinds WHERE id IN ({placeholders}) AND kind='Device' AND namespace='default' AND is_active=true"),
+            batch.iter().copied().map(crate::sql_support::StatementArg::Int).collect::<Vec<_>>(),
+        ).await?;
+        for device in devices {
+            if !candidates.contains(&(device.id, None))
+                && !candidates.contains(&(device.id, Some(device.user_id)))
+            {
+                continue;
+            }
+            let kind = DeviceKindRow {
+                id: device.id,
+                name: device.name,
+                json: device.json.0,
+            };
+            if let Some(identity) = identity_from_device(&kind) {
+                targets.insert((device.user_id, identity.runtime_device_id));
+            }
+        }
+    }
+    Ok(targets)
 }
 
 async fn routed_candidates(app: &AppState, row: &Execution) -> Result<BTreeSet<i64>> {

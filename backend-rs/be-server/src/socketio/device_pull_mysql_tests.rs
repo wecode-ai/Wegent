@@ -160,6 +160,9 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     ).await.unwrap();
     assert_eq!(title, "Collect runtime evidence");
     verify_cleanup_intents(&app).await;
+    crate::background_jobs::robot::verify_bounded_scan(&app)
+        .await
+        .unwrap();
 }
 
 async fn verify_explicit_device_grants(mysql: &MysqlService) {

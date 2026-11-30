@@ -4,6 +4,9 @@
 mod activity;
 #[path = "robot_admission.rs"]
 mod admission;
+pub(crate) use admission::AdmissionCursor;
+#[cfg(test)]
+pub(crate) use admission::tests::verify_bounded_scan;
 #[path = "robot_authority.rs"]
 pub(crate) mod authority;
 #[path = "robot_managed.rs"]
@@ -78,6 +81,28 @@ pub(crate) async fn prepare_queued_assignments(app: &AppState) -> Result<()> {
     Ok(())
 }
 
+async fn prepare_and_wake_one(app: &AppState, id: i64) -> Result<()> {
+    admission::prepare_one(app, id).await?;
+    wake::notify_execution(app, id).await?;
+    Ok(())
+}
+
+/// The MySQL transaction has committed. The Redis job is only a wake hint;
+/// workers re-read the queued execution before they prepare or notify it.
+pub(crate) async fn notify_committed_execution(app: &AppState, id: i64) -> Result<()> {
+    if managed_jobs::has_recent_scan(app).await {
+        match app
+            .background_jobs
+            .submit(managed_jobs::SCAN, json!({"execution_id":id}), None, None)
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(error) => tracing::warn!(%error, execution_id=id, "queue hint submission failed"),
+        }
+    }
+    prepare_and_wake_one(app, id).await
+}
+
 pub(crate) async fn prepare_and_wake(app: &AppState) -> Result<()> {
     prepare_queued_assignments(app).await?;
     wake::notify(app).await?;
@@ -141,7 +166,15 @@ async fn scan(app: &AppState, context: &JobContext) -> Result<Value> {
         queued: u64,
         running: u64,
     }
-    let counts:Count=app.mysql.fetch_one("SELECT COALESCE(SUM(status='queued'),0) AS queued,COALESCE(SUM(status='running'),0) AS running FROM loop_item_executions",()).await?;
+    let counts: Count = app
+        .mysql
+        .fetch_one(
+            "SELECT CAST(COUNT(CASE WHEN status='queued' THEN 1 END) AS UNSIGNED) AS queued, \
+                    CAST(COUNT(CASE WHEN status='running' THEN 1 END) AS UNSIGNED) AS running \
+             FROM loop_item_executions",
+            (),
+        )
+        .await?;
     DEPTH.store(counts.queued, Ordering::Relaxed);
     RUNNING.store(counts.running, Ordering::Relaxed);
     wake::notify(app).await?;

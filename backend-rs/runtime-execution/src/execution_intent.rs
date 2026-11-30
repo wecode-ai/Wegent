@@ -35,9 +35,13 @@ pub fn execution_intent(payload: Option<&str>) -> Value {
 /// object, and otherwise the whole intent value (V1 rows stored the selection
 /// dictionary directly).
 pub fn runtime_selection(intent: &Value) -> Value {
+    runtime_selection_ref(intent).clone()
+}
+
+pub(crate) fn runtime_selection_ref(intent: &Value) -> &Value {
     match intent.get("runtime_selection") {
-        Some(selection @ Value::Object(_)) => selection.clone(),
-        _ => intent.clone(),
+        Some(selection @ Value::Object(_)) => selection,
+        _ => intent,
     }
 }
 

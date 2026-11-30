@@ -879,19 +879,18 @@ async fn project_in_transaction<T: MysqlTransaction>(
 ) -> MysqlResult<(Option<Projected>, lifecycle::Effects)> {
     let task_id = identity.runtime_task_id.clone();
     let event_name = identity.event_name.to_owned();
-    // `_project_chat_runtime_event_sync` resolves the execution itself before
-    // handing the event to `handle_runtime_event`.
     let ids = owned_identity_ids(transaction, user_id, device_id).await?;
-    let execution =
-        execution_for_runtime(transaction, &ids, &task_id, Some(user_id), false).await?;
     let non_binding = non_binding_runtime_event(&event_name);
-    let previous_version = if non_binding {
+    // Metadata cannot change an execution. Keep the device identity for the
+    // human-reply and chat paths without fetching an unused execution.
+    let execution = if non_binding {
         None
     } else {
-        lifecycle::item_version(transaction, execution.as_ref()).await?
+        execution_for_runtime(transaction, &ids, &task_id, Some(user_id), false).await?
     };
+    let previous_version = lifecycle::item_version(transaction, execution.as_ref()).await?;
     let mut messages = Vec::new();
-    let matched = match execution.as_ref().filter(|_| !non_binding) {
+    let matched = match execution.as_ref() {
         Some(row) => {
             handle_runtime_event(transaction, activities, row, identity, &mut messages).await?
         }
