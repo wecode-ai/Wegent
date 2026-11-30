@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { modelRequestTexts } from './model-tool-output.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
+import { withTimeout } from './wait.mjs'
 import {
   assistantMessage,
   createSse,
@@ -34,6 +35,46 @@ const RESULTS = ['Bug report prepared for review', 'Source fix verified']
 const SKILL_SOURCE = 'git clone --no-checkout https://github.com/wecode-ai/Wegent.git'
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
 const STEP_TIMEOUT = 10_000
+
+export async function verifyRepairCodexProcess(control, taskId, timeoutMs = STEP_TIMEOUT) {
+  const deadline = Date.now() + timeoutMs
+  const timeoutMessage = `Timed out reading Codex process status for repair task ${taskId}`
+  const read = async () => {
+    const origin = await control.command('getLocationOrigin', 'body', { timeoutMs })
+    let threadId
+    for (let remaining = deadline - Date.now(); remaining > 0; remaining = deadline - Date.now()) {
+      const live = await requestExecutor(
+        control,
+        'runtime.tasks.inspect_live_diagnostics',
+        { taskId },
+        remaining,
+        { origin }
+      )
+      assert.equal(live?.taskId, taskId)
+      assert.ok(typeof live.threadId === 'string' && live.threadId.trim())
+      threadId ??= live.threadId
+      assert.equal(live.threadId, threadId, 'Repair task changed Codex threads during inspection')
+      assert.equal(live.runtime, 'codex')
+      assert.equal(typeof live.execution?.available, 'boolean')
+      assert.equal(typeof live.codex?.available, 'boolean')
+
+      // The Executor skips this snapshot when its shared Codex state is locked.
+      if (live.codex.available === false && !Object.hasOwn(live.codex, 'processRunning')) {
+        const waitMs = Math.min(100, deadline - Date.now())
+        if (waitMs <= 0) break
+        await new Promise(resolve => setTimeout(resolve, waitMs))
+        continue
+      }
+      assert.equal(live.codex.processRunning, true)
+      assert.equal(live.codex.available, true)
+      assert.ok(Date.now() < deadline, timeoutMessage)
+      return live
+    }
+    assert.fail(timeoutMessage)
+  }
+  // Also bound the renderer control delivery and result grace periods.
+  return withTimeout(read(), timeoutMs, timeoutMessage)
+}
 
 export function createRepairWeWorkFlow(workspacePath) {
   let mode = null
@@ -301,17 +342,7 @@ console.log('Repair verified at ' + git('-C', 'repair-worktree', 'rev-parse', 'H
           )
           const taskId = snapshot.workbench.currentRuntimeTask.taskId
           inspectedTaskId = taskId
-          const live = await requestExecutor(
-            control,
-            'runtime.tasks.inspect_live_diagnostics',
-            { taskId },
-            STEP_TIMEOUT
-          )
-          assert.equal(live.taskId, taskId)
-          assert.ok(live.threadId)
-          assert.equal(live.runtime, 'codex')
-          assert.equal(typeof live.execution.available, 'boolean')
-          assert.equal(live.codex.processRunning, true)
+          await verifyRepairCodexProcess(control, taskId)
           const option = `${CARD} [data-testid^="request-user-input-option-"][data-testid$="-${index}"]`
           assert.ok((await control.command('getText', option)).includes(label))
           await control.command('clickWhenEnabled', option, { timeoutMs: STEP_TIMEOUT })
