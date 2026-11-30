@@ -279,13 +279,30 @@ export class RuntimeTaskLifecycleStore {
     ) {
       return false
     }
+    const measure = import.meta.env.VITE_WEWORK_E2E === 'true'
+    const startedAt = measure ? performance.now() : 0
     const normalizedTask = normalizeRuntimeTaskSummary(task)
+    const normalizedAt = measure ? performance.now() : 0
     const changed = this.reduceMachine(address, {
       type: 'executor_snapshot_received',
       address,
       task: normalizedTask,
     })
+    const reducedAt = measure ? performance.now() : 0
     if (changed) this.publish()
+    if (measure) {
+      const durationMs = performance.now() - startedAt
+      if (durationMs >= 16) {
+        logRuntimeTaskCreateStage('runtime-slow-lifecycle-sync', {
+          startedAt,
+          durationMs,
+          normalizationMs: normalizedAt - startedAt,
+          reductionMs: reducedAt - normalizedAt,
+          publicationMs: durationMs - (reducedAt - startedAt),
+          changed,
+        })
+      }
+    }
     const executionRunning = this.getTask(address)?.execution.running
     return (
       typeof normalizedTask.running !== 'boolean' || normalizedTask.running === executionRunning
@@ -935,6 +952,8 @@ export class RuntimeTaskLifecycleStore {
       return
     }
     this.publishPending = false
+    const measure = import.meta.env.VITE_WEWORK_E2E === 'true'
+    const startedAt = measure ? performance.now() : 0
     const previousTasks = this.snapshot.tasks
     const trackTaskChanges = this.taskChangesListeners.size > 0
     const changedKeys = this.removedTaskKeys
@@ -978,8 +997,10 @@ export class RuntimeTaskLifecycleStore {
         busyTaskKeys: sameBusy ? sidebar.busyTaskKeys : busyTaskKeys,
       }
     }
+    const projectedAt = measure ? performance.now() : 0
     this.persistUnreadKeys()
     this.persistRunningKeys()
+    const persistedAt = measure ? performance.now() : 0
     const migratedListeners = this.reindexTaskListeners()
     this.listeners.forEach(listener => listener())
     if (changedKeys.size)
@@ -990,6 +1011,20 @@ export class RuntimeTaskLifecycleStore {
     for (const entry of migratedListeners) {
       if (!changedKeys.has(entry.key) && this.taskListeners.get(entry.key)?.has(entry))
         entry.notify()
+    }
+    if (measure) {
+      const durationMs = performance.now() - startedAt
+      if (durationMs >= 16) {
+        logRuntimeTaskCreateStage('runtime-slow-lifecycle-publication', {
+          startedAt,
+          durationMs,
+          projectionMs: projectedAt - startedAt,
+          persistenceMs: persistedAt - projectedAt,
+          notificationMs: durationMs - (persistedAt - startedAt),
+          taskCount: tasks.size,
+          changedTaskCount: changedKeys.size,
+        })
+      }
     }
   }
 

@@ -1,6 +1,7 @@
 import { dequal } from 'dequal'
 import { newStandInRole, type StandInRole } from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
+import { isStandInDeviceUnreachable } from '@/lib/stand-in-error-message'
 
 import { checkTargetConnectionProviders, transferredConnection } from './standInConnectionTransfer'
 
@@ -9,6 +10,12 @@ export class StandInMigrationError extends Error {
   constructor(code: 'changed' | 'conflict' | 'same_device' | 'not_stopped') {
     super(code)
     this.code = code
+  }
+}
+
+export class StandInMigrationSourceUnavailable extends Error {
+  constructor(cause: unknown) {
+    super('Source device unavailable before copying', { cause })
   }
 }
 
@@ -30,9 +37,15 @@ export async function migrateStandIn(
   const { sourceUser, sourceDevice, roleId, targetUser, targetDevice } = input
   const targetApi = input.targetApi ?? api
   if (sourceDevice === targetDevice) throw new StandInMigrationError('same_device')
-  const [source, memories, target] = await Promise.all([
-    api.personalGet(sourceUser, sourceDevice),
+  const sourceProfile = Promise.all([
+    api.personalGet(sourceUser, sourceDevice, { exportTeamRoleId: roleId ?? '@primary' }),
     api.memories(sourceUser, sourceDevice),
+  ]).catch(cause => {
+    if (isStandInDeviceUnreachable(cause)) throw new StandInMigrationSourceUnavailable(cause)
+    throw cause
+  })
+  const [[source, memories], target] = await Promise.all([
+    sourceProfile,
     targetApi.personalGet(targetUser, targetDevice, { deviceSettingsOnly: true }),
   ])
   if (source.lifecycle?.status !== 'stopped') throw new StandInMigrationError('not_stopped')
@@ -59,6 +72,7 @@ export async function migrateStandIn(
     ...migrated.collaboration,
     allProjects: false,
     tags: role?.collaboration.tags ?? [],
+    tagFilters: original.collaboration?.tagFilters,
   }
   const existing = target.roles.find(role => role.id === id)
   if (
@@ -71,6 +85,7 @@ export async function migrateStandIn(
           existing.model,
           existing.modelOptions,
           existing.collaboration.tags,
+          existing.collaboration.tagFilters,
         ],
         [
           migrated.name,
@@ -78,10 +93,20 @@ export async function migrateStandIn(
           migrated.model,
           migrated.modelOptions,
           migrated.collaboration.tags,
+          migrated.collaboration.tagFilters,
         ]
       ))
   )
     throw new StandInMigrationError('conflict')
+  if (existing && source.portableTeam) {
+    const restored = await targetApi.personalGet(targetUser, targetDevice, {
+      deviceSettingsOnly: true,
+      exportTeamRoleId: existing.id,
+    })
+    if (!dequal(restored.portableTeam, source.portableTeam)) {
+      throw new StandInMigrationError('conflict')
+    }
+  }
   input.assertOwnership?.()
   if (!existing) {
     if (sourceUser === targetUser && original.connections?.length) {
@@ -90,15 +115,19 @@ export async function migrateStandIn(
     }
     input.assertOwnership?.()
   }
+  let destinationRole = existing
   if (!existing || targetApi !== api) {
-    await targetApi.personalSave(
+    const saved = await targetApi.personalSave(
       targetUser,
       { ...target, roles: existing ? target.roles : [...target.roles, migrated] },
       targetDevice,
-      undefined,
-      { kind: 'create', roleId: id }
+      source.portableTeam ? id : undefined,
+      { kind: 'create', roleId: id },
+      source.portableTeam
     )
+    destinationRole = saved.roles.find(row => row.id === id)
   }
+  if (!destinationRole) throw new StandInMigrationError('changed')
   input.assertOwnership?.()
   const imported = await api.memories(targetUser, targetDevice)
   for (const memory of memories.filter(
@@ -129,5 +158,5 @@ export async function migrateStandIn(
   if (current.lifecycle?.status !== 'stopped') throw new StandInMigrationError('not_stopped')
   input.assertOwnership?.()
   // History, memories and device grants remain on the stopped source. Never restart it here.
-  return existing ?? migrated
+  return destinationRole
 }

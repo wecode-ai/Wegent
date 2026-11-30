@@ -74,6 +74,34 @@ export function StandInSettingsError({
   )
 }
 
+export function StandInSettingsChatGuide({
+  create = false,
+  disabled,
+  onOpenChat,
+}: {
+  create?: boolean
+  disabled: boolean
+  onOpenChat(): void
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-2 text-sm text-text-secondary">
+      <p>{t(create ? 'standIn.welcome.create_hint' : 'standIn.welcome.manage_hint')}</p>
+      <ControlButton
+        variant="ghost"
+        size="sm"
+        type="button"
+        className="min-h-11 md:min-h-8"
+        data-testid={create ? 'stand-in-profile-chat-create' : 'stand-in-profile-chat-adjust'}
+        disabled={disabled}
+        onClick={onOpenChat}
+      >
+        {t('standIn.welcome.open_chat')}
+      </ControlButton>
+    </div>
+  )
+}
+
 export function StandInSettingsHeader({
   title,
   description,
@@ -129,10 +157,12 @@ export function StandInSettingsHeader({
                 ) : (
                   <span
                     data-testid={entry.testId}
-                    aria-current="page"
-                    role="heading"
-                    aria-level={2}
-                    className="font-medium text-text-primary"
+                    aria-current={index === path.length - 1 ? 'page' : undefined}
+                    role={index === path.length - 1 ? 'heading' : undefined}
+                    aria-level={index === path.length - 1 ? 2 : undefined}
+                    className={
+                      index === path.length - 1 ? 'font-medium text-text-primary' : undefined
+                    }
                   >
                     {entry.label}
                   </span>
@@ -168,6 +198,7 @@ export function StandInSettingsActions({
   disabled,
   saveDisabled,
   onCancel,
+  cancelLabel,
   onSave,
   saveLabel,
   busy = false,
@@ -178,6 +209,7 @@ export function StandInSettingsActions({
   disabled: boolean
   saveDisabled: boolean
   onCancel(): void
+  cancelLabel?: string
   onSave(): void
   saveLabel?: string
   busy?: boolean
@@ -204,7 +236,7 @@ export function StandInSettingsActions({
         onClick={onCancel}
         className="min-h-11 rounded-lg px-3 text-sm hover:bg-muted md:min-h-9"
       >
-        {t('standIn.cancel')}
+        {cancelLabel ?? t('standIn.cancel')}
       </ControlButton>
       <ControlButton
         variant="primary"

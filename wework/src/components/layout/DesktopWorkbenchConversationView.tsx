@@ -1,3 +1,4 @@
+import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
 import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
@@ -211,7 +212,6 @@ export function DesktopWorkbenchConversationView({
       ),
     [projectSpaceContext, hasTask, transcriptLoading, selectionSharingMounted]
   )
-  const showPauseButton = !paneSession.subagentStatuses.some(agent => agent.status === 'running')
   return (
     <TaskDetailScrollArea
       viewportRef={workbenchScrollRef}
@@ -237,6 +237,13 @@ export function DesktopWorkbenchConversationView({
       }
     >
       <>
+        {currentRuntimeTask && (
+          <PersonalPipelineConfirmation
+            handle={runtimeTaskSummary?.runtimeHandle}
+            address={currentRuntimeTask}
+            services={services}
+          />
+        )}
         {selectionSharingMounted && currentRuntimeTask && (
           <TaskIssueShare
             toolbarContainer={issueShareToolbarHost}
@@ -579,7 +586,6 @@ export function DesktopWorkbenchConversationView({
                                     onSelectCloudProject={handleSelectCloudProject}
                                     contextHeader={composerContextHeader}
                                     isStreaming={paneIsBusy}
-                                    showPauseButton={showPauseButton}
                                     onPause={pauseCurrentResponse}
                                     onCompactContext={
                                       currentRuntimeUsesCodex ||
@@ -901,7 +907,6 @@ export function DesktopWorkbenchConversationView({
                       }
                       onSelectCloudProject={handleSelectCloudProject}
                       isStreaming={paneIsBusy}
-                      showPauseButton={showPauseButton}
                       onPause={pauseCurrentResponse}
                       onCompactContext={
                         activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code'

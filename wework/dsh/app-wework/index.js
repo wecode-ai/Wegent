@@ -229,6 +229,7 @@ export function runtimeConfigScript(environment = process.env, windowLabel = 'ma
     socketBaseUrl: socketUrl ?? '',
     socketPath: SOCKET_PROXY_PATH,
     wegentBackendUrl: backendUrl ?? '',
+    feedbackUrl: environment.VITE_WEWORK_FEEDBACK_URL?.trim() || '',
     runtimeMode: 'local-first',
   }
   const desktopE2EConfig = compactObject({
