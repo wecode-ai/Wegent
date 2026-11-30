@@ -50,8 +50,8 @@ classify_path() {
       return
       ;;
     wework/src/features/todo/ProjectCoordinatorConversation*|wework/src/features/todo/ProjectCoordinatorPublication*|wework/src/features/todo/ProjectCoordinationPanel*|executor/src/runtime_work/handler/project_coordinator.rs|executor/src/runtime_work/handler/project_router*|executor/src/task_runtime/project_router_store.rs|executor/src/task_runtime/store/project_coordinator.rs|wework/e2e/desktop/scenarios/project-coordinator-publication.scenario.mjs|wework/e2e/desktop/scenarios/project-coordination.scenario.mjs)
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-profile"
+      select_target "cloud:stand-in-permissions"
       return
       ;;
     wework/dsh/coordination-runtime/remote-worker.js)
@@ -59,7 +59,7 @@ classify_path() {
       return
       ;;
     wework/dsh/coordination-runtime/*|executor/src/runtime_work/handler/coordination_rpc.rs|executor/src/runtime_work/handler/stand_in_arrangements*|executor/src/task_runtime/coordination_arrangements.rs|wework/e2e/desktop/scenarios/coordination-runtime.scenario.mjs|wework/e2e/desktop/scenarios/coordination-arrangements.scenario.mjs)
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-permissions"
       select_collaboration_dispatch_checkpoints
       case "$path" in
         wework/dsh/coordination-runtime/index.js|wework/dsh/coordination-runtime/package.json|wework/dsh/coordination-runtime/cordis.patch.yml)
@@ -70,13 +70,13 @@ classify_path() {
       return
       ;;
     executor/src/task_runtime/coordination_store.rs)
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-profile"
+      select_target "cloud:stand-in-permissions"
       return
       ;;
     wework/e2e/desktop/scenarios/stand-in-processing.scenario.mjs|wework/src/features/todo/StandInProcessing*|wework/src/features/todo/useStandInProcessingStatus*|executor/src/runtime_work/handler/stand_in_processing*|executor/src/task_runtime/stand_in_processing.rs|executor/src/task_runtime/mcp/stand_in_processing.rs)
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-profile"
+      select_target "cloud:stand-in-permissions"
       if [[ "$path" == executor/src/runtime_work/handler/stand_in_processing* ]]; then
         select_collaboration_dispatch_checkpoints
       fi

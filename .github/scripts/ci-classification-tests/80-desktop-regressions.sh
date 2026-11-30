@@ -56,8 +56,10 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 
 assert_desktop_case "personal stand-in runs in a CI-covered real backend checkpoint" \
   'wework_desktop_e2e=true
-wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-5","name":"Core / shard 5","segments":"stand-in-personal-task"}]}
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-personal-task"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/scenarios/stand-in-personal-task.scenario.mjs"
@@ -123,8 +125,10 @@ for telemetry_scenario in \
   wework/e2e/desktop/scenarios/stand-in-telemetry.scenario.mjs; do
   assert_desktop_case "Telemetry scenarios run the telemetry checkpoint: $telemetry_scenario" \
     'wework_desktop_e2e=true
-wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-3","name":"Core / shard 3","segments":"stand-in-telemetry"}]}
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-7","name":"Cloud / shard 7","segments":"stand-in-telemetry"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
     "$telemetry_scenario"
@@ -138,8 +142,9 @@ for suffix in '' '_tests'; do
 import assert from 'node:assert/strict'
 
 const [path, output] = process.argv.slice(2)
-const matrix = output.split('\n').find(line => line.startsWith('wework_desktop_core_e2e_matrix='))
-const checkpoints = JSON.parse(matrix.slice(matrix.indexOf('=') + 1)).include
+const checkpoints = output.split('\n')
+  .filter(line => /^wework_desktop_(core|cloud)_e2e_matrix=/.test(line))
+  .flatMap(line => JSON.parse(line.slice(line.indexOf('=') + 1)).include)
   .flatMap(entry => entry.segments.split(','))
 for (const checkpoint of ['stand-in-profile', 'stand-in-permissions', 'collaboration-local-agent-dispatch', 'collaboration-remote-agent-dispatch']) {
   assert(checkpoints.includes(checkpoint), `${path} must select ${checkpoint}`)
@@ -247,9 +252,9 @@ done
 assert_desktop_case "E2E dependency installer selects only its desktop consumers" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"startup-fault-isolation"},{"id":"core-3","name":"Core / shard 3","segments":"stand-in-email"},{"id":"core-10","name":"Core / shard 10","segments":"plugin-development"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"startup-fault-isolation"},{"id":"core-10","name":"Core / shard 10","segments":"plugin-development"}]}
 wework_desktop_cloud_e2e=true
-wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shard 3","segments":"plugin-account-auth-coordination"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"plugin-account-auth-password,plugin-account-auth-transfer,plugin-account-auth-oauth"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"plugin-account-auth-dws,plugin-account-auth-conversation,plugin-account-auth-github"}]}
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shard 3","segments":"plugin-account-auth-coordination"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"plugin-account-auth-password,plugin-account-auth-transfer,plugin-account-auth-oauth"},{"id":"cloud-8","name":"Cloud / shard 8","segments":"plugin-account-auth-dws,plugin-account-auth-conversation,plugin-account-auth-github,stand-in-email"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   ".github/scripts/install-e2e-apt-packages.sh"
@@ -262,8 +267,10 @@ for email_path in \
 do
   assert_desktop_case "email user story is invoked by CI: $email_path" \
     'wework_desktop_e2e=true
-wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-3","name":"Core / shard 3","segments":"stand-in-email"}]}
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-8","name":"Cloud / shard 8","segments":"stand-in-email"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
     "$email_path"
