@@ -158,6 +158,8 @@ If the Issue summary above the composer cannot read its task count, use its retr
 | Project menus, members, assignment, archive all chats, archive/restore, boards, execution environments                    | [Project operations](./projects.md#project-controls)                                                                        |
 | File path menus, IDE, terminal, message actions, Diff review, tabs                                                        | [Workbench operations](./workbench.md#workspace-controls)                                                                   |
 
+Recover personal plugin account sync: **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. Available only for the current account’s owned cloud listing with its local original; see [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
+
 For installation, individual Skills and authorization, see [Plugins and Skills](./plugins-and-skills.md). **Plugins → Manage plugins → Codex plugins → plugin name** opens the same detail page as the marketplace. For device management, see [Devices and cloud work](./devices.md); for roles and sources, [My assistants](./personal-stand-in.md). Detailed workflows stay in their owning topics rather than being duplicated here.
 
 While browsing **Plugins** or **Applications** in the desktop app, select [**My assistants**](./personal-stand-in.md) in the left sidebar to open the assistant page.

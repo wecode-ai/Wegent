@@ -47,6 +47,7 @@ import { type InstalledPluginItem } from '../PluginManagementRows'
 import { useOptionalAppearance } from '@/features/appearance'
 import { linkedCloudInstalledPluginId } from '../installedPluginMerge'
 import { findMarketplaceItemForInstalled } from '../findMarketplaceItemForInstalled'
+import { pluginDetailReadyToTry } from '../pluginDetailReadyToTry'
 import { type MarketplaceSearchInputHandle } from '../MarketplaceSearchInput'
 import { type MarketplaceCategorySection } from '../marketplaceCategorySections'
 import { pluginUninstallScope, type PluginUninstallScope } from '../pluginUninstall'
@@ -558,6 +559,10 @@ export function usePluginsWorkspaceController({
     [selectedPlugin, selectedMarketplacePlugin, selectedMarketplacePluginDetail, installedPlugins]
   )
   const healthDetailId = selectedMarketplacePluginId ?? selectedPluginId
+  const healthPlugin = selectedPluginSummary ?? marketplaceBaseDetail
+  const healthMarketplace = selectedPluginSummary
+    ? findOwnedMarketplacePlugin(selectedPluginSummary)
+    : selectedMarketplacePlugin
   const { source: connectorHealth, snapshot: connectorHealthSnapshot } = usePluginConnectorHealth({
     scope: [
       marketplaceCacheKeyValue,
@@ -567,6 +572,9 @@ export function usePluginsWorkspaceController({
       detailPlugin?.raw.spec.source.pluginKey,
     ],
     detail: detailPlugin,
+    usableOnThisDevice: Boolean(
+      healthPlugin && pluginDetailReadyToTry(healthPlugin, healthMarketplace)
+    ),
     t,
     revision: connectorAuthRevision,
     busy: connectorActionSlug !== null,
