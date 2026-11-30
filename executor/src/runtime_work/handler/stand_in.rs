@@ -917,14 +917,15 @@ impl RuntimeWorkRpcHandler {
         let mut resolved_config;
         let config = if let Some(name) = config["taskModelName"].as_str() {
             resolved_config = config.clone();
-            resolved_config["model"] = self
-                .resolve_assistant_task_model(
+            resolved_config["model"] = super::dispatch::boxed_rpc(|| {
+                self.resolve_assistant_task_model(
                     user,
                     name,
                     config["taskModelProvider"].as_str(),
                     agent["runtime"].as_str().unwrap_or("codex"),
                 )
-                .await?;
+            })
+            .await?;
             &resolved_config
         } else {
             config

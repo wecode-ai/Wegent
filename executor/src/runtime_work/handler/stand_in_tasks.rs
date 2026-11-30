@@ -426,9 +426,10 @@ impl RuntimeWorkRpcHandler {
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         let attempt = delegation["attempt"].as_u64().unwrap_or(0);
-        let payload = self
-            .prepare_delegated_turn(args, id, config, delegation)
-            .await?;
+        let payload = super::dispatch::boxed_rpc(|| {
+            self.prepare_delegated_turn(args, id, config, delegation)
+        })
+        .await?;
         if attempt > 0
             && (args["followupRequestId"].is_string() || self.local_task_link(id).is_some())
         {
@@ -437,9 +438,10 @@ impl RuntimeWorkRpcHandler {
                 .await;
         }
         if let Some(project) = args["execution"].get("projectSpace") {
-            return self
-                .start_assistant_project_task(payload, project, owner_request)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.start_assistant_project_task(payload, project, owner_request)
+            })
+            .await;
         }
         Box::pin(self.create_task_with_initial_permissions(
             payload,
@@ -528,7 +530,8 @@ impl RuntimeWorkRpcHandler {
             let request = &payload["executionRequest"];
             let permission_profile = request.get("runtime_permission_profile").cloned();
             payload["projectInstructions"] = request["system_prompt"].clone();
-            let mut compiled = self.compile_creation_intent(payload).await?;
+            let mut compiled =
+                super::dispatch::boxed_rpc(|| self.compile_creation_intent(payload)).await?;
             if let Some(profile) = permission_profile {
                 compiled["executionRequest"]["runtime_permission_profile"] = profile;
             }
