@@ -6361,6 +6361,8 @@
       "connections_help": "选择助理要跟进的工作来源，例如项目、钉钉群消息或邮件。",
       "execution_settings": "运行环境",
       "execution_settings_help": "设置新工作的默认工作目录和模型；助理聊天的新回合也使用此模型。",
+      "review_model": "复盘模型",
+      "review_model_help": "后台记忆整理和默认助理的学习评估使用此模型。默认沿用助理模型。",
       "task_permissions": "任务默认权限",
       "task_permissions_help": "用于你主动交办后由此助理新建的 Codex 任务。",
       "execution_device_help": "新对话会在新设备执行。已有对话和连接范围留在原设备。若要在新设备继续接收来源消息，请在新设备配置连接范围。",

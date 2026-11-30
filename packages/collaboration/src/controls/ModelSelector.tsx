@@ -103,6 +103,7 @@ export function ModelSelector({
   menuPlacement = 'above',
   menuAlign = 'end',
   buttonClassName = '',
+  buttonTestId,
   menuClassName = '',
   maxClosedWidth,
 }: ModelSelectorProps & ModelSelectorHostProps) {
@@ -895,6 +896,7 @@ export function ModelSelector({
           tooltipLabel={t('workbench.model_picker_title', '选择模型')}
           modelProviderId={codexProviderId(selectedModel)}
           buttonClassName={buttonClassName}
+          buttonTestId={buttonTestId}
           maxClosedWidth={maxClosedWidth}
           onToggle={() => {
             if (disabled) return

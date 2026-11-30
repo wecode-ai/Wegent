@@ -18,6 +18,22 @@ impl RuntimeWorkRpcHandler {
         self.prepare_stand_in_execution(payload, &config).await
     }
 
+    pub(super) async fn prepare_stand_in_review_execution(
+        &self,
+        payload: Value,
+        config: &mut Value,
+    ) -> Result<Value, AppIpcError> {
+        let review = config["reviewModel"].clone();
+        if review["model"].is_object() {
+            config["model"] = review["model"].clone();
+        }
+        if review["model"].is_object() || review["modelOptions"].is_object() {
+            config["modelOptions"] = review["modelOptions"].clone();
+        }
+        self.prepare_background_stand_in_execution(payload, config)
+            .await
+    }
+
     pub(super) async fn normalize_stand_in_agent(
         &self,
         mut agent: Value,

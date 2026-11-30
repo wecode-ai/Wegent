@@ -19,6 +19,7 @@ use super::event_stream::{event_sequence, ExecutorEventHub};
 mod connection_read_scope;
 mod project_listing;
 mod read_requests;
+pub(crate) use read_requests::MAX_CONCURRENT_CONNECTION_READS;
 #[cfg(unix)]
 mod unix_endpoint;
 use crate::{

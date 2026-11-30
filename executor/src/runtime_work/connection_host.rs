@@ -213,12 +213,20 @@ pub(crate) async fn call(
         .json(&json!({"method": method, "providerId": provider, "input": input}))
         .send()
         .await
-        .map_err(|_| unavailable())?;
-    let body: Value = response.json().await.map_err(|_| unavailable())?;
+        .map_err(transport_error)?;
+    let body: Value = response.json().await.map_err(transport_error)?;
     if body["ok"] != true {
         return Err(response_error(method, &body["error"]));
     }
     Ok(body["result"].clone())
+}
+
+fn transport_error(error: reqwest::Error) -> AppIpcError {
+    if error.is_timeout() {
+        AppIpcError::new("request_timeout", "Connection request timed out")
+    } else {
+        unavailable()
+    }
 }
 
 pub(super) fn collection_runtime_retry_after_ms(code: &str) -> Option<u64> {
