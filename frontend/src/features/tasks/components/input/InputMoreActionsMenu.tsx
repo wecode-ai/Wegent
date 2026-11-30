@@ -6,14 +6,13 @@
 
 import { useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
-import { MoreHorizontal, Timer } from 'lucide-react'
+import { MoreHorizontal } from 'lucide-react'
 import { ActionButton } from '@/components/ui/action-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import ClarificationToggle from '../clarification/ClarificationToggle'
 import CorrectionModeToggle from '../CorrectionModeToggle'
 import SkillSelectorPopover, { SkillSelectorPopoverRef } from '../selector/SkillSelectorPopover'
-import { openTaskTimingPanel } from '../timing/TaskTimingPanel'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isChatShell } from '../../service/messageService'
 import type { Team } from '@/types/api'
@@ -27,7 +26,7 @@ interface InputMoreActionsMenuProps {
   enableCorrectionMode: boolean
   onCorrectionModeToggle?: (enabled: boolean, modelId?: string, modelName?: string) => void
   correctionModelName?: string | null
-  taskId: number | null
+  correctionTaskId?: number | null
   disabled: boolean
   selectedTeam: Team | null
   hasMessages: boolean
@@ -49,7 +48,7 @@ export function InputMoreActionsMenu({
   enableCorrectionMode,
   onCorrectionModeToggle,
   correctionModelName,
-  taskId,
+  correctionTaskId,
   disabled,
   selectedTeam,
   hasMessages,
@@ -65,17 +64,9 @@ export function InputMoreActionsMenu({
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const showSkillSelector = availableSkills.length > 0 && Boolean(onToggleSkill)
-  const showTimingAnalysis = hasMessages
-  const timingDisabled = taskId === null
   const selectedSkillCount = selectedSkillNames.length
 
-  if (
-    !additionalItems &&
-    !showTimingAnalysis &&
-    !showClarification &&
-    !showCorrection &&
-    !showSkillSelector
-  ) {
+  if (!additionalItems && !showClarification && !showCorrection && !showSkillSelector) {
     return null
   }
 
@@ -113,23 +104,6 @@ export function InputMoreActionsMenu({
         >
           {additionalItems}
 
-          {showTimingAnalysis ? (
-            <button
-              type="button"
-              disabled={timingDisabled}
-              onClick={() => {
-                if (taskId === null) return
-                openTaskTimingPanel(taskId)
-                setOpen(false)
-              }}
-              className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-text-primary transition-colors hover:bg-hover active:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-              data-testid="task-timing-menu-action"
-            >
-              <Timer className="h-4 w-4 text-text-muted" aria-hidden="true" />
-              {t('tasks:timing.action')}
-            </button>
-          ) : null}
-
           {showSkillSelector && onToggleSkill && (
             <SkillSelectorPopover
               ref={skillSelectorRef}
@@ -161,7 +135,7 @@ export function InputMoreActionsMenu({
               onToggle={onCorrectionModeToggle}
               disabled={disabled}
               correctionModelName={correctionModelName}
-              taskId={taskId}
+              taskId={correctionTaskId ?? null}
               triggerVariant="menu-item"
             />
           )}

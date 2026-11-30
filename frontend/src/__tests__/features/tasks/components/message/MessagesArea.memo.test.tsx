@@ -8,6 +8,7 @@ import userEvent from '@testing-library/user-event'
 import MessagesArea, {
   deriveSaveToKnowledgeTitle,
 } from '@/features/tasks/components/message/MessagesArea'
+import { openTaskRightPanel } from '@/features/tasks/components/right-panel'
 import type { DisplayMessage } from '@/features/tasks/presentation/useMessagePresenter'
 import type { TaskStateSnapshot } from '@wegent/chat-core'
 import type {
@@ -208,6 +209,15 @@ jest.mock('@/apis/knowledge', () => ({
   getDocumentProtection: (knowledgeBaseId: number) => mockGetDocumentProtection(knowledgeBaseId),
 }))
 
+jest.mock('@/apis/tasks', () => ({
+  taskApis: {},
+}))
+
+jest.mock('@/features/tasks/components/right-panel', () => ({
+  openTaskRightPanel: jest.fn(),
+  registerTaskRightPanel: jest.fn(),
+}))
+
 describe('deriveSaveToKnowledgeTitle', () => {
   it('uses the nearest previous user message first line', () => {
     const messages: DisplayMessage[] = [
@@ -290,6 +300,30 @@ describe('MessagesArea memoization', () => {
     unmount()
 
     expect(onShareButtonRender).toHaveBeenLastCalledWith(null)
+  })
+
+  it('opens timing analysis from the task actions row', async () => {
+    mockTaskSession.selectedTaskDetail = { id: 707, title: 'Task 707', status: 'COMPLETED' }
+    const user = userEvent.setup()
+
+    function ActionsHost() {
+      const [actions, setActions] = React.useState<React.ReactNode>(null)
+      return (
+        <>
+          {actions ? <div data-testid="external-chat-actions">{actions}</div> : null}
+          <MessagesArea onShareButtonRender={setActions} />
+        </>
+      )
+    }
+
+    render(<ActionsHost />)
+
+    await user.click(screen.getByTestId('task-timing-menu-action'))
+
+    expect(openTaskRightPanel).toHaveBeenCalledWith({
+      panelType: 'task-timing',
+      panelProps: { taskId: 707 },
+    })
   })
 
   it.each([403, 404])('removes stale actions on %s and restores working export', async status => {
