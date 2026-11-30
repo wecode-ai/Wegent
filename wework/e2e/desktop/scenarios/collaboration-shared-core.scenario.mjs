@@ -1,4 +1,5 @@
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
+import { verifyCollaborationBoardIssueModal } from '../modules/collaboration-board-issue.mjs'
 import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import assert from 'node:assert/strict'
@@ -725,6 +726,7 @@ export function createDesktopScenario({
         await showAllCollaborationIssues(control, scoped('').trim())
         await capture(control, 'collaboration-shared-core-personal-board-views.png')
         await verifyMultiTagBoardDrag(control, { scoped, request, project, uiTimeoutMs })
+        await verifyCollaborationBoardIssueModal(control, workspace.id)
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-create"]'), {
           visible: true,
           timeoutMs: uiTimeoutMs,

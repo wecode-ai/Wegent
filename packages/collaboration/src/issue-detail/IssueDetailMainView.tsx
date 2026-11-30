@@ -1,5 +1,6 @@
 import { Button as ControlButton } from '../markdown/Button'
 import { createBodyFlagRef } from '../dom-events'
+import { DialogSurface } from '../controls/DialogSurface'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
 import { Copy, Folder, Maximize2, Minimize2, X } from 'lucide-react'
@@ -24,6 +25,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     createProps,
     editProps,
     isCreate,
+    createModal,
     editable,
     workspacePanel,
     showPanelControls,
@@ -79,26 +81,41 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
   }
   const panelExpanded = props.panelExpansion?.expanded ?? fullScreen
   return (
-    <div
-      className={cn(
-        'flex items-start justify-center',
-        workspacePanel
-          ? cn(
-              'task-detail-workspace-panel-shell relative z-10 h-full min-h-0 shrink-0',
-              props.workspacePanelFill && 'task-detail-workspace-panel-fill w-full min-w-0',
-              fullScreen && 'is-expanded'
-            )
-          : embedded
-            ? 'h-full min-h-0 w-full'
-            : fullScreen
-              ? 'fixed inset-0 z-modal bg-black/35 p-3 backdrop-blur-sm'
-              : twoColumn
-                ? 'fixed bottom-0 right-0 top-[38px] z-modal w-[min(760px,calc(100vw-48px))]'
-                : 'fixed inset-0 z-modal bg-black/35 px-6 pb-6 pt-[6vh] backdrop-blur-sm'
-      )}
-      onMouseDown={event => {
-        if (!workspacePanel && !embedded && event.currentTarget === event.target) onClose()
-      }}
+    <DialogSurface
+      active={createModal}
+      onClose={props.onEscape ?? onClose}
+      initialFocus={() => titleRef.current}
+      render={
+        <div
+          aria-label={
+            createModal
+              ? (draftForm?.heading ??
+                (createProps?.initialParent
+                  ? t('todo.new_sub_issue', '新建子任务')
+                  : t('todo.new_issue', '新建任务')))
+              : undefined
+          }
+          className={cn(
+            'flex items-start justify-center',
+            workspacePanel
+              ? cn(
+                  'task-detail-workspace-panel-shell relative z-10 h-full min-h-0 shrink-0',
+                  props.workspacePanelFill && 'task-detail-workspace-panel-fill w-full min-w-0',
+                  fullScreen && 'is-expanded'
+                )
+              : embedded
+                ? 'h-full min-h-0 w-full'
+                : fullScreen
+                  ? 'fixed inset-0 z-modal bg-black/35 p-3 backdrop-blur-sm'
+                  : twoColumn
+                    ? 'fixed bottom-0 right-0 top-[38px] z-modal w-[min(760px,calc(100vw-48px))]'
+                    : 'fixed inset-0 z-modal bg-black/35 px-6 pb-6 pt-[6vh] backdrop-blur-sm'
+          )}
+          onMouseDown={event => {
+            if (!workspacePanel && !embedded && event.currentTarget === event.target) onClose()
+          }}
+        />
+      }
     >
       <section
         ref={isCreate && !draftForm ? markIssueCreateOpen : undefined}
@@ -425,6 +442,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
           }) ?? null)
         : null}
       {viewModel.outsideAssigneeDialog}
-    </div>
+    </DialogSurface>
   )
 }
