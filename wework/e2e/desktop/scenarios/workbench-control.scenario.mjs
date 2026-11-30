@@ -213,12 +213,12 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     [
       'list_devices',
       () => ({}),
-      value => assert.ok(Array.isArray(value.items)),
+      value => assert.ok(findValue(value, item => Array.isArray(item.items))),
     ],
     [
       'list_projects',
       () => ({}),
-      value => assert.ok(Array.isArray(value.items)),
+      value => assert.ok(findValue(value, item => Array.isArray(item.items))),
     ],
     [
       'create_conversation',
@@ -640,7 +640,9 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         failure = error
         progress.emit('change')
         response.writeHead(500)
-        response.end('Workbench control checkpoint failed')
+        response.end(
+          `Workbench control checkpoint failed at stage ${stage} (${steps[stage]?.[0] ?? 'complete'}): ${error instanceof Error ? error.message : String(error)}`
+        )
       }
       return true
     },

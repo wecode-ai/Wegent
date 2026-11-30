@@ -504,13 +504,8 @@ fn local_creation_binds_project_or_issue_and_preserves_personal_scope() {
 }
 
 #[test]
-fn remote_creation_binds_before_dispatch_and_rolls_back_definite_rejection() {
-    use axum::{
-        http::StatusCode,
-        response::IntoResponse,
-        routing::{get, post},
-        Json, Router,
-    };
+fn remote_creation_passes_project_space_to_backend_without_client_binding() {
+    use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
     let _guard = crate::test_env::lock();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -523,34 +518,48 @@ fn remote_creation_binds_before_dispatch_and_rolls_back_definite_rejection() {
             let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
             let calls = Arc::new(Mutex::new(Vec::<String>::new()));
             let reject = Arc::new(AtomicBool::new(false));
-            let binding_calls = calls.clone();
-            let delete_calls = calls.clone();
             let create_calls = calls.clone();
             let rejected = reject.clone();
-            let app = Router::new()
-                .route("/deployed/api/v1/loop-items/ISSUE-1", get(|| async { Json(json!({"cloud_project_id":"space"})) }))
-                .route("/deployed/api/v1/loop-items/ISSUE-1/tasks", post(move |Json(body): Json<Value>| {
-                    let calls = binding_calls.clone();
-                    async move { assert_eq!(body["deviceId"], "target-device"); calls.lock().unwrap().push(format!("bind:{}",body["taskId"])); Json(json!({"id":"binding"})) }
-                }).delete(move || { let calls = delete_calls.clone(); async move { calls.lock().unwrap().push("rollback".into()); StatusCode::NO_CONTENT } }))
-                .route("/deployed/api/runtime-work/create", post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
-                    let calls = create_calls.clone(); let reject = rejected.clone();
-                    async move {
-                        assert_eq!(headers["authorization"], "Bearer synthetic-token");
-                        assert_eq!(body["compileOnDevice"], true);
-                        assert_eq!(body["modelId"], "target-model");
-                        assert_eq!(body["modelType"], "runtime");
-                        assert_eq!(body["modelOptions"]["reasoning"], "high");
-                        assert_eq!(body["origin"]["loopItemId"], "ISSUE-1");
-                        assert!(body.get("executionRequest").is_none());
-                        assert!(body.get("inheritModelConfiguration").is_none());
-                        let mut calls = calls.lock().unwrap();
-                        assert_eq!(calls.last(), Some(&format!("bind:{}",body["taskId"])));
-                        calls.push("create".into());
-                        if reject.load(Ordering::SeqCst) { StatusCode::FORBIDDEN.into_response() }
-                        else { Json(json!({"accepted":true,"deviceId":body["deviceId"],"taskId":body["taskId"],"runtimeHandle":{"secret":"hidden"}})).into_response() }
-                    }
-                }));
+            let app = Router::new().route(
+                "/deployed/api/runtime-work/create",
+                post(
+                    move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                        let calls = create_calls.clone();
+                        let reject = rejected.clone();
+                        async move {
+                            assert_eq!(headers["authorization"], "Bearer synthetic-token");
+                            assert_eq!(body["compileOnDevice"], true);
+                            assert_eq!(body["modelId"], "target-model");
+                            assert_eq!(body["modelType"], "runtime");
+                            assert_eq!(body["modelOptions"]["reasoning"], "high");
+                            assert_eq!(body["origin"]["loopItemId"], "ISSUE-1");
+                            assert_eq!(body["origin"]["projectStore"], "cloud");
+                            assert_eq!(
+                                body["projectSpace"],
+                                json!({
+                                    "space_id":"space",
+                                    "item_id":"ISSUE-1",
+                                    "store":"backend"
+                                })
+                            );
+                            assert!(body.get("executionRequest").is_none());
+                            assert!(body.get("inheritModelConfiguration").is_none());
+                            calls.lock().unwrap().push("create".into());
+                            if reject.load(Ordering::SeqCst) {
+                                StatusCode::FORBIDDEN.into_response()
+                            } else {
+                                Json(json!({
+                                    "accepted":true,
+                                    "deviceId":body["deviceId"],
+                                    "taskId":body["taskId"],
+                                    "runtimeHandle":{"secret":"hidden"}
+                                }))
+                                .into_response()
+                            }
+                        }
+                    },
+                ),
+            );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/deployed/api/", listener.local_addr().unwrap());
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -564,14 +573,25 @@ fn remote_creation_binds_before_dispatch_and_rolls_back_definite_rejection() {
             let mut ctx = context("caller");
             ctx.request.backend_url = Some(url);
             ctx.request.auth_token = Some("synthetic-token".into());
-            let args = json!({"message":"Create remotely","options":{"deviceId":"target-device","runtime":"claude_code",
-                "modelSelection":{"modelName":"target-model","modelType":"runtime","options":{"reasoningEffort":"high"}}},
-                "project_space":{"space_id":"space","item_id":"ISSUE-1","store":"cloud"}});
+            let args = json!({
+                "message":"Create remotely",
+                "options":{
+                    "deviceId":"target-device",
+                    "runtime":"claude_code",
+                    "modelSelection":{
+                        "modelName":"target-model",
+                        "modelType":"runtime",
+                        "options":{"reasoningEffort":"high"}
+                    }
+                },
+                "project_space":{"space_id":"space","item_id":"ISSUE-1","store":"backend"}
+            });
             let result = handler
                 .control_operation(&ctx, "create_conversation", args.clone())
                 .await
                 .unwrap();
             assert_eq!(result["device_id"], "target-device");
+            assert_eq!(result["project_space"]["store"], "backend");
             assert!(result.get("runtimeHandle").is_none());
             let changed = event_rx
                 .try_recv()
@@ -579,13 +599,14 @@ fn remote_creation_binds_before_dispatch_and_rolls_back_definite_rejection() {
             assert_eq!(changed["event"], "runtime.work.changed");
             assert_eq!(changed["payload"]["deviceId"], "target-device");
             assert_eq!(changed["payload"]["taskId"], result["taskId"]);
+
             reject.store(true, Ordering::SeqCst);
             let error = handler
                 .control_operation(&ctx, "create_conversation", args)
                 .await
                 .unwrap_err();
             assert_eq!(error.code, "backend_request_rejected");
-            assert_eq!(calls.lock().unwrap().last().unwrap(), "rollback");
+            assert_eq!(*calls.lock().unwrap(), vec!["create", "create"]);
             assert!(matches!(
                 event_rx.try_recv(),
                 Err(broadcast::error::TryRecvError::Empty)

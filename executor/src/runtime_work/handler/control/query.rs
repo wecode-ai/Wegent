@@ -94,8 +94,25 @@ impl RuntimeWorkRpcHandler {
             .request(&device, "runtime.tasks.get", json!({"taskId":&task}))
             .await;
         let task_view = match task_result {
-            Ok(response) => remote::native_view(&device, response["task"].clone()),
-            Err(error) => Err(error),
+            Ok(response) if response["task"]["taskId"].as_str() == Some(task.as_str()) => {
+                remote::native_view(&device, response["task"].clone())
+            }
+            _ => match remote::device_tasks(&reader, &device, true).await {
+                Ok((tasks, reasons)) => tasks
+                    .into_iter()
+                    .find(|item| item["taskId"].as_str() == Some(task.as_str()))
+                    .ok_or_else(|| {
+                        AppIpcError::new(
+                            reasons
+                                .keys()
+                                .next()
+                                .map(String::as_str)
+                                .unwrap_or("not_found"),
+                            "Conversation could not be read from the device catalog",
+                        )
+                    }),
+                Err(error) => Err(error),
+            },
         };
         let result = match task_view {
             Ok(view) => match self.authorize_remote_view(context, &device, &view).await {

@@ -125,6 +125,19 @@ async function prepareFixture({
       if (path === '/api/runtime-work/create') {
         result = { accepted: true, deviceId: CLOUD_DEVICE_ID, ...summary }
       } else if (path === '/api/runtime-work/transcript') result = { ...summary, origin }
+      else if (path === '/api/devices')
+        result = {
+          items: [
+            {
+              device_id: CLOUD_DEVICE_ID,
+              name: 'Cloud fixture',
+              status: 'online',
+              device_type: 'cloud',
+              bind_shell: 'claudecode',
+              capabilities: ['codex'],
+            },
+          ],
+        }
       else if (path === '/api/v1/workspaces') result = { id: 'workspace' }
       else if (path === '/api/v1/cloud-projects') result = { id: 'project' }
       else if (path === '/api/teams') result = { items: [{ id: 'team' }] }
@@ -375,7 +388,8 @@ test.each([
       { id: 'rule', name: 'Control CI every five minutes', enabled: false },
       { id: 'rule' },
       {},
-      { properties: { options: { properties: { initialGoal: {} } } } },
+      { items: [] },
+      { items: [] },
       { accepted: true, conversation_id: 'created', taskId: 'created-task' },
       {
         conversation_id: 'created',
@@ -411,12 +425,15 @@ test.each([
       for (const [index, answer] of answers.entries()) {
         const call = respond(index, answer)
         await call.done
-        expect(call.response.writeHead).toHaveBeenCalledWith(200, expect.any(Object))
+        expect(
+          call.response.writeHead,
+          `stage ${index}: ${String(call.response.end.mock.calls[0]?.[0] ?? 'unknown')}`
+        ).toHaveBeenCalledWith(200, expect.any(Object))
       }
       waitForRuntimeTask.mockImplementationOnce(async () => {
         throw new Error('Cloud runtime lists do not contain local APP tasks')
       })
-      const call = respond(14, {
+      const call = respond(15, {
         accepted: true,
         conversation_id: 'cloud-created',
         deviceId: SOURCE_DEVICE.device_id,
