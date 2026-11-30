@@ -27,7 +27,6 @@ vi.mock('@/features/cloud-connection/useCloudConnection', () => ({
 }))
 vi.mock('@/api/wegentUsage', () => ({ getWegentUsageDisplay: host.quota }))
 vi.mock('@/api/local/harnessApps', () => ({ harnessAppsApi: { list: host.apps } }))
-vi.mock('./DefaultRunnerSetting', () => ({ DefaultRunnerSetting: () => null }))
 vi.mock('./ReplyPredictionSettings', () => ({ ReplyPredictionSettings: () => null }))
 vi.mock('./RuntimeConcurrencySettings', () => ({ RuntimeConcurrencySettings: () => null }))
 vi.mock('@/features/dsh-runtime/DshSettingsSectionSurface', () => ({

@@ -174,7 +174,7 @@ function AssistantWorkspaceContent({
               data-testid="stand-in-dashboard-welcome"
               onClick={onOpenWelcome}
             >
-              {common('standIn.welcome.home')}
+              {common('standIn.personal.default_role')}
             </Button>
           )}
           <AssistantHomeToolbar panel={panel} onPanelChange={setPanel} />

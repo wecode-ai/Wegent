@@ -23,14 +23,16 @@ import { createWelcomeMaterialStories } from '../modules/stand-in-welcome-materi
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
 import { STORY_CHAT, STORY_USER, storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 
-const { examples, create_prompt: addPrompt } = JSON.parse(
+const { examples, manage_example_prompt: manageExample } = JSON.parse(
   readFileSync(new URL('../../../src/i18n/locales/zh-CN/common.json', import.meta.url), 'utf8')
 ).standIn.welcome
 const providerId = '@wegent/dsh-connection-dingtalk/dingtalk'
 const byId = id => `[data-testid="${id}"]`
 const home = byId('stand-in-welcome')
+const composerTemplates = `${STORY_CHAT} ${byId('project-chat-composer-form')} ${byId('conversation-composer-starter')}`
 const proposal = byId('stand-in-proposal')
-const preview = `${byId('stand-in-welcome-preview')} p:last-child`
+const templates = byId('stand-in-chat-templates')
+const closeTemplates = byId('stand-in-welcome-close')
 const more = byId('stand-in-welcome-more')
 const library = byId('stand-in-template-library')
 const input = `${STORY_CHAT} ${byId('chat-message-input')}`
@@ -39,7 +41,7 @@ const roleId = 'welcome-dingtalk-support'
 const supportName = '钉钉客服助理'
 const supportSetupQuestion = '请告诉我用哪个工作钉钉账号、要接入的群、运行设备和客服手册路径。'
 const addedRole = { id: 'welcome-release-notes', name: '发布说明校对助理' }
-const addRequest = addPrompt + '请叫它「发布说明校对助理」，只校对我在对话中发给它的发布说明。'
+const addRequest = '请添加「发布说明校对助理」，只校对我在对话中发给它的发布说明。'
 const launchResponsibilities =
   '读取获准的本地《产品客服手册》v3。手册明确覆盖的内容在原消息下直接回复并注明章节。没有依据、与新消息冲突、改期或客户承诺均先私下找我确认。'
 const handbookQuestion = '请问今天上线的验收窗口是几点？'
@@ -66,6 +68,9 @@ function dingTalkMessages(messages) {
 }
 
 async function chooseExample(control, id) {
+  if ((await control.command('getElementCount', home, { visible: true })) === '0')
+    await control.command('clickWhenEnabled', templates)
+  await control.command('waitFor', home, { visible: true })
   const featured = byId(`stand-in-welcome-example-${id}`)
   if ((await control.command('getElementCount', featured)) === '0') {
     await control.command('clickWhenEnabled', more)
@@ -73,8 +78,11 @@ async function chooseExample(control, id) {
   } else {
     await control.command('clickWhenEnabled', featured)
   }
-  await control.command('clickWhenEnabled', byId('stand-in-welcome-start'))
   await control.command('waitFor', input, { text: examples[id].prompt.split('\n')[0] })
+  assert.equal(
+    (await control.command('getText', input)).trim(),
+    examples[id].prompt.replaceAll('\n', '')
+  )
 }
 
 export function createDesktopScenario(options) {
@@ -92,9 +100,9 @@ export function createDesktopScenario(options) {
     rpc,
     request: meetingRequest,
     async openRequest(control) {
-      await control.command('clickWhenEnabled', byId('stand-in-welcome-open'))
+      await control.command('clickWhenEnabled', templates)
       await control.command('waitFor', home)
-      await captureScreenshot(control, '05-assistant-home-return.png')
+      await captureScreenshot(control, '05-assistant-conversation-templates.png')
       await chooseExample(control, 'meeting_prep')
       await captureScreenshot(control, '06-meeting-draft.png')
     },
@@ -281,11 +289,16 @@ export function createDesktopScenario(options) {
       await fixture.setAuthState('scoped-ready')
       await control.command('clickWhenEnabled', byId('personal-stand-in-button'))
       await control.command('waitFor', home)
+      assert.equal(
+        await control.command('getElementCount', byId('stand-in-welcome-open')),
+        '0',
+        'The assistant navigation has no separate home entry'
+      )
       await control.command('waitFor', byId('stand-in-onboarding'), { visible: false })
       const metrics = JSON.parse(
         await control.command(
           'getElementMetrics',
-          `${home} [data-testid^="stand-in-welcome-example-"]`,
+          `${composerTemplates} :is([data-testid^="stand-in-welcome-example-"], ${more})`,
           { value: 'includeText' }
         )
       )
@@ -310,57 +323,58 @@ export function createDesktopScenario(options) {
       ]
       assert.deepEqual(
         metrics.map(row => row.testId),
-        featured.map(id => `stand-in-welcome-example-${id}`)
+        [...featured.map(id => `stand-in-welcome-example-${id}`), 'stand-in-welcome-more']
       )
-      await control.command(
-        'waitFor',
-        `${home}:has(canvas[data-rendered-shape="idle"], canvas[hidden])`
+      await control.command('waitFor', `${home} ${byId('stand-in-welcome-advanced')}`, {
+        visible: true,
+      })
+      await control.command('waitFor', input, { visible: true })
+      await captureScreenshot(control, '01-empty-assistant-conversation.png')
+
+      const inputBounds = async () =>
+        JSON.parse(await control.command('getElementMetrics', input))[0]
+      const expandedInput = await inputBounds()
+      await control.command('clickWhenEnabled', `${composerTemplates} ${closeTemplates}`)
+      await control.command('waitFor', home, { visible: false })
+      await control.command('waitFor', input, { visible: true })
+      const collapsedInput = await inputBounds()
+      assert.ok(
+        Math.abs(collapsedInput.top - expandedInput.top) <= 1,
+        'Expanding the template list must keep the input in the same position'
       )
-      await control.command('waitFor', byId('stand-in-welcome-start') + ':not(:disabled)')
-      await captureScreenshot(control, '01-assistant-home.png')
+      await control.command('clickWhenEnabled', templates)
+      await control.command('waitFor', composerTemplates, { visible: true })
+      await control.command('clickWhenEnabled', more)
+      await control.command('waitFor', library)
+      const selectors = grouped.map(id => byId(`stand-in-template-library-${id}`)).join(',')
+      const rows = JSON.parse(
+        await control.command('getElementMetrics', selectors, { value: 'includeText' })
+      )
+      assert.deepEqual(
+        rows.map(row => row.testId),
+        grouped.map(id => `stand-in-template-library-${id}`)
+      )
+      await captureScreenshot(control, '01c-template-library.png')
+      await control.command('clickWhenEnabled', byId('stand-in-template-library-close'))
+      await control.command('waitFor', library, { visible: false })
 
-      for (const id of featured) {
-        const selector = byId(`stand-in-welcome-example-${id}`)
-        await control.command('clickWhenEnabled', selector)
-        await control.command('waitFor', selector + '[aria-pressed="true"]')
-        assert.equal(await control.command('getText', preview), examples[id].prompt)
-        if (id === 'dingtalk_reply') {
-          await control.command(
-            'waitFor',
-            `${home}:has(canvas[data-rendered-shape="connection"], canvas[hidden])`
-          )
-          await captureScreenshot(control, '01b-dingtalk-preview.png')
-        }
-        await control.command('clickWhenEnabled', selector)
+      for (const id of [...featured, ...grouped]) {
+        await chooseExample(control, id)
+        await control.command('fill', input, { value: '' })
       }
-      for (const id of grouped) {
-        await control.command('clickWhenEnabled', more)
-        await control.command('waitFor', library)
-        if (id === grouped[0]) {
-          const selectors = grouped.map(id => byId(`stand-in-template-library-${id}`)).join(',')
-          const rows = JSON.parse(
-            await control.command('getElementMetrics', selectors, { value: 'includeText' })
-          )
-          assert.deepEqual(
-            rows.map(row => row.testId),
-            grouped.map(id => `stand-in-template-library-${id}`)
-          )
-          await captureScreenshot(control, '01c-template-library.png')
-        }
-        const selector = byId(`stand-in-template-library-${id}`)
-        await control.command('clickWhenEnabled', selector)
-        await control.command('waitFor', library, { visible: false })
-        assert.equal(await control.command('getText', preview), examples[id].prompt)
-      }
-
       await chooseExample(control, 'dingtalk_reply')
-      assert.equal(
-        (await control.command('getText', input)).trim(),
-        examples.dingtalk_reply.prompt.replaceAll('\n', '')
-      )
       await captureScreenshot(control, '02-dingtalk-editable-draft.png')
-      const before = await load(control)
-      assert.equal(before.primary.model.model_id, model.model_id)
+      const before = await storyUntil(
+        () => load(control),
+        settings => settings.primary.model?.model_id === model.model_id,
+        uiTimeoutMs,
+        'Selecting the first template must prepare the default assistant model'
+      )
+      assert.equal(
+        await control.command('getElementCount', `${STORY_CHAT} ${byId('message-user')}`),
+        '0',
+        'Selecting templates must leave an editable draft without sending a message'
+      )
       activeStory = 'dingtalk'
       await control.command('clickWhenEnabled', send)
       await control.command('waitFor', `${STORY_CHAT} [data-testid="message-assistant"]`, {
@@ -482,33 +496,88 @@ export function createDesktopScenario(options) {
 
       await meeting.verify(control, model)
       await materialStories.verify(control, model, async (control, id) => {
-        await control.command('clickWhenEnabled', byId('stand-in-welcome-open'))
+        await control.command('clickWhenEnabled', templates)
         await control.command('waitFor', home)
         await chooseExample(control, id)
       })
-      await control.command('fill', input, { value: '等会儿帮我核对会后的行动清单。' })
-      await control.command('clickWhenEnabled', byId('stand-in-welcome-open'))
-      await control.command('clickWhenEnabled', byId('stand-in-welcome-start'))
-      await control.command('waitFor', input, { text: '等会儿帮我核对会后的行动清单。' })
+      const retainedDraft = '等会儿帮我核对会后的行动清单。'
+      const messages = `${STORY_CHAT} ${byId('message-assistant')}`
+      await control.command('waitFor', messages, { visible: true })
+      await control.command('fill', input, { value: retainedDraft })
+      await control.command('clickWhenEnabled', templates)
+      await control.command('waitFor', home, { visible: true })
+      await control.command('waitFor', messages, { visible: false })
+      await control.command('waitFor', input, { text: retainedDraft, visible: true })
+      await control.command('clickWhenEnabled', closeTemplates)
+      await control.command('waitFor', home, { visible: false })
+      await control.command('waitFor', messages, { visible: true })
+      await control.command('waitFor', input, { text: retainedDraft, visible: true })
 
-      const intent = byId('stand-in-chat-intent-template')
       const panel = byId('stand-in-profile-panel')
-      await control.command('clickWhenEnabled', byId('stand-in-create-role'))
-      await control.command('waitFor', intent, { text: '填入创建模板' })
+      await control.command('clickWhenEnabled', templates)
+      await control.command('clickWhenEnabled', byId('stand-in-welcome-advanced'))
+      await control.command('waitFor', byId('stand-in-primary-profile'))
+      await control.command('waitFor', byId('stand-in-onboarding'), { visible: false })
+      await control.command('clickWhenEnabled', byId('stand-in-primary-profile-close'))
       await control.command('waitFor', panel, { visible: false })
-      await captureScreenshot(control, '08-add-assistant-in-conversation.png')
-
+      await control.command('clickWhenEnabled', closeTemplates)
       await control.command('clickWhenEnabled', byId('stand-in-details-open'))
       await control.command('clickWhenEnabled', byId('stand-in-settings-open'))
-      await control.command('waitFor', intent, { text: '填入调整模板' })
-      await control.command('waitFor', panel, { visible: false })
-      await control.command('clickWhenEnabled', byId('stand-in-chat-advanced'))
       await control.command('waitFor', byId('stand-in-primary-profile'))
-      await captureScreenshot(control, '09-assistant-advanced-settings.png')
-      await control.command('clickWhenEnabled', byId('stand-in-primary-profile-close'))
-      await control.command('clickWhenEnabled', byId('stand-in-create-role'))
-      await control.command('clickWhenEnabled', intent)
-      await control.command('waitFor', input, { text: addPrompt })
+      await captureScreenshot(control, '08-assistant-manual-settings.png')
+      await control.command('clickWhenEnabled', `${panel} ${byId('stand-in-profile-chat-adjust')}`)
+      await control.command('waitFor', panel, { visible: false })
+      await control.command('waitFor', input, { text: retainedDraft })
+      await control.command('waitFor', input, { text: manageExample })
+
+      const add = byId('stand-in-create-role')
+      const createForm = byId('stand-in-welcome-create-form')
+      await control.command('clickWhenEnabled', add)
+      await control.command('waitFor', home, { visible: true })
+      const blankTemplate = byId('stand-in-welcome-create-blank')
+      await control.command('waitFor', blankTemplate, { visible: true })
+      await control.command('waitFor', createForm, { visible: true })
+      const creationCards = JSON.parse(
+        await control.command(
+          'getElementMetrics',
+          `${composerTemplates} :is([data-testid^="stand-in-welcome-example-"], ${more}, ${blankTemplate})`,
+          { value: 'includeText' }
+        )
+      )
+      assert.deepEqual(
+        creationCards.map(row => row.testId),
+        [
+          'stand-in-welcome-example-dingtalk_reply',
+          'stand-in-welcome-example-development',
+          'stand-in-welcome-example-knowledge',
+          'stand-in-welcome-create-blank',
+        ]
+      )
+      assert.equal(
+        await control.command('getElementCount', `${home} ${byId('stand-in-welcome-advanced')}`),
+        '0'
+      )
+      await control.command('waitFor', messages, { visible: false })
+      await control.command('clickWhenEnabled', closeTemplates)
+      await control.command('waitFor', messages, { visible: true })
+      await control.command('waitFor', input, { text: retainedDraft })
+
+      const rolesBeforeManualCreate = (await load(control)).roles.map(role => role.id).sort()
+      await control.command('clickWhenEnabled', add)
+      await control.command('clickWhenEnabled', createForm)
+      await control.command('waitFor', `${panel} ${byId('stand-in-role-name')}`)
+      await captureScreenshot(control, '09-add-assistant-manual-settings.png')
+      await control.command('clickWhenEnabled', byId('stand-in-close'))
+      await control.command('waitFor', panel, { visible: false })
+      await control.command('waitFor', createForm, { visible: true })
+      assert.deepEqual(
+        (await load(control)).roles.map(role => role.id).sort(),
+        rolesBeforeManualCreate
+      )
+      await control.command('clickWhenEnabled', byId('stand-in-welcome-example-development'))
+      await control.command('waitFor', home, { visible: false })
+      await control.command('waitFor', messages, { visible: true })
+      await control.command('waitFor', input, { text: '创建' })
       await control.command('fill', input, { value: addRequest })
       activeStory = 'add'
       await control.command('clickWhenEnabled', send)
@@ -529,6 +598,12 @@ export function createDesktopScenario(options) {
         '校对用户在对话中提供的发布说明。'
       )
       await captureScreenshot(control, '10-new-assistant-open.png')
+      await control.command('clickWhenEnabled', `${home} ${byId('stand-in-welcome-advanced')}`)
+      const roleName = `${panel} ${byId('stand-in-role-name')}`
+      await control.command('waitFor', roleName, { enabled: true, visible: true })
+      assert.equal(await control.command('getValue', roleName), addedRole.name)
+      await control.command('clickWhenEnabled', `${panel} ${byId('stand-in-close')}`)
+      await control.command('waitFor', panel, { visible: false })
     },
   }
 }

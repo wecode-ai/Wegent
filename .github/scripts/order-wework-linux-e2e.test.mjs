@@ -103,6 +103,16 @@ test('the Cloud workflow command accepts populated and empty classifier matrices
         .sort()
     assert.deepEqual(selected(balanced), selected(original))
     assert(balanced.include.every((entry) => entry.segments.length > 0))
+    const startPeers = new Set([
+      'plugin-package-integrity-recovery',
+      'plugin-periodic-reconcile',
+      'plugin-runtime-path-recovery',
+      'stand-in-sharing',
+    ])
+    for (const entry of balanced.include) {
+      const peers = entry.segments.split(',').filter((checkpoint) => startPeers.has(checkpoint))
+      assert.ok(peers.length <= 1, `${entry.id} co-locates Cloud cold starts: ${peers.join(", ")}`)
+    }
     if (selected(original).includes('plugin-write-coordination')) {
       const coordination = balanced.include.find((entry) =>
         entry.segments.split(',').includes('plugin-write-coordination'),

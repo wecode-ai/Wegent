@@ -41,5 +41,6 @@ export function useReferencedTeamPrompt(
     error: snapshot.error,
     retry: () => void resource?.reload(),
     setPrompt: (prompt: string) => setEdit({ resource, prompt }),
+    resetPrompt: () => setEdit(undefined),
   }
 }

@@ -140,6 +140,10 @@ export function TemporaryChatPanel({
   projectWorkBarMiddleContext,
   projectWorkBarTrailingContext,
   composerHeader,
+  renderComposerToolbarLeading,
+  renderStarter,
+  starterOpen,
+  onValidSubmit,
   contentFooter,
   renderMessageGaps,
   onRestoreConversation,
@@ -180,6 +184,7 @@ export function TemporaryChatPanel({
     scopeKey: instanceId,
   })
   const [localAddress, setAddress] = useState<RuntimeTaskAddress | null>(initialAddress)
+  const [starterTarget, setStarterTarget] = useState<HTMLDivElement | null>(null)
   const address = controlledAddress === undefined ? localAddress : controlledAddress
   const requestUserInputHost = useRuntimeInteractionInputHost(address, coordinateUserInput)
   const [inputSubmissions, setInputSubmissions] = useState<
@@ -708,6 +713,7 @@ export function TemporaryChatPanel({
         setAddress,
         setGoalDraftActive,
         setAcceptedSourceMessageIds,
+        onValidSubmit,
         sessionCommands,
       },
       valueOverride,
@@ -964,9 +970,15 @@ export function TemporaryChatPanel({
       : nativeConversation
         ? sending
         : busy
+  const messageCount = presentation.messages.length + Number(showReplyWaitingIndicator)
+  const showStarter = Boolean(
+    renderStarter && (starterOpen ?? (!messageCount && !historyLoading && !historyError))
+  )
   const layout = (
     <TemporaryConversationLayout
-      messageCount={presentation.messages.length + Number(showReplyWaitingIndicator)}
+      messageCount={messageCount}
+      bodyOverride={renderStarter?.(starterTarget, showStarter)}
+      bodyOverrideVisible={showStarter}
       loading={historyLoading}
       loadError={historyError}
       onRetry={retryHistory}
@@ -1109,6 +1121,28 @@ export function TemporaryChatPanel({
                   }
                   submitDisabled={taskModelIdentityPending}
                   showExecutionTools={showExecutionTools}
+                  contextHeader={
+                    renderStarter && (
+                      <div
+                        className={`grid transition-[grid-template-rows,opacity,visibility] duration-150 motion-reduce:transition-none ${
+                          showStarter
+                            ? 'grid-rows-[1fr] opacity-100'
+                            : 'invisible grid-rows-[0fr] opacity-0'
+                        }`}
+                        inert={!showStarter}
+                        aria-hidden={!showStarter}
+                      >
+                        <div className="min-h-0 overflow-hidden">
+                          <div
+                            ref={setStarterTarget}
+                            data-testid="conversation-composer-starter"
+                            className="mb-1 border-b border-border pb-2"
+                          />
+                        </div>
+                      </div>
+                    )
+                  }
+                  toolbarLeadingContext={renderComposerToolbarLeading?.(showStarter)}
                   showModelSelector={showModelSelector}
                   pluginPickerIconOnly
                   requireText={

@@ -5,6 +5,7 @@ import type { PersonalAssistantDefinition } from '@/api/personalAssistantAccount
 import type { StandInExecutorApi } from '@/api/standIn'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Button } from '@/components/ui/button'
+import { Tooltip } from '@/components/ui/tooltip'
 import { applyRuntimeConversationAction } from '@/features/workbench/runtimeConversationCache'
 import { useRuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
@@ -21,7 +22,9 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import type { WorkspaceStandInSettings } from '@wegent/collaboration'
+import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { LayoutGrid } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -51,7 +54,10 @@ export function StandInConversation({
   draftRequest,
   onDraftRequestConsumed,
   contentFooter,
-  starterActions,
+  templates,
+  showTemplates,
+  onSubmitWhileTemplatesOpen,
+  onOpenTemplates,
   delegationPanelOpen,
   sidebarTasks,
   renderDetails,
@@ -70,7 +76,10 @@ export function StandInConversation({
   draftRequest?: { id: number; text: string }
   onDraftRequestConsumed?(id: number): void
   contentFooter?: ReactNode
-  starterActions?: ReactNode
+  templates?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
+  showTemplates?: boolean
+  onSubmitWhileTemplatesOpen?(): void
+  onOpenTemplates?(trigger: HTMLElement, expanded: boolean): void
   delegationPanelOpen?: boolean
   sidebarTasks?: StandInSidebarTasks
   renderDetails?(activeBranches: ReturnType<typeof activeStandInBranchRows>): ReactNode
@@ -260,6 +269,33 @@ export function StandInConversation({
             {contentFooter}
           </>
         }
+        renderStarter={templates}
+        starterOpen={showTemplates}
+        onValidSubmit={showTemplates ? onSubmitWhileTemplatesOpen : undefined}
+        renderComposerToolbarLeading={expanded =>
+          onOpenTemplates && (
+            <Tooltip
+              label={t(
+                expanded ? 'standIn.welcome.collapse_templates' : 'standIn.welcome.templates'
+              )}
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className={composerIconActionDensity + ' aria-expanded:bg-muted'}
+                data-testid="stand-in-chat-templates"
+                aria-label={t(
+                  expanded ? 'standIn.welcome.collapse_templates' : 'standIn.welcome.templates'
+                )}
+                aria-expanded={expanded}
+                onClick={event => onOpenTemplates(event.currentTarget, expanded)}
+              >
+                <LayoutGrid aria-hidden="true" className="size-4" />
+              </Button>
+            </Tooltip>
+          )
+        }
         renderMessageGaps={
           groups.length
             ? messages =>
@@ -282,7 +318,6 @@ export function StandInConversation({
         showModelSelector={showModelSelector}
         composerHeader={
           <>
-            {starterActions}
             {!showModelSelector &&
             hasComposerModel &&
             modelControls.unavailable &&

@@ -27,8 +27,8 @@ its hover text still explains that sending creates a task on that board.
 
 In a Codex conversation, select **Full access** in the permission menu. Choose how later messages handle risky commands in the confirmation dialog. You can change the choice from the permission menu after enabling Full access.
 
-- **Confirm risky commands manually** (default) shows an approval in the conversation.
-- **Review risky commands with AI** lets Codex decide whether to approve.
+- **Confirm risky commands manually** shows an approval in the conversation.
+- **Review risky commands with AI** (default) lets Codex decide whether to approve.
 - **Run risky commands automatically** opens a confirmation with all three choices. You can change your selection there. Eligible risky commands can run automatically once enabled.
 
 Wework remembers your last choice and uses it for Full access in new standalone conversations.
@@ -93,6 +93,8 @@ Voice guidance, the model preparation dialog, and the General voice section foll
 <a id="voice-input-model"></a>
 
 Open **bottom-left account menu → Settings → Personal → General**, then find **Voice input** below the basic preferences. This section appears when the official voice plugin has loaded; Experimental features is not required. Choose a recognition model and follow the preparation prompts, then return to the task composer microphone to record. Opening settings does not download a model or start recording. See [Voice input](./tasks.md#voice-input) for model choices and transcription controls.
+
+During first-time setup, select the model's preparation status to expand disk, memory, and time estimates along with the preparation steps.
 
 ### System drag panel and stash
 

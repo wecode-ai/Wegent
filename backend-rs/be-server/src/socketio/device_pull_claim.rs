@@ -19,9 +19,7 @@ use brz_mysql::{FromMysqlRow, MysqlError, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 
-use crate::background_jobs::project::{
-    authority, device_access::personal_owner, routing, runner_recovery, store,
-};
+use crate::background_jobs::project::{authority, routing, runner_recovery, store};
 use crate::background_jobs::robot::{authority as robot_authority, model};
 use crate::device_identity::{
     DeviceKindRow, owned_device_identity_ids, resolve_owned_device_alias,
@@ -219,16 +217,14 @@ pub(super) async fn reserve(
         if runner.json["spec"]["runtimeInstanceId"].as_str() != Some(command.runtime_instance_id) {
             return Ok(false);
         }
-        if !robot_authority::authorized_on(app, &mut query, &execution, Some(&issue))
-            .await.map_err(claim_error)?
-        {
-            return Ok(false);
-        }
-        let environments = authority::execution_environment_ids_on(
-            &mut query, &row.cloud_project_id, &row.agent_id,
-        ).await.map_err(claim_error)?;
-        if !environments.contains(&runner.id)
-            && !execution.permits_personal_device(personal_owner(command.owner_user_id, &runner.json), runner.id) {
+        if !robot_authority::authorized_for_claim_on(
+            app,
+            &mut query,
+            &execution,
+            Some(&issue),
+            None,
+            robot_authority::ClaimingDevice { owner_id: command.owner_user_id, record: &runner },
+        ).await.map_err(claim_error)? {
             return Ok(false);
         }
         if !runner_recovery::session_matches_on(&mut query, &execution, runner.id).await.map_err(claim_error)? {
@@ -482,8 +478,7 @@ fn bind_model(
     }
 }
 
-/// `claim_next_for_device`'s queue read (`prepare_queued_assignments` runs
-/// first, then this source filter).
+/// Read prepared executions eligible for this device's queue.
 pub(super) async fn queue_rows(
     app: &AppState,
     owner_user_id: i64,
@@ -532,27 +527,30 @@ pub(super) async fn select_claimable(
     runner: Option<&DeviceKindRow>,
     rows: Vec<QueueExecutionRow>,
 ) -> anyhow::Result<Option<QueueExecutionRow>> {
-    let mut claimable = Vec::new();
+    let Some(runner) = runner else {
+        return Ok(None);
+    };
+    let scopes = rows
+        .iter()
+        .map(|row| row.execution_scope.clone())
+        .filter(|scope| !scope.is_empty())
+        .collect::<Vec<_>>();
+    let occupied = occupied_execution_scopes(app, &scopes).await?;
     let mut project_reads = HashMap::<_, authority::ProjectReads>::new();
     for row in rows {
+        if occupied.contains(&row.execution_scope) {
+            continue;
+        }
         let reads = project_reads
             .entry(row.cloud_project_id.clone())
             .or_default();
         if claimable_by_device(app, owner_user_id, execution_target_id, runner, &row, reads).await?
             && super::device_pull::workday::eligible(app, &row.execution()).await?
         {
-            claimable.push(row);
+            return Ok(Some(row));
         }
     }
-    let scopes = claimable
-        .iter()
-        .map(|row| row.execution_scope.clone())
-        .filter(|scope| !scope.is_empty())
-        .collect::<Vec<_>>();
-    let occupied = occupied_execution_scopes(app, &scopes).await?;
-    Ok(claimable
-        .into_iter()
-        .find(|row| row.execution_scope.is_empty() || !occupied.contains(&row.execution_scope)))
+    Ok(None)
 }
 
 /// `_execution_is_claimable_by_device` (`service.py:473-525`): current
@@ -562,7 +560,7 @@ async fn claimable_by_device(
     app: &AppState,
     owner_user_id: i64,
     execution_target_id: &str,
-    runner: Option<&DeviceKindRow>,
+    runner: &DeviceKindRow,
     row: &QueueExecutionRow,
     project_reads: &authority::ProjectReads,
 ) -> anyhow::Result<bool> {
@@ -572,26 +570,18 @@ async fn claimable_by_device(
     {
         return Ok(false);
     }
-    if !robot_authority::authorized_for_pull(app, &execution, project_reads).await? {
-        return Ok(false);
-    }
-    let Some(runner) = runner else {
-        return Ok(false);
-    };
-    // `_execution_is_claimable_by_device`: `execution_environment_ids` reads
-    // the project point record and its workspace/project Device grants (plus
-    // the Agent's legacy device reference), not the workspace parent
-    // aggregate `routing::allowed_devices` starts with.
-    let environments = authority::execution_environment_ids_with_reads_on(
+    if !robot_authority::authorized_for_claim_on(
+        app,
         &mut &app.mysql,
-        &row.cloud_project_id,
-        &row.agent_id,
+        &execution,
+        None,
         Some(project_reads),
+        robot_authority::ClaimingDevice {
+            owner_id: owner_user_id,
+            record: runner,
+        },
     )
-    .await?;
-    if !environments.contains(&runner.id)
-        && !execution
-            .permits_personal_device(personal_owner(owner_user_id, &runner.json), runner.id)
+    .await?
     {
         return Ok(false);
     }
@@ -747,9 +737,9 @@ pub(super) async fn same_runtime_device(
 async fn occupied_execution_scopes(
     app: &AppState,
     execution_scopes: &[String],
-) -> MysqlResult<Vec<String>> {
+) -> MysqlResult<std::collections::BTreeSet<String>> {
     if execution_scopes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(std::collections::BTreeSet::new());
     }
     #[derive(FromMysqlRow)]
     struct Row {

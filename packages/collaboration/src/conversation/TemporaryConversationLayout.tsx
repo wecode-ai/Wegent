@@ -20,6 +20,8 @@ export function TemporaryConversationLayout({
   translate: t,
   children,
   composer,
+  bodyOverride,
+  bodyOverrideVisible = Boolean(bodyOverride),
 }: {
   testId?: string
   emptyStateText: string
@@ -34,6 +36,8 @@ export function TemporaryConversationLayout({
   translate: CollaborationTranslate
   children: ReactNode
   composer: ReactNode
+  bodyOverride?: ReactNode
+  bodyOverrideVisible?: boolean
 }) {
   return (
     <section
@@ -41,50 +45,55 @@ export function TemporaryConversationLayout({
       aria-busy={loading}
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      {messageCount > 0 ? (
-        children
-      ) : loading ? (
-        <div
-          className="flex flex-1 flex-col gap-4 p-8 motion-safe:animate-pulse"
-          aria-busy="true"
-          data-testid="temporary-conversation-loading"
-        >
-          <div className="h-4 w-2/3 rounded bg-muted" />
-          <div className="h-4 w-1/2 rounded bg-muted" />
-          <div className="h-4 w-3/4 rounded bg-muted" />
-        </div>
-      ) : loadError ? (
-        <div
-          role="alert"
-          className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-sm text-text-secondary"
-        >
-          <p>{t('activity.task_activity_transcript_unavailable')}</p>
-          <p>
-            {loadError.startsWith('device_offline:')
-              ? t('activity.task_activity_device_offline')
-              : loadError}
-          </p>
-          {onRetry ? (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="temporary-conversation-retry"
-              onClick={onRetry}
-              className="min-h-11 rounded-md px-3 py-2 hover:bg-muted md:min-h-8"
-            >
-              {t('activity.retry')}
-            </ControlButton>
-          ) : null}
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-sm text-text-secondary">
-          {emptyStateText && (
-            <>
-              <MessageCircle aria-hidden="true" className="h-5 w-5 text-text-secondary" />
-              <p>{emptyStateText}</p>
-            </>
-          )}
-        </div>
+      <div className={bodyOverrideVisible ? 'hidden' : 'contents'} inert={bodyOverrideVisible}>
+        {messageCount > 0 ? (
+          children
+        ) : loading ? (
+          <div
+            className="flex flex-1 flex-col gap-4 p-8 motion-safe:animate-pulse"
+            aria-busy="true"
+            data-testid="temporary-conversation-loading"
+          >
+            <div className="h-4 w-2/3 rounded bg-muted" />
+            <div className="h-4 w-1/2 rounded bg-muted" />
+            <div className="h-4 w-3/4 rounded bg-muted" />
+          </div>
+        ) : loadError ? (
+          <div
+            role="alert"
+            className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-sm text-text-secondary"
+          >
+            <p>{t('activity.task_activity_transcript_unavailable')}</p>
+            <p>
+              {loadError.startsWith('device_offline:')
+                ? t('activity.task_activity_device_offline')
+                : loadError}
+            </p>
+            {onRetry ? (
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="temporary-conversation-retry"
+                onClick={onRetry}
+                className="min-h-11 rounded-md px-3 py-2 hover:bg-muted md:min-h-8"
+              >
+                {t('activity.retry')}
+              </ControlButton>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-sm text-text-secondary">
+            {emptyStateText && (
+              <>
+                <MessageCircle aria-hidden="true" className="h-5 w-5 text-text-secondary" />
+                <p>{emptyStateText}</p>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {bodyOverride && (
+        <div className={bodyOverrideVisible ? 'contents' : 'hidden'}>{bodyOverride}</div>
       )}
       <div
         data-testid="right-workspace-chat-composer-shell"

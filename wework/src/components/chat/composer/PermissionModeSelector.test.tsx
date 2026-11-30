@@ -94,7 +94,8 @@ describe('PermissionModeSelector', () => {
     const manual = screen.getByTestId('command-approval-confirm-option-manual')
     const ai = screen.getByTestId('command-approval-confirm-option-ai')
     const automatic = screen.getByTestId('command-approval-confirm-option-automatic')
-    expect(manual).toBeChecked()
+    expect(manual).not.toBeChecked()
+    expect(ai).toBeChecked()
     expect(ai).toBeVisible()
     expect(automatic).toBeVisible()
 

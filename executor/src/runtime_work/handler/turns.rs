@@ -1781,16 +1781,34 @@ impl RuntimeWorkRpcHandler {
         let use_saved_stand_in_permissions = turn.request.extra.get(USE_SAVED_STAND_IN_PERMISSIONS)
             == Some(&Value::Bool(true))
             && !turn.request.extra.contains_key("resource_event_keys");
-        turn.request.stand_in_task_permissions = if use_saved_stand_in_permissions {
+        let (saved_permissions, private_chat) = if use_saved_stand_in_permissions {
             self.store
-                .read_task(
-                    &turn.local_task_id,
-                    super::stand_in_task_permissions::task_permissions,
-                )
-                .flatten()
+                .read_task(&turn.local_task_id, |link| {
+                    (
+                        super::stand_in_task_permissions::task_permissions(link),
+                        super::super::util::runtime_origin(&link.runtime_handle)
+                            .is_some_and(super::super::util::private_stand_in_chat),
+                    )
+                })
+                .unwrap_or_default()
         } else {
-            None
+            (None, false)
         };
+        turn.request.stand_in_task_permissions = saved_permissions;
+        turn.request.owner_stand_in_chat = private_chat
+            && is_codex_runtime(&turn.runtime)
+            && !super::automatic_turns::is_automatic_input(&turn.request)
+            && !turn.request.extra.contains_key("standInSchedule")
+            && turn
+                .request
+                .extra
+                .get("source")
+                .is_none_or(|source| source["source"] != "im")
+            && turn
+                .request
+                .extra
+                .get("origin")
+                .is_some_and(super::super::util::private_stand_in_chat);
         if let Some(payload) = turn.send_payload.as_ref() {
             if !turn.request.new_session {
                 if let Some(link) = self

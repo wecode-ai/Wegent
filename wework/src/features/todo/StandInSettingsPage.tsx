@@ -21,7 +21,6 @@ import type {
   WorkspaceStandInSettings,
 } from '@wegent/collaboration'
 import { createTagDraft } from '@wegent/collaboration'
-import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -58,6 +57,7 @@ import {
   StandInSettingsActions,
   StandInSettingsEntry,
   StandInSettingsError,
+  StandInSettingsChatGuide,
   StandInSettingsHeader,
   StandInSettingsPanel,
   StandInSettingsShortcuts,
@@ -82,6 +82,7 @@ export interface StandInSettingsHandle {
 interface StandInSettingsPageProps {
   shortcuts?: StandInSettingsShortcut[]
   footerLeading?: ReactNode
+  onOpenChat?(): void
   api: SharedWorkspaceApi
   projects: CollaborationProject[]
   services: WorkbenchServices
@@ -110,6 +111,7 @@ export function StandInSettingsPage({ ref, ...props }: StandInSettingsPageProps)
 function StandInSettingsEditor({
   shortcuts,
   footerLeading,
+  onOpenChat,
   projects,
   services,
   devices,
@@ -164,9 +166,8 @@ function StandInSettingsEditor({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [selectedId, setSelectedId] = useState(initialProfileId ?? '')
   const [createdRoleId, setCreatedRoleId] = useState<string>()
-  const [view, setView] = useState<View>(
-    initialCalendar ? 'connections' : initialProject ? 'project' : 'main'
-  )
+  const rootView = initialCreate ? 'create' : initialProject ? 'project' : 'main'
+  const [view, setView] = useState<View>(initialCalendar ? 'connections' : rootView)
   const [history, setHistory] = useState<{ view: View; draft: PersonalStandInSettings | null }[]>(
     []
   )
@@ -177,10 +178,12 @@ function StandInSettingsEditor({
   }
   const [notice, setNotice] = useState(false)
   const [roleNameError, setRoleNameError] = useState(false)
-  const [seenInitialRoleId, setSeenInitialRoleId] = useState<string>()
-  if (initialRoleCreation && seenInitialRoleId !== initialRoleCreation.roleId) {
-    setSeenInitialRoleId(initialRoleCreation.roleId)
-    setHistory(current => [...current, { view, draft: initialRoleCreation.baseline }])
+  const [initialCreateDraft, setInitialCreateDraft] = useState<{
+    roleId: string
+    draft: PersonalStandInSettings
+  }>()
+  if (initialRoleCreation && draft && initialCreateDraft?.roleId !== initialRoleCreation.roleId) {
+    setInitialCreateDraft({ roleId: initialRoleCreation.roleId, draft })
     setSelectedId(initialRoleCreation.roleId)
     setCreatedRoleId(initialRoleCreation.roleId)
     setView('create')
@@ -269,11 +272,12 @@ function StandInSettingsEditor({
     },
     [onCalendarViewChange]
   )
-  const dirty =
-    Boolean(draft && saved && !dequal(draft, saved)) ||
-    teamPrompt.edited ||
-    scheduleDirty ||
-    connectionDraftDirty
+  const unsavedInitialRole =
+    initialCreateDraft && !saved?.roles.some(row => row.id === initialCreateDraft.roleId)
+  const settingsBaseline = unsavedInitialRole ? initialCreateDraft.draft : saved
+  const roleDirty =
+    Boolean(draft && settingsBaseline && !dequal(draft, settingsBaseline)) || teamPrompt.edited
+  const dirty = roleDirty || scheduleDirty || connectionDraftDirty
   const { runtimeWork, runtimeError, retryRuntimeWork } = useStandInRuntimeWork(
     services.runtimeWorkApi,
     executionDeviceId,
@@ -298,18 +302,14 @@ function StandInSettingsEditor({
     if (saving) return
     setCalendarEntry(false)
     setRoleNameError(false)
-    if (view !== (initialProject ? 'project' : 'main')) {
+    if (view !== rootView) {
       const entry = history.at(-1)
       setHistory(current => current.slice(0, -1))
-      setView(entry?.view ?? (initialProject ? 'project' : 'main'))
+      setView(entry?.view ?? rootView)
     } else if (dirty) setConfirmDiscard(true)
     else onCancel?.()
   }
-  const navigation = useStandInPanelNavigation(
-    Boolean(draft && saved && !dequal(draft, saved)),
-    saving,
-    () => setConfirmDiscard(true)
-  )
+  const navigation = useStandInPanelNavigation(roleDirty, saving, () => setConfirmDiscard(true))
   const requestRoleLeave = useStableEvent(navigation.requestLeave)
   const requestLeave = useStableEvent((action: () => void) => {
     if (connectionRef.current) connectionRef.current.requestLeave(() => requestRoleLeave(action))
@@ -320,7 +320,7 @@ function StandInSettingsEditor({
   const closeSettings = () => requestLeave(() => onCancel?.())
   const cancelView = () => {
     const nestedCreation = view === 'create' && !initialCreate
-    if (!nestedCreation && (onCancel || view === (initialProject ? 'project' : 'main'))) {
+    if (!nestedCreation && (onCancel || view === rootView)) {
       closeSettings()
       return
     }
@@ -331,7 +331,7 @@ function StandInSettingsEditor({
       setSelectedId(previous?.roles.some(row => row.id === selectedId) ? selectedId : '')
       setRoleNameError(false)
       setHistory(current => current.slice(0, -1))
-      setView(entry?.view ?? (initialProject ? 'project' : 'main'))
+      setView(entry?.view ?? rootView)
     }
     if (connectionRef.current) connectionRef.current.requestLeave(cancelChanges)
     else cancelChanges()
@@ -473,7 +473,7 @@ function StandInSettingsEditor({
       }
       setHistory(entries => entries.map(entry => ({ ...entry, draft: remainingDraft })))
       connectionRef.current?.returnToScopeList()
-    } else if (view !== 'main') setView('main')
+    } else if (view !== rootView) setView(rootView)
     else onSaved?.(result.roles.find(row => row.id === role.id) ?? result.roles[0])
   }
   const createRole = useCallback(() => {
@@ -543,10 +543,7 @@ function StandInSettingsEditor({
           {
             label: t('standIn.workspace.role_profile'),
             testId: 'stand-in-path-settings',
-            onClick:
-              view !== 'connections' && view !== (initialProject ? 'project' : 'main')
-                ? close
-                : undefined,
+            onClick: view !== 'connections' && view !== rootView ? close : undefined,
           },
           ...(view === 'connections'
             ? [
@@ -590,7 +587,7 @@ function StandInSettingsEditor({
         }
         disabled={saving}
         back={
-          view !== (initialProject ? 'project' : 'main')
+          view !== rootView
             ? {
                 testId:
                   view === 'connections' && connectionDetailOpen
@@ -602,11 +599,21 @@ function StandInSettingsEditor({
                 },
               }
             : onCancel
-              ? { testId: 'stand-in-settings-back', onClick: closeSettings }
+              ? {
+                  testId: initialCreate ? 'stand-in-back' : 'stand-in-settings-back',
+                  onClick: closeSettings,
+                }
               : undefined
         }
         close={onCancel ? { testId: 'stand-in-close', onClick: closeSettings } : undefined}
       />
+      {onOpenChat && !initialProject && (view === 'main' || view === 'create') && (
+        <StandInSettingsChatGuide
+          create={view === 'create'}
+          disabled={saving || loading}
+          onOpenChat={onOpenChat}
+        />
+      )}
       {!loading && draft && initialProject && (view === 'project' || view === 'create') && (
         <div className={view === 'create' ? 'mb-4' : undefined}>
           <StandInProjectSetup
@@ -892,8 +899,10 @@ function StandInSettingsEditor({
                 setConfirmDiscard(false)
               }}
               onConfirm={() => {
-                setDraft(saved)
-                setSelectedId(saved?.roles.some(row => row.id === selectedId) ? selectedId : '')
+                const previous = saved
+                setDraft(previous)
+                teamPrompt.resetPrompt()
+                setSelectedId(previous?.roles.some(row => row.id === selectedId) ? selectedId : '')
                 setRoleNameError(false)
                 setConfirmDiscard(false)
                 navigation.confirmLeave(() => onCancel?.())
@@ -933,6 +942,7 @@ function StandInSettingsEditor({
                       <ControlButton
                         type="button"
                         data-testid="stand-in-role-delete"
+                        aria-haspopup="dialog"
                         disabled={saving || loading}
                         onClick={() => setConfirmDelete(true)}
                         variant="destructive-ghost"
@@ -989,63 +999,44 @@ function StandInSettingsEditor({
               ) : null}
             </StandInSettingsActions>
           )}
-          {confirmDelete && saved && (
-            <DialogSurface
-              kind="alertdialog"
-              onClose={() => {
-                if (!saving) (() => setConfirmDelete(false))()
-              }}
-              modal={false}
-              render={
-                <div
-                  aria-label={t('standIn.personal.delete_role')}
-                  className="border-t border-border px-5 py-4"
-                />
+          {confirmDelete && saved && savedRole && (
+            <ConfirmDialog
+              open
+              destructive
+              pending={saving}
+              title={t('standIn.personal.delete_role')}
+              description={
+                <>
+                  {t(
+                    saved.cloudDefinitionRevision
+                      ? 'standIn.account.delete_role_help'
+                      : 'standIn.personal.delete_role_help',
+                    { name: savedRole.name || t('standIn.personal.unnamed_assistant') }
+                  )}
+                  {state.error && (
+                    <span role="alert" className="mt-2 block text-error">
+                      {state.error}
+                    </span>
+                  )}
+                </>
               }
-            >
-              <p className="text-sm">
-                {t(
-                  saved.cloudDefinitionRevision
-                    ? 'standIn.account.delete_role_help'
-                    : 'standIn.personal.delete_role_help',
-                  {
-                    name: role.name || t('standIn.personal.unnamed_assistant'),
-                  }
-                )}
-              </p>
-              <div className="mt-3 flex justify-end gap-2">
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="stand-in-role-delete-cancel"
-                  disabled={saving}
-                  onClick={() => setConfirmDelete(false)}
-                  className="min-h-11 rounded-md px-3 hover:bg-muted md:min-h-8"
-                >
-                  {t('standIn.cancel')}
-                </ControlButton>
-                <ControlButton
-                  variant="destructive"
-                  size="sm"
-                  type="button"
-                  data-testid="stand-in-role-delete-confirm"
-                  disabled={saving}
-                  onClick={async () => {
-                    const result = await state.save(
-                      { ...saved, roles: saved.roles.filter(row => row.id !== role.id) },
-                      { kind: 'delete', roleId: role.id }
-                    )
-                    if (result) {
-                      setConfirmDelete(false)
-                      onDeleted?.()
-                      onCancel?.()
-                    }
-                  }}
-                >
-                  {t('standIn.personal.confirm_delete_role')}
-                </ControlButton>
-              </div>
-            </DialogSurface>
+              cancelLabel={t('standIn.cancel')}
+              confirmLabel={t('standIn.personal.confirm_delete_role')}
+              cancelTestId="stand-in-role-delete-cancel"
+              confirmTestId="stand-in-role-delete-confirm"
+              onClose={() => setConfirmDelete(false)}
+              onConfirm={async () => {
+                const result = await state.save(
+                  { ...saved, roles: saved.roles.filter(row => row.id !== savedRole.id) },
+                  { kind: 'delete', roleId: savedRole.id }
+                )
+                if (result) {
+                  setConfirmDelete(false)
+                  onDeleted?.()
+                  onCancel?.()
+                }
+              }}
+            />
           )}
         </>
       ) : (
