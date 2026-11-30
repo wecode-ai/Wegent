@@ -427,7 +427,15 @@ where
         let identity = payload
             .runtime_instance_id
             .as_deref()
-            .or(payload.app_device_id.as_deref())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                payload
+                    .app_device_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            })
             .unwrap_or(&payload.device_id);
         let mut selected = None;
         for attempt in 0..32 {
@@ -436,8 +444,15 @@ where
                 .fetch_all(DEVICE_BY_NAME_QUERY, (user_id, candidate.as_str()))
                 .await?;
             ensure_no_managed_cloud(&rows, payload)?;
+            let matching_rows: Vec<DeviceKindRow> = rows
+                .iter()
+                .filter(|row| {
+                    spec_string(&row.json, "deviceId") == Some(payload.device_id.as_str())
+                })
+                .cloned()
+                .collect();
             if let Some(row) = select_existing_registration(
-                &rows,
+                &matching_rows,
                 &candidate,
                 payload.runtime_instance_id.as_deref(),
                 payload.app_device_id.as_deref(),
@@ -603,12 +618,17 @@ fn select_existing_registration<'a>(
         .filter(|value| !value.is_empty());
 
     if device_type == DeviceType::Cloud {
-        return best_registration_row_named(
+        if let Some(row) = best_registration_row_named(
             devices
                 .iter()
                 .filter(|row| runtime_matches(&row.json, runtime) && app_matches(&row.json, app)),
             device_id,
-        );
+        ) {
+            return Some(row);
+        }
+        return (devices.len() == 1)
+            .then(|| &devices[0])
+            .filter(|row| runtime_is_empty(&row.json) && app_matches(&row.json, None));
     }
 
     let compatible = |json: &Value| match device_type {

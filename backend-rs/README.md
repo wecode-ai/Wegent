@@ -67,9 +67,10 @@ Device registration is independent of whether `kinds` enforces uniqueness on
 (user_id, kind, name, namespace). A persistent Runtime ID keeps its record
 when the desktop IPC identity changes, and a legacy record without a Runtime ID
 is adopted on first reconnect. When another installation owns the logical name,
-registration creates a stable derived Kind name while preserving the submitted
-`spec.deviceId`. A duplicate-name insert is retried with another derived suffix,
-so an occupied name never blocks registration.
+registration probes up to 32 stable derived Kind names while preserving
+the submitted `spec.deviceId`. If no candidate is available, or the insert hits a
+unique-key conflict, registration returns an error. A logical ID changed under another Kind
+name is not discovered by Runtime alone.
 
 ## Observability foundation
 

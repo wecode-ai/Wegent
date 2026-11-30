@@ -714,6 +714,29 @@ fn formal_cloud_registration_uses_the_record_name_when_sandbox_is_absent() {
 }
 
 #[test]
+fn inactive_managed_cloud_reactivates_a_single_legacy_name() {
+    let payload = RegisterPayload {
+        device_type: DeviceType::Cloud,
+        runtime_instance_id: Some("runtime-1".into()),
+        ..payload()
+    };
+    let mut managed = managed_cloud_row(None);
+    managed.is_active = 0;
+    assert!(can_reactivate_managed_cloud(
+        std::slice::from_ref(&managed),
+        &managed,
+        &payload,
+    ));
+    let mut competing = device_row(43, device_json(Some("local"), Some("runtime-1"), None), 1);
+    competing.name = managed.name.clone();
+    assert!(!can_reactivate_managed_cloud(
+        &[managed.clone(), competing],
+        &managed,
+        &payload,
+    ));
+}
+
+#[test]
 fn inactive_formal_cloud_registration_can_match_by_provisioned_id() {
     let payload = RegisterPayload {
         device_type: DeviceType::Cloud,

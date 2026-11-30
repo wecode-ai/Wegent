@@ -410,8 +410,13 @@ def find_registration_device(
     for attempt in range(32):
         candidate = _unique_device_name(device_id, identity, attempt)
         candidate_rows = _registration_rows_by_name(db, user_id, candidate)
+        matching_rows = [
+            row
+            for row in candidate_rows
+            if (row.json.get("spec", {}) or {}).get("deviceId") == device_id
+        ]
         selected = _select_existing_registration(
-            candidate_rows,
+            matching_rows,
             candidate,
             runtime,
             app_device_id,

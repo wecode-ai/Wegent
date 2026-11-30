@@ -28,13 +28,13 @@ an alias and verifies automatic cloud Issue execution, completion, record routin
 and exactly one execution.
 - Configuration creation is file-locked and atomically persisted. Corrupt or unwritable configuration fails explicitly; it never invents a shared fallback identity.
 
-Registration resolves the persistent Runtime installation before the submitted Kind name.
-When the Runtime matches and the desktop IPC identity changed, the server updates that record
-instead of returning an identity conflict. A legacy record without a Runtime ID is adopted on
-its first reconnect. A different installation that submits an occupied logical name receives a
-stable derived Kind name while the submitted `spec.deviceId` remains unchanged.
-Duplicate-name inserts retry with another derived suffix, so an occupied name never blocks
-registration.
+Registration looks up the submitted Kind name and, when another installation owns it,
+probes up to 32 stable derived Kind names while preserving the submitted `spec.deviceId`.
+A matching Runtime record with a changed desktop IPC identity is updated in place.
+A legacy record without a Runtime ID is adopted on its first reconnect. Registration
+does not search records under unrelated Kind names by Runtime ID alone. If no derived
+name is available, or the insert hits a unique-key conflict, registration returns an
+error; a logical-name change or an insertion conflict is not automatically recovered.
 
 An existing owner-row transaction lock serializes registration. A Redis lock covers the registration-to-online transition and deletion, without a schema change.
 
