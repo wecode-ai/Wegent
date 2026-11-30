@@ -34,6 +34,7 @@ import {
 } from './workspace-flows.mjs'
 import { findRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
+import { selectRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 
 const CATALOG_RELOAD_TIMEOUT_MS = 30_000
 
@@ -161,6 +162,8 @@ async function verifyMcpElicitationInFullAccess(control) {
 }
 
 async function verifyUnansweredToolApproval(control, taskId, evidencePath) {
+  // The test needs a native approval request that reaches the missing observer.
+  await selectRiskyCommandApproval(control, 'manual')
   const logPath = join(resultDir, 'executor.log')
   const logOffset = (await readFile(logPath, 'utf8')).length
   await sendPromptUntilScenarioRequest(

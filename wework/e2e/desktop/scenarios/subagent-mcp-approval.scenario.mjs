@@ -22,6 +22,7 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { isCollaborationSubagentRequest } from '../modules/subagent-request.mjs'
+import { selectRiskyCommandApproval } from '../modules/risky-command-approval-flow.mjs'
 
 const PROMPT = 'Verify native child MCP approval'
 const CHILD_TASK = 'Request consent for two node_repl calls'
@@ -98,6 +99,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
     },
     async verify(control) {
       await selectE2EModel(control)
+      await selectRiskyCommandApproval(control, 'manual')
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
       await control.command(
         'clickWhenEnabled',

@@ -12,6 +12,8 @@ If the device list fails to load, it shows the error and a **Retry** action. A f
 
 Open **left sidebar → Cloud work**. **Connection settings** at the top right opens **Settings → Personal → Cloud connection**, not a project's execution-environment page.
 
+When signed out, the page shows **Local mode**. The **After connecting** row lists the available cloud features and provides the **Connect cloud** action. After sign-in, the **Connected to cloud** row shows the domain, account, and device count.
+
 | Feature                       | Steps and result                                                                          | Conditions and limits                                                                      |
 | ----------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | Connect/disconnect Wegent     | Authorize and connect on the cloud connection page; disconnect with its connection action | Preserves local projects/conversations; model/device lists change with connectivity        |
@@ -94,7 +96,9 @@ Use **Copy to another device** in the task menu to continue work elsewhere. A ru
 
 ## Collaboration defaults and offline registrations
 
-Open **Collaboration → Collaboration management → Execution devices** and choose an online device under **Personal default environment**. Changes save immediately. If the saved default is unavailable, **Clear default device** removes the old preference; offline devices stay out of the options.
+Open **Settings → Personal → Cloud connection → Personal default environment** and choose an online device. This setting is also available in local mode and under **Collaboration → Collaboration management → Execution devices**. Changes save immediately. If the saved default is unavailable, **Clear default device** removes the old preference. The options include online devices only.
+
+When you start a standalone task from the task sidebar, the default device is preselected if it is online and supports standalone tasks. You can still choose a different device. When connected to the cloud, private bot chats such as DingTalk use the account default if no device was specified. A manual collaboration Agent run also tries the personal default if the Agent lets the user choose a device and neither the run nor the Issue specifies one.
 
 Open **Collaboration → New Issue → More settings → Runtime (optional)**. **Personal default environment** is separate from those properties. Selecting or clearing a device changes the personal preference only after **Save personal default device**; it applies to tasks started later and never starts the Issue automatically. Canceling an Issue does not save an unconfirmed selection or undo an explicitly saved personal preference. Selecting a project instead shows **Project device access (applies immediately)**: **Choose or add a device** reuses the project's grant flow in a popover. Grants apply immediately and survive canceling the Issue; closing the popover preserves the draft. Device setup can also wait until after Issue creation. Project permissions and fixed Agent policies are still checked at execution.
 

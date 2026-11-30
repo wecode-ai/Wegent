@@ -335,7 +335,20 @@ export function createProjectChatClient(
       const handler = (message: ProjectChatMessage) => {
         if (!inScope(message)) return
         const previous = latestMessages.get(message.messageId)
-        if (previous && !acceptsProjectChatMessage(previous, message)) return
+        const accepted = !previous || acceptsProjectChatMessage(previous, message)
+        if (message.metadata.externalInvocation === true) {
+          console.debug(
+            '[Project chat] External reply received',
+            JSON.stringify({
+              messageId: message.messageId,
+              revision: message.metadata.externalReplyRevision,
+              previousRevision: previous?.metadata.externalReplyRevision,
+              contentLength: message.content.length,
+              accepted,
+            }),
+          )
+        }
+        if (!accepted) return
         const revision = (revisions.get(message.messageId) ?? 0) + 1
         revisions.set(message.messageId, revision)
         resolvedSources.delete(message.messageId)
