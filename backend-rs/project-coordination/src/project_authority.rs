@@ -195,9 +195,9 @@ pub async fn team_execution_on(
         if !legacy_ok {
             bail!("Agent resource authorization is revoked or unavailable");
         }
-    } else if let Some(grant) = grant
-        && !approved(&grant)
-    {
+        return Ok(team);
+    }
+    if !grant.as_ref().is_some_and(approved) {
         bail!("Agent resource authorization is revoked or unavailable");
     }
     // `require_binding`: the project still has an active agent bound to it.
@@ -248,6 +248,11 @@ fn legacy_bindings_statement(project_id: &str, team_id: i64) -> String {
     )
 }
 
+pub struct AuthorizedAgent {
+    pub metadata: serde_json::Value,
+    pub team: Option<KindRow>,
+}
+
 /// `_require_agent_use` (`collaboration_revocation.py:68-108`) for the
 /// execution path: the agent Kind point read, its visibility, and the team
 /// authorization with the project's already-resolved workspace.
@@ -257,7 +262,7 @@ pub async fn agent_execution_on(
     workspace_id: i64,
     agent_id: &str,
     user_id: i64,
-) -> Result<Option<serde_json::Value>> {
+) -> Result<Option<AuthorizedAgent>> {
     let agent: Option<ExecutionAgentRow> = query
         .fetch_optional(
             format!("SELECT COALESCE(cloud_project_id = ? AND status='active' AND {LIVE}, FALSE) AS enabled, created_by_user_id, metadata FROM loop_items WHERE id=? AND resource_type='chat_agent'"),
@@ -276,8 +281,8 @@ pub async fn agent_execution_on(
     if metadata["visibility"] == "private" && agent.created_by_user_id != Some(user_id) {
         bail!("Private Agent is not shared with this member");
     }
-    if let Some(team_id) = integer(&metadata["wegent_team_id"]).filter(|v| *v != 0) {
-        team_execution_on(query, project_id, workspace_id, team_id).await?;
+    let team = if let Some(team_id) = integer(&metadata["wegent_team_id"]).filter(|v| *v != 0) {
+        Some(team_execution_on(query, project_id, workspace_id, team_id).await?)
     } else {
         let grant: Option<Grant> = query
             .fetch_optional(
@@ -290,8 +295,9 @@ pub async fn agent_execution_on(
         {
             bail!("Agent resource authorization is revoked or unavailable");
         }
-    }
-    Ok(Some(metadata))
+        None
+    };
+    Ok(Some(AuthorizedAgent { metadata, team }))
 }
 
 #[derive(FromMysqlRow)]
