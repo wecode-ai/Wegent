@@ -140,8 +140,14 @@ export function createWelcomeDailyCheck(options) {
       if (isReplyPredictionRequest(body)) return false
       const text = modelMessageText(body.input?.filter(item => item.role === 'user').at(-1))
       let events
-      if (!active) return false
-      if (text === prompt) events = [assistantMessage(SETUP)]
+      if (
+        text.startsWith('Handle only these newly received source events') &&
+        text.includes(MAIL_SUBJECT)
+      ) {
+        // Restoring the prior connection can release intake after the daily check.
+        events = [assistantMessage('已收到采购审批邮件，留待每日检查汇总。')]
+      } else if (!active) return false
+      else if (text === prompt) events = [assistantMessage(SETUP)]
       else if (text.startsWith(CONFIRMED)) events = arrange(body)
       else if (text.includes(WORK) && schedule) events = getInputs(body)
       else if (text.startsWith('Wework delegated task result:') && schedule)
