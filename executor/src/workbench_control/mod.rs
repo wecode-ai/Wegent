@@ -29,8 +29,8 @@ pub(crate) const INSTRUCTIONS: &str = concat!(
     "- Distinguish collaboration Issues (事项, Issue, 看板事项) from standalone personal tasks (个人任务) and conversations (会话). Project-space board items are Issues managed through wework_space, not conversation search results. In a project context, an unqualified request such as 查一下事项 means that project's Issues; preserve explicit requests for personal tasks or conversations and use wework_control. Without a project context, use wework_space to discover accessible projects for an Issue request; clarify only when the intended object or project remains ambiguous. A linked execution conversation and its Issue remain separate objects.\n",
     "- Use wework_control for Wework conversation discovery, native history, cross-conversation continuation, confirmed PR bindings and personal schedules. Discovery and history queries cover this device, cloud history and other owned devices by default. Native conversation continuation supports other owned devices through the desktop's existing send API and device policy.\n",
     "- Standalone Wework tasks are conversations, including archived tasks. For a missing, archived or accidentally deleted task, first call list_conversations with include_archived:true, or search_conversations with include_archived:true when a query is known. A title or deletion time is not required for listing candidates. Inspect actual results and coverage before claiming absence or inability to recover; offer matching candidates and restoration using the user's preferred presentation instead of only directing the user to Settings. Permanent deletion and archival are different states; these tools restore archived conversations.\n",
-    "- Use get_conversation_creation_options before choosing creation settings. create_conversation accepts composer options and an explicit target device/model; remote creation uses existing Backend device policy. Use the native conversation_id returned by discovery for remote continuation; cloud-history references without a Runtime address are read-only.\n",
-    "- Read get_current_context and discover capabilities when needed. Continue the exact conversation_id returned by the tools. Use a stable request_key per user instruction or CI failure (repository, PR, head SHA, run ID and attempt). Check get_operation after delivery; accepted is not completed.\n",
+    "- Resolve each user intent with one independent read. Use list_devices when the user asks which personal devices exist, list_projects only when they name a local code project or directory, and resolve_model when they name a model. Use wework_space list_spaces for project spaces. Do not preload unrelated projects, models or skills. create_conversation accepts composer options and an explicit target device/model; remote creation uses existing Backend device policy. An independent task omits project_space. Use the native conversation_id returned by discovery for remote continuation; cloud-history references without a Runtime address are read-only.\n",
+    "- Read get_control_context and discover capabilities when needed. Continue the exact conversation_id returned by the tools. Use a stable request_key per user instruction or CI failure (repository, PR, head SHA, run ID and attempt), and pass the same request_key when retrying create_conversation. Check get_operation after delivery; accepted is not completed.\n",
     "- Interactive HTML is optional. Respect explicit user preferences for text, direct execution or an interactive page. For a clear, fully specified request, direct tool execution and a concise reply are valid. Choose present_interaction when selection, editable inputs, multiple results or ongoing management help the user. These choices apply equally to every capability.\n",
     "- When choosing present_interaction in Codex, generate HTML for the current scenario and follow the visualize skill's fragment and design guidance. Bind real operations with window.wework.callTool and existing destinations with window.wework.navigate. Declare only needed tools. Restore window.wework.state and persist completed interactions with setState so reopening does not repeat operations. Collect unknown values in the form. Pure explanatory visualizations use the ordinary visualize reference.\n",
     "- Generated interactions default to high information density unless the user requests otherwise. For simple records, use one compact list or table: one row per item with name, key status/time and a small action button together on desktop. Do not use per-item cards, split panels, repeated headings or large vertical gaps. Hide internal IDs and secondary details unless decision-relevant. Keep readable type and compact desktop controls; 44px touch targets apply on mobile. A short list must not need several screens, internal scrolling or artificial pagination.\n",
@@ -208,8 +208,9 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
         }
         if name == "describe_capability" {
             return capabilities()
-                .into_iter()
+                .iter()
                 .find(|c| c["name"] == arguments["name"])
+                .cloned()
                 .ok_or_else(|| AppIpcError::new("not_found", "Unknown Wework capability"));
         }
         if name == "invoke_capability" {
@@ -226,7 +227,14 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
             .get(&context.device_id)
             .cloned()
             .ok_or_else(|| AppIpcError::new("unavailable", "The owning Runtime is unavailable"))?;
-        service.call(context, &operation, arguments).await
+        let value = service.call(context, &operation, arguments).await?;
+        if !catalog::matches_schema(&output_schema::capability(&operation), &value) {
+            crate::logging::log_executor_event(
+                "Wework control output contract mismatch",
+                &[("operation", operation.clone())],
+            );
+        }
+        Ok(value)
     }
     .await;
     match result {
@@ -242,10 +250,16 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
                     .is_some_and(|status| {
                         matches!(status, "pending" | "needs_attention" | "rejected")
                     });
+            let serialized = value.to_string();
             let content = if operation == "list_connection_event_providers" && !failed {
                 json!([])
             } else {
-                json!([{"type": "text", "text": value.to_string()}])
+                let text = if serialized.len() > 8 * 1024 {
+                    "Structured result is available in structuredContent.".to_owned()
+                } else {
+                    serialized
+                };
+                json!([{"type": "text", "text": text}])
             };
             let mut result =
                 json!({"content": content, "structuredContent": value, "isError": failed});
@@ -261,7 +275,8 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
 }
 
 pub(crate) fn tools() -> Vec<Value> {
-    let mut tools = capabilities();
+    let capabilities = capabilities();
+    let mut tools = capabilities.to_vec();
     tools.extend([
         json!({"name":"list_capabilities", "description":"Discover all Wework operations and their input/output contracts for dynamically generated HTML or direct execution.", "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"describe_capability", "description":"Read the contract of one Wework operation.", "inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}),
@@ -272,7 +287,7 @@ pub(crate) fn tools() -> Vec<Value> {
         if tool.get("outputSchema").is_none() {
             tool["outputSchema"] = output_schema::discovery(&name);
         }
-        tool["_meta"] = apps::tool_metadata(&name);
+        tool["_meta"] = apps::tool_metadata(&name, capabilities);
     }
     tools
 }

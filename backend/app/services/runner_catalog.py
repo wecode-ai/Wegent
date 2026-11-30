@@ -3,6 +3,7 @@
 import asyncio
 import logging
 
+from fastapi import HTTPException, status
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -46,12 +47,27 @@ async def _refresh(device: Kind) -> RunnerCatalog:
 
 @trace_async("runner.catalog", tracer_name="backend")
 async def environment_catalog(
-    db: Session, user_id: int, project_id: str | None
+    db: Session,
+    user_id: int,
+    project_id: str | None,
+    device_id: str | None = None,
 ) -> list[dict]:
     if project_id:
         require_cloud_project_role(db, project_id, user_id)
     ids = visible_environment_ids(db, user_id, project_id)
     devices = db.query(Kind).filter(Kind.id.in_(ids), Kind.is_active.is_(True)).all()
+    if device_id:
+        devices = [
+            device
+            for device in devices
+            if str(device.id) == device_id
+            or runtime_device_route_id(device) == device_id
+        ]
+        if not devices:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                "Execution environment not found",
+            )
     statuses = await execution_environment_statuses(devices)
     connected = [device for device in devices if statuses[device.id] == "online"]
     results = await asyncio.gather(
