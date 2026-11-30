@@ -357,9 +357,9 @@ pub async fn upsert_device(
     // A rejected registration raises in the source, so `_db_session` rolls the
     // transaction back. Surface the rejection through the transaction's error
     // path for the same observable end state instead of committing nothing.
-    let outcome = mysql
+    mysql
         .with_transaction(async |transaction| {
-            upsert_registration(
+            let row_id = upsert_registration(
                 &mut *transaction,
                 user_id,
                 payload,
@@ -367,21 +367,17 @@ pub async fn upsert_device(
                 client_ip,
                 unique_app_device_names,
             )
-            .await
+            .await?;
+            // The registration ACK needs the row that this request wrote.
+            // Read it under the same owner lock. with_transaction returns
+            // the value to the caller only after the commit succeeds.
+            transaction
+                .fetch_optional(DEVICE_BY_ID_QUERY, (row_id, user_id))
+                .await?
+                .ok_or_else(|| rejection("device refresh returned no row".to_owned()))
         })
-        .await;
-    let row_id = match outcome {
-        Ok(row_id) => row_id,
-        Err(error) => return Err(rejection_message(error)),
-    };
-    // `device_service.upsert_device_crd`: `db.commit(); db.refresh(device_kind)`
-    // then the caller reads the fresh `displayName`/name and route. The refresh
-    // is one request-owned read after the commit, never inside it.
-    let refreshed: Option<DeviceKindRow> = mysql
-        .fetch_optional(DEVICE_BY_ID_QUERY, (row_id, user_id))
         .await
-        .map_err(|error| error.to_string())?;
-    refreshed.ok_or_else(|| "device refresh returned no row".to_owned())
+        .map_err(rejection_message)
 }
 
 /// `find_registration_device` + the Device write on one transaction.

@@ -48,6 +48,7 @@ async fn device_heartbeat_refreshes_presence_for_string_task_ids() {
         )
         .await
         .unwrap();
+    assert_registration_reads_its_own_write(&fixture.mysql).await;
     let mut state = build_app_state_with_clients(fixture.mysql.clone(), Some(redis.clone()))
         .await
         .unwrap();
@@ -115,6 +116,58 @@ async fn device_heartbeat_refreshes_presence_for_string_task_ids() {
     fixture.close().await;
     stopped.unwrap().unwrap();
     outcome.unwrap();
+}
+
+async fn assert_registration_reads_its_own_write(writer: &MysqlService) {
+    use wegent_device_lifecycle::device::{RegisterPayload, upsert_device};
+
+    let replica = fixture::Fixture::new().await;
+    let (primary_db,): (String,) = writer.fetch_one("SELECT DATABASE()", ()).await.unwrap();
+    let (replica_db,): (String,) = replica
+        .mysql
+        .fetch_one("SELECT DATABASE()", ())
+        .await
+        .unwrap();
+    // The read replica has the same schema but has not replayed the insert.
+    replica
+        .mysql
+        .execute(format!("CREATE TABLE kinds LIKE {primary_db}.kinds"), ())
+        .await
+        .unwrap();
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    let url = |db: &str| format!("mysql://root@{address}/{db}?ssl-mode=disabled");
+    let split = MysqlService::connect_read_write_with_options(
+        &url(&primary_db),
+        &url(&replica_db),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let payload = RegisterPayload {
+        device_id: "registration-read-after-write".into(),
+        name: "First registration".into(),
+        ..RegisterPayload::default()
+    };
+    let row = upsert_device(&split, i64::from(USER_ID), &payload, None, None, true)
+        .await
+        .unwrap();
+    let query =
+        "SELECT id FROM kinds WHERE user_id=? AND kind='Device' AND namespace='default' AND name=?";
+    let args = (USER_ID, payload.device_id.as_str());
+    let visible_to_writer: (i64,) = writer.fetch_one(query, args).await.unwrap();
+    let visible_to_reader: Option<(i64,)> = split.fetch_optional(query, args).await.unwrap();
+    assert_eq!(visible_to_writer.0, row.id);
+    assert_eq!(row.name, payload.device_id);
+    assert!(visible_to_reader.is_none());
+    writer
+        .execute(
+            "DELETE FROM kinds WHERE id=? AND user_id=?",
+            (row.id, USER_ID),
+        )
+        .await
+        .unwrap();
+    split.close().await;
+    replica.close().await;
 }
 
 async fn initialize_schema(mysql: &brz_mysql::MysqlService) {
