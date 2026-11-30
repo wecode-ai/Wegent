@@ -147,11 +147,23 @@ for (const checkpoint of ['stand-in-profile', 'stand-in-permissions', 'collabora
 NODE
 done
 
-coordination_router_expected="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" "executor/src/runtime_work/handler/stand_in_processing.rs")"
-for coordination_path in \
+coordination_router_path="executor/src/runtime_work/handler/stand_in_processing.rs"
+remote_worker_checkpoint="wework/e2e/desktop/scenarios/conversation-event-remote-docker.scenario.mjs"
+coordination_router_expected="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" "$coordination_router_path")"
+remote_worker_expected="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" "$remote_worker_checkpoint")"
+shared_router_expected="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" "$coordination_router_path" "$remote_worker_checkpoint")"
+
+assert_desktop_case "The remote coordination worker selects the Docker scenario" \
+  "$remote_worker_expected" "wework/dsh/coordination-runtime/remote-worker.js"
+for shared_router_path in \
   "wework/dsh/coordination-runtime/router.js" \
   "wework/dsh/coordination-runtime/runtime.js" \
-  "wework/dsh/coordination-runtime/instructions.js" \
+  "wework/dsh/coordination-runtime/instructions.js"; do
+  assert_desktop_case "Shared coordination covers desktop permissions and remote Docker: $shared_router_path" \
+    "$shared_router_expected" "$shared_router_path"
+done
+
+for coordination_path in \
   "wework/dsh/coordination-runtime/router.test.mjs" \
   "executor/src/runtime_work/handler/coordination_rpc.rs" \
   "executor/src/runtime_work/handler/stand_in_arrangements.rs" \
@@ -198,7 +210,11 @@ const checkpoints = JSON.parse(values.wework_desktop_core_e2e_matrix).include.fl
 for (const checkpoint of ['stand-in-profile', 'stand-in-permissions', 'collaboration-local-agent-dispatch', 'collaboration-remote-agent-dispatch', 'release-package-startup']) {
   assert(checkpoints.includes(checkpoint), `${path} must select ${checkpoint}`)
 }
-assert.equal(values.wework_desktop_cloud_e2e, 'false')
+const changesRemotePackage = path.endsWith('/package.json')
+assert.equal(values.wework_desktop_cloud_e2e, String(changesRemotePackage))
+const cloudCheckpoints = JSON.parse(values.wework_desktop_cloud_e2e_matrix).include
+  .flatMap(entry => entry.segments.split(','))
+assert.deepEqual(cloudCheckpoints, changesRemotePackage ? ['conversation-event-remote-docker'] : [])
 assert.equal(values.wework_desktop_other_e2e, 'false')
 NODE
 done
