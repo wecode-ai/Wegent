@@ -226,7 +226,29 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         if payload["origin"]["projectStore"] == "cloud" {
             // A saved binding alone can be written by a viewer. Materialization checks execution.
-            self.control_materialize_local(context, payload.clone(), true)
+            let fields = [
+                "taskId",
+                "deviceId",
+                "runtime",
+                "message",
+                "title",
+                "workspacePath",
+                "standaloneChatWorkspace",
+                "cloudProjectId",
+                "origin",
+            ];
+            let intent = Value::Object(
+                fields
+                    .into_iter()
+                    .filter_map(|field| {
+                        payload
+                            .get(field)
+                            .cloned()
+                            .map(|value| (field.to_owned(), value))
+                    })
+                    .collect(),
+            );
+            self.control_materialize_local(context, intent, true)
                 .await?;
         }
         origin["projectStore"] = payload["origin"]["projectStore"].clone();

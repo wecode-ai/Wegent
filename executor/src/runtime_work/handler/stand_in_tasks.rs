@@ -525,17 +525,14 @@ impl RuntimeWorkRpcHandler {
         }
         payload["executionRequest"]["standInDelegation"] = delegation;
         if args["execution"].get("projectKey").is_some() {
-            payload["schemaVersion"] = json!(2);
-            payload["inheritModelConfiguration"] = json!(true);
-            let request = &payload["executionRequest"];
-            let permission_profile = request.get("runtime_permission_profile").cloned();
-            payload["projectInstructions"] = request["system_prompt"].clone();
-            let mut compiled =
-                super::dispatch::boxed_rpc(|| self.compile_creation_intent(payload)).await?;
-            if let Some(profile) = permission_profile {
-                compiled["executionRequest"]["runtime_permission_profile"] = profile;
-            }
-            return Ok(compiled);
+            let mut request = execution_request(&payload).ok_or_else(|| {
+                AppIpcError::new(
+                    "invalid_request",
+                    "Prepared assistant execution is required",
+                )
+            })?;
+            self.apply_creation_project(&mut payload, &mut request)?;
+            payload["executionRequest"] = json!(request);
         }
         Ok(payload)
     }
