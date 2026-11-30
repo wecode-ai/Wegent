@@ -31,6 +31,7 @@ import {
   removeOptimisticRuntimeConversationGuidance,
   reconcileRuntimeConversationQueueAfterTransportReplacement,
   replaceRuntimeConversationSnapshot,
+  replaceRuntimeConversationGuidance,
   runtimeConversationSnapshotSettlesLatestTurn,
   subscribeRuntimeConversation,
   settleRuntimeConversationAcceptedMessage,
@@ -956,6 +957,14 @@ describe('runtimeConversationCache', () => {
   })
 
   test('keeps goal, plan, and subagent state independently from a mounted pane', () => {
+    const listener = vi.fn()
+    const unsubscribe = subscribeRuntimeConversation(address, listener)
+    const emptyMetadata = getRuntimeConversationMetadata(address)
+
+    settleRuntimeConversationSubagents(address)
+    expect(getRuntimeConversationMetadata(address)).toBe(emptyMetadata)
+    expect(listener).not.toHaveBeenCalled()
+
     setRuntimeConversationGoal(address, {
       threadId: 'thread-1',
       objective: 'Finish the fix',
@@ -995,9 +1004,17 @@ describe('runtimeConversationCache', () => {
       ],
     })
 
+    listener.mockClear()
     settleRuntimeConversationSubagents(address)
 
-    expect(getRuntimeConversationMetadata(address).subagentStatuses[0]?.status).toBe('done')
+    const settledMetadata = getRuntimeConversationMetadata(address)
+    expect(settledMetadata.subagentStatuses[0]?.status).toBe('done')
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    settleRuntimeConversationSubagents(address)
+    expect(getRuntimeConversationMetadata(address)).toBe(settledMetadata)
+    expect(listener).toHaveBeenCalledTimes(1)
+    unsubscribe()
   })
 
   test('bounds subagent status metadata across a long-running conversation', () => {
@@ -1091,9 +1108,21 @@ describe('runtimeConversationCache', () => {
     expect(isRuntimeGoalSnapshotCurrent(address, olderSnapshot)).toBe(false)
     expect(isRuntimeGoalSnapshotCurrent(address, newerSnapshot)).toBe(true)
 
+    const listener = vi.fn()
+    const unsubscribe = subscribeRuntimeConversation(address, listener)
     setRuntimeConversationGoal(address, null)
 
     expect(isRuntimeGoalSnapshotCurrent(address, newerSnapshot)).toBe(false)
+    expect(listener).toHaveBeenCalledOnce()
+
+    const metadata = getRuntimeConversationMetadata(address)
+    const repeatedSnapshot = beginRuntimeGoalSnapshot(address)
+    setRuntimeConversationGoal(address, null)
+
+    expect(isRuntimeGoalSnapshotCurrent(address, repeatedSnapshot)).toBe(false)
+    expect(getRuntimeConversationMetadata(address)).toBe(metadata)
+    expect(listener).toHaveBeenCalledOnce()
+    unsubscribe()
   })
 
   test('does not reuse Goal snapshot versions after conversation eviction', () => {
@@ -1257,6 +1286,89 @@ describe('runtimeConversationCache', () => {
         },
       ])
     ).toBe(true)
+  })
+
+  test('keeps a corrected guidance in place without a continuation user row', () => {
+    const guidanceTurn = {
+      id: 'turn-1',
+      status: 'done' as const,
+      items: [
+        {
+          id: 'active-prompt',
+          type: 'user_message' as const,
+          message: {
+            id: 'active-prompt',
+            role: 'user' as const,
+            content: 'active prompt',
+            status: 'done' as const,
+            createdAt: '2026-11-25T00:00:00.000Z',
+          },
+        },
+        {
+          id: 'guidance-message',
+          type: 'user_message' as const,
+          message: {
+            id: 'guidance-message',
+            role: 'user' as const,
+            content: 'original guidance',
+            status: 'done' as const,
+            createdAt: '2026-11-25T00:00:02.000Z',
+            runtimeGuidance: true as const,
+          },
+        },
+        {
+          id: 'guidance-done',
+          type: 'assistant_text' as const,
+          content: 'completed guidance',
+          createdAt: '2026-11-25T00:00:03.000Z',
+        },
+      ],
+    }
+    reconcileRuntimeConversationSnapshot(address, [guidanceTurn as never])
+    replaceRuntimeConversationGuidance(address, {
+      id: 'guidance-message',
+      role: 'user',
+      content: 'corrected guidance',
+      status: 'done',
+      createdAt: '2026-11-25T00:00:02.000Z',
+      turnId: 'turn-1',
+      runtimeGuidance: true,
+    })
+
+    // The runtime echoes the continuation as its own turn. Its prompt is
+    // suppressed, so the corrected guidance remains the only user row.
+    reconcileRuntimeConversationSnapshot(address, [
+      {
+        ...guidanceTurn,
+        items: guidanceTurn.items.map(item =>
+          item.id === 'guidance-message'
+            ? {
+                ...item,
+                message: { ...item.message, content: 'corrected guidance' },
+              }
+            : item
+        ),
+      } as never,
+      {
+        id: 'turn-2',
+        clientUserMessageId: 'correction-message',
+        status: 'done' as const,
+        items: [
+          {
+            id: 'correction-done',
+            type: 'assistant_text' as const,
+            content: 'correction completed',
+            createdAt: '2026-11-25T00:00:05.000Z',
+          },
+        ],
+      } as never,
+    ])
+
+    const users = getRuntimeConversationMessages(address).filter(message => message.role === 'user')
+    expect(users.map(message => [message.id, message.content])).toEqual([
+      ['active-prompt', 'active prompt'],
+      ['guidance-message', 'corrected guidance'],
+    ])
   })
 
   test('settles a bound turn only when the same real turn id is complete', () => {

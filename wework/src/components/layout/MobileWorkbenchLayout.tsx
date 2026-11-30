@@ -1,3 +1,4 @@
+import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { ProjectWorkBar } from '@/components/chat/composer/ProjectWorkBar'
@@ -25,11 +26,12 @@ import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
 import { useLocalConnectorAuthRecovery } from '@/features/plugins/useLocalConnectorAuthRecovery'
 import { usePluginTrialPromptRefinement } from '@/features/plugins/usePluginTrialPromptRefinement'
-import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
+import { useWorkbenchSidebarReminders } from '@/features/workbench/runtimeTaskReminders'
 import { useWorkbench, useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
 import { useRuntimeTaskPermissions } from '@/features/workbench/useRuntimeTaskPermissions'
 import { useTranslation } from '@/hooks/useTranslation'
+import { createConversationMentionReference } from '@/lib/conversation-mentions'
 import {
   isCloudDevice,
   isDeviceBelowWeWorkVersion,
@@ -132,7 +134,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   const actions = useDshSlotEntries<WeworkDshAction>(WEWORK_DSH_SLOTS.action)
   const openPluginCenterAction = actions.find(action => action.id === 'plugin-center.open') ?? null
   const activeItem = 'chat'
-  const taskReminders = useWorkbenchTaskReminders()
+  const taskReminders = useWorkbenchSidebarReminders()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [modelSelectorOpenSignal, setModelSelectorOpenSignal] = useState(0)
   const pendingModelRetryRef = useRef<WorkbenchMessage | null>(null)
@@ -175,7 +177,6 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   const paneQueuedMessages = paneSession.queuedMessages
   const paneGuidanceMessages = paneSession.guidanceMessages
   const paneIsBusy = paneSession.status.isBusy
-  const showPauseButton = !paneSession.subagentStatuses.some(agent => agent.status === 'running')
   const hasConversation = paneMessages.length > 0 || currentRuntimeTask
   const runtimeTaskSummary = findRuntimeTask(state.runtimeWork, currentRuntimeTask)
   const taskPermissions = useRuntimeTaskPermissions(
@@ -440,6 +441,17 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 )
               }
               devices={state.devices}
+              onContinueInNewConversation={
+                currentRuntimeTask
+                  ? () => {
+                      const reference = createConversationMentionReference(
+                        runtimeTaskSummary?.title ?? currentRuntimeTask.taskId,
+                        currentRuntimeTask
+                      )
+                      onNewChat({ initialInput: `${reference} ` })
+                    }
+                  : undefined
+              }
               onRetryFailedMessage={message => {
                 void paneSession.retryFailedMessage(message)
               }}
@@ -482,6 +494,13 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                       requiresOnlineCompatibleDevice={noStandaloneCompatibleDevice}
                       compact
                       className="mb-2"
+                    />
+                  )}
+                  {currentRuntimeTask && (
+                    <PersonalPipelineConfirmation
+                      handle={runtimeTaskSummary?.runtimeHandle}
+                      address={currentRuntimeTask}
+                      services={services}
                     />
                   )}
                   {connectorAuthRecovery.pending ? (
@@ -577,7 +596,6 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                         guidanceMessages={paneGuidanceMessages}
                         codeComments={paneSession.codeCommentContexts}
                         isStreaming={paneIsBusy}
-                        showPauseButton={showPauseButton}
                         onPause={() => void paneSession.pauseCurrentResponse()}
                         onCompactContext={
                           currentRuntimeUsesCodex
@@ -680,7 +698,6 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 guidanceMessages={paneGuidanceMessages}
                 codeComments={paneSession.codeCommentContexts}
                 isStreaming={paneIsBusy}
-                showPauseButton={showPauseButton}
                 onPause={() => void paneSession.pauseCurrentResponse()}
                 onCompactContext={
                   currentRuntimeUsesCodex ? () => void paneSession.compactContext() : undefined

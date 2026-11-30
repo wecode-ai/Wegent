@@ -19,6 +19,15 @@ const measurements = JSON.parse(
   ),
 )
 
+// These checkpoints timed out when four cold Electron starts unpacked Core plugins
+// on the same four-vCPU Cloud runner.
+const cloudColdStartPeers = new Set([
+  'plugin-package-integrity-recovery',
+  'plugin-periodic-reconcile',
+  'plugin-runtime-path-recovery',
+  'stand-in-sharing',
+])
+
 export function balanceLinuxCoreMatrix(
   matrix,
   seconds = measurements.scopes.core,
@@ -35,16 +44,27 @@ export function balanceLinuxCoreMatrix(
   const checkpoints = (entry) =>
     expandDesktopCheckpoints(entry.segments.split(','))
   const before = include.flatMap(checkpoints).sort()
-  const pinned = (entry) =>
-    scope === 'core' && ['core-9', 'core-10'].includes(entry.id)
+  const reuseCore9 = (entry) =>
+    scope === 'core' && runnerScale > 1 && entry.id === 'core-9' &&
+    checkpoints(entry)[0] === 'human-interactions-hidden'
+  const pinnedCheckpoint = (entry) => {
+    if (scope === 'cloud') {
+      // Keep the longest Cloud checkpoint off runners starting other stacks.
+      return checkpoints(entry).find(checkpoint => checkpoint === 'plugin-write-coordination')
+    }
+    if (scope !== 'core') return undefined
+    if (entry === history) return LINUX_CORE_HISTORY_CHECKPOINT
+    if (['core-9', 'core-10'].includes(entry.id)) return checkpoints(entry)[0]
+    return undefined
+  }
   const taskCount = include.reduce(
-    (total, entry) => total + (pinned(entry) ? 1 : checkpoints(entry).length),
+    (total, entry) => total + (pinnedCheckpoint(entry) ? 1 : checkpoints(entry).length),
     0,
   )
   include.push(...coreRunnerSlots(include, taskCount, runnerScale, scope))
-  // Keep the latency benchmarks on their original runners. Redistribute their tails.
-  const receivers = include.filter((entry) => !pinned(entry))
-  if (!receivers.some((entry) => entry !== history))
+  // Keep the dedicated latency benchmarks on their original runners.
+  const receivers = include.filter((entry) => !pinnedCheckpoint(entry) || reuseCore9(entry))
+  if (!receivers.length)
     return { ...matrix, include }
   if (new Set(before).size !== before.length)
     throw new Error('Overlapping Linux Core checkpoints')
@@ -52,60 +72,58 @@ export function balanceLinuxCoreMatrix(
     .filter((entry) => entry.segments.length)
     .flatMap((entry) => {
       const selected = checkpoints(entry)
-      if (!pinned(entry)) return selected
-      entry.segments = selected[0]
-      return selected.slice(1)
+      const pinned = pinnedCheckpoint(entry)
+      if (!pinned) return selected
+      entry.segments = pinned
+      return selected.filter((checkpoint) => checkpoint !== pinned)
     })
-    .filter((checkpoint) => checkpoint !== LINUX_CORE_HISTORY_CHECKPOINT)
     .sort((a, b) => a.localeCompare(b))
   const exclusiveFor = (checkpoint) => isResourceExclusiveCheckpoint(checkpoint, scope === 'core')
   // Place isolated prefixes before allocating any work to the parallel workers.
   const ordered = orderLinuxCheckpoints(pending, scope, seconds).sort(
     (a, b) => Number(exclusiveFor(b)) - Number(exclusiveFor(a)),
   )
-  const historySeconds = seconds[LINUX_CORE_HISTORY_CHECKPOINT]
-  // History reserves every worker until it exits. Its remaining runner time
-  // can serve measured ordinary checkpoints without sharing its runtime.
   const assignments = receivers.map((entry) => ({
     entry,
-    checkpoints: entry === history ? [LINUX_CORE_HISTORY_CHECKPOINT] : [],
+    checkpoints: reuseCore9(entry) ? ['human-interactions-hidden'] : [],
     workers: Array(measurements.workers).fill(
-      entry === history ? (historySeconds ?? 180) : 0,
+      reuseCore9(entry) ? seconds['human-interactions-hidden'] ?? 180 : 0,
     ),
   }))
   // Exclusive checkpoints precede the worker queue and occupy the whole runner.
   // Add their duration to every worker, retaining the same runtime isolation.
   const resources = (checkpoint) =>
-    scope === 'core' ? linuxCoreCheckpointResources(checkpoint) : []
+    scope === 'core'
+      ? linuxCoreCheckpointResources(checkpoint)
+      : cloudColdStartPeers.has(checkpoint) ? ['cloud-core-plugins-extraction'] : []
   for (const checkpoint of ordered) {
     const exclusive = exclusiveFor(checkpoint)
+    const duration = seconds[checkpoint] ?? 180
     const load = (assignment) =>
       exclusive
         ? Math.max(...assignment.workers)
         : Math.min(...assignment.workers)
-    // Do not put another exclusive prefix or an unmeasured case on history's runner.
-    const candidates = assignments.filter(
-      ({ entry }) =>
-        entry !== history ||
-        (!exclusive &&
-          historySeconds !== undefined &&
-          seconds[checkpoint] !== undefined),
-    )
     const conflicts = (assignment) => {
       const occupied = new Set(assignment.checkpoints.flatMap(resources))
       return Number(resources(checkpoint).some((resource) => occupied.has(resource)))
     }
-    candidates.sort(
+    // Concurrent long desktop sessions compete for the same CPU. Spread them
+    // before filling each runner with shorter checkpoints.
+    const longPeers = (assignment) =>
+      duration >= 400
+        ? assignment.checkpoints.filter((peer) => (seconds[peer] ?? 0) >= 400).length
+        : 0
+    assignments.sort(
       (a, b) =>
         conflicts(a) - conflicts(b) ||
+        longPeers(a) - longPeers(b) ||
         load(a) - load(b) ||
         a.workers.reduce((sum, value) => sum + value, 0) -
           b.workers.reduce((sum, value) => sum + value, 0) ||
         a.entry.id.localeCompare(b.entry.id),
     )
-    const target = candidates[0]
+    const target = assignments[0]
     const worker = target.workers.indexOf(Math.min(...target.workers))
-    const duration = seconds[checkpoint] ?? 180
     if (exclusive)
       target.workers = target.workers.map((value) => value + duration)
     else target.workers[worker] += duration

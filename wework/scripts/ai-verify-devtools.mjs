@@ -96,9 +96,12 @@ export async function startPerformanceRecording(
   let profiling = false
   let tracing = false
   try {
-    for (const domain of ['Runtime', 'Log', 'Network', 'Debugger', 'Performance', 'Profiler']) {
+    for (const domain of ['Runtime', 'Log', 'Network', 'Performance', 'Profiler']) {
       await command(`${domain}.enable`)
     }
+    // Retain execution contexts and other enablement events before recording traffic
+    // fills the event buffer. Script metadata is replayed after measurement.
+    const enabled = await collectProtocolEvents(client, target, initial.cursor)
     const baseline = await command('Performance.getMetrics')
     if (samplingIntervalUs !== undefined) {
       await command('Profiler.setSamplingInterval', { interval: samplingIntervalUs })
@@ -120,11 +123,13 @@ export async function startPerformanceRecording(
     tracing = true
     await writeDiagnosticFile(statePath, {
       target,
-      after: initial.cursor,
-      metadata: initial.events.filter(event =>
+      after: enabled.cursor,
+      events: enabled.events,
+      lostEvents: enabled.lost,
+      metadata: [...initial.events, ...enabled.events].filter(event =>
         ['Debugger.scriptParsed', 'Runtime.executionContextCreated'].includes(event.method)
       ),
-      metadataLostEvents: initial.lost,
+      metadataLostEvents: initial.lost + enabled.lost,
       baseline,
       startedAt: Date.now(),
     })
@@ -325,7 +330,7 @@ export function analyzeNetwork(events) {
   }
 }
 
-export async function stopPerformanceRecording(client, directory, target, outputPath) {
+export async function stopPerformanceRecording(client, directory, target, outputPath, formatTrace) {
   const statePath = join(directory, `performance-${target}.json`)
   const state = JSON.parse(await readFile(statePath, 'utf8'))
   const command = (method, params) => client({ action: 'command', target, method, params })
@@ -335,7 +340,15 @@ export async function stopPerformanceRecording(client, directory, target, output
   try {
     await command('Tracing.end')
     tracingEnded = true
-    return await finishPerformanceRecording(client, command, target, state, profile, outputPath)
+    return await finishPerformanceRecording(
+      client,
+      command,
+      target,
+      state,
+      profile,
+      outputPath,
+      formatTrace
+    )
   } catch (error) {
     failure = error
     throw error
@@ -347,10 +360,18 @@ export async function stopPerformanceRecording(client, directory, target, output
   }
 }
 
-async function finishPerformanceRecording(client, command, target, state, profile, outputPath) {
-  const events = []
+async function finishPerformanceRecording(
+  client,
+  command,
+  target,
+  state,
+  profile,
+  outputPath,
+  formatTrace
+) {
+  const events = [...(state.events ?? [])]
   let cursor = state.after
-  let lost = 0
+  let lost = state.lostEvents ?? 0
   let complete
   const deadline = Date.now() + 30_000
   while (!complete) {
@@ -365,13 +386,30 @@ async function finishPerformanceRecording(client, command, target, state, profil
   }
   if (!complete.params.stream) throw new Error('Trace did not return a stream')
   const trace = JSON.parse(await readProtocolStream(command, complete.params.stream))
+  if (formatTrace) {
+    const report = {
+      ...formatTrace(trace),
+      traceDataLoss: complete.params.dataLossOccurred ?? false,
+    }
+    await writeDiagnosticFile(outputPath, report)
+    return report
+  }
   const metrics = await command('Performance.getMetrics')
-  await writeDiagnosticFile(outputPath + '.evidence.json', {
-    profile,
-    trace,
-    events,
-    metadata: state.metadata,
-  })
+  // Read source maps after measurement so the debugging domain does not affect
+  // the recorded workload or lose its script metadata to later stream traffic.
+  try {
+    await command('Debugger.enable')
+    const scripts = await collectProtocolEvents(client, target, cursor)
+    events.push(...scripts.events)
+    lost += scripts.lost
+  } finally {
+    await writeDiagnosticFile(outputPath + '.evidence.json', {
+      profile,
+      trace,
+      events,
+      metadata: state.metadata,
+    })
+  }
   const { maps, errors } = await loadSourceMaps(command, [...state.metadata, ...events], profile)
   const report = {
     target,

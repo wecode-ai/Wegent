@@ -134,6 +134,7 @@ export interface SendCurrentInputOptions {
 export interface CreateTemporaryRuntimeTaskOptions {
   project?: ProjectWithTasks | null
   source?: RuntimeTaskAddress | null
+  executionModel?: Pick<RuntimeSendRequest, 'modelId' | 'modelType' | 'modelOptions'>
   attachments?: Attachment[]
   optimisticUserMessage?: WorkbenchMessage & { role: 'user' }
   onError?: (error: string) => void
@@ -333,10 +334,10 @@ export interface WorkbenchContextValue {
     projectRoots?: string[],
     launchOptions?: WorkbenchWorkspaceLaunchOptions
   ) => Promise<void>
-  startNewChat: () => void
+  startNewChat: (options?: import('@/lib/workbenchComposerFocus').NewWorkbenchChatOptions) => void
   startNewSkillChat: (
     skillNames: string[],
-    options?: { allowLocalSkills?: boolean }
+    options?: { allowLocalSkills?: boolean; localDeviceOnly?: boolean; initialText?: string }
   ) => Promise<boolean>
   startStandaloneChat: () => void
   startNewProjectChat: (projectId: number) => void

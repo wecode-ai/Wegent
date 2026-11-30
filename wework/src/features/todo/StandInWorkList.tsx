@@ -12,7 +12,7 @@ import {
 } from '@wegent/collaboration/controls/Collapsible'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowUpRight, ChevronRight, GripVertical, Layers, Split, X } from 'lucide-react'
-import { useCallback, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { StandInWorkMessages } from './StandInWorkMessages'
 import { createStandInWorkSelectionSource } from './standInWorkSelectionSource'
 import { inboxRuntimeItem } from './useStandInInbox'
@@ -71,7 +71,8 @@ export function StandInWorkList({
   })
   const selected = items.find(item => item.key === selectedKey)
   const selectedState = selected && standInState(selected)
-  const selectedWork = inbox.find(work => work.taskId === selected?.task.taskId)
+  const workByTask = useMemo(() => new Map(inbox.map(work => [work.taskId, work])), [inbox])
+  const selectedWork = selected && workByTask.get(selected.task.taskId)
   const needsRestore = selected?.task.status === 'archived'
   const needsStart =
     !needsRestore &&
@@ -80,23 +81,24 @@ export function StandInWorkList({
     ['pending', 'failed', 'needs_grouping'].includes(selectedWork.status)
   const statusLabel = (item: RuntimeTaskReminderItem) => {
     if (item.task.status === 'archived') return t('workbench.settings_category_archived')
-    const work = inbox.find(value => value.taskId === item.task.taskId)
-    return work && work.status !== 'sent'
-      ? t(`standIn.workspace.inbox_${work.status}`)
-      : t(`standIn.personal.activity_${standInState(item).status}`)
+    const work = workByTask.get(item.task.taskId)
+    return t(
+      work && work.status !== 'sent'
+        ? `standIn.workspace.inbox_${work.status}`
+        : `standIn.personal.activity_${standInState(item).status}`
+    )
   }
   const filterStatus = (item: RuntimeTaskReminderItem) => {
-    const work = inbox.find(value => value.taskId === item.task.taskId)
+    const work = workByTask.get(item.task.taskId)
     return work && ['pending', 'needs_grouping'].includes(work.status)
       ? 'waiting'
       : standInState(item).status
   }
-  const available = items.filter(
-    item => !inbox.some(work => work.taskId === item.task.taskId && work.messageCount === 0)
-  )
-  const history = items.filter(item =>
-    inbox.some(work => work.taskId === item.task.taskId && work.messageCount === 0 && !!work.task)
-  )
+  const available = items.filter(item => workByTask.get(item.task.taskId)?.messageCount !== 0)
+  const history = items.filter(item => {
+    const work = workByTask.get(item.task.taskId)
+    return work?.messageCount === 0 && !!work.task
+  })
   const visible = available.filter(item => filter === 'all' || filterStatus(item) === filter)
   return (
     <div className="flex min-h-0 flex-1" data-testid="stand-in-activity">
@@ -180,7 +182,7 @@ export function StandInWorkList({
         <div className="space-y-2" data-testid="stand-in-activity-project">
           {visible.map(item => {
             const status = standInState(item)
-            const work = inbox.find(work => work.taskId === item.task.taskId)
+            const work = workByTask.get(item.task.taskId)
             const canOrganize =
               !!api &&
               userId !== undefined &&
@@ -272,7 +274,7 @@ export function StandInWorkList({
                     </span>
                   )}
                 </span>
-                <span className="text-sm text-text-secondary">{statusLabel(item)}</span>
+                <span className="text-right text-sm text-text-secondary">{statusLabel(item)}</span>
                 <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" />
               </ControlButton>
             )

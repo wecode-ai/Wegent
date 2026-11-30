@@ -37,6 +37,7 @@ import { waitForSnapshot } from './conversation-layout.mjs'
 import { sendPrompt } from './conversation-navigation.mjs'
 import { shouldAcceptInitialTelemetryConsent } from './telemetry-consent.mjs'
 import { waitForFolderPathReady, waitForFolderPickerInitialized } from './workspace-flows.mjs'
+import { withTimeout } from './wait.mjs'
 
 const WORKBENCH_READY_TIMEOUT_MS = 180_000
 const DESKTOP_READY_TIMEOUT_MS = readPositiveTimeout(
@@ -49,6 +50,8 @@ const DEFAULT_STEP_TIMEOUT_MS = readPositiveTimeout(
   10_000,
   'WEWORK_E2E_STEP_TIMEOUT_MS'
 )
+// Confirmation waits for both project registration and the workbench inventory refresh.
+const LOCAL_PROJECT_CONFIRM_TIMEOUT_MS = DEFAULT_STEP_TIMEOUT_MS * 2
 const MODEL_REQUEST_TIMEOUT_MS = Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
 const DESKTOP_MODEL_SERVER_PORT = readOptionalPort(
   process.env.WEWORK_E2E_MODEL_SERVER_PORT,
@@ -163,6 +166,10 @@ const GUIDANCE_SCROLL_RESPONSE = [
   ),
 ].join('\n\n')
 const GUIDANCE_SCROLL_MESSAGE = 'WEWORK_DESKTOP_E2E_GUIDANCE_SCROLL_MESSAGE'
+const GUIDANCE_ATTACHMENT_NAME = 'guidance-notes.txt'
+const GUIDANCE_ATTACHMENT_CONTENT = 'WEWORK_DESKTOP_E2E_GUIDANCE_ATTACHMENT_CONTENT'
+const GUIDANCE_CORRECTION_PROMPT = 'WEWORK_DESKTOP_E2E_GUIDANCE_CORRECTION'
+const GUIDANCE_CORRECTION_COMPLETION = 'WEWORK_DESKTOP_E2E_GUIDANCE_CORRECTION_COMPLETE'
 const GUIDANCE_SCROLL_PRE_TOOL_TEXT = 'WEWORK_DESKTOP_E2E_GUIDANCE_SCROLL_PRE_TOOL_TEXT'
 const GUIDANCE_SCROLL_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_GUIDANCE_SCROLL_COMPLETE'
 const EMBEDDED_BROWSER_SETUP_PROMPT =
@@ -961,14 +968,6 @@ switch ($Action) {
   ])
 }
 
-function withTimeout(promise, timeoutMs, message) {
-  let timeout
-  const timeoutPromise = new Promise((_, reject) => {
-    timeout = setTimeout(() => reject(new Error(message)), timeoutMs)
-  })
-  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timeout))
-}
-
 async function isExecutable(path) {
   try {
     await access(path, constants.X_OK)
@@ -1487,7 +1486,8 @@ async function confirmLocalProjectName(control, name) {
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes('local-project-create-dialog'),
-    'The local project create dialog did not close after confirmation'
+    'The local project create dialog did not close after registration and inventory refresh',
+    LOCAL_PROJECT_CONFIRM_TIMEOUT_MS
   )
 }
 
@@ -1805,6 +1805,10 @@ export {
   GUIDANCE_SCROLL_ACTIVE_PROMPT,
   GUIDANCE_SCROLL_RESPONSE,
   GUIDANCE_SCROLL_MESSAGE,
+  GUIDANCE_ATTACHMENT_NAME,
+  GUIDANCE_ATTACHMENT_CONTENT,
+  GUIDANCE_CORRECTION_PROMPT,
+  GUIDANCE_CORRECTION_COMPLETION,
   GUIDANCE_SCROLL_PRE_TOOL_TEXT,
   GUIDANCE_SCROLL_COMPLETION_TEXT,
   EMBEDDED_BROWSER_SETUP_PROMPT,

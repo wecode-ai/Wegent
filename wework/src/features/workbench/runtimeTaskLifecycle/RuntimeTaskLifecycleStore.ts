@@ -10,7 +10,7 @@ import type { RuntimePaneTranscript } from '@/types/workbench'
 import { RuntimeMessageReceipts } from './RuntimeMessageReceipts'
 import { readStoredTaskKeys, serializeTaskKeys } from './taskKeyStorage'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
-import { isStandInMemoryReviewTask } from '@/lib/runtime-task-visibility'
+import { suppressesRuntimeTaskCompletionReminder } from '@/lib/runtime-task-visibility'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import {
   emptyRuntimeTaskSummary,
@@ -279,13 +279,30 @@ export class RuntimeTaskLifecycleStore {
     ) {
       return false
     }
+    const measure = import.meta.env.VITE_WEWORK_E2E === 'true'
+    const startedAt = measure ? performance.now() : 0
     const normalizedTask = normalizeRuntimeTaskSummary(task)
+    const normalizedAt = measure ? performance.now() : 0
     const changed = this.reduceMachine(address, {
       type: 'executor_snapshot_received',
       address,
       task: normalizedTask,
     })
+    const reducedAt = measure ? performance.now() : 0
     if (changed) this.publish()
+    if (measure) {
+      const durationMs = performance.now() - startedAt
+      if (durationMs >= 16) {
+        logRuntimeTaskCreateStage('runtime-slow-lifecycle-sync', {
+          startedAt,
+          durationMs,
+          normalizationMs: normalizedAt - startedAt,
+          reductionMs: reducedAt - normalizedAt,
+          publicationMs: durationMs - (reducedAt - startedAt),
+          changed,
+        })
+      }
+    }
     const executionRunning = this.getTask(address)?.execution.running
     return (
       typeof normalizedTask.running !== 'boolean' || normalizedTask.running === executionRunning
@@ -691,8 +708,8 @@ export class RuntimeTaskLifecycleStore {
     }
     if (next.derived.isRunning) this.previousRunningTaskKeys.add(key)
     else this.previousRunningTaskKeys.delete(key)
-    if (isStandInMemoryReviewTask(next.task ?? next.address)) {
-      return this.clearMemoryReviewUnread(key, machine) || changed
+    if (suppressesRuntimeTaskCompletionReminder(next.task ?? next.address)) {
+      return this.clearCompletionUnread(key, machine) || changed
     }
     // A task is read only while its pane is open and the window is focused.
     // Background completion of the open task still needs an unread reminder.
@@ -851,8 +868,8 @@ export class RuntimeTaskLifecycleStore {
 
   private restoreMachineUnread(key: string, machine: RuntimeTaskMachine): void {
     const snapshot = machine.getSnapshot()
-    if (isStandInMemoryReviewTask(snapshot.task ?? snapshot.address)) {
-      this.clearMemoryReviewUnread(key, machine)
+    if (suppressesRuntimeTaskCompletionReminder(snapshot.task ?? snapshot.address)) {
+      this.clearCompletionUnread(key, machine)
       return
     }
     const currentTaskVisible = key === this.currentTaskKey && this.windowFocused
@@ -879,7 +896,7 @@ export class RuntimeTaskLifecycleStore {
     }
   }
 
-  private clearMemoryReviewUnread(key: string, machine: RuntimeTaskMachine): boolean {
+  private clearCompletionUnread(key: string, machine: RuntimeTaskMachine): boolean {
     this.deferredGoalUnreadTaskKeys.delete(key)
     if (this.unreadStateByTask.get(key)?.unread) this.recordUnreadState(key, false)
     return machine.dispatch({ type: 'marked_read' })
@@ -935,6 +952,8 @@ export class RuntimeTaskLifecycleStore {
       return
     }
     this.publishPending = false
+    const measure = import.meta.env.VITE_WEWORK_E2E === 'true'
+    const startedAt = measure ? performance.now() : 0
     const previousTasks = this.snapshot.tasks
     const trackTaskChanges = this.taskChangesListeners.size > 0
     const changedKeys = this.removedTaskKeys
@@ -978,8 +997,10 @@ export class RuntimeTaskLifecycleStore {
         busyTaskKeys: sameBusy ? sidebar.busyTaskKeys : busyTaskKeys,
       }
     }
+    const projectedAt = measure ? performance.now() : 0
     this.persistUnreadKeys()
     this.persistRunningKeys()
+    const persistedAt = measure ? performance.now() : 0
     const migratedListeners = this.reindexTaskListeners()
     this.listeners.forEach(listener => listener())
     if (changedKeys.size)
@@ -990,6 +1011,20 @@ export class RuntimeTaskLifecycleStore {
     for (const entry of migratedListeners) {
       if (!changedKeys.has(entry.key) && this.taskListeners.get(entry.key)?.has(entry))
         entry.notify()
+    }
+    if (measure) {
+      const durationMs = performance.now() - startedAt
+      if (durationMs >= 16) {
+        logRuntimeTaskCreateStage('runtime-slow-lifecycle-publication', {
+          startedAt,
+          durationMs,
+          projectionMs: projectedAt - startedAt,
+          persistenceMs: persistedAt - projectedAt,
+          notificationMs: durationMs - (persistedAt - startedAt),
+          taskCount: tasks.size,
+          changedTaskCount: changedKeys.size,
+        })
+      }
     }
   }
 
@@ -1010,12 +1045,10 @@ export class RuntimeTaskLifecycleStore {
 
   private persistUnreadKeys(): void {
     if (typeof window === 'undefined') return
-    const keys = new Set(
-      [...this.unreadStateByTask].filter(([, state]) => state.unread).map(([key]) => key)
-    )
-    for (const key of keys) {
-      const machine = this.machines.get(key)
-      if (machine && !machine.getSnapshot().derived.shouldShowUnread) keys.delete(key)
+    const { tasks, unreadTaskKeys } = this.snapshot
+    const keys = new Set<string>()
+    for (const [key, state] of this.unreadStateByTask) {
+      if (state.unread && (!tasks.has(key) || unreadTaskKeys.has(key))) keys.add(key)
     }
     const serialized = serializeTaskKeys(keys)
     if (serialized === this.persistedUnreadSerialized) return

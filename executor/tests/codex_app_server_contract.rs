@@ -264,11 +264,12 @@ async fn codex_app_server_engine_drives_thread_and_turn_over_json_rpc() {
     assert_eq!(messages[2]["params"]["model"], "gpt-5");
     assert_eq!(messages[2]["params"]["cwd"], "/tmp/wegent/project");
     assert_eq!(messages[2]["params"]["permissions"], ":danger-full-access");
+    assert_eq!(messages[2]["params"]["approvalsReviewer"], "auto_review");
     assert_eq!(
         messages[2]["params"]["approvalPolicy"],
         json!({
             "granular": {
-                "sandbox_approval": false,
+                "sandbox_approval": true,
                 "rules": false,
                 "skill_approval": false,
                 "request_permissions": false,
@@ -303,11 +304,12 @@ async fn codex_app_server_engine_drives_thread_and_turn_over_json_rpc() {
         json!({"type": "text", "text": "implement feature", "text_elements": []})
     );
     assert_eq!(messages[3]["params"]["permissions"], ":danger-full-access");
+    assert_eq!(messages[3]["params"]["approvalsReviewer"], "auto_review");
     assert_eq!(
         messages[3]["params"]["approvalPolicy"],
         json!({
             "granular": {
-                "sandbox_approval": false,
+                "sandbox_approval": true,
                 "rules": false,
                 "skill_approval": false,
                 "request_permissions": false,
@@ -991,10 +993,9 @@ async fn codex_app_server_receives_normalized_developer_path() {
     assert!(matches!(outcome, ExecutionOutcome::Completed { .. }));
     let messages = read_json_lines(&log_path);
     let args = messages[0]["args"].as_array().unwrap();
-    assert_config_arg(
-        args,
-        "shell_environment_policy.set.PATH=\"/usr/bin:/bin:/custom/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/Library/Apple/usr/bin\"",
-    );
+    assert!(args.iter().filter_map(Value::as_str).all(|arg| {
+        !arg.starts_with("shell_environment_policy.set.PATH=")
+    }), "the task shell must inherit PATH additions made by Codex at startup");
     let path = messages[0]["env"]["PATH"].as_str().unwrap();
     assert!(path.starts_with("/usr/bin:/bin:/custom/bin:/opt/homebrew/bin"));
     assert_eq!(path.matches("/opt/homebrew/bin").count(), 1);
@@ -1875,7 +1876,7 @@ while IFS= read -r line; do
           printf '%s\n' '{{"method":"thread/goal/updated","params":{{"threadId":"thread-1","goal":{{"status":"complete"}}}}}}'
           printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"thread-1","turn":{{"id":"goal-turn","status":"completed"}}}}}}'
         fi
-        printf '{{"id":%s,"result":{{"modelProvider":"~","thread":{{"id":"thread-1","modelProvider":"~"}}}}}}\n' "$request_id"
+        printf '{{"id":%s,"result":{{"modelProvider":"~","approvalsReviewer":"auto_review","activePermissionProfile":{{"id":":danger-full-access"}},"thread":{{"id":"thread-1","modelProvider":"~"}}}}}}\n' "$request_id"
       fi
       ;;
     *'"method":"thread/start"'*)

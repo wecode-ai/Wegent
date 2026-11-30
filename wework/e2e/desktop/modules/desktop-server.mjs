@@ -179,6 +179,9 @@ import {
   GUIDANCE_SCROLL_ACTIVE_PROMPT,
   GUIDANCE_SCROLL_COMPLETION_TEXT,
   GUIDANCE_SCROLL_MESSAGE,
+  GUIDANCE_ATTACHMENT_CONTENT,
+  GUIDANCE_CORRECTION_PROMPT,
+  GUIDANCE_CORRECTION_COMPLETION,
   GUIDANCE_SCROLL_PRE_TOOL_TEXT,
   GUIDANCE_SCROLL_PROMPT,
   GUIDANCE_SCROLL_RESPONSE,
@@ -626,16 +629,6 @@ class DesktopE2EServer {
     this.followUpRelease = new Promise(resolvePromise => {
       this.releaseFollowUp = resolvePromise
     })
-    this.guidanceScrollStage = 'setup'
-    this.guidanceScrollToolRelease = new Promise(resolvePromise => {
-      this.releaseGuidanceScrollTool = resolvePromise
-    })
-    this.guidanceScrollCompletionRelease = new Promise(resolvePromise => {
-      this.releaseGuidanceScrollResponse = resolvePromise
-    })
-    this.guidanceScrollGuidanceArrival = new Promise(resolvePromise => {
-      this.releaseGuidanceScrollGuidanceArrival = resolvePromise
-    })
     this.retryCompletionRelease = new Promise(resolvePromise => {
       this.releaseRetryCompletion = resolvePromise
     })
@@ -767,10 +760,13 @@ class DesktopE2EServer {
     desktopScenario?.attachServer?.(this.server)
   }
 
-  async start() {
+  async start({
+    modelPort = DESKTOP_MODEL_SERVER_PORT,
+    controlPort = DESKTOP_CONTROL_SERVER_PORT,
+  } = {}) {
     await Promise.all([
-      this.listen(this.server, DESKTOP_MODEL_SERVER_PORT),
-      this.listen(this.controlServer, DESKTOP_CONTROL_SERVER_PORT),
+      this.listen(this.server, modelPort),
+      this.listen(this.controlServer, controlPort),
     ])
     const address = this.server.address()
     const controlAddress = this.controlServer.address()
@@ -874,10 +870,12 @@ class DesktopE2EServer {
   }
 
   fail(error, response) {
-    if (!response.headersSent) {
-      json(response, 500, { error: error instanceof Error ? error.message : String(error) })
-    } else if (!response.writableEnded) {
-      response.destroy(error instanceof Error ? error : undefined)
+    if (response) {
+      if (!response.headersSent) {
+        json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+      } else if (!response.writableEnded) {
+        response.destroy(error instanceof Error ? error : undefined)
+      }
     }
     if (this.fatalError) return
     this.fatalError = error instanceof Error ? error : new Error(String(error))
@@ -979,6 +977,7 @@ class DesktopE2EServer {
         'cancellation',
         'send_rejection',
         'guidance_scroll',
+        'guidance_attachment',
         'queue_management',
         'retry',
         'rate_limit',
@@ -1023,6 +1022,18 @@ class DesktopE2EServer {
       `Unknown desktop E2E scenario: ${scenario}`
     )
     this.scenario = scenario
+    if (scenario === 'guidance_scroll' || scenario === 'guidance_attachment') {
+      this.guidanceScrollStage = scenario === 'guidance_scroll' ? 'setup' : 'active'
+      this.guidanceScrollToolRelease = new Promise(resolvePromise => {
+        this.releaseGuidanceScrollTool = resolvePromise
+      })
+      this.guidanceScrollCompletionRelease = new Promise(resolvePromise => {
+        this.releaseGuidanceScrollResponse = resolvePromise
+      })
+      this.guidanceScrollGuidanceArrival = new Promise(resolvePromise => {
+        this.releaseGuidanceScrollGuidanceArrival = resolvePromise
+      })
+    }
   }
 
   holdScenarioResponse(scenario) {
@@ -3080,8 +3091,8 @@ class DesktopE2EServer {
       assert.fail(`Unexpected desktop E2E model stage: ${this.modelStage}`)
     }
 
-    if (this.scenario === 'guidance_scroll') {
-      this.recordScenarioRequest('guidance_scroll', modelRequest)
+    if (this.scenario === 'guidance_scroll' || this.scenario === 'guidance_attachment') {
+      this.recordScenarioRequest(this.scenario, modelRequest)
       if (this.guidanceScrollStage === 'setup') {
         assert.ok(
           JSON.stringify(body).includes(GUIDANCE_SCROLL_PROMPT),
@@ -3133,16 +3144,35 @@ class DesktopE2EServer {
         return
       }
       if (this.guidanceScrollStage === 'awaiting_guidance') {
-        assert.ok(
-          JSON.stringify(body).includes(GUIDANCE_SCROLL_MESSAGE),
-          'The active turn did not apply the queued guidance'
-        )
+        if (this.scenario === 'guidance_scroll') {
+          assert.ok(
+            JSON.stringify(body).includes(GUIDANCE_SCROLL_MESSAGE),
+            'The active turn did not apply the queued guidance'
+          )
+          assert.ok(
+            JSON.stringify(body).includes(GUIDANCE_ATTACHMENT_CONTENT),
+            'The guidance did not deliver the attached file contents to the model'
+          )
+        }
         this.guidanceScrollStage = 'complete'
         this.releaseGuidanceScrollGuidanceArrival()
         await this.guidanceScrollCompletionRelease
         this.writeSse(response, [
           responseCreated(responseId),
           assistantMessage(GUIDANCE_SCROLL_COMPLETION_TEXT),
+          responseCompleted(responseId),
+        ])
+        return
+      }
+      if (this.guidanceScrollStage === 'complete') {
+        assert.ok(
+          latestModelInputText(body).includes(GUIDANCE_CORRECTION_PROMPT),
+          'The new turn did not receive the guidance correction'
+        )
+        this.guidanceScrollStage = 'corrected'
+        this.writeSse(response, [
+          responseCreated(responseId),
+          assistantMessage(GUIDANCE_CORRECTION_COMPLETION),
           responseCompleted(responseId),
         ])
         return

@@ -2,9 +2,10 @@
 use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::personal_stand_in::{
-    source_collection_namespace, source_provider, stand_in_collection_connection,
-    stand_in_connection, stand_in_identities,
+    requires_dingtalk_delegation, source_collection_namespace, source_provider,
+    stand_in_collection_connection, stand_in_connection, stand_in_identities,
 };
+use crate::task_runtime::stand_in_projection::project_visible_work;
 
 #[derive(Clone, Copy)]
 enum ConnectionSubscriber {
@@ -161,6 +162,13 @@ impl RuntimeWorkRpcHandler {
                 .map_err(settings_error)?
             {
                 self.reconcile_connection_dispatch(&store, user, &mut work)?;
+                let messages = store
+                    .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
+                    .map_err(settings_error)?;
+                let Some(visible) = project_visible_work(&settings, work, messages) else {
+                    continue;
+                };
+                let work = visible.work;
                 if work["status"] != "pending" {
                     continue;
                 }
@@ -170,14 +178,13 @@ impl RuntimeWorkRpcHandler {
                 else {
                     continue;
                 };
-                for message in store
-                    .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
-                    .map_err(settings_error)?
-                {
+                for message in visible.messages {
                     let source = &message["source"];
                     if message["dispatchStatus"] != "pending"
-                        || !stand_in_collection_connection(role, source)
-                            .is_some_and(|connection| connection["policy"]["automatic"] == true)
+                        || !stand_in_collection_connection(role, source).is_some_and(|connection| {
+                            connection["policy"]["automatic"] == true
+                                && !requires_dingtalk_delegation(role, connection)
+                        })
                     {
                         continue;
                     }
@@ -267,15 +274,16 @@ impl RuntimeWorkRpcHandler {
                 AppIpcError::new("connection_response_invalid", "Missing connection events")
             })?
             .clone();
-        let checkpoint = page["nextCheckpoint"].as_object().ok_or_else(|| {
+        let checkpoint = page["nextCheckpoint"].as_object().cloned().ok_or_else(|| {
             AppIpcError::new(
                 "connection_response_invalid",
                 "Missing connection checkpoint",
             )
         })?;
         validate_collection_version(store, user, &self.device_id, settings_version)?;
+        let next = json!({"checkpoint":checkpoint});
         let event_count = messages.len();
-        let page = (messages, json!({"checkpoint":checkpoint}));
+        let page = (messages, next);
         let next = self
             .collect_connection_page(store, user, source, roles, page)
             .await?;
@@ -343,6 +351,9 @@ impl RuntimeWorkRpcHandler {
                     continue;
                 };
                 matched = true;
+                if requires_dingtalk_delegation(role, grant) {
+                    continue;
+                }
                 if !source_accepts_message(grant, &message) {
                     log_dingtalk_group_intake(
                         source,
@@ -463,6 +474,9 @@ fn collection_sources(
         .filter(|identity| identity["enabled"] == true)
     {
         for source in identity["connections"].as_array().into_iter().flatten() {
+            if requires_dingtalk_delegation(identity, source) {
+                continue;
+            }
             let key = json!([
                 source_collection_namespace(source),
                 source["kind"],

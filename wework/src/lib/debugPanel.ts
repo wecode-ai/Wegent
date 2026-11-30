@@ -9,7 +9,6 @@ import type { RuntimePaneStatus } from '@/features/workbench/runtimePaneStatus'
 import type {
   RuntimeDeviceWorkspace,
   RuntimeTaskAddress,
-  RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/api'
 import type {
@@ -288,6 +287,10 @@ let originalDebug: ConsoleDebug | null = null
 let workbenchSnapshot: WorkbenchDebugSnapshot['workbench'] = null
 let paneSnapshot: RuntimePaneDebugSnapshot | null = null
 const debugLogs: DebugLogEntry[] = []
+const sanitizedRuntimeWorkspaces = new WeakMap<
+  RuntimeDeviceWorkspace,
+  RuntimeDeviceWorkspaceDebug
+>()
 
 export function installDebugPanelLogCapture() {
   if (installed) return
@@ -313,8 +316,9 @@ export function updateWorkbenchDebugSnapshot({
   cloudWorkStatus: CloudWorkStatus
   composer?: WorkbenchComposerDebugSnapshot | null
 }) {
-  const activeTask = findRuntimeTask(state.runtimeWork, state.currentRuntimeTask)
   const activeWorkspace = findRuntimeWorkspace(state.runtimeWork, state.currentRuntimeTask)
+  const activeTask =
+    activeWorkspace?.tasks.find(task => task.taskId === state.currentRuntimeTask?.taskId) ?? null
   const activeLifecycle = state.currentRuntimeTask
     ? lifecycle.tasks.get(getRuntimeTaskLifecycleKey(state.currentRuntimeTask))
     : null
@@ -409,20 +413,25 @@ export function getWorkbenchDebugSnapshot(): WorkbenchDebugSnapshot {
 }
 
 export function summarizeMessages(messages: WorkbenchMessage[]): MessageSummary {
-  const activeAssistantMessage =
-    messages.findLast(message => message.role === 'assistant' && message.status === 'streaming') ??
-    null
-  const lastMessage = messages.at(-1) ?? null
-
-  return {
-    total: messages.length,
-    byRole: countBy(messages, message => message.role || 'unknown'),
-    byStatus: countBy(messages, message => message.status || 'unknown'),
-    activeAssistantMessage: activeAssistantMessage
-      ? createMessageSummaryItem(activeAssistantMessage)
-      : null,
-    lastMessage: lastMessage ? createMessageSummaryItem(lastMessage) : null,
+  const byRole: Record<string, number> = {}
+  const byStatus: Record<string, number> = {}
+  let activeAssistant: WorkbenchMessage | undefined
+  for (const message of messages) {
+    const role = message.role || 'unknown'
+    const status = message.status || 'unknown'
+    byRole[role] = (byRole[role] ?? 0) + 1
+    byStatus[status] = (byStatus[status] ?? 0) + 1
+    if (role === 'assistant' && status === 'streaming') activeAssistant = message
   }
+  const last = messages.at(-1)
+  const lastMessage = last ? createMessageSummaryItem(last) : null
+  const activeAssistantMessage =
+    activeAssistant && activeAssistant !== last
+      ? createMessageSummaryItem(activeAssistant)
+      : activeAssistant
+        ? lastMessage
+        : null
+  return { total: messages.length, byRole, byStatus, activeAssistantMessage, lastMessage }
 }
 
 export function summarizeRuntimePaneMemory({
@@ -619,7 +628,11 @@ function sanitizeRuntimeWorkspace(
   workspace: RuntimeDeviceWorkspace | null
 ): RuntimeDeviceWorkspaceDebug | null {
   if (!workspace) return null
-  return {
+  // Lifecycle publications reuse the work list until the next list response.
+  // Its workspace contains only list metadata, which is independent of live turns.
+  const cached = sanitizedRuntimeWorkspaces.get(workspace)
+  if (cached) return cached
+  const sanitized = {
     deviceId: workspace.deviceId,
     deviceName: workspace.deviceName ?? null,
     workspacePath: workspace.workspacePath,
@@ -630,6 +643,8 @@ function sanitizeRuntimeWorkspace(
       .map(task => sanitizeRuntimeTaskSummary(task))
       .filter((task): task is RuntimeTaskSummaryDebug => task !== null),
   }
+  sanitizedRuntimeWorkspaces.set(workspace, sanitized)
+  return sanitized
 }
 
 function createMessageSummaryItem(message: WorkbenchMessage): MessageSummaryItem {
@@ -980,15 +995,6 @@ function summarizeRuntimeWork(
   }
 }
 
-function findRuntimeTask(
-  runtimeWork: RuntimeWorkListResponse | null,
-  address: RuntimeTaskAddress | null
-): RuntimeTaskSummary | null {
-  const workspace = findRuntimeWorkspace(runtimeWork, address)
-  if (!workspace || !address) return null
-  return workspace.tasks.find(task => task.taskId === address.taskId) ?? null
-}
-
 function findRuntimeTaskProjectKey(
   runtimeWork: RuntimeWorkListResponse | null,
   address: RuntimeTaskAddress | null
@@ -1027,12 +1033,4 @@ function findRuntimeWorkspace(
         workspace.tasks.some(task => task.taskId === address.taskId)
     ) ?? null
   )
-}
-
-function countBy<T>(items: T[], getKey: (item: T) => string): Record<string, number> {
-  return items.reduce<Record<string, number>>((counts, item) => {
-    const key = getKey(item)
-    counts[key] = (counts[key] ?? 0) + 1
-    return counts
-  }, {})
 }

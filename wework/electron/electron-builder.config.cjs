@@ -8,6 +8,7 @@ const updateBaseUrl =
   process.env.WEWORK_UPDATE_BASE_URL ||
   'https://github.com/wecode-ai/Wegent/releases/download/wework-updater'
 const identity = resolveBuildIdentity()
+const feedbackUrl = process.env.VITE_WEWORK_FEEDBACK_URL?.trim()
 const useCustomMacosNotarization =
   process.env.WEWORK_CUSTOM_MACOS_NOTARIZATION?.trim().toLowerCase() === 'true'
 const onlineUpdateBuild = process.env.WEWORK_ONLINE_UPDATE_BUILD?.trim().toLowerCase() === 'true'
@@ -45,6 +46,7 @@ module.exports = {
     weworkExecutableName: identity.executableName,
     ...(identity.executorNamespace ? { weworkExecutorNamespace: identity.executorNamespace } : {}),
     ...(identity.backendUrl ? { weworkBackendUrl: identity.backendUrl } : {}),
+    ...(feedbackUrl ? { weworkFeedbackUrl: feedbackUrl } : {}),
     ...(identity.socketUrl ? { weworkSocketUrl: identity.socketUrl } : {}),
   },
   directories: {

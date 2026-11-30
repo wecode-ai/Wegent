@@ -8,12 +8,14 @@ export class PreferencesStore {
   private failure: LocalJsonReadError | null = null
   private readonly writes = new Set<Promise<unknown>>()
   private closing?: Promise<void>
+  private diagnosticsConsent = new AbortController()
 
   constructor(private readonly dataDirectory: string) {}
 
   close(): Promise<void> {
     if (this.closing) return this.closing
     this.closed = true
+    this.diagnosticsConsent.abort()
     const writes = Promise.allSettled(this.writes)
     this.closing = this.operation.then(async () => {
       const failed = (await writes).find(write => write.status === 'rejected')
@@ -41,6 +43,13 @@ export class PreferencesStore {
     patch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ): Promise<Record<string, unknown>> {
+    const revoking = patch.telemetryEnabled === false || patch.detailedTelemetryEnabled === false
+    const consent = this.diagnosticsConsent
+    if (revoking) {
+      consent.abort()
+      this.diagnosticsConsent = new AbortController()
+      this.diagnosticsConsent.abort()
+    }
     return this.trackWrite(async () => {
       const current = await this.readFile()
       if (this.readFailure) throw this.readFailure
@@ -50,14 +59,21 @@ export class PreferencesStore {
           ? Number(current.telemetryConsentRevision)
           : 0
       if (
-        patch.telemetryEnabled === true &&
+        (patch.telemetryEnabled === true || patch.detailedTelemetryEnabled === true) &&
         expectedTelemetryConsentRevision !== undefined &&
         expectedTelemetryConsentRevision !== revision
       )
         throw new Error('Telemetry preference changed in another window; refresh and retry')
       const preferences = { ...current, ...patch }
       delete preferences.telemetryConsentRevision
-      if (typeof patch.telemetryEnabled === 'boolean') {
+      if (revoking) {
+        preferences.detailedTelemetryEnabled = false
+        delete preferences.detailedTelemetryDestination
+      }
+      if (
+        typeof patch.telemetryEnabled === 'boolean' ||
+        typeof patch.detailedTelemetryEnabled === 'boolean'
+      ) {
         preferences.telemetryConsentRevision = revision + 1
       } else if (Object.hasOwn(current, 'telemetryConsentRevision')) {
         preferences.telemetryConsentRevision = revision
@@ -69,11 +85,34 @@ export class PreferencesStore {
         mode: 0o600,
       })
       await rename(temporary, path)
+      if (
+        !this.closed &&
+        consent === this.diagnosticsConsent &&
+        patch.detailedTelemetryEnabled === true &&
+        preferences.telemetryEnabled === true
+      ) {
+        this.diagnosticsConsent = new AbortController()
+        consent.abort()
+      }
       return preferences
     })
   }
 
+  async readDiagnosticsConsent() {
+    const { signal } = this.diagnosticsConsent
+    if (signal.aborted) return
+    const preferences = await this.read()
+    if (
+      signal.aborted ||
+      preferences.telemetryEnabled !== true ||
+      preferences.detailedTelemetryEnabled !== true
+    )
+      return
+    return { signal, destination: preferences.detailedTelemetryDestination }
+  }
+
   clear(): Promise<void> {
+    this.diagnosticsConsent.abort()
     return this.trackWrite(() => rm(this.path(), { force: true }))
   }
 

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { isEffectivePackagedApplication } from './host/application-packaging-mode.js'
 import {
   resolveWorkbenchCodexHome,
+  resolveWorkbenchExecutorHome,
   resolveWorkbenchPaths,
   resolveWorkbenchUserData,
 } from './runtime/workbench-environment.js'
@@ -272,7 +273,21 @@ async function launchSelectedRelease(
   metadata: ReleaseMetadata,
   forwardedArguments: () => string[]
 ): Promise<void> {
-  if (!(await settleReleaseBeforeStartup(store, dataDirectory, confirmStartupDataRestore)))
+  const homeOptions = {
+    environment: process.env,
+    metadata,
+    homeDirectory: app.getPath('home'),
+  }
+  const executorHome = resolveWorkbenchExecutorHome(homeOptions)
+  if (
+    !(await settleReleaseBeforeStartup(
+      store,
+      dataDirectory,
+      confirmStartupDataRestore,
+      false,
+      executorHome
+    ))
+  )
     throw new Error(
       app.getLocale().startsWith('zh')
         ? '更新数据等待恢复确认，原始数据已保留。'
@@ -281,15 +296,11 @@ async function launchSelectedRelease(
   const active = await store.active()
   if (!active) throw new Error('Active release is missing')
   try {
-    const homeOptions = {
-      environment: process.env,
-      metadata,
-      homeDirectory: app.getPath('home'),
-    }
     const paths = resolveWorkbenchPaths(homeOptions)
     await prepareReleaseAfterStop(store, active, dataDirectory, {
       workbenchRoot: paths.root,
       codexHome: resolveWorkbenchCodexHome(homeOptions),
+      executorHome,
     })
   } catch (error) {
     const pending = await store.activation()

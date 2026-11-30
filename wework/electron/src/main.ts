@@ -6,6 +6,7 @@ import {
   storedLocalProxyConfig,
   normalizeLocalProxyUrl,
 } from './shared/local-proxy-config.js'
+import { readNativeDialogCopy } from './host/native-dialog-copy.js'
 import { confirmCoreDshPluginInstall } from './host/core-dsh-plugin-approval.js'
 import './host/process-output-bootstrap.js'
 import { MCP_APP_SCHEME } from './host/mcp-app-documents.js'
@@ -79,6 +80,7 @@ import { SmartAppManager, type SmartAppRuntimeHost } from './host/smart-app-mana
 import { resolveDownloadsDirectory } from './host/downloads-directory.js'
 import { DownloadTargetPolicy } from './host/download-target-policy.js'
 import { SystemSleepController } from './host/system-sleep-controller.js'
+import { ModelDiagnosticsServer } from './host/model-diagnostics-server.js'
 import { PreferencesStore } from './host/preferences-store.js'
 import { DesktopAppearanceController } from './host/appearance-theme.js'
 import { normalizeAppearanceThemeSnapshot } from './host/appearance-theme-contract.js'
@@ -99,6 +101,8 @@ import {
   EmbeddedBrowserManager,
 } from './host/embedded-browser-manager.js'
 import { EmbeddedBrowserBridge } from './host/embedded-browser-bridge.js'
+import { LiveProcessDiagnostics } from './host/live-process-diagnostics.js'
+import { LiveRendererDiagnostics } from './host/live-renderer-diagnostics.js'
 import { WeworkDesktopControlBridge } from './host/wework-desktop-control-bridge.js'
 import { completeE2ERuntimeControl } from './host/e2e-runtime-request.js'
 import {
@@ -127,6 +131,7 @@ import {
   registerApplicationActivation,
 } from './host/window-presentation.js'
 import { handlePopoutWindowInput } from './host/popout-window-shortcuts.js'
+import { createProcessExplorerFixture } from './host/process-explorer-fixture.js'
 import { createWeworkProcessExplorerService } from './host/process-explorer-service.js'
 import { DesktopRuntime } from './runtime/desktop-runtime.js'
 import { detectCoreDshStartupPluginFailure } from './host/core-dsh-startup-failure.js'
@@ -205,6 +210,7 @@ import {
 import type { BrandRuntimeMetadata } from './runtime/brand-runtime-environment.js'
 import {
   prepareWorkbenchEnvironment,
+  resolveWorkbenchExecutorHome,
   resolveWorkbenchPaths,
   resolveWorkbenchUserData,
 } from './runtime/workbench-environment.js'
@@ -429,6 +435,7 @@ let shutdownPromise: Promise<void> | null = null
 let dockVisible = true
 let e2eForegroundActivationAllowed = false
 let preferences: PreferencesStore | null = null
+let modelDiagnosticsServer: ModelDiagnosticsServer | null = null
 let desktopPreferences: DesktopPreferencesController | null = null
 let performanceRecorder: PerformanceRecorder | null = null
 let rendererStorage: RendererStorageStore | null = null
@@ -600,6 +607,7 @@ app.on('web-contents-created', (_event, contents) => {
         ? {
             pathname: route.pathname,
             projectId: route.searchParams.get('projectId'),
+            hasIssueFocus: route.searchParams.has('focusRequest'),
             projectStore: route.searchParams.get('projectStore'),
             workspaceTab: route.searchParams.get('workspaceTab'),
           }
@@ -638,6 +646,7 @@ app.on('web-contents-created', (_event, contents) => {
     if (
       process.env.VITE_WEWORK_E2E === 'true' &&
       (message.startsWith('[interaction-focus-state]') ||
+        message.startsWith('[wework-scheme]') ||
         message.startsWith('[desktop-e2e-drag-start] '))
     )
       console.info(redactLog(message).slice(0, 4096))
@@ -688,13 +697,11 @@ app.on('web-contents-created', (_event, contents) => {
     })
   })
 })
-const executorHome =
-  process.env.WEGENT_EXECUTOR_HOME?.trim() ||
-  resolveWorkbenchPaths({
-    environment: process.env,
-    metadata: packageMetadata,
-    homeDirectory: app.getPath('home'),
-  }).desktop
+const executorHome = resolveWorkbenchExecutorHome({
+  environment: process.env,
+  metadata: packageMetadata,
+  homeDirectory: app.getPath('home'),
+})
 const startupRendererLog = new RuntimeDiagnosticsLog(
   join(app.getPath('logs'), 'renderer-startup.log'),
   ''
@@ -718,6 +725,7 @@ const logRetention = new LogRetentionService({
 const appUpdates = new AppUpdateService({
   store: releaseStore,
   dataDirectory: app.getPath('userData'),
+  executorHome,
   currentVersion: app.getVersion(),
   executable: process.execPath,
   resources: process.resourcesPath,
@@ -1459,7 +1467,9 @@ async function openProcessExplorerWindow(): Promise<void> {
     backgroundColor: desktopAppearance.current().backgroundColor,
     show: false,
     webPreferences: {
-      backgroundThrottling: workbenchBackgroundThrottling(process.platform),
+      // Keep the default throttling: the explorer pauses sampling while
+      // `document.hidden`, which stays false on macOS and Linux when
+      // background throttling is disabled.
       preload: dshPreloadPath,
       nodeIntegration: false,
       contextIsolation: true,
@@ -2414,7 +2424,7 @@ async function shutdown(keepStartupSplash: boolean): Promise<void> {
   popoutShortcut = null
   const appshotsService = appshots
   appshots = null
-  embeddedBrowser?.stop()
+  const browserManagerStop = traceShutdownStep('browser-manager', () => embeddedBrowser?.stop())
   browserAnnotations = null
   const browserBridge = embeddedBrowserBridge
   embeddedBrowserBridge = null
@@ -2425,6 +2435,8 @@ async function shutdown(keepStartupSplash: boolean): Promise<void> {
   const development = pluginDevelopment
   pluginDevelopment = null
   const stoppedServices = await Promise.allSettled([
+    browserManagerStop,
+    traceShutdownStep('model-diagnostics', () => modelDiagnosticsServer?.stop()),
     traceShutdownStep('browser-bridge', () => browserBridge?.stop()),
     traceShutdownStep('control-bridge', () => controlBridge?.stop()),
     traceShutdownStep('computer-use', () => computerUseService?.stop()),
@@ -2553,6 +2565,7 @@ async function configureDesktopRuntime(): Promise<void> {
     cacheDirectory: join(app.getPath('userData'), 'cache'),
     downloadsDirectory,
     logDirectories: runtimeLogDirectories,
+    feedbackUrl: environment.VITE_WEWORK_FEEDBACK_URL,
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
   const modelConfiguration = new ModelConfigurationStore(
@@ -2575,13 +2588,17 @@ async function configureDesktopRuntime(): Promise<void> {
       dispose: () => {},
     },
     input => cloudModelRuntime!.transport(input),
-    async targetUrl => {
-      const raw = (await rendererStorage!.read())[LOCAL_PROXY_SETTINGS_STORAGE_KEY]
+    async (targetUrl, trace) => {
+      const entries = await trace.run('proxy-settings', () => rendererStorage!.read())
+      const raw = entries[LOCAL_PROXY_SETTINGS_STORAGE_KEY]
       const config = storedLocalProxyConfig(raw ? JSON.parse(raw) : {})
       if (config.mode === 'custom') return normalizeLocalProxyUrl(config.proxyUrl) || null
       if (config.mode === 'direct') return null
-      return resolveSystemProxy(session.defaultSession, targetUrl)
-    }
+      return trace.run('system-proxy', () => resolveSystemProxy(session.defaultSession, targetUrl))
+    },
+    process.env.VITE_WEWORK_E2E === 'true'
+      ? event => console.debug('[native-model-request] ' + JSON.stringify(event))
+      : undefined
   )
   embeddedBrowser = new EmbeddedBrowserManager(
     app.getPath('userData'),
@@ -2615,8 +2632,67 @@ async function configureDesktopRuntime(): Promise<void> {
     console.warn('[browser] Browser bridge is unavailable', error)
     logStartupStep('embedded-browser-bridge', 'failed')
   }
+  const instanceId = desktopControlInstanceId()
+  const diagnosticsRoot = join(app.getPath('userData'), 'diagnostics')
+  const rendererDiagnostics = new LiveRendererDiagnostics(
+    () => mainWindow?.webContents ?? null,
+    diagnosticsRoot
+  )
+  const processDiagnostics = new LiveProcessDiagnostics(
+    diagnosticsRoot,
+    app.getPath('logs'),
+    () => ({
+      renderer: mainWindow?.webContents.getOSProcessId(),
+      executor: desktopRuntime?.diagnostics().executorPid,
+    })
+  )
   desktopControlBridge = new WeworkDesktopControlBridge({
-    instanceId: desktopControlInstanceId(),
+    instanceId,
+    diagnostics: async input => {
+      if (input.action === 'feedback-destination') return feedback.destination()
+      if (input.action === 'submit-feedback-report') {
+        const window = mainWindow
+        if (!window || window.isDestroyed()) throw new Error('The Wework window is unavailable')
+        const { projectId, reportId, title, description } = input as Record<string, string>
+        const copy = await readNativeDialogCopy(nativeDialogLanguage)
+        const { response } = await dialog.showMessageBox(window, {
+          type: 'question',
+          message: copy.feedback_submit_native_confirmation,
+          detail: `${feedback.feedbackHost} · ${projectId}\n\n${title}\n\n${description}`,
+          buttons: [copy.cancel, copy.feedback_submit],
+          defaultId: 0,
+          cancelId: 0,
+        })
+        if (response !== 1) return { state: 'cancelled' }
+        return feedback.submitReport(projectId, reportId, title, description)
+      }
+      if (input.action === 'inspect-conversation') {
+        if (!desktopRuntime) throw new Error('The local Executor is unavailable')
+        return desktopRuntime.requestExecutor('runtime.tasks.inspect_live_diagnostics', {
+          taskId: input.taskId,
+        })
+      }
+      if (input.action === 'status') {
+        return {
+          instanceId,
+          version: app.getVersion(),
+          platform: process.platform,
+          arch: process.arch,
+          mainPid: process.pid,
+          rendererPid: mainWindow?.webContents.getOSProcessId() ?? null,
+          executorPid: desktopRuntime?.diagnostics().executorPid ?? null,
+          electronProcesses: app.getAppMetrics().map(({ pid, type, cpu, memory }) => ({
+            pid,
+            type,
+            cpuPercent: cpu.percentCPUUsage,
+            workingSetKiB: memory.workingSetSize,
+          })),
+        }
+      }
+      return input.target === 'renderer' && (input.action === 'record' || input.action === 'heap')
+        ? rendererDiagnostics.dispatch(input)
+        : processDiagnostics.dispatch(input)
+    },
     instanceKind: pluginDevelopmentInstance ? 'core-dsh-plugin-development' : 'main',
     displayName:
       process.env.WEWORK_PLUGIN_DEVELOPMENT_TITLE?.trim() ||
@@ -2648,6 +2724,8 @@ async function configureDesktopRuntime(): Promise<void> {
       ? { devtools: new VerificationDevtools(() => webContents.getAllWebContents()) }
       : {}),
   })
+  const diagnosticsRecordPath = desktopControlBridge.diagnosticsRecordPath()
+  if (diagnosticsRecordPath) environment.WEWORK_DIAGNOSTICS_MCP_FILE = diagnosticsRecordPath
   logStartupStep('desktop-control-bridge', 'started')
   if (pythonRuntimeEnabled) {
     // Executors inherit the Python capability only after its listener is ready.
@@ -2695,6 +2773,7 @@ async function configureDesktopRuntime(): Promise<void> {
       runtimeHost: smartAppRuntimeHost,
     })
   }
+  const processExplorerFixture = createProcessExplorerFixture()
   const processExplorerService = createWeworkProcessExplorerService({
     windowLabel: contentsId => dshWindowLabels.get(contentsId) ?? null,
     embeddedBrowserLabel: contentsId => embeddedBrowser?.labelForContentsId(contentsId) ?? null,
@@ -2891,6 +2970,17 @@ async function configureDesktopRuntime(): Promise<void> {
             const target = processExplorerWindow
             if (target && !target.isDestroyed()) target.close()
           },
+          setProcessExplorerWindowHidden: hidden => {
+            const target = processExplorerWindow
+            if (!target || target.isDestroyed()) return
+            if (hidden) target.hide()
+            else {
+              target.show()
+              target.focus()
+            }
+          },
+          spawnProcessExplorerFixture: () => processExplorerFixture.spawn(),
+          stopProcessExplorerFixture: () => processExplorerFixture.stop(),
           dockVisible: () => dockVisible,
           rendererStartupReady,
           rendererStartupFailed: failure => {
@@ -3113,7 +3203,8 @@ function startDesktopRuntime(): Promise<void> {
           releaseStore,
           dataDirectory,
           confirmStartupDataRestore,
-          true
+          true,
+          executorHome
         )
         if (!proceed) {
           throw new Error(
@@ -3575,9 +3666,15 @@ async function desktopEnvironment(): Promise<NodeJS.ProcessEnv> {
       .join(delimiter)
   startupProgress.report('workspace')
   logStartupStep('workbench-environment', 'started')
+  modelDiagnosticsServer ??= new ModelDiagnosticsServer(requiredPreferences())
+  const diagnosticsEnvironment = await modelDiagnosticsServer.start().catch(() => {
+    console.warn('[telemetry] Local model diagnostics are unavailable')
+    return {}
+  })
   const environment = prepareWorkbenchEnvironment({
     environment: {
       ...runtimeEnvironment,
+      ...diagnosticsEnvironment,
       WEWORK_HARNESS_RUNTIME_ROOT: runtimeRoot,
       WEWORK_HARNESS_RESOURCE_ROOT:
         components?.coreDsh ?? join(componentResourcesRoot, 'harness-runtime'),
@@ -3599,9 +3696,13 @@ async function desktopEnvironment(): Promise<NodeJS.ProcessEnv> {
       ...(process.env.CODEX_BINARY_PATH?.trim() || !components || !existsSync(components.codex)
         ? {}
         : { CODEX_BINARY_PATH: components.codex, CODEX_BIN: components.codex }),
-      ...(process.env.DWS_BINARY_PATH?.trim() || !components || !existsSync(components.dws)
-        ? {}
-        : { DWS_BINARY_PATH: components.dws }),
+      ...(components && existsSync(components.dws)
+        ? {
+            ...(process.env.DWS_BINARY_PATH?.trim() ? {} : { DWS_BINARY_PATH: components.dws }),
+            WEWORK_COMPONENT_DWS_PATH: components.dws,
+            WEWORK_COMPONENT_DWS_SOURCE: components.dwsSource,
+          }
+        : {}),
     },
     metadata: packageMetadata,
     homeDirectory: app.getPath('home'),

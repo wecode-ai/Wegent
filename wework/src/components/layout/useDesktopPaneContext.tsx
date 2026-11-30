@@ -11,6 +11,7 @@ import { useAppPreferencesState } from '@/features/app-preferences/useAppPrefere
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { useRuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import { useTranslation } from '@/hooks/useTranslation'
+import { createConversationMentionReference } from '@/lib/conversation-mentions'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import {
   defaultAppearance,
@@ -89,6 +90,7 @@ export function useDesktopPaneContext({
     listDeviceDirectories,
     createDeviceDirectory,
     startNewChat,
+    startNewSkillChat,
     services,
     openRuntimeTask,
     workspaceTabId,
@@ -162,58 +164,6 @@ export function useDesktopPaneContext({
   const runtimeTaskDescription =
     paneSession.messages.find(message => message.role === 'user')?.content ?? ''
   const workbenchTitle = activeLocalHarnessSession?.title ?? runtimeTaskTitle
-  const feedbackDialogRequest: FeedbackDialogRequest = {
-    hasActiveTask: Boolean(currentRuntimeTask),
-    deviceId: currentRuntimeTask?.deviceId ?? null,
-    taskId: currentRuntimeTask?.taskId ?? null,
-    feedbackApi: services?.feedbackApi,
-    getTaskContext: async () => {
-      if (!currentRuntimeTask) {
-        return {
-          task: { state: 'new-conversation' },
-          modelSelection: projectChat.modelSelectionDiagnostics,
-          runtime: {
-            status: paneSession.status,
-            goal: paneSession.goal,
-          },
-        }
-      }
-      // The dialog owns this task independently of pane hydration and selection.
-      const transcript = await loadRuntimeTranscriptForPane(currentRuntimeTask, {
-        includeFullContent: true,
-        refresh: true,
-        isolated: true,
-      })
-      if (transcript.fullContent !== true) {
-        throw new Error('The complete task transcript is unavailable')
-      }
-      const { messages } = transcript
-      return {
-        modelSelection: projectChat.modelSelectionDiagnostics,
-        task: {
-          taskId: currentRuntimeTask.taskId ?? null,
-          deviceId: currentRuntimeTask.deviceId ?? null,
-          threadId: currentRuntimeTask.threadId ?? null,
-          workspacePath: currentRuntimeTask.workspacePath ?? null,
-          title: runtimeTaskTitle ?? messages.find(message => message.role === 'user')?.content,
-          status: runtimeTaskSummary?.status ?? null,
-        },
-        conversation: {
-          messages,
-          queuedMessages: paneSession.queuedMessages,
-          guidanceMessages: paneSession.guidanceMessages,
-          turnNavigation: paneSession.turnNavigation,
-        },
-        runtime: {
-          status: paneSession.status,
-          goal: paneSession.goal,
-          taskPlan: paneSession.taskPlan,
-          subagentStatuses: paneSession.subagentStatuses,
-        },
-      }
-    },
-  }
-  useRegisteredFeedbackDialogContext(workbenchVisible && paneActive, feedbackDialogRequest)
   const {
     activeDeliveryItem,
     associateRuntimeTaskWithExistingItem,
@@ -235,10 +185,12 @@ export function useDesktopPaneContext({
     finishDelivery,
     handleSelectCloudProject,
     openBoundProjectSpaceTask,
+    openIssueExecutionSource,
     openDelivery,
     pendingCloudProject,
     prepareSubmission,
     removeCloudProjectContext,
+    projectSpaceContextRetryAction,
     taskBoardAssociation,
     todoBindingError,
     visibleCloudMentionCandidates,
@@ -306,6 +258,70 @@ export function useDesktopPaneContext({
     contextView.getSnapshot
   )
   const currentRuntimeConversationSource = contextSnapshot.currentRuntimeConversationSource
+  const feedbackDialogRequest: FeedbackDialogRequest = {
+    hasActiveTask: Boolean(currentRuntimeTask),
+    deviceId: currentRuntimeTask?.deviceId ?? null,
+    taskId: currentRuntimeTask?.taskId ?? null,
+    feedbackApi: services?.feedbackApi,
+    startRepairChat: initialText =>
+      startNewSkillChat(['wework-runtime:repair-wework'], {
+        localDeviceOnly: true,
+        initialText: currentRuntimeConversationSource
+          ? `${createConversationMentionReference(
+              runtimeTaskSummary?.title ??
+                workbenchTitle ??
+                currentRuntimeConversationSource.taskId,
+              currentRuntimeConversationSource
+            )}\n\n${initialText}`
+          : initialText,
+      }),
+    getTaskContext: async () => {
+      if (!currentRuntimeTask) {
+        return {
+          task: { state: 'new-conversation' },
+          modelSelection: projectChat.modelSelectionDiagnostics,
+          runtime: {
+            status: paneSession.status,
+            goal: paneSession.goal,
+          },
+        }
+      }
+      // The dialog owns this task independently of pane hydration and selection.
+      const transcript = await loadRuntimeTranscriptForPane(currentRuntimeTask, {
+        includeFullContent: true,
+        refresh: true,
+        isolated: true,
+      })
+      if (transcript.fullContent !== true) {
+        throw new Error('The complete task transcript is unavailable')
+      }
+      const { messages } = transcript
+      return {
+        modelSelection: projectChat.modelSelectionDiagnostics,
+        task: {
+          taskId: currentRuntimeTask.taskId ?? null,
+          deviceId: currentRuntimeTask.deviceId ?? null,
+          threadId: currentRuntimeTask.threadId ?? null,
+          workspacePath: currentRuntimeTask.workspacePath ?? null,
+          title: runtimeTaskTitle ?? messages.find(message => message.role === 'user')?.content,
+          status: runtimeTaskSummary?.status ?? null,
+        },
+        conversation: {
+          messages,
+          queuedMessages: paneSession.queuedMessages,
+          guidanceMessages: paneSession.guidanceMessages,
+          turnNavigation: paneSession.turnNavigation,
+        },
+        runtime: {
+          status: paneSession.status,
+          goal: paneSession.goal,
+          taskPlan: paneSession.taskPlan,
+          subagentStatuses: paneSession.subagentStatuses,
+        },
+      }
+    },
+  }
+  useRegisteredFeedbackDialogContext(workbenchVisible && paneActive, feedbackDialogRequest)
   const workItemContextAvailable = Boolean(
     currentProjectSpaceRuntimeTask && boundCloudProject && boundCloudItem && boundProjectSpaceApi
   )
@@ -446,10 +462,12 @@ export function useDesktopPaneContext({
     finishDelivery,
     handleSelectCloudProject,
     openBoundProjectSpaceTask,
+    openIssueExecutionSource,
     openDelivery,
     pendingCloudProject,
     prepareSubmission,
     removeCloudProjectContext,
+    projectSpaceContextRetryAction,
     taskBoardAssociation,
     todoBindingError,
     visibleCloudMentionCandidates,

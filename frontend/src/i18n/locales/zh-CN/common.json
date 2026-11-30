@@ -694,8 +694,11 @@
       "confirm_disconnect_title": "断开应用连接",
       "confirm_disconnect": "断开“{{name}}”后需要重新授权才能继续使用，确定断开吗？",
       "retry": "重试",
-      "retry_succeeded": "连接已恢复",
-      "retry_failed": "重试失败，上游仍不可用",
+      "refresh": "刷新",
+      "refresh_needed": "需要刷新",
+      "refresh_hint": "任务用到此应用时，系统会自动尝试刷新授权。你也可以现在手动刷新。",
+      "refresh_succeeded": "连接已刷新",
+      "refresh_failed": "刷新连接失败",
       "upstream_error": "上游异常：{{message}}",
       "missing_slug_title": "缺少应用标识",
       "missing_slug_description": "授权链接中没有包含应用信息。",
@@ -821,6 +824,14 @@
       "cancel": "取消",
       "approve": "授权",
       "authorization_failed": "授权失败"
+    },
+    "connector_authorize": {
+      "title": "授权 Connector",
+      "description": "将 {{slug}} 连接到你的 Wegent 账号 {{user}}。",
+      "invalid": "授权链接无效或已过期，请从发起授权的应用获取新链接。",
+      "wrong_account": "此链接绑定了另一个 Wegent 账号。请切换账号后继续。",
+      "switch_account": "切换账号",
+      "complete": "授权完成，请返回发起授权的应用继续操作。"
     },
     "oauth_authorize": {
       "invalid_title": "OAuth 授权链接无效",

@@ -32,8 +32,8 @@ use crate::{
 use super::{
     elicitation::native_user_input_timeout,
     mcp_form::{deferred_form, form_item},
-    resolve_codex_binary, run_codex_app_server_turn_with_cancel, CodexAppServerTurn,
-    CodexAppServerTurnOptions, CodexNotification,
+    resolve_codex_binary, CodexAppServerTurn, CodexAppServerTurnOptions, CodexNotification,
+    CodexTurnConnection,
 };
 
 const INTERACTION_CLOCK_CHECK_INTERVAL: Duration = Duration::from_secs(15);
@@ -49,6 +49,7 @@ use projection::StandardEventProjection;
 pub struct CodexAppServerEngine {
     binary: String,
     pending: Arc<Mutex<BTreeMap<String, PendingTurn>>>,
+    gateway_connection: Option<crate::agents::model_gateway::ConnectionSnapshot>,
 }
 
 impl fmt::Debug for CodexAppServerEngine {
@@ -129,7 +130,16 @@ impl CodexAppServerEngine {
         Self {
             binary: resolve_codex_binary(&binary.into()),
             pending: Arc::new(Mutex::new(BTreeMap::new())),
+            gateway_connection: None,
         }
+    }
+
+    pub(crate) fn with_gateway_connection(
+        mut self,
+        connection: Option<crate::agents::model_gateway::ConnectionSnapshot>,
+    ) -> Self {
+        self.gateway_connection = connection;
+        self
     }
 
     async fn execute<S: EventSink>(
@@ -314,18 +324,31 @@ impl CodexAppServerEngine {
         drop(pending);
         let (notification_tx, notification_rx) = mpsc::unbounded_channel();
         let (answer_tx, answer_rx) = mpsc::channel(1);
-        let options = CodexAppServerTurnOptions {
+        let mut options = CodexAppServerTurnOptions {
             resume_thread_id: agent_session::load_saved_codex_thread_id(request),
             notifications: Some(notification_tx),
             request_user_input_answers: Some(answer_rx),
             defer_interactive_forms: true,
             ..CodexAppServerTurnOptions::default()
         };
-        let request = request.clone();
+        let mut request = request.clone();
         let binary = self.binary.clone();
+        let gateway_connection = self.gateway_connection.clone();
         Ok(LiveTurn {
             future: Box::pin(async move {
-                run_codex_app_server_turn_with_cancel(&binary, request, options).await
+                if let Some(connection) = gateway_connection {
+                    options.gateway_credentials = crate::agents::model_gateway::credentials(
+                        &connection,
+                        &mut request,
+                        None,
+                        false,
+                    )
+                    .await?
+                    .map(|(credentials, _)| credentials);
+                }
+                CodexTurnConnection::Private(&binary)
+                    .run(request, options)
+                    .await
             }),
             notifications: notification_rx,
             answers: answer_tx,
@@ -368,7 +391,9 @@ impl AgentEngine for CodexAppServerEngine {
     fn cancel_pending(&self, task_id: &str, subtask_id: Option<&str>) -> Option<EventEnvelope> {
         let mut pending = self.pending.lock().ok()?;
         let suspended = pending.get(task_id)?;
-        if subtask_id.is_some_and(|id| id != suspended.scope().0.subtask_id) {
+        if subtask_id
+            .is_some_and(|id| id != crate::runner::execution_command_id(suspended.scope().0))
+        {
             return None;
         }
         let suspended = pending.remove(task_id)?;

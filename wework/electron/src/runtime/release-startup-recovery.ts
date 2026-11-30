@@ -6,7 +6,8 @@ export async function settleReleaseBeforeStartup(
   store: ReleaseStore,
   dataDirectory: string,
   confirmRestore: () => Promise<boolean>,
-  installerTakeover = false
+  installerTakeover = false,
+  executorHome = dataDirectory
 ): Promise<boolean> {
   const activation = await store.activation()
   if (!activation) return true
@@ -33,7 +34,7 @@ export async function settleReleaseBeforeStartup(
       dataDirectory,
       store.root,
       activation.snapshot,
-      process.env.WEGENT_EXECUTOR_HOME?.trim() || dataDirectory
+      executorHome
     )
   }
   await store.rollback({ installerTakeover })
