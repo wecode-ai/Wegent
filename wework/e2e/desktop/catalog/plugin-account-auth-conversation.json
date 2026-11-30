@@ -2,18 +2,18 @@
   "resourceBudget": {
     "mode": "observe",
     "mysqlStatements": {
-      "expected": 200,
-      "max": 400
+      "expected": 4955,
+      "max": 7433
     },
     "mysqlRowsExamined": {
-      "expected": 2000,
-      "max": 4000
+      "expected": 1462,
+      "max": 2193
     },
     "redisCommands": {
-      "expected": 300,
-      "max": 600
+      "expected": 32685,
+      "max": 49028
     },
-    "reason": "Initial cloud checkpoint estimate for a single fixture account, including business requests and concurrent background work. Calibrate using CI evidence."
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
   },
   "order": 106000,
   "scenario": "./scenarios/plugin-account-auth.scenario.mjs",

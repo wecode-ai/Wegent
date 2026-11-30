@@ -1,10 +1,19 @@
 {
   "resourceBudget": {
     "mode": "observe",
-    "mysqlStatements": { "expected": 300, "max": 600 },
-    "mysqlRowsExamined": { "expected": 4500, "max": 9000 },
-    "redisCommands": { "expected": 500, "max": 1000 },
-    "reason": "Local agent dispatch within a cloud collaboration project, including task and execution state reads."
+    "mysqlStatements": {
+      "expected": 3201,
+      "max": 4802
+    },
+    "mysqlRowsExamined": {
+      "expected": 664,
+      "max": 996
+    },
+    "redisCommands": {
+      "expected": 39203,
+      "max": 58805
+    },
+    "reason": "Observed in Wework E2E run 46487411607, including background work."
   },
   "order": 29000,
   "scenario": "./scenarios/collaboration-agent-delegation.scenario.mjs",

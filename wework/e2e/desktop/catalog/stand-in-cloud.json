@@ -2,18 +2,18 @@
   "resourceBudget": {
     "mode": "observe",
     "mysqlStatements": {
-      "expected": 200,
-      "max": 400
+      "expected": 3191,
+      "max": 4787
     },
     "mysqlRowsExamined": {
-      "expected": 2000,
-      "max": 4000
+      "expected": 8986,
+      "max": 13479
     },
     "redisCommands": {
-      "expected": 300,
-      "max": 600
+      "expected": 11666,
+      "max": 17499
     },
-    "reason": "Initial cloud checkpoint estimate for a single fixture account, including business requests and concurrent background work. Calibrate using CI evidence."
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
   },
   "order": 51000,
   "scenario": "./scenarios/stand-in-cloud.scenario.mjs",

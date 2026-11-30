@@ -1,10 +1,19 @@
 {
   "resourceBudget": {
     "mode": "observe",
-    "mysqlStatements": { "expected": 350, "max": 700 },
-    "mysqlRowsExamined": { "expected": 4500, "max": 9000 },
-    "redisCommands": { "expected": 600, "max": 1200 },
-    "reason": "Remote task listing, streaming, transcript reads, worktree and permission transitions across devices."
+    "mysqlStatements": {
+      "expected": 1404,
+      "max": 2106
+    },
+    "mysqlRowsExamined": {
+      "expected": 531,
+      "max": 797
+    },
+    "redisCommands": {
+      "expected": 10501,
+      "max": 15752
+    },
+    "reason": "Observed in Wework E2E run 46487411607, including background work."
   },
   "order": 131500,
   "scenario": "./scenarios/remote-worktree-access.scenario.mjs",

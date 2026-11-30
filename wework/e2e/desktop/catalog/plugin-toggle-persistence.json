@@ -1,10 +1,19 @@
 {
   "resourceBudget": {
     "mode": "observe",
-    "mysqlStatements": { "expected": 140, "max": 280 },
-    "mysqlRowsExamined": { "expected": 1800, "max": 3600 },
-    "redisCommands": { "expected": 230, "max": 460 },
-    "reason": "Plugin install and toggle persistence with device synchronization and catalog reads."
+    "mysqlStatements": {
+      "expected": 20212,
+      "max": 30318
+    },
+    "mysqlRowsExamined": {
+      "expected": 17863,
+      "max": 26795
+    },
+    "redisCommands": {
+      "expected": 53240,
+      "max": 79860
+    },
+    "reason": "Observed in Wework E2E run 46487411607, including background work."
   },
   "order": 123000,
   "scenario": "./scenarios/plugin-installation.scenario.mjs",
