@@ -173,7 +173,15 @@ async fn scan(app: &AppState, context: &JobContext) -> Result<Value> {
         queued: u64,
         running: u64,
     }
-    let counts:Count=app.mysql.fetch_one("SELECT COALESCE(SUM(status='queued'),0) AS queued,COALESCE(SUM(status='running'),0) AS running FROM loop_item_executions",()).await?;
+    let counts: Count = app
+        .mysql
+        .fetch_one(
+            "SELECT CAST(COUNT(CASE WHEN status='queued' THEN 1 END) AS UNSIGNED) AS queued, \
+                    CAST(COUNT(CASE WHEN status='running' THEN 1 END) AS UNSIGNED) AS running \
+             FROM loop_item_executions",
+            (),
+        )
+        .await?;
     DEPTH.store(counts.queued, Ordering::Relaxed);
     RUNNING.store(counts.running, Ordering::Relaxed);
     wake::notify(app).await?;
