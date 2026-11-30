@@ -357,8 +357,9 @@ async function collectReviewFeedback(
               : [row.state, row.body, row.submitted_at]
     )
     if (previous?.digest === digest) continue
-    // Older checkpoints recorded only approver IDs. Establish the timestamp
-    // baseline without replaying an unchanged approval after an upgrade.
+    // Older checkpoints recorded only approver IDs. The approval phase's
+    // completed watermark cannot be advanced by a later discussion/reviewer read.
+    // Preserve an approval that occurred after that phase, otherwise baseline silently.
     if (
       approvals &&
       previous?.digest ===
@@ -366,7 +367,8 @@ async function collectReviewFeedback(
           row.approved,
           row.approvals_left,
           row.approved_by.map(entry => entry.user?.id).sort(),
-        ])
+        ]) &&
+      !approvalTimes.some(([, at]) => at !== null && at > Date.parse(progress.since))
     ) {
       seen.set(key, { ...previous, digest })
       continue
@@ -415,7 +417,7 @@ async function collectReviewFeedback(
             target.repository,
             kind,
             initialApprovalAt
-              ? [digest, initialApprovalAt]
+              ? [digest, Date.parse(initialApprovalAt)]
               : [feedback.generation, transitions, digest],
             reviewer ? `${target.number}:${row.id}` : row.id
           )

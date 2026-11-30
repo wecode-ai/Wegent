@@ -747,6 +747,15 @@ test('GitLab MR discussions and approval changes share the on-demand review coll
     ['approvals']
   )
   assert.equal(initial[0].at, reviewFeedbackSince)
+  // A fresh observation must identify equivalent native timestamp formats identically.
+  const initialCheckpoint = checkpoint
+  f.state.approvals.approved_by[1].approved_at = reviewFeedbackSince.replace('Z', '+00:00')
+  checkpoint = (await collect({})).nextCheckpoint
+  const reset = await cycle()
+  assert.equal(reset.length, 1)
+  assert.equal(reset[0].id, initial[0].id)
+  assert.equal(reset[0].version, initial[0].version)
+  checkpoint = initialCheckpoint
   const nextCycle = async () => {
     t.mock.timers.tick(60_000)
     const status = await collect(checkpoint)
@@ -796,12 +805,33 @@ test('GitLab MR discussions and approval changes share the on-demand review coll
   assert.equal(first[1].external.payload.body, manual.body)
   assert.equal(first[1].senderId, '7')
   assert.deepEqual(await nextCycle(), [])
-  // Existing durable checkpoints only hashed approval status and approver IDs.
-  checkpoint.reviewFeedback.seen['approvals:1'].digest = createHash('sha256')
+  // Legacy checkpoints only hashed approval status and approver IDs.
+  const legacyDigest = createHash('sha256')
     .update(JSON.stringify([true, 0, [8]]))
     .digest('hex')
+  checkpoint.reviewFeedback.seen['approvals:1'].digest = legacyDigest
   assert.deepEqual(await nextCycle(), [])
   f.state.approvals.approved_by[0].approved_at = at.replace('Z', '+00:00')
+  assert.deepEqual(await nextCycle(), [])
+  // At the previous approval watermark, and without a native timestamp,
+  // upgrading must remain silent.
+  checkpoint.reviewFeedback.seen['approvals:1'].digest = legacyDigest
+  f.state.approvals.approved_by[0].approved_at = checkpoint.reviewFeedback.phases.approvals.since
+  assert.deepEqual(await nextCycle(), [])
+  checkpoint.reviewFeedback.seen['approvals:1'].digest = legacyDigest
+  delete f.state.approvals.approved_by[0].approved_at
+  assert.deepEqual(await nextCycle(), [])
+  // A discussion/reviewer read advances the global lastReadAt before approvals.
+  // Only the approval phase's watermark can determine whether this is new.
+  checkpoint.reviewFeedback.seen['approvals:1'].digest = legacyDigest
+  f.state.approvals.approved_by[0].approved_at = new Date(
+    Date.parse(checkpoint.reviewFeedback.phases.approvals.since) + 1000
+  ).toISOString()
+  const recoveredApproval = await nextCycle()
+  assert.deepEqual(
+    recoveredApproval.map(event => event.external.objectKind),
+    ['approvals']
+  )
   assert.deepEqual(await nextCycle(), [])
   f.state.approvals.approved_by[0].approved_at = new Date().toISOString()
   const reapproved = await nextCycle()
