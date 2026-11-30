@@ -39,8 +39,7 @@ def verify_independent_owners(engine: Engine) -> None:
         if (
             statement.startswith("SELECT")
             and "FROM kinds" in statement
-            and "kinds.user_id =" in statement
-            and "kinds.kind =" in statement
+            and "kinds.name =" in statement
         ):
             ready.wait()
 
