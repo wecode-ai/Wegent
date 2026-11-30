@@ -31,7 +31,10 @@ function render(
   ui: Parameters<typeof renderView>[0],
   openPlatformTask?: Parameters<
     ReturnType<typeof createWeworkSchemeService>['observe']
-  >[0]['openPlatformTask']
+  >[0]['openPlatformTask'],
+  readStandInTask?: Parameters<
+    ReturnType<typeof createWeworkSchemeService>['observe']
+  >[0]['readStandInTask']
 ) {
   const read = createRef<TabReadPort>()
   const view = renderView(<ReadPortContext.Provider value={read}>{ui}</ReadPortContext.Provider>)
@@ -41,6 +44,7 @@ function render(
     const { tabs, connection } = read.current
     service.observe({
       openPlatformTask,
+      readStandInTask,
       tabs: {
         ...tabs,
         selectTab: (...args) => {
@@ -60,7 +64,13 @@ function render(
   }
   observe()
   releaseSchemes.add(() => service.disconnect())
-  return view
+  return {
+    ...view,
+    rerender(ui: Parameters<typeof renderView>[0]) {
+      view.rerender(<ReadPortContext.Provider value={read}>{ui}</ReadPortContext.Provider>)
+      observe()
+    },
+  }
 }
 
 function TabsProbe() {
@@ -402,4 +412,93 @@ test.each([
   )
   expect(openTask).not.toHaveBeenCalled()
   expect(screen.getByTestId('active-route')).toHaveTextContent('/todo')
+})
+
+test('assistant notifications preserve the current role entry and the exact historical task', async () => {
+  const roleId = 'role-' + 'a'.repeat(60)
+  const identity = 'stand-in-chat-7-role-' + roleId
+  const current = identity + '-session-' + 'b'.repeat(64)
+  const readTask = vi.fn(
+    async (
+      _device: string,
+      taskId: string,
+      options?: { resolveIdentityConversation?: boolean }
+    ) => {
+      const resolved = options?.resolveIdentityConversation ? current : taskId
+      return {
+        success: true,
+        task: {
+          taskId: resolved,
+          runtimeHandle: {
+            origin: {
+              type: 'stand_in_identity',
+              userId: 7,
+              standInId: roleId,
+              runtimeTaskId: resolved,
+              conversationIdentityTaskId: identity,
+            },
+            standInIdentityHistorical: resolved === identity,
+          },
+        },
+      }
+    }
+  ) as unknown as NonNullable<
+    Parameters<ReturnType<typeof createWeworkSchemeService>['observe']>[0]['readStandInTask']
+  >
+  render(
+    <Harness
+      tabs={[{ id: 'tasks', kind: 'task', title: 'Tasks', contentRoute: '/', fixed: true }]}
+    />,
+    undefined,
+    readTask
+  )
+  act(() => openWeworkScheme('wework://tasks/device-1/' + current))
+  await waitFor(() =>
+    expect(screen.getByTestId('active-route')).toHaveTextContent(
+      '/stand-in?deviceId=device-1&userId=7&profileId=' + roleId
+    )
+  )
+  act(() => openWeworkScheme('wework://tasks/device-1/' + identity))
+  await waitFor(() =>
+    expect(screen.getByTestId('active-route')).toHaveTextContent(
+      '/runtime-tasks?deviceId=device-1&taskId=' + identity
+    )
+  )
+})
+
+test('a connectivity change during an assistant task lookup opens the exact local task', async () => {
+  type ReadTask = NonNullable<
+    Parameters<ReturnType<typeof createWeworkSchemeService>['observe']>[0]['readStandInTask']
+  >
+  let finishLookup!: (result: Awaited<ReturnType<ReadTask>>) => void
+  const readTask: ReadTask = vi.fn(
+    () =>
+      new Promise(resolve => {
+        finishLookup = resolve
+      })
+  )
+  const taskId = 'stand-in-chat-7-primary'
+  const view = (connected: boolean) => (
+    <CloudConnectionContext.Provider
+      value={
+        {
+          isConnected: connected,
+          token: 'test-token',
+          apiBaseUrl: 'https://backend.example.test/api',
+        } as CloudConnectionContextValue
+      }
+    >
+      <Harness
+        tabs={[{ id: 'tasks', kind: 'task', title: 'Tasks', contentRoute: '/', fixed: true }]}
+      />
+    </CloudConnectionContext.Provider>
+  )
+  const rendered = render(view(true), undefined, readTask)
+  act(() => openWeworkScheme('wework://tasks/device-1/' + taskId))
+  expect(readTask).toHaveBeenCalledOnce()
+  rendered.rerender(view(false))
+  await act(async () => finishLookup({ success: false }))
+  expect(screen.getByTestId('active-route')).toHaveTextContent(
+    '/runtime-tasks?deviceId=device-1&taskId=' + taskId
+  )
 })

@@ -21,7 +21,8 @@ import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Text
 import { dequal } from 'dequal'
 import type { ReactNode, Ref } from 'react'
 import { useCallback, useImperativeHandle, useRef, useState, useSyncExternalStore } from 'react'
-import { StandInComposer } from './StandInComposer'
+import { StandInComposer, StandInModelFields } from './StandInComposer'
+import { useStandInModels } from './useStandInModels'
 import type { StandInConnectionNavigationHandle } from './StandInConnectionSettings'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
@@ -497,6 +498,13 @@ function StandInPrimaryProfileEditor({
               />
             }
           />
+          <PrimaryReviewModel
+            role={role}
+            value={draft.reviewModel}
+            services={services}
+            disabled={blocked}
+            onChange={reviewModel => setDraft(current => ({ ...current, reviewModel }))}
+          />
           <StandInTaskPermissionSettings
             value={draft.taskPermissions}
             disabled={blocked}
@@ -598,5 +606,53 @@ function StandInPrimaryProfileEditor({
         </StandInSettingsActions>
       )}
     </StandInSettingsPanel>
+  )
+}
+
+function PrimaryReviewModel({
+  role,
+  value,
+  services,
+  disabled,
+  onChange,
+}: {
+  role: Pick<StandInIdentity, 'enabled' | 'prompt'> & { executionDeviceId: string; version: number }
+  value: StandInIdentity['reviewModel']
+  services: WorkbenchServices
+  disabled: boolean
+  onChange(value: StandInIdentity['reviewModel']): void
+}) {
+  const { t } = useTranslation('common')
+  const draft = { ...role, model: value?.model, modelOptions: value?.modelOptions }
+  const models = useStandInModels(services, draft, 'codex')
+  return (
+    <fieldset
+      className="grid grid-cols-[5rem_minmax(0,1fr)] items-start gap-x-3 text-sm"
+      aria-labelledby="stand-in-review-model-label"
+      data-testid="stand-in-review-model"
+    >
+      <span id="stand-in-review-model-label" className="pt-1.5 text-text-secondary">
+        {t('standIn.workspace.review_model')}
+      </span>
+      <div className="min-w-0">
+        <StandInModelFields
+          draft={draft}
+          disabled={disabled}
+          models={models}
+          buttonTestId="stand-in-review-model-select"
+          loadingTestId="stand-in-review-model-loading"
+          retryTestId="stand-in-review-model-retry"
+          onChange={update => {
+            const next = typeof update === 'function' ? update(draft) : update
+            onChange(
+              next.model == null && next.model !== draft.model
+                ? undefined
+                : { model: next.model, modelOptions: next.modelOptions }
+            )
+          }}
+        />
+        <p className="text-xs text-text-secondary">{t('standIn.workspace.review_model_help')}</p>
+      </div>
+    </fieldset>
   )
 }

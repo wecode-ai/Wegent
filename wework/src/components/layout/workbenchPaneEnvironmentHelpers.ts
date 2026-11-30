@@ -99,6 +99,7 @@ export function applySharedChangeRequestSnapshot(
   ) {
     return {
       ...environmentInfo,
+      changeRequestObservation: snapshot.observation,
       changeRequest: {
         provider,
         state: snapshot.lookupState,
@@ -106,11 +107,8 @@ export function applySharedChangeRequestSnapshot(
     }
   }
   if (snapshot.error || snapshot.stale) return environmentInfo
-  if (
-    environmentInfo.changeRequest &&
-    ['unavailable', 'unauthenticated', 'error'].includes(environmentInfo.changeRequest.state)
-  ) {
-    return environmentInfo
+  if (!snapshot.changeRequest && snapshot.lookupState !== 'not_found') {
+    return { ...environmentInfo, changeRequestObservation: snapshot.observation }
   }
   const resolvedProvider = provider ?? environmentInfo.changeRequest?.provider
   if (!resolvedProvider) return environmentInfo

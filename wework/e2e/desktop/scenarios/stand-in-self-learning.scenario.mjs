@@ -99,6 +99,32 @@ async function publishHistory(root, populated) {
         },
       })
     )
+    const messages = populated ? [response, inquiry] : []
+    const native = {
+      contractVersion: 'im.message-list.v1',
+      paginationKnown: true,
+      hasMore: false,
+      failedCount: 0,
+      messages: messages.map(row => ({
+        conversationId: group,
+        messageId: row.openMessageId,
+        createTime: row.createTime,
+      })),
+    }
+    const details = {
+      success: true,
+      result: { messages: messages.map(row => ({ ...row, openConversationId: group })) },
+    }
+    for (const [name, data] of [
+      ['native', native],
+      ['details', details],
+    ]) {
+      await writeFile(join(root, group + '.' + name + '.tmp'), JSON.stringify(data))
+      await rename(
+        join(root, group + '.' + name + '.tmp'),
+        join(root, group + '.' + name + '.json')
+      )
+    }
     await rename(join(root, group + '.tmp'), join(root, group + '.json'))
   }
 }
