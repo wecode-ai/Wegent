@@ -14,6 +14,29 @@ pub(crate) async fn reply(
     super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", &args).await
 }
 
+pub(crate) async fn reply_send_status(profile: &str, task_id: &str) -> Result<Value, AppIpcError> {
+    let args = [
+        "chat",
+        "message",
+        "query-send-status",
+        "--open-task-id",
+        task_id,
+        "--profile",
+        profile,
+        "--format",
+        "json",
+    ]
+    .map(str::to_owned);
+    super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", &args).await
+}
+
+pub(crate) fn status_matches_reply(status: &Value, thread: &str, native_id: &str) -> bool {
+    status["success"] == true
+        && status["result"]["sendStatus"] == "SUCCESS"
+        && status["result"]["openConversationId"] == thread
+        && status["result"]["openMessageId"] == native_id
+}
+
 fn reply_arguments(
     source: &Value,
     message: &Value,
@@ -147,6 +170,18 @@ mod tests {
             &mentions,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn successful_dingtalk_send_status_matches_only_the_exact_message_and_conversation() {
+        let mut status = json!({"success":true,"result":{
+            "sendStatus":"SUCCESS","openConversationId":"thread","openMessageId":"sent"
+        }});
+        assert!(status_matches_reply(&status, "thread", "sent"));
+        assert!(!status_matches_reply(&status, "other-thread", "sent"));
+        assert!(!status_matches_reply(&status, "thread", "other-message"));
+        status["result"]["sendStatus"] = json!("PENDING");
+        assert!(!status_matches_reply(&status, "thread", "sent"));
     }
 
     fn flag<'a>(args: &'a [String], key: &str) -> &'a str {

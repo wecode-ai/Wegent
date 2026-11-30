@@ -83,7 +83,7 @@ pub(super) fn conversation_task_id(user: i64, role: Option<&str>) -> String {
     )
 }
 
-pub(super) fn scoped_conversation_task_id(
+pub(in crate::runtime_work) fn scoped_conversation_task_id(
     user: i64,
     role: Option<&str>,
     scope: &Value,
@@ -162,6 +162,72 @@ fn conversation_client_message_id(payload: &Value) -> Option<String> {
 }
 
 impl RuntimeWorkRpcHandler {
+    // Older executors could overwrite an archived task's status with a failed resume.
+    // Reconcile only when the persisted failure identifies this exact native thread.
+    pub(super) async fn reconcile_failed_archived_identity(
+        &self,
+        identity: &str,
+    ) -> Result<(), AppIpcError> {
+        let task = self.store.current_identity_conversation(identity);
+        let Some(link) = self.local_task_link(&task) else {
+            return Ok(());
+        };
+        let Some(thread) = link.thread_id.as_deref() else {
+            return Ok(());
+        };
+        if link.status != "failed"
+            || link.runtime_handle["origin"]["type"] != "stand_in_identity"
+            || !link.runtime_handle["startupFailure"]["message"]
+                .as_str()
+                .is_some_and(|error| error.starts_with(&format!("session {thread} is archived.")))
+            || self.is_busy_local_task(&task)
+        {
+            return Ok(());
+        }
+        let Ok(client) = self
+            .codex_app_server
+            .for_request(&runtime_event_request_from_link(&link))
+        else {
+            return Ok(());
+        };
+        if !read_codex_thread_metadata(&client, thread)
+            .await
+            .is_err_and(|error| error.contains(&format!("thread {thread} is archived")))
+            || self.is_busy_local_task(&task)
+        {
+            return Ok(());
+        }
+        let updated = self
+            .store
+            .try_update_task(&task, |current| {
+                if current.thread_id.as_deref() == Some(thread)
+                    && current.status == "failed"
+                    && current.runtime_handle["startupFailure"]
+                        == link.runtime_handle["startupFailure"]
+                {
+                    current.status = "archived".into();
+                    current.running = false;
+                    current.continuable = false;
+                }
+            })
+            .map_err(|error| AppIpcError::new("conversation_save_failed", error.to_string()))?;
+        if updated.is_some_and(|current| current.status == "archived") {
+            emit_runtime_work_changed(&self.event_tx, &self.device_id, &task);
+        }
+        Ok(())
+    }
+
+    pub(super) fn matches_identity_conversation(
+        &self,
+        user: i64,
+        role: Option<&str>,
+        scope: &Value,
+        task: &str,
+    ) -> bool {
+        scoped_conversation_task_id(user, role, scope)
+            .is_ok_and(|identity| self.store.identity_conversation_matches(&identity, task))
+    }
+
     pub(super) fn apply_shared_stand_in_prompt(
         &self,
         request: &mut ExecutionRequest,
@@ -264,9 +330,12 @@ impl RuntimeWorkRpcHandler {
         let user = origin["userId"].as_i64().filter(|user| *user >= 0);
         let role = origin["standInId"].as_str();
         if !user.is_some_and(|user| {
-            scoped_conversation_task_id(user, role, &origin["conversationScope"])
-                .is_ok_and(|task| link.local_task_id == task)
-                && link.runtime_handle["executionRequest"]["user_id"].as_i64() == Some(user)
+            self.matches_identity_conversation(
+                user,
+                role,
+                &origin["conversationScope"],
+                &link.local_task_id,
+            ) && link.runtime_handle["executionRequest"]["user_id"].as_i64() == Some(user)
                 && link.runtime_handle["origin"]["type"] == "stand_in_identity"
                 && link.runtime_handle["origin"]["userId"].as_i64() == Some(user)
                 && link.runtime_handle["origin"]["standInId"] == origin["standInId"]
@@ -400,19 +469,33 @@ impl RuntimeWorkRpcHandler {
         }
     }
     pub(super) async fn stand_in_conversation(&self, payload: Value) -> Result<Value, AppIpcError> {
-        self.stand_in_conversation_with_activity(payload, false)
+        self.stand_in_conversation_with_activity(payload, None)
             .await
     }
 
     pub(super) async fn stand_in_conversation_with_activity(
         &self,
         payload: Value,
-        activity: bool,
+        activity_task: Option<&str>,
     ) -> Result<Value, AppIpcError> {
+        let activity = activity_task.is_some();
         let user = payload["userId"]
             .as_i64()
             .filter(|id| *id >= 0)
             .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+        if payload["resolveOnly"] == true && activity_task.is_none() {
+            let identity = scoped_conversation_task_id(
+                user,
+                payload["roleId"].as_str(),
+                &payload["options"]["conversationScope"],
+            )?;
+            let gate = self.task_send_gate(&format!("stand-in-conversation:{identity}"));
+            let _guard = gate.lock().await;
+            self.reconcile_failed_archived_identity(&identity).await?;
+            return Ok(
+                json!({"conversationTaskId": self.store.identity_conversation_target(&identity)}),
+            );
+        }
         let message = string_field(&payload, "message")
             .filter(|text| !text.trim().is_empty())
             .ok_or_else(|| AppIpcError::new("bad_request", "message is required"))?;
@@ -460,10 +543,39 @@ impl RuntimeWorkRpcHandler {
         let team = team_scope_id(scope)
             .map(|id| validate_team_lead(&personal, id, role_id, &self.device_id))
             .transpose()?;
-        let task_id = scoped_conversation_task_id(user, role_id, scope)?;
+        let identity = scoped_conversation_task_id(user, role_id, scope)?;
         // Serialize creation, not individual turns; ordinary Runtime owns turn queuing.
-        let gate = self.task_send_gate(&format!("stand-in-conversation:{task_id}"));
+        let gate = self.task_send_gate(&format!("stand-in-conversation:{identity}"));
         let _guard = gate.lock().await;
+        if activity_task.is_none() {
+            self.reconcile_failed_archived_identity(&identity).await?;
+        }
+        let previous_task_id = self.store.current_identity_conversation(&identity);
+        let mut reserve = !activity;
+        let task_id = if let Some(task) = activity_task {
+            if !self.store.identity_conversation_matches(&identity, task) {
+                if task == self.store.identity_conversation_target(&identity) {
+                    reserve = true;
+                } else {
+                    return Err(AppIpcError::new(
+                        "permission_denied",
+                        "Conversation activity target does not match its identity",
+                    ));
+                }
+            }
+            task.to_owned()
+        } else {
+            self.store.identity_conversation_target(&identity)
+        };
+        if payload["options"]["expectedConversationTaskId"]
+            .as_str()
+            .is_some_and(|expected| expected != task_id)
+        {
+            return Err(AppIpcError::new(
+                "conversation_conflict",
+                "Assistant conversation changed; retry the message",
+            ));
+        }
         let shared_ref = SharedConversation::parse(scope);
         let shared = match &shared_ref {
             Some(reference) if self.local_task_link(&task_id).is_none() => {
@@ -481,6 +593,9 @@ impl RuntimeWorkRpcHandler {
             })
             .unwrap_or("我的助理");
         let mut origin = json!({"runtimeTaskId":task_id,"type":"stand_in_identity","initiatedBy":"stand_in_identity","userId":user,"standInId":role_id,"deviceId":self.device_id,"askBeforeAct":true});
+        if task_id != identity {
+            origin["conversationIdentityTaskId"] = json!(identity);
+        }
         if !scope.is_null() {
             origin["conversationScope"] = scope.clone();
         }
@@ -548,8 +663,42 @@ impl RuntimeWorkRpcHandler {
             )
         };
         prepared["executionRequest"]["system_prompt"] = json!(system);
-        self.dispatch_stand_in_conversation(prepared, activity)
-            .await?;
+        if reserve {
+            self.store
+                .reserve_identity_conversation_matching(&identity, Some(&task_id))
+                .map_err(|error| {
+                    AppIpcError::new(
+                        if error.kind() == std::io::ErrorKind::WouldBlock {
+                            "conversation_conflict"
+                        } else {
+                            "conversation_save_failed"
+                        },
+                        error.to_string(),
+                    )
+                })?;
+        }
+        if let Err(error) = self
+            .dispatch_stand_in_conversation(prepared, activity)
+            .await
+        {
+            if reserve {
+                if let Err(rollback_error) = self.store.release_uncreated_identity_conversation(
+                    &identity,
+                    &previous_task_id,
+                    &task_id,
+                ) {
+                    log_executor_event(
+                        "stand-in identity conversation rollback failed",
+                        &[
+                            ("identity", identity.clone()),
+                            ("task_id", task_id.clone()),
+                            ("error", rollback_error.to_string()),
+                        ],
+                    );
+                }
+            }
+            return Err(error);
+        }
         Ok(self.identity_conversation_address(&task_id))
     }
     pub(super) fn identity_conversation_address(&self, task_id: &str) -> Value {
@@ -799,9 +948,21 @@ mod model_selection_tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Isolate native model discovery from the real desktop profile.
     async fn account_conversation_keeps_team_and_bot_instructions_in_their_own_scope() {
+        let _lock = crate::test_env::lock();
         let (mut handler, root) =
             super::super::tests::isolated_runtime_work_handler("account-conversation");
+        let _homes = [
+            "WEGENT_EXECUTOR_HOME",
+            "WEGENT_CODEX_HOME",
+            "WEGENT_STANDALONE_WORKSPACE_ROOT",
+        ]
+        .map(|key| super::super::tests::ScalarEnv::set(key, root.to_str().unwrap()));
+        super::super::tests::native_history_test_support::install_native_model_discovery(
+            &mut handler,
+            &root,
+        );
         handler
             .turn_scheduler
             .lock()
@@ -895,6 +1056,11 @@ mod model_selection_tests {
                 usize::from(mode == "solo")
             );
         }
+        handler
+            .codex_app_server
+            .request("test/stop", json!({}))
+            .await
+            .unwrap();
         server.abort();
         fs::remove_dir_all(root).unwrap();
     }

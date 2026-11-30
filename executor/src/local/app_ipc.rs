@@ -19,6 +19,7 @@ use super::event_stream::{event_sequence, ExecutorEventHub};
 mod connection_read_scope;
 mod project_listing;
 mod read_requests;
+pub(crate) use read_requests::MAX_CONCURRENT_CONNECTION_READS;
 #[cfg(unix)]
 mod unix_endpoint;
 use crate::{
@@ -3493,6 +3494,7 @@ fn is_git_workspace_inspection_command(command_key: &str) -> bool {
             | "git_diff_last_commit"
             | "git_status_porcelain"
             | "git_remote_url"
+            | "git_push_remote_url"
     )
 }
 
@@ -3697,6 +3699,11 @@ fn local_app_command(command_key: &str) -> Option<LocalAppCommandDefinition> {
         "git_status_porcelain" => Some(command_definition(
             "git status --porcelain",
             &["git", "status", "--porcelain"],
+            None,
+        )),
+        "git_push_remote_url" => Some(command_definition(
+            "git remote get-url --push",
+            super::command::GIT_PUSH_REMOTE_URL_ARGV,
             None,
         )),
         "git_remote_url" => Some(command_definition(

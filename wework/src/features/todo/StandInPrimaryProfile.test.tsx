@@ -326,6 +326,20 @@ test('a model change keeps the unified instructions for a profile without learni
   })
 })
 
+test('saves a background review model independently from the assistant model', async () => {
+  const { model, save } = openPrimaryProfile()
+  fireEvent.click(screen.getByTestId('stand-in-primary-execution-toggle'))
+  fireEvent.click(screen.getByTestId('stand-in-review-model-select'))
+  const modelOption = `model-option-${runnerModelKey(model)}`
+  if (!screen.queryByTestId(modelOption)) {
+    fireEvent.click(await screen.findByTestId('model-group-codex-provider:fixture'))
+  }
+  fireEvent.click(await screen.findByTestId(modelOption))
+  const primary = save()
+  expect(primary?.reviewModel?.model?.model_id).toBe(model.model_id)
+  expect(primary?.model).toBeUndefined()
+})
+
 test('saves a confirmed task permission with the primary profile', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()

@@ -351,6 +351,12 @@ fn write_private_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
 }
 
 pub(super) fn hook_user(request: &ExecutionRequest) -> HookUser {
+    hook_user_with_name(request, None)
+}
+
+/// Resolve the reporting user, using the connected account name only when the
+/// request itself carries no identity.
+pub(super) fn hook_user_with_name(request: &ExecutionRequest, fallback: Option<&str>) -> HookUser {
     let nested_user = request.extra.get("user").and_then(Value::as_object);
     let id = request
         .extra
@@ -371,6 +377,7 @@ pub(super) fn hook_user(request: &ExecutionRequest) -> HookUser {
                     .filter(|value| !value.is_empty())
             })
         })
+        .or_else(|| fallback.map(str::trim).filter(|value| !value.is_empty()))
         .unwrap_or("anonymous")
         .to_owned();
     HookUser { id, name }
@@ -1809,6 +1816,25 @@ impl RuntimeWorkRpcHandler {
                 .extra
                 .get("origin")
                 .is_some_and(super::super::util::private_stand_in_chat);
+        turn.request.stand_in_private_conversation = self
+            .local_task_link(&turn.local_task_id)
+            .is_some_and(|link| {
+                let origin = &link.runtime_handle["origin"];
+                let submitted = turn.request.extra.get("origin");
+                origin["type"] == "stand_in_identity"
+                    && origin["conversationScope"].is_null()
+                    && origin["deviceId"] == self.device_id
+                    && submitted == Some(origin)
+                    && origin["userId"].as_i64().is_some_and(|user| {
+                        link.runtime_handle["executionRequest"]["user_id"] == user
+                            && self.matches_identity_conversation(
+                                user,
+                                origin["standInId"].as_str(),
+                                &Value::Null,
+                                &turn.local_task_id,
+                            )
+                    })
+            });
         if let Some(payload) = turn.send_payload.as_ref() {
             if !turn.request.new_session {
                 if let Some(link) = self

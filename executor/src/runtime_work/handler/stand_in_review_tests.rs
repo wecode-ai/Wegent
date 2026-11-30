@@ -729,6 +729,7 @@ async fn review_actual_replies(provider_id: &'static str, kind: &'static str, de
                     request,
                     text,
                     native_id: Some(id),
+                    provider_task_id: None,
                     versions: Some(versions),
                 },
             )

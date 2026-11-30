@@ -25,6 +25,7 @@ export interface ModelSelectorProps {
   menuPlacement?: "above" | "below";
   menuAlign?: "start" | "end";
   buttonClassName?: string;
+  buttonTestId?: string;
   menuClassName?: string;
   maxClosedWidth?: number;
 }

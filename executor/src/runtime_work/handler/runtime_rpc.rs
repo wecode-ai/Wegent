@@ -153,8 +153,15 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                         if !task_id.starts_with(&format!("stand-in-chat-{owner}-")) {
                             return Err(denied());
                         }
-                        let Some(task) = self.local_task_link(task_id) else {
-                            return Ok(json!({"success": true, "task": null}));
+                        let resolved = if payload["resolveIdentityConversation"] == true {
+                            self.store.identity_conversation_target(task_id)
+                        } else {
+                            task_id.to_owned()
+                        };
+                        let Some(task) = self.local_task_link(&resolved) else {
+                            return Ok(
+                                json!({"success": true, "task": null, "conversationTaskId": resolved}),
+                            );
                         };
                         let origin = &task.runtime_handle["origin"];
                         if origin["type"] != "stand_in_identity"

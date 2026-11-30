@@ -38,7 +38,7 @@ import { getActiveWorkbenchLayout } from './workbenchSplitGroups'
 export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   props: DesktopWorkbenchMainProps
 ) {
-  const { state, services, openRuntimeTask } = useWorkbenchPaneContext()
+  const { state, services, openRuntimeTask, refreshWorkLists } = useWorkbenchPaneContext()
   const { onLocalHarnessSessionStarted, onLocalHarnessSessionClose, onLocalHarnessSessionExit } =
     props
   const appearanceContext = useOptionalAppearance()
@@ -163,12 +163,17 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     },
     [activePaneKey, props.visible, resolvePane, runtimePaneKeys]
   )
+  const refreshRuntimeWorkForBrowserOpen = useCallback(
+    () => refreshWorkLists?.({ syncCloud: false, refreshDevices: false }) ?? Promise.resolve(),
+    [refreshWorkLists]
+  )
   const [workspaceSource] = useState(createDesktopWorkbenchWorkspaceSource)
   const { setResourceOwnersByPane, setPendingBrowserOpenRequests } = workspaceSource
   const workspaceObservation = workspaceSource.observe({
     activePaneKey,
     runtimePaneKeysKey: JSON.stringify(runtimePaneKeys),
     resolveBrowserOpenRequestPaneKey,
+    refreshRuntimeWork: refreshRuntimeWorkForBrowserOpen,
   })
   const { resourceOwnersByPane, pendingBrowserOpenRequests } = useSyncExternalStore(
     workspaceObservation.subscribe,
