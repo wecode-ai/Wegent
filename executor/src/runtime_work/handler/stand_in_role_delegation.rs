@@ -15,7 +15,7 @@ mod continuation;
 use continuation::role_dependencies;
 mod remote;
 
-const MAX_ROLE_TASKS: usize = 16;
+pub(super) const MAX_ROLE_TASKS: usize = 16;
 
 pub(super) fn denied() -> AppIpcError {
     AppIpcError::new(
@@ -655,7 +655,16 @@ pub(super) fn validate_remote_intent<'a>(
     let root = required(branch, "root")?;
     let ancestors = branch["ancestors"].as_array().ok_or_else(denied)?;
     let roles = branch["roles"].as_array().ok_or_else(denied)?;
-    if id != role_task_id(root, source, request)
+    let expected = if role == "@primary" {
+        let user = intent["userId"].as_i64().ok_or_else(denied)?;
+        super::stand_in_tasks::primary_task_id(user, source, request)
+    } else {
+        if intent.get("execution").is_some() {
+            return Err(denied());
+        }
+        role_task_id(root, source, request)
+    };
+    if id != expected
         || root.len() != 64
         || !root.bytes().all(|byte| byte.is_ascii_hexdigit())
         || ancestors.last().and_then(Value::as_str) != Some(source)
@@ -692,7 +701,7 @@ fn delegation_root(actor: &RuntimeTaskLink) -> Result<String, AppIpcError> {
     ))
 }
 
-fn delegation_metadata(
+pub(super) fn delegation_metadata(
     actor: &RuntimeTaskLink,
     actor_role: &str,
     role: &str,

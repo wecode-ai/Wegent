@@ -174,6 +174,12 @@ impl RuntimeWorkRpcHandler {
             }
         }
         self.validate_role_attempt_start(link.as_ref(), intent, user, attempt, retrying)?;
+        let primary_task = intent["roleId"] == "@primary";
+        if primary_task {
+            store
+                .materialize_implicit_primary(user, &self.device_id)
+                .map_err(settings_error)?;
+        }
         let settings = store
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
@@ -181,9 +187,8 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .find(|role| {
                 role["id"] == intent["roleId"]
-                    && role["id"] != "@primary"
                     && role["enabled"] == true
-                    && role["executionDeviceId"] == self.device_id
+                    && (primary_task || role["executionDeviceId"] == self.device_id)
             })
             .filter(|_| settings["lifecycle"]["status"].is_null())
             .ok_or_else(|| {
@@ -193,6 +198,7 @@ impl RuntimeWorkRpcHandler {
                 )
             })?;
         reserve()?;
+        role["userId"] = json!(user);
         role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
         let args = with_prerequisite_results(intent, &verified["dependencyEvidence"]);
         let mut delegation = json!({
@@ -210,7 +216,11 @@ impl RuntimeWorkRpcHandler {
                 id,
                 &role,
                 delegation,
-                Some(StandInTaskPermissions::from_role(&role)),
+                Some(if primary_task {
+                    StandInTaskPermissions::default()
+                } else {
+                    StandInTaskPermissions::from_role(&role)
+                }),
                 None,
             )
             .await?;
@@ -273,6 +283,27 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(json!({"verified":false}));
         }
+        if intent["roleId"] == "@primary" {
+            if actor.runtime_handle["origin"]["type"] != "stand_in_identity"
+                || !matches!(
+                    actor.runtime_handle["origin"]["standInId"].as_str(),
+                    None | Some("@primary")
+                )
+                || super::super::stand_in_tasks::validate_task_execution_selection(intent).is_err()
+                || intent["userId"] != user
+                || !self.has_current_stand_in_owner_request(&actor)
+                || intent["ownerRequest"]
+                    != actor.runtime_handle["executionRequest"]
+                        [super::super::stand_in_proposal_continuations::OWNER]
+                || intent["execution"]["deviceId"] != intent["targetDevice"]
+                || intent["followupRequestId"].is_string()
+            {
+                return Ok(json!({"verified":false}));
+            }
+            return Ok(
+                json!({"verified":true,"roleDirectory":[],"retrying":role_request_is_retry(&request)}),
+            );
+        }
         let directory = actor_role_directory(
             &actor,
             &settings,
@@ -304,5 +335,91 @@ impl RuntimeWorkRpcHandler {
         Ok(
             json!({"verified":true,"roleDirectory":routes,"dependencyEvidence":evidence,"retrying":retrying}),
         )
+    }
+}
+
+#[cfg(test)]
+mod primary_task_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn assistant_task_execution_selection_is_verified_against_the_original_owner_request() {
+        let root = tempfile::tempdir().unwrap();
+        let handler = {
+            let _guard = crate::test_env::lock();
+            let _home = super::super::super::tests::ScalarEnv::set(
+                "WEGENT_EXECUTOR_HOME",
+                root.path().to_str().unwrap(),
+            );
+            RuntimeWorkRpcHandler::new("source", "unused")
+        };
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: "http://192.0.2.1".into(),
+            auth_token: "fixture".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
+        let origin = json!({"type":"stand_in_identity","userId":7,"deviceId":"source"});
+        let mut execution = ExecutionRequest::default();
+        execution.extra.insert("user_id".into(), json!(7));
+        execution.extra.insert("origin".into(), origin.clone());
+        execution
+            .extra
+            .insert("runtime_command_id".into(), json!("owner-command"));
+        let source_id = &super::super::super::stand_in_conversations::conversation_task_id(7, None);
+        handler
+            .stamp_stand_in_owner_request(source_id, &mut execution, false, true)
+            .unwrap();
+        let actor = RuntimeTaskLink {
+            local_task_id: source_id.into(),
+            thread_id: Some("assistant-thread".into()),
+            runtime_handle: json!({"origin":origin,"executionRequest":execution}),
+            ..Default::default()
+        };
+        handler.upsert_local_task(actor.clone());
+        handler.record_stand_in_owner_admission(
+            source_id,
+            &actor.runtime_handle["executionRequest"]
+                [super::super::super::stand_in_proposal_continuations::OWNER],
+        );
+        let metadata = delegation_metadata(&actor, "@owner", "@primary").unwrap();
+        let id = super::super::super::stand_in_tasks::primary_task_id(7, source_id, "request");
+        let owner = &actor.runtime_handle["executionRequest"]
+            [super::super::super::stand_in_proposal_continuations::OWNER];
+        let intent = json!({
+            "userId":7,"sourceTaskId":source_id,"sourceDevice":"source","sourceRoute":"source",
+            "targetDevice":"target","backendUrl":"http://192.0.2.1","roleId":"@primary",
+            "requestId":"request","title":"Review","message":"Review the changes",
+            "ownerRequest":owner,"roleDelegation":metadata,
+            "execution":{"deviceId":"target","modelName":"chosen-model","projectKey":"chosen-project"}
+        });
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store
+            .reserve_stand_in_role_request(
+                &id,
+                7,
+                metadata["root"].as_str().unwrap(),
+                &intent,
+                MAX_ROLE_TASKS,
+            )
+            .unwrap();
+        let request = json!({"userId":7,"taskId":id,"intent":intent});
+        assert_eq!(
+            handler.verify_remote_role_task(&request).await.unwrap()["verified"],
+            true
+        );
+        let mut forged = request.clone();
+        forged["intent"]["execution"]["modelName"] = json!("other-model");
+        assert_eq!(
+            handler.verify_remote_role_task(&forged).await.unwrap()["verified"],
+            false
+        );
+        handler
+            .invalidate_stand_in_owner_request(source_id)
+            .unwrap();
+        assert_eq!(
+            handler.verify_remote_role_task(&request).await.unwrap()["verified"],
+            false
+        );
     }
 }

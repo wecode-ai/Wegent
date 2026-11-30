@@ -34,7 +34,7 @@ impl RuntimeWorkRpcHandler {
         Ok(Some(space.clone()))
     }
 
-    pub(super) async fn control_prepare_creation_binding(
+    pub(in crate::runtime_work::handler) async fn control_prepare_creation_binding(
         &self,
         context: &ControlContext,
         args: &Value,
@@ -112,7 +112,7 @@ impl RuntimeWorkRpcHandler {
         Ok(Some(space.clone()))
     }
 
-    pub(super) async fn control_rollback_creation_binding(
+    pub(in crate::runtime_work::handler) async fn control_rollback_creation_binding(
         &self,
         context: &ControlContext,
         binding: Option<&Value>,

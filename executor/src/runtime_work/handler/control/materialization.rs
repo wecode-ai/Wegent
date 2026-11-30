@@ -2,7 +2,7 @@
 use super::*;
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn control_materialize_local(
+    pub(in crate::runtime_work::handler) async fn control_materialize_local(
         &self,
         context: &ControlContext,
         mut intent: Value,

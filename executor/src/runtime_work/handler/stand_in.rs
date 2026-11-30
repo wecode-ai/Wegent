@@ -914,6 +914,22 @@ impl RuntimeWorkRpcHandler {
             agent["execution_policy"] = json!({"mode":"fixed","environment_id":self.device_id});
             agent["model_policy"] = json!({"mode":"user_select"});
         }
+        let mut resolved_config;
+        let config = if let Some(name) = config["taskModelName"].as_str() {
+            resolved_config = config.clone();
+            resolved_config["model"] = super::dispatch::boxed_rpc(|| {
+                self.resolve_assistant_task_model(
+                    user,
+                    name,
+                    config["taskModelProvider"].as_str(),
+                    agent["runtime"].as_str().unwrap_or("codex"),
+                )
+            })
+            .await?;
+            &resolved_config
+        } else {
+            config
+        };
         super::dispatch::boxed_rpc(|| {
             self.prepare_stand_in_execution_with_agent(payload, config, agent)
         })
