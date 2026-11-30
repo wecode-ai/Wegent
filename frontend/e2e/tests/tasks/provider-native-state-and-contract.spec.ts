@@ -70,9 +70,22 @@ test.describe('Provider-native binding state and contracts', () => {
     const missingPrompt = makePrompt('012-missing', '输出唯一断言标记。')
     const modalLink = 'wegent://modal/mcp-provider-config?provider=dingtalk&service=docs'
     const authorizationLink = 'wegent://modal/connector-oauth?slug=dingtalk_docs'
+    const historicalLinks = [
+      { service: 'docs', label: '配置钉钉文档', slug: 'dingtalk_docs', link: modalLink },
+      { service: 'ai_table', label: '配置钉钉 AI 表格', slug: 'dingtalk_aitable' },
+      { service: 'table', label: '配置钉钉表格', slug: 'dingtalk_sheet' },
+    ].map(({ service, label, slug, link }) => ({
+      service,
+      label,
+      slug,
+      link: link ?? `wegent://modal/mcp-provider-config?provider=dingtalk&service=${service}`,
+    }))
     await scenario(request, missingPrompt, [
       {
-        responseContent: `当前会话还没有可用的钉钉文档 MCP。请点击 [打开钉钉文档授权](${authorizationLink}) 完成授权。已有个人 MCP 的用户也可以 [打开钉钉文档 MCP 配置弹窗](${modalLink})。`,
+        responseContent: [
+          `请点击 [打开钉钉文档授权](${authorizationLink}) 完成授权。`,
+          ...historicalLinks.map(({ label, link }) => `[${label}](${link})`),
+        ].join('\n\n'),
       },
     ])
     const guidanceTask = await sendCurrentTask(page, request, missingPrompt)
@@ -97,27 +110,21 @@ test.describe('Provider-native binding state and contracts', () => {
     await expect(connectorDialog.getByTestId('connector-oauth-authorize')).toBeEnabled()
     await connectorDialog.getByTestId('connector-oauth-cancel').click()
     await expect(connectorDialog).toBeHidden()
-    // Existing personal MCP configuration remains an independent supported path.
-    await expect(page.getByRole('link', { name: '打开钉钉文档 MCP 配置弹窗' })).toHaveAttribute(
-      'href',
-      modalLink
-    )
-
-    await page.getByRole('link', { name: '打开钉钉文档 MCP 配置弹窗' }).click()
-    const dialog = page.getByRole('dialog')
-    await expect(dialog).toBeVisible()
-    await expect(page.getByTestId('dingtalk-docs-auth-mode-oauth')).toBeVisible()
-    const oauthInput = page.getByTestId('dingtalk-mcp-dialog-url-input')
-    await expect(oauthInput).toBeVisible()
-    await expect(oauthInput).toHaveValue('')
-    await expect(page.getByTestId('dingtalk-docs-oauth-connect')).toBeDisabled()
-    await expect(page.getByTestId('save-dingtalk-mcp-dialog-button')).toBeDisabled()
-
-    await oauthInput.fill(`${PROVIDER_NATIVE_MOCK_URL}/oauth/server/docs`)
-    await expect(page.getByTestId('dingtalk-docs-oauth-connect')).toBeEnabled()
-    await expect(page.getByTestId('save-dingtalk-mcp-dialog-button')).toBeDisabled()
-    await page.keyboard.press('Escape')
-    await expect(dialog).toBeHidden()
+    for (const { service, label, slug, link } of historicalLinks) {
+      const entry = page.getByRole('link', { name: label, exact: true })
+      await expect(entry).toHaveAttribute('href', link, { timeout: 5_000 })
+      const targetResponse = page.waitForResponse(
+        response =>
+          new URL(response.url()).pathname.endsWith(`/dingtalk/services/${service}/authorization`),
+        { timeout: 5_000 }
+      )
+      await entry.click()
+      expect(await (await targetResponse).json()).toEqual({ type: 'connector', slug })
+      await expect(connectorDialog).toBeVisible({ timeout: 5_000 })
+      await expect(page.getByTestId('dingtalk-mcp-dialog-url-input')).toBeHidden()
+      await connectorDialog.getByTestId('connector-oauth-cancel').click()
+      await expect(connectorDialog).toBeHidden({ timeout: 5_000 })
+    }
 
     await configureDingTalkService(request, resources.token, 'docs', true)
     const retryPrompt = makePrompt('012-retry', '输出唯一断言标记。')

@@ -24,7 +24,10 @@ mod mcp_server;
 
 pub use apps_installed::connection::{ConnectorCredentialError, connected_access_token};
 pub use apps_installed::service::ConnectorApp;
-pub use execution_apps::{ExecutionApp, ExecutionApps, execution_apps};
+pub use execution_apps::{
+    ConnectorAppAvailability, ExecutionApp, ExecutionApps, connector_app_availability,
+    execution_apps,
+};
 
 #[cfg(feature = "test-support")]
 pub mod test_support {

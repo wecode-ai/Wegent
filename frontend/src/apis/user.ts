@@ -340,6 +340,15 @@ export const userApis = {
     return apiClient.get(`/users/me/mcps/providers/${encodeURIComponent(providerId)}/services`)
   },
 
+  async getMcpAuthorizationTarget(
+    providerId: string,
+    serviceId: string
+  ): Promise<{ type: 'connector'; slug: string } | { type: 'personal' | 'unavailable' }> {
+    return apiClient.get(
+      `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}/authorization`
+    )
+  },
+
   async getMcpProviderService(
     providerId: string,
     serviceId: string

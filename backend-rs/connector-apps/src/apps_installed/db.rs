@@ -189,16 +189,31 @@ pub(crate) async fn find_connector_app<M: Mysql>(
     mysql: &M,
     slug: &str,
 ) -> MysqlResult<Option<KindRow>> {
+    load_connector_app(mysql, slug, false).await
+}
+
+pub(crate) async fn load_connector_app<M: Mysql>(
+    mysql: &M,
+    slug: &str,
+    include_inactive: bool,
+) -> MysqlResult<Option<KindRow>> {
+    let active = if include_inactive {
+        ""
+    } else {
+        " AND kinds.is_active = 1"
+    };
     mysql
         .fetch_optional(
-            "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+            format!(
+                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
              kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
              kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
              kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
              kinds.updated_at AS kinds_updated_at \
              FROM kinds \
              WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
-             AND kinds.user_id = 0 AND kinds.is_active = 1 AND kinds.name = ? LIMIT 1",
+             AND kinds.user_id = 0{active} AND kinds.name = ? LIMIT 1"
+            ),
             (slug,),
         )
         .await

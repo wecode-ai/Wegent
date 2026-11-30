@@ -9,6 +9,28 @@ use serde::Deserialize;
 
 use crate::apps_installed::{db, service};
 
+pub enum ConnectorAppAvailability {
+    Missing,
+    Unavailable,
+    OAuth,
+}
+
+pub async fn connector_app_availability(
+    mysql: &impl brz_mysql::Mysql,
+    slug: &str,
+    role: &str,
+) -> MysqlResult<ConnectorAppAvailability> {
+    let Some(row) = db::load_connector_app(mysql, slug, true).await? else {
+        return Ok(ConnectorAppAvailability::Missing);
+    };
+    let app = service::row_to_app(&row);
+    if row.kinds_is_active && service::is_visible_for_role(&app, role) && app.auth_type == "oauth2"
+    {
+        return Ok(ConnectorAppAvailability::OAuth);
+    }
+    Ok(ConnectorAppAvailability::Unavailable)
+}
+
 #[derive(Default, Deserialize)]
 struct Keywords {
     #[serde(default, deserialize_with = "brz_json::adapters::null_as_default")]

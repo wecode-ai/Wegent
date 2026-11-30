@@ -4,7 +4,7 @@
 
 'use client'
 
-import { useEffect, useCallback, useState } from 'react'
+import { useEffect, useCallback, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 
 import { useToast } from '@/hooks/use-toast'
@@ -12,6 +12,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { paths } from '@/config/paths'
 import { getCodingEntryHref, openNavigationHref } from '@/config/coding-route'
 import { taskApis } from '@/apis/tasks'
+import { userApis } from '@/apis/user'
 import { getRegisteredModal } from '@/lib/scheme/modal-registry'
 import { McpProviderConfigDialog } from '@/features/settings/components/McpProviderConfigDialog'
 import ConnectorOAuthDialog from '@/features/settings/components/ConnectorOAuthDialog'
@@ -38,6 +39,14 @@ export default function SchemeURLDialogBridge() {
   const [connectorOAuthSlug, setConnectorOAuthSlug] = useState<string>('')
   const [isConnectorOAuthOpen, setIsConnectorOAuthOpen] = useState(false)
   const [activeModal, setActiveModal] = useState<OpenDialogDetail | null>(null)
+  const authorizationRequest = useRef(0)
+
+  useEffect(
+    () => () => {
+      authorizationRequest.current += 1
+    },
+    []
+  )
 
   const getCurrentTaskId = useCallback((): number | null => {
     if (typeof window === 'undefined') return null
@@ -112,9 +121,36 @@ export default function SchemeURLDialogBridge() {
         const serviceParam = params.service
         const providerId = Array.isArray(providerParam) ? providerParam[0] : providerParam
         const serviceId = Array.isArray(serviceParam) ? serviceParam[0] : serviceParam
-        setMcpProviderId(typeof providerId === 'string' && providerId ? providerId : 'dingtalk')
-        setMcpProviderServiceId(typeof serviceId === 'string' && serviceId ? serviceId : 'docs')
-        setIsMcpProviderConfigOpen(true)
+        const provider = typeof providerId === 'string' && providerId ? providerId : 'dingtalk'
+        const service = typeof serviceId === 'string' && serviceId ? serviceId : 'docs'
+        const request = ++authorizationRequest.current
+        setIsMcpProviderConfigOpen(false)
+        setIsConnectorOAuthOpen(false)
+        void userApis
+          .getMcpAuthorizationTarget(provider, service)
+          .then(target => {
+            if (request !== authorizationRequest.current) return
+            if (target.type === 'connector') {
+              setConnectorOAuthSlug(target.slug)
+              setIsConnectorOAuthOpen(true)
+            } else if (target.type === 'personal') {
+              setMcpProviderId(provider)
+              setMcpProviderServiceId(service)
+              setIsMcpProviderConfigOpen(true)
+            } else {
+              toast({
+                variant: 'destructive',
+                title: t('common:integrations.connector_apps.unavailable'),
+              })
+            }
+          })
+          .catch(() => {
+            if (request !== authorizationRequest.current) return
+            toast({
+              variant: 'destructive',
+              title: t('common:integrations.connector_apps.load_failed'),
+            })
+          })
         return
       }
 
@@ -129,6 +165,8 @@ export default function SchemeURLDialogBridge() {
           })
           return
         }
+        authorizationRequest.current += 1
+        setIsMcpProviderConfigOpen(false)
         setConnectorOAuthSlug(slug)
         setIsConnectorOAuthOpen(true)
         return

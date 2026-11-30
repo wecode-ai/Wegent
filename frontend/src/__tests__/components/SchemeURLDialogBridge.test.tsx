@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+import { act, render, screen } from '@testing-library/react'
+import { userApis } from '@/apis/user'
+import SchemeURLDialogBridge from '@/components/SchemeURLDialogBridge'
+
+const mockToast = jest.fn()
+
+jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
+jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: mockToast }) }))
+jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('@/apis/user', () => ({ userApis: { getMcpAuthorizationTarget: jest.fn() } }))
+jest.mock('@/features/settings/components/ConnectorOAuthDialog', () => ({
+  __esModule: true,
+  default: ({ open, slug }: { open: boolean; slug: string }) =>
+    open ? <div>connector:{slug}</div> : null,
+}))
+jest.mock('@/features/settings/components/McpProviderConfigDialog', () => ({
+  McpProviderConfigDialog: ({ open, serviceId }: { open: boolean; serviceId: string }) =>
+    open ? <div>personal:{serviceId}</div> : null,
+}))
+
+const resolveTarget = jest.mocked(userApis.getMcpAuthorizationTarget)
+
+async function openLegacyLink(service: string) {
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent('wegent:open-dialog', {
+        detail: { type: 'mcp-provider-config', params: { provider: 'dingtalk', service } },
+      })
+    )
+  })
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+})
+
+test.each([
+  ['ai_table', 'dingtalk_aitable'],
+  ['table', 'dingtalk_sheet'],
+])('opens the connector from a historical %s link', async (service, slug) => {
+  resolveTarget.mockResolvedValueOnce({ type: 'connector', slug })
+  render(<SchemeURLDialogBridge />)
+  await openLegacyLink(service)
+  expect(resolveTarget).toHaveBeenCalledWith('dingtalk', service)
+  expect(screen.getByText(`connector:${slug}`)).toBeInTheDocument()
+  expect(screen.queryByText(/^personal:/)).not.toBeInTheDocument()
+})
+
+test('opens personal configuration when the server explicitly selects it', async () => {
+  resolveTarget.mockResolvedValueOnce({ type: 'personal' })
+  render(<SchemeURLDialogBridge />)
+  await openLegacyLink('ai_table')
+  expect(screen.getByText('personal:ai_table')).toBeInTheDocument()
+})
+
+test.each(['unavailable', 'request failed'])(
+  'does not open personal configuration on %s',
+  async state => {
+    if (state === 'unavailable') {
+      resolveTarget.mockResolvedValueOnce({ type: 'unavailable' })
+    } else {
+      resolveTarget.mockRejectedValueOnce(new Error('request failed'))
+    }
+    render(<SchemeURLDialogBridge />)
+    await openLegacyLink('table')
+    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive' }))
+    expect(screen.queryByText(/^personal:/)).not.toBeInTheDocument()
+  }
+)
