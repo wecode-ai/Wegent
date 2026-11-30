@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { WebContents } from 'electron'
 import { expect, test, vi } from 'vitest'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
-import { EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import { EmbeddedBrowserManager, type BrowserHostEvent } from './embedded-browser-manager.js'
 
 function deferred() {
   let resolve!: () => void
@@ -15,9 +15,9 @@ function deferred() {
   return { promise, resolve }
 }
 
-async function browser() {
+async function browser(onEvent?: (event: BrowserHostEvent) => void) {
   const directory = await mkdtemp(join(tmpdir(), 'wework-browser-metrics-'))
-  const manager = new EmbeddedBrowserManager(directory)
+  const manager = new EmbeddedBrowserManager(directory, onEvent)
   const contents = new FakeWebContents()
   const events = new EventEmitter()
   let attached = false
@@ -57,6 +57,50 @@ async function browser() {
     },
   }
 }
+
+test('a superseded resize acknowledgement cannot complete a newer request', async () => {
+  const requests: BrowserHostEvent[] = []
+  const { manager, contents, command, dispose } = await browser(event => {
+    if (event.type === 'resize-request') requests.push(event)
+  })
+  const signal = new AbortController()
+  const reading = deferred()
+  const started = deferred()
+  let reads = 0
+  contents.debugger.sendCommand.mockImplementation(async (method, params) => {
+    if (method !== 'Runtime.evaluate') return command(method, params)
+    if (++reads === 1) {
+      started.resolve()
+      await reading.promise
+      return { result: { value: { width: 390, height: 844 } } }
+    }
+    return { result: { value: { width: 1440, height: 900 } } }
+  })
+  try {
+    const mobile = manager.requestViewportResize(
+      'browser',
+      { width: 390, height: 844 },
+      signal.signal
+    )
+    const superseded = expect(mobile).rejects.toThrow('superseded')
+    const mobileAck = manager.completeViewportResize('browser', requests[0]!.payload.id as string)
+    await started.promise
+    const desktop = manager.requestViewportResize(
+      'browser',
+      { width: 1440, height: 900 },
+      signal.signal
+    )
+    await superseded
+    await manager.completeViewportResize('browser', requests[1]!.payload.id as string)
+    await expect(desktop).resolves.toEqual({ width: 1440, height: 900 })
+    reading.resolve()
+    await mobileAck
+  } finally {
+    signal.abort()
+    reading.resolve()
+    await dispose()
+  }
+})
 
 test('keeps the selected viewport after an overlapping page read releases its debugger', async () => {
   const { manager, contents, command, dispose } = await browser()

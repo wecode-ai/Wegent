@@ -4,6 +4,10 @@ import {
 } from '../runtime/dsh-browser-auth.js'
 import { BrowserWindow, WebContentsView, session, shell, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
+import type {
+  BrowserViewportResizeRequest,
+  BrowserViewportSize,
+} from '../shared/browser-viewport.js'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -108,6 +112,7 @@ export interface BrowserHostEvent {
     | 'download'
     | 'local-file-preview'
     | 'open-request'
+    | 'resize-request'
     | 'page-state'
     | 'popup'
     | 'annotation-request'
@@ -124,6 +129,11 @@ interface BrowserAgentCursorArrivalWaiter {
   moveSequence: number
   resolve: (arrived: boolean) => void
   timeout: NodeJS.Timeout
+}
+
+interface PendingViewportResize {
+  request: BrowserViewportResizeRequest
+  finish: (result: BrowserViewportSize | Error) => void
 }
 
 export interface BrowserRequestHeaderRule {
@@ -171,6 +181,7 @@ export class EmbeddedBrowserManager {
     }>
   >()
   private readonly activeTabs = new Map<string, string>()
+  private readonly viewportResizes = new Map<string, PendingViewportResize>()
   readonly downloads: BrowserDownloads
   private readonly agentControlPaused = new Set<string>()
   private readonly agentActive = new Set<string>()
@@ -697,6 +708,63 @@ export class EmbeddedBrowserManager {
     await this.required(label).deviceMetrics.set(metrics)
   }
 
+  async requestViewportResize(
+    label: string,
+    size: BrowserViewportSize | null,
+    signal: AbortSignal
+  ): Promise<BrowserViewportSize> {
+    const entry = this.required(label)
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+    deadline.throwIfAborted()
+    this.viewportResizes.get(label)?.finish(new Error('Browser viewport resize was superseded'))
+    const request = { id: randomUUID(), label, nativeLabel: entry.nativeLabel, size }
+    return new Promise((resolve, reject) => {
+      const cancel = () => finish(new Error('Browser viewport resize was cancelled or timed out'))
+      const finish = (result: BrowserViewportSize | Error) => {
+        if (this.viewportResizes.get(label)?.request !== request) return
+        this.viewportResizes.delete(label)
+        deadline.removeEventListener('abort', cancel)
+        if (result instanceof Error) reject(result)
+        else resolve(result)
+      }
+      this.viewportResizes.set(label, { request, finish })
+      deadline.addEventListener('abort', cancel, { once: true })
+      this.emit('resize-request', { ...request })
+    })
+  }
+
+  async completeViewportResize(label: string, id: string, error?: string): Promise<void> {
+    const pending = this.viewportResizes.get(label)
+    if (!pending || pending.request.id !== id) return
+    if (error) {
+      pending.finish(new Error(error))
+      return
+    }
+    try {
+      const entry = this.required(label)
+      const { size, nativeLabel } = pending.request
+      const viewport = (await this.evaluate(
+        label,
+        '({ width: window.innerWidth, height: window.innerHeight })',
+        { readOnly: true }
+      )) as BrowserViewportSize | null
+      if (this.entries.get(label) !== entry || entry.nativeLabel !== nativeLabel) {
+        throw new Error('Browser viewport changed before resize completed')
+      }
+      if (!viewport || !Number.isInteger(viewport.width) || !Number.isInteger(viewport.height)) {
+        throw new Error('Could not read the actual browser viewport dimensions')
+      }
+      if (size && (viewport.width !== size.width || viewport.height !== size.height)) {
+        throw new Error(
+          `Browser viewport is ${viewport.width}×${viewport.height}, expected ${size.width}×${size.height}`
+        )
+      }
+      pending.finish(viewport)
+    } catch (error) {
+      pending.finish(error instanceof Error ? error : new Error(String(error)))
+    }
+  }
+
   async evaluate(
     label: string,
     expression: string,
@@ -905,6 +973,7 @@ export class EmbeddedBrowserManager {
       if (activeLabel === entry.label) this.activeTabs.set(baseLabel, target)
     }
     if (this.agentControlPaused.delete(entry.label)) this.agentControlPaused.add(target)
+    this.viewportResizes.get(entry.label)?.finish(new Error('Browser tab moved during resize'))
     this.agentApprovals.cancelLabel(entry.label)
     this.downloads.relabel(entry.label, target)
     this.entries.delete(entry.label)
@@ -1159,6 +1228,7 @@ export class EmbeddedBrowserManager {
   }
 
   private clearLabelScopedState(label: string): void {
+    this.viewportResizes.get(label)?.finish(new Error('Browser tab closed during resize'))
     this.agentControlPaused.delete(label)
     this.agentActive.delete(label)
     this.clearAgentCursorHide(label)

@@ -636,12 +636,16 @@ async function withBrowserMcp(identity, label, callback) {
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
     return withTimeout(response, 30_000, `Timed out waiting for MCP ${method}`)
   }
-  const callTool = async (name, args = {}) => {
+  const callTool = async (name, args = {}, expectError = false) => {
     const result = await request('tools/call', {
       name,
       arguments: { ...args, includeJson: true },
     })
-    assert.equal(result.isError, false, `${name} returned error: ${JSON.stringify(result)}`)
+    assert.equal(
+      result.isError,
+      expectError,
+      `${name} returned an unexpected result: ${JSON.stringify(result)}`
+    )
     const text = result.content?.[0]?.text ?? ''
     assert.ok(text.trim(), `${name} returned empty text: ${JSON.stringify(result)}`)
     return text
@@ -1731,6 +1735,63 @@ export function createDesktopScenario({
           `open_and_inspect failed:\n${openText}`
         )
         assert.ok(openText.includes(READY_TEXT))
+        const readViewport = async () => {
+          const result = parseToolJson(
+            await callTool('browser_evaluate', {
+              expression: '({ width: window.innerWidth, height: window.innerHeight })',
+            })
+          )
+          assert.equal(result.ok, true)
+          return result.value
+        }
+        const panelViewport = await readViewport()
+        const resizeViewport = async (width, height) => {
+          const result = parseToolJson(await callTool('browser_resize', { width, height }))
+          assert.deepEqual(result, {
+            ok: true,
+            kind: 'browser.viewport',
+            mode: 'fixed',
+            width,
+            height,
+          })
+          await waitForControlValue(
+            control,
+            '[data-testid="workspace-browser-device-width-input"]',
+            String(width),
+            uiTimeoutMs,
+            'Device toolbar did not apply the MCP width'
+          )
+          await waitForControlValue(
+            control,
+            '[data-testid="workspace-browser-device-height-input"]',
+            String(height),
+            uiTimeoutMs,
+            'Device toolbar did not apply the MCP height'
+          )
+          assert.deepEqual(await readViewport(), { width, height })
+        }
+        await resizeViewport(390, 844)
+        await resizeViewport(1440, 900)
+        await resizeViewport(1440, 900)
+        const invalidResize = await callTool('browser_resize', { width: 390 }, true)
+        assert.ok(invalidResize.includes('Specify integer viewport width'))
+        assert.deepEqual(await readViewport(), { width: 1440, height: 900 })
+        const reset = parseToolJson(await callTool('browser_resize', { reset: true }))
+        assert.equal(reset.mode, 'panel')
+        await waitForElementCount(
+          control,
+          '[data-testid="workspace-browser-device-toolbar"]',
+          0,
+          uiTimeoutMs,
+          'Device toolbar remained after MCP resize reset'
+        )
+        await callTool('browser_wait_for', {
+          condition: {
+            expression: `window.innerWidth === ${panelViewport.width} && window.innerHeight === ${panelViewport.height}`,
+          },
+          timeoutMs: 5_000,
+        })
+        assert.deepEqual(await readViewport(), panelViewport)
         const inspectText = await callTool('browser_inspect', {
           inspectOptions: { interactiveOnly: false, includeTextBlocks: true, maxNodes: 80 },
           timeoutMs: 8_000,

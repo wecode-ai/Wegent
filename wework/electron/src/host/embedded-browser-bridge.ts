@@ -11,6 +11,12 @@ import type {
 } from './browser-approved-targets.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import {
+  BROWSER_DEVICE_MAX_DIMENSION,
+  BROWSER_DEVICE_MIN_HEIGHT,
+  BROWSER_DEVICE_MIN_WIDTH,
+  type BrowserViewportSize,
+} from '../shared/browser-viewport.js'
+import {
   BrowserExpressionError,
   type BrowserScriptEvaluationOptions,
 } from './browser-script-evaluator.js'
@@ -345,6 +351,11 @@ export class EmbeddedBrowserBridge {
       case 'reload':
         this.browser.reload(label)
         return { ok: true }
+      case 'resize': {
+        const size = viewportResizeSize(request.options ?? {})
+        const viewport = await this.browser.requestViewportResize(label, size, signal)
+        return { ok: true, kind: 'browser.viewport', mode: size ? 'fixed' : 'panel', ...viewport }
+      }
       case 'close':
         await this.browser.requestClose(label)
         return { ok: true }
@@ -1084,6 +1095,7 @@ function isObservableAction(action: string): boolean {
   return [
     'open',
     'navigate',
+    'resize',
     'inspect',
     'click',
     'nativeClick',
@@ -1107,6 +1119,7 @@ function isMutatingAction(action: string): boolean {
   return [
     'open',
     'navigate',
+    'resize',
     'click',
     'nativeClick',
     'typeText',
@@ -1121,6 +1134,27 @@ function isMutatingAction(action: string): boolean {
     'uploadFile',
     'clearData',
   ].includes(action)
+}
+
+function viewportResizeSize(options: Record<string, unknown>): BrowserViewportSize | null {
+  const { width, height, reset } = options
+  if (reset === true && width === undefined && height === undefined) return null
+  if (
+    (reset !== undefined && reset !== false) ||
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < BROWSER_DEVICE_MIN_WIDTH ||
+    height < BROWSER_DEVICE_MIN_HEIGHT ||
+    width > BROWSER_DEVICE_MAX_DIMENSION ||
+    height > BROWSER_DEVICE_MAX_DIMENSION
+  ) {
+    throw new Error(
+      'Specify integer viewport width (240–4096) and height (160–4096), or reset=true without dimensions.'
+    )
+  }
+  return { width, height }
 }
 
 function actionTarget(request: BrowserBridgeRequest): string | null {

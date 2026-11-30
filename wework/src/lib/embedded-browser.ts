@@ -9,6 +9,7 @@ import { normalizeBrowserUrl } from './browser-url'
 import { isElectronRuntime } from './runtime-environment'
 import { logRuntimeTaskCreateStage } from './runtime-create-diagnostics'
 import type { BrowserAnnotationState } from '@/types/browser-annotation'
+import type { BrowserViewportResizeRequest } from '../../electron/src/shared/browser-viewport'
 
 type UnlistenFn = () => void
 
@@ -175,6 +176,7 @@ interface ElectronBrowserHostEvent {
     | 'download'
     | 'local-file-preview'
     | 'open-request'
+    | 'resize-request'
     | 'page-state'
     | 'popup'
   payload: Record<string, unknown>
@@ -391,6 +393,13 @@ export function listenEmbeddedBrowserCloseRequests(
   return listenElectronBrowserEvents('close-request', handler)
 }
 
+export function listenEmbeddedBrowserResizeRequests(
+  handler: (request: BrowserViewportResizeRequest) => void
+): Promise<UnlistenFn> | null {
+  if (!canUseEmbeddedBrowser()) return null
+  return listenElectronBrowserEvents('resize-request', handler)
+}
+
 export function listenEmbeddedBrowserAgentState(
   handler: (event: EmbeddedBrowserAgentStateEvent) => void
 ): Promise<UnlistenFn> | null {
@@ -474,6 +483,17 @@ export async function setEmbeddedBrowserDeviceMetrics(
     width: metrics?.width ?? null,
     height: metrics?.height ?? null,
     scale: metrics?.scale ?? null,
+  })
+}
+
+export async function completeEmbeddedBrowserViewportResize(
+  request: BrowserViewportResizeRequest,
+  error?: string
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.completeViewportResize', {
+    label: request.label,
+    id: request.id,
+    error,
   })
 }
 

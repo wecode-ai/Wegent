@@ -576,6 +576,13 @@ export function createElectronCapabilityRouter(
         : null
     )
   })
+  router.register('browser.completeViewportResize', params =>
+    browser.completeViewportResize(
+      stringParam(params, 'label'),
+      stringParam(params, 'id'),
+      optionalStringParam(params, 'error')
+    )
+  )
   router.register('browser.navigate', params =>
     browser.navigate(stringParam(params, 'label'), stringParam(params, 'url'))
   )

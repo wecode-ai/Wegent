@@ -352,6 +352,7 @@ export function createWorkspaceBrowserSession(
     if (findTimer !== null) window.clearTimeout(findTimer)
     peekTimer = findTimer = null
     model.actions.clearScheduledBoundsSync()
+    model.actions.cancelViewportResize()
     model.runtime.pageStateRequestGeneration += 1
     model.runtime.findRequestSequence += 1
     model.runtime.browserBoundsSyncGeneration += 1

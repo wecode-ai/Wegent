@@ -17,6 +17,7 @@ import {
   type BrowserDeviceToolbarState,
 } from '@/lib/browser-device-toolbar'
 import { type BrowserFindState } from './browser-find/browser-find-store'
+import type { BrowserViewportResizeRequest } from '../../../../electron/src/shared/browser-viewport'
 import type { CodeCommentContext } from '@/types/workspace-files'
 import type { BrowserAnnotationComment, BrowserAnnotationScope } from '@/types/browser-annotation'
 import type { BrowserAnnotationCommand } from '@/types/browser-annotation'
@@ -315,6 +316,7 @@ export interface BrowserSessionRuntime {
   }
   deviceFitScale: number
   browserBoundsSyncGeneration: number
+  viewportResizeRequest: BrowserViewportResizeRequest | null
   findRequestSequence: number
   findPageUrl: string | null
   deviceResizeState: {
@@ -439,6 +441,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     annotationStateVersion: { pageSessionId: null, revision: -1, runtimeRevision: -1 },
     deviceFitScale: 1,
     browserBoundsSyncGeneration: 0,
+    viewportResizeRequest: null,
     findRequestSequence: 0,
     findPageUrl: null,
     deviceResizeState: null,
