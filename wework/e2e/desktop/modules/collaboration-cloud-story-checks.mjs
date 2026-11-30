@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import { isTranscriptReadAdmissionBusy } from './runtime-read-admission.mjs'
+import { waitForValue, withTimeout } from './wait.mjs'
+
+export { waitForValue }
 
 export async function assertManagerComment(cloud, projectId, issueId, comments, body, leader) {
   const managerComments = comments.filter(comment => comment.body === body)
@@ -46,18 +49,6 @@ export async function requestJson(
     `${options.method ?? 'GET'} ${pathname} failed with HTTP ${response.status}: ${text}`
   )
   return text ? JSON.parse(text) : null
-}
-
-export async function waitForValue(load, predicate, message, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let latest = null
-  while (Date.now() < deadline) {
-    latest = await load()
-    const result = predicate(latest)
-    if (result) return result === true ? latest : result
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`${message}: ${JSON.stringify(latest)}`)
 }
 
 export async function waitForIssueStatus(control, scoped, expected, timeoutMs) {
@@ -110,17 +101,7 @@ export async function waitForCompletedMemberTasks(control, scoped, titles, expec
 }
 
 export async function waitForPromise(promise, timeoutMs, message) {
-  let timer
-  try {
-    await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
+  await withTimeout(promise, timeoutMs, message)
 }
 
 export async function waitForCondition(read, predicate, timeoutMs, message) {
@@ -194,6 +175,7 @@ export async function verifyRecordedMemberTranscript({
   backendUrl,
   projectId,
   issueId,
+  memberMessageId,
   memberBinding,
   timeoutMs,
 }) {
@@ -220,13 +202,16 @@ export async function verifyRecordedMemberTranscript({
     issueId,
     timeoutMs
   )
+  const start = activity.find(message => message.messageId === memberMessageId)
+  assert.equal(start?.metadata.collaboration_turn_start, true, '成员入口应来自公开的开始处理评论')
   const memberActivity = activity.find(
-    message =>
-      message.metadata.activity_type === 'member_execution' &&
-      message.runtimeAddress?.taskId === memberBinding.task_id
+    message => message.messageId === start.metadata.collaboration_execution_activity_id
   )
   assert.ok(memberActivity, '项目查看者应能从 Issue 动态中获得成员执行入口')
+  assert.equal(memberActivity.metadata.dispatch_role, 'member')
   const address = memberActivity.runtimeAddress
+  assert.equal(address?.deviceId, memberBinding.device_id, '查看者获得的入口应指向成员执行设备')
+  assert.equal(address?.taskId, memberBinding.task_id, '查看者获得的入口应指向实际成员会话')
   const transcript = await waitForValue(
     () =>
       read(

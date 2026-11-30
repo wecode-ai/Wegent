@@ -1,5 +1,4 @@
 //! A single device-owned personal stand-in with reusable, independently configured roles.
-pub use super::stand_in_inbox::dots_inbox::project_delegation_result;
 use super::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -7,9 +6,10 @@ use wegent_protocol::StandInTaskPermissions;
 
 #[path = "personal_stand_in_connections.rs"]
 mod connections;
-#[path = "stand_in_dots_delegation.rs"]
-mod dots_delegation;
+#[path = "personal_execution_team.rs"]
+mod execution_team;
 use connections::validate_connections;
+pub(super) use execution_team::{definition, project_definition};
 #[path = "personal_stand_in_share_copy.rs"]
 mod share_copy;
 #[path = "personal_stand_in_share_sync.rs"]
@@ -22,10 +22,6 @@ pub use connections::{
     connection_memory_scope, issue_training_source, source_collection_namespace, source_namespace,
     source_provider, stand_in_collection_connection, stand_in_connection, training_memory_scope,
     training_source_granted,
-};
-pub use dots_delegation::{
-    active_delegated_source, is_primary_dingtalk, permits_delegated_message,
-    permits_delegated_reply, requires_dingtalk_delegation,
 };
 pub use teams::{stand_in_team, supports_role_delegation, team_scope_id, StandInTeam};
 
@@ -51,7 +47,6 @@ pub(super) fn migrate_personal_settings(value: &mut Value) -> Result<bool, TaskR
     }
     if value["primary"].is_object() {
         changed |= normalize_stand_in_identity(&mut value["primary"], immediate)?;
-        changed |= dots_delegation::migrate_delegation_version(&mut value["primary"]);
     }
     changed |= value
         .as_object_mut()
@@ -217,10 +212,12 @@ pub(super) fn read_personal(
     user: i64,
     device: &str,
 ) -> Result<Value, TaskRuntimeError> {
-    read_personal_state(connection, user, device).map(|(settings, _)| settings)
+    let (mut settings, _) = read_personal_state(connection, user, device)?;
+    execution_team::bind(&mut settings, user)?;
+    Ok(settings)
 }
 
-fn personal_snapshot(
+pub(super) fn personal_snapshot(
     connection: &Connection,
     user: i64,
     device: &str,
@@ -235,6 +232,7 @@ fn personal_snapshot(
                 .any(|role| role["version"].as_i64().unwrap_or(0) > 0)
         }),
     };
+    execution_team::bind(&mut settings, user)?;
     Ok((settings, needs_persistence))
 }
 
@@ -301,14 +299,17 @@ fn read_personal_state(
 pub(super) fn write_personal(
     connection: &Connection,
     value: &Value,
-) -> Result<(), TaskRuntimeError> {
+) -> Result<Value, TaskRuntimeError> {
     let user = value["userId"].as_i64().unwrap();
+    let mut value = value.clone();
+    execution_team::bind(&mut value, user)?;
     connection.execute(
         "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'personal_stand_in',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at",
         params![personal_key(user),value.to_string(),now()],
     )?;
+    execution_team::persist(connection, &value)?;
     connection.execute("DELETE FROM loop_items WHERE resource_type='stand_in_settings' AND json_extract(metadata,'$.userId')=?1", params![user])?;
-    Ok(())
+    Ok(value)
 }
 
 /// Check effective project intake grants after legacy references have been normalized.
@@ -330,6 +331,43 @@ pub fn role_receives_participating_issues(role: &Value) -> bool {
         && role["collaboration"]["includeParticipatingIssues"] == true
 }
 
+#[derive(Clone, Copy)]
+pub enum IssueIntakeTrigger {
+    Assignment,
+    Mention,
+}
+
+impl IssueIntakeTrigger {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Assignment => "assignment",
+            Self::Mention => "mention",
+        }
+    }
+
+    pub fn matches(self, role: &Value, scope: &str) -> bool {
+        role["collaboration"]
+            .get(scope)
+            .is_none_or(|mode| mode == "both" || mode == self.key())
+    }
+}
+
+pub fn collaboration_scope_tags<'a>(role: &'a Value, scope: &str) -> &'a Value {
+    let source = &role["collaboration"];
+    source["tagFilters"].get(scope).unwrap_or(&source["tags"])
+}
+
+pub fn collaboration_project_tags<'a>(role: &'a Value, project: &str, store: &str) -> &'a Value {
+    let source = &role["collaboration"];
+    if let Some(filter) = source["projectTagFilters"].as_array().and_then(|rows| {
+        rows.iter()
+            .find(|row| row["id"] == project && row["store"] == store)
+    }) {
+        return &filter["tags"];
+    }
+    collaboration_scope_tags(role, "projects")
+}
+
 pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Value {
     let mut config = role.clone();
     if let Some(fields) = config.as_object_mut() {
@@ -339,6 +377,7 @@ pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Valu
             "recoveringDispatch",
             "triggerCommentId",
             "triggerMessage",
+            "issueScopeTags",
         ] {
             fields.remove(key);
         }
@@ -346,7 +385,7 @@ pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Valu
     config["projectId"] = json!(project);
     config["projectStore"] = json!(store);
     config["userId"] = json!(user);
-    config["tags"] = role["collaboration"]["tags"].clone();
+    config["tags"] = collaboration_project_tags(role, project, store).clone();
     config["handlingPolicy"] = project_policy(role, project, store);
     if let Some(boundary) = role["projectBoundaries"].as_array().and_then(|rows| {
         rows.iter()
@@ -357,15 +396,17 @@ pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Valu
     config
 }
 
+fn valid_project_ref(project: &Value) -> bool {
+    project["id"]
+        .as_str()
+        .is_some_and(|id| !id.trim().is_empty())
+        && matches!(project["store"].as_str(), Some("local" | "cloud"))
+}
+
 fn validate_projects(value: &Value) -> bool {
-    value.as_array().is_some_and(|projects| {
-        projects.iter().all(|project| {
-            project["id"]
-                .as_str()
-                .is_some_and(|id| !id.trim().is_empty())
-                && matches!(project["store"].as_str(), Some("local" | "cloud"))
-        })
-    })
+    value
+        .as_array()
+        .is_some_and(|projects| projects.iter().all(valid_project_ref))
 }
 
 /// Validate a normalized independent role and its execution and connection settings.
@@ -407,10 +448,10 @@ fn validate_task_permissions(identity: &Value) -> Result<(), TaskRuntimeError> {
 fn validate_policy(policy: &Value) -> bool {
     policy["automatic"].is_boolean()
         && policy["askBeforeAct"].is_boolean()
-        && policy.get("immediate").map_or(true, Value::is_boolean)
-        && policy.get("sessionStrategy").map_or(true, |strategy| {
-            matches!(strategy.as_str(), Some("independent" | "reuse"))
-        })
+        && policy.get("immediate").is_none_or(Value::is_boolean)
+        && policy
+            .get("sessionStrategy")
+            .is_none_or(|strategy| matches!(strategy.as_str(), Some("independent" | "reuse")))
 }
 
 #[cfg(test)]
@@ -477,19 +518,44 @@ mod session_policy_tests {
 }
 
 fn valid_collaboration(source: &Value) -> bool {
+    let valid_tags = |value: &Value| {
+        value.as_array().is_some_and(|tags| {
+            tags.iter()
+                .all(|tag| tag.as_str().is_some_and(|tag| !tag.trim().is_empty()))
+        })
+    };
     source["enabled"].is_boolean()
         && source["allProjects"].is_boolean()
         && source
             .get("includeIndependentIssues")
-            .map_or(true, Value::is_boolean)
+            .is_none_or(Value::is_boolean)
         && source
             .get("includeParticipatingIssues")
-            .map_or(true, Value::is_boolean)
+            .is_none_or(Value::is_boolean)
+        && ["projectTrigger", "participatingTrigger"]
+            .iter()
+            .all(|key| {
+                source.get(key).is_none_or(|value| {
+                    matches!(value.as_str(), Some("both" | "assignment" | "mention"))
+                })
+            })
         && validate_projects(&source["projects"])
         && validate_projects(&source["excludedProjects"])
-        && source["tags"].as_array().is_some_and(|tags| {
-            tags.iter()
-                .all(|tag| tag.as_str().is_some_and(|tag| !tag.trim().is_empty()))
+        && valid_tags(&source["tags"])
+        && source.get("tagFilters").is_none_or(|filters| {
+            filters.as_object().is_some_and(|filters| {
+                filters.iter().all(|(key, tags)| {
+                    matches!(key.as_str(), "projects" | "participating" | "independent")
+                        && valid_tags(tags)
+                })
+            })
+        })
+        && source.get("projectTagFilters").is_none_or(|filters| {
+            filters.as_array().is_some_and(|filters| {
+                filters
+                    .iter()
+                    .all(|row| valid_project_ref(row) && valid_tags(&row["tags"]))
+            })
         })
 }
 
@@ -512,20 +578,38 @@ pub fn stand_in_identities(settings: &Value) -> Vec<Value> {
     identities
 }
 
+pub fn is_primary_dingtalk(identity: &Value, source: &Value) -> bool {
+    identity["id"] == "@primary" && source_provider(source) == DINGTALK_PROVIDER
+}
+
+pub fn requires_dingtalk_delegation(identity: &Value, source: &Value) -> bool {
+    // Preserve the confirmation boundary for ordinary DingTalk connections.
+    is_primary_dingtalk(identity, source)
+        && (source["delegated"] == true
+            || source["policy"]["askBeforeAct"] != true
+            || (identity["dingTalkConnectionMode"] != "confirmed"
+                && (identity["delegation"]["version"].as_u64().unwrap_or(0) > 0
+                    || !is_selected_conversation(source))))
+}
+
+fn is_selected_conversation(source: &Value) -> bool {
+    matches!(source["kind"].as_str(), Some("direct" | "group"))
+        && source["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id != "*")
+        && source.get("scope").is_none()
+        && source.get("collectionKey").is_none()
+}
+
 pub fn matches_delegation_account(settings: &Value, role: &Value, source: &Value) -> bool {
-    if role != "@primary" || source_provider(source) != DINGTALK_PROVIDER {
-        return source["delegated"] != true;
-    }
-    let policy = &settings["primary"]["delegation"];
-    if policy["accountInvalidated"] == true {
+    if source["delegated"] == true {
         return false;
     }
-    if source["delegated"] != true {
-        return policy["accountId"].is_null();
+    if role != "@primary" || source_provider(source) != DINGTALK_PROVIDER {
+        return true;
     }
-    policy["accountId"].is_string()
-        && policy["accountId"] == source["accountId"]
-        && policy["profile"] == source["profile"]
+    let prior = &settings["primary"]["delegation"];
+    prior["accountId"].is_null() && prior["accountInvalidated"] != true
 }
 
 /// Project a saved identity or team into the fields allowed to leave its account.
@@ -587,10 +671,31 @@ pub fn project_policy(role: &Value, project: &str, store: &str) -> Value {
         .unwrap_or_else(|| json!({"automatic":role["enabled"] == true,"askBeforeAct":false}))
 }
 
+#[derive(Default)]
+pub struct VerifiedPersonalSettings<'a> {
+    pub workspace_owner: bool,
+    pub copy_team_role_id: Option<&'a str>,
+    pub copy_team_prompt: Option<bool>,
+    pub owned_team: Option<&'a Value>,
+}
+
+fn retire_dingtalk_delegation(identity: &mut Value) {
+    if let Some(fields) = identity.as_object_mut() {
+        fields.remove("delegation");
+    }
+    if let Some(sources) = identity
+        .get_mut("connections")
+        .and_then(Value::as_array_mut)
+    {
+        sources.retain(|source| {
+            source_provider(source) != DINGTALK_PROVIDER || source["delegated"] != true
+        });
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct StandInSaveOptions<'a> {
-    pub(super) direct_save: bool,
-    pub(super) verified_account: Option<&'a Value>,
+    pub(super) workspace_owner: bool,
     pub(super) backend: Option<&'a str>,
 }
 
@@ -610,7 +715,8 @@ impl LocalTaskStore {
         // Persist the UI's implicit default without editing any identity or its version.
         let mut initialized = previous.clone();
         initialized["primary"] = implicit_primary();
-        write_personal(&connection, &initialized)?;
+        let saved = write_personal(&connection, &initialized)?;
+        super::personal_team_project::refresh_changed_sources(&connection, &previous, &saved)?;
         connection.commit()?;
         Ok(Some(previous))
     }
@@ -626,11 +732,13 @@ impl LocalTaskStore {
         let current = read_personal(&connection, user, device)?;
         let mut expected = previous.clone();
         expected["primary"] = implicit_primary();
+        execution_team::bind(&mut expected, user)?;
         if current != expected {
             return Err(TaskRuntimeError::VersionConflict);
         }
         // Compare the entire snapshot so compensation never overwrites a concurrent edit.
         write_personal(&connection, previous)?;
+        super::personal_team_project::refresh_changed_sources(&connection, &current, previous)?;
         connection.commit()?;
         Ok(())
     }
@@ -671,7 +779,13 @@ impl LocalTaskStore {
         // Re-read under the writer reservation so a concurrent save is never overwritten.
         let (settings, needs_persistence) = personal_snapshot(&transaction, user, device)?;
         if needs_persistence {
+            let previous = read_personal(&transaction, user, device)?;
             write_personal(&transaction, &settings)?;
+            super::personal_team_project::refresh_changed_sources(
+                &transaction,
+                &previous,
+                &settings,
+            )?;
         }
         transaction.commit()?;
         Ok(settings)
@@ -693,81 +807,54 @@ impl LocalTaskStore {
         backend: Option<&str>,
         value: Value,
     ) -> Result<Value, TaskRuntimeError> {
-        self.save_personal_stand_in_with_verified_dingtalk_account_for_backend(
-            user, device, backend, value, None,
-        )
+        self.save_verified_personal_settings(user, device, backend, value, Default::default())
     }
 
-    /// Keep connector-verified identity out of client input when saving a delegation.
-    pub fn save_personal_stand_in_with_verified_dingtalk_account_for_backend(
+    pub fn save_verified_personal_settings(
         &self,
         user: i64,
         device: &str,
         backend: Option<&str>,
-        value: Value,
-        verified_account: Option<&Value>,
+        mut value: Value,
+        verified: VerifiedPersonalSettings<'_>,
     ) -> Result<Value, TaskRuntimeError> {
-        if value["primary"]["delegation"]["action"] == "prepare" && verified_account.is_none() {
-            return Err(TaskRuntimeError::Invalid(
-                "Verify the selected DingTalk account before preparing delegation".into(),
-            ));
-        }
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(role_id) = verified.copy_team_role_id {
+            execution_team::copy_referenced_role(
+                &connection,
+                user,
+                device,
+                role_id,
+                &mut value,
+                verified.copy_team_prompt,
+            )?;
+        }
+        if let Some(team) = verified.owned_team {
+            let role_id = team["roleId"].as_str().ok_or_else(|| {
+                TaskRuntimeError::Invalid("Missing personal role identity".into())
+            })?;
+            let previous = read_personal(&connection, user, device)?;
+            let reference = execution_team::owned_role_reference(user, device, &previous, role_id)?;
+            if reference != execution_team::owned_role_reference(user, device, &value, role_id)? {
+                return Err(TaskRuntimeError::Invalid(
+                    "Configure grants on the currently bound Team".into(),
+                ));
+            }
+            execution_team::replace_bot_grants(&connection, user, &reference, team)?;
+        }
         let saved = self.save_personal_stand_in_on(
             &connection,
             user,
             device,
             value,
             StandInSaveOptions {
-                direct_save: true,
-                verified_account,
+                workspace_owner: verified.workspace_owner,
                 backend,
             },
         )?;
         connection.commit()?;
         Ok(saved)
-    }
-
-    /// Revoke a verified connector identity change without retiring a newer selection.
-    pub fn invalidate_delegation_account(
-        &self,
-        user: i64,
-        device: &str,
-        source: &Value,
-        expected_version: &Value,
-    ) -> Result<bool, TaskRuntimeError> {
-        let mut guard = self.connection()?;
-        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous = read_personal(&connection, user, device)?;
-        let mut settings = previous.clone();
-        if settings["executionDeviceId"] != device
-            || settings["version"] != *expected_version
-            || !dots_delegation::invalidate_account(&mut settings["primary"], source)?
-        {
-            return Ok(false);
-        }
-        settings["version"] = json!(previous["version"].as_i64().unwrap_or(0) + 1);
-        write_personal(&connection, &settings)?;
-        super::stand_in_inbox::dots_inbox::expire_unsent_delegated_messages(
-            &connection,
-            user,
-            &settings,
-        )?;
-        super::stand_in_ghost_proposals::retire_stale_candidates(
-            &connection,
-            user,
-            &settings["version"],
-        )?;
-        super::stand_in_processing::update_processing_configuration(
-            &connection,
-            user,
-            &previous,
-            &settings,
-        )?;
-        super::stand_in_telemetry::configuration_changes(&connection, user, &previous, &settings);
-        connection.commit()?;
-        Ok(true)
     }
 
     /// Update a routing reference without applying intake changes to local identities.
@@ -824,6 +911,16 @@ impl LocalTaskStore {
         device: &str,
         value: Value,
     ) -> Result<Value, TaskRuntimeError> {
+        self.validate_personal_settings_for_device_owner(user, device, value, false)
+    }
+
+    pub fn validate_personal_settings_for_device_owner(
+        &self,
+        user: i64,
+        device: &str,
+        value: Value,
+        workspace_owner: bool,
+    ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
         let transaction = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let result = self.save_personal_stand_in_on(
@@ -832,8 +929,7 @@ impl LocalTaskStore {
             device,
             value,
             StandInSaveOptions {
-                direct_save: true,
-                verified_account: None,
+                workspace_owner,
                 backend: None,
             },
         );
@@ -851,8 +947,20 @@ impl LocalTaskStore {
         options: StandInSaveOptions<'_>,
     ) -> Result<Value, TaskRuntimeError> {
         migrate_personal_settings(&mut value)?;
+        if let Some(primary) = value.get_mut("primary") {
+            retire_dingtalk_delegation(primary);
+        }
+        if let Some(roles) = value.get_mut("roles").and_then(Value::as_array_mut) {
+            for role in roles {
+                retire_dingtalk_delegation(role);
+            }
+        }
         if let Some(object) = value.as_object_mut() {
             object.remove("selectionErrors");
+            object.remove("bindableTeams");
+            object.remove("teamCopyVersion");
+            object.remove("teamImportVersion");
+            object.remove("portableTeam");
             object.remove("autoSelect");
         }
         let roles = value["roles"]
@@ -890,9 +998,6 @@ impl LocalTaskStore {
             }
         }
         let previous = read_personal(connection, user, device)?;
-        if value.get("primary").is_none() && previous["primary"]["delegation"].is_object() {
-            value["primary"] = previous["primary"].clone();
-        }
         super::stand_in_lifecycle::preserve_stopped_import(&previous, &mut value)?;
         if value["version"] != previous["version"] {
             return Err(TaskRuntimeError::VersionConflict);
@@ -903,22 +1008,31 @@ impl LocalTaskStore {
             fields.remove("delegationRoutes");
         }
         if value["primary"].is_object() {
-            stamp_stand_in_connections(&mut value["primary"], &previous["primary"]);
-            dots_delegation::save_delegation(
-                &mut value["primary"],
+            if value["primary"].get("teamRef").is_none() {
+                value["primary"]["teamRef"] = previous["primary"]["teamRef"].clone();
+            }
+            execution_team::update_owned_definition(
+                connection,
+                user,
                 &previous["primary"],
-                options.direct_save,
-                options.verified_account,
+                &value["primary"],
             )?;
+            stamp_stand_in_connections(&mut value["primary"], &previous["primary"]);
             stamp_project_enabled(&mut value["primary"], &previous["primary"]);
         }
+        let previous_roles: std::collections::HashMap<_, _> = previous["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|role| Some((role["id"].as_str()?, role)))
+            .collect();
         for role in value["roles"].as_array_mut().unwrap() {
-            dots_delegation::strip_source_markers(role);
-            let before = previous["roles"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|before| before["id"] == role["id"]);
+            let before = role["id"]
+                .as_str()
+                .and_then(|id| previous_roles.get(id).copied());
+            if let (None, Some(before)) = (role.get("teamRef"), before) {
+                role["teamRef"] = before["teamRef"].clone();
+            }
             if before.is_none()
                 && role["migrationSource"].is_string()
                 && role.get("taskPermissions").is_some()
@@ -930,16 +1044,38 @@ impl LocalTaskStore {
             let version = before
                 .and_then(|before| before["version"].as_i64())
                 .unwrap_or(0);
+            if let Some(before) = before {
+                execution_team::update_owned_definition(connection, user, before, role)?;
+            }
             stamp_stand_in_connections(role, before.unwrap_or(&Value::Null));
             role["version"] = json!(version + 1);
             stamp_project_enabled(role, before.unwrap_or(&Value::Null));
         }
+        let grants = stand_in_identities(&value)
+            .into_iter()
+            .filter_map(|identity| {
+                let id = identity["teamRef"].as_str()?;
+                (id.starts_with("LA-")
+                    && (options.workspace_owner
+                        || previous["workspaceTeamGrants"]
+                            .as_array()
+                            .is_some_and(|old| old.iter().any(|v| v == id))))
+                .then(|| id.to_owned())
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        value
+            .as_object_mut()
+            .expect("validated settings")
+            .remove("workspaceTeamGrants");
+        if !grants.is_empty() {
+            value["workspaceTeamGrants"] = json!(grants);
+        }
         value["userId"] = json!(user);
         value["version"] = json!(previous["version"].as_i64().unwrap_or(0) + 1);
+        execution_team::bind(&mut value, user)?;
+        execution_team::import_transfer(connection, user, &mut value)?;
         write_personal(connection, &value)?;
-        super::stand_in_inbox::dots_inbox::expire_unsent_delegated_messages(
-            connection, user, &value,
-        )?;
+        super::personal_team_project::refresh_changed_sources(connection, &previous, &value)?;
         if let Some(backend) = options.backend.filter(|backend| {
             !backend.is_empty() && share_sync::share_configuration_changed(&previous, &value)
         }) {
@@ -1006,6 +1142,32 @@ pub(super) fn stamp_project_enabled(identity: &mut Value, previous: &Value) {
     let preserve = identity["enabled"] == previous["enabled"]
         && identity["collaboration"]["enabled"] == previous["collaboration"]["enabled"];
     let enabled_at = json!(now());
+    let mut trigger_boundaries = serde_json::Map::new();
+    for scope in ["projectTrigger", "participatingTrigger"] {
+        for trigger in [IssueIntakeTrigger::Assignment, IssueIntakeTrigger::Mention] {
+            if !trigger.matches(identity, scope) {
+                continue;
+            }
+            let before = &previous["issueTriggerBoundaries"][scope][trigger.key()];
+            let boundary = if !trigger.matches(previous, scope) {
+                &enabled_at
+            } else {
+                before
+            };
+            if boundary.is_string() {
+                trigger_boundaries
+                    .entry(scope.to_owned())
+                    .or_insert_with(|| json!({}))[trigger.key()] = boundary.clone();
+            }
+        }
+    }
+    if trigger_boundaries.is_empty() {
+        if let Some(fields) = identity.as_object_mut() {
+            fields.remove("issueTriggerBoundaries");
+        }
+    } else {
+        identity["issueTriggerBoundaries"] = Value::Object(trigger_boundaries);
+    }
     if identity["enabled"] == true && role_receives_participating_issues(identity) {
         identity["participatingIssuesEnabledAfter"] = if preserve
             && role_receives_participating_issues(previous)

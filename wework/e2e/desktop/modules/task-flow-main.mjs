@@ -71,6 +71,7 @@ import {
   toolDetailsMcpConfigToml,
   setMatrixUpstreamProtocol,
   verifyCloudProjectFlow,
+  verifyCloudWorkDeviceRenames,
   verifyConnectedModelsOnLocalExecution,
   verifyDisabledRemoteSessionCapabilities,
   verifyWeworkAppDeviceRegistrationFlow,
@@ -1325,17 +1326,6 @@ async function main() {
       executorBinary = builtExecutor
       if (localAssistantStory)
         assistantFixtureToken = await createStandInFixtureSession(cloudEnvironment)
-      if (
-        assistantCheckpoint &&
-        !['stand-in-cloud-device', 'stand-in-role-delegation-cross-device'].includes(
-          DESKTOP_SEGMENT
-        )
-      ) {
-        await initializeFixtureAssistant(
-          cloudEnvironment.backendUrl,
-          assistantFixtureToken ?? cloudEnvironment.authToken
-        )
-      }
       if (CLOUD_ONLY && SELECTED_DESKTOP_SEGMENT === 'conversation-state') {
         cloudHistorySearch = createCloudHistorySearchVerification()
         await cloudHistorySearch.prepareCloud(cloudEnvironment)
@@ -1861,6 +1851,20 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     if (desktopScenario && DESKTOP_SCENARIO_ONLY) {
       phase = 'desktop-extension-scenario'
       if (
+        cloudEnvironment &&
+        assistantCheckpoint &&
+        !desktopScenario?.verifiesStandInAccountMigration &&
+        !['stand-in-cloud-device', 'stand-in-role-delegation-cross-device'].includes(
+          DESKTOP_SEGMENT
+        )
+      ) {
+        await initializeFixtureAssistant(
+          cloudEnvironment.backendUrl,
+          assistantFixtureToken ?? cloudEnvironment.authToken,
+          JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId
+        )
+      }
+      if (
         !desktopScenario.verifiesStandInOnboarding &&
         (DESKTOP_SEGMENT.startsWith('stand-in') ||
           DESKTOP_SEGMENT === 'application-menu' ||
@@ -1954,6 +1958,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         interactiveSessions: { codeServer: false, terminal: false },
       })
       await verifyDisabledRemoteSessionCapabilities(control, cloudEnvironment, generatedDevice)
+      await verifyCloudWorkDeviceRenames(control, cloudEnvironment, generatedDevice.deviceId)
       console.log(
         `Wework desktop remote-device onboarding checkpoint passed. Evidence: ${resultDir}`
       )

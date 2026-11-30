@@ -17,6 +17,7 @@ import {
   responseCreated,
 } from '../modules/response-protocol.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { openStandInDetails } from '../modules/stand-in-profile-navigation.mjs'
 import {
   openStoryPrimary,
   storyUntil,
@@ -267,6 +268,12 @@ export function createDesktopScenario({
       )
       const firstThread = pending.task.threadId
       assert.ok(firstThread)
+      await openStandInDetails(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-settings-open"]')
+      await control.command('waitFor', '[data-testid="stand-in-primary-profile"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', { visible: false })
+      await control.command('waitFor', `${CHAT} [data-testid="request-user-input-card"]`)
       await assert.rejects(
         send(SECOND, { startNewSession: true, expectedThreadId: firstThread }),
         /Finish the current execution, questions and approvals/

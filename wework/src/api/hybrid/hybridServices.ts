@@ -816,7 +816,7 @@ export function createHybridWorkbenchServices(
     observeProjectPluginDevices()
     return api
   }
-  const runtimeApiForDevice = async (deviceId?: string | null) => {
+  const runtimeApiForDevice = async (deviceId?: string | null, { refreshOffline = false } = {}) => {
     const normalizedDeviceId = deviceId?.trim()
     if (!normalizedDeviceId) {
       throw new Error('executor-not-found:missing-device-id')
@@ -833,7 +833,7 @@ export function createHybridWorkbenchServices(
       await listLocalDevices()
       device = resolveDevice()
     }
-    if (!device) {
+    if (!device || (refreshOffline && isRemoteTaskDevice(device) && !isUsableDevice(device))) {
       await listCloudDevices()
       device = resolveDevice()
     }
@@ -1136,9 +1136,9 @@ export function createHybridWorkbenchServices(
     },
   }
 
-  const standInApiForDevice = async (deviceId: string) => {
+  const standInApiForDevice = async (deviceId: string, refreshOffline = false) => {
     const api =
-      (await runtimeApiForDevice(deviceId)) === localServices.runtimeWorkApi
+      (await runtimeApiForDevice(deviceId, { refreshOffline })) === localServices.runtimeWorkApi
         ? localServices.standInApi
         : cloudServices.standInApi
     if (!api) throw new Error('Executor settings are unavailable')
@@ -1146,6 +1146,11 @@ export function createHybridWorkbenchServices(
   }
 
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
+    async openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId) {
+      const api = await runtimeApiForDevice(deviceId)
+      if (!api.openPlatformTask) throw new Error('Platform task continuation is unavailable')
+      return api.openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId)
+    },
     async getRuntimeTask(address, options) {
       if (address.projectSession) return null
       const api = await runtimeApiForDevice(address.deviceId)
@@ -1889,7 +1894,8 @@ export function createHybridWorkbenchServices(
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)
       },
       async lifecycle(userId, deviceId, operation) {
-        return (await standInApiForDevice(deviceId)).lifecycle(userId, deviceId, operation)
+        const api = await standInApiForDevice(deviceId, operation === 'stop')
+        return api.lifecycle(userId, deviceId, operation)
       },
       taskCommands: {
         async get(deviceId, target) {
@@ -2029,17 +2035,6 @@ export function createHybridWorkbenchServices(
       async workMessages(userId, deviceId, workId) {
         return (await standInApiForDevice(deviceId)).workMessages(userId, deviceId, workId)
       },
-      async takeOverWork(userId, deviceId, workId) {
-        return (await standInApiForDevice(deviceId)).takeOverWork(userId, deviceId, workId)
-      },
-      async verifyWorkDelivery(userId, deviceId, workId, recordId) {
-        return (await standInApiForDevice(deviceId)).verifyWorkDelivery(
-          userId,
-          deviceId,
-          workId,
-          recordId
-        )
-      },
       async runWork(userId, deviceId, workId) {
         return (await standInApiForDevice(deviceId)).runWork(userId, deviceId, workId)
       },
@@ -2168,15 +2163,24 @@ export function createHybridWorkbenchServices(
         if (registered) return registered
         return api.deviceIdentity(deviceId)
       },
-      async personalGet(userId, deviceId) {
-        return (await standInApiForDevice(deviceId)).personalGet(userId, deviceId)
+      async personalGet(userId, deviceId, options) {
+        return (await standInApiForDevice(deviceId)).personalGet(userId, deviceId, options)
       },
-      async personalSave(userId, settings, deviceId, transferRoleId) {
+      async personalSave(
+        userId,
+        settings,
+        deviceId,
+        transferRoleId,
+        definitionChange,
+        portableTeam
+      ) {
         return (await standInApiForDevice(deviceId)).personalSave(
           userId,
           settings,
           deviceId,
-          transferRoleId
+          transferRoleId,
+          definitionChange,
+          portableTeam
         )
       },
       async saveDelegationRoute(userId, deviceId, version, roleId, route) {

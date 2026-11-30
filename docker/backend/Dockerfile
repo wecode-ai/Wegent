@@ -6,17 +6,20 @@
 FROM ghcr.io/wecode-ai/wegent-base-python3.12:latest AS rust-builder-base
 WORKDIR /app/backend-rs
 
+COPY .github/ci/rust-toolchain /tmp/rust-toolchain
+
 # NASM is provided by CRB, which is disabled in the base image.
 RUN dnf install -y gcc gcc-c++ make cmake zlib-devel ca-certificates openssl-devel pkgconf-pkg-config \
     && if [ "$(uname -m)" = x86_64 ]; then dnf --enablerepo=crb install -y nasm; fi \
     && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y --profile minimal --default-toolchain stable \
+        | sh -s -- -y --profile minimal --default-toolchain "$(cat /tmp/rust-toolchain)" \
     && dnf clean all \
     && rm -rf /var/cache/dnf/*
 ENV PATH=/root/.cargo/bin:${PATH}
 
 # Cache dependency compilation independently of application source changes.
 FROM rust-builder-base AS rust-builder-deps
+ARG CARGO_PROFILE_RELEASE_OPT_LEVEL
 COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/tests \
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
 COPY shared/rust /app/shared/rust
@@ -31,7 +34,12 @@ COPY shared/assets/codex-models /app/shared/assets/codex-models
 COPY backend-rs/be-server/src ./be-server/src
 COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
 RUN find be-server/src -type f -exec touch {} + \
-    && cargo build --release --locked --bin wegent-backend-rs
+    && if [ -n "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}" ]; then \
+        set -- --config 'profile.release.package.wegent-backend-rs.opt-level=0'; \
+    else \
+        set --; \
+    fi \
+    && cargo build --release --locked "$@" --bin wegent-backend-rs
 
 FROM ghcr.io/wecode-ai/wegent-base-python3.12:latest AS runtime
 

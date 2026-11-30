@@ -126,8 +126,8 @@ async function verifySearchOverlay(
     if (onWindows) return moveWindowsWindowPointer(control, point)
     return command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
   }
-  const pressAndRelease = (point, waitForLinuxPress) => {
-    if (linuxWindow) return clickLinuxPointer(1, waitForLinuxPress)
+  const pressAndRelease = point => {
+    if (linuxWindow) return clickLinuxPointer()
     if (onWindows) return moveWindowsWindowPointer(control, point, true)
     return clickPoint(command, point)
   }
@@ -135,7 +135,7 @@ async function verifySearchOverlay(
     if (linuxWindow) return moveLinuxWindowPointer(linuxWindow, point, 1)
     if (onWindows) return moveWindowsWindowPointer(control, point, true)
     await movePointer(point)
-    await pressAndRelease(point)
+    await clickPoint(command, point)
   }
   const pagePath = join(resultDir, 'search-overlay-page.html')
   await writeFile(
@@ -262,6 +262,13 @@ async function verifySearchOverlay(
     } else {
       await pressAndRelease(ready.point)
     }
+    if (linuxWindow)
+      await waitForValue(
+        () => read('window.__weworkSearchTriggerMotion.clicks.pointerup ?? null'),
+        release => release?.trusted && release.target === 'runtime-search-button',
+        'Native pointer release must reach the search trigger',
+        5_000
+      )
     await waitForValue(
       () =>
         read(`(() => {

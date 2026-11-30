@@ -24,8 +24,7 @@ impl LocalTaskStore {
                 device,
                 settings,
                 super::personal_stand_in::StandInSaveOptions {
-                    direct_save: false,
-                    verified_account: None,
+                    workspace_owner: false,
                     backend: Some(backend),
                 },
             )?;

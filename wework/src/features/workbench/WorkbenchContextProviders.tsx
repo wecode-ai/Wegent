@@ -18,7 +18,7 @@ import {
 import { WorkbenchContext, WorkbenchPaneContext } from './useWorkbench'
 import type { WorkbenchContextValue, WorkbenchPaneContextValue } from './workbenchContextTypes'
 import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
-import { useMemo, type ReactNode } from 'react'
+import { useDeferredValue, useMemo, type ReactNode } from 'react'
 
 function WorkbenchReminderProvider({
   runtimeWork,
@@ -33,7 +33,9 @@ function WorkbenchReminderProvider({
   publish: (reminders: RuntimeTaskReminderState) => void
   children: ReactNode
 }) {
-  const lifecycleSnapshot = useRuntimeTaskLifecycleStoreSnapshot()
+  // Keep reminder projection out of the synchronous turn update. The
+  // notification source still observes the live store for completion events.
+  const lifecycleSnapshot = useDeferredValue(useRuntimeTaskLifecycleStoreSnapshot())
   const runtimeTaskReminders = useRuntimeTaskReminders({
     runtimeWork,
     lifecycleStore,

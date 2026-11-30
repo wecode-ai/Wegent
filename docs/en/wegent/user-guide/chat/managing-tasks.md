@@ -54,8 +54,9 @@ Conversation = User Message + Agent + Context + Status
 
 Above the input area, click the agent selector:
 
-1. **Click the agent dropdown** - Shows available agents
-2. **Select an appropriate agent**
+1. Open the agent selector to see recently used agents.
+2. Click **View all agents** to expand the list of available agents while keeping your draft in the input box.
+3. Select an agent from the list.
 
 When a new chat link contains `teamId`, the page reads and selects that agent by ID, independently of the paginated catalog. Removing other agents during catalog loading does not replace the requested agent with a default. If the requested agent cannot be read, the page does not automatically send with a different agent.
 
