@@ -1,5 +1,11 @@
 {
-  "resourceBudget": "local",
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 300, "max": 600 },
+    "mysqlRowsExamined": { "expected": 4500, "max": 9000 },
+    "redisCommands": { "expected": 500, "max": 1000 },
+    "reason": "Local agent dispatch within a cloud collaboration project, including task and execution state reads."
+  },
   "order": 29000,
   "scenario": "./scenarios/collaboration-agent-delegation.scenario.mjs",
   "scenarioOnly": true,

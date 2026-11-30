@@ -1,5 +1,11 @@
 {
-  "resourceBudget": "local",
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 140, "max": 280 },
+    "mysqlRowsExamined": { "expected": 1800, "max": 3600 },
+    "redisCommands": { "expected": 230, "max": 460 },
+    "reason": "Plugin install and toggle persistence with device synchronization and catalog reads."
+  },
   "order": 123000,
   "scenario": "./scenarios/plugin-installation.scenario.mjs",
   "scenarioOnly": true,

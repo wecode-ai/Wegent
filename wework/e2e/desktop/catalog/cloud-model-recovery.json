@@ -1,5 +1,11 @@
 {
-  "resourceBudget": "local",
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 250, "max": 500 },
+    "mysqlRowsExamined": { "expected": 3000, "max": 6000 },
+    "redisCommands": { "expected": 450, "max": 900 },
+    "reason": "Cloud model and runtime recovery, including device reconnects and question-state reconciliation."
+  },
   "order": 12000,
   "scenario": "./scenarios/cloud-runtime-recovery.scenario.mjs",
   "scenarioOnly": true,

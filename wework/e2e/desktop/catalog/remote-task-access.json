@@ -1,5 +1,11 @@
 {
-  "resourceBudget": "local",
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 350, "max": 700 },
+    "mysqlRowsExamined": { "expected": 4500, "max": 9000 },
+    "redisCommands": { "expected": 600, "max": 1200 },
+    "reason": "Remote task listing, streaming, transcript reads, worktree and permission transitions across devices."
+  },
   "order": 131500,
   "scenario": "./scenarios/remote-worktree-access.scenario.mjs",
   "scenarioOnly": true,
