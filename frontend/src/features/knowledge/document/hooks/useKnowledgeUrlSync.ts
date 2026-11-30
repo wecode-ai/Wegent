@@ -156,7 +156,8 @@ export function useKnowledgeUrlSync({
     const navUrlKey = `${scopeKey ?? ''}:${pathname}?${navParams.toString()}`
     if (kbResolution) {
       if (kbResolution.status === 'loading') return
-      const selectionKey = `${navUrlKey}:${kbResolution.status}:${kbResolution.status === 'resolved' ? kbResolution.knowledgeBase.id : ''}`
+      // A grouped refresh can clear the selection before the catalog resolves the same ID.
+      const selectionKey = `${navUrlKey}:${kbResolution.status}:${kbResolution.status === 'resolved' ? kbResolution.knowledgeBase.id : ''}:${resolveViaCatalog}`
       if (lastSyncedUrlRef.current === selectionKey) return
       if (kbResolution.status === 'resolved') {
         if (resolveViaCatalog) selectKb(kbResolution.knowledgeBase, true)

@@ -157,8 +157,7 @@ export function useKnowledgeBindingValidation(
 ): KnowledgeBindingValidation {
   const idKey = [...new Set(ids)].sort((a, b) => a - b).join(',')
   const scope = JSON.stringify([userId, bindingGroup, organizationOnly])
-  const enabled =
-    userId !== undefined && Boolean(idKey) && Boolean(bindingGroup || organizationOnly)
+  const enabled = userId !== undefined && Boolean(idKey)
   const [attempt, setAttempt] = useState(0)
   const key = enabled ? JSON.stringify([scope, idKey, attempt]) : null
   const [activeKey, setActiveKey] = useState(key)

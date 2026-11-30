@@ -470,7 +470,7 @@ test.describe('Agent share scope', () => {
     }
   })
 
-  test('reporter cannot select a group they cannot edit and the save is rejected', async ({
+  test('reporter has no editable team and cannot save after team discovery', async ({
     browser,
     request,
   }) => {
@@ -480,12 +480,34 @@ test.describe('Agent share scope', () => {
     const agentDisplayName = `${prefix} reporter agent`
 
     try {
-      const dialog = await openQuickCreateDialog(page)
+      const groupDiscovery = page.waitForResponse(
+        response => {
+          const url = new URL(response.url())
+          return (
+            response.request().method() === 'GET' &&
+            url.pathname === '/api/groups' &&
+            url.searchParams.get('page') === '1' &&
+            url.searchParams.get('limit') === '100'
+          )
+        },
+        { timeout: 30000 }
+      )
+      const [dialog, groupResponse] = await Promise.all([
+        openQuickCreateDialog(page),
+        groupDiscovery,
+      ])
+      expect(groupResponse.ok()).toBe(true)
+      const { items } = (await groupResponse.json()) as { items: Group[] }
+      expect(items).toContainEqual(
+        expect.objectContaining({ name: fixture.groupName, my_role: 'Reporter' })
+      )
       await dialog.getByTestId('team-display-name-input').fill(agentDisplayName)
       await dialog.getByTestId('capability-scope-team').focus()
       await dialog.getByTestId('capability-scope-team').press('Enter')
 
-      await expect(dialog.getByTestId('capability-scope-groups')).toBeVisible({ timeout: 15000 })
+      const groups = dialog.getByTestId('capability-scope-groups')
+      await expect(groups).toBeVisible({ timeout: 15000 })
+      await expect(groups).toHaveAttribute('aria-busy', 'false')
       await expect(dialog.locator('[data-testid^="capability-scope-group-"]')).toHaveCount(0)
 
       await expect(dialog.getByRole('button', { name: /^(Save|保存)$/ })).toBeDisabled()

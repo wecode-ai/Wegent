@@ -298,6 +298,7 @@ async function renderBotEdit(
     setBots,
     onClose,
     toast,
+    rerender: () => view.rerender(cloneElement(form)),
     changeGroupName: async (groupName: string) => {
       await act(async () => view.rerender(cloneElement(form, { groupName })))
     },
@@ -307,6 +308,7 @@ async function renderBotEdit(
 describe('BotEdit default knowledge bases', () => {
   beforeEach(() => {
     mockCatalogUserId = undefined
+    jest.mocked(getKnowledgeCatalogPage).mockReset()
     mockedUpdateBot.mockReset()
     mockedCreateBot.mockReset()
     mockedCreateBot.mockResolvedValue({ id: 8 })
@@ -797,12 +799,13 @@ describe('BotEdit default knowledge bases', () => {
     })
   })
 
-  test('hides knowledge base selector for public Dify bots', async () => {
+  test('hides the knowledge base selector for public Dify bots without bindings', async () => {
     await renderBotEdit(
       {
         shell_name: 'Dify',
         shell_type: 'Dify',
         agent_config: {},
+        default_knowledge_base_refs: [],
       },
       { scope: 'public' }
     )
@@ -811,6 +814,70 @@ describe('BotEdit default knowledge bases', () => {
       expect(mockedGetPublicShells).toHaveBeenCalled()
     })
     expect(screen.queryByTestId('default-knowledge-base-trigger')).not.toBeInTheDocument()
+  })
+
+  test.each(['personal', 'public Dify'] as const)(
+    'lets %s editors remove an unavailable binding before saving',
+    async editor => {
+      mockCatalogUserId = 7
+      jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+        items: [],
+        total: 0,
+        returned_count: 0,
+        limit: 50,
+        offset: 0,
+        has_more: false,
+        space_counts: {},
+      })
+      const dify = editor === 'public Dify'
+      await renderBotEdit(
+        dify
+          ? {
+              shell_name: 'Dify',
+              shell_type: 'Dify',
+              agent_config: {
+                env: {
+                  DIFY_API_KEY: 'dify-test-placeholder',
+                  DIFY_BASE_URL: 'https://example.test',
+                },
+              },
+            }
+          : {},
+        { scope: dify ? 'public' : 'personal' }
+      )
+
+      const chip = await screen.findByTestId('default-knowledge-base-chip-101')
+      await waitFor(() => expect(chip).toHaveTextContent('picker.invalidBinding'))
+      expect(screen.getByTestId('save-button')).toBeDisabled()
+      fireEvent.click(screen.getByTestId('default-knowledge-base-remove-101'))
+      fireEvent.click(screen.getByTestId('save-button'))
+      await waitFor(() =>
+        expect(dify ? mockedUpdatePublicBot : mockedUpdateBot).toHaveBeenCalledWith(
+          7,
+          expect.objectContaining({ default_knowledge_base_refs: [] })
+        )
+      )
+    }
+  )
+
+  test('keeps a successful empty catalog query separate from previous grouped results', async () => {
+    const { rerender } = await renderBotEdit()
+    fireEvent.click(screen.getByTestId('default-knowledge-base-trigger'))
+    expect(await screen.findByTestId('default-knowledge-base-option-202')).toBeInTheDocument()
+
+    mockCatalogUserId = 7
+    jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+      items: [],
+      total: 0,
+      returned_count: 0,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+    })
+    rerender()
+    expect(await screen.findByText('No available knowledge bases')).toBeInTheDocument()
+    expect(screen.queryByTestId('default-knowledge-base-option-202')).not.toBeInTheDocument()
   })
 
   test('shows only organization knowledge bases for public non-Dify bots', async () => {

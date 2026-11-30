@@ -272,7 +272,7 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
       : undefined
   const knowledgeBinding = useKnowledgeBindingValidation(
     defaultKnowledgeBaseRefs.map(item => item.id),
-    readOnly || isDifyAgent ? undefined : user?.id,
+    readOnly ? undefined : user?.id,
     bindingGroup,
     scope === 'public' || (scope === 'group' && !editingBot && !bindingGroup)
   )
@@ -742,7 +742,7 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
 
   // Validate bot form data
   const validateBot = useCallback((): BotValidationResult => {
-    if (!isDifyAgent && invalidKnowledgeBindings) {
+    if (invalidKnowledgeBindings) {
       return { isValid: false, error: t('knowledge:picker.resolveBinding') }
     }
     if (!botName.trim() || !agentName.trim()) {
@@ -1274,10 +1274,7 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
               <Button
                 onClick={handleSave}
                 disabled={
-                  botSaving ||
-                  targetGroupsLoading ||
-                  targetGroupsError ||
-                  (!isDifyAgent && invalidKnowledgeBindings)
+                  botSaving || targetGroupsLoading || targetGroupsError || invalidKnowledgeBindings
                 }
                 variant="primary"
                 data-testid="save-button"
@@ -1799,54 +1796,55 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
                   </div>
                 </div>
               )}
-
-              {!isDifyAgent && (
-                <div className="flex flex-col">
-                  <div className="flex items-center justify-between mb-1">
-                    <div className="flex items-center">
-                      <label className="block text-base font-medium text-text-primary">
-                        {t('common:bot.default_knowledge_bases')}
-                      </label>
-                      <span className="text-xs text-text-muted ml-2">
-                        {t('common:bot.default_knowledge_bases_optional')}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="bg-base rounded-md p-2 min-h-[80px]">
-                    <KnowledgeBaseMultiSelector
-                      value={defaultKnowledgeBaseRefs}
-                      onChange={setDefaultKnowledgeBaseRefs}
-                      bindingValidation={knowledgeBinding}
-                      disabled={readOnly}
-                      allowedSources={
-                        scope === 'public'
-                          ? ['organization']
-                          : knowledgeBindingNamespace !== 'default'
-                            ? ['group', 'organization']
-                            : scope === 'group' && !editingBot
-                              ? ['organization']
-                              : ['personal', 'group', 'organization']
-                      }
-                      allowedGroupNamespaces={
-                        scope !== 'public' && knowledgeBindingNamespace !== 'default'
-                          ? [knowledgeBindingNamespace]
-                          : undefined
-                      }
-                    />
-                    <KnowledgeBindingValidationError validation={knowledgeBinding} />
-                  </div>
-                </div>
-              )}
-
-              {/* MCP Config */}
-              <McpConfigSection
-                mcpConfig={mcpConfig}
-                onMcpConfigChange={setMcpConfig}
-                agentType={mcpAgentType}
-                readOnly={readOnly}
-                toast={toast}
-              />
             </>
+          )}
+
+          {(!isDifyAgent || defaultKnowledgeBaseRefs.length > 0) && (
+            <div className="flex flex-col">
+              <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center">
+                  <label className="block text-base font-medium text-text-primary">
+                    {t('common:bot.default_knowledge_bases')}
+                  </label>
+                  <span className="text-xs text-text-muted ml-2">
+                    {t('common:bot.default_knowledge_bases_optional')}
+                  </span>
+                </div>
+              </div>
+              <div className="bg-base rounded-md p-2 min-h-[80px]">
+                <KnowledgeBaseMultiSelector
+                  value={defaultKnowledgeBaseRefs}
+                  onChange={setDefaultKnowledgeBaseRefs}
+                  bindingValidation={knowledgeBinding}
+                  disabled={readOnly}
+                  allowedSources={
+                    scope === 'public'
+                      ? ['organization']
+                      : knowledgeBindingNamespace !== 'default'
+                        ? ['group', 'organization']
+                        : scope === 'group' && !editingBot
+                          ? ['organization']
+                          : ['personal', 'group', 'organization']
+                  }
+                  allowedGroupNamespaces={
+                    scope !== 'public' && knowledgeBindingNamespace !== 'default'
+                      ? [knowledgeBindingNamespace]
+                      : undefined
+                  }
+                />
+                <KnowledgeBindingValidationError validation={knowledgeBinding} />
+              </div>
+            </div>
+          )}
+
+          {!isDifyAgent && (
+            <McpConfigSection
+              mcpConfig={mcpConfig}
+              onMcpConfigChange={setMcpConfig}
+              agentType={mcpAgentType}
+              readOnly={readOnly}
+              toast={toast}
+            />
           )}
         </div>
 

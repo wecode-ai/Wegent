@@ -170,6 +170,7 @@ export function CapabilityScopeSelector({
           )}
           <div
             className="max-h-52 overflow-y-auto rounded-md border border-border bg-base"
+            aria-busy={groupsLoading}
             data-testid="capability-scope-groups"
           >
             {groups.map(group => (
