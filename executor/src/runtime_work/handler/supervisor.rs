@@ -227,13 +227,11 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         };
         let content_hash = content_hash(&visible_ai_progress);
-        let needs_completion_review = completion_id
-            .as_deref()
-            .is_some_and(|id| supervisor.reviewed_completion(id).is_none());
         if should_skip_unchanged_content(
             &supervisor,
             &content_hash,
-            force || needs_completion_review,
+            completion_id.as_deref(),
+            force,
         ) {
             if self.record_supervisor_evaluation(&link, snapshot_at, content_hash, None) {
                 self.emit_supervisor_updated(local_task_id);
@@ -950,7 +948,10 @@ fn supervisor_needs_scheduled_check(link: &RuntimeTaskLink, active: bool, now: i
                     .completed_at
                     .is_some_and(|completed_at| completed_at > last_evaluated_at);
         }
-        return supervisor.reviewed_completion(&completion_id).is_none();
+        return match supervisor.reviewed_completion(&completion_id) {
+            None => true,
+            Some(approved) => !approved && interval_elapsed,
+        };
     }
     if !active
         && link
@@ -971,9 +972,14 @@ fn supervisor_needs_scheduled_check(link: &RuntimeTaskLink, active: bool, now: i
 fn should_skip_unchanged_content(
     supervisor: &RuntimeSupervisorState,
     content_hash: &str,
+    completion_id: Option<&str>,
     force: bool,
 ) -> bool {
-    !force && supervisor.last_content_hash.as_deref() == Some(content_hash)
+    let needs_completion_review =
+        completion_id.is_some_and(|id| supervisor.reviewed_completion(id) != Some(true));
+    !force
+        && !needs_completion_review
+        && supervisor.last_content_hash.as_deref() == Some(content_hash)
 }
 
 struct VisibleAiProgress {
@@ -1428,7 +1434,7 @@ mod tests {
     }
 
     #[test]
-    fn review_update_publishes_and_persists_the_new_task_snapshot() {
+    fn unapproved_completion_retries_after_reload_and_publishes_later_approval() {
         let directory = tempfile::tempdir().unwrap();
         let index_path = directory.path().join("index.json");
         let (events, mut receiver) = broadcast::channel(16);
@@ -1438,9 +1444,40 @@ mod tests {
         let task = handler.store.get_task("task").unwrap();
         let before: u64 = task.snapshot_revision.as_deref().unwrap().parse().unwrap();
 
+        // A suppressed correction records an unapproved review without starting another turn.
         assert!(handler.record_supervisor_evaluation(
             &task,
             300,
+            "reviewed".to_owned(),
+            Some(false)
+        ));
+        let awaiting_review = RuntimeWorkStore::new(index_path.clone())
+            .get_task("task")
+            .unwrap();
+        assert_eq!(
+            local_task_json(awaiting_review.clone())["supervisorCompletionPending"],
+            true
+        );
+        assert!(!supervisor_needs_scheduled_check(
+            &awaiting_review,
+            false,
+            30_299
+        ));
+        assert!(supervisor_needs_scheduled_check(
+            &awaiting_review,
+            false,
+            30_300
+        ));
+        assert!(!should_skip_unchanged_content(
+            awaiting_review.supervisor.as_ref().unwrap(),
+            "reviewed",
+            awaiting_review.supervisor_completion_id().as_deref(),
+            false
+        ));
+
+        assert!(handler.record_supervisor_evaluation(
+            &awaiting_review,
+            30_300,
             "reviewed".to_owned(),
             Some(true)
         ));
@@ -1459,6 +1496,7 @@ mod tests {
 
         let restored = RuntimeWorkStore::new(index_path).get_task("task").unwrap();
         assert_eq!(restored.status, "done");
+        assert!(!supervisor_needs_scheduled_check(&restored, false, 60_300));
         assert_eq!(
             restored.snapshot_revision.as_deref(),
             snapshot["snapshotRevision"].as_str()
