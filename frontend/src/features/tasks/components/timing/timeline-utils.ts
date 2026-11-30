@@ -254,11 +254,10 @@ export function percentValue(durationMs: number, totalMs: number): number {
 export function spanDuration(span: TimingSpan): number {
   const start = span.start_at_ms
   if (start === null || start === undefined) return span.duration_ms ?? 0
-  if (span.duration_ms !== null && span.duration_ms !== undefined) return span.duration_ms
-  if (span.end_at_ms !== null && span.end_at_ms !== undefined) {
-    return Math.max(span.end_at_ms - start, 0)
-  }
-  return 0
+  const observedDuration =
+    span.end_at_ms === null || span.end_at_ms === undefined ? undefined : span.end_at_ms - start
+  const duration = span.end_at_ms == null ? span.duration_ms : observedDuration
+  return Math.max(duration ?? 0, 0)
 }
 
 export function isOpenSpan(span: TimingSpan): boolean {

@@ -125,6 +125,20 @@ const paginatedTimingResponse: TaskTimingResponse = {
   })),
 }
 
+const inconsistentDurationResponse: TaskTimingResponse = {
+  ...timingResponse,
+  spans: [
+    {
+      ...timingResponse.spans[0],
+      id: 10,
+      span_id: 'agent-duration-mismatch',
+      start_at_ms: 5_000,
+      end_at_ms: 17_000,
+      duration_ms: 99_000,
+    },
+  ],
+}
+
 const durationSortedTimingResponse: TaskTimingResponse = {
   ...timingResponse,
   spans: [
@@ -457,6 +471,15 @@ describe('TaskTimingPanel', () => {
 
     const report = writeText.mock.calls[0][0] as string
     expect(report).toContain('Model call: model-x · first token=2s · output=8s')
+  })
+
+  it('uses the observed interval duration when persisted duration disagrees', async () => {
+    mockGetTaskTiming.mockResolvedValue(inconsistentDurationResponse)
+    renderPanel()
+
+    await screen.findByTestId('task-timing-span-row')
+    expect(screen.getAllByTestId('task-timing-span-row')[0].textContent).not.toContain('1m 39s')
+    expect(screen.getAllByTestId('task-timing-span-row')[0].textContent).toContain('12s')
   })
 
   it('uses semantic theme classes and a responsive layout', async () => {
