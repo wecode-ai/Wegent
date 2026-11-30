@@ -2,6 +2,9 @@
 use super::*;
 use crate::protocol::StandInTaskPermissions;
 use crate::task_runtime::mcp::{stand_in_tasks, StandInMcpIdentity};
+use crate::workbench_control::ControlContext;
+
+mod execution_selection;
 
 pub(super) fn owns_task(link: &RuntimeTaskLink, user: i64) -> bool {
     link.runtime_handle["executionRequest"]["user_id"].as_i64() == Some(user)
@@ -160,6 +163,9 @@ impl RuntimeWorkRpcHandler {
                 .await;
         }
         if identity.work.is_some() && name == "create_task" {
+            if args.get("execution").is_some() {
+                return Err(super::stand_in_role_delegation::denied());
+            }
             return self.create_source_task(&identity, &args).await;
         }
         if identity.device != self.device_id
@@ -224,6 +230,16 @@ impl RuntimeWorkRpcHandler {
                 .stand_in_schedule_operation(&identity, name, &args)
                 .await;
         }
+        if name == "list_task_execution_options" {
+            if actor.runtime_handle["origin"]["type"] != "stand_in_identity"
+                || !self.has_current_stand_in_owner_request(&actor)
+            {
+                return Err(super::stand_in_role_delegation::denied());
+            }
+            return self
+                .list_assistant_task_execution_options(&identity, &args)
+                .await;
+        }
         if name == "create_task" {
             let owner_request =
                 (actor.runtime_handle["origin"]["type"] == "stand_in_identity").then_some(&actor);
@@ -231,7 +247,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(super::stand_in_role_delegation::denied());
             }
             return self
-                .create_primary_task(&identity, &args, owner_request)
+                .create_primary_task(&identity, &args, owner_request, caller_command)
                 .await;
         }
         let id = required(&args, "taskId")?;
@@ -332,15 +348,17 @@ impl RuntimeWorkRpcHandler {
         identity: &StandInMcpIdentity,
         args: &Value,
         owner_request: Option<&RuntimeTaskLink>,
+        caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
-        use sha2::{Digest, Sha256};
-        let key = json!([
+        validate_task_execution_selection(args)?;
+        if args.get("execution").is_some() && owner_request.is_none() {
+            return Err(super::stand_in_role_delegation::denied());
+        }
+        let id = primary_task_id(
             identity.user,
-            identity.task_id,
-            required(args, "requestId")?
-        ])
-        .to_string();
-        let id = format!("stand-in-task-{:x}", Sha256::digest(key.as_bytes()));
+            &identity.task_id,
+            required(args, "requestId")?,
+        );
         let gate = self.task_send_gate(&format!("stand-in-task-operation:{id}"));
         let _guard = gate.lock().await;
         if let Some(link) = self.local_task_link(&id) {
@@ -354,6 +372,27 @@ impl RuntimeWorkRpcHandler {
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
+        if args["execution"]["deviceId"]
+            .as_str()
+            .is_some_and(|device| !self.stand_in_device_runs_here(device))
+        {
+            return self
+                .queue_remote_primary_task(
+                    identity,
+                    args,
+                    owner_request.ok_or_else(super::stand_in_role_delegation::denied)?,
+                    caller_command,
+                    &id,
+                    &store,
+                )
+                .await;
+        }
+        if let Some(row) = store
+            .stand_in_role_request(&id, identity.user)
+            .map_err(super::stand_in::settings_error)?
+        {
+            return Ok(self.role_submission_response(identity.user, &id, &row, true));
+        }
         store
             .materialize_implicit_primary(identity.user, &self.device_id)
             .map_err(super::stand_in::settings_error)?;
@@ -397,6 +436,11 @@ impl RuntimeWorkRpcHandler {
                 .send_prepared_role_attempt(args, payload, attempt)
                 .await;
         }
+        if let Some(project) = args["execution"].get("projectSpace") {
+            return self
+                .start_assistant_project_task(payload, project, owner_request)
+                .await;
+        }
         Box::pin(self.create_task_with_initial_permissions(
             payload,
             super::tasks::TaskStartInput::Other,
@@ -427,6 +471,16 @@ impl RuntimeWorkRpcHandler {
         let command = role_attempt_command(id, attempt);
         let input = json!({"taskId":id,"title":required(args,"title")?,"message":required(args,"message")?,
             "origin":origin,"commandId":command,"automaticStandIn":true});
+        let mut selected_config = config.clone();
+        if let Some(model) = args["execution"].get("modelName") {
+            selected_config["taskModelName"] = model.clone();
+            selected_config["taskModelProvider"] = args["execution"]["modelProvider"].clone();
+        }
+        if let Some(project) = args["execution"].get("projectKey") {
+            selected_config["workspace"] =
+                json!({"projectKey":project,"executionMode":"current_workspace"});
+        }
+        let config = &selected_config;
         let mut payload = if args["followupRequestId"].is_string() {
             // The role's configured directory may have changed since creation.
             // Prepare its model settings, then resume the saved task workspace.
@@ -468,6 +522,18 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         payload["executionRequest"]["standInDelegation"] = delegation;
+        if args["execution"].get("projectKey").is_some() {
+            payload["schemaVersion"] = json!(2);
+            payload["inheritModelConfiguration"] = json!(true);
+            let request = &payload["executionRequest"];
+            let permission_profile = request.get("runtime_permission_profile").cloned();
+            payload["projectInstructions"] = request["system_prompt"].clone();
+            let mut compiled = self.compile_creation_intent(payload).await?;
+            if let Some(profile) = permission_profile {
+                compiled["executionRequest"]["runtime_permission_profile"] = profile;
+            }
+            return Ok(compiled);
+        }
         Ok(payload)
     }
 
@@ -481,6 +547,43 @@ impl RuntimeWorkRpcHandler {
         let result = Box::pin(self.send_stand_in_role_retry(intent, payload, attempt)).await?;
         super::stand_in_execution::accepted_stand_in_result(result)
     }
+}
+
+pub(super) fn primary_task_id(user: i64, conversation: &str, request: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let key = json!([user, conversation, request]).to_string();
+    format!("stand-in-task-{:x}", Sha256::digest(key.as_bytes()))
+}
+
+pub(super) fn validate_task_execution_selection(args: &Value) -> Result<(), AppIpcError> {
+    let Some(selection) = args.get("execution") else {
+        return Ok(());
+    };
+    let valid = selection.as_object().is_some_and(|fields| {
+        fields.iter().all(|(key, value)| match key.as_str() {
+            "deviceId" | "modelName" | "modelProvider" | "projectKey" => {
+                value.as_str().is_some_and(|text| !text.trim().is_empty())
+            }
+            "projectSpace" => {
+                crate::workbench_control::validate_arguments(
+                    "create_conversation",
+                    &json!({"message":"Validate project binding","project_space":value}),
+                )
+                .is_ok()
+                    && value.get("item_id").is_none()
+            }
+            _ => false,
+        })
+    });
+    if !valid || (selection.get("modelProvider").is_some() && selection.get("modelName").is_none())
+    {
+        return Err(AppIpcError::new(
+            "bad_request",
+            "Invalid assistant task execution selection",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
