@@ -229,7 +229,7 @@ export function KnowledgeGroupListPage({
   const { t } = useTranslation('knowledge')
   const [search, setSearch] = useState('')
   const resultHeadingRef = useRef<HTMLHeadingElement>(null)
-  const [sortBy, setSortBy] = useState<SortBy>('created')
+  const [requestedSort, setSortBy] = useState<SortBy>('created')
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc')
   const [category, setCategory] = useState<KnowledgeBaseCategory>('all')
   const searchQuery = search.trim().toLocaleLowerCase()
@@ -278,7 +278,9 @@ export function KnowledgeGroupListPage({
 
   const getKbRole = getListedPermission
   const showPermissionInfo = dataSource.some(kb => getListedPermission(kb) !== null)
-  const catalogEnabled = catalogAccountId !== undefined && sortBy !== 'permission'
+  const catalogEnabled = catalogAccountId !== undefined
+  const canSortByPermission = !catalogEnabled && showPermissionInfo
+  const sortBy = requestedSort === 'permission' && !canSortByPermission ? 'created' : requestedSort
   const catalog = useKnowledgeCatalog(
     {
       query: search,
@@ -724,16 +726,18 @@ export function KnowledgeGroupListPage({
               collisionPadding={8}
               className="max-h-[min(16rem,var(--radix-select-content-available-height))]"
             >
-              {(['name', 'group', 'permission', 'created', 'updated'] as SortBy[]).map(value => (
-                <SelectItem
-                  key={value}
-                  value={value}
-                  className="min-h-11"
-                  data-testid={`knowledge-sort-option-${value}`}
-                >
-                  {t('document.navigation.sort.' + value)}
-                </SelectItem>
-              ))}
+              {(['name', 'group', 'permission', 'created', 'updated'] as SortBy[])
+                .filter(value => value !== 'permission' || canSortByPermission)
+                .map(value => (
+                  <SelectItem
+                    key={value}
+                    value={value}
+                    className="min-h-11"
+                    data-testid={`knowledge-sort-option-${value}`}
+                  >
+                    {t('document.navigation.sort.' + value)}
+                  </SelectItem>
+                ))}
             </SelectContent>
           </Select>
           <Button

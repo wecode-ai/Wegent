@@ -18,6 +18,10 @@ export interface NavigationKnowledgeBase extends KnowledgeBaseWithGroupInfo {
   effective_role: MemberRole | null
 }
 
+type KnowledgeSpace = Pick<NavigationKnowledgeBase, 'namespace_level' | 'namespace_display_name'>
+
+export type KnowledgeBaseSelection = KnowledgeBase & Partial<KnowledgeSpace>
+
 /** Keep response-path roles separate from an authoritative effective permission. */
 export function getListedPermission(kb: object): MemberRole | null {
   if ('effective_role' in kb) return (kb as NavigationKnowledgeBase).effective_role
@@ -94,14 +98,19 @@ export function toKnowledgeBase(
     | 'kb_type'
     | 'created_at'
     | 'updated_at'
-  >
-): KnowledgeBase {
+  > &
+    Partial<KnowledgeSpace>
+): KnowledgeBaseSelection {
   return {
     id: kb.id,
     name: kb.name,
     description: kb.description,
     user_id: kb.user_id,
     namespace: kb.namespace,
+    ...(kb.namespace_level !== undefined && {
+      namespace_level: kb.namespace_level,
+      namespace_display_name: kb.namespace_display_name,
+    }),
     document_count: kb.document_count,
     is_active: true,
     summary_enabled: false,
