@@ -3,7 +3,7 @@ use crate::workbench_control::read_budget::ReadBudget;
 use std::time::Duration;
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn control_assert_device_available(
+    pub(in crate::runtime_work::handler) async fn control_assert_device_available(
         &self,
         context: &ControlContext,
         device: &str,
@@ -42,7 +42,7 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    pub(super) async fn control_list_devices(
+    pub(in crate::runtime_work::handler) async fn control_list_devices(
         &self,
         context: &ControlContext,
     ) -> Result<Value, AppIpcError> {
@@ -69,7 +69,10 @@ impl RuntimeWorkRpcHandler {
         Ok(json!({"items":devices,"total":devices.len()}))
     }
 
-    pub(super) fn control_list_projects(&self, args: &Value) -> Result<Value, AppIpcError> {
+    pub(in crate::runtime_work::handler) fn control_list_projects(
+        &self,
+        args: &Value,
+    ) -> Result<Value, AppIpcError> {
         let query = args["query"]
             .as_str()
             .map(str::to_lowercase)
@@ -167,7 +170,7 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
-    pub(super) async fn control_resolve_model(
+    pub(in crate::runtime_work::handler) async fn control_resolve_model(
         &self,
         context: &ControlContext,
         args: &Value,
@@ -175,6 +178,7 @@ impl RuntimeWorkRpcHandler {
         let name = args["name"].as_str().unwrap();
         let device = args["device_id"].as_str().unwrap_or(&self.device_id);
         let runtime = args["runtime"].as_str();
+        let provider = args["provider"].as_str();
         let mut candidates = Vec::new();
         let mut failures = Vec::new();
 
@@ -192,6 +196,13 @@ impl RuntimeWorkRpcHandler {
             Err(error) => failures.push(error),
         }
 
+        let restrict_candidates = |candidates: &mut Vec<Value>| {
+            candidates.retain(|candidate| {
+                runtime.is_none_or(|runtime| candidate["runtime"] == runtime)
+                    && provider.is_none_or(|provider| candidate["provider"] == provider)
+            });
+        };
+        restrict_candidates(&mut candidates);
         let mut matched = match_model_candidates(&candidates, name);
         let exact_unique = matched.len() == 1 && candidate_matches(&matched[0], name, true);
         if !exact_unique {
@@ -204,9 +215,10 @@ impl RuntimeWorkRpcHandler {
             )
             .await
             {
-                Ok(response) => collect_cloud_candidates(&response, &mut candidates),
+                Ok(response) => collect_cloud_candidates(&response, runtime, &mut candidates),
                 Err(error) => failures.push(error),
             }
+            restrict_candidates(&mut candidates);
             matched = match_model_candidates(&candidates, name);
         }
 
@@ -324,7 +336,7 @@ fn collect_configured_candidates(
     }
 }
 
-fn collect_cloud_candidates(response: &Value, output: &mut Vec<Value>) {
+fn collect_cloud_candidates(response: &Value, runtime: Option<&str>, output: &mut Vec<Value>) {
     for model in response["data"].as_array().into_iter().flatten() {
         let Some(name) = model["name"].as_str().filter(|value| !value.is_empty()) else {
             continue;
@@ -340,17 +352,16 @@ fn collect_cloud_candidates(response: &Value, output: &mut Vec<Value>) {
         };
         let Some(owner) = model["resourceUserId"]
             .as_i64()
-            .or_else(|| model["resourceUserId"].as_u64().map(|value| value as i64))
-            .filter(|value| *value > 0)
+            .filter(|value| *value > 0 || (*value == 0 && model_type == "public"))
         else {
             continue;
         };
-        let family = model["runtime"]["family"].as_str().unwrap_or("codex");
+        let harness = runtime.unwrap_or("codex");
         output.push(json!({
             "source":"cloud",
             "model_name":name,
             "label":model["displayName"].as_str().unwrap_or(name),
-            "runtime":family,
+            "runtime":harness,
             "provider":model["provider"].as_str(),
             "model_type":model_type,
             "selection":{"modelName":name,"modelType":model_type,"options":{
@@ -437,17 +448,20 @@ mod tests {
         let mut candidates = Vec::new();
         collect_cloud_candidates(
             &json!({"data":[
-                {"name":"cloud-sol","type":"public","namespace":"default","resourceUserId":7,
+                {"name":"cloud-sol","type":"public","namespace":"default","resourceUserId":0,
                  "displayName":"Cloud Sol","runtime":{"family":"openai"}},
-                {"name":"incomplete","type":"public","namespace":"default"}
+                {"name":"incomplete","type":"public","namespace":"default"},
+                {"name":"private-without-owner","type":"user","namespace":"default","resourceUserId":0}
             ]}),
+            Some("claude_code"),
             &mut candidates,
         );
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0]["selection"]["modelType"], "public");
+        assert_eq!(candidates[0]["runtime"], "claude_code");
         assert_eq!(
             candidates[0]["selection"]["options"]["weworkCloudModelResourceUserId"],
-            "7"
+            "0"
         );
     }
 

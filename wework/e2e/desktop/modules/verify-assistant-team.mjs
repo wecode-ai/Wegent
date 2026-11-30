@@ -80,7 +80,9 @@ export async function verifyAssistantTeam(
   assert.equal(saved.taskPermissions.permissionMode, permission)
   assert.equal(saved.prompt, instruction)
   await open()
-  assert.equal(await control.command('getValue', '[data-testid="stand-in-prompt"]'), instruction)
+  const promptEditor = '[data-testid="stand-in-prompt"]'
+  await control.command('waitFor', promptEditor, { visible: true, timeoutMs: 5000 })
+  assert.equal(await control.command('getValue', promptEditor), instruction)
   await openEnvironment()
   await captureScreenshot(control, 'assistant-team-saved.png')
   await click('stand-in-back')
