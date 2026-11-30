@@ -5,6 +5,32 @@ import {
 } from "./response-api-stream";
 
 describe("native text item offsets", () => {
+  it("does not read stream data for a lifecycle-only subscriber", () => {
+    const read = vi.fn();
+    const payload = {
+      get data() {
+        return read();
+      },
+    };
+    const state = createResponseApiStreamState();
+    const handlers = { onChatDone: vi.fn() };
+
+    emitResponseApiEvent(
+      handlers,
+      "response.output_text.delta",
+      payload,
+      state,
+    );
+    emitResponseApiEvent(
+      handlers,
+      "response.reasoning_summary_text.delta",
+      payload,
+      state,
+    );
+
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it.each([
     [{ offset: 34, block_offset: 0 }, 0],
     [{ offset: 290, block_offset: 256 }, 256],
@@ -32,6 +58,34 @@ describe("native text item offsets", () => {
 });
 
 describe("positioned process text", () => {
+  it("delivers a block attached to an update without decoding unused changes", () => {
+    const read = vi.fn();
+    const onBlockCreated = vi.fn();
+    const block = {
+      id: "question",
+      type: "tool",
+      tool_name: "request_user_input",
+    };
+    emitResponseApiEvent(
+      { onBlockCreated },
+      "response.block.updated",
+      {
+        data: {
+          block,
+          get updates() {
+            return read();
+          },
+        },
+      },
+      createResponseApiStreamState(),
+    );
+
+    expect(onBlockCreated).toHaveBeenCalledWith(
+      expect.objectContaining({ block }),
+    );
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("preserves code-point positions from the native block protocol", () => {
     const onBlockUpdated = vi.fn();
     emitResponseApiEvent(

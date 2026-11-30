@@ -684,6 +684,13 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
         run: cargo test --all-features --lib runtime_work::local_connector_auth::tests
 
+      - name: Verify health responds during Windows plugin recovery
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: ./executor
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/executor-target
+        run: cargo test --all-features --lib app::windows_plugin_recovery_tests::named_pipe_health_responds_while_plugin_recovery_is_pending -- --exact
+
       - name: Run native file platform regressions
         if: ${{ !cancelled() }}
         shell: bash

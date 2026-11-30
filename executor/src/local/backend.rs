@@ -810,11 +810,12 @@ pub async fn serve_local_app_sidecar(config: DeviceConfig) -> Result<(), String>
     local_app_ipc_server(config).await?.serve_stdio().await
 }
 
-pub async fn serve_local_app_endpoint(
+pub(crate) async fn serve_local_app_endpoint(
     config: DeviceConfig,
     endpoint: &str,
     token: &str,
     owner_token: &str,
+    on_listening: impl FnOnce() + Send,
 ) -> Result<(), String> {
     let started = Instant::now();
     log_executor_event(
@@ -830,7 +831,7 @@ pub async fn serve_local_app_endpoint(
         ],
     );
     server
-        .serve_local_endpoint(endpoint, token, owner_token)
+        .serve_local_endpoint_with_ready(endpoint, token, owner_token, on_listening)
         .await
 }
 
