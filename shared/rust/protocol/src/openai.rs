@@ -149,6 +149,7 @@ impl OpenAIResponsesRequest {
             executor_namespace: get_string(&metadata, "executor_namespace"),
             agent_home_runtime_task_id: None,
             stand_in_task_permissions: None,
+            owner_stand_in_chat: false,
             backend_url: get_string(&metadata, "backend_url"),
             validation_params: metadata
                 .get("validation_params")

@@ -90,7 +90,7 @@ export function useRuntimeTaskPermissions(
   return {
     permissionControls: {
       value: permissions.permissionMode,
-      commandApproval: permissions.commandApproval,
+      commandApproval: permissions.commandApproval ?? 'manual',
       disabled: !active || current?.pending === true,
       onChange: (permissionMode, commandApproval = permissions.commandApproval) => {
         void save({ permissionMode, commandApproval })

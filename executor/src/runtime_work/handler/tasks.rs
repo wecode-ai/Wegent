@@ -961,8 +961,18 @@ impl RuntimeWorkRpcHandler {
         } else {
             TurnAdmission::Normal
         };
+        let owner_stand_in_chat = matches!(input, TaskStartInput::Owner)
+            && turn
+                .request
+                .extra
+                .get("origin")
+                .is_some_and(super::super::util::private_stand_in_chat);
         if let Err(error) = self
-            .schedule_turn(turn, admission, !claude && initial_permissions.is_some())
+            .schedule_turn(
+                turn,
+                admission,
+                !claude && (owner_stand_in_chat || initial_permissions.is_some()),
+            )
             .await
         {
             self.retain_failed_runtime_task(&local_task_id, &error);
@@ -1535,7 +1545,13 @@ impl RuntimeWorkRpcHandler {
             && !activity
             && existing_link.as_ref().is_some_and(|link| {
                 match link.runtime_handle["origin"]["type"].as_str() {
-                    Some("stand_in_identity") => owner_input,
+                    Some("stand_in_identity") => {
+                        owner_input
+                            && (payload["source"]["source"] != "im"
+                                || !super::super::util::private_stand_in_chat(
+                                    &link.runtime_handle["origin"],
+                                ))
+                    }
                     Some("connection_work" | "dingtalk_work") => from_event,
                     _ => false,
                 }

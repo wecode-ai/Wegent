@@ -472,9 +472,9 @@ pub(crate) mod tests {
                         (),
                     )
                     .await?;
-                super::super::prepare_for_pull(app).await.unwrap();
+                super::super::prepare_queued_assignments(app).await.unwrap();
                 assert_eq!(app.robot_admission_cursor.lock().await.after, 200);
-                super::super::prepare_for_pull(app).await.unwrap();
+                super::super::prepare_queued_assignments(app).await.unwrap();
                 assert_eq!(app.robot_admission_cursor.lock().await.after, 400);
                 Ok(())
             })
@@ -497,17 +497,10 @@ pub(crate) mod tests {
         let mut ids: Vec<_> = a.0.into_iter().chain(b.0).map(|r| r.id).collect();
         ids.sort_unstable();
         assert_eq!(ids, (101..=300).collect::<Vec<_>>());
-        let mut restarted = crate::app_test_support::app(app.mysql.clone());
-        let mut config = restarted.background_jobs.configuration().clone();
-        config
-            .job_allowlist
-            .insert(super::super::managed_jobs::SCAN.to_string());
-        std::sync::Arc::get_mut(&mut restarted)
-            .unwrap()
-            .background_jobs = crate::background_jobs::BackgroundJobsClient::new(config);
+        let restarted = crate::app_test_support::app(app.mysql.clone());
         assert!(restarted.redis.is_none());
         app.mysql.execute("UPDATE loop_item_executions SET approval_status='approved' WHERE id BETWEEN 101 AND 402", ()).await?;
-        super::super::prepare_for_pull(&restarted).await?;
+        super::super::prepare_queued_assignments(&restarted).await?;
         assert_eq!(restarted.robot_admission_cursor.lock().await.after, 300);
         assert_eq!(reserve_page(app, MAX_ATTEMPTS).await?.0[0].id, 301);
         let (last, more) = reserve_page(app, MAX_ATTEMPTS).await?;

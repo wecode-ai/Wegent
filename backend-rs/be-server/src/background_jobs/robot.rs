@@ -81,13 +81,6 @@ pub(crate) async fn prepare_queued_assignments(app: &AppState) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn prepare_for_pull(app: &AppState) -> Result<()> {
-    if !managed_jobs::has_recent_scan(app).await {
-        prepare_queued_assignments(app).await?;
-    }
-    Ok(())
-}
-
 async fn prepare_and_wake_one(app: &AppState, id: i64) -> Result<()> {
     admission::prepare_one(app, id).await?;
     wake::notify_execution(app, id).await?;

@@ -87,7 +87,7 @@ fn validate_restored_permissions(params: &Value, response: &Value) -> Result<(),
         || response["activePermissionProfile"]["id"] != params["permissions"]
     {
         return Err(
-            "Codex recovery did not apply the required source permissions and reviewer".to_owned(),
+            "Codex recovery did not apply the required permissions and reviewer".to_owned(),
         );
     }
     Ok(())
