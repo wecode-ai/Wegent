@@ -199,6 +199,24 @@ class PlaywrightFrameExtractionStrategy:
         await self._install_guard_route(resources.context, guard)
 
         resources.page = await resources.context.new_page()
+        frame_statuses: dict[Any, int] = {}
+        if policy.allow_short_content:
+            from playwright.async_api import Error as PlaywrightError
+
+            def record_document_response(response: Any) -> None:
+                request = response.request
+                if (
+                    request.resource_type != "document"
+                    or not request.is_navigation_request()
+                ):
+                    return
+                try:
+                    frame_statuses[request.frame] = response.status
+                except PlaywrightError:
+                    # A request may not have an associated frame yet.
+                    return
+
+            resources.page.on("response", record_document_response)
         await install_page_domain_admission(resources.page)
         response = await resources.page.goto(
             url,
@@ -206,6 +224,19 @@ class PlaywrightFrameExtractionStrategy:
             timeout=policy.page_timeout_ms,
         )
         guard.validate_final_url(url, resources.page.url)
+        status_code = response.status if response else None
+        if (
+            policy.allow_short_content
+            and status_code is not None
+            and not 200 <= status_code < 300
+        ):
+            return InternalScrapeResult(
+                url=url,
+                final_url=resources.page.url,
+                status_code=status_code,
+                success=False,
+                error_message=f"HTTP {status_code} while fetching the web document",
+            )
 
         if policy.wait_for:
             await resources.page.wait_for_selector(
@@ -219,7 +250,9 @@ class PlaywrightFrameExtractionStrategy:
         if policy.scroll_main_page:
             await self._scroll_frame(resources.page)
 
-        source_parts = await self._extract_source_parts(resources.page, policy, guard)
+        source_parts = await self._extract_source_parts(
+            resources.page, policy, guard, frame_statuses=frame_statuses
+        )
         page_title = await resources.page.title()
         markdown = self._combine_source_parts(
             page_title=page_title,
@@ -237,7 +270,7 @@ class PlaywrightFrameExtractionStrategy:
             title=page_title,
             markdown=markdown,
             content_type=self._content_type_from_response(response),
-            status_code=response.status if response else None,
+            status_code=status_code,
             success=bool(markdown),
             error_message=None if markdown else "No extractable frame content",
             extraction_method=extraction_method,
@@ -267,6 +300,8 @@ class PlaywrightFrameExtractionStrategy:
         page: Any,
         policy: ScrapePolicy,
         guard: WebScraperUrlGuard,
+        *,
+        frame_statuses: dict[Any, int] | None = None,
     ) -> list[SourcePart]:
         parts: list[SourcePart] = []
         seen: set[str] = set()
@@ -280,6 +315,15 @@ class PlaywrightFrameExtractionStrategy:
             part = await self._extract_frame_part(frame, policy)
             if not part:
                 continue
+
+            if (
+                frame_statuses
+                and part.url
+                and part.url.startswith(("http://", "https://"))
+            ):
+                status_code = frame_statuses.get(frame)
+                if status_code is not None and not 200 <= status_code < 300:
+                    continue
 
             normalized = " ".join(part.markdown.split())
             if (

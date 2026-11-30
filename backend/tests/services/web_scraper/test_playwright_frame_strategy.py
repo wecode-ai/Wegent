@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -8,9 +9,15 @@ from app.services.web_scraper.models import InternalScrapeResult, SourcePart
 from app.services.web_scraper.policy import ScrapePolicy
 from app.services.web_scraper.profiles import BrowserProfile
 from app.services.web_scraper.proxy import ProxyMode, ProxyPlan
-from app.services.web_scraper.security import WebScraperUrlGuard
+from app.services.web_scraper.security import (
+    WebScraperUrlGuard,
+    browser_domain_admission,
+    fetch_domain_admission,
+    install_page_domain_admission,
+)
 from app.services.web_scraper.strategies.playwright_frame_strategy import (
     PlaywrightFrameExtractionStrategy,
+    PlaywrightResources,
 )
 
 
@@ -80,6 +87,118 @@ async def test_refresh_retains_short_frames_after_quality_checks(structured):
     assert parts[0].markdown == body
     assert parts[0].quality_level == ("structured" if structured else "degraded")
     assert await strategy._extract_source_parts(page, ScrapePolicy(), guard) == []
+
+
+@pytest.mark.parametrize("status", [200, 500])
+async def test_refresh_requires_successful_playwright_response(status):
+    from app.services.web_scraper.classifier import ScrapeResultClassifier
+    from app.services.web_scraper.quality import MarkdownQualityEvaluator
+
+    url = "https://example.com/hours"
+    body = "Open 9am-6pm."
+    page = SimpleNamespace(
+        url=url,
+        on=MagicMock(),
+        goto=AsyncMock(return_value=SimpleNamespace(status=status, headers={})),
+        frames=[FakeFrame(f"<p>{body}</p>", body, url=url)],
+        title=AsyncMock(return_value=""),
+    )
+    context = SimpleNamespace(new_page=AsyncMock(return_value=page), route=AsyncMock())
+    browser = SimpleNamespace(new_context=AsyncMock(return_value=context))
+    playwright = SimpleNamespace(
+        chromium=SimpleNamespace(launch=AsyncMock(return_value=browser))
+    )
+    policy = ScrapePolicy(allow_short_content=True, delay_before_return_html=0)
+    result = await PlaywrightFrameExtractionStrategy()._perform_playwright_scrape(
+        playwright,
+        PlaywrightResources(),
+        url,
+        policy,
+        BrowserProfile(name="desktop_chrome_cn"),
+        ProxyPlan(mode=ProxyMode.NONE),
+        MagicMock(spec=WebScraperUrlGuard),
+        use_proxy=False,
+    )
+
+    quality = MarkdownQualityEvaluator().evaluate(
+        result.markdown, policy, result.quality_level
+    )
+    decision = ScrapeResultClassifier().classify(result, quality)
+    assert result.status_code == status
+    assert result.success == (status == 200)
+    if status == 200:
+        assert body in result.markdown
+        assert decision.status.value == "ok"
+    else:
+        assert not result.markdown
+        assert decision.error_code == "FETCH_FAILED"
+
+
+@pytest.mark.parametrize("include_successful_frame", [True, False])
+async def test_refresh_excludes_failed_frame_after_redirect(
+    monkeypatch, include_successful_frame
+):
+    from urllib.parse import urlsplit
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import async_playwright
+
+    success_body = "Open 9am–6pm."
+    error_body = "Closed Monday."
+
+    async def root(request):
+        origin = f"http://127.0.0.1:{server.port}"
+        html = f'<iframe src="{origin}/redirect/500"></iframe>'
+        if include_successful_frame:
+            html += f'<iframe src="{origin}/redirect/200"></iframe>'
+        return web.Response(text=html, content_type="text/html")
+
+    async def redirect(request):
+        raise web.HTTPFound(f"/content/{request.match_info['status']}")
+
+    async def content(request):
+        status = int(request.match_info["status"])
+        body = success_body if status == 200 else error_body
+        return web.Response(
+            text=f"<p>{body}</p>", content_type="text/html", status=status
+        )
+
+    app = web.Application()
+    app.router.add_get("/root", root)
+    app.router.add_get("/redirect/{status}", redirect)
+    app.router.add_get("/content/{status}", content)
+    monkeypatch.setattr(
+        "app.services.web_scraper.security._validate_url_for_ssrf",
+        lambda url: urlsplit(url).hostname in {"localhost", "127.0.0.1"},
+    )
+    async with TestServer(app) as server, async_playwright() as playwright:
+        successful_url = str(server.make_url("/content/200"))
+        try:
+            result = await PlaywrightFrameExtractionStrategy()._scrape_once(
+                playwright=playwright,
+                url=f"http://localhost:{server.port}/root",
+                policy=ScrapePolicy(
+                    allow_short_content=True, delay_before_return_html=0
+                ),
+                profile=BrowserProfile(name="desktop_chrome_cn"),
+                proxy_plan=ProxyPlan(mode=ProxyMode.NONE),
+                guard=WebScraperUrlGuard(),
+                use_proxy=False,
+            )
+        except PlaywrightError as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+
+    assert result.status_code == 200
+    assert result.success == include_successful_frame
+    assert error_body not in result.markdown
+    assert (success_body in result.markdown) == include_successful_frame
+    assert [part.url for part in result.source_parts] == (
+        [successful_url] if include_successful_frame else []
+    )
 
 
 async def test_playwright_frame_prefers_html_markdown() -> None:
@@ -208,14 +327,6 @@ async def test_playwright_proxy_mode_uses_proxy_first() -> None:
 async def test_browser_admission_checks_each_paused_document_before_continuing(
     monkeypatch,
 ):
-    from unittest.mock import AsyncMock, MagicMock
-
-    from app.services.web_scraper.security import (
-        browser_domain_admission,
-        fetch_domain_admission,
-        install_page_domain_admission,
-    )
-
     events = []
 
     async def send(command, params=None):
@@ -228,7 +339,8 @@ async def test_browser_admission_checks_each_paused_document_before_continuing(
     session.send = AsyncMock(side_effect=send)
     session.detach = AsyncMock()
     page = SimpleNamespace(
-        context=SimpleNamespace(new_cdp_session=AsyncMock(return_value=session))
+        context=SimpleNamespace(new_cdp_session=AsyncMock(return_value=session)),
+        close=AsyncMock(),
     )
     admission = AsyncMock(side_effect=admit)
     guard = MagicMock()
@@ -239,7 +351,9 @@ async def test_browser_admission_checks_each_paused_document_before_continuing(
     try:
         async with browser_domain_admission():
             await install_page_domain_admission(page)
-            handler = session.on.call_args.args[1]
+            handler = dict(call.args for call in session.on.call_args_list)[
+                "Fetch.requestPaused"
+            ]
             session.send.reset_mock()
             for request_id, url in [
                 ("initial", "https://a.example/start"),
@@ -275,7 +389,8 @@ async def test_browser_admission_checks_each_paused_document_before_continuing(
             assert events == [("Fetch.failRequest", "unsafe")]
     finally:
         fetch_domain_admission.reset(token)
-    session.remove_listener.assert_called_once_with("Fetch.requestPaused", handler)
+    assert session.remove_listener.call_args_list == session.on.call_args_list
+    page.close.assert_awaited_once()
     session.detach.assert_awaited_once()
     await install_page_domain_admission(page)
     page.context.new_cdp_session.assert_awaited_once()
@@ -283,17 +398,10 @@ async def test_browser_admission_checks_each_paused_document_before_continuing(
 
 @pytest.mark.parametrize("interruption", [RuntimeError, asyncio.CancelledError])
 async def test_browser_admission_detaches_on_interrupted_navigation(interruption):
-    from unittest.mock import AsyncMock, MagicMock
-
-    from app.services.web_scraper.security import (
-        browser_domain_admission,
-        fetch_domain_admission,
-        install_page_domain_admission,
-    )
-
     session = MagicMock(send=AsyncMock(), detach=AsyncMock())
     page = SimpleNamespace(
-        context=SimpleNamespace(new_cdp_session=AsyncMock(return_value=session))
+        context=SimpleNamespace(new_cdp_session=AsyncMock(return_value=session)),
+        close=AsyncMock(),
     )
     token = fetch_domain_admission.set(AsyncMock())
     try:
@@ -301,7 +409,73 @@ async def test_browser_admission_detaches_on_interrupted_navigation(interruption
             async with browser_domain_admission():
                 await install_page_domain_admission(page)
                 raise interruption()
-        session.remove_listener.assert_called_once()
+        assert session.remove_listener.call_args_list == session.on.call_args_list
+        page.close.assert_awaited_once()
         session.detach.assert_awaited_once()
     finally:
         fetch_domain_admission.reset(token)
+
+
+async def test_browser_admission_checks_cross_site_frame_and_redirect(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import async_playwright
+
+    events = []
+
+    async def serve(request):
+        events.append(("request", request.path))
+        if request.path == "/root":
+            return web.Response(
+                content_type="text/html",
+                text=f'<iframe src="http://127.0.0.1:{server.port}/frame"></iframe>',
+            )
+        if request.path == "/redirect":
+            raise web.HTTPFound("/frame-content")
+        return web.Response(text="Frame content")
+
+    def validate(guard, url):
+        events.append(("validate", url.rsplit("/", 1)[-1]))
+
+    async def admit(url):
+        path = url.rsplit("/", 1)[-1]
+        events.append(("admit", path))
+        if path == "blocked":
+            raise RuntimeError("Domain is not admitted")
+
+    app = web.Application()
+    app.router.add_get("/{path}", serve)
+    monkeypatch.setattr(WebScraperUrlGuard, "validate_initial_url", validate)
+    async with TestServer(app) as server, async_playwright() as playwright:
+        try:
+            browser = await playwright.chromium.launch(
+                args=["--site-per-process", "--no-proxy-server"]
+            )
+        except PlaywrightError as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+        page = await browser.new_page()
+        token = fetch_domain_admission.set(admit)
+        try:
+            async with browser_domain_admission():
+                await install_page_domain_admission(page)
+                await page.goto(f"http://localhost:{server.port}/root", timeout=5000)
+                frame = page.frame(url=str(server.make_url("/frame")))
+                assert frame is not None
+                frame_session = await page.context.new_cdp_session(frame)
+                await frame_session.detach()
+                await frame.goto(str(server.make_url("/redirect")), timeout=5000)
+                with pytest.raises(PlaywrightError, match="ERR_BLOCKED_BY_CLIENT"):
+                    await frame.goto(str(server.make_url("/blocked")), timeout=5000)
+            assert page.is_closed()
+        finally:
+            fetch_domain_admission.reset(token)
+            await browser.close()
+
+    for path in ("frame", "redirect", "frame-content"):
+        assert events.index(("validate", path)) < events.index(("admit", path))
+        assert events.index(("admit", path)) < events.index(("request", f"/{path}"))
+    assert ("admit", "blocked") in events
+    assert ("request", "/blocked") not in events

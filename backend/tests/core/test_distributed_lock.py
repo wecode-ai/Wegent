@@ -71,16 +71,32 @@ def test_owned_lease_release_transport_error_preserves_body_outcome(
     lease.release.assert_called_once()
 
 
-@pytest.mark.parametrize("interval", [0, -1])
-def test_owned_watchdog_rejects_nonpositive_interval_before_redis(
-    monkeypatch, interval
-):
+def test_owned_watchdog_rejects_negative_interval_before_redis(monkeypatch):
     locks = DistributedLock()
     acquire = Mock()
     monkeypatch.setattr(locks, "owned_lock", acquire)
 
-    with pytest.raises(ValueError, match="interval must be positive"):
-        with locks.owned_watchdog_context("document", extend_interval_seconds=interval):
+    with pytest.raises(ValueError, match="interval must be nonnegative"):
+        with locks.owned_watchdog_context("document", extend_interval_seconds=-1):
             pytest.fail("Invalid interval must not start a watchdog")
 
     acquire.assert_not_called()
+
+
+def test_zero_interval_keeps_owned_lock_without_watchdog(monkeypatch):
+    lease = Mock()
+    lease.acquire.return_value = True
+    watchdog = Mock()
+    locks = DistributedLock()
+    monkeypatch.setattr(locks, "owned_lock", Mock(return_value=lease))
+    monkeypatch.setattr("app.core.distributed_lock.Thread", watchdog)
+
+    with locks.owned_watchdog_context(
+        "document", extend_interval_seconds=0
+    ) as acquired:
+        assert acquired is lease
+        lease.acquire.assert_called_once_with(blocking=False)
+        lease.release.assert_not_called()
+
+    watchdog.assert_not_called()
+    lease.release.assert_called_once_with()

@@ -277,9 +277,7 @@ def prepare_web_reindex_candidate(
                 "Staged web body has expired; refresh the page before indexing"
             )
     fingerprint = config_fingerprint(kb, document, db)
-    use_draft = (
-        draft_attachment is not None and draft.get("config_fingerprint") == fingerprint
-    )
+    use_draft = draft_attachment is not None
     attachment = (
         draft_attachment
         if use_draft

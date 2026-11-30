@@ -44,7 +44,12 @@ from app.services.web_scraper.security import (
     WebScraperUrlGuard,
     redact_url_for_logging,
 )
-from app.services.web_scraper.strategies.crawl4ai_strategy import Crawl4AIScrapeStrategy
+from app.services.web_scraper.strategies.crawl4ai_strategy import (
+    Crawl4AIScrapeStrategy,
+    capture_crawl4ai_extracted_document,
+    merge_crawl4ai_refresh_iframes,
+    prepare_crawl4ai_page,
+)
 from app.services.web_scraper.strategies.playwright_frame_strategy import (
     PlaywrightFrameExtractionStrategy,
 )
@@ -154,10 +159,14 @@ class WebScraperService:
                 extra_args=["--no-sandbox", "--disable-dev-shm-usage"],
             )
             crawler = AsyncWebCrawler(config=browser_config)
-            from app.services.web_scraper.security import install_page_domain_admission
-
             crawler.crawler_strategy.set_hook(
-                "on_page_context_created", install_page_domain_admission
+                "on_page_context_created", prepare_crawl4ai_page
+            )
+            crawler.crawler_strategy.set_hook(
+                "before_retrieve_html", merge_crawl4ai_refresh_iframes
+            )
+            crawler.crawler_strategy.set_hook(
+                "before_return_html", capture_crawl4ai_extracted_document
             )
             try:
                 await crawler.start()

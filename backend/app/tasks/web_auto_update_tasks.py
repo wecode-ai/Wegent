@@ -24,6 +24,7 @@ from app.services.knowledge.web_refresh import (
 from shared.telemetry.decorators import trace_sync
 
 logger = logging.getLogger(__name__)
+MAX_DOMAIN_RETRY_DELAY = 300
 
 
 @celery_app.task(
@@ -81,14 +82,16 @@ def refresh_web_document_task(
                 deadline = maybe_iso8601(deadline)
             if deadline.tzinfo is None:
                 deadline = deadline.replace(tzinfo=timezone.utc)
-            base_delay = max(1, delay)
-            delay = min(300, base_delay * 2 ** min(self.request.retries, 8))
+            base_delay = min(MAX_DOMAIN_RETRY_DELAY, max(1, delay))
+            delay = min(
+                MAX_DOMAIN_RETRY_DELAY, base_delay * 2 ** min(self.request.retries, 8)
+            )
             delay += uniform(0, min(base_delay, 15))
             if now + timedelta(seconds=delay) >= deadline:
                 return {"status": "skipped", "reason": "domain_wait_expired"}
             retry_options = {
                 "expires": deadline,
-                "max_retries": ceil(86400 / base_delay),
+                "max_retries": ceil(86400 / base_delay) + document_lock_retries,
             }
         elif document_lock_retries >= self.max_retries:
             logger.info("Web refresh busy retry exhausted: document_id=%s", document_id)
