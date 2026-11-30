@@ -17,7 +17,7 @@ use crate::AppState;
 
 const MAX_ATTEMPTS: usize = 100;
 // A continuation may still be waiting. Look past one full page of those rows
-// without allowing one device pull to plan the entire backlog.
+// without allowing one worker pass to plan the entire backlog.
 const MAX_PAGES: usize = 2;
 const PENDING: &str = "status='queued' AND JSON_TYPE(JSON_EXTRACT(CASE WHEN JSON_VALID(execution_payload) THEN execution_payload ELSE '{}' END,'$.runtime_selection.assignment_request'))='OBJECT'";
 
@@ -81,10 +81,21 @@ pub(super) async fn prepare(app: &AppState) -> Result<()> {
     let mut attempts_left = MAX_ATTEMPTS;
     for _ in 0..MAX_PAGES {
         let (rows, more) = reserve_page(app, attempts_left).await?;
+        // The cursor has already reserved this page. Finish it even when one
+        // row fails, then surface the first error before reserving another.
+        let mut first_error = None;
         for row in rows {
-            if matches!(prepare_row(app, row).await?, Preparation::Attempted) {
-                attempts_left -= 1;
+            match prepare_row(app, row).await {
+                Ok(Preparation::Waiting) => continue,
+                Ok(Preparation::Attempted) => {}
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
             }
+            attempts_left -= 1;
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         if attempts_left == 0 || !more {
             break;
@@ -448,6 +459,7 @@ pub(crate) mod tests {
 
     pub(crate) async fn verify_bounded_scan(app: &AppState) -> Result<()> {
         app.mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.execution_mode','manual_approval') WHERE id='101'", ()).await?;
+        verify_row_error_isolated_to_execution(app).await?;
         // Unapproved rows reach the Issue lock. Approved rows wait on the
         // same unfinished continuation without opening a preparation transaction.
         app.mysql.execute(
@@ -506,6 +518,53 @@ pub(crate) mod tests {
         let (last, more) = reserve_page(app, MAX_ATTEMPTS).await?;
         assert_eq!(last.last().unwrap().id, 403);
         assert!(!more);
+        Ok(())
+    }
+
+    async fn verify_row_error_isolated_to_execution(app: &AppState) -> Result<()> {
+        app.mysql
+            .execute(crate::app_test_support::PROJECT_CHAT_MESSAGES_DDL, ())
+            .await?;
+        for id in [98, 99] {
+            app.mysql.execute(
+                "INSERT INTO loop_item_executions
+                 (id,status,cloud_project_id,loop_item_id,agent_id,assigner_user_id,execution_environment,execution_payload,version)
+                 VALUES (?,'queued','1001','issue-4','101',7,'wegent',
+                         JSON_OBJECT('runtime_selection',JSON_OBJECT('assignment_request',JSON_OBJECT())),1)",
+                (id,),
+            ).await?;
+        }
+        app.mysql
+            .execute(
+                "CREATE TRIGGER fail_first_preparation BEFORE UPDATE ON loop_item_executions
+             FOR EACH ROW BEGIN IF OLD.id = 98 THEN
+             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'first preparation unavailable';
+             END IF; END",
+                (),
+            )
+            .await?;
+        let error = prepare(app).await.unwrap_err();
+        assert!(format!("{error:#}").contains("first preparation unavailable"));
+        let rows: Vec<(i64, String)> = app
+            .mysql
+            .fetch_all(
+                "SELECT id,status FROM loop_item_executions WHERE id IN (98,99) ORDER BY id",
+                (),
+            )
+            .await?;
+        assert_eq!(
+            rows,
+            [(98, "queued".into()), (99, "pending_approval".into())]
+        );
+        app.mysql
+            .execute("DROP TRIGGER fail_first_preparation", ())
+            .await?;
+        prepare(app).await?;
+        let (status,): (String,) = app
+            .mysql
+            .fetch_one("SELECT status FROM loop_item_executions WHERE id=98", ())
+            .await?;
+        assert_eq!(status, "pending_approval");
         Ok(())
     }
 
