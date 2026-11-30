@@ -32,7 +32,7 @@ export function createBrowserViewport(model: BrowserSessionModel) {
     const host = model.dom.host
     const bounds = host && getElementBounds(host)
     if (!bounds) {
-      if (!visible && isCurrent()) {
+      if ((!visible || request) && isCurrent()) {
         await setEmbeddedBrowserBounds(
           { x: 0, y: 0, width: 1, height: 1 },
           false,
@@ -41,7 +41,7 @@ export function createBrowserViewport(model: BrowserSessionModel) {
       }
       // Hidden tabs have no panel geometry. Their CSS viewport can still be
       // emulated; the next visible bounds sync will calculate the fit scale.
-      if (visible || !request || !isCurrent()) return false
+      if (!request || !isCurrent()) return false
     }
     const nativeVisible =
       visible &&
@@ -127,15 +127,35 @@ export function createBrowserViewport(model: BrowserSessionModel) {
   }
   const syncEmbeddedBrowserBounds = async (visible = model.options.active): Promise<void> => {
     const generation = ++model.runtime.browserBoundsSyncGeneration
+    const label = model.options.label
+    const nativeLabel = model.runtime.nativeLabel
     const isCurrent = () =>
-      model.observed && model.runtime.browserBoundsSyncGeneration === generation
-    const request = model.runtime.viewportResizeRequest
+      model.observed &&
+      model.runtime.browserBoundsSyncGeneration === generation &&
+      model.options.label === label &&
+      model.runtime.nativeLabel === nativeLabel &&
+      !isEmbeddedBrowserLabelTransferred(label)
+    let request = model.runtime.viewportResizeRequest
     try {
-      if (request && model.runtime.nativeLabel !== request.nativeLabel) {
-        if (model.runtime.nativeLabel) {
-          await completeViewportResize(request, 'Browser tab changed before resize completed')
-        }
-        return
+      if (
+        request &&
+        (!model.observed ||
+          !model.embeddedBrowserAvailable ||
+          isEmbeddedBrowserLabelTransferred(model.options.label))
+      ) {
+        await completeViewportResize(
+          request,
+          'Browser viewport controls are no longer attached to this tab'
+        )
+        request = null
+      }
+      if (
+        request &&
+        (!model.runtime.nativeBrowserOpen || model.runtime.nativeLabel !== request.nativeLabel)
+      ) {
+        if (model.runtime.nativeBrowserOpening && !model.runtime.nativeBrowserOpen) return
+        await completeViewportResize(request, 'Browser tab changed before resize completed')
+        request = null
       }
       if (!(await applyBrowserViewport(visible, isCurrent, request)) || !request || !isCurrent())
         return
@@ -159,13 +179,12 @@ export function createBrowserViewport(model: BrowserSessionModel) {
       throw error
     }
   }
-  const cancelViewportResize = (): void => {
+  const cancelViewportResize = (
+    reason = 'Browser panel stopped observing before resize completed'
+  ): void => {
     const request = model.runtime.viewportResizeRequest
     if (request) {
-      void completeViewportResize(
-        request,
-        'Browser panel stopped observing before resize completed'
-      ).catch(error => {
+      void completeViewportResize(request, reason).catch(error => {
         console.error('Failed to cancel embedded browser resize:', error)
       })
     }

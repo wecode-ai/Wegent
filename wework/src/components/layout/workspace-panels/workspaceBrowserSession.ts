@@ -3,6 +3,7 @@ import { pollWorkbenchPresentation } from '@/desktop/workbenchWindowActivity'
 import {
   canUseEmbeddedBrowser,
   consumeEmbeddedBrowserLabelTransfer,
+  setEmbeddedBrowserViewportObserver,
   setEmbeddedBrowserAnnotationOriginalView,
   EMBEDDED_BROWSER_DEBUG_PANEL_VISIBILITY_EVENT,
   EMBEDDED_BROWSER_OCCLUSION_EVENT,
@@ -43,6 +44,7 @@ export function createWorkspaceBrowserSession(
   let actions: BrowserSessionActions | null = null
   const listeners = new Set<() => void>()
   let stopEvents: (() => void) | null = null
+  let viewportObserver: { label: string; release: () => void } | null = null
   let overlayObserver: MutationObserver | null = null
   let overlayFrame: number | null = null
   let stopPagePolling: (() => void) | undefined
@@ -339,9 +341,34 @@ export function createWorkspaceBrowserSession(
     }
   }
 
+  function observeViewport(label: string) {
+    if (!model.embeddedBrowserAvailable || viewportObserver?.label === label) return
+    viewportObserver?.release()
+    const observerId = crypto.randomUUID()
+    const ready = setEmbeddedBrowserViewportObserver(label, observerId, true).catch(error => {
+      console.error('Failed to register browser viewport observer:', error)
+    })
+    model.runtime.viewportObserverReady = ready
+    viewportObserver = {
+      label,
+      release: () => {
+        void ready
+          .then(() => setEmbeddedBrowserViewportObserver(label, observerId, false))
+          .catch(error => console.error('Failed to release browser viewport observer:', error))
+      },
+    }
+  }
+
+  function releaseViewportObservation() {
+    viewportObserver?.release()
+    viewportObserver = null
+    model.runtime.viewportObserverReady = null
+  }
+
   function stopObservation() {
     stopEvents?.()
     stopEvents = null
+    releaseViewportObservation()
     overlayObserver?.disconnect()
     overlayObserver = null
     if (overlayFrame !== null) window.cancelAnimationFrame(overlayFrame)
@@ -380,12 +407,15 @@ export function createWorkspaceBrowserSession(
     },
     pageHide: () => {
       if (!model.observed) return
+      releaseViewportObservation()
+      model.actions.cancelViewportResize()
       model.set('originalViewHeld', false)
       void model.actions
         .hideEmbeddedBrowser()
         .catch(error => console.error('Failed to hide embedded browser before page unload:', error))
     },
     pageShow: () => {
+      if (model.observed) observeViewport(options.label)
       if (options.active) model.actions.scheduleEmbeddedBrowserBoundsSync(true)
     },
     resetOriginalView: () => model.set('originalViewHeld', false),
@@ -440,6 +470,7 @@ export function createWorkspaceBrowserSession(
               subtree: true,
             })
           }
+          observeViewport(options.label)
           scheduleReconciliation()
           return () => {
             listeners.delete(listener)

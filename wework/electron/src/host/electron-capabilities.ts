@@ -583,6 +583,14 @@ export function createElectronCapabilityRouter(
       optionalStringParam(params, 'error')
     )
   )
+  router.register('browser.setViewportObserver', params =>
+    browser.setViewportObserver(
+      stringParam(params, 'label'),
+      stringParam(params, 'observerId'),
+      stringParam(params, 'windowLabel'),
+      requiredBooleanParam(params, 'observed')
+    )
+  )
   router.register('browser.navigate', params =>
     browser.navigate(stringParam(params, 'label'), stringParam(params, 'url'))
   )

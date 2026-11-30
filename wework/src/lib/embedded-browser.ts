@@ -6,7 +6,7 @@ import type {
 } from '../../electron/src/shared/browser-download'
 import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
 import { normalizeBrowserUrl } from './browser-url'
-import { isElectronRuntime } from './runtime-environment'
+import { getDesktopWindowLabel, isElectronRuntime } from './runtime-environment'
 import { logRuntimeTaskCreateStage } from './runtime-create-diagnostics'
 import type { BrowserAnnotationState } from '@/types/browser-annotation'
 import type { BrowserViewportResizeRequest } from '../../electron/src/shared/browser-viewport'
@@ -494,6 +494,19 @@ export async function completeEmbeddedBrowserViewportResize(
     label: request.label,
     id: request.id,
     error,
+  })
+}
+
+export async function setEmbeddedBrowserViewportObserver(
+  label: string,
+  observerId: string,
+  observed: boolean
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.setViewportObserver', {
+    label,
+    observerId,
+    windowLabel: getDesktopWindowLabel(),
+    observed,
   })
 }
 

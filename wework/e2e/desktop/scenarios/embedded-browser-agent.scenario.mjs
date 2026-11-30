@@ -1030,6 +1030,24 @@ export function createDesktopScenario({
         backgroundInspect.inspectText.includes(READY_TEXT),
         'The unloaded runtime task browser did not load the requested page'
       )
+      await withBrowserMcp(bridgeIdentity, backgroundBrowserLabel, async callTool => {
+        const resized = parseToolJson(await callTool('browser_resize', { width: 390, height: 844 }))
+        assert.deepEqual(resized, {
+          ok: true,
+          kind: 'browser.viewport',
+          mode: 'fixed',
+          width: 390,
+          height: 844,
+        })
+        const actual = parseToolJson(
+          await callTool('browser_evaluate', {
+            expression: '({ width: window.innerWidth, height: window.innerHeight })',
+          })
+        )
+        assert.deepEqual(actual.value, { width: 390, height: 844 })
+        const reset = parseToolJson(await callTool('browser_resize', { reset: true }))
+        assert.equal(reset.mode, 'panel')
+      })
       const activeTaskAfterBackgroundOpen = JSON.parse(
         await control.command('getWorkbenchDebugSnapshot', 'body')
       ).workbench?.currentRuntimeTask?.taskId
@@ -1778,6 +1796,7 @@ export function createDesktopScenario({
         assert.deepEqual(await readViewport(), { width: 1440, height: 900 })
         const reset = parseToolJson(await callTool('browser_resize', { reset: true }))
         assert.equal(reset.mode, 'panel')
+        assert.deepEqual({ width: reset.width, height: reset.height }, panelViewport)
         await waitForElementCount(
           control,
           '[data-testid="workspace-browser-device-toolbar"]',

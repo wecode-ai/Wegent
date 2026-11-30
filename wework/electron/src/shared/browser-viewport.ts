@@ -13,3 +13,9 @@ export interface BrowserViewportResizeRequest {
   nativeLabel: string
   size: BrowserViewportSize | null
 }
+
+export class BrowserViewportResizeSupersededError extends Error {
+  constructor() {
+    super('Browser viewport resize was superseded')
+  }
+}

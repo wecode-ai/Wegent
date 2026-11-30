@@ -317,6 +317,7 @@ export interface BrowserSessionRuntime {
   deviceFitScale: number
   browserBoundsSyncGeneration: number
   viewportResizeRequest: BrowserViewportResizeRequest | null
+  viewportObserverReady: Promise<void> | null
   findRequestSequence: number
   findPageUrl: string | null
   deviceResizeState: {
@@ -442,6 +443,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     deviceFitScale: 1,
     browserBoundsSyncGeneration: 0,
     viewportResizeRequest: null,
+    viewportObserverReady: null,
     findRequestSequence: 0,
     findPageUrl: null,
     deviceResizeState: null,

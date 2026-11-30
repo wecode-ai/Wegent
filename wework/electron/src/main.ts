@@ -980,7 +980,15 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
-  contents.once('destroyed', () => dshWindowLabels.delete(contents.id))
+  const clearViewportObservers = () => embeddedBrowser?.clearViewportObserversForWindow(label)
+  contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) clearViewportObservers()
+  })
+  contents.on('render-process-gone', clearViewportObservers)
+  contents.once('destroyed', () => {
+    clearViewportObservers()
+    dshWindowLabels.delete(contents.id)
+  })
 }
 
 function installDshWindowLabelHeaders(): void {

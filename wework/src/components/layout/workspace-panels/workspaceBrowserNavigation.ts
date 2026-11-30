@@ -299,6 +299,8 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         active: model.options.active,
       })
       try {
+        await model.runtime.viewportObserverReady
+        if (isAbandoned()) return
         const host = model.dom.host
         const measuredBounds = model.options.active && host ? getElementBounds(host) : null
         const visible = measuredBounds !== null
@@ -381,6 +383,9 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
         })
         if (!abandoned) {
           if (await recoverBrowserFromPageState()) return
+          model.actions.cancelViewportResize(
+            'Browser did not finish opening before resize completed'
+          )
           model.set('status', 'error')
           model.set('error', model.options.t('workbench.browser_open_failed'))
         }

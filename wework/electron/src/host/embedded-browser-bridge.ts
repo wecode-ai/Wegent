@@ -14,6 +14,7 @@ import {
   BROWSER_DEVICE_MAX_DIMENSION,
   BROWSER_DEVICE_MIN_HEIGHT,
   BROWSER_DEVICE_MIN_WIDTH,
+  BrowserViewportResizeSupersededError,
   type BrowserViewportSize,
 } from '../shared/browser-viewport.js'
 import {
@@ -246,7 +247,7 @@ export class EmbeddedBrowserBridge {
       }
       return result
     } catch (error) {
-      if (observable) {
+      if (observable && !(error instanceof BrowserViewportResizeSupersededError)) {
         this.browser.emitAgentState(label, 'error', {
           action,
           target,
@@ -1151,7 +1152,7 @@ function viewportResizeSize(options: Record<string, unknown>): BrowserViewportSi
     height > BROWSER_DEVICE_MAX_DIMENSION
   ) {
     throw new Error(
-      'Specify integer viewport width (240–4096) and height (160–4096), or reset=true without dimensions.'
+      `Specify integer viewport width (${BROWSER_DEVICE_MIN_WIDTH}–${BROWSER_DEVICE_MAX_DIMENSION}) and height (${BROWSER_DEVICE_MIN_HEIGHT}–${BROWSER_DEVICE_MAX_DIMENSION}), or reset=true without dimensions.`
     )
   }
   return { width, height }
