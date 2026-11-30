@@ -6,7 +6,7 @@ sidebar_position: 12
 
 In the Chinese interface, the **My assistants** entry is labeled **我的助理**.
 
-Select **My assistants** in the Wework sidebar. With the [Collaboration experience preview](./collaboration-experience.md) on, it opens the new assistant center. Turn the preview off to use the original assistant page. Existing assistant configuration, sources, and work history carry across.
+Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**. With the [Collaboration experience preview](./collaboration-experience.md) on, it opens the new assistant center. Turn the preview off to use the original assistant page. Existing assistant configuration, sources, and work history carry across.
 
 ## Ongoing Issue collaboration
 
@@ -44,7 +44,7 @@ Open **Left sidebar → My assistants**, then select an assistant. Your messages
 
 The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Top-right bell → Notification settings → Stand-in alerts**.
 
-The number beside **My assistants** counts unread AI messages in primary and role conversations, not internal subagents or task completions. Counts above 99 display **99+**. Viewing a foreground conversation acknowledges its messages; hidden or background windows do not. A completed stand-in turn generates at most one desktop notification showing its final reply. Background tasks routed through the stand-in deliver their results in the stand-in conversation. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
+The number beside **My assistants** counts unread AI messages in primary and role conversations, not internal subagents or task completions. Counts above 99 display **99+**. Viewing a foreground conversation acknowledges its messages; hidden or background windows do not. A completed stand-in turn generates at most one desktop notification showing its final reply. Background tasks routed through the stand-in deliver their results in the stand-in conversation. DingTalk follow-up results appear in the conversation of the assistant that handled the task. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
 
 <a id="assistant-teams"></a>
 

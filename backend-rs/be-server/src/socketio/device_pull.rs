@@ -177,7 +177,6 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
             return Ok(delivery(reserved.id, &prepared.runtime_task_id, payload));
         }
     }
-    crate::background_jobs::robot::prepare_queued_assignments(app).await?;
     let runner = resolve_owned_device_alias(
         &app.mysql,
         command.owner_user_id,

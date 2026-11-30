@@ -1022,8 +1022,10 @@ impl RuntimeWorkRpcHandler {
             Some("connection_work" | "dingtalk_work" | "stand_in_schedule")
         ) {
             if let Some(user) = config["userId"].as_i64() {
+                let (task, _) =
+                    super::stand_in_task_results::automatic_result_target(user, &payload["origin"]);
                 payload["executionRequest"]["standInReportTo"] = json!({
-                    "userId":user,"taskId":super::stand_in_conversations::conversation_task_id(user,None)
+                    "userId":user,"taskId":task
                 });
             }
         }

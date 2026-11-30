@@ -330,29 +330,13 @@ async fn load_project_record_on(
         .context("Project not found")
 }
 
-/// `device_grants` (`runner_routing.py`): approved Device grants of one
-/// workspace or project scope.
-fn device_grants_statement(entity_type: &str, entity_id: &str) -> String {
-    format!(
-        "SELECT resource_id \nFROM resource_members \n\
-         WHERE resource_members.resource_type = 'Device' \
-         AND resource_members.entity_type = '{entity_type}' \
-         AND resource_members.entity_id = '{entity_id}' \
-         AND resource_members.status = 'approved' \
-         AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer')"
-    )
-}
-
-async fn device_grants_on(
-    query: &mut impl MysqlQuery,
-    entity_type: &str,
-    entity_id: &str,
-) -> Result<std::collections::BTreeSet<i64>> {
-    let rows: Vec<DeviceGrantRow> = query
-        .fetch_all(device_grants_statement(entity_type, entity_id), ())
-        .await?;
-    Ok(rows.into_iter().map(|row| row.resource_id).collect())
-}
+/// Devices need an approved grant in both the workspace and the project.
+const DEVICE_GRANTS_QUERY: &str = "SELECT resource_id \nFROM resource_members \
+    WHERE resource_type = 'Device' AND status = 'approved' \
+    AND `role` IN ('Owner', 'Maintainer', 'Developer') \
+    AND ((entity_type = 'workspace' AND entity_id = ?) \
+      OR (entity_type = 'project' AND entity_id = ?)) \
+    GROUP BY resource_id HAVING COUNT(DISTINCT entity_type) = 2";
 
 /// `execution_environment_ids` (`runner_routing.py:81-87`): the explicit
 /// project/workspace device consent plus, for one agent, its legacy
@@ -388,12 +372,11 @@ pub async fn execution_environment_ids_with_reads_on(
         return Ok(std::collections::BTreeSet::new());
     };
 
-    let workspace_grants = device_grants_on(query, "workspace", &workspace_id.to_string()).await?;
-    let project_grants = device_grants_on(query, "project", project_id).await?;
-    let mut ids: std::collections::BTreeSet<_> = workspace_grants
-        .intersection(&project_grants)
-        .copied()
-        .collect();
+    let grants: Vec<DeviceGrantRow> = query
+        .fetch_all(DEVICE_GRANTS_QUERY, (workspace_id.to_string(), project_id))
+        .await?;
+    let mut ids: std::collections::BTreeSet<_> =
+        grants.into_iter().map(|grant| grant.resource_id).collect();
     if !agent_id.is_empty() && project.status == "active" {
         ids.extend(
             legacy_project_environment_ids_on(query, project_id, agent_id, workspace_id, project)
@@ -770,8 +753,7 @@ mod tests {
     #[test]
     fn environment_grant_statements_preserve_filters_and_use_narrow_projections() {
         let statements = [
-            device_grants_statement("workspace", "2462052"),
-            device_grants_statement("project", "1112169888680727447"),
+            DEVICE_GRANTS_QUERY.to_owned(),
             legacy_agents_statement("1112169888680727447", "621861176787721835"),
             legacy_device_grant_statement(2462052, "1112169888680727447", 267143),
         ];
@@ -780,14 +762,15 @@ mod tests {
             assert!(!sql.contains("\\n"), "no literal escape: {sql}");
             assert!(sql.contains("\nFROM "), "real newline before FROM: {sql}");
         }
-        let grant = device_grants_statement("workspace", "2462052");
+        let grant = DEVICE_GRANTS_QUERY;
         assert!(grant.starts_with("SELECT resource_id \n"));
-        assert!(statements[3].starts_with("SELECT 1 \n"));
+        assert!(statements[2].starts_with("SELECT 1 \n"));
         assert!(team_grant_statement(2462052, 1).starts_with("SELECT status, role \n"));
-        assert!(grant.contains("resource_members.resource_type = 'Device'"));
-        assert!(grant.contains("resource_members.entity_type = 'workspace'"));
-        assert!(grant.contains("resource_members.entity_id = '2462052'"));
-        assert!(grant.contains("resource_members.`role` IN ('Owner', 'Maintainer', 'Developer')"));
+        assert!(grant.contains("resource_type = 'Device' AND status = 'approved'"));
+        assert!(grant.contains("entity_type = 'workspace' AND entity_id = ?"));
+        assert!(grant.contains("entity_type = 'project' AND entity_id = ?"));
+        assert!(grant.contains("`role` IN ('Owner', 'Maintainer', 'Developer')"));
+        assert!(grant.contains("COUNT(DISTINCT entity_type) = 2"));
         let agents = legacy_agents_statement("1112169888680727447", "621861176787721835");
         assert!(agents.starts_with("SELECT created_by_user_id, metadata \n"));
         assert!(agents.contains("loop_items.id = '621861176787721835'"));
