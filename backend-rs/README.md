@@ -63,13 +63,13 @@ path prefixes, or templates with `:parameter` and terminal `*path` segments.
 Named parameters match one nonempty path segment, so unrelated Python paths
 under the same prefix remain with Python.
 
-Set `WEGENT_RS_UNIQUE_APP_DEVICE_NAMES=1` if a legacy MySQL schema enforces
-uniqueness on `kinds (user_id, kind, name, namespace)`. Rust App device
-registration then returns an identity conflict before attempting an insert.
-An installation with the exact stored Runtime and App IDs can also restore
-a legacy Local or Remote record as an App record.
-The default preserves separate record-scoped routes for installations that
-share a logical device ID.
+Device registration is independent of whether `kinds` enforces uniqueness on
+(user_id, kind, name, namespace). A persistent Runtime ID keeps its record
+when the desktop IPC identity changes, and a legacy record without a Runtime ID
+is adopted on first reconnect. When another installation owns the logical name,
+registration creates a stable derived Kind name while preserving the submitted
+`spec.deviceId`. A duplicate-name insert is retried with another derived suffix,
+so an occupied name never blocks registration.
 
 ## Observability foundation
 

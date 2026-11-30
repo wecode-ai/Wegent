@@ -28,7 +28,14 @@ an alias and verifies automatic cloud Issue execution, completion, record routin
 and exactly one execution.
 - Configuration creation is file-locked and atomically persisted. Corrupt or unwritable configuration fails explicitly; it never invents a shared fallback identity.
 
-Registration matches the owner, default namespace, device ID, Runtime and IPC identities. Identical historical duplicates reuse a stable record; distinct installations retain separate records, online states and execution routes. Ambiguous identities are rejected, never guessed from display names.
+Registration resolves the persistent Runtime installation before the submitted Kind name.
+When the Runtime matches and the desktop IPC identity changed, the server updates that record
+instead of returning an identity conflict. A legacy record without a Runtime ID is adopted on
+its first reconnect. A different installation that submits an occupied logical name receives a
+stable derived Kind name while the submitted `spec.deviceId` remains unchanged.
+Duplicate-name inserts retry with another derived suffix, so an occupied name never blocks
+registration.
+
 An existing owner-row transaction lock serializes registration. A Redis lock covers the registration-to-online transition and deletion, without a schema change.
 
 ## Device removal and history

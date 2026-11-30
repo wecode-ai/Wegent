@@ -1310,7 +1310,7 @@ class RealCloudEnvironment {
       matching = (await this.devices()).filter(
         device =>
           device.device_type === 'app' &&
-          device.device_id === appDevice.device_id &&
+          device.app_device_id === appDevice.app_device_id &&
           device.status === 'online'
       )
       if (matching.length === 2) break
@@ -1327,7 +1327,11 @@ class RealCloudEnvironment {
       'The real app Executors did not receive independent record-scoped routes'
     )
     assert.equal(new Set(matching.map(device => device.runtime_instance_id)).size, 2)
-    assert.ok(matching.every(device => device.app_device_id === appDevice.app_device_id))
+    assert.ok(matching.some(device => device.device_id === appDevice.device_id))
+    assert.ok(
+      matching.some(device => device.device_id.startsWith(`${appDevice.device_id}-`)),
+      'The second installation must receive a derived Kind name'
+    )
     return appDevice
   }
 
