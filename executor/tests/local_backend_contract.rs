@@ -14,18 +14,18 @@ use std::{
 #[cfg(unix)]
 use std::{fs, os::unix::fs::PermissionsExt};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use flate2::read::GzDecoder;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::{sync::broadcast, time::timeout};
 use wegent_executor::{
     config::device::{DeviceConfig, UpdateConfig},
     emitter::ResponsesEventBuilder,
     local::app_ipc::{AppIpcError, RuntimeWorkHandler},
     local::backend::{
-        CapabilityReportProvider, LocalBackendClient, LocalBackendConfig, LocalBackendEventSink,
-        LocalBackendRunner, LocalBackendTransport, build_runtime_auth_file_report,
-        is_usable_device_ip,
+        build_runtime_auth_file_report, is_usable_device_ip, CapabilityReportProvider,
+        LocalBackendClient, LocalBackendConfig, LocalBackendEventSink, LocalBackendRunner,
+        LocalBackendTransport,
     },
     runner::EventSink,
     runtime_work::RuntimeWorkRpcHandler,

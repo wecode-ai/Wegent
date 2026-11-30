@@ -12,13 +12,13 @@ use std::{
 };
 
 use serde_json::Map;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::{emitter::EventEnvelope, runner::EventSink, runtime_work::runtime_features};
 
 use super::{
-    LocalBackendConfig, LocalBackendTransport,
     capability::{CapabilityReportProvider, DefaultCapabilityReporter},
+    LocalBackendConfig, LocalBackendTransport,
 };
 
 const REGISTER_EVENT: &str = "device:register";

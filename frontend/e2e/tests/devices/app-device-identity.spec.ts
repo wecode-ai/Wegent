@@ -146,10 +146,11 @@ test('keeps app identity unique across concurrent registration and reconnect wit
         device_id: routeId,
         device_route_id: `app-record-${other.id}`,
       })
+      expect(other.device_id).not.toBe(routeId)
+      expect(other.device_id.startsWith(routeId + '-')).toBe(true)
       expect(other).toMatchObject({
-        device_id: routeId,
-        runtime_instance_id: `runtime-${otherSuffix}`,
-        app_device_id: `electron-${otherSuffix}`,
+        runtime_instance_id: 'runtime-' + otherSuffix,
+        app_device_id: 'electron-' + otherSuffix,
         status: 'online',
       })
       expect(other.execution_target_id).toBe(`app-record-${other.id}`)
