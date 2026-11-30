@@ -253,7 +253,7 @@ jobs:
     needs: prepare-release
     if: needs.prepare-release.outputs.release_kind != 'none'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.platform == 'windows' && matrix.arch == 'arm64' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -276,6 +276,12 @@ jobs:
             arch: x64
             cargo_target: x86_64-pc-windows-msvc
             codex_target: x86_64-pc-windows-msvc
+          - name: Windows arm64
+            runner: windows-11-arm
+            platform: windows
+            arch: arm64
+            cargo_target: aarch64-pc-windows-msvc
+            codex_target: aarch64-pc-windows-msvc
           - name: Linux x64
             runner: ubuntu-24.04
             platform: linux
@@ -357,7 +363,7 @@ jobs:
         shell: bash
         run: |
           # Compile and validate the launcher before timed runtime probes; Node sorts test files.
-          tests=(wework/scripts/build-launcher.test.mjs wework/scripts/windows-native-runtime.test.mjs wework/e2e/desktop/modules/macos-status-item.test.mjs wework/e2e/desktop/modules/release-startup-owner.test.mjs wework/scripts/upgrade-credentials.test.mjs)
+          tests=(wework/scripts/build-launcher.test.mjs wework/scripts/windows-native-runtime.test.mjs wework/scripts/windows-installer-lifecycle.test.mjs wework/e2e/desktop/modules/macos-status-item.test.mjs wework/e2e/desktop/modules/release-startup-owner.test.mjs wework/scripts/upgrade-credentials.test.mjs)
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo install -m 644 .github/ci/wework-electron.apparmor /etc/apparmor.d/wework-electron-ci
             sudo apparmor_parser --replace /etc/apparmor.d/wework-electron-ci
@@ -452,6 +458,10 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           CARGO_BUILD_TARGET: ${{ matrix.cargo_target }}
+          # 7-Zip applies the ARM64 BCJ filter to ARM64 binaries, which the NSIS
+          # nsis7z plugin cannot decode, silently dropping every exe and dll at
+          # install time. Windows arm64 must use the universally supported BCJ filter.
+          ELECTRON_BUILDER_7Z_FILTER: ${{ matrix.platform == 'windows' && matrix.arch == 'arm64' && 'BCJ' || '' }}
           VITE_WEGENT_BACKEND_URL: https://your.wegent-backend.address
           VITE_WEWORK_POSTHOG_HOST: ${{ secrets.WEWORK_POSTHOG_HOST }}
           VITE_WEWORK_POSTHOG_KEY: ${{ secrets.WEWORK_POSTHOG_KEY }}
@@ -472,6 +482,14 @@ jobs:
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
         run: pnpm --filter wework build:release
+
+      - name: Smoke test native Windows executor
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          executor="$PWD/wework/electron/release-installer/${{ matrix.arch == 'arm64' && 'win-arm64-unpacked' || 'win-unpacked' }}/resources/bin/wegent-executor.exe"
+          test -f "$executor"
+          "$executor" --version
 
       - name: Retain release build stage diagnostics
         if: always()
@@ -583,6 +601,13 @@ jobs:
             "${{ needs.prepare-release.outputs.version }}" \
             "$RUNNER_TEMP/wework-release-assets"
 
+      - name: Verify Windows arm64 installer archive
+        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          node wework/scripts/verify-windows-installer-archive.mjs \
+            "${{ runner.temp }}/wework-release-assets"
+
       - name: Upload candidate release build
         uses: actions/upload-artifact@v4
         with:
@@ -590,6 +615,30 @@ jobs:
           path: ${{ runner.temp }}/wework-release-assets/*
           if-no-files-found: error
           compression-level: 0
+
+      - name: Verify Windows arm64 installer lifecycle
+        if: matrix.platform == 'windows' && matrix.arch == 'arm64'
+        timeout-minutes: 30
+        shell: pwsh
+        env:
+          WEWORK_PACKAGE_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "wework-release-assets\WeWork_$env:WEWORK_PACKAGE_VERSION`_windows_arm64-setup.exe"
+          node wework/scripts/verify-windows-installer-lifecycle.mjs `
+            $installer `
+            $env:WEWORK_PACKAGE_VERSION `
+            (Join-Path $env:RUNNER_TEMP 'wework-arm64-lifecycle-install') `
+            (Join-Path $env:RUNNER_TEMP 'wework-arm64-lifecycle-evidence')
+
+      - name: Upload Windows arm64 installer lifecycle evidence
+        if: always() && matrix.platform == 'windows' && matrix.arch == 'arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wework-arm64-installer-lifecycle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wework-arm64-lifecycle-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 6
 
       - name: Share exact macOS x64 package identity
         if: matrix.platform == 'macos' && matrix.arch == 'x64'
@@ -700,8 +749,9 @@ jobs:
     needs: prepare-upgrade-inputs
     if: ${{ !cancelled() && needs.prepare-upgrade-inputs.result == 'success' }}
     runs-on: ${{ matrix.runner }}
-    # macOS runs the round trip plus two fault-recovery checkpoints.
-    timeout-minutes: ${{ matrix.platform == 'macos' && 20 || 15 }}
+    # macOS runs the full round trip and fault recovery; Windows arm64
+    # startup and extraction are materially slower than x64.
+    timeout-minutes: ${{ (matrix.platform == 'macos' && 20) || (matrix.platform == 'windows' && matrix.arch == 'arm64' && 30) || 15 }}
     defaults:
       run:
         shell: bash
@@ -1100,7 +1150,17 @@ jobs:
                 fi
                 if node wework/scripts/update-channel-manifests.mjs \
                   is-newer "$current_version" "$RELEASE_VERSION"; then
-                  echo "::error::The newer ${channel} channel at ${current_version} has incomplete updater assets."
+                  missing_assets="$(
+                    node wework/scripts/update-channel-manifests.mjs \
+                      missing-channel-assets "$current_assets" "$channel"
+                  )"
+                  # Channels published before Windows arm64 existed legitimately
+                  # lack only the arm64 component manifest; keep them intact.
+                  if [[ "$missing_assets" == "components-${channel}-windows-arm64.json" ]]; then
+                    echo "Keeping newer ${channel} update manifests at ${current_version}; it predates Windows arm64 updater assets."
+                    return
+                  fi
+                  echo "::error::The newer ${channel} channel at ${current_version} has incomplete updater assets: ${missing_assets}"
                   return 1
                 fi
                 echo "Repairing incomplete ${channel} updater assets at ${current_version}."
@@ -1110,6 +1170,7 @@ jobs:
             gh release upload wework-updater \
               "release-manifests/components-${channel}-macos-arm64.json" \
               "release-manifests/components-${channel}-macos-x64.json" \
+              "release-manifests/components-${channel}-windows-arm64.json" \
               "release-manifests/components-${channel}-windows-x64.json" \
               "release-manifests/components-${channel}-linux-x64.json" \
               --clobber

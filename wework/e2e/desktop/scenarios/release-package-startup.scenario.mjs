@@ -4,6 +4,8 @@ import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { packagedComponentRoots } from '../modules/packaged-component-resources.mjs'
 
+import { legacyDshRuntimeIsPublished } from '../modules/dsh-runtime-cache.mjs'
+
 const PROFILE_NAME = 'wework-core'
 const NATIVE_PROVIDER = '@wework-e2e/native-dsh-provider'
 const NATIVE_CONSUMER = '@wework-e2e/native-dsh-consumer'
@@ -154,6 +156,7 @@ export function apply(ctx) {
 
 async function assertReleasePackageResources(resultDir) {
   const appBinary = resolve(process.env.WEWORK_E2E_APP_BIN ?? '')
+  const installedRelease = process.env.WEWORK_E2E_INSTALLED_RELEASE === '1'
   const resourcesRoot =
     process.platform === 'darwin'
       ? resolve(appBinary, '..', '..', 'Resources')
@@ -172,10 +175,18 @@ async function assertReleasePackageResources(resultDir) {
   const legacy = catalog.downloadableRuntimes.find(
     runtime => runtime.role === 'workbench' && runtime.dshVersion === '0.1.0-rc.8'
   )
-  assert.ok(legacy, 'The packaged catalog must retain the legacy Smart app download descriptor')
-  await assert.rejects(lstat(join(resourcesRoot, 'harness-runtime', legacy.assetName)), {
-    code: 'ENOENT',
-  })
+  if (legacyDshRuntimeIsPublished()) {
+    assert.ok(legacy, 'The packaged catalog must retain the legacy Smart app download descriptor')
+    await assert.rejects(lstat(join(resourcesRoot, 'harness-runtime', legacy.assetName)), {
+      code: 'ENOENT',
+    })
+  } else {
+    assert.equal(
+      legacy,
+      undefined,
+      'The first Windows arm64 release must not advertise a nonexistent legacy runtime'
+    )
+  }
   assert.match(
     components.sourceSha,
     /^[0-9a-f]{40,64}$/i,
@@ -183,13 +194,15 @@ async function assertReleasePackageResources(resultDir) {
   )
 
   if (process.env.WEWORK_E2E_REQUIRE_RELEASE_PACKAGE !== '1') {
-    return components
+    return { components, installedRelease: false }
   }
-  assert.match(
-    appBinary,
-    /release-installer/,
-    `Release startup E2E was not given a formal release binary: ${appBinary}`
-  )
+  if (!installedRelease) {
+    assert.match(
+      appBinary,
+      /release-installer/,
+      `Release startup E2E was not given a formal release binary: ${appBinary}`
+    )
+  }
   if (process.platform === 'darwin') await assertMacosMicrophoneSigning(appBinary)
   const roots = await packagedComponentRoots({
     appBinary,
@@ -240,7 +253,7 @@ async function assertReleasePackageResources(resultDir) {
       )
     ),
   ])
-  return components
+  return { components, installedRelease }
 }
 
 async function assertMacosMicrophoneSigning(appBinary) {
@@ -313,7 +326,8 @@ export async function createDesktopScenario({
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
 }) {
-  const packagedComponents = await assertReleasePackageResources(resultDir)
+  const { components: packagedComponents, installedRelease } =
+    await assertReleasePackageResources(resultDir)
   const hostUpdateCompression = await assertCompressedHostUpdatePackage(
     packagedComponents.appVersion
   )
@@ -333,6 +347,7 @@ export async function createDesktopScenario({
   )
 
   return {
+    installedRelease,
     usesReleasePackageRuntimeAssets: true,
 
     async verify(control) {
@@ -408,6 +423,7 @@ export async function createDesktopScenario({
 
     diagnostics() {
       return {
+        installedRelease,
         nativeDshPluginCompatibility: true,
         seededNativeDshProfile: true,
         hostUpdateCompression,

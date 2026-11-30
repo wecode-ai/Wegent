@@ -106,6 +106,7 @@ pnpm --filter wework typecheck
 pnpm --dir wework/electron typecheck
 pnpm --dir wework/electron test
 node --test wework/scripts/windows-native-runtime.test.mjs
+node --test wework/scripts/windows-installer-lifecycle.test.mjs
 pnpm --dir wework/electron build:release
 ```
 
@@ -118,16 +119,17 @@ pnpm --filter wework ai:verify:electron:build
 
 This command prepares Electron, Codex, DWS, and the Executor sidecar, then
 produces a native application for the current operating system. On Windows the
-result is `wework/electron/release/WeWork-win32-x64/WeWork.exe`; a Linux or
-macOS package is not an equivalent substitute.
+result is `wework/electron/release/WeWork-win32-<arch>/WeWork.exe`; another
+architecture, Linux, or macOS package is not an equivalent substitute.
 
-`.github/workflows/wework-e2e.yml` builds this native application on
-`windows-latest` and runs Windows Desktop Core E2E with the same Core shard
-matrix used by Linux. A complete regression runs all 18 Core shards. When path
-classification selects only specific checkpoints, both platforms still run the
-same selected shards. Windows path, drive-letter, UNC, named-pipe, and `.exe`
-sidecar behavior must be verified by this Windows job and cannot be inferred
-from another platform passing.
+`.github/workflows/wework-e2e.yml` builds the x64 application on `windows-latest`
+and the arm64 application on `windows-11-arm`, then runs Windows Desktop Core E2E
+with the same Core shard matrix used by Linux. A complete regression runs all 10
+Core shards. When path classification selects only specific checkpoints, Linux,
+Windows x64, and Windows arm64 still run the same selected shards. Windows path,
+drive-letter, UNC, named-pipe, and `.exe` sidecar behavior must be verified by the
+corresponding Windows architecture job and cannot be inferred from another
+platform or architecture passing.
 
 Windows CI caches the pnpm store and rebuilds dependency links on every install
 instead of restoring archived `node_modules` links. E2E uses the Socket.IO client
@@ -143,16 +145,36 @@ whose SQLite cache was created by an administrator.
 
 Standard-user CI processes forward stdout/stderr live and keep separate logs in
 `.ci-artifacts/windows-standard-user/`, preserving process output when other
-runtime files remain locked. New desktop window readiness handshakes use the
-existing 180-second startup budget. Missing readiness events fail explicitly
-and save diagnostics instead of waiting for the entire CI job to be terminated.
+runtime files remain locked. New desktop window readiness handshakes normally use
+the 180-second startup budget; the Windows arm64 packaged cold-start E2E uses a
+bounded 600-second deadline. Missing readiness events fail explicitly and save
+diagnostics instead of waiting for the entire CI job to be terminated. These E2E
+limits are not product startup performance targets.
 Drawer E2E uses Electron media preferences to verify both normal animation and
 reduced motion, then restores the system preference. Docked environment panel
 scenarios explicitly establish a wide window rather than exercising the narrow
 window's floating popover.
 
-`.github/workflows/wework-app.yml` creates the signed installer and Electron
-YAML update manifest on `windows-latest`.
+`.github/workflows/wework-app.yml` creates the Windows x64 signed installer and
+Electron YAML update manifest on `windows-latest`. It creates the separate
+Windows arm64 installer and component update catalogs on `windows-11-arm`; the
+first arm64 release has no legacy clients and therefore no Electron updater YAML
+channel.
+
+The Windows arm64 release gate also installs the delivered NSIS package with
+`/S` into an isolated directory below `RUNNER_TEMP`. It reads the install record
+from native and 32-bit registry views, checks the product name, version,
+installation directory, and uninstaller ownership, then verifies the main app,
+Executor, DWS, Codex, and Codex code-mode host as ARM64 PE files. The same test
+starts the installed application through the real `release-package-startup`
+desktop scenario, including the Controller handshake and packaged native DSH
+and sidecar resources. The script always invokes the registered uninstaller and
+requires both its install record and installation directory to disappear.
+Structured lifecycle evidence and logs are uploaded even when startup fails.
+
+This gate verifies first installation, startup, and uninstallation of the
+current Windows arm64 package. Existing x64-to-arm64 migration, in-place NSIS
+upgrades, and rollback retain their separate upgrade evidence requirements.
 
 ## Troubleshooting
 

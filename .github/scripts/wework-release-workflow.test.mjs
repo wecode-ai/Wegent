@@ -149,7 +149,7 @@ test("input resolution pins its source once and its sparse checkout contains all
       "-e",
       `
     const resolver = await import('./.github/scripts/resolve-wework-upgrade-inputs.mjs');
-    if (resolver.upgradeVerificationMatrix('stable').include.length !== 4) throw new Error('Invalid matrix');
+    if (resolver.upgradeVerificationMatrix('stable').include.length !== 6) throw new Error('Invalid matrix');
     await import('./wework/scripts/lib/upgrade-verification-shards.mjs');
     await import('./wework/scripts/lib/published-upgrade-policies.mjs');
   `,
@@ -179,7 +179,7 @@ test("sparse aggregation loads its policy and rejects missing independent platfo
     (error) => {
       assert.match(
         error.stderr.toString(),
-        /Both independent package platforms require frozen upgrade plans/,
+        /Every independent package platform requires a frozen upgrade plan/,
       );
       return true;
     },
@@ -296,6 +296,7 @@ test("all installers build while release upgrade E2E runs only on arm64 macOS an
       ["macos", "arm64"],
       ["macos", "x64"],
       ["windows", "x64"],
+      ["windows", "arm64"],
       ["linux", "x64"],
     ],
   );
@@ -332,9 +333,12 @@ test("all installers build while release upgrade E2E runs only on arm64 macOS an
   assert.equal(jobs["verify-upgrades"].strategy["max-parallel"], 8);
   assert.equal(
     jobs["verify-upgrades"]["timeout-minutes"],
-    "${{ matrix.platform == 'macos' && 20 || 15 }}",
+    "${{ (matrix.platform == 'macos' && 20) || (matrix.platform == 'windows' && matrix.arch == 'arm64' && 30) || 15 }}",
   );
-  assert.equal(jobs.build["timeout-minutes"], 90);
+  assert.equal(
+    jobs.build["timeout-minutes"],
+    "${{ matrix.platform == 'windows' && matrix.arch == 'arm64' && 120 || 90 }}",
+  );
   const step = jobs["verify-upgrades"].steps.find(
     (step) =>
       step.name ===
@@ -558,6 +562,54 @@ fi
     status.trim(),
     "rejected",
     "A long ZIP listing must not bypass the gate through SIGPIPE",
+  );
+});
+
+test("Windows arm64 verifies the real NSIS lifecycle after retaining candidate artifacts", () => {
+  const steps = jobs.build.steps;
+  const archive = steps.find(
+    (step) => step.name === "Verify Windows arm64 installer archive",
+  );
+  const candidate = steps.find(
+    (step) => step.name === "Upload candidate release build",
+  );
+  const lifecycle = steps.find(
+    (step) => step.name === "Verify Windows arm64 installer lifecycle",
+  );
+  const evidence = steps.find(
+    (step) => step.name === "Upload Windows arm64 installer lifecycle evidence",
+  );
+
+  assert.equal(
+    lifecycle.if,
+    "matrix.platform == 'windows' && matrix.arch == 'arm64'",
+  );
+  assert.match(lifecycle.run, /verify-windows-installer-lifecycle\.mjs/);
+  assert.match(
+    lifecycle.run,
+    /WeWork_\$env:WEWORK_PACKAGE_VERSION`_windows_arm64-setup\.exe/,
+  );
+  assert.ok(steps.indexOf(archive) < steps.indexOf(lifecycle));
+  assert.ok(steps.indexOf(candidate) < steps.indexOf(lifecycle));
+  const native = steps.find(
+    (step) => step.name === "Verify native contracts before packaging",
+  );
+  assert.match(
+    native.run,
+    /wework\/scripts\/windows-installer-lifecycle\.test\.mjs/,
+  );
+  assert.equal(lifecycle["timeout-minutes"], 30);
+  assert.equal(
+    evidence.if,
+    "always() && matrix.platform == 'windows' && matrix.arch == 'arm64'",
+  );
+  assert.equal(
+    evidence.with.path,
+    "${{ runner.temp }}/wework-arm64-lifecycle-evidence/",
+  );
+  assert.equal(
+    jobs.build["timeout-minutes"],
+    "${{ matrix.platform == 'windows' && matrix.arch == 'arm64' && 120 || 90 }}",
   );
 });
 
