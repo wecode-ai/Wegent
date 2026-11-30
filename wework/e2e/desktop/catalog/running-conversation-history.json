@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 153000,
   "scenario": "./scenarios/running-conversation-history.scenario.mjs",
   "scenarioOnly": true,

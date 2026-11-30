@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 131500,
   "scenario": "./scenarios/remote-worktree-access.scenario.mjs",
   "scenarioOnly": true,

@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 200,
+      "max": 400
+    },
+    "mysqlRowsExamined": {
+      "expected": 2000,
+      "max": 4000
+    },
+    "redisCommands": {
+      "expected": 300,
+      "max": 600
+    },
+    "reason": "Initial cloud checkpoint estimate for a single fixture account, including business requests and concurrent background work. Calibrate using CI evidence."
+  },
   "order": 198500,
   "scenario": "./scenarios/security-boundaries.scenario.mjs",
   "scenarioOnly": true,

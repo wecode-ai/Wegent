@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 123000,
   "scenario": "./scenarios/plugin-installation.scenario.mjs",
   "scenarioOnly": true,
