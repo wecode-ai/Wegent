@@ -1267,26 +1267,6 @@ class RealCloudEnvironment {
     )
   }
 
-  async sendPluginWorkspaceResult(address, marker) {
-    const result = await fetchJson(`${this.backendUrl}/api/runtime-work/send`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.authToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        address,
-        message: marker,
-        modelSelection: {
-          modelName: CLOUD_PUBLIC_MODEL_NAME,
-          modelType: 'public',
-          options: CLOUD_PUBLIC_MODEL_OPTIONS,
-        },
-      }),
-    })
-    assert.equal(result.accepted, true, `Cloud Plugin Creator result was rejected: ${result.error}`)
-  }
-
   async spawnExecutor(env, logPath) {
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,

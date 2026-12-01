@@ -902,6 +902,10 @@ export async function createDesktopScenario({
       const memberExecutions = followups.filter(row => row.runtimeTaskId !== initialManagerTaskId)
       assert.equal(memberExecutions.length, 2)
       assert.ok(memberExecutions.every(row => row.status === 'completed'))
+      for (const row of followups) {
+        assert.equal(runtimeDeviceId(row), REMOTE_DOCKER_DEVICE_ID)
+        assert.ok(row.runtimeTaskId, 'The delegated execution did not bind a runtime task')
+      }
       assert.deepEqual(
         memberExecutions.map(row => String(row.agentId)).sort(),
         [String(collector.id), String(reviewer.id)].sort()

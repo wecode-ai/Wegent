@@ -62,6 +62,8 @@ import {
   COMPOSER_READY_STABILITY_MS,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
+  PLUGIN_CREATOR_COMPLETION_TEXT,
+  PLUGIN_CREATOR_PROMPT,
   DEFAULT_STEP_TIMEOUT_MS,
   SELECTED_DESKTOP_SEGMENT,
   WORKBENCH_READY_TIMEOUT_MS,
@@ -447,7 +449,7 @@ async function waitForGitCloneProject(control, previousProjectRows, targetPath, 
   throw new Error(message)
 }
 
-async function verifyPluginWorkspacePublication({ cloudEnvironment, control }) {
+async function verifyPluginWorkspacePublication({ cloudEnvironment, control, workspacePath }) {
   await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -466,10 +468,21 @@ async function verifyPluginWorkspacePublication({ cloudEnvironment, control }) {
     'Desktop cloud preferences did not replace the stale renderer connection'
   )
 
-  const taskAddress = await cloudEnvironment.createPluginWorkspaceTask()
+  const { composerSelector } = await createCloudProjectFixture(control, workspacePath)
+  await control.command('navigate', 'body', { value: '/plugins' })
+  await control.command('clickWhenEnabled', '[data-testid="plugins-create-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="plugins-create-plugin-option"]')
+  await control.command('fill', '[data-testid="plugin-create-prompt-input"]', {
+    value: PLUGIN_CREATOR_PROMPT,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="plugin-create-submit-button"]')
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: PLUGIN_CREATOR_COMPLETION_TEXT,
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  const taskAddress = await readCloudProjectTask(control, cloudEnvironment, workspacePath)
   const taskId = taskAddress.taskId
-  const runtimeTask = await cloudEnvironment.waitForRuntimeTask(taskAddress)
-  const taskWorkspace = runtimeTask.workspacePath
+  const taskWorkspace = taskAddress.workspacePath
   await verifyCreatorAuthenticationToolkit(cloudEnvironment.remoteCodexHome, taskWorkspace)
   const pluginRoot = join(taskWorkspace, 'plugins', 'cloud-workspace-e2e')
   await mkdir(join(pluginRoot, '.codex-plugin'), { recursive: true })
@@ -509,7 +522,6 @@ async function verifyPluginWorkspacePublication({ cloudEnvironment, control }) {
   await cloudEnvironment.restartCloudExecutor()
 
   const readyMarker = `[WEGENT_PLUGIN_RESULT]${JSON.stringify(described)}`
-  await cloudEnvironment.sendPluginWorkspaceResult(taskAddress, readyMarker)
   await control.command('navigate', 'body', { value: '/' })
   const taskRowSelector = `[data-testid="runtime-local-task-row-${taskId}"]`
   await control.command('waitFor', taskRowSelector, {
@@ -518,6 +530,8 @@ async function verifyPluginWorkspacePublication({ cloudEnvironment, control }) {
   await control.command('clickWhenEnabled', taskRowSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await control.command('fill', composerSelector, { value: readyMarker })
+  await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
   await control.command('waitFor', '[data-testid="plugin-workspace-result"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -755,6 +769,7 @@ async function verifyCloudCheckpoint({
     await verifyPluginWorkspacePublication({
       cloudEnvironment,
       control,
+      workspacePath,
     })
     return
   }
@@ -807,6 +822,10 @@ async function verifyCloudCheckpoint({
 
   const newChatSelector = `${projectRowSelector} [data-testid="project-new-conversation-button"]`
   const verifySubmittedTask = () => readCloudProjectTask(control, cloudEnvironment, workspacePath)
+  const verifyTaskOwner = async taskId => {
+    const address = await verifySubmittedTask()
+    assert.equal(address.taskId, taskId, 'The selected cloud project owns a different task')
+  }
   switch (checkpoint) {
     case 'cloud-git-worktree':
     case 'cloud-worktree-capability':
@@ -858,18 +877,24 @@ async function verifyCloudCheckpoint({
     case 'goal-lifecycle':
       setPhase('cloud-goal-busy-handoff')
       await verifyBusyTurnGoalHandoff({
+        newChatSelector,
+        verifyTaskOwner,
         composerSelector,
         control,
         executorLogPath: remoteExecutorLogPath,
       })
       setPhase('cloud-goal-idle-unread')
       await verifyActiveGoalIdleUnreadLifecycle({
+        newChatSelector,
+        verifyTaskOwner,
         composerSelector,
         control,
         executorLogPath: remoteExecutorLogPath,
       })
       setPhase('cloud-goal-restart-recovery')
       await verifyCloudGoalRestartRecoveryLifecycle({
+        newChatSelector,
+        verifyTaskOwner,
         composerSelector,
         control,
         executorProcessId: cloudEnvironment.remoteExecutor.pid,
@@ -879,6 +904,8 @@ async function verifyCloudCheckpoint({
     case 'supervisor-lifecycle':
       setPhase('cloud-supervisor-lifecycle')
       await verifyTaskSupervisorLifecycle({
+        newChatSelector,
+        verifyTaskOwner,
         composerSelector,
         control,
         readRuntimeTask: taskId => cloudEnvironment.runtimeTask(taskId),
@@ -923,15 +950,15 @@ async function verifyCloudCheckpoint({
     case 'conversation-state': {
       setPhase('cloud-short-conversation')
       control.setScenario('fresh_chat')
+      await control.command('clickWhenEnabled', newChatSelector)
+      await selectE2EModel(control)
       const otherTaskRowTestId = await verifyShortConversationLayout({
+        newChatSelector,
+        verifySubmittedTask,
         composerSelector,
         control,
         restartDesktopApp,
       })
-      const verifyCompletedTask = async taskId => {
-        const address = await verifySubmittedTask()
-        assert.equal(address.taskId, taskId, 'The reopened conversation changed its cloud task')
-      }
       setPhase('cloud-edit-last-user-message')
       const editedTaskId = await verifyLastUserMessageEdit({
         composerSelector,
@@ -939,14 +966,14 @@ async function verifyCloudCheckpoint({
         restartDesktopApp,
         newChatSelector,
       })
-      await verifyCompletedTask(editedTaskId)
+      await verifyTaskOwner(editedTaskId)
       setPhase('cloud-background-completion-restore')
       await verifyBackgroundCompletionRestore({
         composerSelector,
         control,
         otherTaskRowTestId,
         newChatSelector,
-        verifyCompletedTask,
+        verifyCompletedTask: verifyTaskOwner,
       })
       setPhase('cloud-project-history-search')
       assert.ok(cloudHistorySearch, 'Cloud history search fixture was not prepared')

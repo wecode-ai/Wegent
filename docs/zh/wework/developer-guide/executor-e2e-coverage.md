@@ -56,6 +56,13 @@ sidebar_position: 80
 | 编辑重开会话的最后一条消息 | 在项目任务重开后编辑最后一轮请求，再次重载 | 检查替换内容、旧内容清除和持续保存；云端查询原任务 ID 及所属项目工作目录 | conversation-state | `modules/task-flow-main.mjs` | `modules/cloud-checkpoint-flows.mjs` |
 | 从项目创建一个可长期使用的工作树 | 在项目工作树菜单输入名称并确认创建 | 本地索引标记 permanent；云端核对记录的 deviceId、源仓库、独立目录及项目行 | cloud-worktree-create | `modules/task-flow-main.mjs` | `modules/cloud-permanent-worktree-flow.mjs` |
 | 工作树项目注册失败后纠正并继续 | 在云端项目提交长期工作树名称，注册写入失败时查看错误和保留的输入 | 同一工作树 ID 完成创建和回滚，Git 列表、磁盘和远端状态均无残留，确认按钮重新可用 | cloud-worktree-create | 待核对 | `modules/cloud-permanent-worktree-flow.mjs` |
+| 在规划响应期间设置目标，继续当前任务 | 在规划响应期间设置目标，继续当前任务 | 首轮规划运行时取得任务 ID。共享断言 verifyBusyTurnGoalHandoff | goal-lifecycle | `modules/goal-flows.mjs` | `modules/goal-flows.mjs` |
+| 在后台等待目标推进，返回查看未读进度 | 在后台等待目标推进，返回查看未读进度 | 初次目标请求创建任务行时。共享断言 verifyActiveGoalIdleUnreadLifecycle | goal-lifecycle | `modules/goal-flows.mjs` | `modules/goal-flows.mjs` |
+| 重开桌面工作台后继续云端目标 | 重开桌面工作台后继续云端目标 | 重启前验证目标任务，重开后检查原任务恢复。共享断言 verifyCloudGoalRestartRecoveryLifecycle | goal-lifecycle | `modules/goal-flows.mjs` | `modules/goal-flows.mjs` |
+| 启用监督并查看同一任务的后续运行 | 启用监督并查看同一任务的后续运行 | 创建监督任务时核对身份，后续读取执行器持久状态。共享断言 verifyTaskSupervisorLifecycle | supervisor-lifecycle | `modules/goal-flows.mjs` | `modules/goal-flows.mjs` |
+| 在短对话里追问，再打开原讨论 | 在短对话里追问，再打开原讨论 | 两轮请求完成后的原任务。共享断言 verifyShortConversationLayout | conversation-state | `modules/conversation-layout.mjs` | `modules/conversation-layout.mjs` |
+| 新会话处理请求时切回已有会话 | 新会话处理请求时切回已有会话 | 切换前检查第二个运行任务。共享断言 verifyShortConversationLayout | conversation-state | `modules/conversation-layout.mjs` | `modules/conversation-layout.mjs` |
+| 在长回答中查看和操作生成的图表 | 在长回答中查看和操作生成的图表 | 图表请求完成后检查生成该回答的任务。共享断言 verifyConversationDiagrams | conversation-state | `modules/conversation-diagrams.mjs` | `modules/conversation-diagrams.mjs` |
 
 ## 云端初始化和配套能力的验证
 
@@ -73,6 +80,8 @@ sidebar_position: 80
 - remote-worktree-access 通过远程控制通道访问本机执行器，验证文件内容、分支及授权边界。云端工作树工具故事还检查终端 cwd 与工作树专属 Git 变更，不能以该远控场景推定本地全部覆盖。
 
 ## 分片执行证据
+
+提交 `1e72a2aabf` 的 Linux Cloud 分片已通过 workspace-attachments，覆盖带图文字发送后清空输入框和徽标、目标设备任务索引核对。 [分片 7 执行日志](https://github.com/wecode-ai/Wegent/actions/runs/46680116173/job/142762758536)
 
 以下为提交 `b14fb049fc` 的 Linux Cloud 分片日志中实际打印 PASS 的 checkpoint。一个 checkpoint 可验证多个用户故事。该次运行早于云端助手钉钉和 Claude Code 取消断言的合入。
 

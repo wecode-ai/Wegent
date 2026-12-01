@@ -1,3 +1,4 @@
+import { findOwnedRuntimeTask } from '../modules/workspace-attachment-evidence.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { verifyExecutionEnvironmentConflict } from '../modules/execution-environment-conflict.mjs'
 import assert from 'node:assert/strict'
@@ -192,12 +193,16 @@ function runtimeDeviceId(execution) {
   return execution.runtimeDeviceId ?? execution.runtime_device_id
 }
 
-function findRuntimeTask(runtimeWork, taskId) {
-  const workspaces = [
-    ...(runtimeWork.projects ?? []).flatMap(project => project.deviceWorkspaces ?? []),
-    ...(runtimeWork.chats ?? []),
-  ]
-  return workspaces.flatMap(workspace => workspace.tasks ?? []).find(task => task.taskId === taskId)
+async function waitForRemoteIssueTask(request, taskId, timeoutMs) {
+  assert.ok(taskId, 'The Issue execution did not bind a runtime task')
+  return waitForValue(
+    async () =>
+      findOwnedRuntimeTask(await request('/api/runtime-work'), REMOTE_DOCKER_DEVICE_ID, taskId)
+        ?.task,
+    task => task,
+    `The assigned remote device did not persist Issue task ${taskId}`,
+    timeoutMs
+  )
 }
 
 async function activityIds(control) {
@@ -243,6 +248,7 @@ async function verifyManualSessionReply(
   )
   assert.ok(manualBinding?.task_id, 'Manual execution did not persist its TaskBinding')
   assert.equal(manualBinding.device_id, REMOTE_DOCKER_DEVICE_ID)
+  await waitForRemoteIssueTask(request, manualBinding.task_id, timeoutMs)
 
   const persistedMessages = await readProjectChatMessages(cloud, issueId, timeoutMs)
   const manualResponse = persistedMessages.find(message => message.messageId === rootId)
@@ -856,10 +862,9 @@ export function createDesktopScenario({
       assert.equal(execution.teamId ?? null, null)
       assert.notEqual(execution.executorType, 'collaboration_group_dispatch')
 
-      const runtimeTask = await waitForValue(
-        async () => findRuntimeTask(await request('/api/runtime-work'), execution.runtimeTaskId),
-        task => task,
-        'The completed execution was not persisted by a real Executor runtime task',
+      const runtimeTask = await waitForRemoteIssueTask(
+        request,
+        execution.runtimeTaskId,
         uiTimeoutMs
       )
       assert.equal(runtimeTask.taskId, execution.runtimeTaskId)
@@ -931,7 +936,7 @@ export function createDesktopScenario({
       )
       assert.equal(runtimeDeviceId(autoExecution), REMOTE_DOCKER_DEVICE_ID)
       assert.equal(String(autoExecution.agentId), String(agent.id))
-      assert.ok(autoExecution.runtimeTaskId, 'Auto processing did not bind a real runtime task')
+      await waitForRemoteIssueTask(request, autoExecution.runtimeTaskId, uiTimeoutMs)
       await waitForValue(
         () => request(`/api/v1/loop-items/${issue.id}`),
         item => item?.status === 'in_review',
