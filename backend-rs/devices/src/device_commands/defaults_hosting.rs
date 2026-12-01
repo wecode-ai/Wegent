@@ -38,20 +38,22 @@ home, workbench, root, isolated = credential_paths()
 managed_device = os.environ.get("DEVICE_TYPE") in {"cloud", "remote"}
 if isolated and not managed_device and not (root / "current").is_dir():
     os.execvp(sys.argv[1], sys.argv[1:])
+legacy_fallback = False
 if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
+    legacy_fallback = True
 current = root / "current"
 if isolated or current.is_dir():
-    # Managed devices stay pinned to the synchronized store. Unmanaged desktops
-    # only override providers that were actually configured in that store.
+    # Provider-specific fallback only applies to the legacy shared store.
+    # Existing synchronized stores and managed devices stay pinned to both.
     for key, directory in (
         ("GH_CONFIG_DIR", "gh"),
         ("GLAB_CONFIG_DIR", "glab"),
     ):
         config_dir = current / directory
-        if managed_device or config_dir.is_dir():
+        if not legacy_fallback or managed_device or config_dir.is_dir():
             os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' python3 -c 'import json
@@ -166,20 +168,22 @@ home, workbench, root, isolated = credential_paths()
 managed_device = os.environ.get("DEVICE_TYPE") in {"cloud", "remote"}
 if isolated and not managed_device and not (root / "current").is_dir():
     os.execvp(sys.argv[1], sys.argv[1:])
+legacy_fallback = False
 if isolated:
     os.environ["GIT_CONFIG_GLOBAL"] = str(root / "current" / "gitconfig")
 elif not (root / "current").is_dir():
     root = home / ".wecode" / "git-auth"
+    legacy_fallback = True
 current = root / "current"
 if isolated or current.is_dir():
-    # Managed devices stay pinned to the synchronized store. Unmanaged desktops
-    # only override providers that were actually configured in that store.
+    # Provider-specific fallback only applies to the legacy shared store.
+    # Existing synchronized stores and managed devices stay pinned to both.
     for key, directory in (
         ("GH_CONFIG_DIR", "gh"),
         ("GLAB_CONFIG_DIR", "glab"),
     ):
         config_dir = current / directory
-        if managed_device or config_dir.is_dir():
+        if not legacy_fallback or managed_device or config_dir.is_dir():
             os.environ[key] = str(config_dir)
 os.execvp(sys.argv[1], sys.argv[1:])
 ' python3 -c 'import json

@@ -48,6 +48,7 @@ pub(super) fn environment_for(
 ) -> BTreeMap<String, String> {
     let isolated = workbench != home.join(".wegent").join("workbench");
     let mut root = workbench.join("git-auth");
+    let mut legacy_fallback = false;
     let mut values = BTreeMap::new();
     // Desktop and disposable tasks keep native CLI login unless a device store exists.
     if isolated && !managed_device && !root.join("current").is_dir() {
@@ -64,15 +65,16 @@ pub(super) fn environment_for(
     } else if !root.join("current").is_dir() {
         // Old devices retain their account store until an explicit successful sync.
         root = home.join(".wecode").join("git-auth");
+        legacy_fallback = true;
     }
     let current = root.join("current");
     if isolated || current.is_dir() {
-        // Managed devices stay pinned to the synchronized store even before a
-        // provider directory exists. Unmanaged desktops only override providers
-        // that were actually configured in that store.
+        // Provider-specific fallback only applies to the legacy shared store.
+        // Existing synchronized stores and managed devices remain pinned to both
+        // provider directories.
         for (key, directory) in [("GH_CONFIG_DIR", "gh"), ("GLAB_CONFIG_DIR", "glab")] {
             let config_dir = current.join(directory);
-            if managed_device || config_dir.is_dir() {
+            if !legacy_fallback || managed_device || config_dir.is_dir() {
                 values.insert(key.into(), config_dir.to_string_lossy().into_owned());
             }
         }
