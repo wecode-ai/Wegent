@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 use wegent_backend_config as config;
 use wegent_http_compat as http_compat;
 use wegent_identity::{auth, jwt_compat, sensitive_data, task_token};
@@ -21,6 +21,70 @@ mod connector_runtime;
 mod execution_apps;
 pub mod external_authorization;
 mod mcp_server;
+
+tokio::task_local! {
+    static REQUEST_ID: Option<String>;
+}
+
+struct LogRequestId<'a>(Option<&'a str>);
+
+impl<'a> brz_http_server::FromHeader<'a> for LogRequestId<'a> {
+    fn from_header(value: &'a [u8]) -> Result<Self, brz_http_server::ExtractError> {
+        // Correlation metadata must never reject an otherwise valid request.
+        Ok(Self(
+            std::str::from_utf8(value)
+                .ok()
+                .and_then(log_safe_request_id),
+        ))
+    }
+}
+
+async fn with_request_id<T>(
+    request_id: Option<LogRequestId<'_>>,
+    future: impl Future<Output = T>,
+) -> T {
+    REQUEST_ID
+        .scope(
+            request_id.and_then(|value| value.0).map(str::to_owned),
+            future,
+        )
+        .await
+}
+
+fn log_safe_request_id(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte)))
+    .then_some(value)
+}
+
+fn request_id() -> Option<String> {
+    REQUEST_ID.try_with(Clone::clone).ok().flatten()
+}
+
+#[cfg(test)]
+mod request_id_tests {
+    #[tokio::test]
+    async fn invalid_request_ids_do_not_fail_header_extraction_or_enter_the_log_context() {
+        use super::{LogRequestId, request_id, with_request_id};
+        use brz_http_server::__private::header_optional;
+
+        for bytes in [b"\xff".as_slice(), b"bad request id"] {
+            let header = header_optional::<LogRequestId<'_>>(Some(bytes)).unwrap();
+            assert_eq!(with_request_id(header, async { request_id() }).await, None);
+        }
+        let header = header_optional::<LogRequestId<'_>>(Some(b"request-42")).unwrap();
+        assert_eq!(
+            with_request_id(header, async { request_id() })
+                .await
+                .as_deref(),
+            Some("request-42")
+        );
+        assert_eq!(request_id(), None);
+    }
+}
 
 pub use apps_installed::connection::{ConnectorCredentialError, connected_access_token};
 pub use apps_installed::service::ConnectorApp;
