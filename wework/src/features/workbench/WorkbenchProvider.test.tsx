@@ -19956,7 +19956,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           method: 'skills/list',
           params: {
             cwds: ['/workspace/runtime-device'],
-            forceReload: false,
+            forceReload: true,
           },
         }
       )
