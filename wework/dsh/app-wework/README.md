@@ -9,6 +9,7 @@
 - `wework.app`
 - `wework.plugins.action`
 - `wework.task.status`
+- `wework.composer.prediction` — 工作台按贡献顺序选择一个回复预测模块。窗口实例负责后台任务，编辑器实例发布当前建议；停用后两类实例都释放订阅。
 - `wework.conversation.summary`
 - `wework.home`
 - `wework.board.card.status`

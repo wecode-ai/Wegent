@@ -6,7 +6,7 @@ sidebar_position: 5
 
 <a id="workspace-controls"></a>
 
-<!-- ui-source: src/pages/WorkbenchPage.tsx -->
+<!-- ui-source: dsh/ui-core-apps/src/app-surface.tsx -->
 <!-- ui-source: src/pages/PopoutWorkbenchPage.tsx -->
 
 ## Startup animation

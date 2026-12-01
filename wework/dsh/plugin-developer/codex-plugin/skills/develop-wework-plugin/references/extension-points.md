@@ -91,6 +91,7 @@ The public command-backed menu locations are currently:
 | `composer.toolbar`  | Composer context toolbar  |
 | `composer.slash`    | Composer `/` command menu |
 | `workspace.toolbar` | Active workspace toolbar  |
+| `titlebar.actions`  | Desktop title bar         |
 
 A minimal command contribution is:
 

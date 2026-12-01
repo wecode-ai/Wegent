@@ -4,8 +4,7 @@ import { isPopoutWindowRuntime } from './appWindowIdentity'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { RuntimeInteractionsPage } from '@/features/notifications/RuntimeInteractionsPage'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
-import { CollaborationExpRoute } from '@/features/collaboration-exp/CollaborationExpRoute'
-import { isCollaborationExpPath } from '@/features/collaboration-exp/collaborationExpFeature'
+import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import {
   Activity,
   useCallback,
@@ -43,7 +42,8 @@ import { useCloudConnection } from '@/features/cloud-connection/useCloudConnecti
 import { cn } from '@/lib/utils'
 import { isSettingsRoute } from '@/lib/navigation'
 import { useExperimentalFeaturesState } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
-import { useAppPreferenceFeatureState } from '@/features/experimental-features/useAppPreferenceFeatureState'
+import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
+import { COLLABORATION_EXP_PATH } from '../dsh/ui-collaboration-exp/routing'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind, type WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
@@ -54,7 +54,6 @@ import { DshAppSurface } from '@/features/dsh-runtime/DshAppSurface'
 import { DshRouteSurface } from '@/features/dsh-runtime/DshRouteSurface'
 import { DshWorkspaceTabSurface } from '@/features/dsh-runtime/DshWorkspaceTabSurface'
 import { resolveDshApp, type WeworkDshApp } from '@/features/dsh-runtime/dshApps'
-import { type WeworkDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
 import { dshWorkspaceTabIdFromPath } from '@/features/dsh-runtime/dshWorkspaceTabs'
@@ -180,7 +179,6 @@ function UnavailableWorkspaceRoute({ path }: { path: string }) {
 
 interface WorkspaceTabSurfaceProps {
   active: boolean
-  collaborationExperienceEnabled?: boolean
   cloudWebUrl: string | null | undefined
   lifecycleStore: RuntimeTaskLifecycleStore
   nativeWorkbenchKind?: 'task' | 'board'
@@ -194,7 +192,6 @@ interface WorkspaceTabSurfaceProps {
 
 export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   active,
-  collaborationExperienceEnabled = false,
   cloudWebUrl,
   lifecycleStore,
   nativeWorkbenchKind,
@@ -206,7 +203,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   user,
 }: WorkspaceTabSurfaceProps) {
   const apps = useDshSlotEntries<WeworkDshApp>(WEWORK_DSH_SLOTS.app)
-  const routes = useDshSlotEntries<WeworkDshRoute>(WEWORK_DSH_SLOTS.route)
+  const routes = useAvailableDshRoutes()
   const tabPath = workspaceTabPath(tab)
   const tabSearch = new URL(tab.contentRoute, window.location.origin).search
   const dshWorkspaceTabId = dshWorkspaceTabIdFromPath(tabPath)
@@ -214,8 +211,6 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   const harnessAppInstallationId = harnessAppInstallationIdFromPath(tabPath)
   const iframe = workspaceTabIframe(tab, cloudWebUrl)
   const auxiliaryRoute = routes.find(route => route.path === tabPath) ?? null
-  const collaborationExperienceActive =
-    collaborationExperienceEnabled && isCollaborationExpPath(tabPath)
   const inferredNativeKind = inferWorkspaceTabKind(tabPath)
   const retainedNativeKind = nativeWorkbenchKind ?? inferredNativeKind
   const routedDshApp = workspaceTabDshApp(tabPath, inferredNativeKind, apps)
@@ -226,10 +221,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
     (inferredNativeKind === 'task' || inferredNativeKind === 'board') &&
     nativeDshApp?.workspaceKinds?.includes(inferredNativeKind)
   )
-  const auxiliaryActive =
-    Boolean(auxiliaryRoute || surfaceDshApp) ||
-    dshWorkspaceTabActive ||
-    collaborationExperienceActive
+  const auxiliaryActive = Boolean(auxiliaryRoute || surfaceDshApp) || dshWorkspaceTabActive
   const harnessAppLaunch = useHarnessAppLaunchState(harnessAppInstallationId)
   const harnessAppLaunchActive = Boolean(harnessAppLaunch)
   const [harnessAppStartupOwner, setHarnessAppStartupOwner] = useState(() => ({
@@ -356,11 +348,13 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
       ) : null}
       {auxiliaryRoute ? (
         <div data-testid="desktop-auxiliary-surface" className="h-full">
-          <DshRouteSurface route={auxiliaryRoute} search={tabSearch} workspaceTabId={tab.id} />
+          <DshRouteSurface
+            active={active}
+            route={auxiliaryRoute}
+            search={tabSearch}
+            workspaceTabId={tab.id}
+          />
         </div>
-      ) : null}
-      {collaborationExperienceActive ? (
-        <CollaborationExpRoute active={active} search={tabSearch} />
       ) : null}
       {surfaceDshApp ? <DshAppSurface active={active} app={surfaceDshApp} tab={tab} /> : null}
       {dshWorkspaceTabActive ? (
@@ -470,12 +464,13 @@ export function AppRoutes({
 }: AppRoutesProps = {}) {
   const { t } = useTranslation('common')
   const { pathname: path, search } = useCurrentLocation()
-  const registeredRoutes = useDshSlotEntries<WeworkDshRoute>(WEWORK_DSH_SLOTS.route)
+  const registeredRoutes = useAvailableDshRoutes()
   const isPopoutWindow = isPopoutWindowRuntime()
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
   const experimentalFeatures = useExperimentalFeaturesState()
-  const collaborationExperience = useAppPreferenceFeatureState('collaborationExperienceEnabled')
+  const preferencesLoaded = Boolean(useAppPreferencesState()?.loaded)
+  const experienceAvailable = registeredRoutes.some(route => route.path === COLLABORATION_EXP_PATH)
   const workspaceTabs = useOptionalWorkspaceTabs()
   const tabsSession = useContext(WorkspaceTabsSessionContext)
   const { user: workbenchIdentity, key: ownershipKey } = resolveWorkbenchOwnership(
@@ -598,7 +593,7 @@ export function AppRoutes({
               connection: cloudConnection,
               openPlatformTask: services.runtimeWorkApi?.openPlatformTask,
               readStandInTask: services.standInApi?.readTask,
-              experiment: collaborationExperience,
+              experiment: { loaded: preferencesLoaded, enabled: experienceAvailable },
               t,
             }
           : undefined,
@@ -619,7 +614,8 @@ export function AppRoutes({
       user,
       experimentalFeatures.loaded,
       cloudConnection,
-      collaborationExperience,
+      preferencesLoaded,
+      experienceAvailable,
       t,
     ]
   )
@@ -759,7 +755,6 @@ export function AppRoutes({
             lifecycleStore={lifecycleStore}
             nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
             smartAppsEnabled={experimentalFeatures.enabled}
-            collaborationExperienceEnabled={collaborationExperience.enabled}
             services={services}
             cloudWebUrl={cloudWebUrl}
             onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}

@@ -345,7 +345,7 @@ test('plugin cache changes retain the recovery scenario in its existing cloud sh
 })
 
 test('theme changes retain real content and auxiliary window regressions', () => {
-  const result = classified('wework/src/features/appearance/ThemeSelector.tsx')
+  const result = classified('wework/dsh/ui-core-settings/src/ThemeSelector.tsx')
   const checkpoints = JSON.parse(result.wework_desktop_core_e2e_matrix).include.flatMap(shard =>
     shard.segments.split(',')
   )

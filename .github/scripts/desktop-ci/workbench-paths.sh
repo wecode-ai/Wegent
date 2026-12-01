@@ -86,10 +86,6 @@ classify_workbench_path() {
       select_target "core:collaboration-local-group-cancellation"
       return
       ;;
-    wework/src/components/layout/DesktopWorkbenchLayout.tsx)
-      select_all_desktop_suites
-      return
-      ;;
     # Issue comment/reply mention wiring lives in the shared composers and in
     # the Wework collaboration render path.
     wework/e2e/desktop/scenarios/collaboration-issue-comment-mention.scenario.mjs)
@@ -136,7 +132,7 @@ classify_workbench_path() {
       return
       ;;
     wework/src/pages/AutomationsPage* | \
-      wework/src/features/automations/* | \
+      wework/dsh/ui-automations/src/* | \
       wework/src/types/automation.ts)
       select_target "core:project-automation"
       return
@@ -219,7 +215,7 @@ classify_workbench_path() {
       wework/src/components/chat/composer/ProjectWorkBar* | \
       wework/src/components/chat/composer/project-work-bar-utils* | \
       wework/src/components/layout/useWorkbenchPaneEnvironment* | \
-      wework/src/components/settings/WorktreesSettingsPage* | \
+      wework/dsh/ui-git/src/WorktreesSettingsPage* | \
       wework/src/features/workbench/WorkbenchProvider* | \
       wework/src/features/workbench/projectWorkPreferences* | \
       wework/src/features/workbench/useWorkbenchRuntimeTasks* | \
@@ -371,7 +367,7 @@ classify_workbench_path() {
 
     # Computer use spans the settings UI, Electron-native CUA bridge, and Codex MCP routing.
     wework/electron/src/host/computer-use-service* | \
-      wework/src/components/settings/ComputerUseSettingsPage* | \
+      wework/dsh/ui-core-settings/src/ComputerUseSettingsPage* | \
       wework/src/desktop/computerUse* | \
       wework/src/features/computer-use/* | \
       wework/e2e/desktop/scenarios/computer-use.scenario.mjs | \
@@ -429,7 +425,7 @@ classify_workbench_path() {
       wework/src/components/layout/CentralHarnessTerminal* | \
       wework/src/components/layout/WorkbenchHarnessSelector* | \
       wework/src/components/layout/localHarnessWorkbench* | \
-      wework/src/components/settings/HarnessSettingsPage* | \
+      wework/dsh/ui-core-settings/src/HarnessSettingsPage* | \
       wework/e2e/desktop/scenarios/claude-runtime.scenario.mjs | \
       wework/e2e/desktop/scenarios/local-terminal.scenario.mjs)
       select_target "core:claude-runtime"
@@ -512,7 +508,7 @@ classify_workbench_path() {
     # Git hosting preferences and explicit device synchronization share one
     # independently bootstrapped desktop checkpoint.
     wework/src/api/devices* | \
-      wework/src/components/settings/GitHostingSettingsPage* | \
+      wework/dsh/ui-git/src/GitHostingSettingsPage* | \
       wework/src/types/gitCredentials.ts | \
       wework/e2e/desktop/scenarios/change-request-status.scenario.mjs)
       select_target "core:core-task-flow"
@@ -526,10 +522,10 @@ classify_workbench_path() {
       return
       ;;
     wework/e2e/desktop/scenarios/model-settings.scenario.mjs | \
-      wework/src/components/settings/ProviderSettingsSection* | \
-      wework/src/components/settings/ProviderEditor* | \
-      wework/src/components/settings/ProviderModelFields* | \
-      wework/src/components/settings/ModelSettingsPage* | \
+      wework/dsh/ui-core-settings/src/ProviderSettingsSection* | \
+      wework/dsh/ui-core-settings/src/ProviderEditor* | \
+      wework/dsh/ui-core-settings/src/ProviderModelFields* | \
+      wework/dsh/ui-core-settings/src/ModelSettingsPage* | \
       wework/src/features/model-settings/provider*)
       select_target "core:model-routing"
       return
@@ -561,6 +557,18 @@ classify_workbench_path() {
         "$path" == wework/src/components/chat/composer/ComposerTextarea* || \
         "$path" == wework/src/components/chat/composer/CompactChatComposer* ]]; then
         select_target "core:task-attachments"
+      fi
+      return
+      ;;
+
+    # DSH UI composition verifies that Wework starts empty and gains each
+    # application, route, settings page, and navigation item from plugins.
+    wework/dsh/app-wework/* | \
+      wework/dsh/examples/ui-extension-demo/* | \
+      wework/dsh/ui-*/* | \
+      wework/src/features/dsh-runtime/*)
+      if [[ "$path" != wework/dsh/ui-*/src/* ]] || ! select_catalog_path_targets "$path"; then
+        select_target "plugins:core-dsh-ui-plugin-composition"
       fi
       return
       ;;

@@ -4,7 +4,7 @@ sidebar_position: 13
 
 # 助理连接 GitHub 与 GitLab
 
-<!-- ui-source: src/components/settings/GitHostingSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-git/src/GitHostingSettingsPage.tsx -->
 
 ## 全局代码托管设置与任务状态
 
