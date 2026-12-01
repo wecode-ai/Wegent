@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { access, mkdir, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { availableParallelism, freemem, loadavg } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -27,7 +27,7 @@ import { waitForWorkbenchDebugState } from '../e2e/desktop/modules/workspace-flo
 import { requestExecutor } from '../e2e/desktop/modules/executor-rpc.mjs'
 import { waitForValue } from '../e2e/desktop/modules/workspace-agent-setup.mjs'
 import { waitForClosedStartupSplash } from '../e2e/desktop/modules/native-window-state.mjs'
-import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
+import { waitForLogPattern, withTimeout } from '../e2e/desktop/modules/shared.mjs'
 import {
   createDevtoolsClient,
   startPerformanceRecording,
@@ -1007,6 +1007,8 @@ export function createDesktopScenario({
             await control.command('waitFor', composer, { visible: true, timeoutMs: uiTimeoutMs })
           }
         }
+        const executorLog = join(resultDir, 'executor.log')
+        const warmupOffset = (await readFile(executorLog, 'utf8')).length
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('press', composer, { key: 'Enter' })
         await observeText(client, target, warmupText, textTimeoutMs)
@@ -1016,6 +1018,12 @@ export function createDesktopScenario({
           'The renderer warmup turn did not settle',
           textTimeoutMs,
           'pane-activity'
+        )
+        // Reply prediction continues after the task stops counting as running.
+        await waitForLogPattern(
+          executorLog,
+          /request finished .*method=runtime\.text\.predict_reply .*ok=true/,
+          { fromOffset: warmupOffset, timeoutMs: modelResponseTimeoutMs }
         )
         await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
           visible: true,
