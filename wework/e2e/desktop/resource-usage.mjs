@@ -18,7 +18,9 @@ export function parseRedisUsage(info, samples) {
 
 function increment(before, after, label) {
   if (!Number.isSafeInteger(before) || !Number.isSafeInteger(after) || after < before) {
-    throw new Error(`Invalid or reset resource counter: ${label}`)
+    throw new Error(
+      `Invalid or reset resource counter: ${label} (before=${before}, after=${after})`
+    )
   }
   return after - before
 }
@@ -37,8 +39,12 @@ export function measureResourceUsage(before, after) {
   const digests = []
   for (const row of after.mysql.digests) {
     const old = previous.get(row.digest)
-    const statements = increment(old?.statements ?? 0, row.statements, row.digest)
-    const rowsExamined = increment(old?.rowsExamined ?? 0, row.rowsExamined, row.digest)
+    const statements = increment(old?.statements ?? 0, row.statements, `COUNT_STAR ${row.digest}`)
+    const rowsExamined = increment(
+      old?.rowsExamined ?? 0,
+      row.rowsExamined,
+      `SUM_ROWS_EXAMINED ${row.digest}`
+    )
     if (statements || rowsExamined) digests.push({ digest: row.digest, statements, rowsExamined })
     previous.delete(row.digest)
   }

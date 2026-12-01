@@ -195,6 +195,7 @@ export interface StandInLearningDimension {
 }
 
 export interface StandInLearningReport {
+  independentCases?: number
   iterations: number
   latest: {
     status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'

@@ -32,16 +32,30 @@ enum TrainingSelection {
     AlreadyEvaluated,
 }
 
+const KINDS: &[&str] = &["correction", "positive", "demonstration"];
+
+fn eligible_incidents(mut cases: Vec<Value>) -> (Vec<Value>, Vec<usize>) {
+    cases.retain(|case| {
+        KINDS.contains(&case["kind"].as_str().unwrap_or_default())
+            && ["group", "scene", "expected"]
+                .iter()
+                .all(|key| case[*key].as_str().is_some_and(|s| !s.trim().is_empty()))
+    });
+    let ids = incident_ids(&cases);
+    (cases, ids)
+}
+
+pub(super) fn independent_case_count(cases: Vec<Value>) -> usize {
+    eligible_incidents(cases)
+        .1
+        .into_iter()
+        .collect::<HashSet<_>>()
+        .len()
+}
+
 impl Samples {
-    fn select(mut cases: Vec<Value>) -> Option<Self> {
-        const KINDS: &[&str] = &["correction", "positive", "demonstration"];
-        cases.retain(|case| {
-            KINDS.contains(&case["kind"].as_str().unwrap_or_default())
-                && ["group", "scene", "expected"]
-                    .iter()
-                    .all(|key| case[*key].as_str().is_some_and(|s| !s.trim().is_empty()))
-        });
-        let ids = incident_ids(&cases);
+    fn select(cases: Vec<Value>) -> Option<Self> {
+        let (cases, ids) = eligible_incidents(cases);
         let count = ids.iter().collect::<HashSet<_>>().len();
         if count < 3 {
             return None;
@@ -112,16 +126,16 @@ fn reserve_control(pool: &mut Vec<(usize, Value)>) -> Option<Value> {
     let positives = incidents_of_kind(pool, "positive");
     let union_size = corrections.union(&positives).count();
     // Keep a correction and a success in distinct training incidents when possible.
-    let (_, _, _, _, index) = pool
+    let (_, _, _, _, _, index) = pool
         .iter()
         .enumerate()
-        .filter(|(_, (_, case))| case["kind"] != "correction")
         .map(|(index, (id, case))| {
             let lacks_correction = corrections.len() == usize::from(corrections.contains(id));
             let lacks_positive = positives.len() == usize::from(positives.contains(id));
             let shares_training_incident =
                 union_size - usize::from(corrections.contains(id) || positives.contains(id)) < 2;
             (
+                case["kind"] == "correction",
                 lacks_correction,
                 lacks_positive,
                 shares_training_incident,
@@ -911,7 +925,7 @@ mod tests {
             case("2", "b", "correction"),
             case("3", "c", "correction")
         ])
-        .is_none());
+        .is_some());
     }
 
     #[test]

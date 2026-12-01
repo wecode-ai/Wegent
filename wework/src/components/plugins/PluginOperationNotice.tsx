@@ -25,6 +25,7 @@ export function PluginOperationNotice({
       role={notice.kind === 'error' ? 'alert' : 'status'}
       data-testid="plugin-operation-notice"
       data-notice-kind={notice.kind}
+      data-notice-id={notice.id}
       className={`electron-titlebar-interactive-region plugin-operation-notice plugin-operation-notice-${notice.kind}`}
     >
       <span className="plugin-operation-notice-icon" aria-hidden="true">

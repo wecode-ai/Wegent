@@ -1,5 +1,6 @@
 import { createNativeChatStory } from './stand-in-native-chat.scenario.mjs'
 import { createRecallStory } from './stand-in-context.scenario.mjs'
+import { createCloudDingTalkStory } from '../modules/stand-in-cloud-dingtalk-story.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -107,6 +108,11 @@ export function createDesktopScenario({
   workspacePath,
 }) {
   let cloud
+  const support = createCloudDingTalkStory(
+    { resultDir, uiTimeoutMs, workbenchReadyTimeoutMs, modelResponseTimeoutMs, captureScreenshot },
+    remoteRpc,
+    USER
+  )
   let modelRequests = 0
   let activeModelStory
   const heldTurns = new Map()
@@ -484,6 +490,7 @@ export function createDesktopScenario({
     setCloudEnvironment(value) {
       cloud = value
     },
+    prepareRemoteEnvironment: support.prepareEnvironment,
     prepareApp: peerClient.prepareApp,
     async cleanup() {
       for (const { response } of heldTurns.values()) response.end()
@@ -492,6 +499,7 @@ export function createDesktopScenario({
     },
     async handleHttp(req, res, url) {
       if (activeModelStory) return activeModelStory.handleHttp(req, res, url)
+      if (await support.handleHttp(req, res, url)) return true
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
@@ -555,11 +563,7 @@ export function createDesktopScenario({
           language: 'zh-CN',
         })
       }
-      await remoteRpc('runtime.stand_in.onboarding.complete', {
-        userId: USER,
-        weeklyReview: false,
-        language: 'zh-CN',
-      })
+
       const localIdentity = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
       const localDevice = localIdentity.deviceId
       const remoteHome = dirname(cloud.remoteCodexHome)
@@ -567,7 +571,8 @@ export function createDesktopScenario({
       await control.command('setAppPreferences', 'body', {
         value: JSON.stringify({ collaborationExperienceEnabled: false }),
       })
-      await control.command('navigate', 'body', { value: '/stand-in' })
+      assert.equal((await readCloudAssistant()).assistant, null)
+      await control.command('clickWhenEnabled', testId('personal-stand-in-button'))
       await control.command(
         'waitFor',
         `${testId('stand-in-conversation')} [data-testid="chat-message-input"]`,
@@ -586,6 +591,7 @@ export function createDesktopScenario({
         '0',
         'Account assistant must not expose the legacy binding switch'
       )
+      await support.verify(control, firstUseDevice, cloud)
       assert.equal(await readPrimaryDevice(), firstUseDevice)
       const readInitialAssistant = () => readCloudAssistant()
       const initialAssistant = (await readInitialAssistant()).assistant
