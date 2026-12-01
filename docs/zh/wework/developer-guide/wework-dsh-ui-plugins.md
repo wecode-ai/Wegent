@@ -180,11 +180,15 @@ Wework 当前随 Core DSH 打包以下 UI 插件：
 - `@wegent/dsh-ui-automations`
 - `@wegent/dsh-ui-cloud-work`
 - `@wegent/dsh-ui-git`
+- `@wegent/dsh-ui-collaboration-exp`
+- `@wegent/dsh-ui-feedback`
+- `@wegent/dsh-ui-process-explorer`
+- `@wegent/dsh-ui-reply-predictions`
+- `@wegent/dsh-ui-home-focus`
+- `@wegent/dsh-ui-home-developer`
+- `@wegent/dsh-ui-outputs`
 
-这些包与第三方插件使用相同的 slot 协议。内置插件可以在 contribution 描述中
-声明 Wework 私有的 `component` id，由 Wework React 树渲染已有页面实现，以继承
-Auth、Cloud、Workbench 等宿主 Context。第三方插件不应使用该字段，应把自己的
-React 组件传给 `ctx.wework.ui.register` 的第四个参数。
+各插件的 client 注册 slot 贡献，构建入口加载插件目录中的页面、状态和交互实现。工作台向页面提供共享布局、任务导航和生命周期。Electron 负责原生窗口与进程采样。
 
 `@wegent/dsh-ui-git` 是上述通用位置接口的一种实现。它向工作区菜单、项目工作栏、
 项目创建菜单、任务状态、环境面板和看板卡片贡献自己的组件，并贡献“代码托管”和

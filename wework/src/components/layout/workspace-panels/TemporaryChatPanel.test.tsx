@@ -45,7 +45,7 @@ import {
   consumeWorkbenchWorkspaceLaunch,
 } from '@/features/workbench/workspaceLaunchRequest'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { useExperienceDraftInput } from '@/features/collaboration-exp/useExperienceDraftInput'
+import { useExperienceDraftInput } from '../../../../dsh/ui-collaboration-exp/src/useExperienceDraftInput'
 
 const attachment: Attachment = {
   id: -1,

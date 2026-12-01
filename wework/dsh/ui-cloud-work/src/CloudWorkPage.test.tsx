@@ -178,7 +178,7 @@ vi.mock('@/components/settings/settings-cloud-api', async importOriginal => ({
   createSettingsDeviceApi: () => ({ getAllDevices }),
 }))
 
-vi.mock('@/components/settings/DeviceSection', () => ({
+vi.mock('./DeviceSection', () => ({
   DeviceSection: ({ devices }: { devices: Array<{ device_id: string }> }) => (
     <div data-testid="cloud-device-section">
       {devices.map(device => (
