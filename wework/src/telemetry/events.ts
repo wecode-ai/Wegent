@@ -293,6 +293,19 @@ export interface AnalyticsEventMap
       | 'other'
     value?: string
   }
+  navigation_link_opened: {
+    entry: 'native' | 'in_app'
+    destination:
+      | 'collaboration-exp'
+      | 'boards'
+      | 'personal-issue'
+      | 'board'
+      | 'platform-task'
+      | 'task'
+      | 'interaction'
+      | 'app'
+      | 'smart-app'
+  }
   failed_message_retry_requested: { surface: 'workbench' | 'side_chat' }
   workspace_panel_removed: {
     source: 'close_action' | 'mcp_unregister'
@@ -371,6 +384,7 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   task_interrupted: ['execution_target', 'after_first_response', 'duration_ms'],
   task_retried: ['execution_target', 'since_last_ms', 'previous_result'],
   setting_changed: ['setting', 'value'],
+  navigation_link_opened: ['entry', 'destination'],
   failed_message_retry_requested: ['surface'],
   workspace_panel_removed: ['panel', 'source', 'file_view'],
   ...SMART_APP_EVENT_PROPERTY_KEYS,
@@ -636,6 +650,20 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
       'other',
     ],
     value: { maxLength: 64 },
+  },
+  navigation_link_opened: {
+    entry: ['native', 'in_app'],
+    destination: [
+      'collaboration-exp',
+      'boards',
+      'personal-issue',
+      'board',
+      'platform-task',
+      'task',
+      'interaction',
+      'app',
+      'smart-app',
+    ],
   },
   failed_message_retry_requested: { surface: ['workbench', 'side_chat'] },
   workspace_panel_removed: {

@@ -14,6 +14,8 @@ Count weekly distinct IDs that copy, apply, run or accept an AI output or comple
 
 The delivery entry must be at least half in view and emits at most once per mount. Launch attempts begin at attachment preparation and exclude earlier input validation and device selection. Main denotes a caller requesting a main-pane launch. Exclude versions lacking launch_id from paired funnels. Repeated runs can include ordinary follow-ups. Use failed_message_retry_requested for explicit failed-message retries.
 
+Segment navigation_link_opened by entry and destination to study return paths. Native denotes completed navigation via the OS link queue; in_app denotes completed navigation via an in-app link. Compare subsequent value actions within the session and repeat use the following week. These events carry no URL, referrer or resource ID and cannot attribute an invitation to an individual sender.
+
 ## Weekly cohort query
 
 Use the following HogQL to count previous-week creators, first-window adopters, repeat adopters and newly observed adopters. Fix the cutoff, timezone and versions for reproducible reports. Include only cohorts with a full observation window.

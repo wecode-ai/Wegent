@@ -1,3 +1,4 @@
+import { track } from '@/telemetry/client'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { WEWORK_OPEN_SCHEME_EVENT } from './schemeEvents'
 import type { CloudConnectionContextValue } from '@/features/cloud-connection/CloudConnectionContext'
@@ -78,12 +79,20 @@ export function createWeworkSchemeService() {
     const revision = generation
     let destination = parseWeworkScheme(url)
     if (!destination) return true
+    const linkKind = destination.kind
+    const navigated = () => {
+      track('navigation_link_opened', {
+        entry: deferInRenderer ? 'in_app' : 'native',
+        destination: linkKind,
+      })
+      return true
+    }
     const order = ++navigationOrder
     if (destination.kind === 'collaboration-exp') {
       const assistantRoute = canonicalAssistantRoute(destination.contentRoute)
       if (assistantRoute !== destination.contentRoute) {
         navigateWorkspaceTab(input.tabs, 'task', assistantRoute)
-        return true
+        return navigated()
       }
       if (!input.experiment.loaded) {
         if (deferInRenderer) pendingUrls.add(url)
@@ -106,13 +115,13 @@ export function createWeworkSchemeService() {
             })
           : destination.contentRoute
       )
-      return true
+      return navigated()
     }
     if (destination.kind === 'interaction') {
       const currentTabs = input.tabs
       const contentRoute = weworkDestinationRoute(destination)
       openRuntimeInteractionsTab(currentTabs, input.t('interactions.title'), contentRoute)
-      return true
+      return navigated()
     }
     if (destination.kind === 'app') {
       const app = resolveDshApp(destination.appId)
@@ -131,7 +140,7 @@ export function createWeworkSchemeService() {
         app.mode === 'native' ? app.path || '/' : `/app/${encodeURIComponent(destination.appId)}`
       const title = input.t(app.labelKey ?? app.id, app.label)
       openAuxiliaryRoute(input.tabs, title, contentRoute)
-      return true
+      return navigated()
     }
     if (destination.kind === 'smart-app') {
       const { smartAppId } = destination
@@ -141,7 +150,7 @@ export function createWeworkSchemeService() {
         const installation = installations.find(item => item.smartAppId === smartAppId)
         if (installation?.state === 'running') {
           openHarnessAppTab(input.tabs, installation)
-          return true
+          return navigated()
         }
       } catch (error) {
         console.warn('[Wework] Failed to resolve Smart app deep link', error)
@@ -152,7 +161,7 @@ export function createWeworkSchemeService() {
         input.t('workbench.smart_apps_title', '智能工作台'),
         weworkDestinationRoute(destination)
       )
-      return true
+      return navigated()
     }
     const cloud = input.connection
     if (
@@ -266,7 +275,7 @@ export function createWeworkSchemeService() {
         focusRequest: destination.itemId ? `${Date.now()}-${++focusRequest}` : null,
       })
       input.tabs.selectTab(experimentTab.id, { contentRoute })
-      return true
+      return navigated()
     }
     if (
       destination.kind === 'task' &&
@@ -309,7 +318,7 @@ export function createWeworkSchemeService() {
               'task',
               `/stand-in?${new URLSearchParams({ deviceId, userId: String(origin.userId), profileId: roleId ?? '@primary' })}`
             )
-            return true
+            return navigated()
           }
         }
       }
@@ -325,7 +334,7 @@ export function createWeworkSchemeService() {
           : undefined
       )
     )
-    return true
+    return navigated()
   }
   async function drain() {
     if (import.meta.env.VITE_WEWORK_E2E === 'true') {
