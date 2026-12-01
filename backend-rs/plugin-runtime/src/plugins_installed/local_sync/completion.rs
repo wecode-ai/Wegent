@@ -1,5 +1,6 @@
 //! Materialize successful Native HTTP execution without another Socket round trip.
 use super::*;
+use crate::auth::SessionUser;
 use crate::plugins_installed::{
     plugin_sync_protocol, record_sync_result,
     write_coordination::{PluginWriteLease, business_revision},

@@ -394,12 +394,7 @@ where
                     Some(handler) => {
                         let binding = verified_scope
                             .get_or_try_init(|| async {
-                                let (_, account) = capability::probe_account_capabilities(
-                                    &config.backend_url,
-                                    &config.auth_token,
-                                    &config.runtime_instance_id,
-                                )
-                                .await?;
+                                let account = capability::capability_sync_account(&config).await?;
                                 handler.bind_account_scope(&config.backend_url, account)?;
                                 Ok::<_, String>(account)
                             })

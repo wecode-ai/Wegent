@@ -141,13 +141,9 @@ async fn capability_sync_event_returns_ack_and_heartbeat_uses_reporter() {
     }));
     let requests = Arc::new(Mutex::new(Vec::new()));
     let mut config = local_backend_config();
-    config.backend_url = serve_one_http_response(
-        json!({"protocolVersion":1,"contractRevision":3,"accountId":42})
-            .to_string()
-            .into_bytes(),
-        requests.clone(),
-    )
-    .await;
+    config.device_type = "cloud".to_owned();
+    config.backend_url =
+        serve_one_http_response(json!({"id":42}).to_string().into_bytes(), requests.clone()).await;
     let backend_url = config.backend_url.clone();
     let client = LocalBackendClient::with_capability_reporter(config, transport.clone(), reporter);
     let runner =
@@ -179,15 +175,17 @@ async fn capability_sync_event_returns_ack_and_heartbeat_uses_reporter() {
             .await
             .unwrap();
     assert_eq!(repeated["success"], true, "{repeated}");
-    assert_eq!(requests.lock().unwrap().len(), 1);
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /api/devices/runtime-owner "));
+    assert!(requests[0].contains("authorization: Bearer wg-token"));
     assert_eq!(sync.scopes.lock().unwrap().len(), 1);
 
     let rejected_transport = RecordingTransport::default();
     let mut rejected_config = local_backend_config();
+    rejected_config.device_type = "cloud".to_owned();
     rejected_config.backend_url = serve_one_http_response(
-        json!({"protocolVersion":1,"contractRevision":3,"accountId":0})
-            .to_string()
-            .into_bytes(),
+        json!({"id":0}).to_string().into_bytes(),
         Arc::new(Mutex::new(Vec::new())),
     )
     .await;
@@ -228,6 +226,7 @@ async fn default_local_backend_runner_wires_capability_sync_and_code_server_sess
     let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home.display().to_string());
     let transport = RecordingTransport::default();
     let mut config = local_backend_config();
+    config.auth_token = "session-jwt".to_owned();
     config.backend_url = serve_one_http_response(
         json!({"protocolVersion":1,"contractRevision":3,"accountId":42})
             .to_string()

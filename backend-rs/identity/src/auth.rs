@@ -44,6 +44,87 @@ impl AppAuthenticator {
 #[derive(Debug)]
 pub struct SessionUser(pub UserRow);
 
+/// An active account authenticated by a session or a personal device API key.
+/// Only endpoints used directly by an Executor should select this principal.
+pub struct RuntimeAccount {
+    user: UserRow,
+    pub via_device_key: bool,
+}
+
+const INVALID_RUNTIME_API_KEY: &str = "Wegent-Runtime-Invalid-Api-Key";
+
+impl From<SessionUser> for RuntimeAccount {
+    fn from(session: SessionUser) -> Self {
+        Self {
+            user: session.0,
+            via_device_key: false,
+        }
+    }
+}
+
+impl Deref for RuntimeAccount {
+    type Target = UserRow;
+
+    fn deref(&self) -> &Self::Target {
+        &self.user
+    }
+}
+
+impl brz_http_server::Authenticator<RuntimeAccount> for AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: brz_http_server::AuthRequest<'a>,
+    ) -> Result<RuntimeAccount, brz_http_server::AuthFailure> {
+        let authorization = request
+            .header("authorization")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        let Some(key) = bearer_credential(authorization).filter(|key| key.starts_with("wg-"))
+        else {
+            return <Self as brz_http_server::Authenticator<SessionUser>>::authenticate(
+                self, request,
+            )
+            .await
+            .map(RuntimeAccount::from);
+        };
+        let user = crate::flexible_auth::verify_api_key(&self.state.mysql, key)
+            .await
+            .map_err(|_| brz_http_server::AuthFailure::Internal)?
+            .ok_or_else(|| {
+                brz_http_server::AuthFailure::invalid_credentials(INVALID_RUNTIME_API_KEY)
+            })?;
+        Ok(RuntimeAccount {
+            user,
+            via_device_key: true,
+        })
+    }
+
+    fn api_log_id<'a>(
+        &'a self,
+        principal: &'a RuntimeAccount,
+    ) -> Option<&'a dyn std::fmt::Display> {
+        Some(&principal.user_name)
+    }
+
+    fn reject(
+        &self,
+        request: brz_http_server::AuthRequest<'_>,
+        failure: brz_http_server::AuthFailure,
+        arena: &brz_http_server::EphemeralBytesArena,
+    ) -> brz_http_server::Response {
+        use brz_http_server::IntoHttpError as _;
+        if matches!(
+            failure,
+            brz_http_server::AuthFailure::InvalidCredentials {
+                challenge: INVALID_RUNTIME_API_KEY,
+            }
+        ) {
+            return crate::http_compat::FastApiError::unauthorized("Invalid or expired API key")
+                .into_http_error(arena);
+        }
+        <Self as brz_http_server::Authenticator<SessionUser>>::reject(self, request, failure, arena)
+    }
+}
+
 /// Session principal for endpoints whose source `get_current_user` shares the
 /// request-scoped SQLAlchemy session with the endpoint body.
 ///
