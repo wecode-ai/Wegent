@@ -1490,10 +1490,11 @@ fn should_resume_persisted_turns_before_rpc(method: &str) -> bool {
     {
         return false;
     }
-    // Task inventory remains readable while worktrees and queued turns recover.
+    // Inventory and model configuration publication remain available during recovery.
     !matches!(
         method,
         "runtime.tasks.running_count"
+            | "runtime.models.sync_creation_profiles"
             | "runtime.python.has_demand"
             | "runtime.stand_in.assignment_tasks"
             | "runtime.tasks.inspect_live_diagnostics"

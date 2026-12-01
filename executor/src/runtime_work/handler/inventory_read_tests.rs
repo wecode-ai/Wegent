@@ -14,11 +14,11 @@ fn process_cpu_seconds() -> f64 {
 }
 
 #[test]
-fn cached_inventory_completes_while_startup_reconciliation_is_locked() {
+fn cached_inventory_and_creation_profiles_complete_while_startup_reconciliation_is_locked() {
     let _env = crate::test_env::lock();
     let codex_home = tempfile::tempdir().unwrap();
     let _codex_home = ScalarEnv::set("CODEX_HOME", codex_home.path().to_str().unwrap());
-    let result = tokio::runtime::Builder::new_current_thread()
+    let (result, profiles_result, catalog) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
@@ -30,15 +30,36 @@ fn cached_inventory_completes_while_startup_reconciliation_is_locked() {
                 handler.dispatch("runtime.tasks.list", json!({"preferCached": true})),
             )
             .await;
+            let profiles_result = tokio::time::timeout(
+                Duration::from_secs(2),
+                handler.dispatch(
+                    "runtime.models.sync_creation_profiles",
+                    json!({"profiles":[{"runtime":"codex","modelName":"model-a",
+                        "label":"Model A","modelConfig":{"model_id":"upstream-a"}}]}),
+                ),
+            )
+            .await;
+            let catalog = handler.creation_profile_catalog();
             drop(reconciliation);
             let _ = fs::remove_dir_all(root);
-            result
+            (result, profiles_result, catalog)
         });
 
     let response = result
         .expect("Task inventory must not wait for worktree reconciliation")
         .unwrap();
     assert!(response["workspaces"].is_array());
+    let profiles = profiles_result
+        .expect("Model configuration publication must not wait for worktree reconciliation")
+        .unwrap();
+    assert_eq!(profiles, json!({"success":true,"count":1}));
+    assert_eq!(
+        catalog,
+        vec![
+            json!({"runtime":"codex","modelName":"model-a","modelType":"runtime",
+            "label":"Model A","source":"model_interface"})
+        ]
+    );
 }
 
 #[tokio::test]
