@@ -930,3 +930,23 @@ fn reconciled_candidate_returns_the_real_linked_activity() {
 
 #[path = "source_contract_tests.rs"]
 mod source_contract_tests;
+
+#[test]
+fn only_manager_cancellation_propagates_to_its_dispatch() {
+    for (task, status, expected) in [
+        ("queue-6-manager-initial", "cancelled", true),
+        ("queue-6-manager-initial", "completed", false),
+        ("queue-6", "cancelled", false),
+    ] {
+        let envelope = json!({
+            "event": if status == "cancelled" { "response.incomplete" } else { "response.completed" },
+            "payload": { "taskId": task, "data": { "type": status } }
+        });
+        assert_eq!(
+            RuntimeIdentity::parse(&envelope)
+                .unwrap()
+                .cancels_initial_manager(),
+            expected
+        );
+    }
+}

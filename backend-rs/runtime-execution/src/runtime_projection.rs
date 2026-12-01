@@ -100,6 +100,14 @@ fn terminal_status(event_name: &str, payload: &Value) -> Option<&'static str> {
         return Some("cancelled");
     }
     let data = event_data(payload);
+    if event_name == "response.incomplete"
+        && data
+            .and_then(|data| data.get("type"))
+            .and_then(Value::as_str)
+            == Some("cancelled")
+    {
+        return Some("cancelled");
+    }
     let status_value = data
         .and_then(|data| {
             data.get("status")
@@ -192,6 +200,13 @@ pub struct RuntimeIdentity<'a> {
 }
 
 impl<'a> RuntimeIdentity<'a> {
+    // A manager's successful planning turn leaves its dispatch active for member work.
+    // Stopping that same conversation during planning ends the dispatch.
+    fn cancels_initial_manager(&self) -> bool {
+        self.runtime_task_id.ends_with("-manager-initial")
+            && terminal_status(self.event_name, self.payload) == Some("cancelled")
+    }
+
     pub fn parse(envelope: &'a Value) -> Option<Self> {
         let event_name = envelope.get("event").and_then(Value::as_str)?;
         let payload = envelope.get("payload")?;
@@ -882,8 +897,14 @@ async fn project_in_transaction<T: MysqlTransaction>(
     // `_project_chat_runtime_event_sync` resolves the execution itself before
     // handing the event to `handle_runtime_event`.
     let ids = owned_identity_ids(transaction, user_id, device_id).await?;
-    let execution =
-        execution_for_runtime(transaction, &ids, &task_id, Some(user_id), false).await?;
+    let execution = execution_for_runtime(
+        transaction,
+        &ids,
+        &task_id,
+        Some(user_id),
+        identity.cancels_initial_manager(),
+    )
+    .await?;
     let non_binding = non_binding_runtime_event(&event_name);
     let previous_version = if non_binding {
         None
