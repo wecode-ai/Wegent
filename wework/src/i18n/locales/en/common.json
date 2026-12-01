@@ -5856,9 +5856,9 @@
       },
       "examples": {
         "dingtalk_reply": {
-          "title": "Run DingTalk support from a local handbook",
+          "title": "Answer DingTalk questions using a product handbook",
           "hint": "Answer from the handbook and escalate uncertain questions",
-          "prompt": "Create a DingTalk Support Assistant to answer questions in the DingTalk support group using the Product Support Handbook on my computer. Confirm the work account, group, device, and handbook path with me. Verify that you can read the handbook and show me the proposed rules before enabling it. Watch all new questions, including messages that don’t mention me.\n\nIf the handbook clearly answers a question for the applicable product version, reply in the original thread and cite the section. If the handbook is silent, conflicts with a newer message, or the question involves a refund, schedule change, or customer commitment, privately send me the original question, evidence, and a draft. Wait for me to confirm before replying."
+          "prompt": "Create a DingTalk Support Assistant to answer questions in the DingTalk support group using the Product Support Handbook accessible on the selected device. Confirm the work account, group, device, and handbook path with me. Verify that you can read the handbook and show me the proposed rules before enabling it. Watch all new questions, including messages that don’t mention me.\n\nIf the handbook clearly answers a question for the applicable product version, reply in the original thread and cite the section. If the handbook is silent, conflicts with a newer message, or the question involves a refund, schedule change, or customer commitment, privately send me the original question, evidence, and a draft. Wait for me to confirm before replying."
         },
         "development": {
           "title": "Create my AI development assistant",

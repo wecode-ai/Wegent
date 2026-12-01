@@ -253,6 +253,9 @@ impl RuntimeWorkRpcHandler {
             request.extra.remove(key);
         }
         request.bot = json!([{"id":0,"shell_type":if runtime == "claude_code" {"ClaudeCode"} else {"Codex"}}]);
+        // Remote creation compiles the intent on the target device and cannot
+        // recover the shell type from executionRequest.
+        intent["bot"] = request.bot.clone();
         if let Some(path) = args
             .get("workspace_path")
             .or_else(|| intent.pointer("/execution/workspace/path"))

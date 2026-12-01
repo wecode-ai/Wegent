@@ -17,6 +17,9 @@ async function openChat(page: Page, path = '/chat'): Promise<void> {
   const response = page.waitForResponse(response => isHistoryRequest(response.url()))
   await page.goto(path, { waitUntil: 'domcontentloaded' })
   expect((await response).status()).toBe(200)
+  await expect(page.getByTestId('message-input')).toHaveAttribute('contenteditable', 'true', {
+    timeout: 5_000,
+  })
 }
 
 async function selectTeam(page: Page, team: HistoryTeam): Promise<void> {
