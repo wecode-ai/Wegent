@@ -144,6 +144,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   devices,
   task,
   projectName,
+  runtimeProjectId,
   selected,
   unread,
   marked: controlledMarked,
@@ -167,6 +168,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   devices: DeviceInfo[]
   task: RuntimeTaskSummary
   projectName?: string | null
+  runtimeProjectId?: number
   selected: boolean
   unread?: boolean
   marked?: boolean
@@ -432,6 +434,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       >
         <div
           data-testid={`runtime-local-task-row-${task.taskId}`}
+          data-runtime-project-id={runtimeProjectId}
           data-sidebar-task-row
           data-marked={marked ? 'true' : undefined}
           aria-disabled={disabled}

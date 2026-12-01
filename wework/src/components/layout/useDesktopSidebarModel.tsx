@@ -303,7 +303,7 @@ export function useDesktopSidebarModel({
   const { autoCollapsedProjectIds, runningProjectIds, setProjectAutoCollapsed } =
     useAutoCollapseRunningProjects({
       scope: storageScope,
-      projects: allSidebarRuntimeProjects,
+      projects: sidebarRuntimeProjects,
       runningTaskKeys,
     })
   const priorityInventory = useMemo<Omit<RuntimePriorityTaskItem, 'reason'>[]>(() => {

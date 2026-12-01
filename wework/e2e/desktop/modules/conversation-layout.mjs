@@ -371,6 +371,7 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
   const renameInput = `[data-testid="rename-runtime-local-task-input-${taskId}"]`
   const sortable = `[data-sidebar-sortable-id]:has(${taskRow})`
 
+  await ensureTaskRowVisible(control, taskRowTestId)
   await control.command('contextMenu', taskRow)
   await control.command('waitFor', renameMenuItem, {
     visible: true,
@@ -396,6 +397,7 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
   )
 
   const reopenRename = async () => {
+    await ensureTaskRowVisible(control, taskRowTestId)
     await control.command('contextMenu', taskRow)
     await control.command('waitFor', renameMenuItem, {
       visible: true,

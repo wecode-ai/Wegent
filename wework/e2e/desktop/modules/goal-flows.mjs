@@ -7,7 +7,7 @@ import {
   sendPrompt,
 } from './conversation-navigation.mjs'
 
-import { waitForBlankConversation } from './memory-tool-flows.mjs'
+import { ensureTaskRowVisible, waitForBlankConversation } from './memory-tool-flows.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 
@@ -830,6 +830,7 @@ async function verifyTaskSupervisorLifecycle({ composerSelector, control, readRu
   )
   await control.command('click', '[data-testid="new-chat-button"]')
   await waitForBlankConversation(control, composerSelector)
+  await ensureTaskRowVisible(control, supervisorTaskRowTestId)
   await control.command('waitFor', runningSelector, { visible: true })
   control.releaseSupervisorInitialResponse()
 

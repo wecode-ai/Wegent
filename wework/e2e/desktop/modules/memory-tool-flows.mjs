@@ -34,29 +34,47 @@ import {
 } from './shared.mjs'
 
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
+import { ensureProjectExpandedInActiveSidebar } from './project-sidebar.mjs'
 
 const MEMORY_RESPONSE_TIMEOUT_MS = 30_000
 
-async function ensureTaskRowVisible(control, taskRowTestId) {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const snapshot = await waitForSnapshot(
-      control,
-      value =>
-        value.testIds.includes(taskRowTestId) ||
-        value.testIds.some(testId => testId.startsWith('project-runtime-tasks-expand-')),
-      `Unable to find task row ${taskRowTestId} or a project task expansion control`,
-      WORKBENCH_READY_TIMEOUT_MS
+async function ensureTaskRowVisible(control, taskRowTestId, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
+  const rowSelector = `[data-testid="${taskRowTestId}"]`
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < timeoutMs) {
+    const visibleCount = Number(
+      await control.command('getElementCount', rowSelector, { visible: true })
     )
-    if (snapshot.testIds.includes(taskRowTestId)) return
-    const expandTasksButton = snapshot.testIds.find(testId =>
-      testId.startsWith('project-runtime-tasks-expand-')
-    )
-    assert.ok(expandTasksButton)
-    await control.command('click', `[data-testid="${expandTasksButton}"]`)
+    if (visibleCount > 0) return
+
+    const mountedCount = Number(await control.command('getElementCount', rowSelector))
+    if (mountedCount === 0) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      continue
+    }
+
+    const runtimeProjectId = await control.command('getAttribute', rowSelector, {
+      value: 'data-runtime-project-id',
+    })
+    if (!runtimeProjectId) {
+      throw new Error(`Task row ${taskRowTestId} is hidden outside a runtime project`)
+    }
+    await ensureProjectExpandedInActiveSidebar(control, {
+      projectId: Number(runtimeProjectId),
+      timeoutMs,
+    })
+    if (Number(await control.command('getElementCount', rowSelector, { visible: true })) > 0) {
+      return
+    }
+
+    const showMoreSelector = `[data-testid="project-runtime-tasks-expand-${runtimeProjectId}"]`
+    if (Number(await control.command('getElementCount', showMoreSelector, { visible: true })) > 0) {
+      await control.command('click', showMoreSelector)
+      continue
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
   }
-  await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await control.command('waitFor', rowSelector, { visible: true, timeoutMs })
 }
 
 async function verifyExpandedToolDetail(

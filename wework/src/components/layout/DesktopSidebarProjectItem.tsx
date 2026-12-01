@@ -728,6 +728,7 @@ export function ProjectItem({
                       devices={devices}
                       task={task}
                       projectName={runtimeProjectWork?.project.name ?? project.name}
+                      runtimeProjectId={project.id}
                       selected={
                         getRuntimeTaskSplitGroup(splitGroupMemberships, workspace, task)?.active ||
                         isRuntimeTaskSelected(currentRuntimeTask, workspace, task)
