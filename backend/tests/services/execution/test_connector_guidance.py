@@ -402,6 +402,27 @@ def test_selected_provider_alias_owns_its_endpoint_guidance(
     assert (f"connector-oauth?slug={chosen}" in guidance) is not connected
 
 
+def test_selected_provider_alias_preserves_endpoint_path_case(
+    test_db: Session, test_admin_user: User, test_user: User
+) -> None:
+    for slug, url in [
+        ("case-sensitive-path", "https://mcp-gw.dingtalk.com/oauth/server/AITABLE"),
+        ("correct-path", "https://MCP-GW.DINGTALK.COM/oauth/server/aitable/"),
+    ]:
+        _create_app(
+            test_db, test_admin_user, slug=slug, mcp_url=url, tool_loading_mode="lazy"
+        )
+
+    guidance = connector_guidance.build_connector_guidance_section(
+        test_db,
+        test_user,
+        mention="导出本周数据",
+        provider_skills={"dingtalk-ai-table"},
+    )
+    assert "connector-oauth?slug=correct-path" in guidance
+    assert "connector-oauth?slug=case-sensitive-path" not in guidance
+
+
 def test_apps_with_a_personal_url_are_not_prompted_for_oauth(
     test_db: Session, test_admin_user: User, test_user: User
 ) -> None:

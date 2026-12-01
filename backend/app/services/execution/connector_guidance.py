@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.models.user import User
 from app.services.connector_apps import ConnectorApp, ConnectorAppService
 from app.services.connector_builtin_apps import (
+    mcp_endpoint_key,
     resolve_builtin_connector_slug,
     uses_builtin_connector_endpoint,
 )
@@ -102,7 +103,7 @@ def _has_personal_mcp_config(user: User, provider_slug: str) -> bool:
 
 
 def _normalized_endpoint(app: ConnectorApp) -> str:
-    return (app.mcp_url or "").rstrip("/").casefold()
+    return mcp_endpoint_key(app.mcp_url or "")
 
 
 def _dedupe_by_endpoint(apps: list[ConnectorApp]) -> list[ConnectorApp]:

@@ -223,6 +223,11 @@ pub(crate) async fn connector_apps_at_endpoint(
     mysql: &impl Mysql,
     endpoint: &str,
 ) -> MysqlResult<Vec<KindRow>> {
+    let authority_end = endpoint
+        .split_once("://")
+        .and_then(|(scheme, rest)| rest.find('/').map(|index| scheme.len() + 3 + index))
+        .expect("built-in endpoint has a scheme, authority and path");
+    let (authority, path) = endpoint.split_at(authority_end);
     mysql
         .fetch_all(
             "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
@@ -232,9 +237,10 @@ pub(crate) async fn connector_apps_at_endpoint(
              kinds.updated_at AS kinds_updated_at FROM kinds \
              WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
              AND kinds.user_id = 0 \
-             AND CAST(LOWER(TRIM(TRAILING '/' FROM JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.mcpUrl')))) AS BINARY) = ? \
+             AND CAST(LOWER(LEFT(JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.mcpUrl')), ?)) AS BINARY) = ? \
+             AND CAST(TRIM(TRAILING '/' FROM SUBSTRING(JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.mcpUrl')), ?)) AS BINARY) = ? \
              ORDER BY CAST(kinds.name AS BINARY)",
-            (endpoint,),
+            (authority_end as u64, authority, authority_end as u64 + 1, path),
         )
         .await
 }

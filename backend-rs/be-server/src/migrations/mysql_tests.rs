@@ -41,7 +41,7 @@ async fn connector_authorization_resolves_an_alternate_published_slug() -> Resul
         upgrade(mysql).await?;
         crate::initialization::connectors(mysql).await?;
         mysql.execute(
-            "UPDATE kinds SET name='published-ai-table', json=JSON_SET(json,'$.spec.mcpUrl',CONCAT(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.mcpUrl')),'/')) WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='dingtalk_aitable'",
+            "UPDATE kinds SET name='published-ai-table', json=JSON_SET(json,'$.spec.mcpUrl','https://MCP-GW.DINGTALK.COM/oauth/server/aitable/') WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='dingtalk_aitable'",
             (),
         ).await?;
         assert!(matches!(
@@ -61,7 +61,7 @@ async fn connector_authorization_resolves_an_alternate_published_slug() -> Resul
             ConnectorAppAvailability::Unavailable
         ));
         mysql.execute(
-            "DELETE FROM kinds WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='published-ai-table'",
+            "UPDATE kinds SET json=JSON_SET(json,'$.spec.mcpUrl','https://mcp-gw.dingtalk.com/oauth/server/AITABLE','$.spec.visibility','all') WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='published-ai-table'",
             (),
         ).await?;
         assert!(matches!(

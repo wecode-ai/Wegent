@@ -55,13 +55,26 @@ BUILTIN_CONNECTOR_APPS: tuple[BuiltinConnectorApp, ...] = tuple(
     )
 )
 
+
+def mcp_endpoint_key(endpoint: str) -> str:
+    """Compare endpoints without folding the case-sensitive path or query."""
+    scheme, separator, rest = endpoint.partition("://")
+    if not separator:
+        return endpoint.rstrip("/")
+    authority_end = next((i for i, char in enumerate(rest) if char in "/?#"), len(rest))
+    authority, tail = rest[:authority_end], rest[authority_end:]
+    path_end = next((i for i, char in enumerate(tail) if char in "?#"), len(tail))
+    path, suffix = tail[:path_end].rstrip("/"), tail[path_end:]
+    return f"{scheme.lower()}://{authority.lower()}{path}{suffix}"
+
+
 _BUILTIN_ENDPOINTS = {
-    app.slug: app.mcp_url.rstrip("/").casefold() for app in BUILTIN_CONNECTOR_APPS
+    app.slug: mcp_endpoint_key(app.mcp_url) for app in BUILTIN_CONNECTOR_APPS
 }
 
 
 def uses_builtin_connector_endpoint(app: ConnectorApp, slug: str) -> bool:
-    return _BUILTIN_ENDPOINTS.get(slug) == app.mcp_url.rstrip("/").casefold()
+    return _BUILTIN_ENDPOINTS.get(slug) == mcp_endpoint_key(app.mcp_url)
 
 
 def resolve_builtin_connector_slug(
@@ -92,7 +105,7 @@ def _endpoint_taken(db: Session, mcp_url: str) -> bool:
     Only owner ``CONNECTOR_APP_USER_ID`` is published in the system catalog, so
     another owner's app at the same URL must not hide the built-in one.
     """
-    normalized = mcp_url.rstrip("/").casefold()
+    normalized = mcp_endpoint_key(mcp_url)
     rows = (
         db.query(Kind)
         .filter(
@@ -104,7 +117,7 @@ def _endpoint_taken(db: Session, mcp_url: str) -> bool:
         .all()
     )
     return any(
-        str((row.json or {}).get("spec", {}).get("mcpUrl") or "").rstrip("/").casefold()
+        mcp_endpoint_key(str((row.json or {}).get("spec", {}).get("mcpUrl") or ""))
         == normalized
         for row in rows
     )

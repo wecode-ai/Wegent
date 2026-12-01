@@ -26,7 +26,7 @@ pub use apps_installed::connection::{ConnectorCredentialError, connected_access_
 pub use apps_installed::service::ConnectorApp;
 pub use execution_apps::{
     ConnectorAppAvailability, ExecutionApp, ExecutionApps, connector_app_availability,
-    execution_apps,
+    execution_apps, mcp_endpoint_key,
 };
 
 #[cfg(feature = "test-support")]

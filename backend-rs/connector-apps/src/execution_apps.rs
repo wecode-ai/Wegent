@@ -16,6 +16,21 @@ pub enum ConnectorAppAvailability {
     OAuth { slug: String },
 }
 
+/// Preserve case in the path and query when comparing connector endpoints.
+pub fn mcp_endpoint_key(endpoint: &str) -> String {
+    let Some((scheme, rest)) = endpoint.split_once("://") else {
+        return endpoint.trim_end_matches('/').to_owned();
+    };
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let (path, suffix) = tail.split_at(tail.find(['?', '#']).unwrap_or(tail.len()));
+    format!(
+        "{}://{}{}{suffix}",
+        scheme.to_ascii_lowercase(),
+        authority.to_ascii_lowercase(),
+        path.trim_end_matches('/')
+    )
+}
+
 fn builtin_endpoints() -> &'static BTreeMap<&'static str, &'static str> {
     #[derive(Deserialize)]
     struct Definition<'a> {
@@ -46,8 +61,7 @@ pub async fn connector_app_availability(
     let Some(endpoint) = builtin_endpoints().get(slug) else {
         return Ok(ConnectorAppAvailability::Missing);
     };
-    let endpoint = endpoint.trim_end_matches('/').to_ascii_lowercase();
-    let rows = db::connector_apps_at_endpoint(mysql, &endpoint).await?;
+    let rows = db::connector_apps_at_endpoint(mysql, endpoint).await?;
     Ok(authorization_availability(rows, role))
 }
 
@@ -90,18 +104,15 @@ pub struct ExecutionApp {
 
 impl ExecutionApp {
     pub fn normalized_endpoint(&self) -> Option<String> {
-        let endpoint = self.config.mcp_url.trim_end_matches('/');
-        (!endpoint.is_empty()).then(|| endpoint.to_ascii_lowercase())
+        let endpoint = mcp_endpoint_key(&self.config.mcp_url);
+        (!endpoint.is_empty()).then_some(endpoint)
     }
 
     pub fn represents_builtin(&self, slug: &str) -> bool {
         self.config.slug == slug
-            || builtin_endpoints().get(slug).is_some_and(|endpoint| {
-                self.config
-                    .mcp_url
-                    .trim_end_matches('/')
-                    .eq_ignore_ascii_case(endpoint)
-            })
+            || builtin_endpoints()
+                .get(slug)
+                .is_some_and(|endpoint| mcp_endpoint_key(&self.config.mcp_url) == *endpoint)
     }
 }
 
@@ -141,7 +152,7 @@ pub async fn execution_apps(
         }
         let available = service::app_connected(mysql, &config, user_id).await?;
         if config.auth_type == "oauth2" && !unmatched.is_empty() {
-            let endpoint = config.mcp_url.trim_end_matches('/').to_ascii_lowercase();
+            let endpoint = mcp_endpoint_key(&config.mcp_url);
             // Match the authorization lookup's byte ordering, independent of SQL collation.
             if let Some(&slug) = unmatched.get(endpoint.as_str())
                 && aliases
