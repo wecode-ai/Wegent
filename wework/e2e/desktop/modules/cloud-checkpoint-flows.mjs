@@ -1,3 +1,4 @@
+import { createRateLimitStory } from '../scenarios/executor-retry-status.scenario.mjs'
 import { createDesktopScenario as createSseScenario } from '../scenarios/model-sse-parsing.scenario.mjs'
 import { createDesktopScenario as createInitialGoalImage } from '../scenarios/initial-goal-image.scenario.mjs'
 import { createDesktopScenario as createPasteImageSend } from '../scenarios/paste-image-send.scenario.mjs'
@@ -35,6 +36,7 @@ import { verifyCloudFileAccessOutsideWorkspace } from './workspace-file-access-f
 import { verifyCloudFileChunkIntegrity } from './workspace-file-chunks-flow.mjs'
 import { verifyCloudGitReview } from './workspace-git-review-flow.mjs'
 import { verifyCloudConversationMenu } from './conversation-menu-flow.mjs'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
 import {
   createCloudAttachmentVerification,
   readCloudProjectTask,
@@ -93,7 +95,12 @@ import {
   verifyBackgroundTaskWindowLifecycle,
 } from './window-attachment-flows.mjs'
 
-import { captureVerificationScreenshot, waitForControlValue } from './workspace-flows.mjs'
+import {
+  captureVerificationScreenshot,
+  currentRuntimeTaskFromDebugSnapshot,
+  waitForControlValue,
+  waitForWorkbenchDebugState,
+} from './workspace-flows.mjs'
 
 const CLOUD_CHECKPOINTS = [
   'cloud-project-creation',
@@ -993,6 +1000,18 @@ async function verifyCloudCheckpoint({
       setPhase('cloud-anthropic-empty')
       await verifyAnthropicEmptyResponseRecovery({ composerSelector, control, newChatSelector })
       await verifySubmittedTask()
+      setPhase('cloud-rate-limit-wait-and-stop')
+      const waiting = createRateLimitStory({
+        modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        newChatSelector,
+        verifyTaskOwner,
+      })
+      control.setDesktopScenario(waiting)
+      try {
+        await waiting.verify(control)
+      } finally {
+        control.setDesktopScenario(desktopScenario)
+      }
       setPhase('cloud-command-approval')
       await control.command('clickWhenEnabled', newChatSelector)
       await selectE2EModel(control)
@@ -1033,6 +1052,24 @@ async function verifyCloudCheckpoint({
         control,
         newChatSelector,
         verifySubmittedTask,
+      })
+      setPhase('cloud-settled-turn-guidance')
+      const address = await verifySubmittedTask()
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          currentRuntimeTaskFromDebugSnapshot(snapshot)?.taskId === address.taskId &&
+          snapshot.pane?.status?.isBusy === false,
+        'The guided cloud task did not settle before the late guidance request'
+      )
+      await withCloudRuntimeRequest(cloudEnvironment, async request => {
+        const rejected = await request(
+          'runtime.tasks.guidance',
+          { taskId: address.taskId, message: 'too late' },
+          address.deviceId
+        )
+        assert.equal(rejected.accepted, false)
+        assert.equal(rejected.code, 'no_active_turn')
       })
       setPhase('cloud-project-history-search')
       assert.ok(cloudHistorySearch, 'Cloud history search fixture was not prepared')

@@ -1,6 +1,8 @@
 import { waitForNewTaskRow, waitForSnapshot } from './conversation-layout.mjs'
 
 import {
+  activeTranscriptSelector,
+  assertConversationTextOrder,
   assertConversationTextNotDuplicated,
   assertConversationTextOccurrences,
   ensurePlanMode,
@@ -1425,6 +1427,12 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     'The cloud Goal was not visibly running before Wework restarted'
   )
 
+  const draft = 'Unsent follow-up to the cloud Goal'
+  await control.command('fill', composerSelector, { value: draft })
+  await control.command('waitFor', composerSelector, {
+    text: draft,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('click', '[data-testid="new-chat-button"]')
   await waitForBlankConversation(control, composerSelector)
   assert.equal(
@@ -1432,7 +1440,7 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     true,
     'The cloud executor was not alive before Wework restarted'
   )
-  await restartDesktopApp()
+  await restartDesktopApp({ forceStop: true })
   assert.equal(
     processIsAlive(executorProcessId),
     true,
@@ -1465,6 +1473,12 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     WORKBENCH_READY_TIMEOUT_MS,
     ACTIVE_WORKBENCH_SELECTOR
   )
+  await control.command('waitFor', composerSelector, {
+    text: draft,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), draft)
+  await control.command('fill', composerSelector, { value: '' })
   const runningDebugSnapshot = await waitForWorkbenchDebugState(
     control,
     snapshot =>
@@ -1506,6 +1520,14 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     DEFAULT_STEP_TIMEOUT_MS,
     ACTIVE_WORKBENCH_SELECTOR
   )
+  await assertConversationTextOccurrences(control, {
+    [GOAL_RESTART_INITIAL_TEXT]: 1,
+    [GOAL_RESTART_COMPLETION_TEXT]: 1,
+  })
+  assertConversationTextOrder(await control.command('getText', activeTranscriptSelector()), [
+    GOAL_RESTART_INITIAL_TEXT,
+    GOAL_RESTART_COMPLETION_TEXT,
+  ])
 }
 
 export {

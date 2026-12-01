@@ -326,7 +326,7 @@ async function verifyManualSessionReply(
   )
   const completedIssue = await waitForValue(
     () => request(`/api/v1/loop-items/${issueId}`),
-    item => item.status === 'in_review' && item.execution_state === 'succeeded' && item,
+    item => item.status === 'in_review' && item.execution_state === 'succeeded',
     'The remote session reply did not return its Issue to review',
     timeoutMs
   )

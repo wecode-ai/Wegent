@@ -4894,11 +4894,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     const finish = finishResourceBudget
     finishResourceBudget = undefined
     await finish?.({ failed: true }).catch(console.error)
-    if (String(error).includes('Timed out delivering UI action')) {
+    if (/Timed out (delivering|running) UI action/.test(String(error))) {
       // Sample the stalled renderer without retrying or relaxing the failed command.
       const stopProfile = await startRendererCpuProfile(
         resultDir,
-        'command-delivery-timeout.cpuprofile',
+        'command-timeout.cpuprofile',
         3000,
         { captureControlDiagnostics: true }
       )

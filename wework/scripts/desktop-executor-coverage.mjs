@@ -59,7 +59,7 @@ for (const [, path, decision, reason] of rows) {
 console.log('file\tcheckpoint\tCI placement\tcloud review\tevidence')
 for (const path of files) {
   const declaration = path.match(/^wework\/e2e\/desktop\/catalog\/(.+)\.json$/)
-  const ids = declaration ? [declaration[1]] : owners.get(path) ?? []
+  const ids = declaration ? [declaration[1]] : (owners.get(path) ?? [])
   const placements = new Set(ids.flatMap(id => routes.get(id) ?? []))
   const review = decisions.get(path)
   if (!review) throw new Error(`Missing executor review for ${path}`)
@@ -73,23 +73,36 @@ console.error(`${files.length} tracked files`)
 
 const scenarioDirectory = desktop + '/scenarios/'
 const pendingScenarios = new Set(
-  files.filter(path => path.startsWith(scenarioDirectory)).map(path => path.slice(scenarioDirectory.length))
+  files
+    .filter(path => path.startsWith(scenarioDirectory))
+    .map(path => path.slice(scenarioDirectory.length))
 )
 for (const range of ['a-h', 'i-p', 'q-z']) {
-  const audit = readFileSync(resolve(root, 'docs/zh/wework/developer-guide/audit-' + range + '-executor.md'), 'utf8')
+  const audit = readFileSync(
+    resolve(root, 'docs/zh/wework/developer-guide/audit-' + range + '-executor.md'),
+    'utf8'
+  )
   for (const [, name] of audit.matchAll(/^\| `([^`]+)` \|/gm)) {
-    if (!pendingScenarios.delete(name)) throw new Error('Unexpected or duplicate scenario audit: ' + name)
+    if (!pendingScenarios.delete(name))
+      throw new Error('Unexpected or duplicate scenario audit: ' + name)
   }
 }
-if (pendingScenarios.size) throw new Error('Missing scenario audits: ' + [...pendingScenarios].join(', '))
+if (pendingScenarios.size)
+  throw new Error('Missing scenario audits: ' + [...pendingScenarios].join(', '))
 
 const storyTable = ledger.split('## 已追踪到执行断言的用户故事\n')[1].split('\n## ')[0]
-const stories = storyTable.split('\n').filter(line => line.startsWith('| ')).slice(2)
+const stories = storyTable
+  .split('\n')
+  .filter(line => line.startsWith('| '))
+  .slice(2)
 const storyTitles = new Set()
 const trackedFiles = new Set(files)
 const executorCases = { local: [], cloud: [] }
 for (const row of stories) {
-  const [story, , , checkpoint, local, cloud] = row.slice(1, -1).split('|').map(cell => cell.trim())
+  const [story, , , checkpoint, local, cloud] = row
+    .slice(1, -1)
+    .split('|')
+    .map(cell => cell.trim())
   if (storyTitles.has(story)) throw new Error(`Duplicate user story: ${story}`)
   storyTitles.add(story)
   if (!routes.has(checkpoint)) throw new Error(`Unscheduled checkpoint for ${story}: ${checkpoint}`)
@@ -103,7 +116,9 @@ for (const row of stories) {
   }
 }
 for (const [executor, entries] of Object.entries(executorCases)) {
-  console.error(`${executor}: ${entries.length} traced user stories, ${new Set(entries).size} entry files`)
+  console.error(
+    `${executor}: ${entries.length} traced user stories, ${new Set(entries).size} entry files`
+  )
 }
 
 if (process.argv.includes('--by-file')) {

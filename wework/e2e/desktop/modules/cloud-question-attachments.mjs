@@ -148,7 +148,27 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
 async function verifySocketAnswer(control, timeoutMs) {
   await control.command('waitFor', CARD, { text: PROMPT, timeoutMs })
   const input = `${CARD} [data-testid="request-user-input-custom-brief"]`
-  await control.command('fill', input, { value: 'Review the brief\nPreserve both lines' })
+  const draft = 'Review the brief\nPreserve both lines'
+  await control.command('fill', input, { value: draft })
+  await control.command('click', `${CARD} [data-testid="request-user-input-discuss"]`)
+  const dialog = '[aria-hidden="false"] > [data-testid="question-discussion-dialog"]'
+  const sideComposer = `${dialog} [data-testid="question-discussion-conversation"] [data-testid="chat-message-input"]`
+  await control.command('waitFor', sideComposer, { visible: true, timeoutMs })
+  assert.ok(
+    (await control.command('getValue', sideComposer)).includes(PROMPT),
+    'The discussion draft must reference the original cloud question'
+  )
+  const discussionDraft = 'Discuss the cloud brief before sending the attachment'
+  await control.command('fill', sideComposer, { value: discussionDraft })
+  const toggle = '[data-testid="toggle-right-workspace-panel-button"]'
+  await control.command('clickWhenEnabled', toggle)
+  await control.command('waitFor', dialog, { visible: false, timeoutMs })
+  await control.command('clickWhenEnabled', toggle)
+  await control.command('waitFor', sideComposer, { visible: true, timeoutMs })
+  assert.equal(await control.command('getValue', sideComposer), discussionDraft)
+  await control.command('click', `${dialog} [data-testid="question-discussion-close"]`)
+  await control.command('waitFor', dialog, { visible: false, timeoutMs })
+  assert.equal(await control.command('getValue', input), draft)
   await control.command('pasteFile', input, {
     filename: FILE,
     mimeType: 'text/plain',

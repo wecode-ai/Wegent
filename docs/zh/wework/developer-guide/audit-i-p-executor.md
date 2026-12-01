@@ -29,7 +29,7 @@ sidebar_position: 86
 | `mobile-worktrees.scenario.mjs` | 移动入口。工作树任务通过移动协议续写，核对线程和目录，桌面相邻行为见 cloud-worktree-tools。 |
 | `model-overload-recovery.scenario.mjs` | 部分。resilience 检查限流和断流；模型过载退避期间取消后无下一请求、工具工作不重放尚未定位等价远端断言。 |
 | `model-sse-parsing.scenario.mjs` | 对应 model-routing。云端矩阵和 verifyConversationStories 检查分块中文参数、工具输出、子任务回传与历史错误后新任务。 |
-| `native-guidance.scenario.mjs` | 部分。conversation-state 复用用户发送引导的 UI 验收；已结束原生轮次拒绝引导并返回 no_active_turn 尚未定位云端证据。 |
+| `native-guidance.scenario.mjs` | 部分。conversation-state 在云端项目内发送引导并核对模型回复。cloud-settled-turn-guidance 等待该任务空闲，通过设备 RPC 向同一任务追加引导，断言 accepted 为 false 且错误码为 no_active_turn。目标自动续跑期间移除连接器能力后的引导仍缺同范围云端验证。 |
 | `native-lifecycle.scenario.mjs` | 部分。claude-runtime 与 core-task-flow 覆盖真实完成和取消；本机命名 Home 及隔离 Home 的线程恢复、Windows 子进程所有权各有独立边界。 |
 | `ordinary-mcp-regression.mjs` | 缺失。mcp-apps 调用本模块检查普通 MCP 的发现、移除与健康提示；未定位同一云端会话中的验证。 |
 | `paste-image-send.scenario.mjs` | 对应 workspace-attachments。云端项目复用粘贴立即发送场景，实际模型请求收到图像并检查任务归属。 |

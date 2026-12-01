@@ -34,7 +34,7 @@ sidebar_position: 86
 | `codex-notification-isolation.scenario.mjs` | 未定位远端两个并发任务之间原生通知隔离的等价断言。 |
 | `codex-responses-continuation.scenario.mjs` | 未定位远端订阅模型默认使用 HTTP、恢复同一线程的消息 ID 与历史后再显式启停 WebSocket 的逐项断言。 |
 | `collaboration-agent-delegation.scenario.mjs` | collaboration-remote-agent-dispatch 通过父智能体启动原生子智能体并检查远端任务。 |
-| `collaboration-app-queue-identity.scenario.mjs` | 未定位远端 APP 队列任务回复后同步事项为待审的同一身份断言。 |
+| `collaboration-app-queue-identity.scenario.mjs` | remote-agent-dispatch 在活动卡追问后核对原始 runtimeAddress、绑定集合及事项的 in_review/succeeded；APP 本机卡片单一预览另由本场景检查。 |
 | `collaboration-board-move-recovery.scenario.mjs` | 看板移动、旧快照延后抵达和编辑重试检查事项数据与 UI。 |
 | `collaboration-delivery-editing.scenario.mjs` | 交付物在线编辑路径由本文件调用云端回归模块；本地协作项目也参与，编辑不等于执行器发起新任务。 |
 | `collaboration-exp.scenario.mjs` | 本文件显式选本地项目；未定位远端任务将唯一结论回写原事项的同款验收。 |
@@ -42,12 +42,12 @@ sidebar_position: 86
 | `collaboration-human-round-resume.scenario.mjs` | 未定位人工轮次后由远端负责人在原任务续办的完整同款断言。 |
 | `collaboration-issue-assignment-activity.scenario.mjs` | 本地与云端事项入口、评论通知、时间线和输入焦点属事项交互；执行回执部分在 remote-agent-dispatch 检查。 |
 | `collaboration-issue-comment-attachments.scenario.mjs` | 评论附件上传失败无持久化是事项存储边界。 |
-| `collaboration-issue-mcp-comments.scenario.mjs` | MCP 批量评论与结构化提醒是项目协作工具协议；未定位由指定远端任务触发全部工具的断言。 |
+| `collaboration-issue-mcp-comments.scenario.mjs` | add_board_item_comment 和 list_board_item_comments 由 HTTP MCP 客户端直接调用，另经 REST 写入后核对提醒和跨事项隔离。personalAccess.verify 单独验证任务工具权限；其完整批量操作尚缺远端任务对照。 |
 | `collaboration-issue-task-discovery.scenario.mjs` | remote-agent-dispatch 核对跨设备发现、关联及持久化；场景中要求当前计算机提供人工协助。 |
 | `collaboration-local-agent-dispatch.scenario.mjs` | remote-agent-dispatch 核对指派及会话回复；本地运行时繁忙时多个事项追问依次提交尚缺同款远端证据。 |
 | `collaboration-local-group-cancellation.scenario.mjs` | remote-group-coordinate 的 remote-manager-cancellation 验证停止规划以及派发终态。 |
 | `collaboration-local-group-coordinate.scenario.mjs` | remote-group-coordinate 核对负责人、成员、回复、结果及关联；本机个人团队采纳设置单独验证。 |
-| `collaboration-local-status-automation.scenario.mjs` | remote-agent-dispatch 核对规则触发及手动重跑；本文件的多行自动化提示逐字传入模型仍未定位对应断言。 |
+| `collaboration-local-status-automation.scenario.mjs` | remote-agent-dispatch 核对规则触发及手动重跑；在已有自动标签触发的模型请求验证持久化的多行中文提示及反引号代码原样传入；状态变更触发和标签触发分别由本地及远端故事验证。 |
 | `collaboration-milestones.scenario.mjs` | 里程碑进度及跨看板持久化检查项目状态，不单独提交执行任务。 |
 | `collaboration-personal-device-self-use.scenario.mjs` | 所有者使用未共享设备及其他成员被拒是设备授权边界。 |
 | `collaboration-personal-issues.scenario.mjs` | 个人事项草稿保留、冲突、关联和布局是事项层；创建任务后的执行位置仍须由具体任务断言证明。 |
@@ -71,7 +71,7 @@ sidebar_position: 86
 | `conversation-event-wakeup.scenario.mjs` | conversation-event-remote-docker 检查远端唤醒与去重；运行中 native guidance 和恢复后的 Goal 控制上下文仍需独立对应。 |
 | `conversation-mention.scenario.mjs` | conversation-state 调用该模块检查被引用对话及消息；远端任务内容归属不可仅由 mention DOM 推定。 |
 | `coordination-arrangements.scenario.mjs` | 编排重启后旧回执结算及不重发；未定位真实远端任务回执链的等价断言。 |
-| `coordination-dispatch-limit.scenario.mjs` | 编排次数上限与失败动作不重开；未定位远端派发到上限时的实际接单断言。 |
+| `coordination-dispatch-limit.scenario.mjs` | 本场景向 SQLite 注入已删除角色的待派单动作并检验三次 role_removed 后停止尝试。失败发生在创建任务前，没有实际执行器接单；设备存储和恢复逻辑属于编排运行时。 |
 | `coordination-history.scenario.mjs` | 历史计划中的失败意图不因轮询重试；未定位远端任务对该历史的同款断言。 |
 | `coordination-runtime.scenario.mjs` | 未定位远端协调器原线程在恢复后使用新 MCP 授权且不重放旧命令的同款断言。 |
 | `desktop-device-identity.scenario.mjs` | 桌面安装标识、切换 profile 和注册去重验证宿主设备登记。 |
@@ -79,11 +79,11 @@ sidebar_position: 86
 | `dots-closed-loops.scenario.mjs` | 未定位云端项目运行 Dots 收入报告等闭环并核对结果文件的等价断言。 |
 | `dsh-owner-capture.scenario.mjs` | 麦克风、嵌入视图和窗口切换验证桌面 owner。 |
 | `embedded-browser-agent.scenario.mjs` | embedded-browser 包含远端任务面板归属；宿主工具审批接管及跨任务点击时切换等断言仍在本机任务路径。 |
-| `executor-retry-status.scenario.mjs` | resilience 验证云端限流恢复；限流错误卡不提供网络代理修复的特定断言尚未定位。 |
+| `executor-retry-status.scenario.mjs` | resilience 复用 createRateLimitStory 从云端项目提交请求，验证限流等待期间的侧栏状态、代理设置入口缺席、同一任务重试完成，以及下一轮限流时取消，核对目标设备的运行任务。 |
 | `executor-stream-recovery.scenario.mjs` | 未定位远端错过终止事件后重放模型输出并恢复任务的相同断言。 |
 | `follow-up-message-visibility.scenario.mjs` | core-task-flow 覆盖云端追问和重开去重；读取最新源信息之后仅完成一次的跟进任务断言仍缺同款证据。 |
 | `goal-native-command.scenario.mjs` | 未定位云端收到原生命令结果后解除 Goal 忙状态的断言。 |
-| `goal-output-identity.scenario.mjs` | goal-lifecycle 验证云端重启，未定位强制重启时保留未发送草稿及多轮输出身份顺序全部断言。 |
+| `goal-output-identity.scenario.mjs` | goal-lifecycle 在远端任务运行中填写草稿并强制重启桌面，重开原任务检查草稿全文，检查自动续轮前后两条回答分别只出现一次且次序正确。独立场景中的执行器中断后原生 turn ID 重建仍需核实。 |
 | `goal-overload-recovery.scenario.mjs` | 未定位远端 Goal 遇到 overload 的退避时间及恢复后继续推进断言。 |
 | `goal-resume-route.scenario.mjs` | 未定位远端 Goal 因模型拒绝而停止再按原路由恢复的同款断言。 |
 | `goal-state-sync.scenario.mjs` | goal-lifecycle 检查远端目标运行，未定位该场景双视图同步清除目标的等价断言。 |
