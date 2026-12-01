@@ -366,8 +366,8 @@ export function createDesktopScenario(options) {
     get handlingDingTalk() {
       return activeStory === 'dingtalk'
     },
-    async installDingTalk(control) {
-      await fixture.install(control, rpc)
+    async installDingTalk(control, target) {
+      await fixture.install(control, rpc, target)
       await fixture.setAuthState('scoped-ready')
     },
     async prepareApp(context) {

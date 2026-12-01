@@ -24,7 +24,7 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
           assertStandInAccountDevice(userId, device, uiTimeoutMs, cloud)
         )
       if (firstUseDevice !== CLOUD_DEVICE_ID) await select(CLOUD_DEVICE_ID)
-      await support.installDingTalk(control)
+      await support.installDingTalk(control, { desktop: false })
       const catalog = await remoteRpc('runtime.runner.catalog', {})
       const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
       assert.ok(model, 'The cloud executor must provide a default model')

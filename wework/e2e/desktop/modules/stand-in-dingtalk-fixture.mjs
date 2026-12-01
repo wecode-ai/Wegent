@@ -94,9 +94,9 @@ export function createStandInDingTalkFixture({ resultDir, uiTimeoutMs, workbench
     async operations() {
       return (await readFile(operationsPath, 'utf8')).trim().split('\n').filter(Boolean)
     },
-    async install(control, request = rpc) {
+    async install(control, request = rpc, { desktop = true } = {}) {
       await writeFile(authStatePath, 'ready')
-      await waitForBundledMarketplaceRegistration(codexHome)
+      if (desktop) await waitForBundledMarketplaceRegistration(codexHome)
       const added = await request(control, 'runtime.codex.app_server.request', {
         method: 'marketplace/add',
         params: { source: root },

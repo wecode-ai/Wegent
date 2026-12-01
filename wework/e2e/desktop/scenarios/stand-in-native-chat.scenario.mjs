@@ -407,7 +407,7 @@ export function createDesktopScenario(options) {
         assert.notEqual(
           await control.command(
             'getComputedStyleValue',
-            `${userMessage}[data-search-region-id=${JSON.stringify(userMessageId)}]`,
+            `${CHAT} div:has(> [data-testid="user-message-content"][data-search-region-id=${JSON.stringify(userMessageId)}])`,
             { value: 'background-color' }
           ),
           TRANSPARENT_BACKGROUND,
