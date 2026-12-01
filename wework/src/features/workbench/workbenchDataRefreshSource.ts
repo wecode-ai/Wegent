@@ -97,6 +97,10 @@ export function createWorkbenchDataRefreshSource(
   }
   const readState = () => stateSource.getSnapshot().state
   const readUser = () => observation.user
+  const resolveCurrentStandaloneDeviceId = (devices: DeviceInfo[]) => {
+    const { standaloneDeviceId, standaloneWorkspacePath } = readState()
+    return resolveStandaloneDeviceIdForRefresh(devices, standaloneDeviceId, standaloneWorkspacePath)
+  }
   const dispatch = (action: WorkbenchAction) => {
     if (isActive()) stateSource.dispatch(action)
   }
@@ -281,11 +285,7 @@ export function createWorkbenchDataRefreshSource(
         dispatch({
           type: 'devices_refreshed',
           devices,
-          standaloneDeviceId: resolveStandaloneDeviceIdForRefresh(
-            devices,
-            options?.standaloneDeviceId ?? null,
-            options?.standaloneWorkspacePath
-          ),
+          standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
         })
       }
 
@@ -371,11 +371,7 @@ export function createWorkbenchDataRefreshSource(
         projects: options?.projects ?? [],
         devices,
         runtimeWork,
-        standaloneDeviceId: resolveStandaloneDeviceIdForRefresh(
-          devices,
-          options?.standaloneDeviceId ?? null,
-          options?.standaloneWorkspacePath
-        ),
+        standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
       })
     } finally {
       if (cloudBackgroundRequest === request) {
@@ -487,7 +483,9 @@ export function createWorkbenchDataRefreshSource(
         user: readUser(),
         projects: [],
         devices,
-        standaloneDeviceId: getRememberedStandaloneDeviceId(readUser(), devices),
+        standaloneDeviceId: readState().standaloneDeviceId
+          ? resolveCurrentStandaloneDeviceId(devices)
+          : getRememberedStandaloneDeviceId(readUser(), devices),
       })
       if (localRuntimeWork) {
         dispatch({
@@ -508,7 +506,6 @@ export function createWorkbenchDataRefreshSource(
         if (!isCurrent() || !devices || deviceRevision !== deviceListRevision) return
         return refreshCloudBackgroundData(devices, localRuntimeWork ?? EMPTY_RUNTIME_WORK, {
           projects: [],
-          standaloneDeviceId: getRememberedStandaloneDeviceId(readUser(), devices),
           trigger: 'bootstrap',
           isCancelled: () => !isCurrent(),
         })
@@ -543,11 +540,7 @@ export function createWorkbenchDataRefreshSource(
             type: 'devices_refreshed',
             devices: visibleDevices,
             user,
-            standaloneDeviceId: resolveStandaloneDeviceIdForRefresh(
-              visibleDevices,
-              state.standaloneDeviceId,
-              state.standaloneWorkspacePath
-            ),
+            standaloneDeviceId: resolveCurrentStandaloneDeviceId(visibleDevices),
           })
           return devices
         })
@@ -566,8 +559,6 @@ export function createWorkbenchDataRefreshSource(
         localRuntimeWork ?? EMPTY_RUNTIME_WORK,
         {
           projects: state.projects,
-          standaloneDeviceId: state.standaloneDeviceId,
-          standaloneWorkspacePath: state.standaloneWorkspacePath,
           trigger: 'manual-refresh',
           refreshDevices: refreshDeviceList,
           isCancelled: () => !isCurrent(),
@@ -652,16 +643,10 @@ export function createWorkbenchDataRefreshSource(
       type: 'devices_refreshed',
       devices: visibleDevices,
       user,
-      standaloneDeviceId: resolveStandaloneDeviceIdForRefresh(
-        visibleDevices,
-        state.standaloneDeviceId,
-        state.standaloneWorkspacePath
-      ),
+      standaloneDeviceId: resolveCurrentStandaloneDeviceId(visibleDevices),
     })
     void refreshCloudBackgroundData(devices, state.runtimeWork ?? EMPTY_RUNTIME_WORK, {
       projects: state.projects,
-      standaloneDeviceId: state.standaloneDeviceId,
-      standaloneWorkspacePath: state.standaloneWorkspacePath,
       trigger: 'manual-refresh',
     }).catch(() => undefined)
   }

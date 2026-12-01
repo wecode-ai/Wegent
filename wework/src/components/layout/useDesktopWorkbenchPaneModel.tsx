@@ -245,9 +245,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     get paneMessages() {
       return paneContext.paneSession.transcript.getSnapshot().messages
     },
-    get feedbackDialogRequest() {
-      return paneContext.feedbackDialogRequest
-    },
     get activeBottomPanelContext() {
       return workspaceTargets.activeBottomPanelContext
     },
