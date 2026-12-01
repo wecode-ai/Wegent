@@ -1930,7 +1930,7 @@ fn bind_claude_roles(
         }
     };
     if !roles.is_empty() {
-        let mut definitions = serde_json::to_value(&roles).map_err(|e| e.to_string())?;
+        let mut definitions = serde_json::to_value(roles).map_err(|e| e.to_string())?;
         for (role, aliases) in skill_aliases {
             if let Some(skills) = definitions[role]
                 .get_mut("skills")
