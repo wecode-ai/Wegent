@@ -22,71 +22,6 @@ pub(super) async fn serve(
     .await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::image_generation::ImageProvider;
-    use axum::{routing::post, Json, Router};
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use image::{DynamicImage, ImageFormat};
-    use std::{collections::BTreeSet, io::Cursor};
-
-    #[tokio::test]
-    async fn image_generation_tool_results_keep_route_metadata_without_credentials() {
-        let mut bytes = Cursor::new(Vec::new());
-        DynamicImage::new_rgba8(2, 3)
-            .write_to(&mut bytes, ImageFormat::Png)
-            .unwrap();
-        let image = STANDARD.encode(bytes.into_inner());
-        let server = Router::new().route(
-            "/v1/images/generations",
-            post(move |Json(request): Json<Value>| async move {
-                let mut data = vec![json!({"b64_json":image})];
-                if request["n"] == 2 {
-                    data.push(json!({"b64_json":"invalid-base64"}));
-                }
-                Json(json!({"created":7,"data":data}))
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let server = tokio::spawn(async { axum::serve(listener, server).await.unwrap() });
-        let workspace = tempfile::tempdir().unwrap();
-        let context = Context {
-            home: workspace.path().to_path_buf(),
-            workspace: workspace.path().to_path_buf(),
-            default_provider: Some(ImageProvider {
-                base_url,
-                api_key: Some("private-image-key".to_owned()),
-                default_model: Some("default-image".to_owned()),
-            }),
-            project_plugins: BTreeSet::new(),
-        };
-        for (arguments, model, failed) in [
-            (
-                json!({"prompt":"Draw","model":"chosen-image"}),
-                "chosen-image",
-                false,
-            ),
-            (json!({"prompt":"Draw","n":2}), "default-image", true),
-        ] {
-            let result = call(&context, "generate", arguments).await.unwrap();
-            assert_eq!(result["structuredContent"]["provider"], "openai");
-            assert_eq!(result["structuredContent"]["model"], model);
-            assert_eq!(result["isError"], failed);
-            assert_eq!(
-                result["structuredContent"]["images"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                1
-            );
-            assert!(!result.to_string().contains("private-image-key"));
-        }
-        server.abort();
-    }
-}
-
 async fn handle(context: &Context, request: Value) -> Option<Value> {
     let id = request.get("id")?.clone();
     let response = match request["method"].as_str().unwrap_or_default() {
@@ -238,4 +173,69 @@ async fn call(context: &Context, name: &str, mut arguments: Value) -> Result<Val
     Ok(
         json!({"isError":failed,"content":[{"type":"text","text":serde_json::to_string(&structured).map_err(|error| error.to_string())?}],"structuredContent":structured}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image_generation::ImageProvider;
+    use axum::{routing::post, Json, Router};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use image::{DynamicImage, ImageFormat};
+    use std::{collections::BTreeSet, io::Cursor};
+
+    #[tokio::test]
+    async fn image_generation_tool_results_keep_route_metadata_without_credentials() {
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::new_rgba8(2, 3)
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        let image = STANDARD.encode(bytes.into_inner());
+        let server = Router::new().route(
+            "/v1/images/generations",
+            post(move |Json(request): Json<Value>| async move {
+                let mut data = vec![json!({"b64_json":image})];
+                if request["n"] == 2 {
+                    data.push(json!({"b64_json":"invalid-base64"}));
+                }
+                Json(json!({"created":7,"data":data}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async { axum::serve(listener, server).await.unwrap() });
+        let workspace = tempfile::tempdir().unwrap();
+        let context = Context {
+            home: workspace.path().to_path_buf(),
+            workspace: workspace.path().to_path_buf(),
+            default_provider: Some(ImageProvider {
+                base_url,
+                api_key: Some("private-image-key".to_owned()),
+                default_model: Some("default-image".to_owned()),
+            }),
+            project_plugins: BTreeSet::new(),
+        };
+        for (arguments, model, failed) in [
+            (
+                json!({"prompt":"Draw","model":"chosen-image"}),
+                "chosen-image",
+                false,
+            ),
+            (json!({"prompt":"Draw","n":2}), "default-image", true),
+        ] {
+            let result = call(&context, "generate", arguments).await.unwrap();
+            assert_eq!(result["structuredContent"]["provider"], "openai");
+            assert_eq!(result["structuredContent"]["model"], model);
+            assert_eq!(result["isError"], failed);
+            assert_eq!(
+                result["structuredContent"]["images"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(!result.to_string().contains("private-image-key"));
+        }
+        server.abort();
+    }
 }

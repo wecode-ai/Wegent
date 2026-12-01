@@ -432,7 +432,10 @@ fn api_error(status: u16, body: &[u8]) -> ImageGenerationError {
             param: None,
             code: None,
         });
-    ImageGenerationError::Api { status, error }
+    ImageGenerationError::Api {
+        status,
+        error: Box::new(error),
+    }
 }
 
 fn redact_error(error: &mut OpenAiImageError, key: &str) {

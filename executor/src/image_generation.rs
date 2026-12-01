@@ -83,7 +83,7 @@ pub enum ImageGenerationError {
     #[error("Image API returned HTTP {status}: {message}", message = .error.message)]
     Api {
         status: u16,
-        error: OpenAiImageError,
+        error: Box<OpenAiImageError>,
     },
     #[error("Invalid image response: {0}")]
     InvalidResponse(String),
