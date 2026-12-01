@@ -373,7 +373,7 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
         def observed() -> bool:
             target = self.app_device(address["deviceId"])
             if target is None:
-                return not enabled
+                return False
             access = (target.get("runtime_features") or {}).get(
                 "remoteTaskAccess"
             ) or {}
@@ -538,6 +538,7 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
             )
             self.assertTrue(app_device["execution_target_id"])
             address["deviceId"] = app_device["execution_target_id"]
+            self.wait_for_app_task_access(address, False)
             wait_for(
                 "App task completion before the Goal consent lifecycle",
                 lambda: executor.rpc("runtime.tasks.get", taskId=self.marker)["task"][
