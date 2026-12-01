@@ -101,17 +101,25 @@ if redis.call("GET", KEYS[2]) ~= ARGV[1] then
     return 0
 end
 local raw = redis.call("HGET", KEYS[1], ARGV[2])
-if not raw then
-    return 0
-end
-local current = cjson.decode(raw)
 local updated = cjson.decode(ARGV[3])
-if current.created_at ~= updated.created_at or current.container_name ~= updated.container_name then
-    return 0
-end
-if current.status == "terminated"
-    or (current.status == "terminating" and updated.status ~= "terminating") then
-    return 0
+if ARGV[7] == "reserve" then
+    if (raw == false) ~= (ARGV[8] == "") then return 0 end
+    if raw then
+        local current = cjson.decode(raw)
+        if current.created_at ~= tonumber(ARGV[8]) or current.container_name ~= ARGV[9] then
+            return 0
+        end
+    end
+else
+    if not raw then return 0 end
+    local current = cjson.decode(raw)
+    if current.created_at ~= updated.created_at or current.container_name ~= ARGV[9] then
+        return 0
+    end
+    if current.status == "terminated"
+        or (current.status == "terminating" and updated.status ~= "terminating") then
+        return 0
+    end
 end
 redis.call("ZADD", KEYS[3], ARGV[6], ARGV[5])
 redis.call("ZREM", KEYS[4], ARGV[5])
@@ -196,7 +204,12 @@ class SandboxRepository(metaclass=SingletonMeta):
     # =========================================================================
 
     def save_sandbox(
-        self, sandbox: Sandbox, *, lease_owner: tuple[str, str] | None = None
+        self,
+        sandbox: Sandbox,
+        *,
+        lease_owner: tuple[str, str] | None = None,
+        reserve: bool = False,
+        previous_runtime: Sandbox | None = None,
     ) -> bool:
         """Save sandbox metadata to session Hash.
 
@@ -263,6 +276,13 @@ class SandboxRepository(metaclass=SingletonMeta):
                         self._config.timeout.session_hash_ttl,
                         str(task_id),
                         sandbox.last_activity_at,
+                        "reserve" if reserve else "update",
+                        str(previous_runtime.created_at) if previous_runtime else "",
+                        (
+                            previous_runtime.container_name
+                            if previous_runtime
+                            else sandbox.container_name
+                        ),
                     )
                 )
             self.redis_client.hset(hash_key, SANDBOX_FIELD_NAME, data)

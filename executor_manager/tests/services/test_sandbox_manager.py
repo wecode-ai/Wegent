@@ -711,7 +711,7 @@ class TestSandboxManager:
         def load_sandbox(sandbox_id):
             return saved_sandboxes.get(str(sandbox_id))
 
-        def save_sandbox(sandbox, *, lease_owner=None):
+        def save_sandbox(sandbox, *, lease_owner=None, **kwargs):
             if lease_owner is not None:
                 assert lease_owner[0] == "task-lifecycle:12345"
             saved_sandboxes[sandbox.sandbox_id] = sandbox
@@ -728,7 +728,6 @@ class TestSandboxManager:
             await release_start.wait()
             sandbox.container_name = "wegent-task-testuser-12345"
             sandbox.set_running("http://localhost:10001")
-            save_sandbox(sandbox)
             return None
 
         mocker.patch.object(
@@ -1356,6 +1355,26 @@ class TestSandboxManager:
         assert sample_sandbox.metadata["skill_sync_status"] == "failed"
 
     # ----- get_sandbox Tests -----
+
+    @pytest.mark.asyncio
+    async def test_cold_sandbox_does_not_start_without_a_reservation(
+        self, sandbox_manager_with_mock_redis, mocker
+    ):
+        from executor_manager.services.sandbox.manager import (
+            SandboxLifecycleUnavailable,
+        )
+
+        manager = sandbox_manager_with_mock_redis
+        mocker.patch.object(manager._repository, "load_sandbox", return_value=None)
+        mocker.patch.object(manager._repository, "save_sandbox", return_value=False)
+        start = mocker.patch.object(manager, "_start_sandbox_container")
+
+        _, error = await manager.create_sandbox(
+            "ClaudeCode", 1, "test", metadata={"task_id": 12345}
+        )
+
+        assert isinstance(error, SandboxLifecycleUnavailable)
+        start.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_get_sandbox_found(

@@ -372,6 +372,7 @@ class SandboxManager(metaclass=SingletonMeta):
         """Create a sandbox while holding the task-specific create lock."""
         sandbox_metadata = metadata
         task_id = sandbox_metadata.get("task_id")
+        existing_sandbox = None
 
         if task_id is not None:
             assert lease is not None
@@ -386,6 +387,7 @@ class SandboxManager(metaclass=SingletonMeta):
                 )
                 if not success:
                     return existing_sandbox, error
+                existing_sandbox = None
             if existing_sandbox and existing_sandbox.status == SandboxStatus.RUNNING:
                 # Verify container is actually alive via health check
                 if existing_sandbox.base_url:
@@ -412,6 +414,7 @@ class SandboxManager(metaclass=SingletonMeta):
                     )
                     if not success:
                         return existing_sandbox, error
+                    existing_sandbox = None
 
         # Create new sandbox
         if workspace_ref:
@@ -427,31 +430,42 @@ class SandboxManager(metaclass=SingletonMeta):
             metadata=sandbox_metadata,
         )
 
-        # Save initial state to Redis
-        self._repository.save_sandbox(sandbox)
+        assert lease is not None
+        owner = (lease.lock_name, lease.owner_token)
+        unavailable = SandboxLifecycleUnavailable(
+            f"Could not publish sandbox {sandbox.sandbox_id} under its lifecycle lease"
+        )
+        if lease.lost.is_set() or not self._repository.save_sandbox(
+            sandbox, lease_owner=owner, reserve=True, previous_runtime=existing_sandbox
+        ):
+            return sandbox, unavailable
+        reservation = replace(sandbox)
 
-        # Start container in background
         try:
             error = await self._start_sandbox_container(sandbox)
-            if error:
-                if sandbox.status != SandboxStatus.RUNNING:
-                    sandbox.set_failed(error)
-                self._repository.save_sandbox(sandbox)
-                return sandbox, error
         except Exception as e:
-            error_msg = f"Failed to start container: {str(e)}"
-            logger.error(f"[SandboxManager] {error_msg}", exc_info=True)
-            sandbox.set_failed(error_msg)
-            self._repository.save_sandbox(sandbox)
-            return sandbox, error_msg
+            error = f"Failed to start container: {e}"
+            logger.exception("[SandboxManager] %s", error)
 
-        workspace_error = await self._ensure_sandbox_workspace(sandbox)
-        if workspace_error:
-            sandbox.set_failed(workspace_error)
-            self._repository.save_sandbox(sandbox)
-            return sandbox, workspace_error
+        if lease.lost.is_set():
+            return sandbox, unavailable
+        if error:
+            if sandbox.status is not SandboxStatus.RUNNING:
+                sandbox.set_failed(error)
+        else:
+            error = await self._ensure_sandbox_workspace(sandbox)
+            if error:
+                sandbox.set_failed(error)
+            elif not lease.lost.is_set():
+                await self._restore_sandbox_after_create(sandbox)
 
-        await self._restore_sandbox_after_create(sandbox)
+        if lease.lost.is_set() or not self._repository.save_sandbox(
+            sandbox, lease_owner=owner, previous_runtime=reservation
+        ):
+            return sandbox, unavailable
+
+        if error:
+            return sandbox, error
 
         logger.info(
             f"[SandboxManager] Sandbox created: sandbox_id={sandbox.sandbox_id}, "
@@ -547,17 +561,14 @@ class SandboxManager(metaclass=SingletonMeta):
             )
 
         sandbox.set_running(base_url)
-        self._repository.save_sandbox(sandbox)
 
         try:
             await self._skill_synchronizer.sync(base_url, task_data, resolved_skills)
         except SandboxSkillSyncError as exc:
             self._record_skill_sync_failure(sandbox, str(exc))
-            self._repository.save_sandbox(sandbox)
             return str(exc)
 
         self._record_skill_sync_success(sandbox, resolved_skills)
-        self._repository.save_sandbox(sandbox)
 
         return None
 
