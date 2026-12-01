@@ -77,11 +77,11 @@ export default function LeaderModeEditor({
     const leaderBot = bots.find(bot => bot.id === leaderBotId)
     if (!leaderBot) return { memberBots: bots, incompatibleMembers: [] }
 
-    const leaderShellType = getActualShellType(leaderBot.shell_type, shellMap)
+    const leaderShellType = getActualShellType(leaderBot.shell_type, shellMap).toLowerCase()
     const selectedIds = new Set(selectedBotKeys.map(Number))
     const incompatibleMembers: Bot[] = []
     const memberBots = bots.filter(bot => {
-      const botShellType = getActualShellType(bot.shell_type, shellMap)
+      const botShellType = getActualShellType(bot.shell_type, shellMap).toLowerCase()
       if (botShellType === leaderShellType) return true
       if (!selectedIds.has(bot.id)) return false
       incompatibleMembers.push(bot)

@@ -1250,12 +1250,12 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
     if (mode !== 'pipeline' && allBotIds.length > 1) {
       const botsById = new Map(bots.map(bot => [bot.id, bot]))
       const leader = botsById.get(leaderBotId)
-      const leaderShell = leader && getActualShellType(leader.shell_type, shellMap)
+      const leaderShell = leader && getActualShellType(leader.shell_type, shellMap).toLowerCase()
       const conflicts = allBotIds.flatMap(id => {
         const bot = botsById.get(id)
         if (!leaderShell || !bot?.shell_type) return []
         const shell = getActualShellType(bot.shell_type, shellMap)
-        return shell === leaderShell ? [] : [`${bot.name} (${shell})`]
+        return shell.toLowerCase() === leaderShell ? [] : [`${bot.name} (${shell})`]
       })
       if (conflicts.length > 0) {
         toast({

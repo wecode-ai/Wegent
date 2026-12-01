@@ -52,7 +52,6 @@ from app.services.adapters.pipeline_context import normalize_context_passing
 from app.services.adapters.public_model import is_public_model_allowed_for_user_id
 from app.services.adapters.shell_utils import (
     get_shell_by_name,
-    get_shell_info_by_name,
     get_shell_type,
     get_shells_by_owners_batch,
 )
@@ -1681,12 +1680,11 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
 
         shells = {}
         for bot in bots_in_db:
-            shell_ref = Bot.model_validate(bot.json).spec.shellRef
-            shell = get_shell_info_by_name(
-                db, shell_ref.name, bot.user_id, shell_ref.namespace
-            )
-            runtime = shell["shell_type"]
-            if shell["execution_type"] == "external_api" and len(bots) > 1:
+            shell = self._resolve_member_shell(db, bot)
+            runtime = shell.spec.shellType
+            if (shell.metadata.labels or {}).get("type") == "external_api" and len(
+                bots
+            ) > 1:
                 raise HTTPException(
                     status_code=400,
                     detail=f"Teams using external API shells ({runtime}) must have exactly one bot. Found {len(bots)} bots.",
@@ -1709,12 +1707,21 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
                 raise HTTPException(
                     status_code=400, detail=f"Bot '{ref.name}' not found"
                 )
-            shell_ref = Bot.model_validate(bot.json).spec.shellRef
-            shell = get_shell_info_by_name(
-                db, shell_ref.name, bot.user_id, shell_ref.namespace
+            shells.append(
+                (bot.name, self._resolve_member_shell(db, bot).spec.shellType)
             )
-            shells.append((bot.name, shell["shell_type"]))
         return shells
+
+    @staticmethod
+    def _resolve_member_shell(db: Session, bot: Kind) -> Shell:
+        ref = Bot.model_validate(bot.json).spec.shellRef
+        shell = get_shell_by_name(db, ref.name, bot.user_id, ref.namespace)
+        if shell is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Shell '{ref.name}' for Bot '{bot.name}' not found",
+            )
+        return Shell.model_validate(shell.json)
 
     @staticmethod
     def _validate_member_shells(shells: list[tuple[str, str]]) -> None:

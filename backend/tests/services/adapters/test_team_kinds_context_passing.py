@@ -13,19 +13,24 @@ from app.services.adapters.team_kinds import team_kinds_service
 
 
 def _create_public_shell(
-    db: Session, name: str = "ClaudeCode", runtime: str = "ClaudeCode"
+    db: Session,
+    name: str = "ClaudeCode",
+    runtime: str = "ClaudeCode",
+    *,
+    owner_id: int = 0,
+    namespace: str = "default",
 ) -> Kind:
     shell = Kind(
-        user_id=0,
+        user_id=owner_id,
         kind="Shell",
         name=name,
-        namespace="default",
+        namespace=namespace,
         json={
             "apiVersion": "agent.wecode.io/v1",
             "kind": "Shell",
             "metadata": {
                 "name": name,
-                "namespace": "default",
+                "namespace": namespace,
                 "labels": {"type": "local_engine"},
             },
             "spec": {"shellType": runtime, "baseImage": "test-image:latest"},
@@ -39,7 +44,14 @@ def _create_public_shell(
     return shell
 
 
-def _create_bot(db: Session, user: User, name: str, shell: str = "ClaudeCode") -> Kind:
+def _create_bot(
+    db: Session,
+    user: User,
+    name: str,
+    shell: str = "ClaudeCode",
+    *,
+    shell_namespace: str = "default",
+) -> Kind:
     bot = Kind(
         user_id=user.id,
         kind="Bot",
@@ -51,7 +63,7 @@ def _create_bot(db: Session, user: User, name: str, shell: str = "ClaudeCode") -
             "metadata": {"name": name, "namespace": "default"},
             "spec": {
                 "ghostRef": {"name": f"ghost-{name}", "namespace": "default"},
-                "shellRef": {"name": shell, "namespace": "default"},
+                "shellRef": {"name": shell, "namespace": shell_namespace},
             },
         },
         is_active=True,
@@ -131,9 +143,12 @@ def test_pipeline_accepts_mixed_runtime_and_coordinate_requires_same_runtime(
     test_db: Session, test_user: User
 ) -> None:
     _create_public_shell(test_db)
-    _create_public_shell(test_db, "wrapper")
+    _create_public_shell(test_db, "wrapper", owner_id=test_user.id, namespace="project")
+    _create_public_shell(test_db, "wrapper", "Codex", owner_id=test_user.id)
     _create_public_shell(test_db, "Codex", "Codex")
-    leader = _create_bot(test_db, test_user, "orchestrator", "wrapper")
+    leader = _create_bot(
+        test_db, test_user, "orchestrator", "wrapper", shell_namespace="project"
+    )
     reviewer = _create_bot(test_db, test_user, "reviewer", "Codex")
     planner = _create_bot(test_db, test_user, "planner")
     workflow = {"mode": "coordinate"}
@@ -185,3 +200,10 @@ def test_pipeline_accepts_mixed_runtime_and_coordinate_requires_same_runtime(
         user_id=test_user.id,
     )
     assert [member["bot_id"] for member in saved["bots"]] == [leader.id, planner.id]
+    saved = team_kinds_service.update_with_user(
+        test_db,
+        team_id=team_id,
+        obj_in=TeamUpdate(description="Updated coordinate description"),
+        user_id=test_user.id,
+    )
+    assert saved["description"] == "Updated coordinate description"

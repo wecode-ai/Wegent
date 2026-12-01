@@ -497,37 +497,38 @@ describe('TeamEditDialog team mode selector', () => {
     jest.mocked(updateTeam).mockResolvedValue(existingTeam)
   })
 
-  it.each(['coordinate', 'pipeline'] as const)(
-    'keeps mixed-shell members selected and applies the %s save rule',
-    async mode => {
-      const team: Team = {
-        ...existingTeam,
-        workflow: { mode, leader_bot_id: '10' },
-        bots: [...existingTeam.bots, { bot_id: 20, role: 'worker', bot_prompt: '' }],
-      }
-      const props = {
-        ...createProps(),
-        editingTeamId: team.id,
-        teams: [team],
-        bots: [bots[0], { ...bots[1], shell_type: 'ClaudeCode' }],
-      }
-      render(<TeamEditDialog {...props} />)
-      await act(async () => {})
-
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-
-      expect(screen.getByTestId('selected-members')).toHaveTextContent(/^10:10,20$/)
-      if (mode === 'coordinate') {
-        expect(props.toast).toHaveBeenCalledWith({
-          variant: 'destructive',
-          title: 'Different execution type: bot-20 (ClaudeCode)',
-        })
-        expect(updateTeam).not.toHaveBeenCalled()
-      } else {
-        await waitFor(() => expect(updateTeam).toHaveBeenCalled())
-      }
+  it.each([
+    ['coordinate', 'ClaudeCode', false],
+    ['pipeline', 'ClaudeCode', true],
+    ['coordinate', 'codex', true],
+  ] as const)('applies the %s save rule with a %s member', async (mode, memberShell, canSave) => {
+    const team: Team = {
+      ...existingTeam,
+      workflow: { mode, leader_bot_id: '10' },
+      bots: [...existingTeam.bots, { bot_id: 20, role: 'worker', bot_prompt: '' }],
     }
-  )
+    const props = {
+      ...createProps(),
+      editingTeamId: team.id,
+      teams: [team],
+      bots: [bots[0], { ...bots[1], shell_type: memberShell }],
+    }
+    render(<TeamEditDialog {...props} />)
+    await act(async () => {})
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(screen.getByTestId('selected-members')).toHaveTextContent(/^10:10,20$/)
+    if (!canSave) {
+      expect(props.toast).toHaveBeenCalledWith({
+        variant: 'destructive',
+        title: 'Different execution type: bot-20 (ClaudeCode)',
+      })
+      expect(updateTeam).not.toHaveBeenCalled()
+    } else {
+      await waitFor(() => expect(updateTeam).toHaveBeenCalled())
+    }
+  })
 
   it('defaults to solo and passes the supported modes into the simple form', () => {
     render(<TeamEditDialog {...createProps()} />)
