@@ -1006,6 +1006,38 @@ describe('useWorkbenchDataRefresh', () => {
     expect(hook.result.current.state.devices[0]?.device_id).toBe('local-device')
   })
 
+  test('keeps the active draft device when bootstrap and cloud inventories arrive', async () => {
+    const pendingDevices = deferred<DeviceInfo[]>()
+    const pendingCloudWork = deferred<RuntimeWorkListResponse>()
+    const cloudBackgroundApi = {
+      listRuntimeWork: vi.fn().mockReturnValue(pendingCloudWork.promise),
+    }
+    const hook = setup(undefined, vi.fn().mockReturnValue(pendingDevices.promise), {
+      cloudBackgroundApi,
+    } as WorkbenchServices)
+    const firstDevice = { ...devices[0], executor_version: '2.0.21' }
+    const secondDevice = { ...firstDevice, id: 2, device_id: 'second-device', is_default: false }
+    const selectDraftDevice = (standaloneDeviceId: string) =>
+      act(() =>
+        hook.result.current.dispatch({
+          type: 'project_cleared',
+          standaloneDeviceId,
+          startFreshChat: true,
+        })
+      )
+    const draftDevice = () => hook.result.current.state.standaloneDeviceId
+
+    selectDraftDevice(secondDevice.device_id)
+    await act(async () => pendingDevices.resolve([firstDevice, secondDevice]))
+    expect(draftDevice()).toBe(secondDevice.device_id)
+    await waitFor(() => expect(cloudBackgroundApi.listRuntimeWork).toHaveBeenCalledOnce())
+
+    selectDraftDevice('local-device')
+    await act(async () => pendingCloudWork.resolve({ projects: [], chats: [], totalTasks: 0 }))
+    expect(hook.result.current.cloudWorkStatus.availability).toBe('available')
+    expect(draftDevice()).toBe('local-device')
+  })
+
   test('publishes devices while initial task loading is pending', async () => {
     const pendingWork = deferred<RuntimeWorkListResponse>()
     const hook = setup(vi.fn().mockReturnValue(pendingWork.promise))

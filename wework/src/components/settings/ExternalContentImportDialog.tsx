@@ -1,5 +1,6 @@
 import { createLocalCodexPluginApi, type ExternalContentSource } from '@/api/local/codexPlugins'
 import { useTranslation } from '@/hooks/useTranslation'
+import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -124,6 +125,23 @@ export function ExternalContentImportDialog({ onClose }: ExternalContentImportDi
               </div>
             )}
           </>
+        )}
+
+        {source === 'codex' && (
+          <ControlButton
+            variant="link"
+            size="sm"
+            type="button"
+            data-testid="external-content-codex-sign-in-settings"
+            disabled={importing}
+            onClick={() => {
+              onClose()
+              navigateTo('/settings/personal/models')
+            }}
+            className="mt-2 px-0 underline"
+          >
+            {t('workbench.external_import_codex_sign_in')}
+          </ControlButton>
         )}
 
         <div className="mt-5 flex justify-end gap-2">

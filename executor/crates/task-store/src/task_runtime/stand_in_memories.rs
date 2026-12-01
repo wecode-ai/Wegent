@@ -97,7 +97,8 @@ impl LocalTaskStore {
             .filter(|row| {
                 !case_binding(row).is_object()
                     || case_role.as_ref().is_some_and(|identity| {
-                        case_visible(&connection, identity, row)
+                        case_binding(row)["evidenceOnly"] != true
+                            && case_visible(&connection, identity, row)
                             && (row["kind"] == "forgetting_rule" || recent_lesson(row, now_ms))
                     })
             })

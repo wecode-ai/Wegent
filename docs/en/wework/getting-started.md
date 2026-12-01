@@ -13,7 +13,7 @@ channel from your team or the
 [latest Wegent Desktop Release](https://github.com/wecode-ai/Wegent/releases/latest).
 Launch Wework after installation.
 
-On first launch, Wework prepares its local runtime. Import an existing Codex configuration when prompted, or open **Settings → Models** later to sign in to Codex or add another model.
+On first launch, Wework prepares its local runtime. To use a Codex subscription, open **Settings → Personal → Models → Codex subscription → Manage account → Sign in** and complete sign-in in your browser. If the composer shows “No models available,” open the model picker and choose **Open model settings**.
 
 If the initial privacy prompt appears, read the collection notice and choose **Allow sharing** or **Don't share**. Change this later under **Settings → General → Privacy**. Declining sharing does not prevent ordinary local tasks; enabling it is not a prerequisite for work.
 
