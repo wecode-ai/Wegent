@@ -1334,7 +1334,12 @@ async function main() {
         modelServerUrl: control.url,
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
-        scenarioConfigToml: shouldConfigureToolDetailsMcp() ? toolDetailsMcpConfigToml() : '',
+        scenarioConfigToml: [
+          shouldConfigureToolDetailsMcp() ? toolDetailsMcpConfigToml() : '',
+          SELECTED_DESKTOP_SEGMENT === 'model-routing'
+            ? '[features.multi_agent_v2]\nenabled = true\n'
+            : '',
+        ].join('\n'),
         workspacePath: desktopScenario?.remoteWorkspacePath ?? workspacePath,
       })
       const [builtExecutor] = await Promise.all([buildExecutor(), cloudEnvironment.startBackend()])

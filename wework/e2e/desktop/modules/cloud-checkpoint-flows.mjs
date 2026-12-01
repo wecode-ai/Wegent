@@ -1,3 +1,4 @@
+import { createDesktopScenario as createSseScenario } from '../scenarios/model-sse-parsing.scenario.mjs'
 import { createDesktopScenario as createInitialGoalImage } from '../scenarios/initial-goal-image.scenario.mjs'
 import { createDesktopScenario as createPasteImageSend } from '../scenarios/paste-image-send.scenario.mjs'
 import { assertMatrixReports } from './model-matrix-audit.mjs'
@@ -59,6 +60,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   CLOUD_DEVICE_ID,
   CLOUD_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES,
+  LOCAL_MODEL_CASES,
   COMPOSER_READY_STABILITY_MS,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
@@ -883,6 +885,22 @@ async function verifyCloudCheckpoint({
         workspacePath,
       })
       assertMatrixReports(control)
+      setPhase('cloud-subagent-and-history-recovery')
+      {
+        const stories = createSseScenario({
+          cloudModels: LOCAL_MODEL_CASES,
+          newChatSelector,
+          uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          verifyTask: verifySubmittedTask,
+        })
+        control.setDesktopScenario(stories)
+        try {
+          await stories.verifyConversationStories(control)
+        } finally {
+          control.setDesktopScenario(desktopScenario)
+        }
+      }
       return
     case 'window-lifecycle':
       setPhase('cloud-window-lifecycle')

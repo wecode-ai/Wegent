@@ -46,13 +46,18 @@ const HISTORY_CONTINUE_PROMPT = 'WEWORK_E2E_HISTORY_CONTINUE'
 const HISTORY_CONTINUED = 'WEWORK_E2E_HISTORY_CONTINUED'
 const HISTORY_RECOVERY_BUTTON = '[data-testid="assistant-error-continue-in-new-conversation"]'
 
-async function verifyHistoryRecovery(control, timeoutMs) {
+async function verifyHistoryRecovery(
+  control,
+  timeoutMs,
+  { newChatSelector, responsesModel, verifyTask }
+) {
   const send = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
-  await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
-  await selectE2EModel(control, 'local-model:sse-responses-bridge', 'sse-responses-bridge')
+  await control.command('clickWhenEnabled', newChatSelector)
+  await selectE2EModel(control, responsesModel.optionIds, responsesModel.labels)
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: HISTORY_ERROR_PROMPT })
   await control.command('clickWhenEnabled', send)
   await control.command('waitFor', HISTORY_RECOVERY_BUTTON, { visible: true, timeoutMs })
+  const failedTask = await verifyTask?.()
   await control.command('clickWhenEnabled', HISTORY_RECOVERY_BUTTON)
   await control.command(
     'waitFor',
@@ -71,6 +76,7 @@ async function verifyHistoryRecovery(control, timeoutMs) {
       timeoutMs,
     }
   )
+  if (failedTask) assert.notEqual((await verifyTask()).taskId, failedTask.taskId)
 }
 
 function writeAnthropicSubagentTool(control, response, body, callId, name, input) {
@@ -111,13 +117,51 @@ export function createDesktopScenario({
   resultDir,
   uiTimeoutMs,
   modelResponseTimeoutMs,
+  cloudModels,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTask,
 }) {
   let modelControl
   const observed = []
   const completed = new Set()
   const pendingStreams = new Map()
   const subagents = { active: false, spawned: false, child: false, done: false, waits: 0 }
+  async function verifyConversationStories(control) {
+    modelControl = control
+    const responsesModel = cloudModels?.find(model => model.protocol === 'responses') ?? {
+      optionIds: 'local-model:sse-responses-bridge',
+      labels: 'sse-responses-bridge',
+    }
+    if (cloudModels) {
+      await control.command('clickWhenEnabled', newChatSelector)
+      const anthropic = cloudModels.find(model => model.protocol === 'anthropic')
+      await selectE2EModel(control, anthropic.optionIds, anthropic.labels)
+    }
+    subagents.active = true
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: SUBAGENT_PROMPT })
+    await control.command(
+      'clickWhenEnabled',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+    )
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      {
+        text: SUBAGENT_DONE,
+        timeoutMs: modelResponseTimeoutMs,
+      }
+    )
+    assert.ok(subagents.done)
+    subagents.active = false
+    await verifyTask?.()
+    await verifyHistoryRecovery(control, uiTimeoutMs, {
+      newChatSelector,
+      responsesModel,
+      verifyTask,
+    })
+  }
   return {
+    verifyConversationStories,
     codexConfigToml: '\n[features.multi_agent_v2]\nenabled = true\n',
     close() {
       for (const response of pendingStreams.values()) if (!response.destroyed) response.end()
@@ -153,9 +197,21 @@ export function createDesktopScenario({
       )
     },
     async handleHttp(request, response, url) {
-      const model = CASES.find(model => url.pathname === `/sse-regression/${model.id}`)
+      const model = cloudModels
+        ? CASES.find(
+            model =>
+              (model.id === 'responses-bridge' &&
+                ['/v1/responses', '/responses'].includes(url.pathname)) ||
+              (model.id === 'anthropic' && ['/v1/messages', '/messages'].includes(url.pathname))
+          )
+        : CASES.find(model => url.pathname === `/sse-regression/${model.id}`)
       if (!model || request.method !== 'POST') return false
       const body = await readRequestBody(request)
+      if (
+        cloudModels &&
+        !cloudModels.some(row => row.protocol === model.protocol && row.modelId === body.model)
+      )
+        return false
       if (await modelControl?.writeNativeApprovalReview(response, body, model.protocol)) return true
       if (
         model.protocol !== 'responses' &&
@@ -259,6 +315,7 @@ export function createDesktopScenario({
         }
         return true
       }
+      if (cloudModels) return false
       const call = toolCall(model)
       const declarations = wireDeclarations(body, model.protocol)
       const exec = declarations.filter(tool => ['exec', 'functions__exec'].includes(tool.name))
@@ -360,22 +417,7 @@ export function createDesktopScenario({
         0,
         'Tool results must arrive before the model closes its stream'
       )
-      subagents.active = true
-      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: SUBAGENT_PROMPT })
-      await control.command(
-        'clickWhenEnabled',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
-      )
-      await control.command(
-        'waitFor',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-        {
-          text: SUBAGENT_DONE,
-          timeoutMs: modelResponseTimeoutMs,
-        }
-      )
-      assert.ok(subagents.done)
-      await verifyHistoryRecovery(control, uiTimeoutMs)
+      await verifyConversationStories(control)
     },
     diagnostics() {
       return { observed, completed: [...completed], subagents }
