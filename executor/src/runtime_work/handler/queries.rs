@@ -65,6 +65,8 @@ impl RuntimeWorkRpcHandler {
                         | "modelSelection"
                         | "model_selection"
                         | "origin"
+                        | "cloudProjectId"
+                        | "cloud_project_id"
                         | "changeRequests"
                         | "queuePosition"
                         | "modelProviderRouting"

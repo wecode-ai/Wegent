@@ -303,7 +303,7 @@ impl RuntimeWorkRpcHandler {
         Ok(next)
     }
 
-    async fn collect_connection_page(
+    pub(super) async fn collect_connection_page(
         &self,
         store: &LocalTaskStore,
         user: i64,

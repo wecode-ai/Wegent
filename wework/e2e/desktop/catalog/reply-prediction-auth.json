@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 84000,
   "scenario": "./scenarios/reply-prediction-auth.scenario.mjs",
   "scenarioOnly": true,

@@ -1,6 +1,6 @@
 import { ChevronDown, FileText, Pencil, Search, SquareTerminal, Wrench } from 'lucide-react'
 import type { ReactNode, TransitionEvent } from 'react'
-import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CompositedSpinner } from '../../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../../markdown/Button'
 import { AssistantThinkingIndicator } from '../AssistantThinkingIndicator'
@@ -159,7 +159,7 @@ export function LiveProcessingPreview({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set())
-  const hasExpandedDetail = rows.some(row => expandedRowIds.has(row.id))
+  const hasExpandedDetail = expandedRowIds.size > 0 && rows.some(row => expandedRowIds.has(row.id))
   const updateExpandedRow = useCallback((rowId: string, expanded: boolean) => {
     setExpandedRowIds(current => {
       if (current.has(rowId) === expanded) return current
@@ -184,6 +184,44 @@ export function LiveProcessingPreview({
     return () => cancelAnimationFrame(frame)
   }, [rows.length, showThinking, hasExpandedDetail])
 
+  // Reasoning deltas update the footer without reconciling the tool history.
+  const toolRows = useMemo(
+    () =>
+      rows.map(row =>
+        row.type === 'activity_group' ? (
+          <div key={row.id} className="min-h-8 min-w-0 py-1">
+            <ToolActivityGroup
+              row={row}
+              initialExpanded={false}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+            />
+          </div>
+        ) : (
+          <LiveProcessingPreviewRow
+            key={row.id}
+            block={row.block}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
+            fileEditDurations={row.block.type === 'file_changes' ? fileEditDurations : undefined}
+            onExpandedChange={updateExpandedRow}
+            stateKey={
+              detailStateScopeKey
+                ? getProcessingDetailStateKey(detailStateScopeKey, row.id)
+                : undefined
+            }
+            onOpenSubagent={onOpenSubagent}
+          />
+        )
+      ),
+    [
+      rows,
+      onOpenWorkspaceFile,
+      fileEditDurations,
+      detailStateScopeKey,
+      updateExpandedRow,
+      onOpenSubagent,
+    ]
+  )
+
   return (
     <div className="ml-2 min-w-0 border-l border-border pl-3" data-testid="processing-live-preview">
       <div
@@ -195,31 +233,7 @@ export function LiveProcessingPreview({
           overflowY: hasExpandedDetail ? 'visible' : 'auto',
         }}
       >
-        {rows.map(row =>
-          row.type === 'activity_group' ? (
-            <div key={row.id} className="min-h-8 min-w-0 py-1">
-              <ToolActivityGroup
-                row={row}
-                initialExpanded={false}
-                onOpenWorkspaceFile={onOpenWorkspaceFile}
-              />
-            </div>
-          ) : (
-            <LiveProcessingPreviewRow
-              key={row.id}
-              block={row.block}
-              onOpenWorkspaceFile={onOpenWorkspaceFile}
-              fileEditDurations={row.block.type === 'file_changes' ? fileEditDurations : undefined}
-              onExpandedChange={updateExpandedRow}
-              stateKey={
-                detailStateScopeKey
-                  ? getProcessingDetailStateKey(detailStateScopeKey, row.id)
-                  : undefined
-              }
-              onOpenSubagent={onOpenSubagent}
-            />
-          )
-        )}
+        {toolRows}
         {showThinking ? (
           <div className="flex min-h-8 items-center py-1 text-sm" data-testid="tool-block-thinking">
             <AssistantThinkingIndicator

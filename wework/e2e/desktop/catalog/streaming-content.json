@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 186000,
   "scenario": "./scenarios/streaming-text.scenario.mjs",
   "scenarioOnly": true,

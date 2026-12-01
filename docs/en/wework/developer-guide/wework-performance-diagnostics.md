@@ -6,6 +6,14 @@ sidebar_position: 33
 
 Wework includes an opt-in frontend performance diagnostics switch for investigating release builds that become slow after running for a while. The diagnostics code only runs after it is explicitly enabled; when disabled, the app does not install React Profiler and does not collect interval samples.
 
+## Desktop E2E database budgets
+
+Each executable checkpoint declares a `resourceBudget` in `e2e/desktop/catalog/`. Groups use their members' budgets. Local cases use `"local"`, with zero MySQL statements, rows examined, and Redis commands. Cloud cases declare integer `expected` and `max` values for `mysqlStatements`, `mysqlRowsExamined`, and `redisCommands`. The `reason` records the expected operations and data size.
+
+The runner measures from desktop controller readiness to checkpoint completion. Background and fixture operations in that window contribute to the totals. The `resource-budget-<checkpoint>.json` report includes the budget, actual values, differences, SQL digests, and Redis commands. Hosted cases emit a separate report and also contribute to host totals. A sampling error fails a case whose functional assertions passed.
+
+Initial budgets use `"observe"` to report overruns. After calibrating with stable CI samples, use `"enforce"` to fail the existing E2E job when actual work exceeds `max`. Include observed counts and the extra work in a PR that raises a limit. Verify collection processing with a larger candidate set and the same page or batch limit.
+
 ## Debugging Multiple Instances
 
 For everyday development, `pnpm --filter wework dev:mac` shares development history under `~/.wegent/development/workbench` across worktrees, separately from release data. Window state, logs, device identity, and IPC remain separate per worktree. The retained `--executor-isolation` argument is accepted; development data isolation is always enabled.
@@ -47,6 +55,10 @@ An idle task starts only when all of these conditions hold:
 - CPU utilization, available memory, and system idle time sampled by the Electron main process remain below the configured pressure limits.
 
 Pending requests with the same task ID are coalesced, and idle tasks start serially. New user input postpones work that has not started, and a failed pressure probe prevents execution. The scheduler only decides when work may begin; a task must not perform synchronous heavy work on the renderer main thread. File scanning and copying belongs in the Executor blocking pool, directory cleanup uses asynchronous I/O in the Electron main process, and network synchronization remains asynchronous.
+
+The scheduler reserves a single execution slot for both the system-pressure probe and the maintenance task. Requests arriving during the probe stay queued. Temporary-image cleanup processes one directory at a time, and log retention filters entries by name before reading their metadata.
+
+The `idle-filesystem-io` desktop E2E checkpoint measures request counts and peak concurrency from the real Electron filesystem trace. In isolated fixtures, cleanup must scan the temp root once, check the age of each managed directory once, and remove expired images serially. Log retention must preserve fresh logs and leave unrelated file metadata unread. CI retains the count summary in `idle-filesystem-io.json`. These counts measure Electron filesystem requests. Physical disk throughput and system-wide I/O pressure require separate sampling.
 
 After first paint, the bundled plugin marketplace computes a deterministic content SHA-256. When `.wework-content-sha256` in the destination matches the current content, Wework skips the copy. Changed content is replaced through a staging directory, and the hash participates in the Codex local-marketplace registration key. Bundled plugins therefore refresh after a Wework upgrade without recopied content on every launch of the same version.
 

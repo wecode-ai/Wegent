@@ -1036,6 +1036,9 @@ async fn reply_to_work(
                     request,
                     text,
                     native_id,
+                    provider_task_id: (!email && native_id.is_none())
+                        .then(|| result["result"]["openTaskId"].as_str())
+                        .flatten(),
                     versions: versions
                         .as_ref()
                         .map(|(ghost, memory)| (*ghost, memory.as_str())),

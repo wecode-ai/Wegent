@@ -99,7 +99,7 @@ interface CompactChatComposerProps {
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
-  conversationMentionCandidates?: ComposerConversationMentionCandidate[]
+  getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean
   onSelectCloudProject?: (project: CloudProject) => void
@@ -158,7 +158,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       workspaceTarget,
       workspaceFileApi,
       cloudMentionCandidates,
-      conversationMentionCandidates,
+      getConversationMentionCandidates,
       cloudProjectCandidates,
       cloudSpaceEnabled,
       onSelectCloudProject,
@@ -500,7 +500,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               workspaceTarget={workspaceTarget}
               workspaceFileApi={workspaceFileApi}
               cloudMentionCandidates={cloudMentionCandidates}
-              conversationMentionCandidates={conversationMentionCandidates}
+              getConversationMentionCandidates={getConversationMentionCandidates}
               cloudProjectCandidates={cloudProjectCandidates}
               cloudSpaceEnabled={cloudSpaceEnabled}
               onSelectCloudProject={onSelectCloudProject}
@@ -751,7 +751,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 workspaceTarget={workspaceTarget}
                 workspaceFileApi={workspaceFileApi}
                 cloudMentionCandidates={cloudMentionCandidates}
-                conversationMentionCandidates={conversationMentionCandidates}
+                getConversationMentionCandidates={getConversationMentionCandidates}
                 cloudProjectCandidates={cloudProjectCandidates}
                 cloudSpaceEnabled={cloudSpaceEnabled}
                 onSelectCloudProject={onSelectCloudProject}

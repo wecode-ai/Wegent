@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 83000,
   "scenario": "./scenarios/archived-worktree-cleanup.scenario.mjs",
   "scenarioOnly": true,

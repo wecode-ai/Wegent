@@ -10,8 +10,7 @@ use std::collections::BTreeMap;
 pub(super) const SOURCE_PREFIX: &str = "training-source:";
 const LIST_PREFIX: &str = "training-list:";
 const FIRST_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
-const HISTORY_READ_TIMEOUT: Duration = Duration::from_secs(20);
-const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(40);
+const PREFLIGHT_BUDGET: Duration = Duration::from_secs(40);
 const SOURCE_AUTH_TIMEOUT: Duration = Duration::from_secs(4);
 const SOURCE_CONCURRENCY: usize = 8;
 
@@ -189,12 +188,9 @@ impl RuntimeWorkRpcHandler {
         let role = binding["roleId"].as_str().ok_or_else(denied)?;
         let started = Instant::now();
         log_training_stage(run, binding, stage, "started", started);
-        let result = tokio::time::timeout(
-            HISTORY_READ_TIMEOUT,
-            self.training_connection_page(store, user, role, &binding["source"], window, cursor),
-        )
-        .await
-        .unwrap_or_else(|_| Err(training_read_timeout()));
+        let result = self
+            .training_connection_page(store, user, role, &binding["source"], window, cursor)
+            .await;
         let outcome = match &result {
             Ok(page) if page["reviewCoverage"] == "partial" => "partial",
             Ok(page) if page["messages"].as_array().is_some_and(Vec::is_empty) => "empty",
@@ -296,6 +292,7 @@ impl RuntimeWorkRpcHandler {
         if since >= through {
             return Ok(None);
         }
+        let started = Instant::now();
         let mut cursor = None;
         let mut visited = HashSet::new();
         let mut gap = Value::Null;
@@ -328,6 +325,7 @@ impl RuntimeWorkRpcHandler {
             if page["messages"]
                 .as_array()
                 .is_some_and(|rows| !rows.is_empty())
+                || (next.is_some() && started.elapsed() >= PREFLIGHT_BUDGET)
             {
                 if !complete {
                     page["reviewCoverage"] = json!("partial");
@@ -404,12 +402,9 @@ impl RuntimeWorkRpcHandler {
         let mut result = TrainingPreflight::default();
         let mut checks = stream::iter(sources.into_iter().map(|binding| async move {
             let started = Instant::now();
-            let result = tokio::time::timeout(
-                PREFLIGHT_TIMEOUT,
-                self.preflight_training_source(store, user, run, through, &binding),
-            )
-            .await
-            .unwrap_or_else(|_| Err(training_read_timeout()));
+            let result = self
+                .preflight_training_source(store, user, run, through, &binding)
+                .await;
             let outcome = match &result {
                 Ok(Some(_)) => "ready",
                 Ok(None) => "empty",
@@ -418,7 +413,7 @@ impl RuntimeWorkRpcHandler {
             log_training_stage(run, &binding, "preflight", outcome, started);
             (source_id(&binding), result)
         }))
-        .buffer_unordered(SOURCE_CONCURRENCY);
+        .buffer_unordered(crate::local::app_ipc::MAX_CONCURRENT_CONNECTION_READS);
         while let Some((id, checked)) = checks.next().await {
             match checked {
                 Ok(Some(token)) => {
@@ -445,11 +440,33 @@ impl RuntimeWorkRpcHandler {
         cache.insert(run.to_owned(), result);
     }
 
+    pub(super) fn unfinished_training_connections(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        through: i64,
+    ) -> Result<usize, AppIpcError> {
+        let mut unfinished = 0;
+        for binding in self.training_connection_sources(store, user)? {
+            if message_time(&binding["source"]["enabledAfter"])? >= through {
+                continue;
+            }
+            let progress = store
+                .memory_review_progress(user, &source_id(&binding))
+                .map_err(settings_error)?;
+            if window_start(through, &progress) < through {
+                unfinished += 1;
+            }
+        }
+        Ok(unfinished)
+    }
+
     pub(super) fn connection_training_due(
         &self,
         store: &LocalTaskStore,
         user: i64,
         run: &AutomationRun,
+        local_work: bool,
     ) -> Result<bool, AppIpcError> {
         // Provider I/O must never hold the per-account routing and settings gate.
         let gate = self.task_send_gate(&format!("training-preflight:{}", run.id));
@@ -465,6 +482,9 @@ impl RuntimeWorkRpcHandler {
         let Some(scan) = scan else {
             match self.training_connection_sources(store, user) {
                 Ok(sources) if sources.is_empty() => {
+                    if local_work {
+                        return Ok(true);
+                    }
                     self.settle_arrangement(run, AutomationRunStatus::Succeeded, None, None)?
                 }
                 Ok(sources) => {
@@ -484,6 +504,7 @@ impl RuntimeWorkRpcHandler {
                             .await;
                     });
                 }
+                Err(_) if local_work => return Ok(true),
                 Err(error) => self.settle_arrangement(
                     run,
                     AutomationRunStatus::NeedsAttention,
@@ -498,7 +519,7 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .map(|binding| source_id(&binding))
             .collect::<HashSet<_>>();
-        if scan.pages.keys().any(|id| grants.contains(id)) {
+        if local_work || scan.pages.keys().any(|id| grants.contains(id)) {
             return Ok(true);
         }
         let mut codes = scan
@@ -907,6 +928,13 @@ mod tests {
             memory_review: true,
             readonly_worker: false,
         };
+        let through = run.scheduled_for.timestamp_millis();
+        assert_eq!(
+            handler
+                .unfinished_training_connections(&store, 7, through)
+                .unwrap(),
+            1
+        );
         // A provider scan in progress must never hold up either inventory page.
         let scan_gate = handler.task_send_gate(&format!("training-preflight:{}", run.id));
         let scan_guard = scan_gate.lock().await;
@@ -947,7 +975,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(handler.connection_training_due(&store, 7, &run).unwrap());
+        assert!(handler
+            .connection_training_due(&store, 7, &run, false)
+            .unwrap());
         let listed = handler
             .memory_progress_operation(&identity, "list_memory_sources", &json!({}))
             .await
@@ -1011,7 +1041,15 @@ mod tests {
             .await
             .is_err());
         assert!(store.memory_review_progress(7, &source).unwrap()["completedThrough"] == 0);
-        assert!(!handler.connection_training_due(&store, 7, &run).unwrap());
+        assert_eq!(
+            handler
+                .unfinished_training_connections(&store, 7, through)
+                .unwrap(),
+            0
+        );
+        assert!(!handler
+            .connection_training_due(&store, 7, &run, false)
+            .unwrap());
         assert_eq!(
             handler.automation_store.get_run(&run.id).unwrap().status,
             AutomationRunStatus::Succeeded

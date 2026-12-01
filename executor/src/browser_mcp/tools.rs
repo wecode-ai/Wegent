@@ -216,8 +216,8 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "browser_resize",
-            "Resize the embedded browser viewport.",
-            &[],
+            "Set the embedded browser's CSS viewport to width and height in pixels, or use reset=true to follow the Wework panel. Returns the actual viewport dimensions.",
+            &["width", "height", "reset", "includeJson"],
             &[],
         ),
         tool(
@@ -371,9 +371,12 @@ fn property_schema(name: &str) -> Value {
         "text" => json!({ "type": "string" }),
         "value" => json!({ "type": "string" }),
         "values" => json!({ "type": "array", "items": { "type": "string" } }),
-        "checked" | "interactiveOnly" | "includeTextBlocks" | "includeHidden" | "includeJson" => {
+        "checked" | "interactiveOnly" | "includeTextBlocks" | "includeHidden" | "includeJson"
+        | "reset" => {
             json!({ "type": "boolean" })
         }
+        "width" => json!({ "type": "integer", "minimum": 240, "maximum": 4096 }),
+        "height" => json!({ "type": "integer", "minimum": 160, "maximum": 4096 }),
         "x" | "y" | "amount" | "maxNodes" | "maxTextChars" | "maxNameChars" | "maxValueChars"
         | "viewportMargin" | "pollMs" | "quietMs" | "timeoutMs" | "inspectTimeoutMs" => {
             json!({ "type": "number" })

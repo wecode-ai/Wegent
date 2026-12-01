@@ -17,6 +17,7 @@ import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
 import { createBrowserDownloads } from './workspaceBrowserDownloads'
 import { createBrowserNavigation } from './workspaceBrowserNavigation'
 import { createBrowserViewport } from './workspaceBrowserViewport'
+import { createBrowserViewportObserver } from './workspaceBrowserViewportObserver'
 import { createBrowserAnnotations } from './workspaceBrowserAnnotations'
 import { createBrowserActions } from './workspaceBrowserActions'
 import { observeBrowserNativeEvents } from './workspaceBrowserNativeEvents'
@@ -339,9 +340,24 @@ export function createWorkspaceBrowserSession(
     }
   }
 
+  function observeViewport(label: string) {
+    if (!model.embeddedBrowserAvailable) return
+    if (model.runtime.viewportObserver?.label !== label) {
+      model.runtime.viewportObserver?.release()
+      model.runtime.viewportObserver = createBrowserViewportObserver(label)
+    }
+    if (model.runtime.nativeBrowserOpen) model.runtime.viewportObserver.register()
+  }
+
+  function releaseViewportObservation() {
+    model.runtime.viewportObserver?.release()
+    model.runtime.viewportObserver = null
+  }
+
   function stopObservation() {
     stopEvents?.()
     stopEvents = null
+    releaseViewportObservation()
     overlayObserver?.disconnect()
     overlayObserver = null
     if (overlayFrame !== null) window.cancelAnimationFrame(overlayFrame)
@@ -352,6 +368,7 @@ export function createWorkspaceBrowserSession(
     if (findTimer !== null) window.clearTimeout(findTimer)
     peekTimer = findTimer = null
     model.actions.clearScheduledBoundsSync()
+    model.actions.cancelViewportResize()
     model.runtime.pageStateRequestGeneration += 1
     model.runtime.findRequestSequence += 1
     model.runtime.browserBoundsSyncGeneration += 1
@@ -379,12 +396,15 @@ export function createWorkspaceBrowserSession(
     },
     pageHide: () => {
       if (!model.observed) return
+      releaseViewportObservation()
+      model.actions.cancelViewportResize()
       model.set('originalViewHeld', false)
       void model.actions
         .hideEmbeddedBrowser()
         .catch(error => console.error('Failed to hide embedded browser before page unload:', error))
     },
     pageShow: () => {
+      if (model.observed) observeViewport(options.label)
       if (options.active) model.actions.scheduleEmbeddedBrowserBoundsSync(true)
     },
     resetOriginalView: () => model.set('originalViewHeld', false),
@@ -439,6 +459,7 @@ export function createWorkspaceBrowserSession(
               subtree: true,
             })
           }
+          observeViewport(options.label)
           scheduleReconciliation()
           return () => {
             listeners.delete(listener)

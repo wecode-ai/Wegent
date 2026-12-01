@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+use super::{serve_desktop_endpoint, DeviceConfig};
+use crate::services::capability_activation;
+use serde_json::{json, Value};
+use std::{sync::mpsc, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::windows::named_pipe::ClientOptions,
+    sync::oneshot,
+    time::timeout,
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
+    const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    const OWNER_TOKEN: &str = "abcdef0123456789abcdef0123456789";
+
+    let home = tempfile::tempdir().unwrap();
+    let config = DeviceConfig {
+        executor_home: home.path().join("executor"),
+        local_workspace_root: home.path().join("workspace"),
+        ..DeviceConfig::default()
+    };
+    let endpoint = format!(r"\\.\pipe\wegent-recovery-test-{}", uuid::Uuid::new_v4());
+    let (recovery_started, started) = oneshot::channel();
+    let (release_recovery, resume) = mpsc::channel();
+    let (recovery_completed, mut completed) = oneshot::channel();
+    let activation = capability_activation::activate().await;
+
+    let server_endpoint = endpoint.clone();
+    let server = tokio::spawn(async move {
+        serve_desktop_endpoint(
+            config,
+            &server_endpoint,
+            TOKEN,
+            OWNER_TOKEN,
+            activation,
+            move || {
+                let _ = recovery_started.send(());
+                if resume.recv().is_ok() {
+                    let _ = recovery_completed.send(());
+                }
+            },
+        )
+        .await
+    });
+    timeout(STEP_TIMEOUT, started)
+        .await
+        .expect("plugin recovery did not start")
+        .expect("plugin recovery worker exited before starting");
+
+    let client = timeout(STEP_TIMEOUT, async {
+        let pipe = ClientOptions::new()
+            .open(&endpoint)
+            .expect("the Windows named pipe must accept clients during recovery");
+        let (reader, mut writer) = tokio::io::split(pipe);
+        let mut lines = BufReader::new(reader).lines();
+        let auth = json!({"type": "authenticate", "protocol_version": 1, "token": OWNER_TOKEN});
+        writer
+            .write_all(format!("{auth}\n").as_bytes())
+            .await
+            .unwrap();
+        let auth_line = lines.next_line().await.unwrap().unwrap();
+        let auth_reply: Value = serde_json::from_str(&auth_line).unwrap();
+        assert_eq!(auth_reply["ok"], true, "named pipe authentication failed");
+
+        let health = json!({
+            "type": "request",
+            "id": "health",
+            "method": "executor.health",
+            "params": {}
+        });
+        writer
+            .write_all(format!("{health}\n").as_bytes())
+            .await
+            .unwrap();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            if reply["id"] == "health" {
+                assert_eq!(reply["ok"], true);
+                assert_eq!(reply["result"], json!({"status": "healthy"}));
+                return (lines, writer);
+            }
+        }
+        panic!("named pipe closed before replying to executor.health");
+    })
+    .await
+    .expect("executor.health must return before plugin recovery is released");
+
+    assert!(matches!(
+        completed.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    release_recovery.send(()).unwrap();
+    timeout(STEP_TIMEOUT, completed)
+        .await
+        .expect("plugin recovery did not complete after release")
+        .expect("plugin recovery worker exited early");
+    drop(
+        timeout(STEP_TIMEOUT, capability_activation::begin_execution())
+            .await
+            .expect("plugin recovery did not release the activation lock"),
+    );
+    drop(client);
+    timeout(STEP_TIMEOUT, server)
+        .await
+        .expect("closing the owner pipe did not stop the server")
+        .expect("named pipe server task panicked")
+        .expect("named pipe server stopped with an error");
+}

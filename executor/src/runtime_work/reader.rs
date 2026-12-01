@@ -64,6 +64,7 @@ impl RuntimeReader {
             method,
             "runtime.tasks.list"
                 | "runtime.tasks.get"
+                | "runtime.runner.catalog"
                 | "runtime.tasks.transcript"
                 | "runtime.tasks.transcript.search"
                 | "runtime.archived_conversations.list"

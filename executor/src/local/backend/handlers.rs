@@ -260,7 +260,20 @@ where
                 if config.device_type == "app" {
                     // Scoped grants are issued by the Backend after validating the caller.
                     let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);
-                    if let Err(error) = remote_task_access.authorize(&method, access_scope) {
+                    let consent_method = match method.as_str() {
+                        "runtime.stand_in.role_task.start"
+                            if payload["payload"]["intent"]["roleId"] == "@primary" =>
+                        {
+                            "runtime.tasks.create"
+                        }
+                        "runtime.runner.catalog"
+                            if payload["payload"].get("codeProjects").is_some() =>
+                        {
+                            "runtime.tasks.list"
+                        }
+                        _ => method.as_str(),
+                    };
+                    if let Err(error) = remote_task_access.authorize(consent_method, access_scope) {
                         return Some(runtime_error_response(error));
                     }
                 }
@@ -503,7 +516,7 @@ where
                         _ => {
                             return Some(
                                 json!({"success": false, "error": "protocol_version must be 1 or 2"}),
-                            )
+                            );
                         }
                     },
                 };

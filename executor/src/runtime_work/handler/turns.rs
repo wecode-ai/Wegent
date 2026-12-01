@@ -351,6 +351,12 @@ fn write_private_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
 }
 
 pub(super) fn hook_user(request: &ExecutionRequest) -> HookUser {
+    hook_user_with_name(request, None)
+}
+
+/// Resolve the reporting user, using the connected account name only when the
+/// request itself carries no identity.
+pub(super) fn hook_user_with_name(request: &ExecutionRequest, fallback: Option<&str>) -> HookUser {
     let nested_user = request.extra.get("user").and_then(Value::as_object);
     let id = request
         .extra
@@ -371,6 +377,7 @@ pub(super) fn hook_user(request: &ExecutionRequest) -> HookUser {
                     .filter(|value| !value.is_empty())
             })
         })
+        .or_else(|| fallback.map(str::trim).filter(|value| !value.is_empty()))
         .unwrap_or("anonymous")
         .to_owned();
     HookUser { id, name }
