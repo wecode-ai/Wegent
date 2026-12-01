@@ -10,6 +10,7 @@ import {
 } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { basename, isAbsolute, join, relative } from 'node:path'
+import { processIsAlive } from '../process-lifecycle.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { waitForBundledMarketplaceRegistration } from '../modules/plugin-flows.mjs'
 import {
@@ -155,15 +156,21 @@ export function createDesktopScenario({
     assert.ok(record, 'No real adapter process handled the explicit plugin request')
     await waitForValue(
       async () => {
+        let pidExists = true
         try {
           process.kill(record.pid, 0)
-          return false
         } catch (error) {
           if (error.code !== 'ESRCH') throw error
-          return portIsClosed(record.baseUrl)
+          pidExists = false
+        }
+        const running = pidExists && processIsAlive(record.pid)
+        return {
+          pidExists,
+          running,
+          portClosed: running ? null : await portIsClosed(record.baseUrl),
         }
       },
-      closed => closed,
+      state => !state.pidExists && state.portClosed,
       `The ${phase} adapter was not reaped or still has a listening port: ${JSON.stringify(record)}`,
       uiTimeoutMs
     )

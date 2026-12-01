@@ -5,7 +5,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
-use crate::image_generation::{generate_images, ImageGenerationError, ImageRequest};
+use crate::image_generation::{
+    generate_images, ImageGenerationError, ImageGenerationResult, ImageRequest,
+};
 
 use super::{providers, Context, SERVER_NAME};
 
@@ -127,9 +129,8 @@ async fn call(context: &Context, name: &str, mut arguments: Value) -> Result<Val
     if (name == "edit") != !request.image.is_empty() {
         return Err("edit requires original image paths; generate must not include images".into());
     }
-    let process;
-    let provider = if provider_id == "openai" {
-        context.default_provider.as_ref().ok_or("Configure an OpenAI-compatible model with API credentials and enable image generation first")?
+    let process = if provider_id == "openai" {
+        None
     } else {
         let mut plugins = providers::discover(&context.home, &context.project_plugins)?;
         if let Some(error) = plugins.unavailable.get(&provider_id) {
@@ -139,32 +140,26 @@ async fn call(context: &Context, name: &str, mut arguments: Value) -> Result<Val
             .providers
             .remove(&provider_id)
             .ok_or("The selected image provider plugin is unavailable or disabled")?;
-        process = providers::start(&plugin).await?;
-        &process.provider
+        Some(providers::start(&plugin).await?)
     };
-    let model = request.model.as_ref().or(provider.default_model.as_ref());
-    let (mut structured, failed) = match generate_images(provider, &request, &context.workspace)
-        .await
-    {
-        Ok(result) => (
-            serde_json::to_value(result).map_err(|error| error.to_string())?,
-            false,
-        ),
-        Err(error @ ImageGenerationError::OutputProcessing { .. }) => {
-            let message = error.to_string();
-            let ImageGenerationError::OutputProcessing {
-                created, images, ..
-            } = error
-            else {
-                unreachable!()
-            };
-            (
-                json!({"created":created,"images":images,"generation_completed":true,"error":message}),
-                true,
-            )
-        }
-        Err(error) => return Err(error.to_string()),
+    let provider = match process.as_ref() {
+        Some(process) => &process.provider,
+        None => context.default_provider.as_ref().ok_or("Configure an OpenAI-compatible model with API credentials and enable image generation first")?,
     };
+    let model = request
+        .model
+        .as_ref()
+        .or(provider.default_model.as_ref())
+        .cloned();
+    let generation = generate_images(provider, &request, &context.workspace).await;
+    let cleanup_failed = match process {
+        Some(process) => process.shutdown().await.is_err(),
+        None => false,
+    };
+    if cleanup_failed {
+        crate::logging::log_executor_event("image provider process cleanup failed", &[]);
+    }
+    let (mut structured, failed) = generation_response(generation, cleanup_failed)?;
     let metadata = structured
         .as_object_mut()
         .ok_or("Invalid image tool result")?;
@@ -173,6 +168,37 @@ async fn call(context: &Context, name: &str, mut arguments: Value) -> Result<Val
     Ok(
         json!({"isError":failed,"content":[{"type":"text","text":serde_json::to_string(&structured).map_err(|error| error.to_string())?}],"structuredContent":structured}),
     )
+}
+
+fn generation_response(
+    generation: Result<ImageGenerationResult, ImageGenerationError>,
+    cleanup_failed: bool,
+) -> Result<(Value, bool), String> {
+    match generation {
+        Ok(result) if cleanup_failed => Ok((
+            json!({"created":result.created,"images":result.images,"generation_completed":true,
+                "error":"Image generation completed, but its adapter process could not be reaped. Do not automatically resend generation"}),
+            true,
+        )),
+        Ok(result) => Ok((
+            serde_json::to_value(result).map_err(|error| error.to_string())?,
+            false,
+        )),
+        Err(error @ ImageGenerationError::OutputProcessing { .. }) => {
+            let message = error.to_string();
+            let ImageGenerationError::OutputProcessing {
+                created, images, ..
+            } = error
+            else {
+                unreachable!()
+            };
+            Ok((
+                json!({"created":created,"images":images,"generation_completed":true,"error":message}),
+                true,
+            ))
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -236,6 +262,45 @@ mod tests {
             );
             assert!(!result.to_string().contains("private-image-key"));
         }
+        for n in [1, 2] {
+            let request: ImageRequest =
+                serde_json::from_value(json!({"prompt":"Draw","n":n})).unwrap();
+            let generation = generate_images(
+                context.default_provider.as_ref().unwrap(),
+                &request,
+                &context.workspace,
+            )
+            .await;
+            let primary_error = generation.as_ref().err().map(ToString::to_string);
+            let (structured, failed) = generation_response(generation, true).unwrap();
+            assert!(failed);
+            assert_eq!(structured["generation_completed"], true);
+            let images = structured["images"].as_array().unwrap();
+            assert_eq!(images.len(), 1);
+            assert!(std::path::Path::new(images[0]["absolute_path"].as_str().unwrap()).is_file());
+            if let Some(primary_error) = primary_error {
+                assert_eq!(structured["error"], primary_error);
+            } else {
+                assert!(structured["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Do not automatically resend"));
+            }
+        }
+        let primary = ImageGenerationError::Api {
+            status: 422,
+            error: Box::new(crate::image_generation::OpenAiImageError {
+                message: "Provider rejection".to_owned(),
+                error_type: None,
+                param: None,
+                code: None,
+            }),
+        };
+        let expected = primary.to_string();
+        assert_eq!(
+            generation_response(Err(primary), true).unwrap_err(),
+            expected
+        );
         server.abort();
     }
 }

@@ -195,11 +195,30 @@ fn validate_descriptor_file(metadata: &fs::Metadata) -> Result<(), String> {
     Ok(())
 }
 
-/// Own the pipe as well as the process: dropping either ends the plugin adapter.
+/// Own the adapter until awaited teardown; dropping it still terminates cancelled work.
 pub(super) struct ProviderProcess {
     pub(super) provider: ImageProvider,
     _stdin: Option<ChildStdin>,
     _child: Child,
+}
+
+impl ProviderProcess {
+    pub(super) async fn shutdown(mut self) -> Result<(), String> {
+        shutdown_process(&mut self._child, self._stdin.take()).await
+    }
+}
+
+async fn shutdown_process(child: &mut Child, stdin: Option<ChildStdin>) -> Result<(), String> {
+    drop(stdin);
+    let failure = || "Could not terminate and reap the image provider plugin".to_owned();
+    if child.try_wait().map_err(|_| failure())?.is_some() {
+        return Ok(());
+    }
+    match child.kill().await {
+        Ok(()) => Ok(()),
+        Err(_) if matches!(child.try_wait(), Ok(Some(_))) => Ok(()),
+        Err(_) => Err(failure()),
+    }
 }
 
 pub(super) async fn start(plugin: &PluginProvider) -> Result<ProviderProcess, String> {
@@ -228,40 +247,54 @@ pub(super) async fn start(plugin: &PluginProvider) -> Result<ProviderProcess, St
         .spawn()
         .map_err(|_| "Could not start the image provider plugin")?;
     let stdin = child.stdin.take();
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("Image provider handshake pipe is unavailable")?;
-    let mut reader = BufReader::new(stdout.take(64 * 1024));
-    let mut line = String::new();
-    tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.read_line(&mut line))
-        .await
-        .map_err(|_| "Timed out waiting for the image provider ready handshake")?
-        .map_err(|_| "Image provider handshake failed")?;
-    let ready: serde_json::Value =
-        serde_json::from_str(&line).map_err(|_| "Invalid image provider handshake")?;
-    let base_url = ready["baseUrl"]
-        .as_str()
-        .ok_or("Image provider handshake requires baseUrl")?;
-    let url = reqwest::Url::parse(base_url).map_err(|_| "Invalid image provider baseUrl")?;
-    if ready["type"] != "wework.image-provider.ready"
-        || ready["protocol"] != "openai-images"
-        || url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
-        || url.port().is_none()
-        || url.path().trim_end_matches('/') != "/v1"
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(
-            "Image provider must expose an authenticated loopback OpenAI Images endpoint".into(),
-        );
+    let ready: Result<String, String> = async {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or("Image provider handshake pipe is unavailable")?;
+        let mut reader = BufReader::new(stdout.take(64 * 1024));
+        let mut line = String::new();
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.read_line(&mut line))
+            .await
+            .map_err(|_| "Timed out waiting for the image provider ready handshake")?
+            .map_err(|_| "Image provider handshake failed")?;
+        let ready: serde_json::Value =
+            serde_json::from_str(&line).map_err(|_| "Invalid image provider handshake")?;
+        let base_url = ready["baseUrl"]
+            .as_str()
+            .ok_or("Image provider handshake requires baseUrl")?;
+        let url = reqwest::Url::parse(base_url).map_err(|_| "Invalid image provider baseUrl")?;
+        if ready["type"] != "wework.image-provider.ready"
+            || ready["protocol"] != "openai-images"
+            || url.scheme() != "http"
+            || url.host_str() != Some("127.0.0.1")
+            || url.port().is_none()
+            || url.path().trim_end_matches('/') != "/v1"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(
+                "Image provider must expose an authenticated loopback OpenAI Images endpoint"
+                    .into(),
+            );
+        }
+        Ok(base_url.to_owned())
     }
+    .await;
+    let base_url = match ready {
+        Ok(base_url) => base_url,
+        Err(error) => {
+            if shutdown_process(&mut child, stdin).await.is_err() {
+                crate::logging::log_executor_event("image provider process cleanup failed", &[]);
+            }
+            return Err(error);
+        }
+    };
     Ok(ProviderProcess {
         provider: ImageProvider {
-            base_url: base_url.to_owned(),
+            base_url,
             api_key: Some(token),
             default_model: Some(plugin.default_model.clone()),
         },
@@ -308,6 +341,82 @@ fn is_python_runner(program: &Path, arguments: &[OsString], executor: &Path) -> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn image_generation_adapter_shutdown_reaps_running_and_exited_children() {
+        let root = tempfile::tempdir().unwrap();
+        let ready = json!({"type":"wework.image-provider.ready","protocol":"openai-images",
+            "baseUrl":"http://127.0.0.1:12345/v1"})
+        .to_string();
+        for (handshake, exits, valid) in [
+            (ready.as_str(), false, true),
+            (ready.as_str(), true, true),
+            ("{}", false, false),
+        ] {
+            let pid_file = root.path().join("adapter.pid");
+            let plugin = PluginProvider {
+                version: 1,
+                id: "fixture".to_owned(),
+                display_name: "Fixture".to_owned(),
+                default_model: "fixture-image".to_owned(),
+                command: "/bin/sh".to_owned(),
+                args: vec![
+                    "-c".to_owned(),
+                    format!(
+                        "printf '%s' \"$$\" > \"$1\"; printf '%s\\n' '{handshake}'; {}",
+                        if exits {
+                            "exit 0"
+                        } else {
+                            "read -r input || :"
+                        },
+                    ),
+                    "adapter".to_owned(),
+                    pid_file.to_str().unwrap().to_owned(),
+                ],
+                env_vars: vec![],
+                root: root.path().to_path_buf(),
+            };
+            let process = start(&plugin).await;
+            let pid: u32 = fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+            if valid {
+                let process = process.unwrap();
+                if exits {
+                    tokio::time::timeout(Duration::from_secs(2), async {
+                        loop {
+                            // Observe an exited child without reaping it before shutdown.
+                            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                            assert_eq!(
+                                unsafe {
+                                    libc::waitid(
+                                        libc::P_PID,
+                                        pid,
+                                        &mut info,
+                                        libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                                    )
+                                },
+                                0
+                            );
+                            if unsafe { info.si_pid() } == pid as libc::pid_t {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                }
+                process.shutdown().await.unwrap();
+            } else {
+                assert!(process.is_err());
+            }
+            assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+    }
 
     #[test]
     fn image_generation_preparation_capability_only_reaches_the_host_runner() {
