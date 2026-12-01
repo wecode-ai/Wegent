@@ -726,6 +726,8 @@ const sharedMessages: Record<
     "todo.title_required": "请输入事项标题",
     "todo.issue_title_placeholder": "目标或事项标题",
     "todo.issue_description": "任务描述",
+    "todo.issue_description_loading": "正在加载描述…",
+    "todo.issue_description_load_failed": "描述加载失败",
     "todo.issue_description_placeholder": "添加描述，说明背景、目标或处理要求…",
     "todo.no_issue_description": "暂无描述",
     "todo.expand_description": "展开描述",
@@ -1401,6 +1403,8 @@ const sharedMessages: Record<
     "todo.title_required": "Enter an issue title",
     "todo.issue_title_placeholder": "Goal or issue title",
     "todo.issue_description": "Issue description",
+    "todo.issue_description_loading": "Loading description…",
+    "todo.issue_description_load_failed": "Failed to load description",
     "todo.issue_description_placeholder":
       "Add a description with background, goals, or requirements…",
     "todo.no_issue_description": "No description yet",

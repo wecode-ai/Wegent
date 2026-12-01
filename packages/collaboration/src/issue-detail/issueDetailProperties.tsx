@@ -390,8 +390,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         <SearchableSelect<IssueAssigneeTarget | IssueAssignmentShortcut['value']>
           testId={isCreate ? 'cloud-todo-create-assignee' : 'cloud-todo-detail-assignee'}
           accessibleLabel={t('todo.assignee', '负责人')}
-          appearance={isCreate ? 'outline' : 'property'}
-          density={isCreate ? 'default' : 'dense'}
+          appearance={twoColumn ? 'property' : 'outline'}
+          density="dense"
           value={assigneeTarget}
           onSearchChange={setAssigneeQuery}
           searchStatus={
@@ -425,7 +425,9 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           disabled={!canAssign || assignmentInFlight}
           className={cn(
             'relative inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-inherit disabled:cursor-default',
-            workspacePanel && 'min-w-0 max-w-full'
+            workspacePanel && 'min-w-0 max-w-full',
+            !twoColumn && propChipClass,
+            !twoColumn && !assigneeName && 'text-text-secondary'
           )}
           triggerContent={assigneeValue}
           searchPlaceholder={t('todo.search_assignee', '搜索负责人')}
@@ -622,6 +624,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     <TagEditor
       key={item ? `issue:${item.id}` : 'create'}
       testIdPrefix={isCreate ? 'cloud-todo-create-tag' : 'cloud-todo-detail-tag'}
+      compact={isCreate && !createProps?.draftForm?.propertiesDisclosure}
       tags={tags}
       onChange={setTags}
       disabled={!editable}
@@ -655,11 +658,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       {statusChip}
       {statusHistoryTrigger}
       {priorityChip}
-      {showAssignee ? (
-        <span className={cn(propChipClass, !assigneeName && 'text-text-secondary')}>
-          {assigneeSelect}
-        </span>
-      ) : null}
+      {showAssignee ? assigneeSelect : null}
       {item && (
         <span
           data-testid="cloud-todo-detail-creator"
@@ -857,6 +856,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         api={editorPort.milestones}
         compact={!isCreate}
         appearance="property"
+        triggerClassName={isCreate ? propChipClass : undefined}
         projectId={project?.id ?? item?.cloud_project_id ?? ''}
         value={isCreate ? createMilestoneId : (item?.milestone_id ?? null)}
         onMissingValue={isCreate ? () => setCreateMilestoneId(null) : undefined}
