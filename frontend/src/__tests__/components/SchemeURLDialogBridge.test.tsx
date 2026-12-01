@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { ToastProvider } from '@/components/ui/toast'
 import { userApis } from '@/apis/user'
 import SchemeURLDialogBridge from '@/components/SchemeURLDialogBridge'
 
@@ -42,6 +43,7 @@ async function openLegacyLink(service: string) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockToast.mockImplementation(() => ({ dismiss: jest.fn() }))
 })
 
 test.each([
@@ -90,9 +92,11 @@ test('ignores an authorization lookup completed after changing tasks', async () 
   window.history.replaceState(null, '', '/chat?taskId=1')
   try {
     await openLegacyLink('ai_table')
+    expect(mockToast).toHaveBeenCalledWith({ title: 'common:loading', duration: Infinity })
     window.history.replaceState(null, '', '/chat?taskId=2')
     await act(async () => finish({ type: 'personal' }))
     expect(screen.queryByText(/^personal:/)).not.toBeInTheDocument()
+    expect(mockToast.mock.results[0].value.dismiss).toHaveBeenCalled()
   } finally {
     window.history.replaceState(null, '', original)
   }
@@ -112,3 +116,19 @@ test.each(['unavailable', 'request failed'])(
     expect(screen.queryByText(/^personal:/)).not.toBeInTheDocument()
   }
 )
+
+test('retries the same authorization lookup after a recoverable failure', async () => {
+  resolveTarget
+    .mockRejectedValueOnce(new Error('temporary failure'))
+    .mockResolvedValueOnce({ type: 'connector', slug: 'dingtalk_sheet' })
+  render(<SchemeURLDialogBridge />)
+  await openLegacyLink('table')
+  const { action } = mockToast.mock.calls.at(-1)![0]
+  render(<ToastProvider>{action}</ToastProvider>)
+  await act(async () => fireEvent.click(screen.getByTestId('retry-mcp-authorization-lookup')))
+  expect(resolveTarget.mock.calls).toEqual([
+    ['dingtalk', 'table'],
+    ['dingtalk', 'table'],
+  ])
+  expect(screen.getByText('connector:dingtalk_sheet')).toBeInTheDocument()
+})

@@ -8,6 +8,7 @@ import { useEffect, useCallback, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 
 import { useToast } from '@/hooks/use-toast'
+import { ToastAction } from '@/components/ui/toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { paths } from '@/config/paths'
 import { getCodingEntryHref, openNavigationHref } from '@/config/coding-route'
@@ -40,10 +41,12 @@ export default function SchemeURLDialogBridge() {
   const [isConnectorOAuthOpen, setIsConnectorOAuthOpen] = useState(false)
   const [activeModal, setActiveModal] = useState<OpenDialogDetail | null>(null)
   const authorizationRequest = useRef(0)
+  const dismissAuthorizationToast = useRef<(() => void) | null>(null)
 
   useEffect(
     () => () => {
       authorizationRequest.current += 1
+      dismissAuthorizationToast.current?.()
     },
     []
   )
@@ -64,13 +67,16 @@ export default function SchemeURLDialogBridge() {
   }, [])
 
   const openMcpAuthorization = useCallback(
-    async (source: { slug: string } | { provider: string; service: string }) => {
+    async function lookup(source: { slug: string } | { provider: string; service: string }) {
       const request = ++authorizationRequest.current
       const href = window.location.href
       const isCurrent = () =>
         request === authorizationRequest.current && href === window.location.href
       setIsMcpProviderConfigOpen(false)
       setIsConnectorOAuthOpen(false)
+      dismissAuthorizationToast.current?.()
+      const pending = toast({ title: t('common:loading'), duration: Infinity })
+      dismissAuthorizationToast.current = pending.dismiss
       try {
         const target =
           'slug' in source
@@ -92,10 +98,24 @@ export default function SchemeURLDialogBridge() {
         }
       } catch {
         if (!isCurrent()) return
-        toast({
+        const retry = t('common:integrations.connector_apps.retry')
+        dismissAuthorizationToast.current = toast({
           variant: 'destructive',
           title: t('common:integrations.connector_apps.load_failed'),
-        })
+          action: (
+            <ToastAction
+              altText={retry}
+              data-testid="retry-mcp-authorization-lookup"
+              onClick={() => {
+                if (isCurrent()) void lookup(source)
+              }}
+            >
+              {retry}
+            </ToastAction>
+          ),
+        }).dismiss
+      } finally {
+        pending.dismiss()
       }
     },
     [t, toast]
