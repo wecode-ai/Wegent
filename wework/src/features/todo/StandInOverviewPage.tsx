@@ -1331,7 +1331,7 @@ export function StandInOverviewPage({
         })
       }
       bypass={Boolean(
-        (deviceId && state.currentDeviceId && deviceId !== state.currentDeviceId) ||
+        (!starterHome && deviceId && state.currentDeviceId && deviceId !== state.currentDeviceId) ||
         props.initialProfileId ||
         profile ||
         (roleId && primaryDeviceId && primaryDeviceId !== deviceId) ||
