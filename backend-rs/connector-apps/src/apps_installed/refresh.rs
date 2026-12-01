@@ -213,35 +213,30 @@ where
     let form = request.form(&refresh_token);
     // A rejected request and a rejected payload both mean the stored grant is
     // unusable, so both must clear it before reporting the rejection.
-    let payload = match request_tokens(&app.slug, request.endpoint(config), &form).await {
-        Ok(payload) => payload,
+    let grant = match request_tokens(&app.slug, request.endpoint(config), &form).await {
+        Ok(grant) => grant,
         Err(RefreshError::Rejected) => {
             return reject_grant(mysql, &row, expected, app, user_id).await;
         }
         Err(error) => return Err(error),
     };
 
-    match parse_grant(&payload) {
-        Ok(grant) => {
-            let document = connection_payload(&app.slug, &previous, &grant, &refresh_token)?;
-            if write_json_if_grant(
-                mysql,
-                row.kinds_id,
-                &document,
-                expected,
-                &previous.access_token_encrypted,
-            )
-            .await?
-                == 0
-            {
-                // Another attempt already rotated or revoked this grant; its
-                // result is authoritative and ours is dropped.
-                return reload(mysql, &app.slug, user_id).await;
-            }
-            reload(mysql, &app.slug, user_id).await
-        }
-        Err(error) => Err(error),
+    let document = connection_payload(&app.slug, &previous, &grant, &refresh_token)?;
+    if write_json_if_grant(
+        mysql,
+        row.kinds_id,
+        &document,
+        expected,
+        &previous.access_token_encrypted,
+    )
+    .await?
+        == 0
+    {
+        // Another attempt already rotated or revoked this grant; its result
+        // is authoritative and ours is dropped.
+        return reload(mysql, &app.slug, user_id).await;
     }
+    reload(mysql, &app.slug, user_id).await
 }
 
 /// Clear the stored grant, but only while it is still the one this attempt
@@ -333,7 +328,7 @@ async fn request_tokens(
     connector: &str,
     endpoint: &str,
     form: &[(&str, &str)],
-) -> Result<Value, RefreshError> {
+) -> Result<TokenGrant, RefreshError> {
     let client = HttpClient::builder()
         .connect_timeout(REFRESH_TIMEOUT)
         .read_timeout(REFRESH_TIMEOUT)
@@ -355,11 +350,10 @@ async fn request_tokens(
     if !status.is_success()
         && (!status.is_client_error() || status == StatusCode::TOO_MANY_REQUESTS)
     {
-        return Err(report_token_endpoint_failure(
-            connector,
-            status,
-            upstream_request_id.as_deref(),
-        ));
+        report_token_endpoint_failure(connector, status, upstream_request_id.as_deref());
+        return Err(RefreshError::Provider(format!(
+            "token endpoint answered {status}"
+        )));
     }
     let payload = response.json::<Value>().await;
     if let Ok(payload) = &payload
@@ -376,28 +370,31 @@ async fn request_tokens(
         return Err(RefreshError::Rejected);
     }
     if !status.is_success() {
-        return Err(report_token_endpoint_failure(
-            connector,
-            status,
-            upstream_request_id.as_deref(),
-        ));
+        report_token_endpoint_failure(connector, status, upstream_request_id.as_deref());
+        return Err(RefreshError::Provider(format!(
+            "token endpoint answered {status}"
+        )));
     }
-    payload.map_err(|error| RefreshError::Provider(error.to_string()))
+    payload
+        .map_err(|error| RefreshError::Provider(error.to_string()))
+        .and_then(|payload| parse_grant(&payload))
+        .inspect_err(|_| {
+            report_token_endpoint_failure(connector, status, upstream_request_id.as_deref());
+        })
 }
 
 fn report_token_endpoint_failure(
     connector: &str,
     status: StatusCode,
     upstream_request_id: Option<&str>,
-) -> RefreshError {
+) {
     tracing::warn!(
         connector,
         request_id = crate::request_id().as_deref(),
         upstream_http_status = status.as_u16(),
         upstream_request_id,
-        "connector token endpoint returned an unsuccessful response"
+        "connector token endpoint did not return a usable grant"
     );
-    RefreshError::Provider(format!("token endpoint answered {status}"))
 }
 
 fn rejected_grant(payload: &Value) -> Option<&'static str> {

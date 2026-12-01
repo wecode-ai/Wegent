@@ -124,7 +124,7 @@ async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
         body.len()
     ))
     .await;
-    let payload = request_tokens(
+    let grant = request_tokens(
         "documents",
         &endpoint,
         &[
@@ -134,7 +134,6 @@ async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
     )
     .await
     .expect("the original grant can refresh after throttling clears");
-    let grant = parse_grant(&payload).expect("the renewed grant decodes");
     assert_eq!(grant.access_token, "renewed-access");
     assert_eq!(grant.refresh_token.as_deref(), Some("renewed-refresh"));
 }
@@ -314,14 +313,13 @@ async fn github_exchanges_a_valid_grant_over_http() {
     };
     let request = token_request(&github_app(), &config).expect("GitHub is configured");
 
-    let payload = request_tokens(
+    let grant = request_tokens(
         "github",
         request.endpoint(&config),
         &request.form("ghr-old"),
     )
     .await
     .expect("the GitHub endpoint issued a grant");
-    let grant = parse_grant(&payload).expect("the grant decodes");
 
     assert_eq!(grant.access_token, "gh-access");
     assert_eq!(grant.refresh_token.as_deref(), Some("gh-refresh-new"));
@@ -629,6 +627,48 @@ impl tracing::Subscriber for RefreshLogCapture {
 
 /// Check the observable log against HTTP and OAuth failures without leaking the
 /// request form, transport URL, or provider response.
+#[tokio::test]
+async fn unusable_success_responses_log_safe_diagnostics() {
+    for body in [
+        r#"{"error":"invalid_client","error_description":"private-provider-response"}"#,
+        r#"{"error":"private-malformed-response""#,
+    ] {
+        let endpoint = serve_owned_response(format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-acs-request-id: upstream-200\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        let capture = RefreshLogCapture::default();
+        let result = capture
+            .capture(crate::with_request_id(
+                Some(crate::LogRequestId(Some("wegent-200"))),
+                request_tokens(
+                    "documents",
+                    &endpoint,
+                    &[("refresh_token", "private-token")],
+                ),
+            ))
+            .await;
+        assert!(matches!(result, Err(RefreshError::Provider(_))));
+        let events = capture.0.lock().unwrap();
+        let event = events
+            .iter()
+            .find(|event| event.contains("upstream_http_status=200"))
+            .expect("unusable response retains upstream metadata");
+        for field in [
+            "connector=\"documents\"",
+            "upstream_request_id=\"upstream-200\"",
+            "request_id=\"wegent-200\"",
+        ] {
+            assert!(
+                event.split_whitespace().any(|value| value == field),
+                "{event}"
+            );
+        }
+        assert!(events.iter().all(|event| !event.contains("private")));
+    }
+}
+
 #[tokio::test]
 async fn token_endpoint_rejects_grants_and_logs_safe_diagnostics() {
     for (status, status_code, code) in [

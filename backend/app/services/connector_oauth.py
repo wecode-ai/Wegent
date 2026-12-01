@@ -92,7 +92,7 @@ def _report_refresh_response_failure(
         (
             "connector token endpoint rejected the refresh token"
             if code is not None
-            else "connector token endpoint returned an unsuccessful response"
+            else "connector token endpoint did not return a usable grant"
         ),
         slug,
         response.status_code,
@@ -612,14 +612,20 @@ class ConnectorOAuthService:
                     data=data,
                 )
                 response.raise_for_status()
-                payload = response.json()
+                try:
+                    payload = response.json()
+                except ValueError:
+                    _report_refresh_response_failure(connection.slug, response, None)
+                    raise
             if code := _refresh_rejection_code(payload):
                 _report_refresh_response_failure(connection.slug, response, code)
                 raise _RejectedRefresh("Connector rejected the refresh grant")
             if not isinstance(payload, dict):
+                _report_refresh_response_failure(connection.slug, response, None)
                 raise ValueError("Connector returned an invalid token payload")
             access_token = str(payload.get("access_token") or "")
             if not access_token or payload.get("error"):
+                _report_refresh_response_failure(connection.slug, response, None)
                 raise ValueError("Connector token refresh failed")
             scope_value = str(payload.get("scope") or "")
             scopes = (

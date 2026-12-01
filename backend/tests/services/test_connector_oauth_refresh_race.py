@@ -429,6 +429,32 @@ async def test_rate_limited_refresh_keeps_the_grant_for_a_successful_retry(
 
 
 @pytest.mark.asyncio
+async def test_oauth_error_in_success_response_logs_safe_diagnostics(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _create_app(test_db, test_user)
+    stale = _connect(test_db, test_user, access="A0", refresh="private-refresh")
+    _install_token_endpoint(
+        monkeypatch,
+        lambda _data: {
+            "error": "invalid_client",
+            "error_description": "private-provider-response",
+        },
+    )
+
+    assert await ConnectorOAuthService.refresh_connection(test_db, stale) is None
+
+    current = _current(test_db, test_user)
+    assert current is not None
+    assert current.refresh_token() == "private-refresh"
+    assert f"connector={SLUG} upstream_http_status=200" in caplog.text
+    assert "private-" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_rejected_current_grant_still_clears_its_refresh_token(
     test_db: Session,
     test_user: User,
