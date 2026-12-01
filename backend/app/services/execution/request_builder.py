@@ -2417,11 +2417,22 @@ class TaskRequestBuilder:
             ghost_skill_refs = {}
             ghost_plugins = []
             ghost_exclusive_resources = []
+            ghost_preload_skills = []
 
             if bot_spec.ghostRef:
-                merged = self._get_bot_ghost_capabilities(bot, team)
-                ghost_exclusive_resources = merged.exclusive_resources
-                if bot_spec.capability_mode != "follow_device":
+                if bot_spec.capability_mode == "follow_device":
+                    try:
+                        merged = self._get_bot_ghost_capabilities(bot, team)
+                    except ValueError:
+                        logger.warning(
+                            "Could not load Ghost resource declarations for follow-device bot=%s",
+                            bot.name,
+                        )
+                    else:
+                        ghost_exclusive_resources = merged.exclusive_resources
+                else:
+                    merged = self._get_bot_ghost_capabilities(bot, team)
+                    ghost_exclusive_resources = merged.exclusive_resources
                     ghost_skill_refs = {
                         name: ref.model_dump()
                         for name, ref in merged.skill_refs.items()
@@ -2432,6 +2443,7 @@ class TaskRequestBuilder:
                     ]
                     ghost_skills = list(merged.skills)
                     ghost_plugins = list(merged.plugins)
+                    ghost_preload_skills = list(merged.preload_skills)
 
             # Resolve agent_config from model binding
             if runtime_model_config:
@@ -2481,7 +2493,7 @@ class TaskRequestBuilder:
                 "exclusive_resources": ghost_exclusive_resources,
                 "skills": ghost_skills,
                 "skill_refs": ghost_skill_refs,
-                "preload_skills": (list(merged.preload_skills) if ghost_skills else []),
+                "preload_skills": ghost_preload_skills if ghost_skills else [],
                 "capability_mode": bot_spec.capability_mode,
                 "role": member.role if member and member.role else "worker",
                 "base_image": base_image,

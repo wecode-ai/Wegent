@@ -1383,6 +1383,7 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
 
         # Update team based on update_data
         team_crd = Team.model_validate(team.json)
+        previous_collaboration_model = team_crd.spec.collaborationModel
         if "workflow" in update_data:
             team_crd.spec.collaborationModel = (update_data["workflow"] or {}).get(
                 "mode", "pipeline"
@@ -1458,7 +1459,8 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
                 members.append(member)
             team_crd.spec.members = members
         elif (
-            team_crd.spec.collaborationModel != "pipeline"
+            team_crd.spec.collaborationModel != previous_collaboration_model
+            and team_crd.spec.collaborationModel != "pipeline"
             and len(team_crd.spec.members) > 1
         ):
             self._validate_member_shells(

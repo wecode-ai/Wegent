@@ -200,6 +200,8 @@ def test_pipeline_accepts_mixed_runtime_and_coordinate_requires_same_runtime(
         user_id=test_user.id,
     )
     assert [member["bot_id"] for member in saved["bots"]] == [leader.id, planner.id]
+    planner.is_active = False
+    test_db.commit()
     saved = team_kinds_service.update_with_user(
         test_db,
         team_id=team_id,
@@ -207,3 +209,4 @@ def test_pipeline_accepts_mixed_runtime_and_coordinate_requires_same_runtime(
         user_id=test_user.id,
     )
     assert saved["description"] == "Updated coordinate description"
+    assert [member["bot_id"] for member in saved["bots"]] == [leader.id]

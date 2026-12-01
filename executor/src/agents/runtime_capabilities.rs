@@ -694,11 +694,15 @@ async fn deploy_shared_role_skills(
         if !roles.native.contains_key(&role) || !nonempty_grant(bot.get("skills")) {
             continue;
         }
-        let mut member = request.clone();
-        member.bot = json!([bot]);
         // Task-level references belong to the lead. Let the existing downloader
         // resolve each member's exact references in the original Team context.
-        member.extra.clear();
+        let member = ExecutionRequest {
+            task_id: request.task_id.clone(),
+            team_namespace: request.team_namespace.clone(),
+            auth_token: request.auth_token.clone(),
+            skill_identity_token: request.skill_identity_token.clone(),
+            ..Default::default()
+        };
         let stage = tempfile::tempdir_in(skills_dir).map_err(|error| error.to_string())?;
         let Some(plan) = build_skill_deployment_plan(
             bot,
@@ -1912,7 +1916,10 @@ fn bind_claude_roles(
     if !roles.is_empty() {
         let mut definitions = serde_json::to_value(&roles).map_err(|e| e.to_string())?;
         for (role, aliases) in skill_aliases {
-            if let Some(skills) = definitions[role]["skills"].as_array_mut() {
+            if let Some(skills) = definitions[role]
+                .get_mut("skills")
+                .and_then(Value::as_array_mut)
+            {
                 for skill in skills {
                     if let Some(alias) = skill.as_str().and_then(|name| aliases.get(name)) {
                         *skill = json!(alias);
@@ -2848,7 +2855,7 @@ mod tests {
                          "native_capability_scope": "bot", "skills": ["leader-skill"],
                          "skill_refs": {"leader-skill": {"skill_id": 44, "namespace": "default"}}},
                         {"id": 2, "name": "worker", "shell_type": "ClaudeCode",
-                         "skills": ["member-skill"], "preload_skills": ["member-skill"],
+                         "skills": ["member-skill"],
                          "skill_refs": {"member-skill": {"skill_id": 45, "namespace": "default"}}}
                     ]),
                     ..Default::default()
@@ -2876,7 +2883,15 @@ mod tests {
                     .find(|pair| pair[0] == "--agents")
                     .unwrap();
                 let roles: Value = serde_json::from_str(&definitions[1]).unwrap();
-                let alias = roles["worker-2"]["skills"][0].as_str().unwrap();
+                let worker = &roles["worker-2"];
+                assert!(worker.get("skills").is_none());
+                let alias = worker["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .find_map(|line| line.split_once("member-skill = "))
+                    .unwrap()
+                    .1;
                 assert!(home.join("skills/leader-skill/SKILL.md").is_file());
                 assert!(home.join("skills").join(alias).join("SKILL.md").is_file());
                 assert_eq!(

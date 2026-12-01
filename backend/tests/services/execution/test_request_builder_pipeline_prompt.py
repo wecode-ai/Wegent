@@ -120,9 +120,12 @@ def _create_pipeline_team(
     return team
 
 
-@pytest.mark.parametrize("capability_mode", ["manual", "follow_device"])
+@pytest.mark.parametrize(
+    ("capability_mode", "missing_base"),
+    [("manual", False), ("follow_device", False), ("follow_device", True)],
+)
 def test_pipeline_bot_config_uses_current_stage_member_prompt(
-    test_db, mocker, capability_mode
+    test_db, mocker, caplog, capability_mode, missing_base
 ):
     """Pipeline stage two uses stage two bot and member prompt in runtime config."""
     user_id = 7
@@ -132,16 +135,19 @@ def test_pipeline_bot_config_uses_current_stage_member_prompt(
         name="stage-one-ghost",
         system_prompt="STAGE_ONE_GHOST_PROMPT",
     )
+    capabilities = {
+        "exclusive_resources": ["stage-two"],
+        "skills": ["stage-two"],
+        "mcpServers": {"stage-two": {"url": "https://example.test/mcp"}},
+    }
+    if missing_base:
+        capabilities["baseGhostRef"] = {"name": "missing-base", "namespace": "default"}
     _create_ghost(
         test_db,
         user_id=user_id,
         name="stage-two-ghost",
         system_prompt="STAGE_TWO_GHOST_PROMPT",
-        capabilities={
-            "exclusive_resources": ["stage-two"],
-            "skills": ["stage-two"],
-            "mcpServers": {"stage-two": {"url": "https://example.test/mcp"}},
-        },
+        capabilities=capabilities,
     )
     first_bot = _create_bot(
         test_db,
@@ -185,7 +191,11 @@ def test_pipeline_bot_config_uses_current_stage_member_prompt(
     assert bot_configs[0]["role"] == "worker"
     assert "STAGE_TWO_GHOST_PROMPT" in bot_configs[0]["system_prompt"]
     assert "STAGE_TWO_MEMBER_PROMPT" in bot_configs[0]["system_prompt"]
-    assert bot_configs[0]["exclusive_resources"] == ["stage-two"]
+    assert bot_configs[0]["exclusive_resources"] == (
+        [] if missing_base else ["stage-two"]
+    )
+    if missing_base:
+        assert "Could not load Ghost resource declarations" in caplog.text
     expected_names = [] if capability_mode == "follow_device" else ["stage-two"]
     assert bot_configs[0]["skills"] == expected_names
     assert [
