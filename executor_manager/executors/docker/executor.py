@@ -966,9 +966,8 @@ class DockerExecutor(Executor):
         if exit_code == "126":
             return "Permission denied or not executable: The entrypoint exists but cannot be executed."
 
-        # Default message with logs excerpt
-        logs_excerpt = logs[:500] if len(logs) > 500 else logs
-        return f"Container exited with code {exit_code}. Logs: {logs_excerpt}"
+        # Container output may contain credentials. Only report known diagnostics.
+        return f"Container exited with code {exit_code}. Check the container logs for details."
 
     def _ensure_executor_binary_updated(self, executor_image: str) -> None:
         """

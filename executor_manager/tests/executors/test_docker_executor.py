@@ -1005,7 +1005,7 @@ class TestDockerExecutor:
         mock_subprocess.run.side_effect = [
             MagicMock(returncode=0, stdout="validation-container-id\n"),
             MagicMock(returncode=0, stdout="exited\n"),  # container status
-            MagicMock(returncode=0, stdout="executor crashed\n"),  # logs
+            MagicMock(returncode=0, stdout="executor crashed: issued-token\n"),
             MagicMock(returncode=0, stdout="1\n"),  # exit code
         ]
         mocker.patch.object(executor, "_get_base_image_from_task", return_value="base")
@@ -1013,7 +1013,7 @@ class TestDockerExecutor:
         mocker.patch.object(
             executor, "_prepare_docker_command", return_value=["docker", "run", "base"]
         )
-        mocker.patch.object(executor, "_report_validation_stage")
+        validation_report = mocker.patch.object(executor, "_report_validation_stage")
         mocker.patch.object(docker_executor_module.time, "sleep")
         delete = mocker.patch.object(
             docker_executor_module,
@@ -1021,10 +1021,14 @@ class TestDockerExecutor:
             return_value={"status": "success"},
         )
 
-        with pytest.raises(RuntimeError, match="Container exited immediately"):
+        with pytest.raises(RuntimeError, match="Container exited immediately") as error:
             executor.create_instance(
                 task, executor._extract_task_info(task), "validation-executor"
             )
+        assert "issued-token" not in str(error.value)
+        for report in validation_report.call_args_list:
+            assert "issued-token" not in report.kwargs["message"]
+            assert "issued-token" not in report.kwargs.get("error_message", "")
 
         if keep_failed:
             delete.assert_not_called()
