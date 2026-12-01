@@ -902,7 +902,9 @@ class SandboxManager(metaclass=SingletonMeta):
                 return False, SandboxLifecycleUnavailable(
                     f"Could not delete sandbox {sandbox_id}"
                 )
-            if not self._repository.delete_sandbox_if_current(sandbox_id, sandbox):
+            if not self._repository.delete_sandbox_if_current(
+                sandbox_id, sandbox, lease_owner=(lease.lock_name, lease.owner_token)
+            ):
                 return False, SandboxLifecycleUnavailable(
                     f"Could not clear sandbox {sandbox_id} metadata"
                 )
@@ -1201,7 +1203,9 @@ class SandboxManager(metaclass=SingletonMeta):
         try:
             if sandbox is not None and sandbox.cleanup_container_removed:
                 result["redis_cleared"] = self._repository.delete_sandbox_if_current(
-                    sandbox_id, sandbox
+                    sandbox_id,
+                    sandbox,
+                    lease_owner=(lease.lock_name, lease.owner_token),
                 )
                 return {
                     **result,
@@ -1254,7 +1258,11 @@ class SandboxManager(metaclass=SingletonMeta):
             if delete_status.get("status") in ("success", "not_found"):
                 result["redis_cleared"] = (
                     sandbox is None or self._record_container_removal(sandbox, lease)
-                ) and self._repository.delete_sandbox_if_current(sandbox_id, sandbox)
+                ) and self._repository.delete_sandbox_if_current(
+                    sandbox_id,
+                    sandbox,
+                    lease_owner=(lease.lock_name, lease.owner_token),
+                )
         except Exception as e:
             result["delete_result"] = {"status": "failed", "error_msg": str(e)}
 
@@ -2088,74 +2096,37 @@ class SandboxManager(metaclass=SingletonMeta):
                 sandbox_age,
                 last_heartbeat,
             )
-            await self._handle_executor_dead(
-                sandbox_id,
-                last_heartbeat or sandbox.last_activity_at,
-            )
+            await self._handle_executor_dead(sandbox, lease)
         finally:
             await self._release_task_lifecycle_lease(lease)
 
     async def _handle_executor_dead(
-        self, sandbox_id: str, last_heartbeat: float
+        self, sandbox: Sandbox, lease: _TaskLifecycleLease
     ) -> None:
-        """Handle executor container death.
+        """Preserve the failed runtime's status for polling and later GC."""
+        failed = replace(sandbox)
+        failed.set_failed("Sandbox crashed")
+        owner = (lease.lock_name, lease.owner_token)
+        if lease.lost.is_set() or not self._repository.save_sandbox(
+            failed, lease_owner=owner
+        ):
+            return
 
-        Marks the sandbox as failed and all running executions as failed.
-        Does NOT delete sandbox data immediately - lets GC handle cleanup later
-        so clients can still poll for execution status.
+        executions, _ = self._repository.list_executions(sandbox.sandbox_id)
+        for execution in executions:
+            if execution.status is ExecutionStatus.RUNNING:
+                execution.set_failed("Sandbox crashed")
+                self._repository.save_execution(
+                    execution,
+                    expected_runtime=sandbox,
+                    lease_owner=owner,
+                    expected_status=ExecutionStatus.RUNNING,
+                )
 
-        Args:
-            sandbox_id: Sandbox ID (task_id as string)
-            last_heartbeat: Last heartbeat timestamp
-        """
-        logger.warning(
-            f"[SandboxManager] Handling executor death: sandbox_id={sandbox_id}"
+        # Keep the session available for polling and later GC.
+        await self._await_sandbox_deletion(
+            lambda: self._delete_sandbox_container(sandbox, lease)
         )
-
-        heartbeat_mgr = get_heartbeat_manager()
-
-        # Mark all running executions as failed
-        try:
-            executions, _ = await self.list_executions(sandbox_id)
-            for execution in executions:
-                if execution.status == ExecutionStatus.RUNNING:
-                    execution.set_failed("Sandbox crashed")
-                    self._repository.save_execution(execution)
-                    logger.info(
-                        f"[SandboxManager] Marked execution {execution.execution_id} as failed "
-                        f"due to executor death"
-                    )
-        except Exception as e:
-            logger.error(f"[SandboxManager] Error marking executions as failed: {e}")
-
-        # Clean up heartbeat key
-        await heartbeat_mgr.delete_heartbeat(sandbox_id)
-
-        # Mark sandbox as failed but don't delete data yet
-        # This allows clients to poll for execution status
-        # GC will clean up the data later
-        sandbox = self._repository.load_sandbox(sandbox_id)
-        if sandbox:
-            sandbox.set_failed("Sandbox crashed")
-            self._repository.save_sandbox(sandbox)
-            # Remove from active set to prevent repeated heartbeat checks
-            self._repository.remove_from_active_set(sandbox_id)
-            logger.info(
-                f"[SandboxManager] Marked sandbox {sandbox_id} as failed, "
-                "data preserved for client polling"
-            )
-
-            # Try to delete container (but don't delete Redis data)
-            try:
-                executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
-                result = executor.delete_executor(sandbox.container_name)
-
-                if result.get("status") not in ("success", "not_found"):
-                    logger.warning(
-                        f"[SandboxManager] Failed to delete container: {result.get('error_msg')}"
-                    )
-            except Exception as e:
-                logger.warning(f"[SandboxManager] Error deleting container: {e}")
 
     async def _terminate_expired_sandbox(self, task_id_str: str) -> None:
         """Terminate a single expired sandbox.
@@ -2248,7 +2219,9 @@ class SandboxManager(metaclass=SingletonMeta):
 
         status = str((result or {}).get("status", "")).lower()
         if status in {"success", "not_found"}:
-            if self._repository.delete_sandbox_if_current(task_id, None):
+            if self._repository.delete_sandbox_if_current(
+                task_id, None, lease_owner=(lease.lock_name, lease.owner_token)
+            ):
                 logger.info(
                     "[SandboxManager] Removed orphaned executor task_id=%s status=%s",
                     task_id,

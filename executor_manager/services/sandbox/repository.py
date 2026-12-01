@@ -69,7 +69,8 @@ if ARGV[7] ~= "" then
     if redis.call("GET", KEYS[2]) ~= ARGV[7] then
         return 0
     end
-else
+end
+if ARGV[7] == "" or ARGV[8] ~= "" then
     local current_raw = redis.call("HGET", KEYS[1], ARGV[4])
     if not current_raw then
         return 0
@@ -451,7 +452,11 @@ class SandboxRepository(metaclass=SingletonMeta):
             return False
 
     def delete_sandbox_if_current(
-        self, sandbox_id: str, expected_runtime: Sandbox | None
+        self,
+        sandbox_id: str,
+        expected_runtime: Sandbox | None,
+        *,
+        lease_owner: tuple[str, str],
     ) -> bool:
         """Remove the session and indexes if the expected runtime has not changed."""
         client = self.redis_client
@@ -459,10 +464,14 @@ class SandboxRepository(metaclass=SingletonMeta):
             return False
 
         task_id = str(int(sandbox_id))
+        lock_name, owner = lease_owner
+        lock_key = f"{LOCK_KEY_PREFIX}{lock_name}"
         hash_key = f"{SESSION_HASH_PREFIX}{task_id}"
         try:
             with client.pipeline() as pipe:
-                pipe.watch(hash_key)
+                pipe.watch(lock_key, hash_key)
+                if pipe.get(lock_key) != owner:
+                    return False
                 raw = pipe.hget(hash_key, SANDBOX_FIELD_NAME)
                 current = json.loads(raw) if raw is not None else {}
                 if expected_runtime is None:
@@ -471,6 +480,8 @@ class SandboxRepository(metaclass=SingletonMeta):
                 elif (
                     current.get("created_at") != expected_runtime.created_at
                     or current.get("container_name") != expected_runtime.container_name
+                    or current.get("last_activity_at", current.get("created_at"))
+                    != expected_runtime.last_activity_at
                     or current.get("status") != SandboxStatus.TERMINATING.value
                 ):
                     return False

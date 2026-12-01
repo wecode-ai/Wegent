@@ -97,18 +97,24 @@ def test_conditional_delete_preserves_a_replacement(
 ):
     repository = _create_repository(mocker, mock_redis_client)
     pipe = mock_redis_client.pipeline.return_value.__enter__.return_value
+    pipe.get.return_value = "owner"
     pipe.hget.return_value = json.dumps(
         {
             "created_at": sample_sandbox.created_at + (0 if replace_after_read else 1),
             "container_name": sample_sandbox.container_name,
+            "last_activity_at": sample_sandbox.last_activity_at,
             "status": "terminating",
         }
     )
     if replace_after_read:
         pipe.execute.side_effect = redis.WatchError
 
-    assert repository.delete_sandbox_if_current("12345", sample_sandbox) is False
-    pipe.watch.assert_called_once_with("wegent-sandbox-session:12345")
+    assert not repository.delete_sandbox_if_current(
+        "12345", sample_sandbox, lease_owner=("task-lifecycle:12345", "owner")
+    )
+    pipe.watch.assert_called_once_with(
+        "wegent-sandbox:lock:task-lifecycle:12345", "wegent-sandbox-session:12345"
+    )
     if replace_after_read:
         pipe.execute.assert_called_once()
     else:
