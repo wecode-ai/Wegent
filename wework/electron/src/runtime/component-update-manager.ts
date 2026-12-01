@@ -105,6 +105,8 @@ export interface ComponentPaths {
 export interface ComponentCacheUsage {
   directories: number
   bytes: number
+  /** A stage or activation was in flight, so nothing was measured or removed. */
+  deferred?: boolean
 }
 
 interface SupersededBlob {
@@ -884,16 +886,21 @@ export class ComponentUpdateManager {
     return targets
   }
 
-  /** Only settled states are swept, so a caller can measure or reclaim at any time. */
-  private async settledSupersededBlobs(): Promise<SupersededBlob[]> {
+  /**
+   * The targets a settled launch may reclaim, or `null` when a stage or an
+   * activation is in flight and nothing can be measured yet. `null` is distinct
+   * from an empty list so callers can report "not now" instead of "nothing here".
+   */
+  private async settledSupersededBlobs(): Promise<SupersededBlob[] | null> {
     const state = await this.readState()
-    if (this.activeStage || state.activationInProgress) return []
+    if (this.activeStage || state.activationInProgress) return null
     return this.supersededBlobs(state)
   }
 
   /** What a sweep would reclaim right now, without removing anything. */
   async componentCacheUsage(): Promise<ComponentCacheUsage> {
     const targets = await this.settledSupersededBlobs()
+    if (!targets) return { directories: 0, bytes: 0, deferred: true }
     let bytes = 0
     for (const target of targets) bytes += await directoryBytes(target.path)
     return { directories: targets.length, bytes }
@@ -902,8 +909,15 @@ export class ComponentUpdateManager {
   /** Reclaim superseded component blobs. Safe to call from a settled launch. */
   async pruneCache(): Promise<ComponentCacheUsage> {
     const targets = await this.settledSupersededBlobs()
+    if (!targets) return { directories: 0, bytes: 0, deferred: true }
     let bytes = 0
+    let directories = 0
     for (const target of targets) {
+      // Selection happened once, so re-check the two things that could have
+      // changed since: a stage may have started, and a stage that reused this
+      // directory may have committed it to `pending`. Stop rather than guess.
+      if (this.activeStage) break
+      if (retainedBlobs(await this.readState()).get(target.id)?.has(target.archiveSha256)) continue
       const size = await directoryBytes(target.path)
       await rm(target.path, { recursive: true, force: true })
       this.log({
@@ -912,8 +926,9 @@ export class ComponentUpdateManager {
         archiveSha256: target.archiveSha256,
       })
       bytes += size
+      directories += 1
     }
-    return { directories: targets.length, bytes }
+    return { directories, bytes }
   }
 }
 

@@ -2385,6 +2385,7 @@
     "component_cache_confirm": "清理",
     "component_cache_dismiss": "关闭",
     "component_cache_empty": "没有发现可清理的历史组件副本。",
+    "component_cache_busy": "Wework 正在更新组件，请等更新完成后再试。",
     "component_cache_done": "已释放 {{size}}。",
     "component_cache_failed": "组件缓存清理失败。",
     "core_dsh_plugins_title": "Wework 插件",

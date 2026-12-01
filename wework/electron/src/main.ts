@@ -2050,15 +2050,19 @@ function installApplicationMenu(): void {
 async function cleanupComponentCacheFromMenu(): Promise<void> {
   const window = applicationMenuWindow()
   if (!window || window.isDestroyed()) return
-  const copy = await readNativeDialogCopy(nativeDialogLanguage)
+  // The locale bundle is read here rather than outside the boundary: a broken
+  // install must still be able to say that the cleanup failed.
+  let copy: Record<string, string> = {}
   try {
+    copy = await readNativeDialogCopy(nativeDialogLanguage)
     await offerComponentCacheCleanup(window, copy)
   } catch (error) {
     console.error('[component-cache] cleanup failed', error)
+    const fallback = fallbackDialogCopy(nativeDialogLanguage)
     await dialog.showMessageBox(window, {
       type: 'error',
-      message: copy.component_cache_failed,
-      buttons: [copy.component_cache_dismiss],
+      message: copy.component_cache_failed ?? fallback.failed,
+      buttons: [copy.component_cache_dismiss ?? fallback.dismiss],
       defaultId: 0,
       cancelId: 0,
     })
@@ -2072,6 +2076,16 @@ async function offerComponentCacheCleanup(
   const controller = componentUpdates
   if (!controller) throw new Error('The desktop components are not prepared yet')
   const usage = await controller.componentCacheUsage()
+  if (usage.deferred) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: copy.component_cache_busy,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
   if (usage.directories === 0) {
     await dialog.showMessageBox(window, {
       type: 'info',
@@ -2104,6 +2118,13 @@ async function offerComponentCacheCleanup(
     defaultId: 0,
     cancelId: 0,
   })
+}
+
+/** Used only when the locale bundle cannot be read, so the dialog still speaks. */
+function fallbackDialogCopy(language: string | undefined): { failed: string; dismiss: string } {
+  return (language ?? app.getLocale()).toLowerCase().startsWith('en')
+    ? { failed: 'The component cache could not be cleaned up.', dismiss: 'Close' }
+    : { failed: '组件缓存清理失败。', dismiss: '关闭' }
 }
 
 function nativeDialogTemplate(template: string, values: Record<string, string>): string {

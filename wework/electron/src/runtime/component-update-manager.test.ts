@@ -350,6 +350,28 @@ describe('ComponentUpdateManager', () => {
     expect(await manager.componentCacheUsage()).toEqual({ directories: 0, bytes: 0 })
   })
 
+  test('defers measurement instead of claiming nothing is reclaimable', async () => {
+    const fixture = await createFixture()
+    const update = await createExecutorUpdate(fixture.root, 'executor-v3')
+    const manager = createManager(
+      fixture,
+      componentFetch(update.manifest, update.assetName, update.archive)
+    )
+    expect(await manager.stageUpdateForApp(appVersion, 'beta')).toBe(true)
+    // Leaves activationInProgress set, which is the same window a trial occupies.
+    await manager.prepareStartup()
+
+    expect(await manager.componentCacheUsage()).toEqual({
+      directories: 0,
+      bytes: 0,
+      deferred: true,
+    })
+    expect(await manager.pruneCache()).toEqual({ directories: 0, bytes: 0, deferred: true })
+
+    await manager.confirmStartup()
+    expect(await manager.componentCacheUsage()).toEqual({ directories: 0, bytes: 0 })
+  })
+
   test('downloads only changed plugin code and composes it with unchanged static resources', async () => {
     const fixture = await createFixture()
     const update = await createCorePluginUpdate(fixture.root, 'updated plugin code')
