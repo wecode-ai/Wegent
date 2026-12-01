@@ -976,14 +976,18 @@ class TestDockerExecutor:
 
         mock_delete_container.assert_not_called()
 
-    @pytest.mark.parametrize("keep_failed", [False, True])
-    def test_validation_startup_exit_cleans_up_container_and_binding(
+    @pytest.mark.parametrize(
+        ("task_type", "keep_failed"),
+        [("validation", False), ("validation", True), ("sandbox", False)],
+    )
+    def test_startup_exit_cleans_up_container_and_binding(
         self,
         executor,
         mock_subprocess,
         callback_repository,
         mocker,
         monkeypatch,
+        task_type,
         keep_failed,
     ):
         monkeypatch.setenv(
@@ -992,7 +996,7 @@ class TestDockerExecutor:
         task = {
             "task_id": 123,
             "subtask_id": 1,
-            "type": "validation",
+            "type": task_type,
             "executor_callback_token": "issued-token",
             "executor_image": "test/executor:latest",
             "validation_params": {"validation_id": "vid-1"},
@@ -1032,7 +1036,7 @@ class TestDockerExecutor:
                 expected_executor_name="validation-executor",
                 expected_callback_token="issued-token",
                 expected_container_id="validation-container-id",
-                sandbox=False,
+                sandbox=task_type == "sandbox",
             )
 
     @patch.dict(

@@ -557,7 +557,11 @@ class DockerExecutor(Executor):
                 except RuntimeError:
                     if not self._should_keep_failed_validation_container(task):
                         self._cleanup_failed_start(
-                            container_id, int(task_id), executor_name, callback_token
+                            container_id,
+                            int(task_id),
+                            executor_name,
+                            callback_token,
+                            sandbox=get_metadata_field(task, "type") == "sandbox",
                         )
                     raise
             return container_id
@@ -918,6 +922,10 @@ class DockerExecutor(Executor):
 
                     # Raise exception to mark task as failed
                     raise RuntimeError(f"Container exited immediately: {error_msg}")
+                if get_metadata_field(task, "type") == "sandbox":
+                    raise RuntimeError(
+                        f"Container exited immediately with code {exit_code}"
+                    )
 
         except subprocess.TimeoutExpired:
             logger.warning(f"Timeout checking container health for {executor_name}")
