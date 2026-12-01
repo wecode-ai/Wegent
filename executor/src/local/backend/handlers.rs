@@ -372,10 +372,12 @@ where
     pub(super) fn capability_sync_handler(&self) -> EventHandler {
         let capability_sync_handler = self.capability_sync_handler.clone();
         let config = self.client.config.clone();
+        let connector_sync_trigger = Arc::clone(&self.connector_sync_trigger);
         let verified_scope = Arc::new(tokio::sync::OnceCell::new());
         Arc::new(move |payload| {
             let capability_sync_handler = capability_sync_handler.clone();
             let config = config.clone();
+            let connector_sync_trigger = Arc::clone(&connector_sync_trigger);
             let verified_scope = verified_scope.clone();
             Box::pin(async move {
                 let started_at = Instant::now();
@@ -409,6 +411,9 @@ where
                         "error": "Capability sync handler is not available",
                     }),
                 };
+                if response.get("success").and_then(Value::as_bool) == Some(true) {
+                    connector_sync_trigger.notify_one();
+                }
                 log_capability_sync_items(&response, "skills", "skill");
                 log_capability_sync_items(&response, "plugins", "plugin");
                 write_executor_log_line(&format_executor_log(
