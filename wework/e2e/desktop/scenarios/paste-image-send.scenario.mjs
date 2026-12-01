@@ -12,7 +12,11 @@ const TIFF = JSON.parse(
   await readFile(new URL('../fixtures/clipboard-history-image.json', import.meta.url), 'utf8')
 )
 
-export function createDesktopScenario({ workspacePath, uiTimeoutMs }) {
+export function createDesktopScenario({
+  workspacePath,
+  uiTimeoutMs,
+  openProject = control => createSingleRootLocalProject(control, workspacePath, 'paste-image-send'),
+}) {
   const received = new Set()
   return {
     async handleHttp(request, response, url) {
@@ -56,7 +60,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs }) {
         'waitFor',
         '[data-testid="workspace-tab-select-fixed-task"][aria-selected="true"]'
       )
-      await createSingleRootLocalProject(control, workspacePath, 'paste-image-send')
+      await openProject(control)
       await selectE2EModel(control)
       for (const type of process.platform === 'darwin' ? ['png', 'tiff'] : ['png']) {
         const marker = `PASTE_AND_SEND_${type}`

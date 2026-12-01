@@ -1,3 +1,5 @@
+import { createDesktopScenario as createInitialGoalImage } from '../scenarios/initial-goal-image.scenario.mjs'
+import { createDesktopScenario as createPasteImageSend } from '../scenarios/paste-image-send.scenario.mjs'
 import { assertMatrixReports } from './model-matrix-audit.mjs'
 import { access, readFile } from 'node:fs/promises'
 import { verifyPluginUpgrade } from './plugin-upgrade-flow.mjs'
@@ -955,6 +957,24 @@ async function verifyCloudCheckpoint({
         { composerSelector, control, workspacePath },
         verification.prepareConversation
       )
+      for (const [phase, createScenario] of [
+        ['cloud-paste-image-send', createPasteImageSend],
+        ['cloud-initial-goal-image', createInitialGoalImage],
+      ]) {
+        setPhase(phase)
+        const scenario = createScenario({
+          workspacePath,
+          uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          openProject: verification.prepareConversation,
+        })
+        control.setDesktopScenario(scenario)
+        try {
+          await scenario.verify(control)
+          await verification.verifySubmittedTask()
+        } finally {
+          control.setDesktopScenario(desktopScenario)
+        }
+      }
       setPhase('cloud-conversation-menu')
       await verifyCloudConversationMenu({ cloudEnvironment, address: menuTask, workspacePath })
       return

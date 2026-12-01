@@ -6,7 +6,7 @@ sidebar_position: 80
 
 以 Git 跟踪的文件为范围，覆盖桌面场景、共享流程、Playwright、Bombadil、应用自动化、测试协议与构建支持。使用 `node wework/scripts/desktop-executor-coverage.mjs` 从当前提交重新列出路径、checkpoint 和 CI 归属。每次新增或重命名文件都应在下表记录判断；新增任务断言还需指出设备选择、真实执行结果和所属 CI 入口。复用同一断言时分别验证本地与云端执行器上的任务。
 
-下表的“随场景”表示文件本身没有独立运行要求。分片注册不证明远端任务执行，例如 embedded-browser 在 Cloud 分片中明确创建本地项目。“待审”表示尚缺执行路径证据。
+下表的“随场景”表示文件本身没有独立运行要求。分片注册不证明远端任务执行，例如 embedded-browser 在 Cloud 分片中明确创建本地项目。逐文件判断描述云端验证的适用性；涉及多种行为的模块还须逐条核对用户故事和真实执行结果。
 
 ## 已追踪到执行断言的用户故事
 
@@ -26,6 +26,10 @@ sidebar_position: 80
 | 将项目事项分配给远端智能体 | 等待远端设备在线，建立云端项目并配置执行环境，创建智能体后指派事项 | 运行和完成记录的 runtimeDeviceId 对应所选设备，同一事项进入待审，工作区与运行任务 ID 均已持久化 | collaboration-remote-agent-dispatch |
 | 在云端项目里让小组协作并继续成员会话 | 为项目配置远端执行环境，创建小组并指派事项，打开执行记录回复成员 | 检查成员执行的设备 ID，回复后核对会话绑定与成员任务记录 | collaboration-remote-group-coordinate |
 | 在云端项目中生成并查看交付文件 | 打开云端项目，发送生成文件请求，点击会话里的文件引用，重载窗口再打开产物卡片 | 同一本地断言核对声明元数据、唯一卡片、预览与源码，云端额外核对当前任务设备及工作目录 | device-artifact-declaration |
+| 粘贴图片后立即发送 | 在云端项目打开新会话，粘贴 PNG 后直接按回车 | 从模型收到的本轮用户消息检查图像，再以界面任务 ID 从目标设备读取任务并核对目录 | workspace-attachments |
+| 带图发起目标并在首轮完成 | 在云端项目开启目标模式，输入目标并粘贴 PNG 后发送 | 模型收到一次原图，完成工具与首次请求共用原生 turn ID，桌面目标结束；在指定设备读取该任务 | workspace-attachments |
+| 在本机和云端分别继续助手工作 | 选择执行设备并发起、停止、重开对应会话 | 本地和远端分别验证任务、线程和停止结果，重开后检查原线程继续工作 | stand-in-cloud-device |
+| 在负责人规划期间停止协作小组 | 在已绑定远端执行器的项目新建事项，指派小组，从负责人动态打开运行中的会话并停止回复 | 指派记录绑定远端设备，模型请求断开，面板显示停止，原执行记录进入取消状态，事项保持进行中 | collaboration-remote-group-coordinate |
 
 ## 文件清单
 
@@ -33,219 +37,219 @@ sidebar_position: 80
 | --- | --- | --- |
 | `wework/e2e/desktop/bombadil/appearance.ts` | 无需 | 断言外观选择和 DOM 主题 |
 | `wework/e2e/desktop/bombadil/workbench.ts` | 无需 | 断言桌面外壳挂载，探索可点击的工作台元素 |
-| `wework/e2e/desktop/catalog/app-update-refresh.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/app-update-retry.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/archived-fork-cleanup.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/archived-worktree-cleanup.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/async-turn-hooks.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/background-request-isolation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/bulk-worktree-archive.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/claude-runtime-personal-team.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/claude-runtime.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/clipboard-history-image.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/cloud-device-lifecycle.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/cloud-git-worktree.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/cloud-http-authorization.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/cloud-login-proxy.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/cloud-model-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/cloud-project-creation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
+| `wework/e2e/desktop/catalog/app-update-refresh.json` | 随场景 | 场景入口 `scenarios/app-upgrade.scenario.mjs` |
+| `wework/e2e/desktop/catalog/app-update-retry.json` | 随场景 | 场景入口 `scenarios/app-upgrade.scenario.mjs` |
+| `wework/e2e/desktop/catalog/archived-fork-cleanup.json` | 随场景 | 场景入口 `scenarios/archived-fork-cleanup.scenario.mjs` |
+| `wework/e2e/desktop/catalog/archived-worktree-cleanup.json` | 随场景 | 场景入口 `scenarios/archived-worktree-cleanup.scenario.mjs` |
+| `wework/e2e/desktop/catalog/async-turn-hooks.json` | 随场景 | 场景入口 `scenarios/async-turn-hooks.scenario.mjs` |
+| `wework/e2e/desktop/catalog/background-request-isolation.json` | 随场景 | 场景入口 `scenarios/background-request-isolation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/bulk-worktree-archive.json` | 随场景 | 场景入口 `scenarios/bulk-worktree-archive.scenario.mjs` |
+| `wework/e2e/desktop/catalog/claude-runtime-personal-team.json` | 随场景 | 场景入口 `scenarios/personal-native-matrix.scenario.mjs` |
+| `wework/e2e/desktop/catalog/claude-runtime.json` | 随场景 | 场景入口 `scenarios/claude-runtime.scenario.mjs` |
+| `wework/e2e/desktop/catalog/clipboard-history-image.json` | 随场景 | 场景入口 `scenarios/clipboard-images-with-send.scenario.mjs` |
+| `wework/e2e/desktop/catalog/cloud-device-lifecycle.json` | 随场景 | 由共享 runner 按 checkpoint ID `cloud-device-lifecycle` 分派 |
+| `wework/e2e/desktop/catalog/cloud-git-worktree.json` | 随场景 | 组合入口，实际执行 `cloud-worktree-capability`、`cloud-worktree-create`、`cloud-worktree-queued-cancel`、`cloud-worktree-tools`、`cloud-worktree-archive-restore` |
+| `wework/e2e/desktop/catalog/cloud-http-authorization.json` | 随场景 | 场景入口 `scenarios/cloud-http-authorization.scenario.mjs` |
+| `wework/e2e/desktop/catalog/cloud-login-proxy.json` | 随场景 | 场景入口 `scenarios/cloud-login-proxy.scenario.mjs` |
+| `wework/e2e/desktop/catalog/cloud-model-recovery.json` | 随场景 | 场景入口 `scenarios/cloud-runtime-recovery.scenario.mjs` |
+| `wework/e2e/desktop/catalog/cloud-project-creation.json` | 随场景 | 由共享 runner 按 checkpoint ID `cloud-project-creation` 分派 |
 | `wework/e2e/desktop/catalog/cloud-worktree-archive-restore.json` | 需要 | verifyArchiveRestore：检查远端工作树归档和恢复 |
 | `wework/e2e/desktop/catalog/cloud-worktree-capability.json` | 需要 | verifyCapability：在所选云端设备检查工作树能力 |
 | `wework/e2e/desktop/catalog/cloud-worktree-create.json` | 需要 | verifyCreate：在远端任务工作目录确认分支和文件 |
 | `wework/e2e/desktop/catalog/cloud-worktree-queued-cancel.json` | 需要 | verifyQueuedCancel：设置远端并发，排队后取消 |
 | `wework/e2e/desktop/catalog/cloud-worktree-tools.json` | 需要 | verifyTools：打开远端任务文件及 Git 面板 |
-| `wework/e2e/desktop/catalog/codex-cloud-config-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/codex-invalid-launch-cwd.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/codex-native-catalog.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/codex-notification-isolation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/codex-responses-continuation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-app-queue-identity.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-board-move-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-delivery-editing.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-exp.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-external-agents.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-human-round-resume.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-issue-assignment-activity.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-issue-comment-attachments.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-issue-comment-notification.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-issue-mcp-comments.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-issue-task-discovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-local-agent-dispatch.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-local-group-cancellation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-local-group-coordinate.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-milestones.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-personal-device-self-use.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-personal-issues.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-remote-agent-dispatch.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-remote-group-coordinate.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-runtime-reconciliation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-shared-core.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-template-app-device-routing.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-templates.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/collaboration-worktree-policy.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/component-update.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/computer-use.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/connection-observation-storage.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/connector-oauth.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/consecutive-task-archive.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/context-compaction.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/conversation-event-control-context.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/conversation-event-remote-docker.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/conversation-event-wakeup.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/conversation-state.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/coordination-arrangements.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/coordination-dispatch-limit.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/coordination-history.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/coordination-runtime.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/core-dsh-ui-plugin-composition.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
+| `wework/e2e/desktop/catalog/codex-cloud-config-recovery.json` | 随场景 | 场景入口 `scenarios/codex-cloud-config-recovery.scenario.mjs` |
+| `wework/e2e/desktop/catalog/codex-invalid-launch-cwd.json` | 随场景 | 场景入口 `scenarios/codex-invalid-launch-cwd.scenario.mjs` |
+| `wework/e2e/desktop/catalog/codex-native-catalog.json` | 随场景 | 场景入口 `scenarios/codex-native-catalog.scenario.mjs` |
+| `wework/e2e/desktop/catalog/codex-notification-isolation.json` | 随场景 | 场景入口 `scenarios/codex-notification-isolation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/codex-responses-continuation.json` | 随场景 | 场景入口 `scenarios/codex-responses-continuation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-app-queue-identity.json` | 随场景 | 场景入口 `scenarios/collaboration-app-queue-identity.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-board-move-recovery.json` | 随场景 | 场景入口 `scenarios/collaboration-board-move-recovery.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-delivery-editing.json` | 随场景 | 场景入口 `scenarios/collaboration-delivery-editing.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-exp.json` | 随场景 | 场景入口 `scenarios/collaboration-exp.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-external-agents.json` | 随场景 | 场景入口 `scenarios/collaboration-external-agents.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-human-round-resume.json` | 随场景 | 场景入口 `scenarios/collaboration-human-round-resume.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-issue-assignment-activity.json` | 随场景 | 场景入口 `scenarios/collaboration-issue-assignment-activity.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-issue-comment-attachments.json` | 随场景 | 场景入口 `scenarios/collaboration-issue-comment-attachments.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-issue-comment-notification.json` | 随场景 | 组合入口，实际执行 `issue-notification-read` |
+| `wework/e2e/desktop/catalog/collaboration-issue-mcp-comments.json` | 随场景 | 场景入口 `scenarios/collaboration-issue-mcp-comments.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-issue-task-discovery.json` | 随场景 | 场景入口 `scenarios/collaboration-issue-task-discovery.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-local-agent-dispatch.json` | 随场景 | 场景入口 `scenarios/collaboration-agent-delegation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-local-group-cancellation.json` | 随场景 | 场景入口 `scenarios/collaboration-local-group-cancellation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-local-group-coordinate.json` | 随场景 | 场景入口 `scenarios/collaboration-local-group-coordinate.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-milestones.json` | 随场景 | 场景入口 `scenarios/collaboration-milestones.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-personal-device-self-use.json` | 随场景 | 场景入口 `scenarios/collaboration-personal-device-self-use.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-personal-issues.json` | 随场景 | 场景入口 `scenarios/collaboration-personal-issues.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-remote-agent-dispatch.json` | 随场景 | 场景入口 `scenarios/collaboration-remote-agent-dispatch.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-remote-group-coordinate.json` | 随场景 | 场景入口 `scenarios/collaboration-remote-group-coordinate.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-runtime-reconciliation.json` | 随场景 | 场景入口 `scenarios/collaboration-runtime-reconciliation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-shared-core.json` | 随场景 | 场景入口 `scenarios/collaboration-shared-core.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-template-app-device-routing.json` | 随场景 | 场景入口 `scenarios/collaboration-template-offline-device-routing.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-templates.json` | 随场景 | 场景入口 `scenarios/collaboration-templates.scenario.mjs` |
+| `wework/e2e/desktop/catalog/collaboration-worktree-policy.json` | 随场景 | 场景入口 `scenarios/collaboration-worktree-policy.scenario.mjs` |
+| `wework/e2e/desktop/catalog/component-update.json` | 随场景 | 场景入口 `scenarios/component-update.scenario.mjs` |
+| `wework/e2e/desktop/catalog/computer-use.json` | 随场景 | 场景入口 `scenarios/computer-use.scenario.mjs` |
+| `wework/e2e/desktop/catalog/connection-observation-storage.json` | 随场景 | 场景入口 `scenarios/connection-observation-storage.scenario.mjs` |
+| `wework/e2e/desktop/catalog/connector-oauth.json` | 随场景 | 场景入口 `scenarios/connector-oauth.scenario.mjs` |
+| `wework/e2e/desktop/catalog/consecutive-task-archive.json` | 随场景 | 场景入口 `scenarios/consecutive-task-archive.scenario.mjs` |
+| `wework/e2e/desktop/catalog/context-compaction.json` | 随场景 | 场景入口 `scenarios/context-compaction.scenario.mjs` |
+| `wework/e2e/desktop/catalog/conversation-event-control-context.json` | 随场景 | 场景入口 `scenarios/conversation-event-control-context.scenario.mjs` |
+| `wework/e2e/desktop/catalog/conversation-event-remote-docker.json` | 随场景 | 场景入口 `scenarios/conversation-event-remote-docker.scenario.mjs` |
+| `wework/e2e/desktop/catalog/conversation-event-wakeup.json` | 随场景 | 场景入口 `scenarios/conversation-event-wakeup.scenario.mjs` |
+| `wework/e2e/desktop/catalog/conversation-state.json` | 随场景 | 场景入口 `scenarios/conversation-mention.scenario.mjs` |
+| `wework/e2e/desktop/catalog/coordination-arrangements.json` | 随场景 | 场景入口 `scenarios/serialized-calendar-arrangements.scenario.mjs` |
+| `wework/e2e/desktop/catalog/coordination-dispatch-limit.json` | 随场景 | 场景入口 `scenarios/coordination-dispatch-limit.scenario.mjs` |
+| `wework/e2e/desktop/catalog/coordination-history.json` | 随场景 | 场景入口 `scenarios/coordination-history.scenario.mjs` |
+| `wework/e2e/desktop/catalog/coordination-runtime.json` | 随场景 | 场景入口 `scenarios/coordination-runtime.scenario.mjs` |
+| `wework/e2e/desktop/catalog/core-dsh-ui-plugin-composition.json` | 随场景 | 由共享 runner 按 checkpoint ID `core-dsh-ui-plugin-composition` 分派 |
 | `wework/e2e/desktop/catalog/core-task-flow.json` | 需要 | verifyCloudProjectFlow：选择远端项目，读取云端工具写入的文件与 fork 索引 |
-| `wework/e2e/desktop/catalog/desktop-device-identity.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/device-artifact-declaration.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/dots-closed-loops.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/dsh-owner-capture.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/embedded-browser.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/executor-stream-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/follow-up-message-visibility.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
+| `wework/e2e/desktop/catalog/desktop-device-identity.json` | 随场景 | 场景入口 `scenarios/desktop-device-identity.scenario.mjs` |
+| `wework/e2e/desktop/catalog/device-artifact-declaration.json` | 随场景 | 场景入口 `scenarios/device-artifact-declaration.scenario.mjs` |
+| `wework/e2e/desktop/catalog/dots-closed-loops.json` | 随场景 | 场景入口 `scenarios/dots-closed-loops.scenario.mjs` |
+| `wework/e2e/desktop/catalog/dsh-owner-capture.json` | 随场景 | 场景入口 `scenarios/dsh-owner-capture.scenario.mjs` |
+| `wework/e2e/desktop/catalog/embedded-browser.json` | 随场景 | 场景入口 `scenarios/embedded-browser-agent.scenario.mjs` |
+| `wework/e2e/desktop/catalog/executor-stream-recovery.json` | 随场景 | 场景入口 `scenarios/executor-retry-status.scenario.mjs` |
+| `wework/e2e/desktop/catalog/follow-up-message-visibility.json` | 随场景 | 场景入口 `scenarios/follow-up-message-visibility.scenario.mjs` |
 | `wework/e2e/desktop/catalog/goal-lifecycle.json` | 需要 | verifyCloudGoalRestartRecoveryLifecycle：使用远端 executor PID |
-| `wework/e2e/desktop/catalog/goal-native-command.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/goal-state-sync.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/harness-app-lifecycle.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/harness-app-models.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/harness-apps.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/html-interactions.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/human-interactions-device-scope.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/human-interactions-hidden.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/human-interactions-issue.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/human-interactions.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/idle-executor-requests.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/idle-filesystem-io.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/inbox-command-approval.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/initial-goal-image.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/issue-human-handoff.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/issue-notification-read.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/issue-reference-open.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/local-artifact-declaration.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/local-harness.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/local-task-project-path-collision.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/macos-memory.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/mcp-apps.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/mcp-resume-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/model-overload-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
+| `wework/e2e/desktop/catalog/goal-native-command.json` | 随场景 | 场景入口 `scenarios/goal-native-command.scenario.mjs` |
+| `wework/e2e/desktop/catalog/goal-state-sync.json` | 随场景 | 场景入口 `scenarios/goal-resume-route.scenario.mjs` |
+| `wework/e2e/desktop/catalog/harness-app-lifecycle.json` | 随场景 | 场景入口 `scenarios/harness-apps.scenario.mjs` |
+| `wework/e2e/desktop/catalog/harness-app-models.json` | 随场景 | 场景入口 `scenarios/harness-apps.scenario.mjs` |
+| `wework/e2e/desktop/catalog/harness-apps.json` | 随场景 | 组合入口，实际执行 `harness-app-lifecycle`、`harness-app-models` |
+| `wework/e2e/desktop/catalog/html-interactions.json` | 随场景 | 场景入口 `scenarios/html-interactions.scenario.mjs` |
+| `wework/e2e/desktop/catalog/human-interactions-device-scope.json` | 随场景 | 场景入口 `scenarios/interaction-reminder-device-scope.scenario.mjs` |
+| `wework/e2e/desktop/catalog/human-interactions-hidden.json` | 随场景 | 场景入口 `scenarios/human-interactions.scenario.mjs` |
+| `wework/e2e/desktop/catalog/human-interactions-issue.json` | 随场景 | 场景入口 `scenarios/human-interactions.scenario.mjs` |
+| `wework/e2e/desktop/catalog/human-interactions.json` | 随场景 | 场景入口 `scenarios/human-interactions.scenario.mjs` |
+| `wework/e2e/desktop/catalog/idle-executor-requests.json` | 随场景 | 场景入口 `scenarios/idle-executor-requests.scenario.mjs` |
+| `wework/e2e/desktop/catalog/idle-filesystem-io.json` | 随场景 | 场景入口 `scenarios/idle-filesystem-io.scenario.mjs` |
+| `wework/e2e/desktop/catalog/inbox-command-approval.json` | 随场景 | 场景入口 `scenarios/inbox-command-approval.scenario.mjs` |
+| `wework/e2e/desktop/catalog/initial-goal-image.json` | 随场景 | 场景入口 `scenarios/initial-goal-image.scenario.mjs` |
+| `wework/e2e/desktop/catalog/issue-human-handoff.json` | 随场景 | 场景入口 `scenarios/issue-human-handoff.scenario.mjs` |
+| `wework/e2e/desktop/catalog/issue-notification-read.json` | 随场景 | 场景入口 `scenarios/issue-notification-read.scenario.mjs` |
+| `wework/e2e/desktop/catalog/issue-reference-open.json` | 随场景 | 场景入口 `scenarios/issue-reference-open.scenario.mjs` |
+| `wework/e2e/desktop/catalog/local-artifact-declaration.json` | 随场景 | 场景入口 `scenarios/local-artifact-declaration.scenario.mjs` |
+| `wework/e2e/desktop/catalog/local-harness.json` | 随场景 | 场景入口 `scenarios/local-terminal.scenario.mjs` |
+| `wework/e2e/desktop/catalog/local-task-project-path-collision.json` | 随场景 | 场景入口 `scenarios/local-task-project-path-collision.scenario.mjs` |
+| `wework/e2e/desktop/catalog/macos-memory.json` | 随场景 | 由共享 runner 按 checkpoint ID `macos-memory` 分派 |
+| `wework/e2e/desktop/catalog/mcp-apps.json` | 随场景 | 场景入口 `scenarios/mcp-apps.scenario.mjs` |
+| `wework/e2e/desktop/catalog/mcp-resume-recovery.json` | 随场景 | 场景入口 `scenarios/mcp-resume-recovery.scenario.mjs` |
+| `wework/e2e/desktop/catalog/model-overload-recovery.json` | 随场景 | 场景入口 `scenarios/goal-overload-recovery.scenario.mjs` |
 | `wework/e2e/desktop/catalog/model-routing.json` | 需要 | verifyModelProtocolMatrix：以 cloudEnvironment.runtimeTask 读取任务 |
-| `wework/e2e/desktop/catalog/model-sse-parsing.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/native-lifecycle.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/paste-image-send.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/permission-modes.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/platform-task-continuation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-account-auth-conversation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-account-auth-coordination.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-account-auth-dws.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-account-auth-github.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-account-auth-oauth.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-account-auth-password.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-account-auth-transfer.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-account-auth.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-auto-update.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-background-sync-isolation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-collaboration-composer-isolation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-composer-network-isolation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-development.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-legacy-upgrade.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-lifecycle.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-marketplace-lifecycle.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-package-integrity-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-periodic-reconcile.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-registration-coordination.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-runtime-path-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-runtime-route-refresh.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-toggle-persistence.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-uninstall-lost-response.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-uninstall-reinstall-race.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-uninstall-resilience.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-uninstall-restart-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-uninstall-unknown-result.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-workspace-publication.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/plugin-write-coordination.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/process-explorer-lifecycle.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/project-ai-settings.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/project-assignment-notification.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/project-automation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/project-coordination.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/project-coordinator-publication.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/project-create-people.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/project-member-overrides.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/project-space-tool-discovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/python-runtime.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/question-discussion.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/quota-recovery.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/release-package-startup.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
+| `wework/e2e/desktop/catalog/model-sse-parsing.json` | 随场景 | 场景入口 `scenarios/model-sse-parsing.scenario.mjs` |
+| `wework/e2e/desktop/catalog/native-lifecycle.json` | 随场景 | 场景入口 `scenarios/mobile-worktrees.scenario.mjs` |
+| `wework/e2e/desktop/catalog/paste-image-send.json` | 随场景 | 场景入口 `scenarios/paste-image-send.scenario.mjs` |
+| `wework/e2e/desktop/catalog/permission-modes.json` | 随场景 | 由共享 runner 按 checkpoint ID `permission-modes` 分派 |
+| `wework/e2e/desktop/catalog/platform-task-continuation.json` | 随场景 | 场景入口 `scenarios/platform-task-continuation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-account-auth-conversation.json` | 随场景 | 场景入口 `scenarios/plugin-account-auth.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-account-auth-coordination.json` | 随场景 | 场景入口 `scenarios/plugin-account-auth.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-account-auth-dws.json` | 随场景 | 场景入口 `scenarios/plugin-account-auth.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-account-auth-github.json` | 随场景 | 场景入口 `scenarios/plugin-account-auth.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-account-auth-oauth.json` | 随场景 | 场景入口 `scenarios/plugin-account-auth.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-account-auth-password.json` | 随场景 | 场景入口 `scenarios/plugin-account-auth.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-account-auth-transfer.json` | 随场景 | 场景入口 `scenarios/plugin-account-auth.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-account-auth.json` | 随场景 | 组合入口，实际执行 `plugin-account-auth-password`、`plugin-account-auth-transfer`、`plugin-account-auth-oauth`、`plugin-account-auth-dws`、`plugin-account-auth-conversation`、`plugin-account-auth-github`、`plugin-account-auth-coordination` |
+| `wework/e2e/desktop/catalog/plugin-auto-update.json` | 随场景 | 由共享 runner 按 checkpoint ID `plugin-auto-update` 分派 |
+| `wework/e2e/desktop/catalog/plugin-background-sync-isolation.json` | 随场景 | 场景入口 `scenarios/plugin-background-sync-isolation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-collaboration-composer-isolation.json` | 随场景 | 场景入口 `scenarios/plugin-collaboration-composer-isolation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-composer-network-isolation.json` | 随场景 | 由共享 runner 按 checkpoint ID `plugin-composer-network-isolation` 分派 |
+| `wework/e2e/desktop/catalog/plugin-development.json` | 随场景 | 场景入口 `scenarios/plugin-development.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-legacy-upgrade.json` | 随场景 | 场景入口 `scenarios/plugin-legacy-upgrade.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-lifecycle.json` | 随场景 | 由共享 runner 按 checkpoint ID `plugin-lifecycle` 分派 |
+| `wework/e2e/desktop/catalog/plugin-marketplace-lifecycle.json` | 随场景 | 由共享 runner 按 checkpoint ID `plugin-marketplace-lifecycle` 分派 |
+| `wework/e2e/desktop/catalog/plugin-package-integrity-recovery.json` | 随场景 | 场景入口 `scenarios/plugin-package-integrity-recovery.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-periodic-reconcile.json` | 随场景 | 场景入口 `scenarios/plugin-periodic-reconcile.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-registration-coordination.json` | 随场景 | 场景入口 `scenarios/plugin-uninstall-resilience.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-runtime-path-recovery.json` | 随场景 | 场景入口 `scenarios/plugin-runtime-path-recovery.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-runtime-route-refresh.json` | 随场景 | 场景入口 `scenarios/plugin-runtime-route-refresh.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-toggle-persistence.json` | 随场景 | 场景入口 `scenarios/plugin-installation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-uninstall-lost-response.json` | 随场景 | 场景入口 `scenarios/plugin-uninstall-resilience.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-uninstall-reinstall-race.json` | 随场景 | 场景入口 `scenarios/plugin-uninstall-resilience.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-uninstall-resilience.json` | 随场景 | 组合入口，实际执行 `plugin-write-coordination`、`plugin-registration-coordination`、`plugin-uninstall-lost-response`、`plugin-uninstall-unknown-result`、`plugin-uninstall-restart-recovery`、`plugin-uninstall-reinstall-race` |
+| `wework/e2e/desktop/catalog/plugin-uninstall-restart-recovery.json` | 随场景 | 场景入口 `scenarios/plugin-uninstall-resilience.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-uninstall-unknown-result.json` | 随场景 | 场景入口 `scenarios/plugin-uninstall-resilience.scenario.mjs` |
+| `wework/e2e/desktop/catalog/plugin-workspace-publication.json` | 随场景 | 由共享 runner 按 checkpoint ID `plugin-workspace-publication` 分派 |
+| `wework/e2e/desktop/catalog/plugin-write-coordination.json` | 随场景 | 场景入口 `scenarios/plugin-uninstall-resilience.scenario.mjs` |
+| `wework/e2e/desktop/catalog/process-explorer-lifecycle.json` | 随场景 | 场景入口 `scenarios/process-explorer-lifecycle.scenario.mjs` |
+| `wework/e2e/desktop/catalog/project-ai-settings.json` | 随场景 | 由共享 runner 按 checkpoint ID `project-ai-settings` 分派 |
+| `wework/e2e/desktop/catalog/project-assignment-notification.json` | 随场景 | 场景入口 `scenarios/project-assignment-notification.scenario.mjs` |
+| `wework/e2e/desktop/catalog/project-automation.json` | 随场景 | 场景入口 `scenarios/project-automation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/project-coordination.json` | 随场景 | 场景入口 `scenarios/project-coordination.scenario.mjs` |
+| `wework/e2e/desktop/catalog/project-coordinator-publication.json` | 随场景 | 场景入口 `scenarios/project-coordinator-publication.scenario.mjs` |
+| `wework/e2e/desktop/catalog/project-create-people.json` | 随场景 | 场景入口 `scenarios/project-create-people.scenario.mjs` |
+| `wework/e2e/desktop/catalog/project-member-overrides.json` | 随场景 | 场景入口 `scenarios/project-member-overrides.scenario.mjs` |
+| `wework/e2e/desktop/catalog/project-space-tool-discovery.json` | 随场景 | 场景入口 `scenarios/project-space-tool-discovery.scenario.mjs` |
+| `wework/e2e/desktop/catalog/python-runtime.json` | 随场景 | 场景入口 `scenarios/python-runtime.scenario.mjs` |
+| `wework/e2e/desktop/catalog/question-discussion.json` | 随场景 | 场景入口 `scenarios/question-discussion.scenario.mjs` |
+| `wework/e2e/desktop/catalog/quota-recovery.json` | 随场景 | 场景入口 `scenarios/quota-recovery.scenario.mjs` |
+| `wework/e2e/desktop/catalog/release-package-startup.json` | 随场景 | 场景入口 `scenarios/release-package-startup.scenario.mjs` |
 | `wework/e2e/desktop/catalog/remote-device-onboarding.json` | 需要 | verifyDisabledRemoteSessionCapabilities 检查界面接入的设备、任务和产物 |
-| `wework/e2e/desktop/catalog/remote-task-access.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/renderer-storage.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/reply-prediction-auth.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/reply-prediction-official.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/resilience.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/responses-tool-compatibility.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/running-conversation-history.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/runtime-input-answer-persistence.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/runtime-load-performance.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/runtime-policy.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/runtime-task-queue.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/security-boundaries.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-action-confirmation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-alternate-source.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-assignment-notifications.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-cli.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-cloud-default-entry.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-cloud-device.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-cloud.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-connections.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-controls.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-email.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-git.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-identities.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-list-confirmation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-mcp.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-memory-learning.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-model-catalog.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-notifications.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-permissions.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-personal-task.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-plugin-bridge.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-processing.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-profile-settings.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-profile.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-role-delegation-cross-device.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-role-delegation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-self-learning.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-sessions.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-shared-settings.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-sharing.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-teams.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-telemetry.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-welcome.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in-workspace.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/stand-in.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/startup-fault-isolation.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/streaming-content.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/streaming-conversation-switching.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/streaming-subagent-guidance.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/streaming-text.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/subagent-command-approval.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/subagent-mcp-approval.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
+| `wework/e2e/desktop/catalog/remote-task-access.json` | 随场景 | 场景入口 `scenarios/remote-worktree-access.scenario.mjs` |
+| `wework/e2e/desktop/catalog/renderer-storage.json` | 随场景 | 场景入口 `scenarios/renderer-storage.scenario.mjs` |
+| `wework/e2e/desktop/catalog/reply-prediction-auth.json` | 随场景 | 场景入口 `scenarios/reply-prediction-auth.scenario.mjs` |
+| `wework/e2e/desktop/catalog/reply-prediction-official.json` | 随场景 | 场景入口 `scenarios/reply-prediction-official.scenario.mjs` |
+| `wework/e2e/desktop/catalog/resilience.json` | 随场景 | 由共享 runner 按 checkpoint ID `resilience` 分派 |
+| `wework/e2e/desktop/catalog/responses-tool-compatibility.json` | 随场景 | 场景入口 `scenarios/responses-tool-compatibility.scenario.mjs` |
+| `wework/e2e/desktop/catalog/running-conversation-history.json` | 随场景 | 场景入口 `scenarios/running-conversation-history.scenario.mjs` |
+| `wework/e2e/desktop/catalog/runtime-input-answer-persistence.json` | 随场景 | 场景入口 `scenarios/runtime-input-answer-persistence.scenario.mjs` |
+| `wework/e2e/desktop/catalog/runtime-load-performance.json` | 随场景 | 场景入口 `scenarios/runtime-load-performance.scenario.mjs` |
+| `wework/e2e/desktop/catalog/runtime-policy.json` | 随场景 | 场景入口 `scenarios/runtime-policy.scenario.mjs` |
+| `wework/e2e/desktop/catalog/runtime-task-queue.json` | 随场景 | 场景入口 `scenarios/runtime-task-queue.scenario.mjs` |
+| `wework/e2e/desktop/catalog/security-boundaries.json` | 随场景 | 场景入口 `scenarios/security-boundaries.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-action-confirmation.json` | 随场景 | 场景入口 `scenarios/stand-in-action-confirmation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-alternate-source.json` | 随场景 | 场景入口 `scenarios/stand-in-alternate-source.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-assignment-notifications.json` | 随场景 | 场景入口 `scenarios/stand-in-assignment-suite.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-cli.json` | 随场景 | 场景入口 `scenarios/stand-in-cli.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-cloud-default-entry.json` | 随场景 | 场景入口 `scenarios/stand-in-cloud-default-entry.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-cloud-device.json` | 随场景 | 场景入口 `scenarios/stand-in-cloud-device.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-cloud.json` | 随场景 | 场景入口 `scenarios/stand-in-cloud.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-connections.json` | 随场景 | 场景入口 `scenarios/stand-in-connections.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-controls.json` | 随场景 | 场景入口 `scenarios/stand-in-controls.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-email.json` | 随场景 | 场景入口 `scenarios/stand-in-email.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-git.json` | 随场景 | 场景入口 `scenarios/stand-in-git.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-identities.json` | 随场景 | 场景入口 `scenarios/stand-in-context.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-list-confirmation.json` | 随场景 | 场景入口 `scenarios/stand-in-list-confirmation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-mcp.json` | 随场景 | 场景入口 `scenarios/stand-in-mcp.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-memory-learning.json` | 随场景 | 场景入口 `scenarios/stand-in-memory-learning.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-model-catalog.json` | 随场景 | 场景入口 `scenarios/stand-in-delegation-context.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-notifications.json` | 随场景 | 场景入口 `scenarios/stand-in-notifications.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-permissions.json` | 随场景 | 场景入口 `scenarios/stand-in-permissions.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-personal-task.json` | 随场景 | 场景入口 `scenarios/stand-in-personal-task.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-plugin-bridge.json` | 随场景 | 场景入口 `scenarios/stand-in-plugin-bridge.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-processing.json` | 随场景 | 场景入口 `scenarios/stand-in-onboarding-and-processing.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-profile-settings.json` | 随场景 | 场景入口 `scenarios/stand-in-scheduled-context.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-profile.json` | 随场景 | 组合入口，实际执行 `stand-in-profile-settings`、`stand-in-model-catalog`、`stand-in-processing`、`coordination-runtime`、`coordination-arrangements`、`project-coordinator-publication`、`project-coordination` |
+| `wework/e2e/desktop/catalog/stand-in-role-delegation-cross-device.json` | 随场景 | 场景入口 `scenarios/stand-in-role-delegation-cross-device.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-role-delegation.json` | 随场景 | 场景入口 `scenarios/stand-in-role-delegation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-self-learning.json` | 随场景 | 场景入口 `scenarios/stand-in-self-learning.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-sessions.json` | 随场景 | 场景入口 `scenarios/stand-in-native-chat.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-shared-settings.json` | 随场景 | 场景入口 `scenarios/stand-in-shared-settings.scenario.mjs`；CI 由 `stand-in-profile-settings` 承载 |
+| `wework/e2e/desktop/catalog/stand-in-sharing.json` | 随场景 | 场景入口 `scenarios/stand-in-sharing.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-teams.json` | 随场景 | 场景入口 `scenarios/stand-in-teams.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-telemetry.json` | 随场景 | 场景入口 `scenarios/telemetry-policy.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-welcome.json` | 随场景 | 场景入口 `scenarios/stand-in-welcome.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in-workspace.json` | 随场景 | 场景入口 `scenarios/stand-in-workspace.scenario.mjs` |
+| `wework/e2e/desktop/catalog/stand-in.json` | 随场景 | 场景入口 `scenarios/stand-in.scenario.mjs` |
+| `wework/e2e/desktop/catalog/startup-fault-isolation.json` | 随场景 | 场景入口 `scenarios/startup-fault-isolation.scenario.mjs` |
+| `wework/e2e/desktop/catalog/streaming-content.json` | 随场景 | 场景入口 `scenarios/streaming-text.scenario.mjs` |
+| `wework/e2e/desktop/catalog/streaming-conversation-switching.json` | 随场景 | 场景入口 `scenarios/streaming-text.scenario.mjs` |
+| `wework/e2e/desktop/catalog/streaming-subagent-guidance.json` | 随场景 | 场景入口 `scenarios/streaming-subagent-guidance.scenario.mjs` |
+| `wework/e2e/desktop/catalog/streaming-text.json` | 随场景 | 组合入口，实际执行 `streaming-content`、`streaming-conversation-switching` |
+| `wework/e2e/desktop/catalog/subagent-command-approval.json` | 随场景 | 场景入口 `scenarios/subagent-command-approval.scenario.mjs` |
+| `wework/e2e/desktop/catalog/subagent-mcp-approval.json` | 随场景 | 场景入口 `scenarios/subagent-mcp-approval.scenario.mjs` |
 | `wework/e2e/desktop/catalog/supervisor-lifecycle.json` | 需要 | verifyTaskSupervisorLifecycle：从 cloudEnvironment.runtimeTask 读取任务 |
-| `wework/e2e/desktop/catalog/system-pac.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/system-proxy.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/task-attachments.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/task-board-association.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/task-completion-notifications.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/task-share-as-issue.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/temporary-chat.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/transcript-sync.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/tray-lifecycle.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/window-lifecycle.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/workbench-control.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
-| `wework/e2e/desktop/catalog/workbench-mode.json` | 随场景 | 目录声明。逐项核对其执行函数和所属 checkpoint |
+| `wework/e2e/desktop/catalog/system-pac.json` | 随场景 | 场景入口 `scenarios/system-pac.scenario.mjs` |
+| `wework/e2e/desktop/catalog/system-proxy.json` | 随场景 | 场景入口 `scenarios/system-proxy.scenario.mjs` |
+| `wework/e2e/desktop/catalog/task-attachments.json` | 随场景 | 场景入口 `scenarios/task-attachments.scenario.mjs` |
+| `wework/e2e/desktop/catalog/task-board-association.json` | 随场景 | 由共享 runner 按 checkpoint ID `task-board-association` 分派 |
+| `wework/e2e/desktop/catalog/task-completion-notifications.json` | 随场景 | 场景入口 `scenarios/task-completion-notifications.scenario.mjs` |
+| `wework/e2e/desktop/catalog/task-share-as-issue.json` | 随场景 | 场景入口 `scenarios/task-share-as-issue.scenario.mjs` |
+| `wework/e2e/desktop/catalog/temporary-chat.json` | 随场景 | 场景入口 `scenarios/temporary-chat.scenario.mjs` |
+| `wework/e2e/desktop/catalog/transcript-sync.json` | 随场景 | 场景入口 `scenarios/transcript-sync.scenario.mjs` |
+| `wework/e2e/desktop/catalog/tray-lifecycle.json` | 随场景 | 场景入口 `scenarios/tray-lifecycle.scenario.mjs` |
+| `wework/e2e/desktop/catalog/window-lifecycle.json` | 随场景 | 由共享 runner 按 checkpoint ID `window-lifecycle` 分派 |
+| `wework/e2e/desktop/catalog/workbench-control.json` | 随场景 | 场景入口 `scenarios/workbench-control.scenario.mjs` |
+| `wework/e2e/desktop/catalog/workbench-mode.json` | 随场景 | 场景入口 `scenarios/workbench-mode.scenario.mjs` |
 | `wework/e2e/desktop/catalog/workspace-attachments.json` | 需要 | createCloudAttachmentVerification：远端项目内提交并检查附件 |
 | `wework/e2e/desktop/checkpoint-catalog.mjs` | 无需独立执行 | 加载、校验 checkpoint 目录并生成分片和路径映射 |
 | `wework/e2e/desktop/checkpoint-result.mjs` | 无需独立执行 | 从 runner 结果中拒绝失败的 checkpoint |
@@ -276,539 +280,540 @@ sidebar_position: 80
 | `wework/e2e/desktop/fixtures/source-owner-task-dingtalk-cli.rs` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
 | `wework/e2e/desktop/fixtures/source-story-dingtalk-cli.rs` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
 | `wework/e2e/desktop/issue-human-handoff-registration.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/account-auth-command.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/agent-catalog-regressions.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/app-update-navigation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/app-update-refresh.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/app-update-retry.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/appearance-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/appearance-theme.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/application-context-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/assignment-activity-receipts.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/assistant-team-creation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/automation-stale-credentials.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/backend-git-project-creation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/background-window-refresh.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/base-board-status-grouping.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/board-refresh-isolation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/board-reply-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/browser-full-control.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/bundled-plugin-upgrades.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/bundled-runtime-cache.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/account-auth-command.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `accountCommandResult` |
+| `wework/e2e/desktop/modules/agent-catalog-regressions.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLocalBasicDefaultSave` |
+| `wework/e2e/desktop/modules/app-update-navigation.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `dismissPreparedUpdateDialog` |
+| `wework/e2e/desktop/modules/app-update-refresh.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `startRefreshedAppUpdate` |
+| `wework/e2e/desktop/modules/app-update-retry.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyAppUpdateRetry` |
+| `wework/e2e/desktop/modules/appearance-flows.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyWorkbenchBackgroundSurfaces` |
+| `wework/e2e/desktop/modules/appearance-theme.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `selectWorkbenchTheme` |
+| `wework/e2e/desktop/modules/application-context-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `modelApplicationContextText` |
+| `wework/e2e/desktop/modules/assignment-activity-receipts.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyAssignmentActivityReceipts` |
+| `wework/e2e/desktop/modules/assistant-team-creation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyAssistantTeamCreation` |
+| `wework/e2e/desktop/modules/automation-stale-credentials.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `expireAutomationCredentials` |
+| `wework/e2e/desktop/modules/backend-git-project-creation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyBackendGitProjectCreation` |
+| `wework/e2e/desktop/modules/background-window-refresh.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `waitForValue` |
+| `wework/e2e/desktop/modules/base-board-status-grouping.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `withLegacyBoardGrouping` |
+| `wework/e2e/desktop/modules/board-refresh-isolation.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `createBoardRefreshVerification` |
+| `wework/e2e/desktop/modules/board-reply-model.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `createBoardReplyModelRegression` |
+| `wework/e2e/desktop/modules/browser-full-control.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyBrowserFullControl` |
+| `wework/e2e/desktop/modules/bundled-plugin-upgrades.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertSameDirectory` |
+| `wework/e2e/desktop/modules/bundled-runtime-cache.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertRuntimeIdentity` |
 | `wework/e2e/desktop/modules/cached-history-search.mjs` | 需要 | cloud-history-search 调用 verifyCachedHistorySearch 检查云端会话历史的桌面缓存 |
-| `wework/e2e/desktop/modules/cleanup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/cleanup.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `collectCleanupErrors` |
 | `wework/e2e/desktop/modules/cloud-attachment-flow.mjs` | 需要 | workspace-attachments 从云端项目提交附件并核对已提交任务与路径引用 |
 | `wework/e2e/desktop/modules/cloud-checkpoint-flows.mjs` | 需要 | createCloudProjectFixture：选择 CLOUD_DEVICE_ID 并创建项目会话 |
-| `wework/e2e/desktop/modules/cloud-config-model-service.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-config-recovery-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-config-restart-readiness.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-device-lifecycle-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-environment.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/cloud-config-model-service.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createCloudConfigModelService` |
+| `wework/e2e/desktop/modules/cloud-config-recovery-evidence.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertCloudConfigRecovery` |
+| `wework/e2e/desktop/modules/cloud-config-restart-readiness.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `restartCloudConfigDesktop` |
+| `wework/e2e/desktop/modules/cloud-device-lifecycle-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCloudDeviceLifecycleFlow` |
+| `wework/e2e/desktop/modules/cloud-environment.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLocalExecutorUsesCloudSocketUrl` |
 | `wework/e2e/desktop/modules/cloud-history-search.mjs` | 需要 | conversation-state：API 准备云端多轮历史，用户在桌面搜索、跳转、重试并打开匹配的消息 |
-| `wework/e2e/desktop/modules/cloud-login-proxy-fixtures.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-model-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-permanent-worktree-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/cloud-login-proxy-fixtures.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `startCloudLoginProxyFixture` |
+| `wework/e2e/desktop/modules/cloud-model-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCloudModelRecovery` |
+| `wework/e2e/desktop/modules/cloud-permanent-worktree-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCloudPermanentWorktree` |
 | `wework/e2e/desktop/modules/cloud-question-attachments.mjs` | 需要 | cloud-model-recovery：API 在指定设备创建任务，桌面提交 Socket 问题答案，云端实际读取附件字节；另两种 HTTP 答题由协议驱动 |
-| `wework/e2e/desktop/modules/cloud-runtime-request.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cloud-sidebar-project-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/cloud-runtime-request.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `withCloudRuntimeRequest` |
+| `wework/e2e/desktop/modules/cloud-sidebar-project-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyGitCloneDeviceRecovery` |
 | `wework/e2e/desktop/modules/cloud-worktree-flows.mjs` | 需要 | launchTask 和五个 verify 函数读取远端 runtime-work 与工作树 |
-| `wework/e2e/desktop/modules/codex-protocol-gate.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/codex-rollout-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/codex-sqlite-diagnostics.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/codex-startup-history.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/codex-stdio-gate-process.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cold-package-startup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-batch-tools.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-board-field-drag.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-board-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-board-issue.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-board-personal-view.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-board-preferences.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-board-tag-drag.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-cloud-story-checks.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-device-cleanup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-device-registration-race.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-executor-batch-tools.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-exp-assistant-entry.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-exp-issue-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-exp-pane-verification.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-exp-rhythm.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-exp-state-motion.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-exp-viewport-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-guided-replies.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-home-usability.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-issue-detail-ui.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-issue-home.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-local-project-import.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-manager-resume-input.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-member-settings.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-personal-home.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-project-navigation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-settings-ux.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/collaboration-sidebar-navigation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/comment-assignment-targets.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/comment-assignment.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/composer-markdown-draft.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/composer-network-isolation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/composer-scroll-fade.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/computer-use-cancellation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/computer-use-host-menu.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/computer-use-late-enable.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/computer-use-script-state.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/concurrent-claude-homes.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/connector-account-switch.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/connector-mcp-client.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/connector-native-turn.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/connector-oauth-provider.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-diagram-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-diagrams.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-event-docker.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-event-human-wait.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-event-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-event-source.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-layout.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-menu-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/codex-protocol-gate.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createCodexProtocolGate` |
+| `wework/e2e/desktop/modules/codex-rollout-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createCodexRolloutRecovery` |
+| `wework/e2e/desktop/modules/codex-sqlite-diagnostics.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `collectCodexSqliteDiagnostics` |
+| `wework/e2e/desktop/modules/codex-startup-history.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyCodexStartupHistory` |
+| `wework/e2e/desktop/modules/codex-stdio-gate-process.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果 |
+| `wework/e2e/desktop/modules/cold-package-startup.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `waitForColdPackageStartup` |
+| `wework/e2e/desktop/modules/collaboration-batch-tools.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCollaborationBatchTools` |
+| `wework/e2e/desktop/modules/collaboration-board-field-drag.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyReadOnlyBoardDrag` |
+| `wework/e2e/desktop/modules/collaboration-board-flows.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `waitForBoardValue` |
+| `wework/e2e/desktop/modules/collaboration-board-issue.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `createCollaborationBoardIssue` |
+| `wework/e2e/desktop/modules/collaboration-board-personal-view.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyPersonalAssigneeFilter` |
+| `wework/e2e/desktop/modules/collaboration-board-preferences.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyBoardPreferenceIsolation` |
+| `wework/e2e/desktop/modules/collaboration-board-tag-drag.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyMultiTagBoardDrag` |
+| `wework/e2e/desktop/modules/collaboration-cloud-story-checks.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertManagerContinuedOnOriginalTask` |
+| `wework/e2e/desktop/modules/collaboration-device-cleanup.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCollaborationDeviceCleanup` |
+| `wework/e2e/desktop/modules/collaboration-device-registration-race.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCloudRegistrationDeletionRace` |
+| `wework/e2e/desktop/modules/collaboration-executor-batch-tools.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createExecutorBatchToolsRegression` |
+| `wework/e2e/desktop/modules/collaboration-exp-assistant-entry.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyAssistantEntrySingleton` |
+| `wework/e2e/desktop/modules/collaboration-exp-issue-flows.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyCollaborationExpPrivateMessage` |
+| `wework/e2e/desktop/modules/collaboration-exp-pane-verification.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `assertDesktopPanes` |
+| `wework/e2e/desktop/modules/collaboration-exp-rhythm.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `assertNoStateAnimation` |
+| `wework/e2e/desktop/modules/collaboration-exp-state-motion.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `assertNativeWorkOpened` |
+| `wework/e2e/desktop/modules/collaboration-exp-viewport-flows.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyConclusionPreview` |
+| `wework/e2e/desktop/modules/collaboration-guided-replies.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createGuidedReplies` |
+| `wework/e2e/desktop/modules/collaboration-home-usability.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyCollaborationHomeUsability` |
+| `wework/e2e/desktop/modules/collaboration-issue-detail-ui.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyReplyComposerUi` |
+| `wework/e2e/desktop/modules/collaboration-issue-home.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyCollaborationIssueHome` |
+| `wework/e2e/desktop/modules/collaboration-local-project-import.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyCollaborationLocalProjectImport` |
+| `wework/e2e/desktop/modules/collaboration-manager-resume-input.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createCollaborationIssueReplies` |
+| `wework/e2e/desktop/modules/collaboration-member-settings.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyCollaborationMemberSettings` |
+| `wework/e2e/desktop/modules/collaboration-personal-home.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPersonalHomeStartWorkWithAssistants` |
+| `wework/e2e/desktop/modules/collaboration-project-navigation.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `waitForLocalProjectNavigation` |
+| `wework/e2e/desktop/modules/collaboration-settings-ux.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyLocalSettingsProjectVersion` |
+| `wework/e2e/desktop/modules/collaboration-sidebar-navigation.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `expandCollaborationSpaces` |
+| `wework/e2e/desktop/modules/comment-assignment-targets.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyCommentAssignmentTargets` |
+| `wework/e2e/desktop/modules/comment-assignment.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyAssigneeShortcuts` |
+| `wework/e2e/desktop/modules/composer-markdown-draft.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyComposerMarkdownDraftAcknowledgement` |
+| `wework/e2e/desktop/modules/composer-network-isolation.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `waitForBlockedChatGptRequest` |
+| `wework/e2e/desktop/modules/composer-scroll-fade.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyComposerFadeAfterSubmit` |
+| `wework/e2e/desktop/modules/computer-use-cancellation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyComputerUseCancellation` |
+| `wework/e2e/desktop/modules/computer-use-host-menu.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyComputerUseHostMenu` |
+| `wework/e2e/desktop/modules/computer-use-late-enable.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createComputerUseLateEnable` |
+| `wework/e2e/desktop/modules/computer-use-script-state.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyComputerUseScriptState` |
+| `wework/e2e/desktop/modules/concurrent-claude-homes.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `createConcurrentClaudeHomes` |
+| `wework/e2e/desktop/modules/connector-account-switch.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyConnectorAccountSwitch` |
+| `wework/e2e/desktop/modules/connector-mcp-client.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `withExecutorMcp` |
+| `wework/e2e/desktop/modules/connector-native-turn.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `waitForConnectorNativeTurn` |
+| `wework/e2e/desktop/modules/connector-oauth-provider.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `startConnectorOAuthProvider` |
+| `wework/e2e/desktop/modules/conversation-diagram-fixture.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `DIAGRAM_REGRESSION_RESPONSE` |
+| `wework/e2e/desktop/modules/conversation-diagrams.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyConversationDiagrams` |
+| `wework/e2e/desktop/modules/conversation-event-docker.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createConversationEventDocker` |
+| `wework/e2e/desktop/modules/conversation-event-human-wait.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createEventHumanWait` |
+| `wework/e2e/desktop/modules/conversation-event-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createConversationEventModel` |
+| `wework/e2e/desktop/modules/conversation-event-source.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `createConversationEventSource` |
+| `wework/e2e/desktop/modules/conversation-layout.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyWorktreeCreationStatus` |
+| `wework/e2e/desktop/modules/conversation-menu-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCloudConversationMenu` |
 | `wework/e2e/desktop/modules/conversation-navigation.mjs` | 需要 | verifyQueuedFollowUpNavigation 和 verifyUserMessageNavigation 由两种执行路径共同调用 |
-| `wework/e2e/desktop/modules/conversation-panel-layout.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-reference-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-search-contract.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-short-layout.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/conversation-shortcuts.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/core-dsh-ui-plugin-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/cross-slot-profile.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/custom-model-output-budget.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/database-lock.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/delayed-recovery-handoff.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/delivery-cloud-editing.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/conversation-panel-layout.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyConversationPanelLayout` |
+| `wework/e2e/desktop/modules/conversation-reference-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `conversationReferenceReadEvents` |
+| `wework/e2e/desktop/modules/conversation-search-contract.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `contractTerminal` |
+| `wework/e2e/desktop/modules/conversation-short-layout.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `assertShortConversationTopAlignment` |
+| `wework/e2e/desktop/modules/conversation-shortcuts.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyConversationShortcuts` |
+| `wework/e2e/desktop/modules/core-dsh-ui-plugin-flows.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `waitForSlotState` |
+| `wework/e2e/desktop/modules/cross-slot-profile.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyCrossSlotProfile` |
+| `wework/e2e/desktop/modules/custom-model-output-budget.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyOutputBudgetAndConnection` |
+| `wework/e2e/desktop/modules/database-lock.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `holdDatabaseLock` |
+| `wework/e2e/desktop/modules/delayed-recovery-handoff.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertDelayedRecoveryHandoffs` |
+| `wework/e2e/desktop/modules/delivery-cloud-editing.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createCloudDeliveryEditingRegression` |
 | `wework/e2e/desktop/modules/desktop-build-flows.mjs` | 需要 | verifyCloudProjectFlow：在选定设备启动，检查远端工具输出、队列、历史和 fork |
 | `wework/e2e/desktop/modules/desktop-build-flows.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/desktop-cloud-login.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/desktop-server.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/dispatch-issue-boundary.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/dots-story-fixtures.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/dsh-runtime-cache.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/dws-account-auth.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/electron-binary.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/electron-launch-arguments.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/desktop-cloud-login.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `signInDesktopCloud` |
+| `wework/e2e/desktop/modules/desktop-server.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCloudRuntimeIdentity` |
+| `wework/e2e/desktop/modules/dispatch-issue-boundary.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createDispatchIssueBoundaryRegression` |
+| `wework/e2e/desktop/modules/dots-story-fixtures.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `assertLaunchUnchanged` |
+| `wework/e2e/desktop/modules/dsh-runtime-cache.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyDownloadedDshRuntimeCache` |
+| `wework/e2e/desktop/modules/dws-account-auth.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyDwsCloudAccount` |
+| `wework/e2e/desktop/modules/electron-binary.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `resolveElectronBinary` |
+| `wework/e2e/desktop/modules/electron-launch-arguments.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `resolveElectronLaunchArguments` |
 | `wework/e2e/desktop/modules/electron-launch-arguments.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/embedded-browser-visibility.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/empty-capability-manifest-upgrade.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/empty-command-http-mcp.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/execution-context-assertions.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/execution-environment-conflict.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/executor-restart-readiness.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/executor-rpc.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/external-browser-diagnostics.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/external-browser-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/external-browser-preread.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/failed-upgrade-retry.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/failure-followup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/embedded-browser-visibility.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `waitForEmbeddedBrowserVisibility` |
+| `wework/e2e/desktop/modules/empty-capability-manifest-upgrade.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertEmptyManifestRecovery` |
+| `wework/e2e/desktop/modules/empty-command-http-mcp.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `startEmptyCommandHttpMcp` |
+| `wework/e2e/desktop/modules/execution-context-assertions.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `withExecutionContextAssertions` |
+| `wework/e2e/desktop/modules/execution-environment-conflict.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyExecutionEnvironmentConflict` |
+| `wework/e2e/desktop/modules/executor-restart-readiness.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `waitForRestartedExecutor` |
+| `wework/e2e/desktop/modules/executor-rpc.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `writeCodexModelConfig` |
+| `wework/e2e/desktop/modules/external-browser-diagnostics.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `recordBrowserStartup` |
+| `wework/e2e/desktop/modules/external-browser-fixture.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `prepareExternalBrowserFixture` |
+| `wework/e2e/desktop/modules/external-browser-preread.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `preReadBrowserRuntime` |
+| `wework/e2e/desktop/modules/failed-upgrade-retry.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `continueTask` |
+| `wework/e2e/desktop/modules/failure-followup.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `captureFailureFollowup` |
 | `wework/e2e/desktop/modules/failure-followup.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/focus-paint.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/git-clone-recovery-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/github-auth-boundaries.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/github-auth-process.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/github-auth-protocol.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/github-manage-connection.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/github-release-asset.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/goal-admission-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/goal-completion-race.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/goal-draft-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/goal-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/harness-app-bootstrap.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/harness-app-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/harness-app-lifecycle.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/harness-app-model-configuration.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/harness-app-models.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/harness-tool-result-order.d.mts` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/harness-tool-result-order.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/history-read-cancellation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/human-interaction-archived-task.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/human-interaction-composition.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/human-interaction-dismiss-all.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/human-interaction-dismiss.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/human-interaction-identity-diagnostics.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/human-interaction-issue.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/human-interaction-persistent-notice.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/human-interaction-time.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/human-interaction-windows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/idle-executor-pending-inventory.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/idle-executor-requests.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/independent-issue-draft.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/inspect-before-start.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/focus-paint.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `focusLayers` |
+| `wework/e2e/desktop/modules/git-clone-recovery-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyGitCloneRecovery` |
+| `wework/e2e/desktop/modules/github-auth-boundaries.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createGithubAuthBoundaries` |
+| `wework/e2e/desktop/modules/github-auth-process.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属 |
+| `wework/e2e/desktop/modules/github-auth-protocol.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createGithubAuthProtocol` |
+| `wework/e2e/desktop/modules/github-manage-connection.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyGithubManageConnectionConsent` |
+| `wework/e2e/desktop/modules/github-release-asset.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `fetchGithubReleaseAsset` |
+| `wework/e2e/desktop/modules/goal-admission-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createGoalAdmissionRecovery` |
+| `wework/e2e/desktop/modules/goal-completion-race.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `prepareGoalCompletionRace` |
+| `wework/e2e/desktop/modules/goal-draft-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyGoalDraftNavigation` |
+| `wework/e2e/desktop/modules/goal-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCloudGoalRestartRecoveryLifecycle` |
+| `wework/e2e/desktop/modules/harness-app-bootstrap.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyLegacyWebSocketAuthentication` |
+| `wework/e2e/desktop/modules/harness-app-fixture.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createLocalDshPlugin` |
+| `wework/e2e/desktop/modules/harness-app-lifecycle.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `assertSmartAppAssetDigests` |
+| `wework/e2e/desktop/modules/harness-app-model-configuration.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `modelRoutes` |
+| `wework/e2e/desktop/modules/harness-app-models.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `waitForReleasedRoutes` |
+| `wework/e2e/desktop/modules/harness-tool-result-order.d.mts` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `readHarnessToolResultOrder` |
+| `wework/e2e/desktop/modules/harness-tool-result-order.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `readHarnessToolResultOrder` |
+| `wework/e2e/desktop/modules/history-read-cancellation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyOlderHistoryReadCancellation` |
+| `wework/e2e/desktop/modules/human-interaction-archived-task.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyArchivedTaskInteractionCleanup` |
+| `wework/e2e/desktop/modules/human-interaction-composition.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPendingAnswerComposition` |
+| `wework/e2e/desktop/modules/human-interaction-dismiss-all.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyDismissAll` |
+| `wework/e2e/desktop/modules/human-interaction-dismiss.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyInteractionArchiving` |
+| `wework/e2e/desktop/modules/human-interaction-identity-diagnostics.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `writeIssueInteractionIdentities` |
+| `wework/e2e/desktop/modules/human-interaction-issue.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyHumanInteractionIssueAccepted` |
+| `wework/e2e/desktop/modules/human-interaction-persistent-notice.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createPersistentInteractionNoticeCase` |
+| `wework/e2e/desktop/modules/human-interaction-time.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyInteractionTime` |
+| `wework/e2e/desktop/modules/human-interaction-windows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyHumanInteractionAcrossWindows` |
+| `wework/e2e/desktop/modules/idle-executor-pending-inventory.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPendingInventoryProjection` |
+| `wework/e2e/desktop/modules/idle-executor-requests.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertIdleExecutorTraffic` |
+| `wework/e2e/desktop/modules/independent-issue-draft.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyIndependentIssueDraft` |
+| `wework/e2e/desktop/modules/inspect-before-start.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `withInspector` |
 | `wework/e2e/desktop/modules/inspect-before-start.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/installed-source-preparation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/installed-source-snapshot.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/installed-startup-history.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/interaction-draft-windows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/interrupted-rollback.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/interval-upgrade-policy.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-activity-timeline.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-activity-timestamps.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-assignment-receipts.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-comment-selectors.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-comment-workflow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-composer-layout.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-conversation-drawers.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-delegation-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-execution-activity-order.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-link-existing-task.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-linked-tasks.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-personal-task-privacy.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-question-reflow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-runtime-title-isolation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-save-notification-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-transcript-transfer.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/issue-web-link.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/layout-metrics.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/legacy-history-search.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/legacy-plugin-executor.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/local-board-unread.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/local-harness-cli.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/local-issue-assignee-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/local-personal-team-adoption.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/local-plugin-object-storage.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/local-project-migration.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/macos-status-item.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/installed-source-preparation.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `installPreparedSource` |
+| `wework/e2e/desktop/modules/installed-source-snapshot.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `restoreInstalledSourceSnapshot` |
+| `wework/e2e/desktop/modules/installed-startup-history.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertInstalledStartupWithStaleHistory` |
+| `wework/e2e/desktop/modules/interaction-draft-windows.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `waitFor` |
+| `wework/e2e/desktop/modules/interrupted-rollback.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `waitForInterruptedRollback` |
+| `wework/e2e/desktop/modules/interval-upgrade-policy.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `createIntervalUpgradeProbe` |
+| `wework/e2e/desktop/modules/issue-activity-timeline.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCommentExecutionStatus` |
+| `wework/e2e/desktop/modules/issue-activity-timestamps.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyIssueActivityTimestamps` |
+| `wework/e2e/desktop/modules/issue-assignment-receipts.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyReceiptPermissions` |
+| `wework/e2e/desktop/modules/issue-comment-selectors.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `issueCommentFormSelector` |
+| `wework/e2e/desktop/modules/issue-comment-workflow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyIssueCommentWorkflow` |
+| `wework/e2e/desktop/modules/issue-composer-layout.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `assertFullscreenIssueComposerColumnAtWindowSize` |
+| `wework/e2e/desktop/modules/issue-conversation-drawers.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyIssueConversationDrawers` |
+| `wework/e2e/desktop/modules/issue-delegation-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createIssueDelegationModel` |
+| `wework/e2e/desktop/modules/issue-execution-activity-order.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyExecutionActivityOrder` |
+| `wework/e2e/desktop/modules/issue-link-existing-task.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLinkExistingTask` |
+| `wework/e2e/desktop/modules/issue-linked-tasks.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLinkedTasksScrolling` |
+| `wework/e2e/desktop/modules/issue-personal-task-privacy.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyIssuePersonalTaskPrivacy` |
+| `wework/e2e/desktop/modules/issue-question-reflow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyIssueQuestionReflow` |
+| `wework/e2e/desktop/modules/issue-runtime-title-isolation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyIssueRuntimeTitleIsolation` |
+| `wework/e2e/desktop/modules/issue-save-notification-flows.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifySilentIssueSaves` |
+| `wework/e2e/desktop/modules/issue-transcript-transfer.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyIssueTranscriptTransfer` |
+| `wework/e2e/desktop/modules/issue-web-link.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyLocalIssueHasNoWebLink` |
+| `wework/e2e/desktop/modules/layout-metrics.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `waitForElementTop` |
+| `wework/e2e/desktop/modules/legacy-history-search.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLegacySearch` |
+| `wework/e2e/desktop/modules/legacy-plugin-executor.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `assertHistoricalPackageUncached` |
+| `wework/e2e/desktop/modules/local-board-unread.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLocalBoardUnread` |
+| `wework/e2e/desktop/modules/local-harness-cli.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `createClaudeCliAlias` |
+| `wework/e2e/desktop/modules/local-issue-assignee-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLocalIssueAssigneeRecovery` |
+| `wework/e2e/desktop/modules/local-personal-team-adoption.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLocalPersonalTeamAdoption` |
+| `wework/e2e/desktop/modules/local-plugin-object-storage.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `LocalPluginObjectStorage` |
+| `wework/e2e/desktop/modules/local-project-migration.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyLocalProjectMigration` |
+| `wework/e2e/desktop/modules/macos-status-item.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertMacosStatusItem` |
 | `wework/e2e/desktop/modules/macos-status-item.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/macos-upgrade-identity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/managed-plugin-root.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/managed-python.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/markdown-file-preview.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/marketplace-config-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mcp-app-cloud-positive.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mcp-app-cloud-routing.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mcp-concurrent-input-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mcp-concurrent-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mcp-elicitation-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mcp-elicitation-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mcp-elicitation-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mcp-tool-results.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/memory-tool-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mobile-local-payload-builders.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mobile-project-management.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/mobile-runtime-questions.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-catalog-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-context-audit.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-matrix-audit.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-native-catalog.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-progressive-contract.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-request-capture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-response-gates.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-sse.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-tool-calls.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-tool-catalog.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-tool-output.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/model-wire-contract.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-account-runtime-isolation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-agent-mcp.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-app-server.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-approval-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-catalog-size.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-cloud-authorization-client.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-cloud-authorization.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-cloud-credential-snapshot.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-download-dialogs.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-file-holder.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-keychain-preferences.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-mcp-cleanup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-mcp-environment.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-plugin-approval.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-reply-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-tool-call-id.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-tray-state.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/native-window-state.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/new-task-board-association.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/office-preview-fixtures.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/overload-retry-timing.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/packaged-component-resources.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/path-attachment-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/pending-interactions-tab.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/pending-task-tab-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/performance-recording.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/personal-bot-capabilities.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/personal-claude-approvals.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/personal-issue-access.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/personal-native-matrix.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/personal-team-cloud-adoption.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-account-auth-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-auth-coordination-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-auth-coordination.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-auth-detail-refresh.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-catalog-boundaries.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-composer-route-messaging.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-concurrent-preparation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-conversation-auth.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-copied-source-reinstall.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-detail-cache-race.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-detail-resilience.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-duplicate-delivery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-git-marketplace-versions.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-http-reinstall.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-install-update-resilience.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-inventory-state.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-late-response-resilience.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-lifecycle-package.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-local-confirmation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-local-sync.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-native-auth.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-offline-probe.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-partial-inventory-resilience.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-personal-inventory-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-personal-recipient-install.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-personal-uninstall-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-personal-version-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-python-chat.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-python-mcp.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-reconciliation-busy.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-registration-coordination.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-regression-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-reinstall-status.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-runtime-diagnostics.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-runtime-path-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-scope-boundaries.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-skill-hot-update.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-source-continuation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-sync-disconnect.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-sync-observer.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-upgrade-fixture-cleanup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-upgrade-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-write-coordination.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/plugin-write-lease.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/preferences-automation-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/preparation-progress.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/process-exit-command.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-agent-editing.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-agent-routing-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-chat-snapshot.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-accessibility.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-dialog-navigation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-dialog-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-focus-indicator.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-generated-group.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-group-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-interaction-checks.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-principles.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-python-notice.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-reasoning-slider.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-responsibilities.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-template-navigation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-create-test-utils.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-identity-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-only-navigation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-removal-completion.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-sidebar.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/project-space-picker.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/python-download-gate.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/question-answer-editor.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/question-discussion-source-lookup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/question-discussion-tabs.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/read-conversation-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/real-mail-server.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/real-object-storage.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/reject-model-upgrade.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/release-composition.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/macos-upgrade-identity.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertMacosUpgradeIdentity` |
+| `wework/e2e/desktop/modules/managed-plugin-root.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `managedRoot` |
+| `wework/e2e/desktop/modules/managed-python.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyPythonDownloadAccess` |
+| `wework/e2e/desktop/modules/markdown-file-preview.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertMarkdownPreviewAndSource` |
+| `wework/e2e/desktop/modules/marketplace-config-evidence.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `marketplaceSourcesMatch` |
+| `wework/e2e/desktop/modules/mcp-app-cloud-positive.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPositiveMcpCloudOwnership` |
+| `wework/e2e/desktop/modules/mcp-app-cloud-routing.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyNativeMcpCloudRouting` |
+| `wework/e2e/desktop/modules/mcp-concurrent-input-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyConcurrentMcpUserInput` |
+| `wework/e2e/desktop/modules/mcp-concurrent-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `respondToConcurrentMcpInput` |
+| `wework/e2e/desktop/modules/mcp-elicitation-evidence.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `waitForRealMcpTimeout` |
+| `wework/e2e/desktop/modules/mcp-elicitation-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyElicitationTimeout` |
+| `wework/e2e/desktop/modules/mcp-elicitation-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createMcpElicitationModel` |
+| `wework/e2e/desktop/modules/mcp-tool-results.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `readMcpToolOutput` |
+| `wework/e2e/desktop/modules/memory-tool-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `waitForScenarioRequestCount` |
+| `wework/e2e/desktop/modules/mobile-local-payload-builders.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `loadMobileLocalPayloadBuilders` |
+| `wework/e2e/desktop/modules/mobile-project-management.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyMobileProjectManagement` |
+| `wework/e2e/desktop/modules/mobile-runtime-questions.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createMobileRuntimeQuestions` |
+| `wework/e2e/desktop/modules/model-catalog-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyModelCatalogRecovery` |
+| `wework/e2e/desktop/modules/model-context-audit.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertNativeModelContext` |
+| `wework/e2e/desktop/modules/model-matrix-audit.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `assertMatrixReports` |
+| `wework/e2e/desktop/modules/model-native-catalog.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `nativeMatrixCatalogModel` |
+| `wework/e2e/desktop/modules/model-progressive-contract.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `assertRequiredToolInventory` |
+| `wework/e2e/desktop/modules/model-request-capture.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `startModelRequestCapture` |
+| `wework/e2e/desktop/modules/model-response-gates.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createModelResponseGates` |
+| `wework/e2e/desktop/modules/model-sse.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `writeSseEvents` |
+| `wework/e2e/desktop/modules/model-tool-calls.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `selectedToolCall` |
+| `wework/e2e/desktop/modules/model-tool-catalog.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `normalizeDiscoveredTools` |
+| `wework/e2e/desktop/modules/model-tool-output.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `readPreparedQuestionAttachmentPath` |
+| `wework/e2e/desktop/modules/model-wire-contract.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `assertCodeModeOutput` |
+| `wework/e2e/desktop/modules/native-account-runtime-isolation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyNativeAccountRuntimeIsolation` |
+| `wework/e2e/desktop/modules/native-agent-mcp.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyNativeAgentMcp` |
+| `wework/e2e/desktop/modules/native-app-server.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `startNativeAppServer` |
+| `wework/e2e/desktop/modules/native-approval-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `nativeApprovalModelResponse` |
+| `wework/e2e/desktop/modules/native-catalog-size.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLargeNativeCatalog` |
+| `wework/e2e/desktop/modules/native-cloud-authorization-client.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `nativeCloudAuthorizationFixture` |
+| `wework/e2e/desktop/modules/native-cloud-authorization.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `authorizeNativeCloud` |
+| `wework/e2e/desktop/modules/native-cloud-credential-snapshot.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `nativeCloudCredentialSnapshot` |
+| `wework/e2e/desktop/modules/native-download-dialogs.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertNoNativeSaveDialog` |
+| `wework/e2e/desktop/modules/native-file-holder.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `waitForNativeFileHolder` |
+| `wework/e2e/desktop/modules/native-keychain-preferences.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `prepareNativeKeychainPreferences` |
+| `wework/e2e/desktop/modules/native-mcp-cleanup.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `cleanupNativeMcpResources` |
+| `wework/e2e/desktop/modules/native-mcp-environment.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyNativeMcpEnvironment` |
+| `wework/e2e/desktop/modules/native-plugin-approval.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `clickMacosNativeDecision` |
+| `wework/e2e/desktop/modules/native-reply-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyNativeReplyRecoveryAfterReload` |
+| `wework/e2e/desktop/modules/native-tool-call-id.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `readNativeCommandCallId` |
+| `wework/e2e/desktop/modules/native-tray-state.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `nativeTrayStateScript` |
+| `wework/e2e/desktop/modules/native-window-state.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `waitForWindowState` |
+| `wework/e2e/desktop/modules/new-task-board-association.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyNewTaskBoardAssociation` |
+| `wework/e2e/desktop/modules/office-preview-fixtures.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createLinkedDocumentFixture` |
+| `wework/e2e/desktop/modules/overload-retry-timing.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertOverloadRetryTiming` |
+| `wework/e2e/desktop/modules/packaged-component-resources.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `packagedComponentRoots` |
+| `wework/e2e/desktop/modules/path-attachment-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifySideChatAttachmentIsolation` |
+| `wework/e2e/desktop/modules/pending-interactions-tab.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPendingInteractionsTab` |
+| `wework/e2e/desktop/modules/pending-task-tab-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPendingTaskAcrossTabs` |
+| `wework/e2e/desktop/modules/performance-recording.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyPerformanceRecording` |
+| `wework/e2e/desktop/modules/personal-bot-capabilities.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `startPersonalBotProbe` |
+| `wework/e2e/desktop/modules/personal-claude-approvals.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyNegativeProbes` |
+| `wework/e2e/desktop/modules/personal-issue-access.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createPersonalIssueAccessRegression` |
+| `wework/e2e/desktop/modules/personal-native-matrix.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `personalNativeMatrix` |
+| `wework/e2e/desktop/modules/personal-team-cloud-adoption.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createPersonalTeamCloudAdoption` |
+| `wework/e2e/desktop/modules/plugin-account-auth-fixture.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createAccountAuthFixture` |
+| `wework/e2e/desktop/modules/plugin-auth-coordination-evidence.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertBackgroundPluginAuthPaused` |
+| `wework/e2e/desktop/modules/plugin-auth-coordination.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginAuthCoordination` |
+| `wework/e2e/desktop/modules/plugin-auth-detail-refresh.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginAuthDetailRefresh` |
+| `wework/e2e/desktop/modules/plugin-catalog-boundaries.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginCatalogBoundaries` |
+| `wework/e2e/desktop/modules/plugin-composer-route-messaging.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createPluginComposerRouteMessaging` |
+| `wework/e2e/desktop/modules/plugin-concurrent-preparation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyConcurrentPluginPreparation` |
+| `wework/e2e/desktop/modules/plugin-conversation-auth.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyConversationQrAuthorization` |
+| `wework/e2e/desktop/modules/plugin-copied-source-reinstall.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyPluginCopiedSourceReinstall` |
+| `wework/e2e/desktop/modules/plugin-detail-cache-race.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyPluginSettingsWriteRace` |
+| `wework/e2e/desktop/modules/plugin-detail-resilience.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyPluginDetailResilience` |
+| `wework/e2e/desktop/modules/plugin-duplicate-delivery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginDuplicateDelivery` |
+| `wework/e2e/desktop/modules/plugin-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCreatorAuthenticationToolkit` |
+| `wework/e2e/desktop/modules/plugin-git-marketplace-versions.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyGitMarketplaceVersions` |
+| `wework/e2e/desktop/modules/plugin-http-reinstall.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyPluginHttpReinstall` |
+| `wework/e2e/desktop/modules/plugin-install-update-resilience.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyPluginInstallUpdateResilience` |
+| `wework/e2e/desktop/modules/plugin-inventory-state.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginTogglePersistence` |
+| `wework/e2e/desktop/modules/plugin-late-response-resilience.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginLateResponseResilience` |
+| `wework/e2e/desktop/modules/plugin-lifecycle-package.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `publishLifecycleRelease` |
+| `wework/e2e/desktop/modules/plugin-local-confirmation.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyPluginLocalConfirmation` |
+| `wework/e2e/desktop/modules/plugin-local-sync.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyUncertainRecovery` |
+| `wework/e2e/desktop/modules/plugin-native-auth.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginNativeAuth` |
+| `wework/e2e/desktop/modules/plugin-offline-probe.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `waitForOfflinePluginSetupSockets` |
+| `wework/e2e/desktop/modules/plugin-partial-inventory-resilience.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginPartialInventoryResilience` |
+| `wework/e2e/desktop/modules/plugin-personal-inventory-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPersonalInventoryRecovery` |
+| `wework/e2e/desktop/modules/plugin-personal-recipient-install.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPersonalRecipientManagedInstall` |
+| `wework/e2e/desktop/modules/plugin-personal-uninstall-flow.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyAuthorAccountUninstall` |
+| `wework/e2e/desktop/modules/plugin-personal-version-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyRevocationDuringSubmission` |
+| `wework/e2e/desktop/modules/plugin-python-chat.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createPluginPythonChat` |
+| `wework/e2e/desktop/modules/plugin-python-mcp.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createPluginPythonMcp` |
+| `wework/e2e/desktop/modules/plugin-reconciliation-busy.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginReconciliationBusy` |
+| `wework/e2e/desktop/modules/plugin-registration-coordination.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifySupersededEmptyRegistration` |
+| `wework/e2e/desktop/modules/plugin-regression-fixture.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `assertSurfaces` |
+| `wework/e2e/desktop/modules/plugin-reinstall-status.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginReinstallStatus` |
+| `wework/e2e/desktop/modules/plugin-runtime-diagnostics.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `collectPluginRuntimeDiagnostics` |
+| `wework/e2e/desktop/modules/plugin-runtime-path-fixture.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertCurrentRuntime` |
+| `wework/e2e/desktop/modules/plugin-scope-boundaries.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginScopeBoundaries` |
+| `wework/e2e/desktop/modules/plugin-skill-hot-update.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createPluginSkillHotUpdate` |
+| `wework/e2e/desktop/modules/plugin-source-continuation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginSourceContinuation` |
+| `wework/e2e/desktop/modules/plugin-sync-disconnect.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginSyncDisconnect` |
+| `wework/e2e/desktop/modules/plugin-sync-observer.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `assertRetainedPluginUnchanged` |
+| `wework/e2e/desktop/modules/plugin-upgrade-fixture-cleanup.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `cleanupPluginUpgradeFixtures` |
+| `wework/e2e/desktop/modules/plugin-upgrade-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPluginUpgrade` |
+| `wework/e2e/desktop/modules/plugin-write-coordination.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyIndependentPluginMutations` |
+| `wework/e2e/desktop/modules/plugin-write-lease.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `holdPluginCoordinationFault` |
+| `wework/e2e/desktop/modules/preferences-automation-flows.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifySitesAccessConfiguration` |
+| `wework/e2e/desktop/modules/preparation-progress.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createPreparationObserver` |
+| `wework/e2e/desktop/modules/process-exit-command.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `completeCommandOnProcessExit` |
+| `wework/e2e/desktop/modules/project-agent-editing.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyArchivedAgentEditing` |
+| `wework/e2e/desktop/modules/project-agent-routing-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyProjectAgentRoutingRecovery` |
+| `wework/e2e/desktop/modules/project-chat-snapshot.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `readProjectChatMessages` |
+| `wework/e2e/desktop/modules/project-create-accessibility.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `assertCollaboratorSearchLayout` |
+| `wework/e2e/desktop/modules/project-create-dialog-navigation.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `waitForProjectCreateClosed` |
+| `wework/e2e/desktop/modules/project-create-dialog-regression.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyPrivateProjectCreation` |
+| `wework/e2e/desktop/modules/project-create-focus-indicator.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyProjectFieldFocus` |
+| `wework/e2e/desktop/modules/project-create-generated-group.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyGeneratedGroupDraft` |
+| `wework/e2e/desktop/modules/project-create-group-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `handleProjectCreateGroupModel` |
+| `wework/e2e/desktop/modules/project-create-interaction-checks.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `assertMobileInlineTarget` |
+| `wework/e2e/desktop/modules/project-create-principles.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `assertReopenedGroupPrinciples` |
+| `wework/e2e/desktop/modules/project-create-python-notice.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createProjectPythonNoticeRegression` |
+| `wework/e2e/desktop/modules/project-create-reasoning-slider.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyReasoningSliderAccessibility` |
+| `wework/e2e/desktop/modules/project-create-responsibilities.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `assertReopenedGroupResponsibility` |
+| `wework/e2e/desktop/modules/project-create-template-navigation.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `confirmProjectTemplateConfiguration` |
+| `wework/e2e/desktop/modules/project-create-test-utils.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `assertProjectCreateActionHit` |
+| `wework/e2e/desktop/modules/project-identity-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLocalAndCloudProjectIdentity` |
+| `wework/e2e/desktop/modules/project-only-navigation.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createProjectOnlyNavigationRegression` |
+| `wework/e2e/desktop/modules/project-removal-completion.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyProjectRemovalCompletion` |
+| `wework/e2e/desktop/modules/project-sidebar.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `ensureProjectExpandedInActiveSidebar` |
+| `wework/e2e/desktop/modules/project-space-picker.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createProjectSpacePickerRegression` |
+| `wework/e2e/desktop/modules/python-download-gate.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createPythonDownloadGate` |
+| `wework/e2e/desktop/modules/question-answer-editor.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createQuestionAnswerEditorRegression` |
+| `wework/e2e/desktop/modules/question-discussion-source-lookup.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyQuestionDiscussionSourceLookup` |
+| `wework/e2e/desktop/modules/question-discussion-tabs.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyQuestionDiscussionTabs` |
+| `wework/e2e/desktop/modules/read-conversation-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCollapseReadConversations` |
+| `wework/e2e/desktop/modules/real-mail-server.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `startRealMailServer` |
+| `wework/e2e/desktop/modules/real-object-storage.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `startRealObjectStorage` |
+| `wework/e2e/desktop/modules/reject-model-upgrade.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `rejectModelWebSocketUpgrade` |
+| `wework/e2e/desktop/modules/release-composition.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertReleaseComposition` |
 | `wework/e2e/desktop/modules/release-startup-owner.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/remote-conversation-owner.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/renderer-cpu-profile.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/repair-wework.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/resilience-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/response-protocol.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/retained-source-ownership.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/reupgrade-after-rollback.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/risky-command-approval-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/rollback-protection.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/running-history-fixtures.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/running-history-responsiveness.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-concurrency-execution.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-concurrency-settings.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-event-proxy.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-goal-concurrency.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-im-question-understanding.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-im-questions.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-input-answer-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-notification-reconnect.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-queue-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-read-admission.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-receipt-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-reconciliation-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-request.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-security.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-task-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-transcript-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-transport-gates.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-work-refresh-burst.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/runtime-work-silent-refresh.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/scenario-progress.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/security-credential-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/setup-rendering-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/shared-skill-runtime.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/shared.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/shell-command-response.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/sidebar-hover.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/simulated-device-identity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/smart-app-archive-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/smart-app-cookie-lifecycle.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/smart-app-marketplace-identity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/smart-app-running-install-guard.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/sse-regression-response.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-archive-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-archived-notification.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-assignment-backlog.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-assignment-delivery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-catalog-delivery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-collection-lock.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-collection-timeout.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-connection-catalog.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-conversation-assignment-independence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-coordinator.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-daily-brief-story.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-device-discovery-burst.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-dingtalk-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-dingtalk-reply-story.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-direct-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-event-failure-isolation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-event-versions.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-failure-notification.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-git-readonly.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-group-catch-up.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-group-message-scope.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-im-connections.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-instance-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-instant-open.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-local-device-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-meeting-user-story.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-memory-consolidation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-memory-context.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-onboarding-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-orphan-binding-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-participating-issues.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-primary-dingtalk-connections.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-private-story-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-profile-navigation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-project-connections.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-project-intake-boundary.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-project-version-story.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-proposal-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-resource-scope-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-retry-history.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-role-browser-checks.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-role-device-change.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-role-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-role-owner-followup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-role-rework.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-round-assignment.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-schedule-activity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-schedule-update.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-self-learning-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-session-settings.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-source-archive.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-source-owner-task.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-source-story-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-source-story-model.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-startup-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-status-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-subscription-config.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-weekly-user-story.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-welcome-daily-check.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-welcome-materials.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/stand-in-workspace-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-database-lock.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-fault-isolation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-gdb-handshake.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-gdb-probe.gdb` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-gdb-probe.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/remote-manager-cancellation.mjs` | 需要 | 用户在负责人执行面板点击停止，核对远端 dispatch、模型连接、事项和执行记录 |
+| `wework/e2e/desktop/modules/remote-conversation-owner.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyRemoteConversationOwnerRejection` |
+| `wework/e2e/desktop/modules/renderer-cpu-profile.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `startRendererCpuProfile` |
+| `wework/e2e/desktop/modules/repair-wework.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `createRepairWeWorkFlow` |
+| `wework/e2e/desktop/modules/resilience-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyAnthropicEmptyResponseRecovery` |
+| `wework/e2e/desktop/modules/response-protocol.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `assertMcpToolPlugin` |
+| `wework/e2e/desktop/modules/retained-source-ownership.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertRetainedSourceOwnership` |
+| `wework/e2e/desktop/modules/reupgrade-after-rollback.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `reupgradeAfterRollback` |
+| `wework/e2e/desktop/modules/risky-command-approval-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyRiskyCommandApproval` |
+| `wework/e2e/desktop/modules/rollback-protection.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyRollbackProtection` |
+| `wework/e2e/desktop/modules/running-history-fixtures.mjs` | 随场景 | 提供执行环境、模拟服务、登录或诊断数据，在所属用户故事中验证。入口 `assertLargeHistoryTransfer` |
+| `wework/e2e/desktop/modules/running-history-responsiveness.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyTerminalHistoryRefresh` |
+| `wework/e2e/desktop/modules/runtime-concurrency-execution.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createConcurrencyExecutionVerification` |
+| `wework/e2e/desktop/modules/runtime-concurrency-settings.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyIndependentConcurrencySettings` |
+| `wework/e2e/desktop/modules/runtime-event-proxy.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `maskedTextFrame` |
+| `wework/e2e/desktop/modules/runtime-goal-concurrency.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createGoalConcurrencyVerification` |
+| `wework/e2e/desktop/modules/runtime-im-question-understanding.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `interpretedImReplyEvents` |
+| `wework/e2e/desktop/modules/runtime-im-questions.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createRuntimeImQuestions` |
+| `wework/e2e/desktop/modules/runtime-input-answer-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `assertElicitationToolResult` |
+| `wework/e2e/desktop/modules/runtime-notification-reconnect.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createRuntimeNotificationReconnect` |
+| `wework/e2e/desktop/modules/runtime-queue-evidence.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `collectRuntimeQueueEvidence` |
+| `wework/e2e/desktop/modules/runtime-read-admission.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `isTranscriptReadAdmissionBusy` |
+| `wework/e2e/desktop/modules/runtime-receipt-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyRuntimeReceiptRecovery` |
+| `wework/e2e/desktop/modules/runtime-reconciliation-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createRuntimeReconciliationModel` |
+| `wework/e2e/desktop/modules/runtime-request.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `invokeLocalHost` |
+| `wework/e2e/desktop/modules/runtime-security.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyRuntimeRequestSecurity` |
+| `wework/e2e/desktop/modules/runtime-task-evidence.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `waitForOwnerTask` |
+| `wework/e2e/desktop/modules/runtime-transcript-evidence.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `runtimeTranscriptBlocks` |
+| `wework/e2e/desktop/modules/runtime-transport-gates.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `runtimeTransportGates` |
+| `wework/e2e/desktop/modules/runtime-work-refresh-burst.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyRuntimeWorkRefreshBurst` |
+| `wework/e2e/desktop/modules/runtime-work-silent-refresh.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyRuntimeWorkSilentRefresh` |
+| `wework/e2e/desktop/modules/scenario-progress.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `waitForScenarioProgress` |
+| `wework/e2e/desktop/modules/security-credential-flows.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyNativePluginAdmission` |
+| `wework/e2e/desktop/modules/setup-rendering-evidence.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createSetupRenderingEvidence` |
+| `wework/e2e/desktop/modules/shared-skill-runtime.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createSharedSkillRuntime` |
+| `wework/e2e/desktop/modules/shared.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `waitForE2EModelLabel` |
+| `wework/e2e/desktop/modules/shell-command-response.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `shellCommandPollResponse` |
+| `wework/e2e/desktop/modules/sidebar-hover.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifySidebarHoverLifecycle` |
+| `wework/e2e/desktop/modules/simulated-device-identity.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `simulatedDeviceApplicationId` |
+| `wework/e2e/desktop/modules/smart-app-archive-regression.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `assertNoStagingDirectories` |
+| `wework/e2e/desktop/modules/smart-app-cookie-lifecycle.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `prepareSmartAppCookieRegression` |
+| `wework/e2e/desktop/modules/smart-app-marketplace-identity.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifySmartAppMarketplaceIdentity` |
+| `wework/e2e/desktop/modules/smart-app-running-install-guard.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyStoppedSmartAppInstallAllowed` |
+| `wework/e2e/desktop/modules/sse-regression-response.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `writeSseRegressionResponse` |
+| `wework/e2e/desktop/modules/stand-in-archive-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInArchiveRecovery` |
+| `wework/e2e/desktop/modules/stand-in-archived-notification.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyArchivedStandInNotification` |
+| `wework/e2e/desktop/modules/stand-in-assignment-backlog.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyAssignmentBacklogDuringTaskRead` |
+| `wework/e2e/desktop/modules/stand-in-assignment-delivery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInAssignmentDelivery` |
+| `wework/e2e/desktop/modules/stand-in-catalog-delivery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `waitForDeliveredCloudCatalog` |
+| `wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createStandInCloudPeerClient` |
+| `wework/e2e/desktop/modules/stand-in-collection-lock.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyCollectionLockRecovery` |
+| `wework/e2e/desktop/modules/stand-in-collection-timeout.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `seedCollectionTimeout` |
+| `wework/e2e/desktop/modules/stand-in-connection-catalog.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInConnectionCatalog` |
+| `wework/e2e/desktop/modules/stand-in-conversation-assignment-independence.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInConversationAssignmentIndependence` |
+| `wework/e2e/desktop/modules/stand-in-coordinator.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStandInCoordinatorVerification` |
+| `wework/e2e/desktop/modules/stand-in-daily-brief-story.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createDailyBriefStory` |
+| `wework/e2e/desktop/modules/stand-in-device-discovery-burst.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInDeviceDiscoveryBurst` |
+| `wework/e2e/desktop/modules/stand-in-dingtalk-fixture.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createStandInDingTalkFixture` |
+| `wework/e2e/desktop/modules/stand-in-dingtalk-reply-story.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createDingTalkReplyStory` |
+| `wework/e2e/desktop/modules/stand-in-direct-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createDirectRecoveryVerification` |
+| `wework/e2e/desktop/modules/stand-in-event-failure-isolation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createEventFailureIsolation` |
+| `wework/e2e/desktop/modules/stand-in-event-versions.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInEventVersions` |
+| `wework/e2e/desktop/modules/stand-in-failure-notification.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStandInFailureRegression` |
+| `wework/e2e/desktop/modules/stand-in-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `waitForStandInSchedulerCycle` |
+| `wework/e2e/desktop/modules/stand-in-git-readonly.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createGitReadonlyVerification` |
+| `wework/e2e/desktop/modules/stand-in-group-catch-up.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInGroupCatchUp` |
+| `wework/e2e/desktop/modules/stand-in-group-message-scope.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInGroupMessageScope` |
+| `wework/e2e/desktop/modules/stand-in-im-connections.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStandInImConnectionsStory` |
+| `wework/e2e/desktop/modules/stand-in-instance-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInDeviceTurn` |
+| `wework/e2e/desktop/modules/stand-in-instant-open.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyStandInInstantReturn` |
+| `wework/e2e/desktop/modules/stand-in-local-device-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInLocalDeviceRecovery` |
+| `wework/e2e/desktop/modules/stand-in-meeting-user-story.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createMeetingUserStory` |
+| `wework/e2e/desktop/modules/stand-in-memory-consolidation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertMemoryReviewHiddenFromSidebar` |
+| `wework/e2e/desktop/modules/stand-in-memory-context.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `readSavedMemories` |
+| `wework/e2e/desktop/modules/stand-in-onboarding-fixture.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createStandInFixtureSession` |
+| `wework/e2e/desktop/modules/stand-in-orphan-binding-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyOrphanStandInRecovery` |
+| `wework/e2e/desktop/modules/stand-in-participating-issues.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createParticipatingIssuesStory` |
+| `wework/e2e/desktop/modules/stand-in-primary-dingtalk-connections.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPrimaryDingTalkConnections` |
+| `wework/e2e/desktop/modules/stand-in-private-story-evidence.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `readStoryTaskEvidence` |
+| `wework/e2e/desktop/modules/stand-in-profile-navigation.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyStandInProfileNavigation` |
+| `wework/e2e/desktop/modules/stand-in-project-connections.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInProjectConnectionNames` |
+| `wework/e2e/desktop/modules/stand-in-project-intake-boundary.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyProjectIntakeBoundary` |
+| `wework/e2e/desktop/modules/stand-in-project-version-story.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createProjectVersionStory` |
+| `wework/e2e/desktop/modules/stand-in-proposal-regression.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStandInProposalRegression` |
+| `wework/e2e/desktop/modules/stand-in-resource-scope-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInCalendarPolicy` |
+| `wework/e2e/desktop/modules/stand-in-retry-history.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `retryConversationHistory` |
+| `wework/e2e/desktop/modules/stand-in-role-browser-checks.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStandInRoleBrowserChecks` |
+| `wework/e2e/desktop/modules/stand-in-role-device-change.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInRoleDeviceChange` |
+| `wework/e2e/desktop/modules/stand-in-role-fixture.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `seedStandInRoleFixture` |
+| `wework/e2e/desktop/modules/stand-in-role-owner-followup.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createOwnerFollowupStory` |
+| `wework/e2e/desktop/modules/stand-in-role-rework.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createRoleReworkStory` |
+| `wework/e2e/desktop/modules/stand-in-round-assignment.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyRoundStandInAssignment` |
+| `wework/e2e/desktop/modules/stand-in-schedule-activity.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInScheduleActivity` |
+| `wework/e2e/desktop/modules/stand-in-schedule-update.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `withScheduleUpdate` |
+| `wework/e2e/desktop/modules/stand-in-self-learning-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createTrainingModel` |
+| `wework/e2e/desktop/modules/stand-in-session-settings.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyStandInSessionSettings` |
+| `wework/e2e/desktop/modules/stand-in-source-archive.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createSourceArchiveRegression` |
+| `wework/e2e/desktop/modules/stand-in-source-owner-task.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createSourceOwnerTaskStory` |
+| `wework/e2e/desktop/modules/stand-in-source-story-evidence.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertStoryOutcome` |
+| `wework/e2e/desktop/modules/stand-in-source-story-model.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createSourceStoryModel` |
+| `wework/e2e/desktop/modules/stand-in-startup-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInStartupRecovery` |
+| `wework/e2e/desktop/modules/stand-in-status-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyLocalStandInStatuses` |
+| `wework/e2e/desktop/modules/stand-in-subscription-config.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createSubscriptionConfigRegression` |
+| `wework/e2e/desktop/modules/stand-in-weekly-user-story.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createWeeklyUserStory` |
+| `wework/e2e/desktop/modules/stand-in-welcome-daily-check.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createWelcomeDailyCheck` |
+| `wework/e2e/desktop/modules/stand-in-welcome-materials.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createWelcomeMaterialStories` |
+| `wework/e2e/desktop/modules/stand-in-workspace-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyStandInWorkspaceRecovery` |
+| `wework/e2e/desktop/modules/startup-database-lock.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyStartupDatabaseLock` |
+| `wework/e2e/desktop/modules/startup-fault-isolation.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyStartupFault` |
+| `wework/e2e/desktop/modules/startup-gdb-handshake.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `parseStartupGdbReady` |
+| `wework/e2e/desktop/modules/startup-gdb-probe.gdb` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果 |
+| `wework/e2e/desktop/modules/startup-gdb-probe.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyStartupGdbContract` |
 | `wework/e2e/desktop/modules/startup-gdb-probe.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/startup-gdb-smoke.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-gpu-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-gpu-launcher.sh` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/startup-gdb-smoke.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果 |
+| `wework/e2e/desktop/modules/startup-gpu-evidence.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertStartupGpuEvidence` |
+| `wework/e2e/desktop/modules/startup-gpu-launcher.sh` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果 |
 | `wework/e2e/desktop/modules/startup-gpu-probe.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/startup-gpu-smoke.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-live-writer.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-native-stack.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/startup-splash-drag.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-command-cancellation.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-conversation-switching.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-interactive-visualization.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-oversized-event.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-completion.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-composer-layout.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-content.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-guidance-order.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-panel-resize.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-plan-switch.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-rich-task-switch.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-scrollbar.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-switch-stability.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-text-tools.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-transcript-identity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/streaming-visualization-scroll.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/subagent-request.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/startup-gpu-smoke.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `recordGpu` |
+| `wework/e2e/desktop/modules/startup-live-writer.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `createStartupLiveWriter` |
+| `wework/e2e/desktop/modules/startup-native-stack.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `captureStartupNativeStack` |
+| `wework/e2e/desktop/modules/startup-recovery.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyStartupRecovery` |
+| `wework/e2e/desktop/modules/startup-splash-drag.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertStartupSplashDragRegions` |
+| `wework/e2e/desktop/modules/streaming-command-cancellation.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStreamingCommandCancellationChecks` |
+| `wework/e2e/desktop/modules/streaming-conversation-switching.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertRestoredMessageLayout` |
+| `wework/e2e/desktop/modules/streaming-interactive-visualization.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `createInteractiveVisualizationChecks` |
+| `wework/e2e/desktop/modules/streaming-oversized-event.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createOversizedEventChecks` |
+| `wework/e2e/desktop/modules/streaming-text-completion.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStreamingCompletionChecks` |
+| `wework/e2e/desktop/modules/streaming-text-composer-layout.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `createComposerLayoutChecks` |
+| `wework/e2e/desktop/modules/streaming-text-content.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `createStreamingContentChecks` |
+| `wework/e2e/desktop/modules/streaming-text-fixture.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `waitForNewTaskRow` |
+| `wework/e2e/desktop/modules/streaming-text-guidance-order.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStreamingGuidanceOrderChecks` |
+| `wework/e2e/desktop/modules/streaming-text-panel-resize.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `createConversationPanelResizeChecks` |
+| `wework/e2e/desktop/modules/streaming-text-plan-switch.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPlanConversationSwitch` |
+| `wework/e2e/desktop/modules/streaming-text-rich-task-switch.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createRichTaskSwitchChecks` |
+| `wework/e2e/desktop/modules/streaming-text-scrollbar.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `createConversationScrollbarChecks` |
+| `wework/e2e/desktop/modules/streaming-text-switch-stability.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyConversationSwitchScrollStability` |
+| `wework/e2e/desktop/modules/streaming-text-tools.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStreamingToolChecks` |
+| `wework/e2e/desktop/modules/streaming-transcript-identity.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createStreamingTranscriptIdentityChecks` |
+| `wework/e2e/desktop/modules/streaming-visualization-scroll.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createVisualizationScrollChecks` |
+| `wework/e2e/desktop/modules/subagent-request.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `nativeSubagentCompletionPayload` |
 | `wework/e2e/desktop/modules/subagent-request.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/task-delivery-issue.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/task-feedback-model-identity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/task-flow-main.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/task-delivery-issue.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createTaskDeliveryIssueRegression` |
+| `wework/e2e/desktop/modules/task-feedback-model-identity.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertFeedbackModelSnapshot` |
+| `wework/e2e/desktop/modules/task-flow-main.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyPermissionModes` |
 | `wework/e2e/desktop/modules/task-state-flows.mjs` | 需要 | verifyCompletedTurnFork：从目标 executorHome 的任务索引读取派生关系 |
-| `wework/e2e/desktop/modules/telemetry-consent.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/telemetry-consent.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyStaleTelemetryOptInRejected` |
 | `wework/e2e/desktop/modules/telemetry-consent.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/template-deletion-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/temporary-chat-cache-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/temporary-chat-capability-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/temporary-chat-file-preview.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/temporary-chat-legacy-recovery.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/temporary-chat-log.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/terminal-compatibility-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/template-deletion-flow.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyTemplateDeletion` |
+| `wework/e2e/desktop/modules/temporary-chat-cache-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyTemporaryChatCacheRecovery` |
+| `wework/e2e/desktop/modules/temporary-chat-capability-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `restartTemporaryChatCapabilities` |
+| `wework/e2e/desktop/modules/temporary-chat-file-preview.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createTemporaryChatFilePreview` |
+| `wework/e2e/desktop/modules/temporary-chat-legacy-recovery.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `assertExpiredLegacyTemporaryChat` |
+| `wework/e2e/desktop/modules/temporary-chat-log.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `waitForTemporaryChatLog` |
+| `wework/e2e/desktop/modules/terminal-compatibility-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyTerminalWireCompatibility` |
 | `wework/e2e/desktop/modules/terminal-history-search.mjs` | 需要 | cloud-history-search 调用 verifyTerminalHistorySearch 和 verifyNativeTerminalHistorySearch 验证命中与定位 |
-| `wework/e2e/desktop/modules/transcript-restoration.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/transport-fault-proxy.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/unconfigured-issue-archive.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/unread-badge.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/unstarted-activation-fixture.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/update-preparation-progress.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-auxiliary-history.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-conversation-continuity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-credentials.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-goal-continuity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-model-binding.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-recovery-consent.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-request-route.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/transcript-restoration.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `waitForRestoredTranscript` |
+| `wework/e2e/desktop/modules/transport-fault-proxy.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `TransportFaultProxy` |
+| `wework/e2e/desktop/modules/unconfigured-issue-archive.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyUnconfiguredAssignment` |
+| `wework/e2e/desktop/modules/unread-badge.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `waitForUnreadBadge` |
+| `wework/e2e/desktop/modules/unstarted-activation-fixture.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `seedUnstartedActivation` |
+| `wework/e2e/desktop/modules/update-preparation-progress.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `waitForUpdatePreparation` |
+| `wework/e2e/desktop/modules/upgrade-auxiliary-history.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createUpgradeAuxiliaryHistory` |
+| `wework/e2e/desktop/modules/upgrade-conversation-continuity.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createUpgradeConversationContinuity` |
+| `wework/e2e/desktop/modules/upgrade-credentials.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `credentialAssertionScript` |
+| `wework/e2e/desktop/modules/upgrade-goal-continuity.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createUpgradeGoalContinuity` |
+| `wework/e2e/desktop/modules/upgrade-model-binding.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `verifyLegacyModelBindings` |
+| `wework/e2e/desktop/modules/upgrade-recovery-consent.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `confirmUpgradeRecovery` |
+| `wework/e2e/desktop/modules/upgrade-request-route.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `upgradeTransportScript` |
 | `wework/e2e/desktop/modules/upgrade-request-route.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/upgrade-selected-composition.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-startup-probe.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-stopped-diagnostics.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-team-continuity.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-update-server.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-user-environment.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-user-home.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/upgrade-writer-wait.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/upgrade-selected-composition.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `assertUpgradeComposition` |
+| `wework/e2e/desktop/modules/upgrade-startup-probe.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyUpgradeStartup` |
+| `wework/e2e/desktop/modules/upgrade-stopped-diagnostics.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `retainUpgradeReleaseDiagnostics` |
+| `wework/e2e/desktop/modules/upgrade-team-continuity.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createUpgradeTeamContinuity` |
+| `wework/e2e/desktop/modules/upgrade-update-server.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `createUpgradeUpdateServer` |
+| `wework/e2e/desktop/modules/upgrade-user-environment.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `upgradeUserEnvironment` |
+| `wework/e2e/desktop/modules/upgrade-user-home.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `resolveUpgradeUserHome` |
+| `wework/e2e/desktop/modules/upgrade-writer-wait.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `startUpgradeWriter` |
 | `wework/e2e/desktop/modules/upgrade-writer-wait.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
-| `wework/e2e/desktop/modules/verify-assistant-team.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/visualization-fixture-command.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/wait.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/window-attachment-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/windows-download-dialog.ps1` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/windows-network-diagnostics.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workbench-component-publication.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workbench-control-collaboration.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workbench-desktop-startup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workbench-home.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workbench-log-startup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workbench-missing-user-data.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workbench-schema-compatibility.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workspace-agent-setup.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workspace-attachment-evidence.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/verify-assistant-team.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyAssistantTeam` |
+| `wework/e2e/desktop/modules/visualization-fixture-command.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createVisualizationFixtureWriteCommand` |
+| `wework/e2e/desktop/modules/wait.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `waitForValue` |
+| `wework/e2e/desktop/modules/window-attachment-flows.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyAttachmentOnlySidebarLifecycle` |
+| `wework/e2e/desktop/modules/windows-download-dialog.ps1` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `Set` |
+| `wework/e2e/desktop/modules/windows-network-diagnostics.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `observeWindowsSocketExhaustion` |
+| `wework/e2e/desktop/modules/workbench-component-publication.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyWindowsComponentPublication` |
+| `wework/e2e/desktop/modules/workbench-control-collaboration.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createWorkbenchControlCollaboration` |
+| `wework/e2e/desktop/modules/workbench-desktop-startup.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyWindowsDesktopDataStartup` |
+| `wework/e2e/desktop/modules/workbench-home.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `createWorkbenchHomeScenario` |
+| `wework/e2e/desktop/modules/workbench-log-startup.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyMacosLogStartup` |
+| `wework/e2e/desktop/modules/workbench-missing-user-data.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyMissingDesktopUserData` |
+| `wework/e2e/desktop/modules/workbench-schema-compatibility.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyWorkbenchSchemaCompatibility` |
+| `wework/e2e/desktop/modules/workspace-agent-setup.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `verifyWorkspaceAgentDisplayNames` |
+| `wework/e2e/desktop/modules/workspace-attachment-evidence.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `assertRuntimeTaskAttachments` |
 | `wework/e2e/desktop/modules/workspace-file-access-flow.mjs` | 需要 | workspace-attachments 的远端工作区外文件访问协议检查 |
 | `wework/e2e/desktop/modules/workspace-file-chunks-flow.mjs` | 需要 | workspace-attachments 的远端分块传输协议断言，不单独计作桌面发起任务 |
-| `wework/e2e/desktop/modules/workspace-flows.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/workspace-flows.mjs` | 需要 | 涉及任务执行、设备绑定、消息结果或执行环境状态。入口 `waitForAttribute` |
 | `wework/e2e/desktop/modules/workspace-git-review-flow.mjs` | 需要 | workspace-attachments 直接向 CLOUD_DEVICE_ID 发送 Git 命令，验证暂存与未暂存差异 |
-| `wework/e2e/desktop/modules/workspace-review-refresh-flow.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/workspace-tab-return.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/modules/zip-fixtures.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/modules/workspace-review-refresh-flow.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyWorkspaceReviewRefresh` |
+| `wework/e2e/desktop/modules/workspace-tab-return.mjs` | 需要 | 涉及任务、设备状态或执行结果；云端故事须核对所选设备及相应的任务或设备侧结果。入口 `verifyWorkspaceTabReturn` |
+| `wework/e2e/desktop/modules/zip-fixtures.mjs` | 随场景 | 为调用场景提供协议、数据、诊断或等待条件；在调用方核对任务执行归属。入口 `createZipFixture` |
 | `wework/e2e/desktop/port-reservation.mjs` | 无需独立执行 | 为测试进程预留端口 |
 | `wework/e2e/desktop/process-identity.mjs` | 无需独立执行 | 比对宿主进程身份以回收测试进程 |
 | `wework/e2e/desktop/process-instance.mjs` | 无需独立执行 | 采集宿主进程实例标识 |
@@ -824,220 +829,220 @@ sidebar_position: 80
 | `wework/e2e/desktop/run-with-xvfb.sh` | 无需独立执行 | 提供隔离的 X 显示器及 Xauthority |
 | `wework/e2e/desktop/runtime-im-questions-registration.test.mjs` | 无需独立执行 | 单元或 runner 合约测试，行为覆盖由调用它的桌面场景承担 |
 | `wework/e2e/desktop/scenario-loader.mjs` | 无需独立执行 | 装载场景模块并校验接口 |
-| `wework/e2e/desktop/scenarios/app-upgrade.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/archived-fork-cleanup.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/archived-worktree-cleanup.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/async-turn-hooks.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/background-request-isolation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/browser-chrome-focus.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/browser-download-policy-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/browser-history-resume-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/browser-video-settings-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/bulk-worktree-archive.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/catalog-auto-compaction.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/claude-runtime.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/clipboard-history-image.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/clipboard-images-with-send.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/cloud-http-authorization.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/cloud-login-proxy.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/cloud-model-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/app-upgrade.scenario.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/archived-fork-cleanup.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/archived-worktree-cleanup.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/async-turn-hooks.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/background-request-isolation.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `verifyDshHttpFailures` |
+| `wework/e2e/desktop/scenarios/browser-chrome-focus.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyBrowserChromeFocus` |
+| `wework/e2e/desktop/scenarios/browser-download-policy-regression.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyBrowserDownloadPolicy` |
+| `wework/e2e/desktop/scenarios/browser-history-resume-regression.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyBrowserHistoryResume` |
+| `wework/e2e/desktop/scenarios/browser-video-settings-regression.mjs` | 无需独立执行 | 验收对象是桌面布局、导航、编辑或视图状态，工作台渲染层可单独验证。入口 `verifyInterleavedVideoSettings` |
+| `wework/e2e/desktop/scenarios/bulk-worktree-archive.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/catalog-auto-compaction.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createCatalogAutoCompactionVerification` |
+| `wework/e2e/desktop/scenarios/claude-runtime.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/clipboard-history-image.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/clipboard-images-with-send.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/cloud-http-authorization.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/cloud-login-proxy.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/cloud-model-recovery.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
 | `wework/e2e/desktop/scenarios/cloud-runtime-recovery.scenario.mjs` | 需要 | cloud-model-recovery 装配问答附件及云端恢复流程 |
-| `wework/e2e/desktop/scenarios/codex-catalog-context.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/codex-catalog-reasoning.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/codex-cloud-config-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/codex-invalid-launch-cwd.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/codex-native-catalog.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/codex-notification-isolation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/codex-responses-continuation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-agent-delegation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-app-queue-identity.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-board-move-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-delivery-editing.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-exp.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-external-agents.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-human-round-resume.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-issue-assignment-activity.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-issue-comment-attachments.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-issue-mcp-comments.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-issue-task-discovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/codex-catalog-context.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createCatalogContextVerification` |
+| `wework/e2e/desktop/scenarios/codex-catalog-reasoning.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `verifyCatalogReasoning` |
+| `wework/e2e/desktop/scenarios/codex-cloud-config-recovery.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/codex-invalid-launch-cwd.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/codex-native-catalog.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/codex-notification-isolation.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/codex-responses-continuation.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-agent-delegation.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-app-queue-identity.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-board-move-recovery.scenario.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-delivery-editing.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-exp.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-external-agents.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-human-round-resume.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-issue-assignment-activity.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-issue-comment-attachments.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-issue-mcp-comments.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-issue-task-discovery.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
 | `wework/e2e/desktop/scenarios/collaboration-local-agent-dispatch.scenario.mjs` | 需要 | 本地事项指派有远端对应故事 collaboration-remote-agent-dispatch，设备和 API 各自真实 |
-| `wework/e2e/desktop/scenarios/collaboration-local-group-cancellation.scenario.mjs` | 需要 | 用户停止负责人规划，验证请求中断、事项动态和终态；对应远端小组场景尚缺相同的停止操作 |
+| `wework/e2e/desktop/scenarios/collaboration-local-group-cancellation.scenario.mjs` | 需要 | 从负责人动态进入规划会话并点击暂停，检查模型连接中断及取消终态；远端小组使用 remote-manager-cancellation 对应验证 |
 | `wework/e2e/desktop/scenarios/collaboration-local-group-coordinate.scenario.mjs` | 需要 | 本地小组调度有远端对应故事 collaboration-remote-group-coordinate |
-| `wework/e2e/desktop/scenarios/collaboration-local-status-automation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-milestones.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-personal-device-self-use.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-personal-issues.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/collaboration-local-status-automation.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-milestones.scenario.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-personal-device-self-use.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-personal-issues.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
 | `wework/e2e/desktop/scenarios/collaboration-remote-agent-dispatch.scenario.mjs` | 需要 | 授权远端执行环境后指派事项，核对运行与完成记录的 runtimeDeviceId 以及独立工作目录 |
 | `wework/e2e/desktop/scenarios/collaboration-remote-group-coordinate.scenario.mjs` | 需要 | 配置远端设备，指派协作小组，核对成员继续执行的设备 ID 和会话绑定 |
-| `wework/e2e/desktop/scenarios/collaboration-runtime-reconciliation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-shared-core.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-template-app-device-routing.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-template-offline-device-routing.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-templates.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/collaboration-worktree-policy.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/component-update.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/computer-use.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/connection-observation-storage.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/connector-oauth.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/consecutive-questions.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/consecutive-task-archive.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/context-compaction.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/conversation-event-control-context.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/conversation-event-remote-docker.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/conversation-event-wakeup.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/conversation-mention.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/coordination-arrangements.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/coordination-dispatch-limit.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/coordination-history.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/coordination-runtime.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/desktop-device-identity.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/collaboration-runtime-reconciliation.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-shared-core.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-template-app-device-routing.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-template-offline-device-routing.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-templates.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/collaboration-worktree-policy.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/component-update.scenario.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `createTarArchive` |
+| `wework/e2e/desktop/scenarios/computer-use.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/connection-observation-storage.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/connector-oauth.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/consecutive-questions.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/consecutive-task-archive.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/context-compaction.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/conversation-event-control-context.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/conversation-event-remote-docker.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/conversation-event-wakeup.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/conversation-mention.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/coordination-arrangements.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/coordination-dispatch-limit.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/coordination-history.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/coordination-runtime.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/desktop-device-identity.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
 | `wework/e2e/desktop/scenarios/device-artifact-declaration.scenario.mjs` | 需要 | 基于设备 API 的任务保留独立下载断言。云端项目故事复用 runtimeArtifact.verify，实际在 Wework 发起任务、检查目标设备并打开产物 |
-| `wework/e2e/desktop/scenarios/dots-closed-loops.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/dsh-owner-capture.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/embedded-browser-agent.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/executor-retry-status.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/executor-stream-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/follow-up-message-visibility.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/goal-native-command.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/goal-output-identity.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/goal-overload-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/goal-resume-route.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/goal-state-sync.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/goal-stopped-state.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/goal-stream-order.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/harness-apps.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/html-interactions.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/human-interactions.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/idle-executor-requests.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/idle-filesystem-io.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/inbox-command-approval.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/initial-goal-image.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/interaction-reminder-device-scope.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/interrupted-context-compaction.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/issue-human-handoff.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/issue-notification-read.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/issue-reference-open.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/loaded-compaction-profile.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/dots-closed-loops.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/dsh-owner-capture.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/embedded-browser-agent.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/executor-retry-status.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/executor-stream-recovery.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/follow-up-message-visibility.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/goal-native-command.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/goal-output-identity.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/goal-overload-recovery.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/goal-resume-route.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/goal-state-sync.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/goal-stopped-state.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/goal-stream-order.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/harness-apps.scenario.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/html-interactions.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/human-interactions.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/idle-executor-requests.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/idle-filesystem-io.scenario.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/inbox-command-approval.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/initial-goal-image.scenario.mjs` | 需要 | 通过 set-goal-button 在首条消息附 PNG；核对模型收到一次原图、目标在同一原生 turn 完成。云端复用 workspace-attachments 的远端项目与任务所有权断言 |
+| `wework/e2e/desktop/scenarios/interaction-reminder-device-scope.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/interrupted-context-compaction.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createInterruptedCompactionScenario` |
+| `wework/e2e/desktop/scenarios/issue-human-handoff.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/issue-notification-read.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/issue-reference-open.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/loaded-compaction-profile.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createLoadedCompactionProfileVerification` |
 | `wework/e2e/desktop/scenarios/local-artifact-declaration.scenario.mjs` | 需要 | verify 校验真实声明命令生成的产物元数据、唯一引用卡、相对路径预览和重载恢复；云端复用同一验证函数 |
-| `wework/e2e/desktop/scenarios/local-task-project-path-collision.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/local-terminal.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/mcp-app-session-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/mcp-apps.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/mcp-discovery-network-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/mcp-resume-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/mobile-local-payload.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/mobile-worktrees.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/model-overload-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/model-sse-parsing.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/native-guidance.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/native-lifecycle.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/ordinary-mcp-regression.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/paste-image-send.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/personal-native-matrix.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/platform-task-continuation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-account-auth.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-background-sync-isolation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-collaboration-composer-isolation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-development.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-installation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-legacy-upgrade.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-package-integrity-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-periodic-reconcile.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-runtime-path-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-runtime-route-refresh.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-toggle-persistence.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/plugin-uninstall-resilience.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/process-explorer-lifecycle.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/project-assignment-notification.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/project-automation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/project-coordination.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/project-coordinator-publication.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/project-create-people.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/project-member-overrides.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/project-space-tool-discovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/python-runtime.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/question-discussion.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/quota-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/release-package-startup.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/remote-task-access.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/remote-worktree-access.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/renderer-storage.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/reply-prediction-auth.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/reply-prediction-official.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/responses-api-gateway.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/responses-tool-compatibility.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/retained-upgrade-baseline.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/running-conversation-history.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/runtime-input-answer-persistence.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/runtime-load-performance.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/runtime-policy.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/runtime-task-queue.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/security-boundaries.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/serialized-calendar-arrangements.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-action-confirmation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-alternate-source.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-assignment-notifications.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-assignment-recovery.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-assignment-suite.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-automation-assignment.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-cli.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-cloud-default-entry.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-cloud-device.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-cloud.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-connections.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-context.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-controls.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-delegation-context.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-email.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-git.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-identities.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-issue-conversations.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-issue-delegation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-mcp.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-memory-learning.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-model-catalog.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-model-execution.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-model-interface.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-native-chat.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-notifications.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-onboarding-and-processing.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-onboarding-skip.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-permissions.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-personal-task.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-plugin-bridge.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-processing.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-profile-with-review.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-profile.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-role-delegation-cross-device.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-role-delegation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-scheduled-context.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-self-learning.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-sessions.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-shared-settings.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-sharing.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-teams.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-telemetry.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-welcome.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in-workspace.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/stand-in.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/startup-fault-isolation.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/streaming-subagent-guidance.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/streaming-text.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/subagent-command-approval.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/subagent-mcp-approval.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/system-pac.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/system-proxy.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/task-attachments.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/task-completion-notifications.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/task-share-as-issue.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/telemetry-policy.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/transcript-sync.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/tray-lifecycle.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/tray-position.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/workbench-control.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
-| `wework/e2e/desktop/scenarios/workbench-mode.scenario.mjs` | 待审 | 需追踪执行入口、任务所属设备和最终断言 |
+| `wework/e2e/desktop/scenarios/local-task-project-path-collision.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/local-terminal.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/mcp-app-session-regression.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `verifyMcpReplacementSession` |
+| `wework/e2e/desktop/scenarios/mcp-apps.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/mcp-discovery-network-regression.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `verifyMcpDiscoveryNetworkFailure` |
+| `wework/e2e/desktop/scenarios/mcp-resume-recovery.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/mobile-local-payload.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/mobile-worktrees.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/model-overload-recovery.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/model-sse-parsing.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/native-guidance.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/native-lifecycle.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/ordinary-mcp-regression.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createOrdinaryMcpRegression` |
+| `wework/e2e/desktop/scenarios/paste-image-send.scenario.mjs` | 需要 | 粘贴后立即按回车，在相应用户消息中检查图像及回复；云端复用相同函数并核对任务 ID、设备 ID 和目录 |
+| `wework/e2e/desktop/scenarios/personal-native-matrix.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/platform-task-continuation.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-account-auth.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-background-sync-isolation.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-collaboration-composer-isolation.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-development.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-installation.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-legacy-upgrade.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-package-integrity-recovery.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-periodic-reconcile.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-runtime-path-recovery.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-runtime-route-refresh.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-toggle-persistence.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/plugin-uninstall-resilience.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/process-explorer-lifecycle.scenario.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/project-assignment-notification.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/project-automation.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/project-coordination.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/project-coordinator-publication.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/project-create-people.scenario.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/project-member-overrides.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/project-space-tool-discovery.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/python-runtime.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/question-discussion.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/quota-recovery.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/release-package-startup.scenario.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyEmbeddedNodeSkillRuntime` |
+| `wework/e2e/desktop/scenarios/remote-task-access.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/remote-worktree-access.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/renderer-storage.scenario.mjs` | 随场景 | 组合场景含界面、设备或协议验证，应按具体步骤区分桌面操作与执行器断言。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/reply-prediction-auth.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/reply-prediction-official.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/responses-api-gateway.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `verifyResponsesApiGateway` |
+| `wework/e2e/desktop/scenarios/responses-tool-compatibility.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/retained-upgrade-baseline.scenario.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/running-conversation-history.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/runtime-input-answer-persistence.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/runtime-load-performance.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/runtime-policy.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/runtime-task-queue.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/security-boundaries.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/serialized-calendar-arrangements.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-action-confirmation.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-alternate-source.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-assignment-notifications.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-assignment-recovery.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-assignment-suite.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-automation-assignment.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-cli.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-cloud-default-entry.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-cloud-device.scenario.mjs` | 需要 | verifyLocalTurn、verifyCloudTurn、verifyStoppedTurn 分别在两台设备发送、停止和重开会话，并向对应 executor 请求任务与线程 |
+| `wework/e2e/desktop/scenarios/stand-in-cloud.scenario.mjs` | 需要 | 验证跨设备执行、接入、授权、环境同步或远端任务恢复，需要区分被操作的设备和桌面宿主。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-connections.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-context.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-controls.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-delegation-context.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-email.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-git.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-identities.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-issue-conversations.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-issue-delegation.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-mcp.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-memory-learning.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-model-catalog.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-model-execution.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `verifyCloudModelRecovery` |
+| `wework/e2e/desktop/scenarios/stand-in-model-interface.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-native-chat.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-notifications.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-onboarding-and-processing.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-onboarding-skip.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-permissions.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-personal-task.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-plugin-bridge.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-processing.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-profile-with-review.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-profile.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-role-delegation-cross-device.scenario.mjs` | 需要 | 在角色配置界面选择 CLOUD_DEVICE_ID，核对角色 executionDeviceId、派发记录 deviceId 和远端任务 |
+| `wework/e2e/desktop/scenarios/stand-in-role-delegation.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-scheduled-context.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-self-learning.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-sessions.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-shared-settings.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-sharing.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-teams.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-telemetry.scenario.mjs` | 需要 | verify 在聊天中发送请求，等待 stand_in_execution_completed 并核对事件唯一性及隐私保护；设备侧执行遥测应覆盖远端 |
+| `wework/e2e/desktop/scenarios/stand-in-welcome.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in-workspace.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/stand-in.scenario.mjs` | 需要 | 被调度的助手、连接、角色或任务随设备身份变化，须在目标设备核对该故事的结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/startup-fault-isolation.scenario.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/streaming-subagent-guidance.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/streaming-text.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/subagent-command-approval.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/subagent-mcp-approval.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/system-pac.scenario.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/system-proxy.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/task-attachments.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/task-completion-notifications.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/task-share-as-issue.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/telemetry-policy.scenario.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/transcript-sync.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/tray-lifecycle.scenario.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/tray-position.mjs` | 无需独立执行 | 验证桌面安装、启动、系统集成或测试进程生命周期；由宿主侧检查结果。入口 `verifyTrayPositionPersistence` |
+| `wework/e2e/desktop/scenarios/workbench-control.scenario.mjs` | 需要 | 任务用户故事需检查目标设备的执行、消息、文件或状态；已有本地场景不能单独作为云端通过证据。入口 `createDesktopScenario` |
+| `wework/e2e/desktop/scenarios/workbench-mode.scenario.mjs` | 无需独立执行 | 此检查针对宿主、界面、项目配置或已安装应用的升级恢复。入口 `createDesktopScenario` |
 | `wework/e2e/desktop/support/cloud-restart-backend.py` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
 | `wework/e2e/desktop/support/mysql-helper.py` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
 | `wework/e2e/desktop/support/plugin-write-lease.py` | 随场景 | 夹具、协议服务或资源，由使用它的场景验证 |
