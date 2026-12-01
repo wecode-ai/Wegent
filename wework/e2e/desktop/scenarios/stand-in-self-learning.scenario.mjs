@@ -228,14 +228,14 @@ export function createDesktopScenario(options) {
           options.captureScreenshot,
           '01-empty',
           {
-            status: '还没有完成评测',
+            status: '已采集 0 个独立案例',
             metrics: { iterations: '0', current_score: '暂无', candidate_score: '暂无' },
           },
           { keepOpen: true }
         )
         await control.command('clickWhenEnabled', testId('stand-in-learning-run-now'))
-        await control.command('waitFor', testId('stand-in-learning-run-status'), {
-          text: '当前助理还没有足够的独立案例可供评估',
+        await control.command('waitFor', testId('stand-in-history-review'), {
+          text: 'No recorded cases yet.',
           timeoutMs: 10_000,
         })
         await publishHistory(history, true)
