@@ -1340,6 +1340,7 @@ test.describe('Agent conversation regression', () => {
                     description: 'Run the configured worker',
                     subagent_type: `${name}-1-${bots[1].bot_id}`,
                     prompt: workBrief,
+                    run_in_background: false,
                   },
                 },
               ],

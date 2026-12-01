@@ -261,6 +261,7 @@ fn bind_cloud_roles(
     let mut roles: Value = serde_json::from_str(&args[index + 1]).map_err(|e| e.to_string())?;
     args.drain(index..index + 2);
     let mut requires_role_exclusions = false;
+    let mut has_inline_transport = false;
     for bot in request.bot.as_array().into_iter().flatten().skip(1) {
         let name = super::native_role_name(bot);
         if let Some(role) = roles.get_mut(&name) {
@@ -285,13 +286,21 @@ fn bind_cloud_roles(
                 requires_role_exclusions = true;
                 role["disallowedTools"] = json!(excluded);
             }
-            role["mcpServers"] = json!(mcp);
+            if !mcp.is_empty() {
+                has_inline_transport = true;
+                role["mcpServers"] = json!(mcp);
+            }
         }
     }
-    Ok((
-        initialize_roles(spec.with_args(args), roles)?,
-        requires_role_exclusions,
-    ))
+    let spec = spec.with_args(args);
+    // Shared transports already live in the root MCP configuration. Register
+    // those role definitions at process start; inline credentials require stdin.
+    let spec = if has_inline_transport {
+        initialize_roles(spec, roles)?
+    } else {
+        spec.arg("--agents").arg(roles.to_string())
+    };
+    Ok((spec, requires_role_exclusions))
 }
 
 fn valid_mcp_alias(name: &str) -> bool {
@@ -873,14 +882,14 @@ mod tests {
         )
         .unwrap();
         assert!(requires_role_exclusions);
-        let input = degraded.stdin_input().unwrap();
-        let init: Value = serde_json::from_str(input.lines().next().unwrap()).unwrap();
-        let role = &init["request"]["agents"]["reviewer"];
+        let registered: Value = serde_json::from_str(&degraded.args()[1]).unwrap();
+        let role = &registered["reviewer"];
         assert_eq!(role["prompt"], "Role prompt");
-        assert_eq!(role["mcpServers"], json!([]));
+        assert!(role.get("mcpServers").is_none());
         assert_eq!(role["disallowedTools"], json!(["mcp__review__*"]));
-        assert!(!input.contains("root-fixture"));
-        assert!(!input.contains("member-fixture"));
+        assert!(!degraded.args()[1].contains("root-fixture"));
+        assert!(!degraded.args()[1].contains("member-fixture"));
+        assert_eq!(degraded.stdin_input(), Some("user input"));
         let (_, requires_role_exclusions) = bind_cloud_roles(
             &request,
             spec,

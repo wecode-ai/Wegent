@@ -389,7 +389,8 @@ pub async fn prepare_claude_runtime(
     install_deferred_mcp_hook(&config_dir);
     prepare_project_custom_instructions(&task_dir);
     let cloud_roles = cloud_coordinate_roles(request)?;
-    if cloud_roles.is_some() {
+    let isolated_home = super::instance_home::request_home(request).is_some();
+    if cloud_roles.is_some() && !isolated_home {
         clear_shared_role_skills(
             &task_dir,
             &super::coordinate_dispatch::exclusive_resources(request),
@@ -407,7 +408,6 @@ pub async fn prepare_claude_runtime(
                     && nonempty_grant(bot.get("skills"))
             })
     });
-    let isolated_home = super::instance_home::request_home(request).is_some();
     let skills_dir = if isolated_home {
         config_dir.join("skills")
     } else if shared_role_skills {
@@ -2810,9 +2810,12 @@ mod tests {
         let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", root.path().to_str().unwrap());
         let _mode = EnvGuard::set("EXECUTOR_MODE", "docker");
         let cwd = root.path().join("checkout");
-        let project_skill = cwd.join(".claude/skills/project-skill/SKILL.md");
+        let project_skills = root.path().join("project-skills");
+        let project_skill = project_skills.join("project-skill/SKILL.md");
         fs::create_dir_all(project_skill.parent().unwrap()).unwrap();
         fs::write(&project_skill, "# Project Skill").unwrap();
+        fs::create_dir_all(cwd.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(&project_skills, cwd.join(".claude/skills")).unwrap();
         let claude = root.path().join("claude-fixture");
         fs::write(&claude, "#!/bin/sh\nprintf '2.1.310 (Claude Code)\\n'\n").unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2861,12 +2864,13 @@ mod tests {
                     .unwrap();
                 requested.sort_unstable();
                 assert_eq!(requested, vec![44, 45]);
-                let init: Value =
-                    serde_json::from_str(spec.stdin_input().unwrap().lines().next().unwrap())
-                        .unwrap();
-                let alias = init["request"]["agents"]["worker-2"]["skills"][0]
-                    .as_str()
+                let definitions = spec
+                    .args()
+                    .windows(2)
+                    .find(|pair| pair[0] == "--agents")
                     .unwrap();
+                let roles: Value = serde_json::from_str(&definitions[1]).unwrap();
+                let alias = roles["worker-2"]["skills"][0].as_str().unwrap();
                 assert!(home.join("skills/leader-skill/SKILL.md").is_file());
                 assert!(home.join("skills").join(alias).join("SKILL.md").is_file());
                 assert_eq!(
