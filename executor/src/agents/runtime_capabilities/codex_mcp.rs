@@ -140,6 +140,7 @@ fn is_managed_server(name: &str) -> bool {
             | crate::task_runtime::mcp::NOTIFICATIONS_MCP_SERVER_NAME
             | crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
             | crate::workbench_control::SERVER_NAME
+            | crate::image_generation_host::SERVER_NAME
     )
 }
 

@@ -1,0 +1,17 @@
+{
+  "resourceBudget": "local",
+  "order": 186100,
+  "scenario": "./scenarios/openai-images.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": { "core": { "order": 133100, "shard": 4, "position": 12100 } },
+  "paths": [
+    "executor/src/image_generation.rs",
+    "executor/src/image_generation/**",
+    "executor/src/image_generation_host.rs",
+    "executor/src/image_generation_host/**",
+    "executor/src/agents/codex/mcp_config.rs",
+    "executor/src/runtime_work/transcript/image_generation.rs",
+    "packages/chat-core/src/generated-images.ts",
+    "packages/collaboration/src/conversation/GeneratedImageGallery*"
+  ]
+}

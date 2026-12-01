@@ -1,6 +1,29 @@
 //! Atomic Codex configuration publication and structural diagnostics.
 use std::{fs, io::Write, path::Path};
 
+/// Task-selected plugins use the same identities for native tools and host capabilities.
+pub fn project_plugin_ids(
+    request: &crate::protocol::ExecutionRequest,
+) -> std::collections::BTreeSet<String> {
+    request
+        .extra
+        .get("project_plugin_ids")
+        .or_else(|| request.extra.get("projectPluginIds"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| {
+            value
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '@' | '/'))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 #[track_caller]
 pub fn replace_config(config_path: &Path, content: String) -> Result<(), String> {
     let caller = std::panic::Location::caller();

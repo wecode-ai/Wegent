@@ -1,25 +1,8 @@
-// SPDX-FileCopyrightText: 2026 Weibo, Inc.
-//
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{
-    fs,
-    io::{Read, Write},
-    path::{Component, Path, PathBuf},
-};
-
-use image::ImageReader;
-use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
-use uuid::Uuid;
-
 use super::{item_type, string_field};
-use crate::agents::runtime_capabilities::workspace_root;
-use crate::logging::log_executor_event;
-use crate::path_compat::strip_windows_verbatim_prefix;
-
-const GENERATED_IMAGE_DIRECTORY: &str = "outputs/generated-images";
-const MAX_GENERATED_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
+use crate::{image_generation::materialize_generated_image, logging::log_executor_event};
+use serde_json::{json, Map, Value};
 
 pub(super) struct ImageGenerationRenderContext<'a> {
     pub(super) device_id: &'a str,
@@ -31,6 +14,10 @@ pub(super) fn insert_image_generation_render_payload(
     item: &Value,
     context: ImageGenerationRenderContext<'_>,
 ) {
+    if is_images_mcp_tool(item) {
+        insert_mcp_images(object, item, context);
+        return;
+    }
     if item_type(item) != "imagegeneration" {
         return;
     }
@@ -79,200 +66,70 @@ pub(super) fn insert_image_generation_render_payload(
     object.insert("render_payload".to_owned(), Value::Object(payload));
 }
 
-struct GeneratedImageArtifact {
-    workspace_path: String,
-    relative_path: String,
-    mime_type: String,
-    size: u64,
-    width: u32,
-    height: u32,
+pub(super) fn is_images_mcp_tool(item: &Value) -> bool {
+    matches!(
+        item_type(item).as_str(),
+        "mcptoolcall" | "mcpcall" | "mcptoolcallbegin" | "mcptoolcallend"
+    ) && item
+        .get("server")
+        .or_else(|| item.pointer("/invocation/server"))
+        .and_then(Value::as_str)
+        == Some(crate::image_generation_host::SERVER_NAME)
+        && matches!(
+            item.get("tool")
+                .or_else(|| item.pointer("/invocation/tool"))
+                .and_then(Value::as_str),
+            Some("generate" | "edit")
+        )
 }
 
-fn materialize_generated_image(
-    saved_path: &str,
-    workspace_path: &str,
-) -> Result<GeneratedImageArtifact, String> {
-    let workspace = canonical_workspace(workspace_path)?;
-    let source = resolve_source_path(saved_path, &workspace)?;
-    let source = source
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve generated image: {error}"))?;
-    let metadata = source
-        .metadata()
-        .map_err(|error| format!("Failed to inspect generated image: {error}"))?;
-    if !metadata.is_file() {
-        return Err("Generated image source is not a file".to_owned());
-    }
-    if metadata.len() > MAX_GENERATED_IMAGE_BYTES {
-        return Err("Generated image exceeds the 50 MiB limit".to_owned());
-    }
-
-    let extension = image_extension(&source)?;
-    let (width, height) = image_dimensions(&source)?;
-    let output_directory = workspace.join(GENERATED_IMAGE_DIRECTORY);
-    fs::create_dir_all(&output_directory)
-        .map_err(|error| format!("Failed to create generated image directory: {error}"))?;
-    let output_directory = output_directory
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve generated image directory: {error}"))?;
-    if !output_directory.starts_with(&workspace) {
-        return Err("Generated image directory escapes the task workspace".to_owned());
-    }
-
-    let temporary_path = output_directory.join(format!(".{}.tmp", Uuid::new_v4()));
-    let (digest, size) = match copy_and_digest(&source, &temporary_path) {
-        Ok(result) => result,
-        Err(error) => {
-            let _ = fs::remove_file(&temporary_path);
-            return Err(error);
-        }
+fn insert_mcp_images(
+    object: &mut Map<String, Value>,
+    item: &Value,
+    context: ImageGenerationRenderContext<'_>,
+) {
+    let result = &item["result"];
+    let result = result
+        .get("Ok")
+        .or_else(|| result.get("ok"))
+        .unwrap_or(result);
+    let data = result
+        .get("structuredContent")
+        .or_else(|| result.get("structured_content"));
+    let Some(reported) = data.and_then(|data| data["images"].as_array()) else {
+        object.insert("render_payload".into(), json!({"kind":"image_generation"}));
+        return;
     };
-    let filename = format!("{digest}.{extension}");
-    let destination = output_directory.join(&filename);
-    if destination.exists() {
-        fs::remove_file(&temporary_path)
-            .map_err(|error| format!("Failed to remove generated image temporary file: {error}"))?;
-    } else {
-        fs::rename(&temporary_path, &destination)
-            .map_err(|error| format!("Failed to publish generated image: {error}"))?;
-    }
-
-    Ok(GeneratedImageArtifact {
-        workspace_path: strip_windows_verbatim_prefix(&workspace)
-            .display()
-            .to_string(),
-        relative_path: format!("{GENERATED_IMAGE_DIRECTORY}/{filename}"),
-        mime_type: image_mime_type(extension).to_owned(),
-        size,
-        width,
-        height,
-    })
-}
-
-fn canonical_workspace(workspace_path: &str) -> Result<PathBuf, String> {
-    canonical_workspace_with_root(workspace_path, &workspace_root())
-}
-
-fn canonical_workspace_with_root(
-    workspace_path: &str,
-    relative_root: &Path,
-) -> Result<PathBuf, String> {
-    if workspace_path.trim().is_empty() {
-        return Err("Task workspace path is unavailable".to_owned());
-    }
-    let requested = expand_home_path(workspace_path)?;
-    if requested.is_absolute() {
-        return requested
+    let mut images = Vec::new();
+    for image in reported {
+        let Some(path) = image["absolute_path"].as_str() else {
+            continue;
+        };
+        let authorized = std::path::Path::new(path)
             .canonicalize()
-            .map_err(|error| format!("Failed to resolve task workspace: {error}"));
-    }
-    if !requested
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)))
-    {
-        return Err("Relative task workspace path contains unsupported components".to_owned());
-    }
-    let root = relative_root
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve executor workspace root: {error}"))?;
-    let workspace = root
-        .join(requested)
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve task workspace: {error}"))?;
-    if !workspace.starts_with(&root) {
-        return Err("Task workspace escapes the executor workspace root".to_owned());
-    }
-    Ok(workspace)
-}
-
-fn expand_home_path(path: &str) -> Result<PathBuf, String> {
-    let path = path.trim();
-    if path == "~" {
-        return dirs::home_dir().ok_or_else(|| "Home directory is unavailable".to_owned());
-    }
-    if let Some(relative) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
-        return dirs::home_dir()
-            .map(|home| home.join(relative))
-            .ok_or_else(|| "Home directory is unavailable".to_owned());
-    }
-    Ok(PathBuf::from(path))
-}
-
-fn resolve_source_path(saved_path: &str, workspace: &Path) -> Result<PathBuf, String> {
-    let path = expand_home_path(saved_path)?;
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        Ok(workspace.join(path))
-    }
-}
-
-fn image_extension(path: &Path) -> Result<&'static str, String> {
-    match path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("png") => Ok("png"),
-        Some("jpg" | "jpeg") => Ok("jpg"),
-        Some("webp") => Ok("webp"),
-        Some("gif") => Ok("gif"),
-        Some("bmp") => Ok("bmp"),
-        _ => Err("Generated image uses an unsupported file type".to_owned()),
-    }
-}
-
-fn image_mime_type(extension: &str) -> &'static str {
-    match extension {
-        "jpg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        _ => "image/png",
-    }
-}
-
-fn image_dimensions(path: &Path) -> Result<(u32, u32), String> {
-    let reader = ImageReader::open(path)
-        .map_err(|error| format!("Failed to open generated image metadata: {error}"))?;
-    let reader = reader
-        .with_guessed_format()
-        .map_err(|error| format!("Failed to detect generated image format: {error}"))?;
-    let dimensions = reader
-        .into_dimensions()
-        .map_err(|error| format!("Failed to read generated image dimensions: {error}"))?;
-    if dimensions.0 == 0 || dimensions.1 == 0 {
-        return Err("Generated image dimensions are invalid".to_owned());
-    }
-    Ok(dimensions)
-}
-
-fn copy_and_digest(source: &Path, destination: &Path) -> Result<(String, u64), String> {
-    let mut source_file = fs::File::open(source)
-        .map_err(|error| format!("Failed to open generated image: {error}"))?;
-    let mut destination_file = fs::File::create(destination)
-        .map_err(|error| format!("Failed to create generated image artifact: {error}"))?;
-    let mut digest = Sha256::new();
-    let mut size = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-
-    loop {
-        let bytes_read = source_file
-            .read(&mut buffer)
-            .map_err(|error| format!("Failed to read generated image: {error}"))?;
-        if bytes_read == 0 {
-            break;
+            .ok()
+            .zip(
+                std::path::Path::new(context.workspace_path)
+                    .canonicalize()
+                    .ok(),
+            )
+            .is_some_and(|(file, workspace)| file.starts_with(workspace));
+        if !authorized {
+            continue;
         }
-        size = size.saturating_add(bytes_read as u64);
-        if size > MAX_GENERATED_IMAGE_BYTES {
-            let _ = fs::remove_file(destination);
-            return Err("Generated image exceeds the 50 MiB limit".to_owned());
+        match materialize_generated_image(path, context.workspace_path) {
+            Ok(artifact) => images.push(json!({
+                "kind":"image_generation", "mimeType":artifact.mime_type, "size":artifact.size,
+                "width":artifact.width, "height":artifact.height, "revisedPrompt":image["revised_prompt"],
+                "source":{"type":"workspace_file","deviceId":context.device_id,
+                    "workspacePath":artifact.workspace_path,"path":artifact.relative_path},
+            })),
+            Err(error) => log_executor_event("image tool artifact is unavailable", &[("error",error)]),
         }
-        digest.update(&buffer[..bytes_read]);
-        destination_file
-            .write_all(&buffer[..bytes_read])
-            .map_err(|error| format!("Failed to write generated image artifact: {error}"))?;
     }
-    Ok((format!("{:x}", digest.finalize()), size))
+    let mut payload = json!({"kind":"image_generation","images":images});
+    if data.is_some_and(|data| data["generation_completed"] == true) {
+        payload["generation_completed"] = Value::Bool(true);
+    }
+    object.insert("render_payload".into(), payload);
 }

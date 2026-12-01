@@ -454,6 +454,9 @@ pub(super) fn tool_call_id(item: &Value) -> String {
 }
 
 fn tool_name(item: &Value) -> String {
+    if super::image_generation::is_images_mcp_tool(item) {
+        return "image_generation".to_owned();
+    }
     match item_type(item).as_str() {
         "autoapprovalreview" => "auto_approval_review".to_owned(),
         "functioncall" | "functioncalloutput" => string_field(item, "name")

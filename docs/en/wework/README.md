@@ -36,5 +36,6 @@ Wework is a desktop workbench for collaborating with AI. Open a local project an
 - [Isolated Core DSH plugin development](./developer-guide/wework-core-dsh-plugin-development.md): debug Wework plugins in a second Wework instance with HMR, DevTools, and isolated logs
 - [Plugin Marketplace V2](./developer-guide/plugin-marketplace-v2.md): cloud control-plane architecture and operations
 - [Codex Plugin Runtime](./developer-guide/wework-codex-plugins.md): local install and chat mentions
+- [OpenAI Images protocol and plugin adapters](./developer-guide/wework-image-providers.md): common image tools, plugin provider handshake, input/output conversion, and saved images
 
 Wework uses local workspaces and a local runtime by default. Connecting to Wegent adds cloud models and execution devices to the same workbench.

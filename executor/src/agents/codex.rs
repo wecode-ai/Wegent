@@ -5272,7 +5272,12 @@ fn codex_model_config_overrides(model_config: &Value) -> Vec<String> {
         overrides.push(format!("web_search={}", toml_value(&web_search)));
     }
     if let Some(image_generation) = codex_image_generation_enabled(model_config) {
-        overrides.push(format!("features.image_generation={image_generation}"));
+        // A configured Images provider uses the standard host tool as its image entry point.
+        let native_image_generation = image_generation
+            && !crate::image_generation_host::uses_default_images_provider(model_config);
+        overrides.push(format!(
+            "features.image_generation={native_image_generation}"
+        ));
     }
     if let Some(context_window) = codex_model_context_window(model_config) {
         overrides.push(format!("model_context_window={context_window}"));
@@ -5288,25 +5293,14 @@ fn codex_model_config_overrides(model_config: &Value) -> Vec<String> {
 }
 
 fn project_plugin_config_overrides(request: &ExecutionRequest) -> Vec<String> {
-    request
-        .extra
-        .get("project_plugin_ids")
-        .or_else(|| request.extra.get("projectPluginIds"))
-        .and_then(Value::as_array)
+    wegent_plugin_packages::codex_configuration::project_plugin_ids(request)
         .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .filter(|value| {
-            value.chars().all(|character| {
-                character.is_ascii_alphanumeric()
-                    || matches!(character, '-' | '_' | '.' | '@' | '/')
-            })
+        .map(|plugin_id| {
+            format!(
+                "{}=true",
+                toml_key_path(&["plugins", &plugin_id, "enabled"])
+            )
         })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|plugin_id| format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"]),))
         .collect()
 }
 

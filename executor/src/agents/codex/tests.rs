@@ -2095,6 +2095,40 @@ http_headers={X-Existing="preserved"}
 }
 
 #[test]
+fn image_generation_routes_configured_images_providers_without_replacing_subscription_tools() {
+    let base = json!({
+        "base_url":"https://api.openai.com/v1",
+        "api_key":"image-api-key",
+        "upstream_api_format":"openai-responses"
+    });
+    let cases = [
+        (json!({"image_generation":true}), false),
+        (json!({"imageGeneration":true}), false),
+        (json!({"image_generation_enabled":true}), false),
+        (json!({"imageGenerationEnabled":true}), false),
+        (json!({"image_generation":false}), false),
+        (
+            json!({"base_url":"https://chatgpt.com/backend-api/codex", "api_key":null,"image_generation":true}),
+            true,
+        ),
+    ];
+    for (patch, native_enabled) in cases {
+        let mut model = base.clone();
+        model
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let overrides = codex_model_config_overrides(&model);
+        assert_eq!(
+            overrides
+                .iter()
+                .find(|value| value.starts_with("features.image_generation=")),
+            Some(&format!("features.image_generation={native_enabled}")),
+        );
+    }
+}
+
+#[test]
 fn codex_output_budget_without_context_window_preserves_catalog_limits() {
     let overrides = codex_model_config_overrides(&json!({
         "model_id": "gpt-6.1-sol",

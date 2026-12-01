@@ -201,6 +201,14 @@ fn main() {
         }
         return;
     }
+    if wegent_executor::image_generation_host::is_image_generation_mcp_command() {
+        wegent_executor::logging::reserve_executor_stdout_for_protocol();
+        if let Err(error) = runtime().block_on(wegent_executor::image_generation_host::run()) {
+            eprintln!("image MCP server failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if wegent_executor::connector_mcp::is_connector_mcp_command() {
         if let Err(error) = runtime().block_on(wegent_executor::connector_mcp::run()) {
             eprintln!("connector MCP server failed: {error}");

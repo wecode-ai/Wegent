@@ -22,7 +22,11 @@ const artifact = {
 
 function image(
   payload: Record<string, unknown> | undefined,
-  { id = 'image-1', turnId = 'turn-1', status = 'done' }: {
+  {
+    id = 'image-1',
+    turnId = 'turn-1',
+    status = 'done',
+  }: {
     id?: string
     turnId?: string
     status?: 'done' | 'error'
@@ -55,6 +59,25 @@ function visibleImages(turns: RuntimeConversationTurn[]) {
 }
 
 describe('generated image history reconciliation', () => {
+  it('preserves ordered images from one tool call through thin snapshots and explicit clearing', () => {
+    const payload = {
+      kind: 'image_generation',
+      images: [artifact, { ...artifact, source: { ...artifact.source, path: 'second.png' } }],
+    }
+    const live = image(payload)
+    expect(visibleImages([live]).map(item => item.workspaceFile?.path)).toEqual([
+      artifact.source.path,
+      'second.png',
+    ])
+    expect(
+      visibleImages(mergeRuntimeConversationTurns([live], [image({ kind: 'image_generation' })]))
+    ).toEqual(visibleImages([live]))
+    expect(
+      visibleImages(
+        mergeRuntimeConversationTurns([live], [image({ kind: 'image_generation', images: [] })])
+      )
+    ).toEqual([])
+  })
   it.each([undefined, { kind: 'image_generation' }])(
     'keeps a completed artifact visible through an omitted artifact snapshot (%j) and recovery',
     payload => {
@@ -68,7 +91,10 @@ describe('generated image history reconciliation', () => {
   )
 
   it('takes a newly supplied artifact as authoritative', () => {
-    const replacement = { ...artifact, source: { ...artifact.source, path: 'second.png' } }
+    const replacement = {
+      ...artifact,
+      source: { ...artifact.source, path: 'second.png' },
+    }
     const merged = mergeRuntimeConversationTurns([image(artifact)], [image(replacement)])
     expect(visibleImages(merged)[0].workspaceFile?.path).toBe('second.png')
   })
@@ -98,6 +124,33 @@ describe('generated image history reconciliation', () => {
         []
       )
     }
+  })
+
+  it('retains saved partial results only when generation completion is evidenced', () => {
+    const payload = { kind: 'image_generation', images: [artifact], generation_completed: true }
+    const partial = image(payload, { status: 'error' })
+    for (const status of ['error', 'done'] as const) {
+      const thin = image({ kind: 'image_generation' }, { status })
+      expect(visibleImages(mergeRuntimeConversationTurns([partial], [thin]))).toEqual(
+        visibleImages([partial])
+      )
+      expect(
+        visibleImages(
+          mergeRuntimeConversationTurns(
+            [image({ kind: 'image_generation', images: [artifact] }, { status: 'error' })],
+            [thin]
+          )
+        )
+      ).toEqual([])
+    }
+    expect(
+      visibleImages(
+        mergeRuntimeConversationTurns(
+          [partial],
+          [image({ kind: 'image_generation', images: [] }, { status: 'error' })]
+        )
+      )
+    ).toEqual([])
   })
 
   it.each([{}, { type: 'workspace_file', path: 'incomplete.png' }])(

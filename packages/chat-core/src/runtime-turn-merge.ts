@@ -131,7 +131,7 @@ export function mergeRuntimeConversationTurn(
   };
 }
 
-/** Optional artifact references omitted by a snapshot cannot retract a completed image. */
+/** Omitted artifacts cannot retract completed generation or saved partial results. */
 function preserveCompletedImageArtifact(
   previous: RuntimeConversationItem | undefined,
   incoming: RuntimeConversationItem,
@@ -139,16 +139,25 @@ function preserveCompletedImageArtifact(
   if (previous?.type !== "block" || incoming.type !== "block") return incoming;
   const local = previous.block;
   const snapshot = incoming.block;
+  const artifact = local.type === "tool" ? local.renderPayload : undefined;
+  const completedPartial =
+    local.type === "tool" &&
+    local.status === "error" &&
+    artifact !== null &&
+    typeof artifact === "object" &&
+    Reflect.get(artifact, "generation_completed") === true;
   if (
     local.type !== "tool" ||
     snapshot.type !== "tool" ||
     local.toolName !== "image_generation" ||
     snapshot.toolName !== local.toolName ||
-    local.status !== "done" ||
-    snapshot.status !== "done"
+    !(
+      (local.status === "done" && snapshot.status === "done") ||
+      (completedPartial &&
+        (snapshot.status === "error" || snapshot.status === "done"))
+    )
   )
     return incoming;
-  const artifact = local.renderPayload;
   const payload = snapshot.renderPayload;
   if (
     !artifact ||
@@ -164,6 +173,7 @@ function preserveCompletedImageArtifact(
       Array.isArray(payload) ||
       Reflect.get(payload, "kind") !== "image_generation" ||
       Object.hasOwn(payload, "source") ||
+      Object.hasOwn(payload, "images") ||
       Object.hasOwn(payload, "imageBase64"))
   )
     return incoming;
@@ -175,6 +185,17 @@ function preserveCompletedImageArtifact(
 }
 
 function hasGeneratedImageArtifact(payload: object): boolean {
+  const images = Reflect.get(payload, "images");
+  if (Array.isArray(images)) {
+    return images.some(
+      (image) =>
+        image &&
+        typeof image === "object" &&
+        !Array.isArray(image) &&
+        !Object.hasOwn(image, "images") &&
+        hasGeneratedImageArtifact(image),
+    );
+  }
   const source = Reflect.get(payload, "source");
   const inline = Reflect.get(payload, "imageBase64");
   return (

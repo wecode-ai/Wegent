@@ -64,6 +64,23 @@ pub(super) fn configure_task_mcp(
     configure_diagnostics_mcp(request, launch);
     launch.mcp_unavailable |=
         runtime_capabilities::configure_request_mcps(request, &mut launch.thread_config)?;
+    match crate::image_generation_host::definition(request) {
+        Ok(Some(definition)) => {
+            launch.thread_config.insert(
+                toml_key_path(&["mcp_servers", crate::image_generation_host::SERVER_NAME]),
+                definition,
+            );
+        }
+        Ok(None) => {}
+        Err(_) => {
+            runtime_capabilities::mcp_environment::log_server_unavailable(
+                request,
+                crate::image_generation_host::SERVER_NAME,
+                "provider_configuration",
+            );
+            launch.mcp_unavailable = true;
+        }
+    }
     if crate::runtime_work::stand_in_requires_confirmation(request)
         && !external_work::applies(request)
     {

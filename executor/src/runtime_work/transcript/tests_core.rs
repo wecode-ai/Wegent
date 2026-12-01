@@ -244,6 +244,54 @@ fn image_generation_blocks_preserve_renderable_image_data() {
 }
 
 #[test]
+fn image_generation_mcp_results_materialize_ordered_files_only_in_their_workspace() {
+    let workspace = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut images = Vec::new();
+    for (index, root) in [workspace.path(), workspace.path(), other.path()]
+        .into_iter()
+        .enumerate()
+    {
+        let path = root.join(format!("{index}.png"));
+        image::RgbaImage::from_pixel(index as u32 + 1, 2, image::Rgba([0, 0, 0, 255]))
+            .save(&path)
+            .unwrap();
+        images.push(json!({"absolute_path":path}));
+    }
+    let item = json!({"id":"images", "type":"mcpToolCall", "server":"wework_images", "tool":"generate", "status":"completed", "result":{"structuredContent":{"images":images,"generation_completed":true}}});
+    let block = workbench_block_from_codex_item(
+        &item,
+        "turn",
+        "device",
+        workspace.path().to_str().unwrap(),
+        1,
+        TranscriptBuildOptions::truncated(),
+    )
+    .unwrap();
+    assert_eq!(block["tool_name"], "image_generation");
+    assert_eq!(block["render_payload"]["generation_completed"], true);
+    let rendered = block["render_payload"]["images"].as_array().unwrap();
+    assert_eq!(rendered.len(), 2);
+    assert_eq!(rendered[0]["width"], 1);
+    assert_eq!(rendered[1]["width"], 2);
+    assert_eq!(rendered[0]["source"]["deviceId"], "device");
+    assert!(!block.to_string().contains("imageBase64"));
+    let mut thin = item;
+    thin["result"] = Value::Null;
+    let block = workbench_block_from_codex_item(
+        &thin,
+        "turn",
+        "device",
+        workspace.path().to_str().unwrap(),
+        1,
+        TranscriptBuildOptions::truncated(),
+    )
+    .unwrap();
+    assert_eq!(block["render_payload"]["kind"], "image_generation");
+    assert!(block["render_payload"].get("images").is_none());
+}
+
+#[test]
 fn image_generation_updates_do_not_inline_base64_without_an_artifact() {
     let params = json!({
         "item": {

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use crate::{protocol::ExecutionRequest, runtime_work::runtime_task_title};
 
-pub(super) const TASK_SCOPED_ENV_KEYS: &[&str] = &[
+pub(crate) const TASK_SCOPED_ENV_KEYS: &[&str] = &[
     "AUTH_TOKEN",
     "WEGENT_BACKEND_TASK_ID",
     "WEGENT_EXECUTOR_BINARY",
@@ -28,7 +28,7 @@ pub(super) fn is_backend_task(request: &ExecutionRequest) -> bool {
     request.task_id.trim().parse::<i64>().is_ok_and(|id| id > 0)
 }
 
-pub(super) fn task_identity_env(request: &ExecutionRequest) -> BTreeMap<String, String> {
+pub(crate) fn task_identity_env(request: &ExecutionRequest) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     if request.project_group_execution() {
         env.insert("WEGENT_PLUGIN_AUTH_MODE".into(), "project".into());

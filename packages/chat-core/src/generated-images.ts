@@ -47,6 +47,22 @@ export function getGeneratedImages(
     if (block.type !== 'tool' || block.toolName !== 'image_generation') return []
     const payload = block.renderPayload
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return []
+    const images = Reflect.get(payload, 'images')
+    if (Array.isArray(images)) {
+      return getGeneratedImages(
+        images
+          .filter(
+            image => typeof image === 'object' && image !== null && !Object.hasOwn(image, 'images')
+          )
+          .map((renderPayload, index) => ({
+            id: `${block.id}:${index}`,
+            type: 'tool',
+            toolName: 'image_generation',
+            renderPayload,
+          })),
+        fallbackAlt
+      )
+    }
     const source = Reflect.get(payload, 'source')
     const revisedPrompt = Reflect.get(payload, 'revisedPrompt')
     const alt =

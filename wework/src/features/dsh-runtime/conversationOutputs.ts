@@ -11,6 +11,7 @@ import type {
 } from './conversationHostServices'
 import type { WorkbenchMessage } from '@/types/workbench'
 import { extractAssistantFileCitations } from '@wegent/collaboration/markdown'
+import { getGeneratedImages } from '@wegent/chat-core/generated-images'
 
 const EMPTY_OUTPUTS: ConversationOutputsSnapshot = { outputs: [], sources: [] }
 
@@ -95,8 +96,16 @@ export function buildConversationOutputs(
     for (const block of message.blocks ?? []) {
       if (block.type !== 'tool') continue
       if (block.toolName === 'image_generation') {
-        const image = generatedImage(block)
-        if (image) addLatest(outputs, resourceKey(image.resource), image)
+        for (const image of getGeneratedImages([block], 'Generated image')) {
+          if (!image.workspaceFile) continue
+          const output = {
+            id: `image:${image.id}`,
+            kind: 'image',
+            resource: { kind: 'file', path: image.workspaceFile.path },
+            title: image.alt,
+          } as const
+          addLatest(outputs, resourceKey(output.resource), output)
+        }
       }
       if (block.toolName === 'web_search') {
         const url = webSearchUrl(block.toolInput)
@@ -130,35 +139,6 @@ export function buildConversationOutputs(
     outputs: [...outputs.values()].reverse(),
     sources: [...sources.values()].reverse(),
   }
-}
-
-function generatedImage(
-  block: NonNullable<WorkbenchMessage['blocks']>[number]
-): ConversationOutput | null {
-  const payload = block.type === 'tool' ? block.renderPayload : undefined
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null
-  const source = Reflect.get(payload, 'source')
-  const revisedPrompt = Reflect.get(payload, 'revisedPrompt')
-  const title =
-    typeof revisedPrompt === 'string' && revisedPrompt.trim() ? revisedPrompt : 'Generated image'
-
-  if (typeof source === 'object' && source !== null && !Array.isArray(source)) {
-    const path = Reflect.get(source, 'path')
-    if (
-      Reflect.get(source, 'type') === 'workspace_file' &&
-      typeof path === 'string' &&
-      path.trim()
-    ) {
-      return {
-        id: `image:${block.id}`,
-        kind: 'image',
-        resource: { kind: 'file', path },
-        title,
-      }
-    }
-  }
-
-  return null
 }
 
 function webSearchUrl(input: Record<string, unknown> | undefined): string | null {

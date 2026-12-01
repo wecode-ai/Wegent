@@ -36,5 +36,6 @@ Wework 是面向 AI 协作的桌面工作台。你可以直接打开本地项目
 - [Core DSH 插件隔离开发](./developer-guide/wework-core-dsh-plugin-development.md)：使用第二个 Wework 实例、HMR、DevTools 和独立日志调试 Wework 插件
 - [插件市场 V2](./developer-guide/plugin-marketplace-v2.md)：云端控制面架构与运维
 - [Codex 插件运行时](./developer-guide/wework-codex-plugins.md)：本机安装与对话 mention
+- [OpenAI 生图协议与插件适配](./developer-guide/wework-image-providers.md)：通用生图工具、插件服务握手、输入输出转换与图片交付
 
 Wework 默认使用本机工作区和本机运行时。连接 Wegent 后，同一个工作台还会显示云端模型、云设备和远程设备。
