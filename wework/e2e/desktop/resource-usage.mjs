@@ -45,7 +45,14 @@ export function measureResourceUsage(before, after) {
       row.rowsExamined,
       `SUM_ROWS_EXAMINED ${row.digest}`
     )
-    if (statements || rowsExamined) digests.push({ digest: row.digest, statements, rowsExamined })
+    if (statements || rowsExamined) {
+      digests.push({
+        digest: row.digest,
+        statementPattern: row.statementPattern,
+        statements,
+        rowsExamined,
+      })
+    }
     previous.delete(row.digest)
   }
   if (previous.size > 0) throw new Error('MySQL statement digest counters disappeared')
