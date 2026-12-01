@@ -24,35 +24,17 @@ import {
   writeLastProjectId,
 } from './workbenchRuntimeHelpers'
 import type { WorkbenchServices } from './workbenchServices'
-const LOCAL_SKILLS_CACHE_TTL_MS = 30_000
 export function useListLocalSkills({
   localSkillsWorkspacePath,
-  localSkillsCacheRef,
   localPluginApi,
 }: {
   localSkillsWorkspacePath: string | null
-  localSkillsCacheRef: RefObject<Map<string, { expiresAt: number; skills: LocalDeviceSkill[] }>>
   localPluginApi: LocalCodexPluginApi
 }) {
-  return useCallback(
-    async (forceReload = false) => {
-      const cwds = localSkillsWorkspacePath ? [localSkillsWorkspacePath] : []
-      const cacheKey = cwds.length > 0 ? cwds.join('\u0000') : 'default'
-
-      const cached = localSkillsCacheRef.current.get(cacheKey)
-      if (!forceReload && cached && cached.expiresAt > Date.now()) {
-        return cached.skills
-      }
-
-      const skills = await localPluginApi.listSkills({ cwds, forceReload })
-      localSkillsCacheRef.current.set(cacheKey, {
-        expiresAt: Date.now() + LOCAL_SKILLS_CACHE_TTL_MS,
-        skills,
-      })
-      return skills
-    },
-    [localPluginApi, localSkillsCacheRef, localSkillsWorkspacePath]
-  )
+  return useCallback(() => {
+    const cwds = localSkillsWorkspacePath ? [localSkillsWorkspacePath] : []
+    return localPluginApi.listSkills({ cwds, forceReload: true })
+  }, [localPluginApi, localSkillsWorkspacePath])
 }
 
 export function useStartNewSkillChat({
@@ -67,7 +49,7 @@ export function useStartNewSkillChat({
   workspaceTabId,
 }: {
   availableSkills: UnifiedSkill[]
-  listLocalSkills: (forceReload?: boolean) => Promise<LocalDeviceSkill[]>
+  listLocalSkills: () => Promise<LocalDeviceSkill[]>
   state: WorkbenchState
   setSelectedSkillsForScope: (targetScopeKey: string, nextSkills: SkillRef[]) => void
   setDraftInputForScope: (scopeKey: string, value: string) => void
@@ -95,7 +77,7 @@ export function useStartNewSkillChat({
       const unresolvedNames = requestedNames.filter((_, index) => !requestedUnifiedSkills[index])
       const localSkills =
         options.allowLocalSkills !== false && unresolvedNames.length > 0
-          ? await listLocalSkills(true)
+          ? await listLocalSkills()
           : []
       const requestedLocalSkills = unresolvedNames.map(name =>
         localSkills.find(

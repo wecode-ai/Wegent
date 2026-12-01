@@ -194,7 +194,6 @@ export function OwnedWorkbenchProvider({
     projectWorkPreferenceMutationQueueRef,
     modelSelectionMutationQueueRef,
     projectSelectionStartedRef,
-    localSkillsCacheRef,
     localAppsInflightRef,
     localAppsLoadGenerationRef,
     localAppsRequestedRef,
@@ -263,7 +262,7 @@ export function OwnedWorkbenchProvider({
     enabled: consumePluginTrials,
   })
   useDOMEvent('window', WORKBENCH_NEW_CHAT_REQUEST_EVENT, session.startRequestedChat)
-  useDOMEvent('window', LOCAL_PLUGIN_SKILLS_CHANGED_EVENT, session.invalidatePluginCatalog)
+  useDOMEvent('window', LOCAL_PLUGIN_SKILLS_CHANGED_EVENT, session.invalidatePluginApps)
   const resolveRuntimeTaskSummary = useRuntimeTaskSummaryResolver(
     state.runtimeWork,
     sharedLifecycleStore
@@ -674,7 +673,6 @@ export function OwnedWorkbenchProvider({
     null
   const listLocalSkills = useListLocalSkills({
     localSkillsWorkspacePath,
-    localSkillsCacheRef,
     localPluginApi,
   })
 
