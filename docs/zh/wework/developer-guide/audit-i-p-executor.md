@@ -19,7 +19,7 @@ sidebar_position: 86
 | `issue-reference-open.scenario.mjs` | 事项导航。创建项目和事项、打开事项引用，没有模型请求或任务执行结果。 |
 | `loaded-compaction-profile.mjs` | 缺失。context-compaction 使用本模块核对已载入线程的压缩项、切换后的模型及线程 ID，未定位云端相同验收。 |
 | `local-artifact-declaration.scenario.mjs` | 对应 device-artifact-declaration，共用交付物预览和字节检查，并检查实际设备及目录。 |
-| `local-task-project-path-collision.scenario.mjs` | 本地定向故事。同路径的远端镜像已存在时从本地项目启动，核对本地项目索引顺序与选择。尚未定位反向从远端镜像启动的同路径断言。 |
+| `local-task-project-path-collision.scenario.mjs` | 本地场景核对同路径项目的索引顺序与任务归属。core-task-flow 重启后从同路径的云端项目行发起请求，核对云端执行器内的任务及目录，并展开两个项目，检查新任务只出现在云端项目中。 |
 | `local-terminal.scenario.mjs` | 部分。cloud-worktree-tools 验证终端设备和任务目录；macOS 快捷键及本机 CLI 请求边界属于宿主。 |
 | `mcp-app-session-regression.mjs` | 缺失。mcp-apps 调用本模块检查旧会话失效及新会话连接保留，未定位云端任务中的替换会话断言。 |
 | `mcp-apps.scenario.mjs` | 缺失。createSingleRootLocalProject 中触发工具调用、显示应用和离开任务释放应用文档；未定位目标云端任务配合同组生命周期验收。 |

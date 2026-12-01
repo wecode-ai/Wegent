@@ -138,6 +138,7 @@ import {
 
 import {
   verifyLocalAndCloudProjectIdentity,
+  verifySamePathCloudProjectTask,
   waitForSingleProjectByTitle,
 } from './project-identity-flows.mjs'
 
@@ -1810,6 +1811,13 @@ async function verifyCloudProjectFlow(
     'Restarting Wework changed the local project identity'
   )
   await captureVerificationScreenshot(control, 'cloud-09-independent-projects-restart.png')
+  await verifySamePathCloudProjectTask(
+    control,
+    cloudEnvironment,
+    replacementWorkspacePath,
+    replacementProjectId,
+    localProjectId
+  )
   await verifyFailedCloudConnectionCanDisconnect(control)
 }
 
