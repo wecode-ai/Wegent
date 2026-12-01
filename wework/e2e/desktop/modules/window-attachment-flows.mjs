@@ -1419,11 +1419,6 @@ async function attachAndSendOnlyFile(control, composerSelector) {
 async function verifyAttachmentComposerClearsOnSubmit({ composerSelector, control }) {
   control.holdScenarioResponse('attachment_submit_cleanup')
   control.setScenario('attachment_submit_cleanup')
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await control.command('waitFor', composerSelector, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
   await control.command('fill', composerSelector, {
     value: 'WEWORK_DESKTOP_E2E_ATTACHMENT_SUBMIT_CLEANUP',
   })

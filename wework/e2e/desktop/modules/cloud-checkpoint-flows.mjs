@@ -75,6 +75,7 @@ import {
 import { verifyBackgroundCompletionRestore } from './task-state-flows.mjs'
 
 import {
+  verifyAttachmentComposerClearsOnSubmit,
   verifyAttachmentOnlySidebarLifecycle,
   verifyBackgroundTaskWindowLifecycle,
 } from './window-attachment-flows.mjs'
@@ -935,6 +936,10 @@ async function verifyCloudCheckpoint({
       await verifyCloudFileChunkIntegrity({ cloudEnvironment, workspacePath })
       setPhase('cloud-git-review')
       await verifyCloudGitReview({ cloudEnvironment, workspacePath })
+      setPhase('cloud-attachment-submit-cleanup')
+      await verification.prepareConversation()
+      await verifyAttachmentComposerClearsOnSubmit({ composerSelector, control })
+      await verification.verifySubmittedTask()
       setPhase('cloud-attachment-sidebar')
       await verifyAttachmentOnlySidebarLifecycle({
         app,
