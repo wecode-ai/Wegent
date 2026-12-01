@@ -705,7 +705,7 @@ class TestSandboxManager:
     async def test_create_sandbox_serializes_concurrent_requests_for_same_task(
         self, sandbox_manager_with_mock_redis, mocker, cancel_first
     ):
-        """Test concurrent creates for one task reuse one container startup."""
+        """Equivalent numeric task IDs reuse one container startup."""
         manager = sandbox_manager_with_mock_redis
         saved_sandboxes = {}
 
@@ -759,12 +759,13 @@ class TestSandboxManager:
             return_value=None,
         )
 
+        metadata = {"task_id": "00012345"}
         first_create = asyncio.create_task(
             manager.create_sandbox(
                 shell_type="ClaudeCode",
                 user_id=100,
                 user_name="testuser",
-                metadata={"task_id": 12345},
+                metadata=metadata,
             )
         )
         await start_entered.wait()
@@ -798,6 +799,8 @@ class TestSandboxManager:
             assert results[0][0] is results[1][0]
         assert results[1][1] is None
         assert results[1][0].base_url == "http://localhost:10001"
+        assert list(saved_sandboxes) == ["12345"]
+        assert metadata["task_id"] == "00012345"
 
     # ----- _build_sandbox_task Tests -----
 

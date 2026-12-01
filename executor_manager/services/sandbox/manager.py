@@ -180,10 +180,12 @@ class SandboxManager(metaclass=SingletonMeta):
         )
 
         # Check if sandbox already exists for this task
-        sandbox_metadata = metadata or {}
+        sandbox_metadata = dict(metadata or {})
         task_id = sandbox_metadata.get("task_id")
 
         if task_id is not None:
+            task_id = int(task_id)
+            sandbox_metadata["task_id"] = task_id
             task_key = str(task_id)
             task_lock = self._create_locks.setdefault(task_key, asyncio.Lock())
             async with task_lock:
